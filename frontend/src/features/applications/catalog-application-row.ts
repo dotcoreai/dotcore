@@ -1,9 +1,9 @@
+import { ociPlatformLabel } from "@/domain/execution-target";
 import {
   type ApplicationDeployment,
   ApplicationDeploymentDesiredState,
 } from "@/gen/dotcore/application/v1/deployment_pb";
 import type { Application, ApplicationService } from "@/gen/dotcore/catalog/v1/application_pb";
-import type { OciPlatform } from "@/gen/dotcore/catalog/v1/oci_pb";
 import type { StatusProjection } from "@/lib/status-projection";
 
 /**
@@ -96,7 +96,7 @@ function projectCatalogApplicationRow(
 // A deployment runs every service on one platform, so only platforms all services support count.
 function commonPlatforms(services: readonly ApplicationService[]): string[] {
   const [first, ...rest] = services.map(
-    (service) => new Set((service.artifact?.supportedPlatforms ?? []).map(platformLabel)),
+    (service) => new Set((service.artifact?.supportedPlatforms ?? []).map(ociPlatformLabel)),
   );
   if (!first) return [];
 
@@ -113,10 +113,4 @@ function serviceUses(service: ApplicationService, use: ApplicationUse): boolean 
     case "persistent-storage":
       return service.storageBindings.length > 0;
   }
-}
-
-function platformLabel(platform: OciPlatform): string {
-  return [platform.operatingSystem, platform.architecture, platform.variant]
-    .filter(Boolean)
-    .join("/");
 }

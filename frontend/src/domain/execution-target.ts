@@ -1,3 +1,4 @@
+import type { OciPlatform } from "@/gen/dotcore/catalog/v1/oci_pb";
 import type { ConfiguredExecutionTarget } from "@/gen/dotcore/site/v1/service_pb";
 import {
   ExecutionTargetWorkloadKind,
@@ -210,4 +211,12 @@ export function workloadKindLabel(kind: ExecutionTargetWorkloadKind): string {
     default:
       return "Unknown";
   }
+}
+
+/** Names an OCI platform as `os/architecture[/variant]`; empty when there is none. */
+export function ociPlatformLabel(platform: OciPlatform | undefined): string {
+  if (!platform) return "";
+  return [platform.operatingSystem, platform.architecture, platform.variant]
+    .filter(Boolean)
+    .join("/");
 }

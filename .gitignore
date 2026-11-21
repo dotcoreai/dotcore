@@ -2,7 +2,7 @@
 
 .direnv/
 /.env.local
-# Nix build out-links, wherever a build runs.
+
 result
 result-*
 *.local.*
@@ -13,11 +13,9 @@ result-*
 /.vite/
 
 node_modules/
+__pycache__
 
 rust-ice-*.txt
 
 /chrome-profile/
 /proj-adhoc
-
-# Python bytecode caches from the installer regression harness.
-installer/test/__pycache__/
