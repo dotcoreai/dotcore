@@ -456,9 +456,8 @@ export const DiagnosticSourceStateSchema: GenEnum<DiagnosticSourceState> = /*@__
   enumDesc(file_dotcore_diagnostic_v1_service, 1);
 
 /**
- * Trusted-local management projection of the retained backend diagnostics of every SiteNode.
- * The site manager reads each machine on demand from that machine; nothing is retained by the
- * manager. One machine failing never fails the call: it is reported unavailable instead.
+ * Trusted-local management view of the retained backend diagnostics of every SiteNode, read from
+ * each machine on demand; a machine that fails is reported unavailable, not as a call failure.
  *
  * @generated from service dotcore.diagnostic.v1.DiagnosticService
  */

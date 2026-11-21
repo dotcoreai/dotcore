@@ -854,7 +854,8 @@ export const JoinNewNodeSchema: GenMessage<JoinNewNode> = /*@__PURE__*/
   messageDesc(file_dotcore_site_v1_membership, 24);
 
 /**
- * What changes when a declared machine joins again; its identity and targets stay.
+ * What changes when a declared machine joins again. Its identity and existing targets stay; only
+ * its addresses and observation configuration change.
  *
  * @generated from message dotcore.site.v1.JoinRejoin
  */
@@ -1160,16 +1161,14 @@ export const MachineRemovalRefusalReasonSchema: GenEnum<MachineRemovalRefusalRea
 
 /**
  * Management API for the running site's membership: adding a machine, letting a declared one join
- * again, and removing one. Joins live in the site manager's memory only: a manager restart ends
- * every join and voids its token. Errors: NOT_FOUND (unknown or ended join), FAILED_PRECONDITION
- * (decision that doesn't match the join's current proposal), RESOURCE_EXHAUSTED (too many active
- * joins).
+ * again, and removing one. Joins live in the site manager's memory only.
  *
  * @generated from service dotcore.site.v1.SiteMembershipService
  */
 export const SiteMembershipService: GenService<{
   /**
-   * Starts a join and returns the token the joining machine presents.
+   * Starts a join and returns the token the joining machine presents; RESOURCE_EXHAUSTED when too
+   * many joins are active.
    *
    * @generated from rpc dotcore.site.v1.SiteMembershipService.StartJoin
    */
@@ -1190,7 +1189,8 @@ export const SiteMembershipService: GenService<{
     output: typeof WatchJoinResponseSchema;
   },
   /**
-   * Allows the proposal awaiting approval; the first decision on a proposal wins.
+   * Allows the proposal awaiting approval; the first decision on a proposal wins. NOT_FOUND for an
+   * unknown or ended join and FAILED_PRECONDITION for a decision that doesn't match its proposal.
    *
    * @generated from rpc dotcore.site.v1.SiteMembershipService.ApproveJoin
    */
@@ -1201,7 +1201,7 @@ export const SiteMembershipService: GenService<{
   },
   /**
    * Refuses the proposal awaiting approval; the join waits for a corrected attempt with the same
-   * token.
+   * token. Fails like ApproveJoin.
    *
    * @generated from rpc dotcore.site.v1.SiteMembershipService.RejectJoin
    */
@@ -1211,7 +1211,8 @@ export const SiteMembershipService: GenService<{
     output: typeof RejectJoinResponseSchema;
   },
   /**
-   * Ends a join that has not reached a final state and refuses its token from then on.
+   * Ends a join that has not reached a final state and refuses its token from then on. NOT_FOUND
+   * for an unknown or ended join.
    *
    * @generated from rpc dotcore.site.v1.SiteMembershipService.CancelJoin
    */

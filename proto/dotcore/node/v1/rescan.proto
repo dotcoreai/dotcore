@@ -1,0 +1,69 @@
+syntax = "proto3";
+
+package dotcore.node.v1;
+
+import "dotcore/node/v1/config.proto";
+import "dotcore/site/v1/site.proto";
+
+// Private one-time handshake that lets one declared node replace its complete target set once the
+// operator approves the exact change.
+service NodeRescanService {
+  // Proposes the full replacement target set for one declared node. A replacement the site already
+  // declares is answered at once, without review; otherwise blocks while the operator reviews it.
+  // NOT_FOUND for an unknown node, FAILED_PRECONDITION for a refusal or when no rescan is open,
+  // ABORTED when the rescan ended before a decision, CANCELLED when the node closed the connection
+  // and INTERNAL when the site could not record the replacement or its outcome is unknown after
+  // approval.
+  rpc ProposeRescan(ProposeRescanRequest) returns (ProposeRescanResponse);
+}
+
+// The node's proposal for a whole-node target replacement; the manager derives the base itself, so
+// it carries only the replacement.
+message ProposeRescanRequest {
+  // Leaf certificate of the node in DER form, proving it holds the pinned identity of the node.
+  bytes node_certificate_der = 1;
+
+  // SiteNode identity the proposal replaces.
+  string node_id = 2;
+
+  // Whole target set the replacement installs, never a delta.
+  repeated dotcore.site.v1.ExecutionTarget targets = 3;
+
+  // Observation configuration installed now, compared with the site's to see if the folder lags.
+  dotcore.node.v1.NodeObservationConfiguration observation = 4;
+}
+
+// The manager's reply after the operator approves and the commit re-check passes. Nothing is
+// recorded before the approval; the committed outcome is returned once it is durable.
+message ProposeRescanResponse {
+  oneof outcome {
+    // The approved replacement, recorded durably; the node installs it before serving.
+    RescanCommitted committed = 1;
+
+    // The replacement equals what the node holds; nothing is written.
+    RescanNoOp no_op = 2;
+  }
+}
+
+// The whole committed projection for one replacement: the whole target set, the refreshed
+// observation configuration and its canonical digest.
+message RescanCommitted {
+  // SiteNode identity the replacement was recorded for.
+  string node_id = 1;
+
+  // Whole target set the node installs.
+  repeated dotcore.site.v1.ExecutionTarget targets = 2;
+
+  // Refreshed observation configuration the node installs.
+  dotcore.node.v1.NodeObservationConfiguration observation = 3;
+
+  // Canonical lowercase SHA-256 digest of the committed observation configuration.
+  string observation_configuration_sha256 = 4;
+}
+
+// A no-op replacement: the whole projection equals the committed one; nothing is written and no
+// restart is needed.
+message RescanNoOp {
+  // SiteNode identity the check was done for.
+  string node_id = 1;
+}
