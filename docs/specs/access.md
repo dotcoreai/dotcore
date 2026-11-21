@@ -11,6 +11,9 @@ Code: node identity and enrollment in `backend/site/`, listeners in `backend/cor
 - Keep management access, inference consumption and app access separate.
 - See entitlement and usage, with where each number comes from and what enforces it.
 - Join a machine to a site with your approval, and remove it.
+- Re-scan an existing machine and replace its complete target set with your approval, keeping its
+  identity, trust, addresses, deployments and routes
+  ([re-scanning a node's targets](#re-scanning-a-nodes-targets)).
 - Keep the site fully local, or connect it to Dotcore's services for remote management.
 
 ## Architecture
@@ -93,6 +96,77 @@ sequenceDiagram
 - A removed node can't join again with its folder. You clean the machine, then join it with a new
   token.
 - A node with an intact folder joins a running site again by proving its pinned identity. Only its addresses change, and the dial-back checks the new ones the same way.
+- Joining never carries a target change: a node's targets change only by a [re-scan](#re-scanning-a-nodes-targets), which keeps its identity, trust and addresses.
+
+### Re-scanning a node's targets
+
+```mermaid
+sequenceDiagram
+  participant OP as You
+  participant W as Affected node
+  participant API as Management API
+  participant SM as Site manager
+  OP->>API: Start a re-scan for the node
+  API->>OP: Command to run on the node
+  OP->>W: Run the re-scan on the node
+  W->>W: Re-read the node folder and scan its capabilities
+  W->>SM: Propose the whole replacement target set
+  SM->>API: Proposal to review
+  OP->>API: Approve the exact change
+  SM->>SM: Re-check the pin, the base and the replacement
+  SM->>SM: Commit the replacement durably
+  SM->>W: Committed projection
+  W->>W: Install the projection atomically before serving
+  OP->>W: Start the node again
+```
+
+You run the re-scan on the affected node, which scans its own capabilities; the manager never
+scans a remote node.
+
+- Worker path: the node scans, proposes the whole replacement target set and installs what the
+  manager commits. The manager verifies the node's pinned identity, derives the node's current
+  state itself and validates the whole site. It refuses a change that would remove or change a
+  target with a deployment, including one pending teardown, and names the blocking deployments;
+  you are asked only about a change that passes. You review the exact node, what changes and the
+  restart instruction, and approve once. The manager commits the replacement durably before the
+  node installs it, and the node validates it before it serves.
+- Manager path: the re-scan runs on the manager node's machine while the site is stopped. You
+  review and confirm the change in the terminal, and the site records it with no join and no new
+  connection.
+- On both paths you start the node again before it serves under the replacement; the command tells
+  you so after the replacement is recorded. There is no automatic restart and no live reload. A
+  re-scan that finds nothing to change writes nothing and needs no restart.
+- Your approval is bound to the node's identity, its current state and the exact replacement. The
+  manager re-checks all three when it commits, and a stale state, a mismatch or a wrong identity
+  fails closed and records nothing. The approval owns the commit: once approved, the commit runs to
+  a recorded outcome even if the node's connection drops. A lost acknowledgement fails closed, and
+  the recorded declaration decides: a node whose folder lags what the site already declares gets
+  that declaration when it proposes it again, without an open re-scan or a new approval, since
+  nothing on the site changes. A recorded replacement is never rolled back.
+- Scan scope: the node looks for every capability its host offers, not only the ones it declares,
+  so a capability gained since it was declared, such as Docker on a Mac set up without it, adds its
+  targets. A declared capability the host no longer offers keeps its targets, which report
+  unavailable; the scan never removes them. A kind of workload the node runs simulated stays
+  simulated: the scan adds no real capability of that kind beside it. A capability that is present but unusable, such as a Docker daemon that doesn't
+  answer, is reported with its reason before you confirm. An absent Docker is named once when the
+  node has no Docker target; other absent capabilities are silent.
+- NVIDIA GPUs are your choice. The scan starts from the GPUs the node already uses, offers the
+  others as new and unchecked, and builds targets only for the GPUs you pick. A node that declares
+  no NVIDIA GPU yet starts from every GPU the machine offers. A GPU the machine no longer reports
+  keeps its target. The node's application target holds the GPUs its models run on, so changing the
+  GPU set changes it too, and is refused while an application is deployed there.
+- One re-scan answers a node at a time. Starting a new one cancels the node's re-scan that is
+  still pending, including a proposal under review; one whose approved replacement is being
+  recorded refuses the start until it ends.
+- A target stays unchanged when only its display name differs. How the rest is classified is in
+  [machines](machines.md#execution-target).
+- An unreachable Docker application target stays declared and reports unavailable
+  ([runtime](runtime.md#runtime-backends)); the outage never blocks the restart.
+  Failing closed is for invalid or stale proposals, never for a live outage.
+- The console reuses the machines and approval surface, and the command runs in a terminal on the
+  affected node. No console runs on worker nodes.
+- Failures cross the private connection and the management API as safe messages: refusals the
+  operator can act on keep their reason, and internal causes are logged, never sent.
 
 ### Connecting nodes
 

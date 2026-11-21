@@ -748,6 +748,7 @@ mod tests {
         "dotc node remove: Remove a worker node from the site",
         "dotc node leave: Leave the site: stop this node's workloads and delete its node folder",
         "dotc node list: List the site's nodes with their addresses and deployments",
+        "dotc node rescan: Re-scan this machine and replace its node's whole target set",
         "dotc model list: List the model deployments with their state and node",
         "dotc model show: Show one model deployment by name or ID",
         "dotc model catalog: List the catalog models you can deploy, with whether each profile fits each target",
