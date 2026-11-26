@@ -1,6 +1,7 @@
 mod llama-cpp 'llama-cpp/Justfile'
 mod llama-cpp-v1-0 'llama-cpp/v1-0/Justfile'
 mod ninfer 'ninfer/Justfile'
+mod omlx 'omlx/Justfile'
 mod strata 'strata/Justfile'
 mod vllm 'vllm/Justfile'
 mod vllm-inkling-2-mini 'vllm/inkling-2-mini/Justfile'

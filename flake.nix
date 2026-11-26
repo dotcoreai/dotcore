@@ -55,6 +55,7 @@
         engineNatives = {
           llama-cpp = ./engines/llama-cpp/package.nix;
           llama-cpp-v1-0 = ./engines/llama-cpp/v1-0/package.nix;
+          omlx = ./engines/omlx/package.nix;
         };
         engineImages = {
           llama-cpp = ./engines/llama-cpp/docker-image.nix;
