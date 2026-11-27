@@ -152,6 +152,11 @@ frontend/src/
   open panel that needs it, clear the timer on unmount and dependency change, and pause while the
   page is hidden. Never use an always-on `setInterval` or a poll that outlives what displays its
   data.
+- A change of state (an error, a warning, a value the console adjusted, a check in progress) never
+  shifts the layout: elements around it keep their size and position, so the view never moves
+  under the operator's pointer or eyes. A state may add something, such as a tag, an icon or a
+  border, only in space that is already there; never push content by inserting a line, box or
+  banner above or below an element.
 
 ## UI copy
 
