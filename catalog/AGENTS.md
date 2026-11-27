@@ -28,6 +28,10 @@ skill to bump an engine. [`engines/AGENTS.md`](../engines/AGENTS.md) says where 
   limits. Never pick a cap: an engine with no limit declares no maximum. The one exception is
   Dotcore's context floor, the smallest context minimum, which an engine YAML names as its source
   ([catalog spec](../docs/specs/catalog.md#invariants)).
+- The same source rule covers every field of an engine release's `contextBehavior`: cite the
+  upstream source file and lines at the pin. Where upstream isn't public, cite our wrapper or
+  adapter and mark the field observed. The total context and host cache descriptions say what the
+  block declares, in the operator's words.
 - Group parameters that belong together under `parameterGroups`, and set each member's `groupId`;
   members are contiguous. A plain group has a display name and a description.
 - Every engine parameter (hidden ones too, since a profile may unhide them), app parameter, plain

@@ -17,8 +17,9 @@ Code: `backend/node_hardware/` (hardware facts, signal sampling, declared machin
 - Check whether a configuration fits a target for a scenario you choose (context per request,
   parallel requests and an optional total context), against free memory by default or total memory
   on request.
-- See the largest total context and the largest context per request that fit a target's free
-  memory, and start a new deployment's context values within them.
+- See how far each context value can go on a target and why, and start a new deployment's context
+  values within that.
+- See when context values are overcommitted, and what the engine then does.
 - Preview the memory a deployment would use on its target, beside what already runs there.
 - Use machines with several GPUs of different sizes. Each target is judged on its own GPUs.
 - Run development sites and tests on declared machines without their hardware. Real hardware only
@@ -180,23 +181,33 @@ The description a node reports instead of its real hardware.
 
 #### Responsibilities
 
-- Evaluate memory pools, occupancy, demands, fit, the largest fitting total context, the largest
-  fitting context per request for a number of parallel requests, the starting context values, the
-  largest fitting value of a memory parameter, target ranking and placement
-  previews.
+- Evaluate memory pools, occupancy, demands, fit, the largest fitting total context, the context
+  per request every parallel request can use at once, the starting context values, the largest
+  fitting value of a memory parameter, target ranking and placement previews.
 - Find a memory parameter's largest fit by probing estimates the caller computes at chosen values,
   judged on every pool under the same room as the total context's largest fit. The fit stops where
   more of the value no longer changes the estimate, but never below the value sizing picks, stays
-  within the parameter's range, and is the minimum when nothing fits. A parameter whose value never
-  changes the estimate has none.
+  within the parameter's range. When nothing fits, even at the minimum, or the value never changes
+  the estimate, the parameter has no fit.
 - Judge fit per pool against free memory (total less occupancy) less a headroom per pool, or against
   the total on request. The host pool's headroom is larger, because unified GPU memory competes with
   the operating system and can't be paged out.
 - Find the largest fitting total context and context per request the same way for each caller,
   whether it sizes a profile's defaults or a configuration's values as given.
-- Start a new deployment's total context at what its context per request and parallel requests
-  need, capped at the largest fit, not at all free memory. Context per request is lowered only when
-  one request at that size can't fit.
+- Round the largest fits of total context and context per request down to a multiple of 1Ki
+  tokens. With per-request shares, round the context per request and derive the total. A fit below
+  the context floor is no fit.
+- For an operator's context values, answer each context field's upper bound with its reason: the
+  model's maximum context, the engine's maximum, the largest fit, or more than the engine can use.
+  A total context the operator set doesn't bound the context per request: a larger one raises it.
+  Also answer the derived total for those values.
+- Judge, in one place, whether context values are overcommitted, and the consequence: what the
+  engine release's context behavior says a full pool does at the resolved host cache value. Active
+  requests failing and requests being recomputed are warnings; requests swapping to host memory
+  carry no message.
+- Start a new deployment's total context at the derived total, capped at the largest fit, not at
+  all free memory. Context per request is lowered only when one request at that size can't fit. A
+  start capped below the derived total is overcommitted and carries its consequence.
 - Produce the placement preview a view draws for a target: each pool's occupancy with the new
   demand and the fit line.
 - Produce the node memory projection that site memory views draw for each node: every pool with its
@@ -206,6 +217,8 @@ The description a node reports instead of its real hardware.
 
 - Evaluates data only. Owns no product state and keeps nothing.
 - Never reads node-local transport or runtime backends.
+- Holds no engine rule. How an engine uses total context comes from its release's context behavior
+  ([catalog](catalog.md#engine-release)).
 
 #### Interfaces
 
@@ -213,11 +226,14 @@ The description a node reports instead of its real hardware.
   controller's deployments with the memory their hosting nodes attribute to them and their claims;
   and the inference controller's resolved sizing estimates.
 - Provide: verdicts, previews, largest fits and starting values to the inference controller, and the
-  node memory projection to the management API.
+  node memory projection to the management API. Each context field's bound and reason go on the
+  resource estimate the deploy dialogs redraw from; whether values are overcommitted, and its
+  consequence, go on every answer that carries context values.
 
 ## Invariants
 
 - Fit is advice. It never blocks admission and never places a workload, and a claim is never a reservation.
+  Context bounds and overcommitted are advice too: they never block a launch.
 - Unknown facts give an unknown verdict. Stale facts keep only their totals, so free-memory verdicts
   and largest fits on them are unknown, never false.
 - Vendor-wide observations are distinct from configured-device attribution, execution readiness,

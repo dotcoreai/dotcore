@@ -1,9 +1,10 @@
 # Engine agentic instructions
 
 An engine has three parts: its folder here (image or package, plus an `AGENTS.md` with update and
-validate steps), its releases in [`catalog/engines/`](../catalog/engines), and its adapter in
-`backend/core/src/model/engine/<engine>/`, which turns the shared parameters into engine flags and
-rejects configurations the engine can't run.
+validate steps), its releases in [`catalog/engines/`](../catalog/engines), which declare its
+parameters and context behavior, and its adapter in `backend/core/src/model/engine/<engine>/`,
+which turns the shared parameters into engine flags and rejects configurations the engine can't
+run.
 
 ## Where things live
 
@@ -12,7 +13,11 @@ rejects configurations the engine can't run.
 - Shared parameter ids and their shape: `backend/catalog/src/shared_parameters.rs`.
 - Defaults, minimums, maximums, groups and the descriptions people see: each release's parameters
   in `catalog/engines/*.yaml`, declared per [`catalog/AGENTS.md`](../catalog/AGENTS.md).
-- Flag mapping: the adapter's `plan.rs`. Engine rules and limits: its `declaration.rs`.
+- How the engine uses total context (pool layout, a total above the derived total, a full pool,
+  its host cache): the release's `contextBehavior` block. Resolution, launch checks and capacity
+  derive from it; the adapter never re-implements it.
+- Flag mapping and pool sizing in bytes: the adapter's `plan.rs`. Payload validation and engine
+  limits the block can't express: its `declaration.rs`.
 - Release parameters a configuration can't use: excluded in the model YAML; the adapter's
   `declaration.rs` says which ones an engine path requires.
 
@@ -23,11 +28,14 @@ rejects configurations the engine can't run.
   receives.
 - Don't copy flags, defaults or limits into docs or comments: point to the adapter or the YAML.
 - Before claiming how an engine shares, evicts or queues its KV cache, read its upstream source at
-  the pinned version. Memory estimates assume requests share no prompt prefix.
+  the pinned version, and declare it in the release's `contextBehavior` with that source
+  ([`catalog/AGENTS.md`](../catalog/AGENTS.md)). Memory estimates assume requests share no prompt
+  prefix.
 - Before an engine bump, list the `CHECK` comments for that engine (root
   [`AGENTS.md`](../AGENTS.md), "Code"): if the new upstream release meets one's condition, do its
   action as part of the bump.
-- After an engine bump, check the adapter's flags and the catalog descriptions against the new
-  upstream behavior; upstream can change a default without touching a flag.
+- After an engine bump, check the adapter's flags, the release's `contextBehavior` and the catalog
+  descriptions against the new upstream behavior; upstream can change a default without touching a
+  flag.
 - When a shared parameter's meaning changes, update [`README.md`](README.md), the glossary in the
   root [`AGENTS.md`](../AGENTS.md) and the catalog descriptions in the same change.

@@ -169,6 +169,10 @@ frontend/src/
 Parameter ranges, defaults and accepted values come from the catalog declaration, never from
 console constants.
 
+The console holds no context rule. Context bounds, the derived total, overcommitted and its
+consequence come from the server's capacity answers; never read an engine release's
+`contextBehavior` or branch on the engine kind in context code.
+
 Forms that validate before submit follow this timing, so tabbing through a field never flags it:
 
 - Track the operator's changes with `useDirtyFields` (`src/hooks/use-dirty-fields.ts`). A field

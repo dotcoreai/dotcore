@@ -98,8 +98,9 @@ flowchart TB
   yet), or is unreachable.
 - Rows merge across targets and rank by their best declared position on any target, then by the
   model's intelligence score, then by a stable identity order.
-- Each row names the targets that can run it, with the fit, the starting context values, and the
-  running or starting deployment of the same profile there.
+- Each row names the targets that can run it, with the fit, the starting context values, whether
+  they're overcommitted and the consequence, and the running or starting deployment of the same
+  profile there.
 - A caller may ask for what can start now: rows keep only reachable targets that already run the
   profile or fit free memory, and rows with a running or starting deployment come first.
 - A target that stopped reporting is judged on its last observations, marked unreachable with free

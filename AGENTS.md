@@ -212,8 +212,9 @@ in the same change that adds, removes or renames a folder it lists.
 - **model profile**: a preset of defaults and engine parameter visibility overrides for one or
   more engine configurations, variants of one launch recipe that resolution picks from per target;
   never holds a total context or context per request value.
-- **engine release**: one version of an engine (llama.cpp, vLLM) and the parameters it exposes.
-  An **engine artifact** is one runnable build of it.
+- **engine release**: one version of an engine (llama.cpp, vLLM), the parameters it exposes and
+  its **context behavior**: how the engine uses total context. An **engine artifact** is one
+  runnable build of it.
 - **hardware class**: a kind of execution hardware, nothing model-specific. **Hardware support** is
   a configuration's memory minimums and sizing constants for one class.
 - **use case**: what an operator runs Dotcore for (chat assistant, coding, image generation); a
@@ -224,8 +225,11 @@ in the same change that adds, removes or renames a folder it lists.
   per request (the profile still holds none); advisory, never used for admission or placement.
 - **maximum context**: the largest context one request can use with the model's weights; a
   configuration may lower it. No "effective" variant.
-- **total context** (`total-context`): the KV pool an engine holds, shared by active requests; it
-  follows context per request and parallel requests unless set.
+- **total context** (`total-context`): the context pool an engine holds for its requests. Unless
+  set, it is the **derived total**: what the engine release's context behavior derives from context
+  per request and parallel requests. Some engines also keep prompt prefixes in a larger one.
+- **overcommitted**: total context below the derived total, so not every parallel request can hold
+  its full context per request at once; advisory, never blocks a launch.
 - **context per request** (`context-per-request`): the largest context one request may use in a
   deployment; at most the maximum and the total context.
 - **parallel requests** (`parallel-requests`): requests generated at once; more wait in a queue.
