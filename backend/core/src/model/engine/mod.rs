@@ -55,3 +55,9 @@ pub(crate) fn selectable_auxiliary_artifact_sets(
 pub(crate) fn engine_artifact_kinds(kind: i32) -> &'static [dotcore_domain::WorkloadArtifactKind] {
     definition::definition(kind).map_or(&[], |engine| engine.artifact_kinds())
 }
+
+/// Returns whether the deployments of the engine of a raw engine kind grow into their estimate
+/// after they are ready; an unsupported kind doesn't.
+pub(crate) fn grows_into_estimate_after_ready(kind: i32) -> bool {
+    definition::definition(kind).is_some_and(|engine| engine.grows_into_estimate_after_ready())
+}
