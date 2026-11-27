@@ -17,21 +17,25 @@ options:
     vision: {}
     visibility: "PARAMETER_VISIBILITY_BASIC"
     description: "Lets requests include images. Loads the vision projector next to the model, which uses more memory."
+    summary: "Accept images in requests."
   - optionId: "dspark"
     displayName: "DSpark"
     speculativeDecoding: { method: "SPECULATIVE_DECODING_METHOD_DSPARK" }
     visibility: "PARAMETER_VISIBILITY_ADVANCED"
     description: "Drafts a block of tokens ahead and has the model check them together, which makes code generation much faster; prose gains little or slows a bit. Loads the drafter next to the model, which uses more memory and holds less context."
+    summary: "Speeds up code generation by drafting tokens ahead, using more memory."
   - optionId: "dflash"
     displayName: "DFlash 2"
     speculativeDecoding: { method: "SPECULATIVE_DECODING_METHOD_DFLASH" }
     visibility: "PARAMETER_VISIBILITY_ADVANCED"
     description: "Drafts a block of tokens ahead with a small separate model and has the model check them together, which makes generation faster. Loads the drafter next to the model, which uses more memory."
+    summary: "Speeds up generation with a small drafter model, using more memory."
   - optionId: "kv-cache"
     displayName: "KV cache precision"
     kvCachePrecision: {}
     visibility: "PARAMETER_VISIBILITY_ADVANCED"
     description: "Precision of the stored request tokens. A lower precision shrinks the memory each token takes, so more context fits, at a small cost in answer quality."
+    summary: "Lower precision fits more context, at a small quality cost."
 artifacts:
   - artifactId: "nvfp4"
     weightQuantization: "NVFP4"
