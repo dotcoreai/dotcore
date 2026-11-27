@@ -162,7 +162,10 @@ fn strata_payload(configuration: &ModelEngineConfiguration) -> Option<&StrataMod
         .and_then(|payload| payload.configuration.as_ref())
         .and_then(|payload| match payload {
             Configuration::Strata(payload) => Some(payload),
-            Configuration::LlamaCpp(_) | Configuration::Vllm(_) | Configuration::Ninfer(_) => None,
+            Configuration::LlamaCpp(_)
+            | Configuration::Vllm(_)
+            | Configuration::Ninfer(_)
+            | Configuration::Omlx(_) => None,
         })
 }
 
