@@ -8,6 +8,21 @@ engineKind: "ENGINE_KIND_VLLM"
 version: "0.34.1rc1.dev100+gc2cc003c5"
 parameterSchema:
   schemaId: "vllm-v2"
+  # How vLLM uses the total context, at v0.34.0.
+  contextBehavior:
+    shared:
+      # Freed blocks stay cached by their prefix hash until evicted (`BlockPool`,
+      # `vllm/v1/core/block_pool.py:107-114`), so room above the requests' need keeps prefixes.
+      aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_KEEPS_PREFIXES"
+      # When a request can't get blocks, the newest running one is preempted
+      # (`vllm/v1/core/sched/scheduler.py:946-953`) and computed again from its prompt
+      # (`_preempt_request`, `scheduler.py:1853-1876`).
+      whenFull: "CONTEXT_POOL_FULL_REQUESTS_RECOMPUTE"
+      # With KV offloading on, a preempted request reloads its offloaded blocks instead
+      # (`vllm/distributed/kv_transfer/kv_connector/v1/offloading/scheduler.py:1400-1407, 1975-1990`).
+      hostCache:
+        parameterId: "kv-offloading-size-gib"
+        whenFull: "CONTEXT_POOL_FULL_REQUESTS_SWAP_TO_HOST"
   parameterGroups:
     - groupId: "host-memory"
       displayName: "Host memory"
@@ -18,7 +33,7 @@ parameterSchema:
     - parameterId: "total-context"
       displayName: "Total context"
       visibility: "PARAMETER_VISIBILITY_BASIC"
-      description: "Memory the model holds for all requests at once; requests that start with the same prompt share it. It follows the context per request times the parallel requests unless you set it. Raise it to serve longer or more simultaneous conversations; when it fills, the newest requests pause and are processed again once memory frees up."
+      description: "Memory the model holds for all requests at once; requests that start with the same prompt share it, and room above what the requests need keeps recent prompts for reuse. It follows the context per request times the parallel requests unless you set it. Raise it to serve longer or more simultaneous conversations; when it fills, the newest requests pause and are processed again once memory frees up, or reload from host memory when KV offloading is on."
       summary: "Context memory shared by all requests."
       # At least Dotcore's context floor. No vLLM argument: the adapter turns it into KV cache bytes,
       # so vLLM bounds nothing above.
@@ -82,8 +97,8 @@ parameterSchema:
       displayName: "KV offloading size"
       visibility: "PARAMETER_VISIBILITY_ADVANCED"
       groupId: "host-memory"
-      description: "Host memory that keeps context evicted from the total context, so a later request with the same prompt start reuses it instead of processing it again. Raise it for long prompts that repeat; 0 turns it off."
-      summary: "Host memory to reuse repeated prompts; 0 turns it off."
+      description: "Host memory that keeps context evicted from the total context, so a later request with the same prompt start reuses it, and a request paused when the total context fills reloads from it, instead of processing it again. Raise it for long prompts that repeat; 0 turns it off."
+      summary: "Host memory to reuse prompts and resume paused requests; 0 turns it off."
       # vLLM validates no range (`kv_offloading_size`, `vllm/config/cache.py`); the adapter leaves 0
       # out, which turns offloading off.
       unsignedInteger:

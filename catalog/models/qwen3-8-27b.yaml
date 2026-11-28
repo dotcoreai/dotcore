@@ -370,7 +370,6 @@ configurations:
           kvCacheMemoryBytesParameterId: "kv-cache-memory-bytes"
           maximumBatchedTokensParameterId: "maximum-batched-tokens"
           maximumCudaGraphCaptureSizeParameterId: "maximum-cudagraph-capture-size"
-          kvOffloadingSizeGibParameterId: "kv-offloading-size-gib"
           kvOffloadingBackend: "VLLM_KV_OFFLOADING_BACKEND_NATIVE"
           containerPort: 15000
           readinessPolicy:
@@ -481,7 +480,6 @@ configurations:
           kvCacheDataType: "NINFER_KV_CACHE_DATA_TYPE_FP8"
           pendingTimeoutMilliseconds: 120000
           preserveThinking: true
-          hostContextMibParameterId: "host-context-mib"
           # Device context pool record sizes, read from the engine's startup log at this
           # configuration: one request state (also the pool's block size), and one token of
           # history in the KV cache and in the MTP draft cache.

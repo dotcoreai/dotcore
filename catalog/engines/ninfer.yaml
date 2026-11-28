@@ -6,6 +6,22 @@ engineKind: "ENGINE_KIND_NINFER"
 version: "40dec5f"
 parameterSchema:
   schemaId: "ninfer-v3"
+  # How ninfer uses the total context, at 40dec5f.
+  contextBehavior:
+    shared:
+      # One capacity holds active and retained prefixes (`docs/serving.md:1211-1214`), and an
+      # explicit capacity has no bound but usable memory
+      # (`src/runtime/engine/context_capacity.cpp:139-142`), so room above the requests' need
+      # keeps prefixes.
+      aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_KEEPS_PREFIXES"
+      # Under pressure it reclaims retained prefixes, then pauses active requests, which are
+      # rebuilt from their input when no snapshot is kept (`docs/serving.md:1213-1219`).
+      whenFull: "CONTEXT_POOL_FULL_REQUESTS_RECOMPUTE"
+      # Host context holds paused snapshots (`docs/startup-configuration.md:137-140`), which paused
+      # requests restore from (`docs/serving.md:1216-1217`).
+      hostCache:
+        parameterId: "host-context-mib"
+        whenFull: "CONTEXT_POOL_FULL_REQUESTS_SWAP_TO_HOST"
   parameterGroups:
     - groupId: "host-memory"
       displayName: "Host memory"
@@ -16,11 +32,10 @@ parameterSchema:
     - parameterId: "total-context"
       displayName: "Total context"
       visibility: "PARAMETER_VISIBILITY_BASIC"
-      description: "Memory the model holds for all requests at once; requests that start with the same prompt share it. It follows the context per request times the parallel requests unless you set it. Raise it to serve longer or more simultaneous conversations; when it fills, cached prompts move to host memory, then the newest requests pause."
+      description: "Memory the model holds for all requests at once; requests that start with the same prompt share it, and room above what the requests need keeps earlier prompts for reuse. It follows the context per request times the parallel requests unless you set it. Raise it to serve longer or more simultaneous conversations; when it fills, kept prompts are dropped first, then the newest requests pause and are processed again, or resume from host memory when host context memory is on."
       summary: "Context memory shared by all requests."
       # At least Dotcore's context floor. No ninfer argument: the adapter sizes `--context-capacity`
-      # from it, so ninfer bounds nothing above. The adapter keeps it within the parallel requests at
-      # their full context.
+      # from it, so ninfer bounds nothing above.
       unsignedInteger:
         minimum: "512"
         unit: "tokens"

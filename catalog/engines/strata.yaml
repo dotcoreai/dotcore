@@ -6,6 +6,13 @@ engineKind: "ENGINE_KIND_STRATA"
 version: "0.2.23"
 parameterSchema:
   schemaId: "strata-v2"
+  # How Strata uses the total context, at 0.2.23; observed in Dotcore's wrapper and adapter, since
+  # the engine's internals aren't public. The wrapper passes only a context per request and a
+  # request count (`--context`, `--parallel`, `engines/strata/start.py`), and Strata sets that much
+  # aside for every request, so the total is always their product
+  # (`backend/core/src/model/engine/strata/plan.rs`).
+  contextBehavior:
+    requestShares: {}
   parameterGroups:
     - groupId: "expert-memory"
       displayName: "Expert memory"
@@ -18,8 +25,8 @@ parameterSchema:
       visibility: "PARAMETER_VISIBILITY_BASIC"
       description: "Memory the model holds for all requests at once. Each parallel request gets its own share as large as the context per request, so it is always the parallel requests times the context per request; change those two instead."
       summary: "Context memory for all requests: always context per request times parallel requests."
-      # At least Dotcore's context floor. No Strata argument: the adapter keeps it the parallel
-      # requests times the context per request.
+      # At least Dotcore's context floor. No Strata argument: the context behavior keeps it the
+      # parallel requests times the context per request.
       unsignedInteger:
         minimum: "512"
         unit: "tokens"
