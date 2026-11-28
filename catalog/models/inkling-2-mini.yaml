@@ -95,28 +95,6 @@ artifacts:
           # The v2 file (19,374,768,128 bytes); the binding keeps its id.
           - path: "Inkling-2-Mini-SQv2-20.strata"
             provenanceDigest: "429671f8eb5b50e593856e6eb82ebb7da9d1f07e99b553438b196f72cc86a6d6"
-  # Single-file GGUF builds the Inkling engine reads like a pack; neither repository ships a tokenizer, so
-  # they use `strata-tokenizer` too.
-  # GSQ-RCO IQ3_S, 11,425,259,648 bytes (ISTA-DASLab, 3.50 bits per weight).
-  - artifactId: "iq3-s"
-    weightQuantization: "IQ3_S"
-    source:
-      repository: "ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF"
-      revision: "357051619a8805c032e58a9976cea9bddb0832cd"
-      snapshot:
-        files:
-          - path: "Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf"
-            provenanceDigest: "8a3515374c3cd9b65a1677b17e805bb1e32df8e98756e5f0d2fe1837d62aa4cb"
-  # Unsloth Dynamic UD-Q4_K_XL, 17,629,760,736 bytes. Upstream labels its support "basic".
-  - artifactId: "q4-xl"
-    weightQuantization: "Q4_K_XL"
-    source:
-      repository: "unsloth/Inkling-2-Mini-GGUF"
-      revision: "8078d149286eec7193795413b9e0643da6d11fa1"
-      snapshot:
-        files:
-          - path: "Inkling-2-Mini-UD-Q4_K_XL.gguf"
-            provenanceDigest: "e64276656f072e9b2197a61723667cbdb71da66a716ffd966e572c21088f3cd3"
 auxiliaryArtifacts:
   # Strata's vision file (Vision v2, 636,551,168 bytes), loaded next to the model while the `vision` option is
   # on. Its digest is the repository's Hugging Face file listing.
@@ -391,12 +369,6 @@ configurations:
       - bindingId: "sq-20"
         modelArtifactId: "sq-20"
         auxiliaryArtifactIds: ["strata-tokenizer"]
-      - bindingId: "iq3-s"
-        modelArtifactId: "iq3-s"
-        auxiliaryArtifactIds: ["strata-tokenizer"]
-      - bindingId: "q4-xl"
-        modelArtifactId: "q4-xl"
-        auxiliaryArtifactIds: ["strata-tokenizer"]
     # Measured on an RTX 5090: the per-request and chunk terms on strata-0-2-21 (25 runs over the three packs at
     # 1-8 parallel requests and 64K-256K total contexts, each filled with real prompts, plus the runs that
     # failed), and the per-binding weights, the per-token slope, the DFlash 2 drafter and vision on
@@ -408,7 +380,7 @@ configurations:
     # out of memory growing KV sit on that peak. The catalog's equations are linear in the total context, so
     # terms that follow a request's context are charged on the total: exact at 1 parallel request, high at more.
     sizing:
-      bindingParameters: ["weightBytes", "hostPinnedBytes", "marginBytes"]
+      bindingParameters: ["weightBytes", "marginBytes"]
       parameters:
         # FP16 KV (the wrapper passes --kv fp16): 8 of the 48 layer visits keep full KV, 32 KiB per token.
         kvBytesPerToken: 32768
@@ -435,7 +407,7 @@ configurations:
         # engine now picks 4,096-token chunks, whose extra memory the weights below hold.
         largeChunkBytes: 1451940443
         # The old layer visit KV growth holds besides the new one, 4,096 bytes per token of the total context:
-        # with the FP16 KV slope, 36,864 bytes per token, which every pack and GGUF launch matched.
+        # with the FP16 KV slope, 36,864 bytes per token, which every pack launch matched.
         requestContextBytesPerToken: 4096
         # The DFlash 2 drafter while the `dflash` option is on, from the GB10's log of one request ("GPU memory
         # taken 1,164 MiB": weights 943 MiB plus scratch 15 MiB) and upstream's reserve in `ink_cuda_backend.cu`
@@ -460,11 +432,6 @@ configurations:
             + if(${options.dflash.enabled}, 1, 0) * (${dflashBaseBytes} + ${dflashSlotBytes} * ${parallel-requests})
           allowance: >-
             ${marginBytes}
-        # Only the IQ3_S build keeps a part of its dense weights in pinned host memory.
-        hostMemory:
-          unit: bytes
-          equation: >-
-            ${hostPinnedBytes}
     hardwareSupport:
       - hardwareClassId: "nvidia-gb202"
         # The smallest profile at its defaults, sq-10 at one request of 32,768 tokens with DFlash 2 on,
@@ -479,34 +446,16 @@ configurations:
           - bindingId: "sq-10"
             parameters:
               weightBytes: 15094130025
-              hostPinnedBytes: 0
               marginBytes: 872415232
           - bindingId: "sq-15"
             parameters:
               weightBytes: 18988901737
-              hostPinnedBytes: 0
               marginBytes: 872415232
           # sq-20 (the v2 file) takes the larger of its DFlash 2 on and off fits, which differ by 8 MB.
           - bindingId: "sq-20"
             parameters:
               weightBytes: 23971931497
-              hostPinnedBytes: 0
               marginBytes: 872415232
-          # The GGUFs, fitted the same way. The engine loads a smaller trunk for IQ3_S (1.26 GB on the card) and a
-          # larger one for UD-Q4_K_XL (3.29 GB) than for the packs. On one card of compute capability 8.0 or newer
-          # the IQ3_S build keeps the 0.93 GB token embedding in pinned host memory (upstream's `inkling_fit.py`),
-          # which `hostPinnedBytes` holds; host memory is not measured. The margin is the packs' plus 256 MiB, the
-          # reserve upstream adds for non-pack builds on this card (`ink_cuda_backend.cu`).
-          - bindingId: "iq3-s"
-            parameters:
-              weightBytes: 14974723433
-              hostPinnedBytes: 930000000
-              marginBytes: 1140850688
-          - bindingId: "q4-xl"
-            parameters:
-              weightBytes: 23724893545
-              hostPinnedBytes: 0
-              marginBytes: 1140850688
     engineConfiguration:
       engineKind: "ENGINE_KIND_STRATA"
       strata:
@@ -589,12 +538,6 @@ configurations:
       - bindingId: "sq-20"
         modelArtifactId: "sq-20"
         auxiliaryArtifactIds: ["strata-tokenizer"]
-      - bindingId: "iq3-s"
-        modelArtifactId: "iq3-s"
-        auxiliaryArtifactIds: ["strata-tokenizer"]
-      - bindingId: "q4-xl"
-        modelArtifactId: "q4-xl"
-        auxiliaryArtifactIds: ["strata-tokenizer"]
     # Measured on a GB10 (strata-0-2-23; one request filling 250K and 1,040K tokens of a 1,048,576 context for
     # each binding, the drafter on and off, FP8 KV, vision with 32 images, and 3 and 8 parallel requests) and
     # fitted per the model-sizing skill, with the RTX 5090 configuration's equation: weights and CUDA state + a
@@ -602,7 +545,7 @@ configurations:
     # the total context. The GB10's samples hold the growth copy: memory stays at its peak after KV stops
     # growing, so the fit is on the sampled peak itself.
     sizing:
-      bindingParameters: ["weightBytes", "hostPinnedBytes", "marginBytes"]
+      bindingParameters: ["weightBytes", "marginBytes"]
       parameters:
         # FP16 KV (the wrapper passes --kv fp16): 32 KiB per token (upstream's memory notes).
         kvBytesPerToken: 32768
@@ -646,48 +589,25 @@ configurations:
             + if(${options.dflash.enabled}, 1, 0) * (${dflashBaseBytes} + ${dflashSlotBytes} * ${parallel-requests})
           allowance: >-
             ${marginBytes}
-        # Only the IQ3_S build keeps a part of its dense weights in pinned host memory, which the GB10 shares
-        # with the accelerator.
-        hostMemory:
-          unit: bytes
-          equation: >-
-            ${hostPinnedBytes}
     hardwareSupport:
       - hardwareClassId: "nvidia-gb10"
         bindingSizing:
           # weightBytes: the model file plus CUDA context and engine buffers, fitted per binding to the peak of one
-          # request with the drafter on. sq-10 and sq-20 (the v2 file) filled 1,040,384 tokens; sq-15 and the
-          # GGUFs filled 253,952 and add the 0.30 GB sq-10 grew beyond the per-token terms between its two fills.
+          # request with the drafter on. sq-10 and sq-20 (the v2 file) filled 1,040,384 tokens; sq-15 filled 253,952
+          # and adds the 0.30 GB sq-10 grew beyond the per-token terms between its two fills.
           # marginBytes: covers prompt loads between the ones measured.
           - bindingId: "sq-10"
             parameters:
               weightBytes: 15481880576
-              hostPinnedBytes: 0
               marginBytes: 268435456
           - bindingId: "sq-15"
             parameters:
               weightBytes: 19358728192
-              hostPinnedBytes: 0
               marginBytes: 268435456
           - bindingId: "sq-20"
             parameters:
               weightBytes: 24379113472
-              hostPinnedBytes: 0
               marginBytes: 268435456
-          # The GGUFs, fitted the same way. The engine loads a smaller trunk for IQ3_S (1.26 GB) and a larger one
-          # for UD-Q4_K_XL (3.29 GB) than for the packs. The IQ3_S build keeps its 0.93 GB token embedding in
-          # pinned host memory (upstream's `inkling_fit.py`), which `hostPinnedBytes` holds. The margin adds the
-          # 256 MiB that upstream reserves for non-pack builds.
-          - bindingId: "iq3-s"
-            parameters:
-              weightBytes: 15330557952
-              hostPinnedBytes: 930000000
-              marginBytes: 536870912
-          - bindingId: "q4-xl"
-            parameters:
-              weightBytes: 24396218368
-              hostPinnedBytes: 0
-              marginBytes: 536870912
     engineConfiguration:
       engineKind: "ENGINE_KIND_STRATA"
       strata:
@@ -799,26 +719,6 @@ profiles:
     description: "Runs Inkling 2 Mini's SQ-20 pack through Strata."
     configurationIds: ["strata-nvidia-cuda", "strata-nvidia-gb10"]
     defaultModelArtifactBindingId: "sq-20"
-    engineParameterDefaults: {}
-    # Strata's total context is always the parallel requests times the context per request.
-    engineParameterVisibilityOverrides:
-      - { parameterId: "total-context", visibility: "PARAMETER_VISIBILITY_HIDDEN" }
-  # Both GGUF builds support the same options as the packs. Sizing is a first estimate, unmeasured; no
-  # recommendation lists them until it is.
-  - profileId: "strata-iq3-s"
-    displayName: "IQ3_S on Strata"
-    description: "Runs Inkling 2 Mini's GSQ-RCO IQ3_S build, a 3.5-bit single file, through Strata."
-    configurationIds: ["strata-nvidia-cuda", "strata-nvidia-gb10"]
-    defaultModelArtifactBindingId: "iq3-s"
-    engineParameterDefaults: {}
-    # Strata's total context is always the parallel requests times the context per request.
-    engineParameterVisibilityOverrides:
-      - { parameterId: "total-context", visibility: "PARAMETER_VISIBILITY_HIDDEN" }
-  - profileId: "strata-q4-xl"
-    displayName: "UD-Q4_K_XL on Strata"
-    description: "Runs Inkling 2 Mini's Unsloth UD-Q4_K_XL build, a 4-bit single file, through Strata."
-    configurationIds: ["strata-nvidia-cuda", "strata-nvidia-gb10"]
-    defaultModelArtifactBindingId: "q4-xl"
     engineParameterDefaults: {}
     # Strata's total context is always the parallel requests times the context per request.
     engineParameterVisibilityOverrides:
