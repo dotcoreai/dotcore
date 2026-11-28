@@ -108,8 +108,9 @@ export const launchRejectionField = "launchRejection";
  * read without a scenario, else the profile's defaults with the release defaults they leave out. A
  * total context the profile hides is left out, so resolution derives it by the engine's rule. The
  * inputs overlay them with the operator's parameter edits, then the launch's context: each value
- * the operator chose, else the target's starting value, else the scenario's, else the read's; a
- * total context known from none of them is the context per request times the parallel requests.
+ * the operator chose, else the target's starting value, else the scenario's, else the read's. A
+ * total context known from none of them is the context per request times the parallel requests,
+ * which is also the total of a profile that hides it.
  */
 export function useLaunchEngineValues(
   scenarioValues: ParameterValues | undefined,
@@ -143,16 +144,19 @@ export function useLaunchEngineValues(
         tokenInput(start?.contextTokensPerRequest) ??
         tokenInput(scenario?.contextTokensPerRequest),
     );
+    const followedTotal = product(
+      inputs.get(CONTEXT_PER_REQUEST_PARAMETER_ID),
+      inputs.get(PARALLEL_REQUESTS_PARAMETER_ID),
+    );
     set(
       TOTAL_CONTEXT_PARAMETER_ID,
-      chosen.total ??
-        tokenInput(start?.totalContextTokens) ??
-        tokenInput(scenario?.totalContextTokens) ??
-        inputs.get(TOTAL_CONTEXT_PARAMETER_ID) ??
-        product(
-          inputs.get(CONTEXT_PER_REQUEST_PARAMETER_ID),
-          inputs.get(PARALLEL_REQUESTS_PARAMETER_ID),
-        ),
+      totalShown
+        ? (chosen.total ??
+            tokenInput(start?.totalContextTokens) ??
+            tokenInput(scenario?.totalContextTokens) ??
+            inputs.get(TOTAL_CONTEXT_PARAMETER_ID) ??
+            followedTotal)
+        : followedTotal,
     );
     return { declaredValues: startingValues, engineParameterInputs: inputs };
   }, [context, edits, engineRelease, profile, scenarioValues, start]);

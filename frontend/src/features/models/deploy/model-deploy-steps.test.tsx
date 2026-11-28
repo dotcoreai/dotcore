@@ -381,6 +381,37 @@ describe("ModelDeployDialog Settings step", () => {
       "total-context",
     );
   });
+
+  it("estimates a typed context per request above the starting total on a profile that hides the total", async () => {
+    const user = setupUser();
+    const onEstimate = vi.fn(() => Promise.resolve({}));
+    renderStrataDialog(
+      {},
+      {
+        engineParameterVisibilityOverrides: [
+          { parameterId: "total-context", visibility: ParameterVisibility.HIDDEN },
+        ],
+      },
+      vi.fn(),
+      {
+        onEstimate,
+        listProfileCompatibility: compatibilityLoader(
+          targetCompatibility(poolPlacement, {
+            strata: { startingTotalContextTokens: 32768 },
+          }),
+        ),
+      },
+    );
+
+    await openAdvancedSettings(user);
+    const perRequest = screen.getByRole("textbox", { name: "Context per request" });
+    // The field keeps focus, so nothing settles the value but the estimate itself.
+    await user.clear(perRequest);
+    await user.type(perRequest, "262144");
+    await waitFor(() =>
+      expect(estimatedContext(onEstimate)).toEqual([["context-per-request", 262144n]]),
+    );
+  });
 });
 
 describe("ModelDeployDialog Advanced step", () => {
@@ -1324,6 +1355,19 @@ function submittedOverrides(onSubmit: ReturnType<typeof vi.fn>) {
 }
 
 /** The option overrides of one estimate request, as `[optionId, parameterId, value]`. */
+/** The context parameters of the last estimate request, as `[parameterId, value]`. */
+function estimatedContext(onEstimate: ReturnType<typeof vi.fn>) {
+  const [request] = onEstimate.mock.lastCall as unknown as [
+    { configuration: { engineParameterValues: { values: ReturnType<typeof unsignedValue>[] } } },
+  ];
+  return request.configuration.engineParameterValues.values
+    .filter(
+      ({ parameterId }) =>
+        parameterId.endsWith("-context") || parameterId === "context-per-request",
+    )
+    .map((value) => [value.parameterId, value.value.value]);
+}
+
 function estimatedOverrides(onEstimate: ReturnType<typeof vi.fn>, call: number) {
   const [values] = onEstimate.mock.calls[call] as [OverrideCarrier];
   return overrideTriples(values);
@@ -1368,6 +1412,7 @@ function renderStrataDialog(
   configuration: Parameters<typeof modelWithStrata>[0] = {},
   profile: Parameters<typeof modelWithStrata>[1] = {},
   onSubmit = vi.fn(),
+  props: Partial<ComponentProps<typeof ModelDeployDialog>> = {},
 ) {
   const model = modelWithStrata(configuration, profile);
   return renderDialog({
@@ -1375,5 +1420,6 @@ function renderStrataDialog(
     initialProfileId: "strata",
     model,
     onSubmit,
+    ...props,
   });
 }
