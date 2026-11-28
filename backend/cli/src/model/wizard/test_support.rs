@@ -44,6 +44,10 @@ pub(super) struct FakeSite {
     pub(super) preview: PreviewLocalModelDeploymentResponse,
     pub(super) estimate: EstimateLocalModelResourcesResponse,
 
+    /// Adjusts the fixed estimate to the request it answers, as the server's sizing would.
+    pub(super) answer:
+        fn(&EstimateLocalModelResourcesRequest, &mut EstimateLocalModelResourcesResponse),
+
     /// Failures the next creations return, in order, before any succeeds.
     pub(super) create_failures: Mutex<VecDeque<Status>>,
     requests: Mutex<Requests>,
@@ -67,7 +71,7 @@ impl FakeSite {
             ids.iter()
                 .map(|id| ModelProfile {
                     profile_id: (*id).to_owned(),
-                    configuration_id: "gguf".to_owned(),
+                    configuration_ids: vec!["gguf".to_owned()],
                     ..ModelProfile::default()
                 })
                 .collect()
@@ -123,10 +127,9 @@ impl FakeSite {
                 status: ModelCompatibilityStatus::Runs.into(),
                 memory_fit: MemoryFit::Fits.into(),
                 free_memory_fit: fit.into(),
-                largest_context_tokens_per_request: Some(49152),
+                all_at_once_context_tokens_per_request: Some(49152),
                 starting_total_context_tokens: Some(131_072),
-                starting_total_context_source: StartingTotalContextSource::PerRequestTimesParallel
-                    .into(),
+                starting_total_context_source: StartingTotalContextSource::DerivedTotal.into(),
                 ..ModelProfileCompatibility::default()
             }
         };
@@ -169,6 +172,7 @@ impl FakeSite {
             targets: vec![configured(&gpu1(), "gpu1"), configured(&gpu2(), "gpu2")],
             preview: preview(),
             estimate: estimate(),
+            answer: |_, _| {},
             create_failures: Mutex::new(VecDeque::new()),
             requests: Mutex::new(Requests::default()),
         }
@@ -233,8 +237,10 @@ impl DeploySite for FakeSite {
         &self,
         request: EstimateLocalModelResourcesRequest,
     ) -> BoxFuture<'_, Result<EstimateLocalModelResourcesResponse, Status>> {
+        let mut estimate = self.estimate.clone();
+        (self.answer)(&request, &mut estimate);
         self.lock().estimates.push(request);
-        Box::pin(async move { Ok(self.estimate.clone()) })
+        Box::pin(async move { Ok(estimate) })
     }
 
     fn create(
@@ -418,7 +424,6 @@ fn estimate() -> EstimateLocalModelResourcesResponse {
             free_memory_fit: MemoryFit::Fits.into(),
             ..PlacementPreview::default()
         }),
-        largest_context_tokens_per_request: Some(49152),
         ..EstimateLocalModelResourcesResponse::default()
     }
 }

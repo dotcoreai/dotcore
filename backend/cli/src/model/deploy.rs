@@ -24,13 +24,13 @@ use dotcore_proto::dotcore::{
 use serde::Serialize;
 
 use super::{
+    context::rejected,
     document,
     memory::memory_block,
     payload::{ModelPayload, PayloadError},
     selection::{Choices, Selection, select},
     site::DeploySite,
     template::{ChoiceArgs, estimate, starting_payload},
-    view::ParameterView,
     wizard::{self, WizardDefaults},
 };
 use crate::{
@@ -321,12 +321,6 @@ fn report_dry_run(
     payload.node = Some(selection.placement.site_node_id.clone());
     payload.target = Some(selection.placement.execution_target_id.clone());
     payload.normalize(&selection.schema());
-    let parallel_requests = ParameterView::new(
-        &selection.model,
-        &selection.snapshot,
-        selection.compatibility.as_ref(),
-    )
-    .parallel_requests(&payload.parameters);
     let derived = estimate
         .hardware_class_estimates
         .iter()
@@ -339,10 +333,7 @@ fn report_dry_run(
         .iter()
         .map(|advisory| advisory.as_str_name().to_owned())
         .collect::<Vec<_>>();
-    let rejection = estimate
-        .hardware_class_estimates
-        .iter()
-        .find_map(|entry| entry.launch_rejection.clone());
+    let rejection = rejected(&estimate);
 
     if format == OutputFormat::Yaml {
         write_yaml(&DryRunDocument {
@@ -355,12 +346,11 @@ fn report_dry_run(
         present(&dry_run_messages(
             selection,
             &estimate,
-            parallel_requests,
             &advisories_words(selection),
         ))?;
     }
     match rejection {
-        Some(reason) => anyhow::bail!("a launch would reject these values: {reason}"),
+        Some(rejected) => anyhow::bail!("a launch would reject these values: {}", rejected.text),
         None => Ok(()),
     }
 }
@@ -368,7 +358,6 @@ fn report_dry_run(
 fn dry_run_messages(
     selection: &Selection,
     estimate: &EstimateLocalModelResourcesResponse,
-    parallel_requests: Option<u64>,
     advisories: &[&str],
 ) -> Vec<Message> {
     use dotcore_proto::dotcore::deployment::v1::MemoryFit;
@@ -389,7 +378,7 @@ fn dry_run_messages(
         Some(MemoryFit::Exceeds) => Message::Warning(format!("{place} exceeds the free memory")),
         _ => Message::Info(format!("{place}: fit unknown")),
     }];
-    messages.extend(memory_block(estimate, parallel_requests));
+    messages.extend(memory_block(estimate));
     messages.extend(
         advisories
             .iter()

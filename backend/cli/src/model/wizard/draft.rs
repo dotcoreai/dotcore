@@ -3,16 +3,18 @@
 //!
 //! It turns a step's parameters into form fields and the operator's typed values back into the
 //! payload, checking only each value's type, as a payload file would be. A value equal to its
-//! starting one sets nothing, the total context follows context per request and parallel requests
-//! until set, and the route follows the name until edited. Every fit it shows comes from the
+//! starting one sets nothing, the total context follows the server's derived total until set, and
+//! the route follows the name until edited. Every fit, bound and warning it shows comes from the
 //! estimate.
 
 use dotcore_proto::dotcore::model::v1::{
-    EstimateLocalModelResourcesRequest, EstimateLocalModelResourcesResponse,
+    EstimateLocalModelResourcesRequest, EstimateLocalModelResourcesResponse, LaunchRejectionReason,
+    StartingTotalContextSource,
 };
 
 use super::{
     super::{
+        context::{bound_text, overcommit_warning, rejected, unused_total},
         payload::ModelPayload,
         selection::Selection,
         template::{estimate_request, fit_hints, starting_payload},
@@ -36,8 +38,15 @@ pub(super) struct Draft {
     pub(super) view: ParameterView,
     pub(super) payload: ModelPayload,
 
-    /// Whether the total context follows context per request and parallel requests.
+    /// Whether the total context follows the server's derived total.
     pub(super) total_follows: bool,
+
+    /// The total the shown estimate carries while it follows, when the derived total is above
+    /// the largest that fits and so capped there.
+    following: Option<u64>,
+
+    /// Whether the set total context was raised so one request fits.
+    raised: bool,
 
     /// Whether the name was typed rather than taken from the model.
     pub(super) name_edited: bool,
@@ -50,6 +59,16 @@ pub(super) struct Draft {
 
     /// Recent estimates, newest last, so values seen before need no new call.
     estimates: Vec<Estimate>,
+}
+
+/// What the shown estimate still needs.
+#[derive(Debug, PartialEq)]
+pub(super) enum Settled {
+    /// The estimate answering the values as they stand is shown.
+    Shown,
+
+    /// The server must answer this request first.
+    Wanted(EstimateLocalModelResourcesRequest),
 }
 
 /// One estimate and the request it answered.
@@ -81,6 +100,8 @@ impl Draft {
             payload: ModelPayload::default(),
             selection,
             total_follows: true,
+            following: None,
+            raised: false,
             name_edited: defaults.name.is_some(),
             route_follows: defaults.route.is_none(),
             estimate: None,
@@ -123,44 +144,93 @@ impl Draft {
             &self.selection.snapshot,
             self.selection.compatibility.as_ref(),
         );
-        let total = self.parameter(TOTAL_CONTEXT);
-        let capped = total
-            .filter(|total| !total.follows)
-            .and_then(|total| total.starting.clone());
-        self.total_follows = total.is_none_or(|total| total.follows);
-        // A total context the server capped below what the others make stays at the cap.
-        if let Some(starting) = capped {
-            self.payload
-                .parameters
-                .entry(TOTAL_CONTEXT.to_owned())
-                .or_insert(PlainValue::Text(starting));
-            self.payload.normalize(&self.selection.schema());
-        }
-        if self.payload.parameters.contains_key(TOTAL_CONTEXT) {
-            self.total_follows = false;
-        }
+        self.total_follows =
+            self.total_can_follow() && !self.payload.parameters.contains_key(TOTAL_CONTEXT);
+        (self.following, self.raised) = (None, false);
         self.estimate = None;
         Ok(())
     }
 
-    /// The request estimating the values as they stand.
+    /// The request estimating the values as they stand, without the total while it follows.
     pub(super) fn request(&self) -> anyhow::Result<EstimateLocalModelResourcesRequest> {
         Ok(estimate_request(&self.selection, &self.payload)?)
     }
 
+    /// Shows the kept estimate answering the values as they stand, or names the request still
+    /// needed. While the total follows, the values are estimated without it first; when the
+    /// derived total is above the largest that fits, they are estimated again with the total at
+    /// that fit, as the console caps it.
+    pub(super) fn settle(&mut self) -> anyhow::Result<Settled> {
+        let request = self.request()?;
+        let Some((_, answer)) = self.kept(&request) else {
+            return Ok(Settled::Wanted(request));
+        };
+        let capped = if self.total_follows {
+            capped_total(answer)
+        } else {
+            None
+        };
+        let shown = match capped {
+            Some(total) => estimate_request(&self.selection, &self.with_total(total))?,
+            None => request,
+        };
+        match self.kept(&shown).cloned() {
+            Some(estimate) => {
+                self.following = capped;
+                self.estimate = Some(estimate);
+                Ok(Settled::Shown)
+            }
+            None => Ok(Settled::Wanted(shown)),
+        }
+    }
+
+    /// Raises a set total context to the context per request when the shown estimate says one
+    /// request can't use that much of it, and tells whether it did.
+    pub(super) fn raise_total(&mut self) -> bool {
+        let Some((_, estimate)) = &self.estimate else {
+            return false;
+        };
+        let raised = estimate
+            .hardware_class_estimates
+            .iter()
+            .filter_map(|entry| entry.launch_rejection.as_ref())
+            .find(|rejection| {
+                rejection.parameter_id == CONTEXT_PER_REQUEST
+                    && rejection.reason() == LaunchRejectionReason::AboveTotalContext
+            })
+            .map(|rejection| rejection.value);
+        // Raising only to a new value keeps a rejection that stands from raising it again.
+        let current = self.payload.parameters.get(TOTAL_CONTEXT);
+        match raised {
+            Some(total) if !self.total_follows && current != Some(&PlainValue::Number(total)) => {
+                self.payload
+                    .parameters
+                    .insert(TOTAL_CONTEXT.to_owned(), PlainValue::Number(total));
+                self.raised = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The payload to deploy: the values set, with a following total capped as estimated.
+    pub(super) fn launch_payload(&self) -> ModelPayload {
+        match self.following {
+            Some(total) if self.total_follows => self.with_total(total),
+            _ => self.payload.clone(),
+        }
+    }
+
     /// A kept estimate answering `request`, if any.
-    pub(super) fn kept(&self, request: &EstimateLocalModelResourcesRequest) -> Option<&Estimate> {
+    fn kept(&self, request: &EstimateLocalModelResourcesRequest) -> Option<&Estimate> {
         self.estimates
             .iter()
             .rev()
             .find(|(kept, _)| kept == request)
     }
 
-    /// Keeps an estimate, showing it when it answers the values as they stand.
+    /// Keeps an estimate, so the values it answers need no new call.
     pub(super) fn keep(&mut self, estimate: Estimate) {
-        if self.request().is_ok_and(|request| request == estimate.0) {
-            self.estimate = Some(estimate.clone());
-        }
         self.estimates.retain(|(kept, _)| *kept != estimate.0);
         self.estimates.push(estimate);
         if self.estimates.len() > KEPT_ESTIMATES {
@@ -217,7 +287,10 @@ impl Draft {
                     match answer(&parameter, field.value.trim()) {
                         Ok(value) => {
                             if key == TOTAL_CONTEXT {
-                                self.total_follows = value.is_none() && parameter.follows;
+                                self.total_follows = value.is_none() && self.total_can_follow();
+                                if value.as_ref() != self.payload.parameters.get(TOTAL_CONTEXT) {
+                                    self.raised = false;
+                                }
                             }
                             self.record(&parameter, value);
                         }
@@ -267,17 +340,77 @@ impl Draft {
                         continue;
                     };
                     field.hint = self.hint(key);
-                    if key == TOTAL_CONTEXT && parameter.follows {
+                    let estimate = self.estimate.as_ref().map(|(_, estimate)| estimate);
+                    let accepts = estimate
+                        .and_then(|estimate| bound_text(estimate, key))
+                        .unwrap_or_else(|| parameter.accepts.clone());
+                    field.accepts = if key == TOTAL_CONTEXT {
+                        self.total_accepts(field, accepts)
+                    } else {
+                        accepts
+                    };
+                    if key == TOTAL_CONTEXT && self.total_can_follow() {
                         field.placeholder = self.following_total();
-                        field.accepts = if field.value.is_empty() {
-                            "follows the two above".to_owned()
-                        } else {
-                            format!("{} · empty follows", parameter.accepts)
-                        };
                     }
+                    // A value of the wrong type, else a launch's rejection, shows on its field,
+                    // so finishing the step stops there.
+                    field.error = answer(parameter, field.value.trim()).err().or_else(|| {
+                        estimate
+                            .and_then(rejected)
+                            .filter(|rejected| rejected.parameter_id == *key)
+                            .map(|rejected| rejected.text)
+                    });
                 }
             }
         }
+    }
+
+    /// What total context accepts: its bound, and whether it follows, was raised, is
+    /// overcommitted or is more than the engine can use. A raised total shows its new value.
+    fn total_accepts(&self, field: &mut FormField, bound: String) -> String {
+        let estimate = self.estimate.as_ref().map(|(_, estimate)| estimate);
+        let mut words = Vec::new();
+        if self.raised {
+            if let Some(total) = self.payload.parameters.get(TOTAL_CONTEXT) {
+                field.value = plain_text(total);
+            }
+            words.push("raised to fit".to_owned());
+        }
+        if self.total_follows {
+            words.push("follows the other two".to_owned());
+        }
+        if estimate.and_then(overcommit_warning).is_some() {
+            words.push("overcommitted".to_owned());
+        }
+        let total = self
+            .payload
+            .parameters
+            .get(TOTAL_CONTEXT)
+            .and_then(|value| plain_text(value).parse().ok());
+        words.extend(estimate.and_then(|estimate| unused_total(estimate, total)));
+        words.push(bound);
+        if !self.total_follows && self.total_can_follow() {
+            words.push("empty follows".to_owned());
+        }
+        words.join(" · ")
+    }
+
+    /// Whether the total context can follow the others: unless the sizing scenario chose it, a
+    /// starting total capped at the largest fit follows too, capped again by each estimate.
+    fn total_can_follow(&self) -> bool {
+        let scenario_total = self.selection.compatibility.as_ref().is_some_and(|entry| {
+            entry.starting_total_context_source() == StartingTotalContextSource::ScenarioTotal
+        });
+        self.parameter(TOTAL_CONTEXT).is_some() && !scenario_total
+    }
+
+    /// The payload with the total context set to `total`.
+    fn with_total(&self, total: u64) -> ModelPayload {
+        let mut payload = self.payload.clone();
+        payload
+            .parameters
+            .insert(TOTAL_CONTEXT.to_owned(), PlainValue::Number(total));
+        payload
     }
 
     /// One step's answers on one line, for its summary.
@@ -337,12 +470,7 @@ impl Draft {
         !self.capability_keys(defaults).is_empty()
     }
 
-    /// The requests the estimate's per-request fit counts.
-    pub(super) fn parallel_requests(&self) -> Option<u64> {
-        self.view.parallel_requests(&self.payload.parameters)
-    }
-
-    /// The context per request, parallel requests and total context on one line.
+    /// The total context, parallel requests and context per request on one line.
     fn context_summary(&self) -> String {
         let value = |key: &str| {
             self.parameter(key).and_then(|parameter| {
@@ -354,9 +482,9 @@ impl Draft {
             })
         };
         [
-            (CONTEXT_PER_REQUEST, "per request"),
-            (PARALLEL_REQUESTS, "parallel"),
             (TOTAL_CONTEXT, "total"),
+            (PARALLEL_REQUESTS, "parallel"),
+            (CONTEXT_PER_REQUEST, "per request"),
         ]
         .into_iter()
         .filter_map(|(key, words)| {
@@ -473,17 +601,15 @@ impl Draft {
         }
     }
 
-    /// The total context while it follows: the value the server derived in the latest estimate,
-    /// else its starting value.
+    /// The total context while it follows, or once cleared: the capped total the shown estimate
+    /// carries, else the server's derived total capped at the largest fit, else the starting value.
     fn following_total(&self) -> Option<String> {
-        self.estimate
-            .iter()
-            .flat_map(|(_, estimate)| &estimate.hardware_class_estimates)
-            .flat_map(|entry| entry.derived_engine_parameter_values.iter())
-            .flat_map(|values| &values.values)
-            .find(|value| value.parameter_id == TOTAL_CONTEXT)
-            .and_then(|value| value.value.as_ref())
-            .map(dotcore_catalog::typed_parameters::canonical_text)
+        self.following
+            .or_else(|| {
+                let (_, estimate) = self.estimate.as_ref()?;
+                capped_total(estimate).or(estimate.derived_total_context_tokens)
+            })
+            .map(|total| total.to_string())
             .or_else(|| {
                 self.parameter(TOTAL_CONTEXT)
                     .and_then(|parameter| parameter.starting.clone())
@@ -493,7 +619,7 @@ impl Draft {
     /// What the latest estimate says fits a parameter.
     fn hint(&self, key: &str) -> Option<FieldHint> {
         let (_, estimate) = self.estimate.as_ref()?;
-        fit_hints(estimate, self.parallel_requests()).remove(key)
+        fit_hints(estimate).remove(key)
     }
 
     fn capabilities(&self) -> impl Iterator<Item = &ViewParameter> {
@@ -511,10 +637,10 @@ impl Draft {
             .collect()
     }
 
-    /// Parallel requests, context per request and total context, then the other basic engine
-    /// parameters in schema order.
+    /// Total context, parallel requests and context per request, as the console asks them, then
+    /// the other basic engine parameters in schema order.
     fn context_keys(&self, defaults: &WizardDefaults) -> Vec<FieldKey> {
-        let context = [PARALLEL_REQUESTS, CONTEXT_PER_REQUEST, TOTAL_CONTEXT]
+        let context = [TOTAL_CONTEXT, PARALLEL_REQUESTS, CONTEXT_PER_REQUEST]
             .into_iter()
             .filter_map(|key| self.parameter(key));
         let others = self.view.parameters.iter().filter(|parameter| {
@@ -532,6 +658,18 @@ impl Draft {
             .parameters
             .iter()
             .find(|parameter| parameter.key == key)
+    }
+}
+
+/// The total a following total is capped at: the total context bound, such as the largest that
+/// fits, when the derived total is above it.
+fn capped_total(estimate: &EstimateLocalModelResourcesResponse) -> Option<u64> {
+    match (
+        estimate.derived_total_context_tokens,
+        estimate.total_context_bound.as_ref(),
+    ) {
+        (Some(derived), Some(bound)) if derived > bound.tokens => Some(bound.tokens),
+        _ => None,
     }
 }
 

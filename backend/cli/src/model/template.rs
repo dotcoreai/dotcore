@@ -17,10 +17,11 @@ use dotcore_proto::dotcore::{
 };
 
 use super::{
+    context,
     payload::{ModelPayload, PayloadError},
     selection::{Choices, Selection, select},
     site::DeploySite,
-    view::{CONTEXT_PER_REQUEST, ParameterView, TOTAL_CONTEXT, ViewParameter},
+    view::{ParameterView, ViewParameter},
 };
 use crate::{
     deploy::{PlainValue, Setting, ValueKind},
@@ -140,7 +141,7 @@ fn render(
         &selection.snapshot,
         selection.compatibility.as_ref(),
     );
-    let hints = fit_hints(estimate, view.parallel_requests(&payload.parameters));
+    let hints = fit_hints(estimate);
     let mut lines = vec![format!(
         "# {} · {} on {} {} · {}",
         selection.model.display_name,
@@ -153,9 +154,16 @@ fn render(
         estimate
             .hardware_class_estimates
             .iter()
-            .filter_map(|entry| entry.launch_rejection.as_deref())
-            .map(|reason| format!("# A launch would reject these values: {reason}")),
+            .filter_map(|entry| entry.launch_rejection.as_ref())
+            .map(|rejection| {
+                format!(
+                    "# A launch would reject these values: {}",
+                    context::rejection(rejection).text
+                )
+            }),
     );
+
+    lines.extend(context::overcommit_warning(estimate).map(|warning| format!("# {warning}")));
 
     lines.push(format!("model: {}", payload.model));
     for (key, value) in [
@@ -182,12 +190,19 @@ fn render(
     let entries = engine
         .iter()
         .map(|parameter| {
+            let notes = context::bound(estimate, &parameter.key)
+                .map(|(tokens, reason)| format!("Up to {tokens}, {reason}"))
+                .into_iter()
+                .chain(
+                    hints
+                        .get(parameter.key.as_str())
+                        .map(|hint| hint.text.clone()),
+                )
+                .collect::<Vec<_>>();
             entry(
                 parameter,
                 payload.parameters.get(&parameter.key),
-                hints
-                    .get(parameter.key.as_str())
-                    .map(|hint| hint.text.as_str()),
+                &notes,
                 "  ",
             )
         })
@@ -204,7 +219,7 @@ fn render(
             .options
             .get(option)
             .and_then(|values| values.get(name));
-        let entry = entry(parameter, set, None, "    ");
+        let entry = entry(parameter, set, &[], "    ");
         match groups.last_mut() {
             Some((last, _, entries)) if *last == option => entries.push(entry),
             _ => groups.push((option, parameter.summary.as_str(), vec![entry])),
@@ -250,7 +265,7 @@ struct Entry {
 fn entry(
     parameter: &ViewParameter,
     set: Option<&PlainValue>,
-    hint: Option<&str>,
+    notes: &[String],
     indent: &str,
 ) -> Entry {
     let mut comment = format!("{indent}# {}.", parameter.name);
@@ -264,9 +279,9 @@ fn entry(
     if parameter.follows && set.is_none() {
         comment.push_str(". Follows context per request and parallel requests unless set");
     }
-    if let Some(hint) = hint {
+    for note in notes {
         comment.push_str(". ");
-        comment.push_str(hint);
+        comment.push_str(note);
     }
     if parameter.advanced && set.is_none() {
         comment.push_str(". Advanced");
@@ -313,13 +328,12 @@ fn section(lines: &mut Vec<String>, key: &str, entries: Vec<Entry>) {
 /// suggests and the words the template, the dry run and the guided deploy show.
 pub(super) fn fit_hints(
     estimate: &EstimateLocalModelResourcesResponse,
-    parallel_requests: Option<u64>,
 ) -> BTreeMap<&str, FieldHint> {
     let hint = |words: String, value: String| FieldHint {
         text: format!("{words}: {value}"),
         value,
     };
-    let mut hints: BTreeMap<&str, FieldHint> = estimate
+    estimate
         .memory_parameter_fits
         .iter()
         .map(|fit| {
@@ -328,33 +342,7 @@ pub(super) fn fit_hints(
                 hint("Largest fit".to_owned(), fit.largest_fit.to_string()),
             )
         })
-        .collect();
-    if let Some(tokens) = estimate.largest_context_tokens_per_request {
-        // The estimate's per-request value is the one every parallel request reaches at once,
-        // not the most one request may use, so the hint says so.
-        hints.insert(
-            CONTEXT_PER_REQUEST,
-            hint(
-                format!("Fits {}", all_at_once(parallel_requests)),
-                tokens.to_string(),
-            ),
-        );
-    }
-    if let Some(tokens) = estimate.largest_total_context_tokens {
-        hints.insert(
-            TOTAL_CONTEXT,
-            hint("Largest fit".to_owned(), tokens.to_string()),
-        );
-    }
-    hints
-}
-
-/// The words for every parallel request running at once, naming their count when it is known.
-pub(super) fn all_at_once(parallel_requests: Option<u64>) -> String {
-    match parallel_requests {
-        Some(count) => format!("all {count} at once"),
-        None => "all requests at once".to_owned(),
-    }
+        .collect()
 }
 
 fn fit_words(estimate: &EstimateLocalModelResourcesResponse) -> &'static str {

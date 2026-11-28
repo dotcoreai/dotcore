@@ -19,15 +19,16 @@ use dotcore_proto::dotcore::{
     },
     deployment::v1::{ExactPlacement, MemoryFit},
     model::v1::{
+        ContextBound, ContextBoundReason, ContextOvercommit, ContextOvercommitConsequence,
         CreateLocalModelDeploymentRequest, CreateModelDeploymentRequest, DirectRouteExposure,
         EstimateLocalModelResourcesRequest, EstimateLocalModelResourcesResponse,
-        HardwareClassResourceEstimate, HiddenDeploymentExposure,
-        ListModelProfileCompatibilityRequest, ListModelProfileCompatibilityResponse,
-        LocalModelDeploymentConfiguration, ModelCompatibilityStatus, ModelDeploymentExposure,
-        ModelProfileCompatibility, PreviewLocalModelDeploymentRequest,
-        PreviewLocalModelDeploymentResponse, ResolvedLocalModelDeploymentSnapshot,
-        ResolvedModelOption, StartingTotalContextSource, TargetCompatibility,
-        create_model_deployment_request, model_deployment_exposure,
+        HardwareClassResourceEstimate, HiddenDeploymentExposure, LaunchRejection,
+        LaunchRejectionReason, ListModelProfileCompatibilityRequest,
+        ListModelProfileCompatibilityResponse, LocalModelDeploymentConfiguration,
+        ModelCompatibilityStatus, ModelDeploymentExposure, ModelProfileCompatibility,
+        PreviewLocalModelDeploymentRequest, PreviewLocalModelDeploymentResponse,
+        ResolvedLocalModelDeploymentSnapshot, ResolvedModelOption, StartingTotalContextSource,
+        TargetCompatibility, create_model_deployment_request, model_deployment_exposure,
     },
 };
 use serde_json::json;
@@ -77,8 +78,8 @@ fn catalog_of_one_model_narrows_the_compatibility_read_and_prints_yaml() {
                 "modelId": "qwen3-8-27b",
                 "displayName": "Qwen 3.8 27B",
                 "profiles": [
-                    {"profileId": "balanced", "configurationId": "gguf"},
-                    {"profileId": "long-context", "configurationId": "gguf"},
+                    {"profileId": "balanced", "configurationIds": ["gguf"]},
+                    {"profileId": "long-context", "configurationIds": ["gguf"]},
                 ],
             }],
             "compatibility": {
@@ -147,11 +148,11 @@ fn template_writes_the_starting_payload_with_guidance_comments() {
          name: \"Qwen 3.8 27B\"\n\
          route: qwen3-8-27b  # null keeps it hidden\n\
          parameters:\n  \
-         # Context per request. What context per request does. 4096-262144 tokens. Fits all 4 at once: 49152\n  \
+         # Context per request. What context per request does. 4096-262144 tokens\n  \
          context-per-request: 32768\n  \
          # Parallel requests. What parallel requests does. 1-64\n  \
          parallel-requests: 4\n  \
-         # Total context. What total context does. 4096 or more tokens. Follows context per request and parallel requests unless set. Largest fit: 196608\n  \
+         # Total context. What total context does. 4096 or more tokens. Follows context per request and parallel requests unless set. Up to 196608, the largest that fits\n  \
          # total-context: 131072\n  \
          # Flash attention. What flash attention does. true or false. Advanced\n  \
          # flash-attention: true\n  \
@@ -219,7 +220,7 @@ fn template_overrides_write_their_values_and_are_estimated() {
     );
     assert!(
         stdout.contains(
-            "  # Context per request. What context per request does. 4096-262144 tokens. Fits all 2 at once: 49152\n"
+            "  # Context per request. What context per request does. 4096-262144 tokens\n"
         ),
         "{stdout}"
     );
@@ -408,11 +409,11 @@ fn deploy_on_a_line_terminal_asks_each_field_and_creates_what_was_reviewed() {
             Step::Send(b"\n"),
             Step::Wait("KV cache Precision"),
             Step::Send(b"2\n"),
+            Step::Wait("Total context (follows the other two"),
+            Step::Send(b"\n"),
             Step::Wait("Parallel requests (1-64) [4]:"),
             Step::Send(b"2\n"),
             Step::Wait("Context per request (4096-262144 tokens) [32768]:"),
-            Step::Send(b"\n"),
-            Step::Wait("Total context (follows the two above) [131072]:"),
             Step::Send(b"\n"),
             Step::Wait("Name [Qwen 3.8 27B]:"),
             Step::Send(b"\n"),
@@ -450,8 +451,7 @@ fn deploy_on_a_line_terminal_asks_each_field_and_creates_what_was_reviewed() {
         "OK Model & machine: Qwen 3.8 27B · balanced on gb10-host Simulated models",
         "OK Capabilities: KV cache Precision q8_0",
         "OK Memory: fits now",
-        "Fits all 2 at once: 49152",
-        "OK Context: 32768 per request · 2 parallel · 131072 total",
+        "OK Context: 131072 total · 2 parallel · 32768 per request",
     ] {
         assert!(
             run.session().lines().any(|line| line.trim() == expected),
@@ -509,9 +509,9 @@ fn deploy_on_a_rich_terminal_shows_forms_and_leaves_one_line_per_step() {
             Step::Wait("KV cache Precision"),
             Step::Send(b"\x1b[C\r"),
             Step::Wait("Parallel requests"),
-            Step::Send(b"\x7f2"),
-            Step::Wait("Fits all 2 at once: 49152"),
-            Step::Send(b"\r"),
+            // Total context comes first; the arrow moves to parallel requests.
+            // Enter waits for the estimate of the typed value.
+            Step::Send(b"\x1b[B\x7f2\r"),
             Step::Wait("[ Deploy ]"),
             Step::Send(b"\r"),
         ])
@@ -532,7 +532,7 @@ fn deploy_on_a_rich_terminal_shows_forms_and_leaves_one_line_per_step() {
         [
             "OK Model & machine: Qwen 3.8 27B · balanced on gb10-host Simulated models",
             "OK Capabilities: KV cache Precision q8_0",
-            "OK Context: 32768 per request · 2 parallel · 131072 total",
+            "OK Context: 131072 total · 2 parallel · 32768 per request",
             "OK Review & deploy: Qwen 3.8 27B · route qwen-3.8-27b",
             "OK Memory on gb10-host Simulated models: fit unknown",
             "OK Deploying Qwen 3.8 27B (created-1)",
@@ -642,9 +642,8 @@ fn a_dry_run_reports_an_exceeding_fit_without_creating_and_exits_zero() {
     assert_eq!(
         text(&output.stdout),
         "! Qwen 3.8 27B (balanced) on gb10-host Simulated models exceeds the free memory\n  \
-         Context per request fitting all 4 at once  49152\n  \
-         Largest total context                      196608\n  \
-         Derived total-context                      131072\n"
+         Total context up to    196608, the largest that fits\n  \
+         Derived total-context  131072\n"
     );
     assert_eq!(manager.state().catalog.create_requests, []);
 }
@@ -682,8 +681,7 @@ fn a_dry_run_in_yaml_prints_the_resolved_payload_and_the_estimate() {
             "derived": [],
             "estimate": {
                 "placementPreview": {"freeMemoryFit": "MEMORY_FIT_FITS"},
-                "largestTotalContextTokens": "196608",
-                "largestContextTokensPerRequest": "49152",
+                "totalContextBound": {"tokens": "196608", "reason": "CONTEXT_BOUND_REASON_LARGEST_FIT"},
             },
             "advisories": [],
         })]
@@ -696,7 +694,12 @@ fn a_dry_run_fails_when_a_launch_would_reject_the_values() {
     let mut state = deploy_site();
     state.catalog.estimate.hardware_class_estimates = vec![HardwareClassResourceEstimate {
         hardware_class_id: "nvidia".to_owned(),
-        launch_rejection: Some("parallel requests above the engine's limit".to_owned()),
+        launch_rejection: Some(LaunchRejection {
+            parameter_id: "context-per-request".to_owned(),
+            reason: LaunchRejectionReason::AboveModelMaximum as i32,
+            value: 300_000,
+            limit: 262_144,
+        }),
         ..HardwareClassResourceEstimate::default()
     }];
     let manager = FakeManager::start(state);
@@ -706,9 +709,58 @@ fn a_dry_run_fails_when_a_launch_would_reject_the_values() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
         text(&output.stderr),
-        "a launch would reject these values: parallel requests above the engine's limit\n"
+        "a launch would reject these values: Context per request of 300000 tokens is above the model's maximum context of 262144 tokens; lower it\n"
     );
     assert_eq!(manager.state().catalog.create_requests, []);
+}
+
+#[test]
+fn template_and_dry_run_state_the_bounds_and_the_overcommit_the_server_answers() {
+    let mut state = deploy_site();
+    state.catalog.estimate.total_context_bound = Some(ContextBound {
+        tokens: 98_304,
+        reason: ContextBoundReason::LargestFit as i32,
+    });
+    state.catalog.estimate.context_per_request_bound = Some(ContextBound {
+        tokens: 262_144,
+        reason: ContextBoundReason::ModelMaximum as i32,
+    });
+    state.catalog.estimate.overcommit = Some(ContextOvercommit {
+        consequence: ContextOvercommitConsequence::RequestsRecomputed as i32,
+    });
+    let manager = FakeManager::start(state);
+
+    let template = run(&manager, &["template", "qwen"]);
+    let dry_run = run(&manager, &["deploy", "qwen", "--dry-run"]);
+
+    let comments = text(&template.stdout)
+        .lines()
+        .filter(|line| {
+            line.starts_with("# Overcommitted")
+                || line.starts_with("  # Context per request.")
+                || line.starts_with("  # Total context.")
+        })
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        comments,
+        [
+            "# Overcommitted: once the total context is full, requests are recomputed",
+            "  # Context per request. What context per request does. 4096-262144 tokens. Up to \
+             262144, the model's maximum",
+            "  # Total context. What total context does. 4096 or more tokens. Follows context per \
+             request and parallel requests unless set. Up to 98304, the largest that fits",
+        ]
+    );
+    assert_eq!(dry_run.status.code(), Some(0));
+    assert_eq!(
+        text(&dry_run.stdout),
+        "✔ Qwen 3.8 27B (balanced) on gb10-host Simulated models fits now
+  Total context up to        98304, the largest that fits
+  Context per request up to  262144, the model's maximum
+! Overcommitted: once the total context is full, requests are recomputed
+"
+    );
 }
 
 fn create_request(
@@ -771,8 +823,7 @@ fn deploy_site() -> FakeState {
     }];
     let balanced = &mut state.catalog.compatibility.entries[0];
     balanced.starting_total_context_tokens = Some(131_072);
-    balanced.starting_total_context_source =
-        StartingTotalContextSource::PerRequestTimesParallel.into();
+    balanced.starting_total_context_source = StartingTotalContextSource::DerivedTotal.into();
 
     let tokens = |minimum, maximum| {
         parameter_definition::ParameterType::UnsignedInteger(UnsignedIntegerParameterSchema {
@@ -873,8 +924,10 @@ fn deploy_site() -> FakeState {
             free_memory_fit: MemoryFit::Fits.into(),
             ..PlacementPreview::default()
         }),
-        largest_context_tokens_per_request: Some(49152),
-        largest_total_context_tokens: Some(196_608),
+        total_context_bound: Some(ContextBound {
+            tokens: 196_608,
+            reason: ContextBoundReason::LargestFit as i32,
+        }),
         ..EstimateLocalModelResourcesResponse::default()
     };
     state
@@ -914,7 +967,7 @@ fn catalog_site() -> FakeState {
             .into_iter()
             .map(|profile_id| ModelProfile {
                 profile_id: profile_id.to_owned(),
-                configuration_id: "gguf".to_owned(),
+                configuration_ids: vec!["gguf".to_owned()],
                 ..ModelProfile::default()
             })
             .collect(),

@@ -16,10 +16,8 @@ use dotcore_proto::dotcore::{
     },
 };
 
-use std::collections::BTreeMap;
-
 use super::payload::{engine_kind, option_kind};
-use crate::deploy::{PlainValue, ValueKind};
+use crate::deploy::ValueKind;
 
 /// The engine parameter one request may use as context, in tokens.
 pub(super) const CONTEXT_PER_REQUEST: &str = "context-per-request";
@@ -87,22 +85,6 @@ impl ParameterView {
         let mut parameters = engine_parameters(snapshot, compatibility);
         parameters.extend(option_parameters(model, snapshot));
         Self { parameters }
-    }
-
-    /// The parallel requests a deployment runs with: the value `set` gives, else the starting
-    /// value. None when neither is a number.
-    pub(super) fn parallel_requests(&self, set: &BTreeMap<String, PlainValue>) -> Option<u64> {
-        let text = match set.get(PARALLEL_REQUESTS) {
-            Some(PlainValue::Number(count)) => return Some(*count),
-            Some(PlainValue::Text(text)) => Some(text.as_str()),
-            Some(PlainValue::Boolean(_)) => None,
-            None => self
-                .parameters
-                .iter()
-                .find(|parameter| parameter.key == PARALLEL_REQUESTS)
-                .and_then(|parameter| parameter.starting.as_deref()),
-        };
-        text.and_then(|text| text.parse().ok())
     }
 }
 
@@ -390,39 +372,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn parallel_requests_come_from_the_set_value_else_the_starting_one() {
-        let view = ParameterView {
-            parameters: vec![parameter(
-                "parallel-requests",
-                "Parallel requests",
-                "1-64",
-                ValueKind::UnsignedInteger,
-                false,
-                Some("4"),
-            )],
-        };
-        let set = |value| BTreeMap::from([("parallel-requests".to_owned(), value)]);
-
-        assert_eq!(view.parallel_requests(&BTreeMap::new()), Some(4));
-        assert_eq!(view.parallel_requests(&set(PlainValue::Number(2))), Some(2));
-        assert_eq!(
-            view.parallel_requests(&set(PlainValue::Text("3".into()))),
-            Some(3)
-        );
-        assert_eq!(
-            view.parallel_requests(&set(PlainValue::Text("many".into()))),
-            None
-        );
-        assert_eq!(
-            ParameterView {
-                parameters: Vec::new()
-            }
-            .parallel_requests(&BTreeMap::new()),
-            None
-        );
-    }
-
     fn parameter(
         key: &str,
         name: &str,
@@ -582,8 +531,7 @@ mod tests {
         match capped {
             None => ModelProfileCompatibility {
                 starting_total_context_tokens: Some(131_072),
-                starting_total_context_source: StartingTotalContextSource::PerRequestTimesParallel
-                    .into(),
+                starting_total_context_source: StartingTotalContextSource::DerivedTotal.into(),
                 ..ModelProfileCompatibility::default()
             },
             Some((per_request, total)) => ModelProfileCompatibility {

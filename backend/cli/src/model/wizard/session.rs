@@ -1,9 +1,10 @@
 //! Keeps an open step's memory footer and hints current while the operator types.
 //!
-//! Each accepted edit becomes the server's estimate request for the values as they stand. A
-//! background worker asks the server for the newest request only, so typing is never held up and
-//! values typed past are skipped; answers seen before are reused without a call. The footer keeps
-//! the last answer, marked as updating, until the newer one lands.
+//! Each accepted edit becomes the server's estimate request for the values as they stand, and a
+//! capped following total a second one. A background worker asks the server for the newest request
+//! only, so typing is never held up and values typed past are skipped; answers seen before are
+//! reused without a call. The footer keeps the last answer, marked as updating, until the newer
+//! one lands.
 
 use std::sync::mpsc::{self, Receiver, RecvError, Sender, TryRecvError};
 
@@ -15,7 +16,7 @@ use tonic::Status;
 
 use super::{
     super::{memory::footer_lines, site::DeploySite},
-    draft::{Draft, FieldKey},
+    draft::{Draft, FieldKey, Settled},
 };
 use crate::terminal::{Footer, FormField, FormSession};
 
@@ -76,31 +77,32 @@ impl<'a> DraftSession<'a> {
             Ok(response) => {
                 self.draft.keep((request, response));
                 if wanted {
+                    self.wanted = None;
                     self.failure = None;
+                    self.settle();
                 }
             }
             Err(status) if wanted => {
+                self.wanted = None;
                 self.failure = Some(format!("Memory estimate failed: {}", status.message()));
             }
             Err(_) => {}
         }
-        if wanted {
-            self.wanted = None;
-        }
     }
-}
 
-impl FormSession for DraftSession<'_> {
-    fn edited(&mut self, fields: &mut [FormField]) {
-        if self.draft.take(&self.keys, fields) {
-            match self.draft.request() {
-                Ok(request) => match self.draft.kept(&request).cloned() {
-                    Some(kept) => {
-                        self.draft.estimate = Some(kept);
-                        self.wanted = None;
+    /// Shows the kept estimate of the values as they stand, or asks the worker for what it still
+    /// needs. A set total one request can't fit in is raised, then estimated again.
+    fn settle(&mut self) {
+        loop {
+            match self.draft.settle() {
+                Ok(Settled::Shown) => {
+                    self.wanted = None;
+                    if !self.draft.raise_total() {
+                        return;
                     }
-                    None if self.wanted.as_ref() == Some(&request) => {}
-                    None => {
+                }
+                Ok(Settled::Wanted(request)) => {
+                    if self.wanted.as_ref() != Some(&request) {
                         // A closed worker leaves nothing to wait for.
                         self.wanted = self
                             .estimator
@@ -109,9 +111,21 @@ impl FormSession for DraftSession<'_> {
                             .is_ok()
                             .then_some(request);
                     }
-                },
-                Err(error) => self.failure = Some(format!("{error:#}")),
+                    return;
+                }
+                Err(error) => {
+                    self.failure = Some(format!("{error:#}"));
+                    return;
+                }
             }
+        }
+    }
+}
+
+impl FormSession for DraftSession<'_> {
+    fn edited(&mut self, fields: &mut [FormField]) {
+        if self.draft.take(&self.keys, fields) {
+            self.settle();
         }
         self.draft.describe(&self.keys, fields);
     }
@@ -155,7 +169,7 @@ impl FormSession for DraftSession<'_> {
 /// The footer of the draft's shown estimate, with a failure under it, if any.
 pub(super) fn footer(draft: &Draft, failure: Option<&str>, updating: bool) -> Option<Footer> {
     let (_, estimate) = draft.estimate.as_ref()?;
-    let mut lines = footer_lines(estimate, draft.parallel_requests());
+    let mut lines = footer_lines(estimate);
     if let Some(failure) = failure {
         lines.push(crate::terminal::Message::Error(failure.to_owned()));
     }

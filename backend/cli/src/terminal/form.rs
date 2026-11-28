@@ -177,7 +177,8 @@ pub(super) fn settle(session: &mut dyn FormSession, fields: &mut [FormField]) {
     }
 }
 
-/// Asks one field with the prompt its kind takes, keeping its value when the answer is empty.
+/// Asks one field with the prompt its kind takes, keeping its value when the answer is empty and
+/// clearing a set value back to the one it takes while empty on a dash.
 fn ask_field(terminal: &mut dyn Terminal, field: &mut FormField) -> Result<(), PromptError> {
     if !field.summary.is_empty() {
         terminal.prompt_context(&Message::Hint(field.summary.clone()))?;
@@ -202,10 +203,19 @@ fn ask_field(terminal: &mut dyn Terminal, field: &mut FormField) -> Result<(), P
         return Ok(());
     }
 
-    let title = if field.accepts.is_empty() {
+    // An empty answer keeps the value, so a set value with one to fall back to is cleared by
+    // typing a dash instead.
+    let clears = !field.value.is_empty() && field.placeholder.is_some();
+    let accepts = match (field.accepts.as_str(), clears) {
+        ("", false) => String::new(),
+        ("", true) => "- clears".to_owned(),
+        (accepts, false) => accepts.to_owned(),
+        (accepts, true) => format!("{accepts}, - clears"),
+    };
+    let title = if accepts.is_empty() {
         field.label.clone()
     } else {
-        format!("{} ({})", field.label, field.accepts)
+        format!("{} ({accepts})", field.label)
     };
     if field.secret {
         let typed = terminal.secret(&InputPrompt::new(title))?;
@@ -220,7 +230,9 @@ fn ask_field(terminal: &mut dyn Terminal, field: &mut FormField) -> Result<(), P
         question = question.with_default(shown.to_owned());
     }
     let typed = terminal.input(&question)?;
-    if typed != field.effective() {
+    if clears && typed == "-" {
+        field.value.clear();
+    } else if typed != field.effective() {
         field.value = typed;
     }
     Ok(())

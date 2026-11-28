@@ -24,6 +24,7 @@ use tonic::Code;
 
 use super::{
     catalog::{SiteCatalog, best_fit, fit_label, reason_words},
+    context::rejected,
     deploy::{advisories_words, create_request, deployment_name},
     memory::{memory_block, memory_line, verdict},
     payload::ModelPayload,
@@ -36,7 +37,7 @@ use crate::{
     reference::{ReferenceKind, resolve},
     terminal::{FormAnswer, FormPrompt, Message, PromptError, SelectItem, SelectPrompt, Terminal},
 };
-use draft::Draft;
+use draft::{Draft, Settled};
 use session::{DraftSession, with_estimator};
 
 /// What the operator named on the command line, which the wizard takes without asking.
@@ -230,7 +231,8 @@ impl Wizard<'_> {
     /// Creates the deployment and leaves the review and memory lines, or keeps why the manager
     /// refused it for the review and returns none.
     async fn create(&mut self) -> anyhow::Result<Option<Deployed>> {
-        let request = create_request(&self.draft.selection, &self.draft.payload)?;
+        let payload = self.draft.launch_payload();
+        let request = create_request(&self.draft.selection, &payload)?;
         match self.site.create(request).await {
             Ok(deployment) => {
                 self.summarize(Step::Review)?;
@@ -244,7 +246,7 @@ impl Wizard<'_> {
                 }
                 Ok(Some(Deployed {
                     deployment,
-                    payload: self.draft.payload.clone(),
+                    payload,
                 }))
             }
             Err(status) if matches!(status.code(), Code::InvalidArgument | Code::AlreadyExists) => {
@@ -265,25 +267,23 @@ impl Wizard<'_> {
         }
     }
 
-    /// Has the server estimate the values as they stand unless it already did.
+    /// Has the server estimate the values as they stand unless it already did; a capped
+    /// following total takes a second estimate.
     async fn estimate(&mut self) -> anyhow::Result<()> {
-        let request = self.draft.request()?;
-        if let Some(kept) = self.draft.kept(&request).cloned() {
-            self.draft.estimate = Some(kept);
-            return Ok(());
+        while let Settled::Wanted(request) = self.draft.settle()? {
+            let response = self
+                .site
+                .estimate(request.clone())
+                .await
+                .map_err(call_failed(
+                    DeploymentGroup::Model,
+                    format!(
+                        "estimate the memory of {}",
+                        self.draft.selection.model.display_name
+                    ),
+                ))?;
+            self.draft.keep((request, response));
         }
-        let response = self
-            .site
-            .estimate(request.clone())
-            .await
-            .map_err(call_failed(
-                DeploymentGroup::Model,
-                format!(
-                    "estimate the memory of {}",
-                    self.draft.selection.model.display_name
-                ),
-            ))?;
-        self.draft.keep((request, response));
         Ok(())
     }
 
@@ -320,16 +320,13 @@ impl Wizard<'_> {
             return Vec::new();
         };
         let mut messages = vec![verdict(estimate)];
-        messages.extend(memory_block(estimate, self.draft.parallel_requests()));
-        messages.extend(
-            estimate
-                .hardware_class_estimates
-                .iter()
-                .filter_map(|entry| entry.launch_rejection.as_deref())
-                .map(|reason| {
-                    Message::Error(format!("A launch would reject these values: {reason}"))
-                }),
-        );
+        messages.extend(memory_block(estimate));
+        messages.extend(rejected(estimate).map(|rejected| {
+            Message::Error(format!(
+                "A launch would reject these values: {}",
+                rejected.text
+            ))
+        }));
         messages
     }
 
@@ -525,7 +522,7 @@ fn choose_profile<'a>(
                     item.with_unavailable_reason(reason_words(entry, &target.node_name))
                 }
                 Some(entry) => {
-                    item.with_description(match entry.largest_context_tokens_per_request {
+                    item.with_description(match entry.all_at_once_context_tokens_per_request {
                         Some(tokens) => format!(
                             "{} · fits up to {tokens} per request, all requests at once",
                             fit_label(entry)

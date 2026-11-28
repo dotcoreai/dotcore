@@ -1,8 +1,9 @@
 //! Whole-flow tests of the guided model deploy.
 //!
 //! Drive a scripted terminal through the forms against a fake site: the basic path, skipped
-//! steps, command-line answers, going back, a refused deployment, cancellation and a line
-//! terminal, and check that the payload it builds deploys the same way from a payload file.
+//! steps, command-line answers, going back, a refused deployment, cancellation, a line terminal
+//! and the server's context answers, and check that the payload it builds deploys the same way
+//! from a payload file.
 
 use dotcore_proto::dotcore::{
     catalog::v1::{
@@ -10,8 +11,10 @@ use dotcore_proto::dotcore::{
         model_option_parameter_value, parameter_value,
     },
     model::v1::{
+        ContextBound, ContextBoundReason, ContextOvercommit, ContextOvercommitConsequence,
         CreateLocalModelDeploymentRequest, CreateModelDeploymentRequest, DirectRouteExposure,
-        LocalModelDeploymentConfiguration, ModelDeploymentExposure,
+        EstimateLocalModelResourcesRequest, EstimateLocalModelResourcesResponse, LaunchRejection,
+        LaunchRejectionReason, LocalModelDeploymentConfiguration, ModelDeploymentExposure,
         create_model_deployment_request, model_deployment_exposure,
     },
 };
@@ -53,7 +56,7 @@ async fn the_basic_path_shows_each_step_as_a_form_and_deploys_what_was_reviewed(
             "✔ Model & machine: Qwen 3.8 27B · balanced on gpu1 CUDA",
             "✔ Capabilities: Vision enabled true",
             "✘ Parallel requests expects a whole number",
-            "✔ Context: 32768 per request · 2 parallel · 131072 total",
+            "✔ Context: 131072 total · 2 parallel · 32768 per request",
             "✔ Review & deploy: Qwen 3.8 27B · route qwen-3.8-27b",
             "✔ Memory on gpu1 CUDA: GPU 0 16.0 GiB of 24.0 GiB · fits",
         ],
@@ -68,8 +71,8 @@ async fn the_basic_path_shows_each_step_as_a_form_and_deploys_what_was_reviewed(
             "select Profile",
             "select Profile",
             "form Capabilities: Vision enabled",
-            "form Context: Parallel requests, Context per request, Total context, Batch size",
-            "form Context: Parallel requests, Context per request, Total context, Batch size",
+            "form Context: Total context, Parallel requests, Context per request, Batch size",
+            "form Context: Total context, Parallel requests, Context per request, Batch size",
             "form Review & deploy: Name, Route",
         ]
     );
@@ -111,9 +114,9 @@ async fn the_basic_path_shows_each_step_as_a_form_and_deploys_what_was_reviewed(
     assert_eq!(
         fields(context),
         [
+            "Total context = [131072] (follows the other two · 4096 or more tokens) What total context does.",
             "Parallel requests = [4] (1-64) What parallel requests does.",
-            "Context per request = [32768] (4096-262144 tokens) What context per request does. ⇥ Fits all 4 at once: 49152",
-            "Total context = [131072] (follows the two above) What total context does.",
+            "Context per request = [32768] (4096-262144 tokens) What context per request does.",
             "Batch size = [512] (1-8192 tokens) What batch size does.",
         ]
     );
@@ -134,7 +137,7 @@ async fn the_basic_path_shows_each_step_as_a_form_and_deploys_what_was_reviewed(
         [
             "  Runs on         gpu1 CUDA",
             "  Profile         balanced",
-            "  Context         32768 per request · 2 parallel · 131072 total",
+            "  Context         131072 total · 2 parallel · 32768 per request",
             "  Vision enabled  true",
             "  Batch size      1024",
         ]
@@ -142,8 +145,8 @@ async fn the_basic_path_shows_each_step_as_a_form_and_deploys_what_was_reviewed(
     assert_eq!(review.action.as_deref(), Some("Deploy"));
     assert_eq!(
         terminal.footers(),
-        [footer(4), footer(2)],
-        "the footer follows the parallel requests typed"
+        [footer()],
+        "the fake's estimate stays the same for the parallel requests typed"
     );
 
     let requests = site.requests();
@@ -184,7 +187,7 @@ async fn a_single_target_and_no_basic_option_skip_the_machine_and_capabilities()
         titles(&terminal),
         [
             "select Profile",
-            "form Context: Parallel requests, Context per request, Total context, Batch size",
+            "form Context: Total context, Parallel requests, Context per request, Batch size",
             "form Review & deploy: Name, Route",
         ]
     );
@@ -236,7 +239,7 @@ async fn command_line_choices_answer_their_fields_without_asking() {
     assert_eq!(
         titles(&terminal),
         [
-            "form Context: Context per request, Total context, Batch size",
+            "form Context: Total context, Context per request, Batch size",
             "form Review & deploy: ",
         ]
     );
@@ -278,15 +281,15 @@ async fn going_back_reopens_the_previous_step_with_its_values() {
         titles(&terminal)[8..],
         [
             "form Review & deploy: Name, Route",
-            "form Context: Parallel requests, Context per request, Total context, Batch size",
+            "form Context: Total context, Parallel requests, Context per request, Batch size",
             "form Capabilities: Vision enabled",
-            "form Context: Parallel requests, Context per request, Total context, Batch size",
+            "form Context: Total context, Parallel requests, Context per request, Batch size",
             "form Review & deploy: Name, Route",
         ]
     );
     assert_eq!(
         values(form(&terminal, 9)),
-        ["2", "", "", "1024"],
+        ["", "2", "", "1024"],
         "the context reopens with the values typed"
     );
     assert_eq!(values(form(&terminal, 10)), ["true"]);
@@ -331,7 +334,7 @@ async fn going_back_from_the_first_form_asks_the_model_and_machine_again() {
         titles(&terminal)[..3],
         [
             "select Profile",
-            "form Context: Parallel requests, Context per request, Total context, Batch size",
+            "form Context: Total context, Parallel requests, Context per request, Batch size",
             "select Profile",
         ]
     );
@@ -445,9 +448,9 @@ async fn a_line_terminal_asks_each_field_and_states_the_memory_twice() {
         titles(&terminal),
         [
             "select Profile",
+            "input Total context (follows the other two · 4096 or more tokens) [131072]",
             "input Parallel requests (1-64) [4]",
             "input Context per request (4096-262144 tokens) [32768]",
-            "input Total context (follows the two above) [131072]",
             "input Batch size (1-8192 tokens) [512]",
             "input Name [Qwen 3.8 27B]",
             "input Route (follows the name) [qwen-3.8-27b]",
@@ -464,20 +467,19 @@ async fn a_line_terminal_asks_each_field_and_states_the_memory_twice() {
         "Model & machine",
         "✔ Model & machine: Qwen 3.8 27B · balanced on gpu1 CUDA",
         "Context",
+        "What total context does.",
         "What parallel requests does.",
         "What context per request does.",
-        "Fits all 4 at once: 49152",
-        "What total context does.",
         "What batch size does.",
-        "✔ Context: 32768 per request · 4 parallel · 131072 total",
+        "✔ Context: 131072 total · 4 parallel · 32768 per request",
     ]);
-    expected.extend(memory(4));
+    expected.extend(memory());
     expected.push("Review & deploy".to_owned());
-    expected.extend(memory(4));
+    expected.extend(memory());
     expected.extend(lines(&[
         "  Runs on  gpu1 CUDA",
         "  Profile  balanced",
-        "  Context  32768 per request · 4 parallel · 131072 total",
+        "  Context  131072 total · 4 parallel · 32768 per request",
         "The name the console and dotc list the deployment by.",
         "The model name callers use.",
         "✔ Review & deploy: Qwen 3.8 27B · route qwen-3.8-27b",
@@ -533,6 +535,167 @@ fn basic_answers() -> Vec<ScriptedAnswer> {
     ]
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_following_total_above_the_largest_fit_is_capped_there_and_deployed_so() {
+    let mut site = FakeSite::one_machine();
+    site.answer = context_rule;
+    let mut terminal = ScriptedTerminal::interactive(accepting_answers());
+
+    run(&site, &mut terminal, named("qwen"))
+        .await
+        .expect("deployed");
+
+    assert_eq!(
+        fields(form(&terminal, 1))[0],
+        "Total context = [98304] (follows the other two · overcommitted · up to 98304 · the \
+         largest that fits) What total context does."
+    );
+    assert_eq!(
+        terminal.footers()[0].last().map(String::as_str),
+        Some("! Overcommitted: once the total context is full, active requests fail")
+    );
+    let requests = site.requests();
+    assert_eq!(
+        requests.estimates.iter().map(total).collect::<Vec<_>>(),
+        [None, Some(98_304)],
+        "the derived total, then the values with the total capped"
+    );
+    assert_eq!(created_total(&requests.creates), Some(98_304));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_total_follows_below_the_cap_unlinks_when_set_and_follows_again_when_cleared() {
+    let mut site = FakeSite::one_machine();
+    site.answer = context_rule;
+    let mut terminal = ScriptedTerminal::interactive([
+        ScriptedAnswer::SelectDefault,
+        next(&[
+            ("Parallel requests", "2"),
+            ("Total context", "50000"),
+            ("Total context", ""),
+        ]),
+        next(&[]),
+    ]);
+
+    run(&site, &mut terminal, named("qwen"))
+        .await
+        .expect("deployed");
+
+    let footers = terminal.footers();
+    assert_eq!(
+        footers[footers.len() - 2].last().map(String::as_str),
+        Some("! Overcommitted: once the total context is full, active requests fail"),
+        "a set total below the derived one is overcommitted"
+    );
+    assert_eq!(
+        footers[footers.len() - 1].last().map(String::as_str),
+        Some("✔ Memory: fits now"),
+        "cleared, it follows the derived total again"
+    );
+    let requests = site.requests();
+    assert_eq!(
+        requests.estimates.iter().map(total).collect::<Vec<_>>(),
+        [None, Some(98_304), None, Some(50_000)],
+        "the cleared total reuses the estimate it followed"
+    );
+    assert_eq!(created_total(&requests.creates), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_context_per_request_above_a_set_total_raises_the_total_to_fit() {
+    let mut site = FakeSite::one_machine();
+    site.answer = context_rule;
+    let mut terminal = ScriptedTerminal::interactive([
+        ScriptedAnswer::SelectDefault,
+        next(&[("Total context", "40000"), ("Context per request", "65536")]),
+        back(),
+        next(&[]),
+        next(&[]),
+    ]);
+
+    run(&site, &mut terminal, named("qwen"))
+        .await
+        .expect("deployed");
+
+    assert_eq!(
+        fields(form(&terminal, 3))[0],
+        "Total context = 65536[98304] (raised to fit · overcommitted · up to 98304 · the largest \
+         that fits · empty follows) What total context does."
+    );
+    assert_eq!(created_total(&site.requests().creates), Some(65_536));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_launch_rejection_keeps_the_step_open_on_the_field_it_names() {
+    let mut site = FakeSite::one_machine();
+    site.answer = context_rule;
+    let mut terminal = ScriptedTerminal::interactive([
+        ScriptedAnswer::SelectDefault,
+        next(&[("Context per request", "300000")]),
+        next(&[("Context per request", "")]),
+        next(&[]),
+    ]);
+
+    run(&site, &mut terminal, named("qwen"))
+        .await
+        .expect("deployed");
+
+    assert!(
+        terminal.lines().contains(
+            &"✘ Context per request of 300000 tokens is above the model's maximum context of \
+              262144 tokens; lower it"
+                .to_owned()
+        ),
+        "{:#?}",
+        terminal.lines()
+    );
+    assert_eq!(
+        titles(&terminal)[1..],
+        [
+            "form Context: Total context, Parallel requests, Context per request, Batch size",
+            "form Context: Total context, Parallel requests, Context per request, Batch size",
+            "form Review & deploy: Name, Route",
+        ],
+        "the step stays open until the value is fixed"
+    );
+    assert_eq!(site.requests().creates.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_line_terminal_clears_a_set_total_with_a_dash() {
+    let mut site = FakeSite::one_machine();
+    site.answer = context_rule;
+    let mut terminal = ScriptedTerminal::interactive([
+        ScriptedAnswer::SelectDefault,
+        ScriptedAnswer::Input("50000".to_owned()),
+        ScriptedAnswer::Input("2".to_owned()),
+        ScriptedAnswer::Input(String::new()),
+        ScriptedAnswer::Input(String::new()),
+        ScriptedAnswer::Input(String::new()),
+        ScriptedAnswer::Input(String::new()),
+        ScriptedAnswer::Select(1),
+        ScriptedAnswer::Input("-".to_owned()),
+        ScriptedAnswer::Input(String::new()),
+        ScriptedAnswer::Input(String::new()),
+        ScriptedAnswer::Input(String::new()),
+        ScriptedAnswer::Input(String::new()),
+        ScriptedAnswer::Input(String::new()),
+        ScriptedAnswer::SelectDefault,
+    ])
+    .without_live_footer();
+
+    run(&site, &mut terminal, named("qwen"))
+        .await
+        .expect("deployed");
+
+    assert_eq!(
+        titles(&terminal)[8],
+        "input Total context (overcommitted · up to 98304 · the largest that fits · empty \
+         follows, - clears) [50000]"
+    );
+    assert_eq!(created_total(&site.requests().creates), None);
+}
+
 /// The answers that keep every default on the one-machine site, then deploy.
 fn accepting_answers() -> Vec<ScriptedAnswer> {
     vec![ScriptedAnswer::SelectDefault, next(&[]), next(&[])]
@@ -561,23 +724,22 @@ fn named(model: &str) -> WizardDefaults {
     }
 }
 
-/// The footer of the fake estimate on gpu1, for `parallel` requests.
-fn footer(parallel: u64) -> Vec<String> {
+/// The footer of the fake estimate on gpu1.
+fn footer() -> Vec<String> {
     lines(&[
         "gpu1 CUDA",
         "  GPU 0  ██████▓▓▓▓▓▓▓▓▓▓░░░░░░│░░  16.0 GiB of 24.0 GiB · fits",
-        &format!("✔ Memory: fits now · Fits all {parallel} at once: 49152"),
+        "✔ Memory: fits now",
     ])
 }
 
-/// The memory block of the fake estimate, after its verdict, for `parallel` requests.
-fn memory(parallel: u64) -> Vec<String> {
+/// The memory block of the fake estimate, after its verdict.
+fn memory() -> Vec<String> {
     lines(&[
         "✔ Memory: fits now",
         "  GPU 0  ██████▓▓▓▓▓▓▓▓▓▓░░░░░░│░░  16.0 GiB of 24.0 GiB · fits",
         "  █ in use  ▓ this deployment  │ fit line",
-        &format!("  Context per request fitting all {parallel} at once  49152"),
-        "  Derived total-context                      131072",
+        "  Derived total-context  131072",
     ])
 }
 
@@ -718,4 +880,73 @@ fn create(
         }),
         model_deployment_name: Some(name.to_owned()),
     }
+}
+
+/// Sizes context as the server would for the tests of its answers: the derived total is context
+/// per request times parallel requests, at most 98304 fits, a set total below the derived one is
+/// overcommitted, and a launch rejects one request above the total or above 262144.
+fn context_rule(
+    request: &EstimateLocalModelResourcesRequest,
+    estimate: &mut EstimateLocalModelResourcesResponse,
+) {
+    let parallel = engine_value(request, "parallel-requests").unwrap_or(4);
+    let per_request = engine_value(request, "context-per-request").unwrap_or(32_768);
+    let derived = parallel * per_request;
+    estimate.derived_total_context_tokens = Some(derived);
+    estimate.total_context_bound = Some(ContextBound {
+        tokens: 98_304,
+        reason: ContextBoundReason::LargestFit.into(),
+    });
+    let rejection = |reason: LaunchRejectionReason, limit| LaunchRejection {
+        parameter_id: "context-per-request".to_owned(),
+        reason: reason.into(),
+        value: per_request,
+        limit,
+    };
+    let total = engine_value(request, "total-context");
+    estimate.hardware_class_estimates[0].launch_rejection = if per_request > 262_144 {
+        Some(rejection(LaunchRejectionReason::AboveModelMaximum, 262_144))
+    } else {
+        total
+            .filter(|total| per_request > *total)
+            .map(|total| rejection(LaunchRejectionReason::AboveTotalContext, total))
+    };
+    if total.is_some_and(|total| total < derived) {
+        estimate.overcommit = Some(ContextOvercommit {
+            consequence: ContextOvercommitConsequence::ActiveRequestsFail.into(),
+        });
+    }
+}
+
+/// The total context an estimate request sets, if any.
+fn total(request: &EstimateLocalModelResourcesRequest) -> Option<u64> {
+    engine_value(request, "total-context")
+}
+
+fn engine_value(request: &EstimateLocalModelResourcesRequest, id: &str) -> Option<u64> {
+    unsigned(request.configuration.as_ref()?, id)
+}
+
+/// The total context the one created deployment sets, if any.
+fn created_total(creates: &[CreateModelDeploymentRequest]) -> Option<u64> {
+    let [create] = creates else {
+        panic!("one deployment created, not {}", creates.len());
+    };
+    let Some(create_model_deployment_request::Source::Local(local)) = &create.source else {
+        panic!("a local deployment");
+    };
+    unsigned(local.configuration.as_ref()?, "total-context")
+}
+
+fn unsigned(configuration: &LocalModelDeploymentConfiguration, id: &str) -> Option<u64> {
+    configuration
+        .engine_parameter_values
+        .as_ref()?
+        .values
+        .iter()
+        .find(|value| value.parameter_id == id)
+        .and_then(|value| match value.value.as_ref()? {
+            parameter_value::Value::UnsignedInteger(value) => Some(*value),
+            _ => None,
+        })
 }

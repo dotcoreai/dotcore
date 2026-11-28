@@ -8,6 +8,7 @@
 //! manager's own message instead.
 
 mod catalog;
+mod context;
 mod deploy;
 mod list;
 mod memory;
