@@ -2,16 +2,17 @@
 //!
 //! The machine is this one or a machine description file, treated as idle. For each use case it
 //! prints a table of recommended models, best first, with the execution target that runs each,
-//! whether it fits there now, its context per request and the total context it starts with. Each
-//! use case also names the catalog application that serves it, and says when no target runs it
-//! or none holds the accelerators it prefers.
+//! whether it fits there now, its context per request, the total context it starts with and, when
+//! that total is overcommitted, what the engine does once its requests fill it. Each use case also
+//! names the catalog application that serves it, and says when no target runs it or none holds the
+//! accelerators it prefers.
 
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::{Args, ValueEnum};
 use dotcore::model::{IdleMachine, RecommendationFit, UseCaseRecommendations};
-use dotcore_catalog::{Catalog, CatalogModelId};
+use dotcore_catalog::{Catalog, CatalogModelId, context_behavior::FullPool};
 use dotcore_domain::timing::Timing;
 use dotcore_node_hardware::MachineDescription;
 use dotcore_proto::dotcore::catalog::v1::{Application, UseCase};
@@ -146,6 +147,11 @@ fn table(catalog: &Catalog, machine: &IdleMachine, list: &UseCaseRecommendations
                     target
                         .starting_total_context_tokens
                         .map_or("-".to_owned(), |tokens| tokens.to_string()),
+                    target
+                        .starting_overcommit
+                        .and_then(overcommit_label)
+                        .unwrap_or("-")
+                        .to_owned(),
                 ]
             })
         })
@@ -158,6 +164,7 @@ fn table(catalog: &Catalog, machine: &IdleMachine, list: &UseCaseRecommendations
             "STATUS",
             "CONTEXT PER REQUEST",
             "TOTAL CONTEXT",
+            "OVERCOMMITTED",
         ]
         .map(str::to_owned)
         .to_vec(),
@@ -201,6 +208,16 @@ fn fit_label(fit: RecommendationFit) -> &'static str {
         RecommendationFit::NeedsMemoryFreed => "needs memory freed",
         RecommendationFit::Unknown => "fit unknown",
         RecommendationFit::Unreachable => "unreachable",
+    }
+}
+
+/// What an overcommitted start's engine does when its requests fill the total context; none when
+/// that needs no warning, since requests then swap to host memory.
+fn overcommit_label(full_pool: FullPool) -> Option<&'static str> {
+    match full_pool {
+        FullPool::ActiveRequestsFail => Some("active requests fail"),
+        FullPool::RequestsRecompute => Some("requests are recomputed"),
+        FullPool::RequestsSwapToHost => None,
     }
 }
 

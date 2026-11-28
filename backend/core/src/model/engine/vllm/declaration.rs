@@ -34,6 +34,7 @@ use dotcore_proto::dotcore::{
 
 use crate::model::engine::{
     declaration::{classes_outside_vendors, offered_kv_cache_precisions},
+    release_host_cache_parameter_id,
     speculative_draft::{self, SpeculativeDraft},
 };
 
@@ -190,12 +191,17 @@ fn validate_parameters(
     fixed: &dotcore_proto::dotcore::engine::vllm::v1::VllmFixedModelSettings,
     errors: &mut Vec<anyhow::Error>,
 ) {
+    // The KV offloading size, when the release offers it, is the host cache its context behavior
+    // names.
+    let host_cache = release_host_cache_parameter_id(engine);
     let referenced = [
         fixed.kv_cache_memory_bytes_parameter_id.as_str(),
         fixed.maximum_batched_tokens_parameter_id.as_str(),
         fixed.maximum_cuda_graph_capture_size_parameter_id.as_str(),
-        fixed.kv_offloading_size_gib_parameter_id.as_str(),
-    ];
+    ]
+    .into_iter()
+    .chain(host_cache.as_deref())
+    .collect::<Vec<_>>();
     let schema = engine.parameter_schema.as_ref();
     let valid = referenced.iter().all(|id| {
         !id.is_empty()
@@ -542,6 +548,9 @@ mod tests {
                     unsigned(PARALLEL_REQUESTS_PARAMETER_ID, None, "requests"),
                 ],
                 parameter_groups: Vec::new(),
+                context_behavior: Some(
+                    dotcore_domain::test_support::model::shared_context_behavior(),
+                ),
             }),
             ..Default::default()
         }
@@ -1176,7 +1185,7 @@ mod tests {
             )
             .expect_err("context per request above the total context")
             .to_string(),
-            "invalid engine parameter values: context per request of 32769 tokens is above the total context of 32768 tokens; lower the context per request or raise the total context"
+            "engine parameter values can't launch: context per request of 32769 tokens is above the 32768 tokens one request can use of the total context; lower the context per request or raise the total context"
         );
     }
 
@@ -1186,6 +1195,10 @@ engineKind: "ENGINE_KIND_VLLM"
 version: "1"
 parameterSchema:
   schemaId: "fixture-vllm-v2"
+  contextBehavior:
+    shared:
+      aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_KEEPS_PREFIXES"
+      whenFull: "CONTEXT_POOL_FULL_REQUESTS_RECOMPUTE"
   parameters:
     - { parameterId: "total-context", displayName: "Total context", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_BASIC", unsignedInteger: { minimum: "512", maximum: "16777216", unit: "tokens" } }
     - { parameterId: "context-per-request", displayName: "Context per request", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_BASIC", unsignedInteger: { minimum: "512", maximum: "1048576", unit: "tokens", defaultValue: "8192" } }
@@ -1256,7 +1269,6 @@ configurations:
           kvCacheMemoryBytesParameterId: "kv-cache-memory-bytes"
           maximumBatchedTokensParameterId: "maximum-batched-tokens"
           maximumCudaGraphCaptureSizeParameterId: "maximum-cudagraph-capture-size"
-          kvOffloadingSizeGibParameterId: "kv-offloading-size-gib"
           kvOffloadingBackend: "VLLM_KV_OFFLOADING_BACKEND_NATIVE"
           containerPort: 15000
           readinessPolicy: { mode: "VLLM_READINESS_MODE_MODELS" }

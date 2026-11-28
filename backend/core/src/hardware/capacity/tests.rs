@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, time::SystemTime};
 
-use dotcore_catalog::shared_parameters::ContextRule;
+use dotcore_catalog::context_behavior::{ContextBehavior, FullPool};
 use dotcore_domain::MemoryArchitecture::{self, Dedicated, Unified};
 use dotcore_node_hardware::{MachineDescription, MachineWorkload};
 use dotcore_proto::dotcore::{
@@ -22,7 +22,7 @@ use super::{
     LargestTotalContext::{Bounded, Unbounded},
     MemoryParameterRange, NodeHardware, Occupancy, Policy, Pool, PoolDevice, PoolKind, PoolPreview,
     PoolView, Segment, SegmentSource, StartingContext, StartingContextRequest,
-    StartingTotalContext::{LargestFit, PerRequestTimesParallel, Requested},
+    StartingTotalContext::{DerivedTotal, LargestFit, Requested},
     TargetCapacity, Workload, WorkloadKey, WorkloadPhase, combined_minimums, demand, fit,
     largest_fitting_value, largest_total_context, preview, starting_context,
 };
@@ -1177,69 +1177,80 @@ fn an_application_named_in_a_preview_splits_other_use_without_changing_its_verdi
 }
 
 #[test]
-fn a_deployment_starts_from_the_product_capped_at_the_largest_fit() {
-    use dotcore_catalog::shared_parameters::SharedContextRule;
-
+fn a_deployment_starts_from_the_derived_total_capped_at_the_largest_fit() {
     let request = |context_tokens_per_request| StartingContextRequest {
         context_tokens_per_request,
         parallel_requests: 4,
         total_context_tokens: None,
         maximum_context_tokens: 262_144,
+        host_cache_active: false,
     };
+    let behavior = ContextBehavior::shared_unused();
     let start = |per_request, largest| {
-        let starting = starting_context(request(per_request), largest, &SharedContextRule);
+        let starting = starting_context(request(per_request), largest, &behavior);
         (
             starting.context_tokens_per_request,
             starting.lowered,
             starting.total_context,
+            starting.overcommit,
         )
     };
 
-    // The product fits, or no largest fit is known.
+    // The derived total fits, or no largest fit is known.
     assert_eq!(
         start(32_768, Some(222_527)),
-        (32_768, false, PerRequestTimesParallel(131_072))
+        (32_768, false, DerivedTotal(131_072), None)
     );
     assert_eq!(
         start(32_768, None),
-        (32_768, false, PerRequestTimesParallel(131_072))
+        (32_768, false, DerivedTotal(131_072), None)
     );
-    // Four requests don't fit, one does: the total is capped at the largest fit.
+    // Four requests don't fit, one does: the total is capped at the largest fit, overcommitted.
     assert_eq!(
         start(32_768, Some(100_000)),
-        (32_768, false, LargestFit(100_000))
+        (
+            32_768,
+            false,
+            LargestFit(100_000),
+            Some(FullPool::ActiveRequestsFail)
+        )
     );
     // Even one request doesn't fit: the context per request drops to the largest fit.
     assert_eq!(
         start(32_768, Some(20_000)),
-        (20_000, true, LargestFit(20_000))
+        (
+            20_000,
+            true,
+            LargestFit(20_000),
+            Some(FullPool::ActiveRequestsFail)
+        )
     );
 
     // A requested total stays as asked when it fits, and is capped at the largest fit otherwise.
     let with_total = |total_context, largest| {
-        starting_context(
+        let starting = starting_context(
             StartingContextRequest {
                 total_context_tokens: Some(total_context),
                 ..request(8192)
             },
             largest,
-            &SharedContextRule,
-        )
-        .total_context
+            &behavior,
+        );
+        (starting.total_context, starting.overcommit)
     };
-    assert_eq!(with_total(20_000, Some(222_527)), Requested(20_000));
-    assert_eq!(with_total(20_000, None), Requested(20_000));
-    assert_eq!(with_total(300_000, Some(222_527)), LargestFit(222_527));
+    assert_eq!(with_total(40_000, Some(222_527)), (Requested(40_000), None));
+    assert_eq!(
+        with_total(20_000, None),
+        (Requested(20_000), Some(FullPool::ActiveRequestsFail))
+    );
+    assert_eq!(
+        with_total(300_000, Some(222_527)),
+        (LargestFit(222_527), None)
+    );
 }
 
 #[test]
-fn an_exact_engine_rule_lowers_the_context_per_request_instead_of_the_total() {
-    struct Exact;
-    impl ContextRule for Exact {
-        fn filled_context_per_request(&self, total: u64, parallel: u64, maximum: u64) -> u64 {
-            (total / parallel).min(maximum)
-        }
-    }
+fn a_per_request_share_behavior_lowers_the_context_per_request_instead_of_the_total() {
     let start = |largest| {
         starting_context(
             StartingContextRequest {
@@ -1247,9 +1258,10 @@ fn an_exact_engine_rule_lowers_the_context_per_request_instead_of_the_total() {
                 parallel_requests: 4,
                 total_context_tokens: None,
                 maximum_context_tokens: 262_144,
+                host_cache_active: false,
             },
             largest,
-            &Exact,
+            &ContextBehavior::request_shares(),
         )
     };
 
@@ -1258,7 +1270,8 @@ fn an_exact_engine_rule_lowers_the_context_per_request_instead_of_the_total() {
         StartingContext {
             context_tokens_per_request: 25_000,
             lowered: true,
-            total_context: PerRequestTimesParallel(100_000),
+            total_context: DerivedTotal(100_000),
+            overcommit: None,
         }
     );
     assert_eq!(
@@ -1266,7 +1279,8 @@ fn an_exact_engine_rule_lowers_the_context_per_request_instead_of_the_total() {
         StartingContext {
             context_tokens_per_request: 32_768,
             lowered: false,
-            total_context: PerRequestTimesParallel(131_072),
+            total_context: DerivedTotal(131_072),
+            overcommit: None,
         }
     );
 }
@@ -1559,11 +1573,7 @@ fn a_memory_parameter_stays_within_its_range() {
     };
 
     assert_eq!(largest(0, Some(100), 0), Some(100), "the declared maximum");
-    assert_eq!(
-        largest(10, None, GIB),
-        Some(10),
-        "the minimum when nothing fits"
-    );
+    assert_eq!(largest(10, None, GIB), None, "none when nothing fits");
     assert_eq!(
         largest_fitting_value(
             &target,
@@ -1572,8 +1582,8 @@ fn a_memory_parameter_stays_within_its_range() {
             memory_range(10, None, None),
             |value| accelerator(value * MIB),
         ),
-        Some(10),
-        "the minimum below a catalog minimum"
+        None,
+        "none below a catalog minimum"
     );
 }
 

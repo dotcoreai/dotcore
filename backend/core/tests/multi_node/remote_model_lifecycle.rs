@@ -1642,6 +1642,10 @@ engineKind: "ENGINE_KIND_LLAMA_CPP"
 version: "1"
 parameterSchema:
   schemaId: "fixture-dev-schema"
+  contextBehavior:
+    shared:
+      aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_UNUSED"
+      whenFull: "CONTEXT_POOL_FULL_ACTIVE_REQUESTS_FAIL"
   parameters:
     - parameterId: "total-context"
       displayName: "Total context"

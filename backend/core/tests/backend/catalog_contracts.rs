@@ -16,6 +16,7 @@ use dotcore::model::{
 };
 use dotcore_catalog::{
     Catalog, CatalogBuilder, CatalogModelId,
+    launch_rejection::{LaunchRejection, LaunchRejectionKind},
     service::CatalogService,
     test_support::{
         ACCEPT_ENGINE_DECLARATIONS, SIZING_ENGINE_CACHE_DEFAULT, create_empty_catalog_source,
@@ -441,6 +442,189 @@ fn repository_largest_fits_fill_free_memory_on_every_simulated_choice() {
     println!("clamped by the engine range: {clamped:#?}");
     println!("nothing fits at idle: {nothing_fits:#?}");
     assert!(checked > 0, "no repository profile has a largest fit");
+}
+
+/// Every repository profile's context answers on each GPU target of each simulated hardware choice
+/// hold to what launch does: the starting values and every answered bound launch, the largest fits
+/// are whole 1024-token steps unless at their floor, overcommitted holds exactly when the total is
+/// below the derived total, a context per request above its hard bound is rejected, and so is one
+/// above a total the operator set.
+#[test]
+fn repository_context_answers_launch_and_round_on_every_simulated_choice() {
+    use dotcore::testing::{estimate_on_target, profile_compatibility};
+    use dotcore_node_hardware::MachineDescription;
+    use dotcore_proto::dotcore::model::v1::{
+        ContextBoundReason, EstimateLocalModelResourcesResponse, LocalModelDeploymentConfiguration,
+        ModelCompatibilityStatus,
+    };
+
+    const STEP_TOKENS: u64 = 1024;
+    let catalog = repository_catalog();
+    let mut checked = 0;
+    let mut overcommitted = 0;
+
+    for (machine, gpu) in MachineDescription::simulated_choices()
+        .into_iter()
+        .flat_map(|choice| {
+            let gpus = simulated_alone(choice.name).gpu_ids().count();
+            (0..gpus).map(move |gpu| (choice.name, gpu))
+        })
+    {
+        let (target, inventory) = simulated_target(machine, gpu);
+        let targets = [target.clone()];
+        for model in catalog.list_model_releases() {
+            let models = [model];
+            for entry in
+                profile_compatibility(&catalog, &models, &targets, None, &inventory).entries
+            {
+                if entry.status() != ModelCompatibilityStatus::Runs {
+                    continue;
+                }
+                let label = format!(
+                    "{} {} on {machine} GPU {gpu}",
+                    models[0].model_id, entry.profile_id
+                );
+                let (floor, _) = lowest_total_context(&catalog, &models[0], &entry.profile_id);
+                let estimate =
+                    |values: &[(&str, u64)]| -> Option<EstimateLocalModelResourcesResponse> {
+                        estimate_on_target(
+                            &catalog,
+                            &models[0].model_id,
+                            &entry.profile_id,
+                            &LocalModelDeploymentConfiguration {
+                                engine_parameter_values: Some(unsigned_values(values)),
+                                ..Default::default()
+                            },
+                            &target,
+                            &inventory,
+                        )
+                        .ok()
+                    };
+                let launches = |values: &[(&str, u64)], what: &str| {
+                    let response = estimate(values)
+                        .unwrap_or_else(|| panic!("{label}: {what} {values:?} doesn't resolve"));
+                    assert_eq!(
+                        response.hardware_class_estimates[0].launch_rejection, None,
+                        "{label}: {what} {values:?}"
+                    );
+                    response
+                };
+                let rejects = |values: &[(&str, u64)]| {
+                    estimate(values).is_none_or(|response| {
+                        response.hardware_class_estimates[0]
+                            .launch_rejection
+                            .is_some()
+                    })
+                };
+
+                // Largest fits are whole steps, unless at their floor.
+                for fit in [
+                    entry.largest_total_context_tokens,
+                    entry.all_at_once_context_tokens_per_request,
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    assert!(
+                        fit % STEP_TOKENS == 0 || fit <= floor,
+                        "{label}: fit of {fit} tokens"
+                    );
+                }
+
+                // The starting values launch, and are overcommitted exactly when the total is
+                // below their derived total. A start keeps the defaults' context per request
+                // unless it is lowered, and sends it with the total, as a deployment does.
+                let Some(starting_total) = entry.starting_total_context_tokens else {
+                    continue;
+                };
+                let following =
+                    estimate(&[]).unwrap_or_else(|| panic!("{label}: the defaults don't resolve"));
+                let default_per_request = following.hardware_class_estimates[0]
+                    .derived_engine_parameter_values
+                    .as_ref()
+                    .and_then(|values| {
+                        values
+                            .values
+                            .iter()
+                            .find(|value| value.parameter_id == "context-per-request")
+                    })
+                    .and_then(|value| match value.value {
+                        Some(dotcore_proto::dotcore::catalog::v1::parameter_value::Value::UnsignedInteger(
+                            tokens,
+                        )) => Some(tokens),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("{label}: no default context per request"));
+                let starting_per_request = entry
+                    .starting_context_tokens_per_request
+                    .unwrap_or(default_per_request);
+                let started = launches(
+                    &[
+                        ("total-context", starting_total),
+                        ("context-per-request", starting_per_request),
+                    ],
+                    "starting values",
+                );
+                let derived = started
+                    .derived_total_context_tokens
+                    .unwrap_or_else(|| panic!("{label}: no derived total"));
+                assert_eq!(
+                    started.overcommit.is_some(),
+                    starting_total < derived,
+                    "{label}: {starting_total} tokens against a derived {derived}"
+                );
+                assert_eq!(
+                    entry.starting_overcommit, started.overcommit,
+                    "{label}: the compatibility read's overcommit"
+                );
+                overcommitted += usize::from(started.overcommit.is_some());
+
+                // With the total following, each answered bound launches, and a context per
+                // request above a model or engine maximum doesn't.
+                if let Some(bound) = following.total_context_bound.as_ref() {
+                    launches(&[("total-context", bound.tokens)], "total context bound");
+                }
+                let bound = following
+                    .context_per_request_bound
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{label}: no context per request bound"));
+                launches(
+                    &[("context-per-request", bound.tokens)],
+                    "context per request bound",
+                );
+                assert!(
+                    bound.tokens >= starting_per_request,
+                    "{label}: a bound of {} tokens below the start's {starting_per_request}",
+                    bound.tokens
+                );
+                if matches!(
+                    bound.reason(),
+                    ContextBoundReason::ModelMaximum | ContextBoundReason::EngineMaximum
+                ) {
+                    assert!(
+                        rejects(&[("context-per-request", bound.tokens + 1)]),
+                        "{label}: a context per request above its bound of {} tokens launches",
+                        bound.tokens
+                    );
+                }
+
+                // With the total set, a context per request above it is rejected rather than
+                // bounded, since the console raises the total instead.
+                assert!(
+                    rejects(&[
+                        ("total-context", starting_total),
+                        ("context-per-request", starting_total + 1),
+                    ]),
+                    "{label}: a context per request above the total of {starting_total} launches"
+                );
+                checked += 1;
+            }
+        }
+    }
+
+    println!("checked {checked} profile and machine pairs, {overcommitted} starting overcommitted");
+    assert!(checked > 0, "no repository profile has context answers");
+    assert!(overcommitted > 0, "no repository start is overcommitted");
 }
 
 /// Every recommendation entry of the repository catalog runs on an idle machine of its list's
@@ -2351,17 +2535,19 @@ fn llama_cpp_launch_rejects_a_context_per_request_above_the_model_maximum() {
     assert!(
         matches!(
             &error,
-            ModelLaunchResolutionError::ContextAboveMaximum {
-                context_tokens: 262_145,
-                maximum_context_tokens: 262_144,
-                ..
-            }
+            ModelLaunchResolutionError::LaunchRejected(LaunchRejection {
+                parameter_id,
+                kind: LaunchRejectionKind::AboveModelMaximum {
+                    value: 262_145,
+                    maximum: 262_144,
+                },
+            }) if parameter_id == "context-per-request"
         ),
         "{error:?}"
     );
     assert_eq!(
         error.to_string(),
-        "engine parameter values give each request 262145 tokens of context, above the maximum context of 262144 tokens of configuration \"local\" of catalog model \"fixture-model\"; reduce the context per request"
+        "engine parameter values can't launch: context per request of 262145 tokens is above the model's maximum context of 262144 tokens; lower it"
     );
     assert_eq!(
         launch(&[
@@ -2372,7 +2558,7 @@ fn llama_cpp_launch_rejects_a_context_per_request_above_the_model_maximum() {
         ])
         .expect_err("context per request above the total context")
         .to_string(),
-        "invalid engine parameter values: context per request of 65536 tokens is above the total context of 32768 tokens; lower the context per request or raise the total context"
+        "engine parameter values can't launch: context per request of 65536 tokens is above the 32768 tokens one request can use of the total context; lower the context per request or raise the total context"
     );
 }
 
@@ -2419,17 +2605,19 @@ fn llama_cpp_launch_rejects_a_context_per_request_above_the_configuration_maximu
     assert!(
         matches!(
             &error,
-            ModelLaunchResolutionError::ContextAboveMaximum {
-                context_tokens: 65_537,
-                maximum_context_tokens: 65_536,
+            ModelLaunchResolutionError::LaunchRejected(LaunchRejection {
+                kind: LaunchRejectionKind::AboveModelMaximum {
+                    value: 65_537,
+                    maximum: 65_536,
+                },
                 ..
-            }
+            })
         ),
         "{error:?}"
     );
     assert_eq!(
         error.to_string(),
-        "engine parameter values give each request 65537 tokens of context, above the maximum context of 65536 tokens of configuration \"local\" of catalog model \"fixture-model\"; reduce the context per request"
+        "engine parameter values can't launch: context per request of 65537 tokens is above the model's maximum context of 65536 tokens; lower it"
     );
     launch(Some(65_536)).expect("context per request at the configuration maximum");
     launch(None).expect("an omitted context per request fills to the configuration maximum");
@@ -2492,7 +2680,7 @@ fn vllm_launch_rejects_a_context_per_request_above_the_model_maximum() {
         launch(262_145)
             .expect_err("context per request above the maximum")
             .to_string(),
-        "engine parameter values give each request 262145 tokens of context, above the maximum context of 262144 tokens of configuration \"small-vllm-nvidia\" of catalog model \"qwen35-08b-qualification\"; reduce the context per request"
+        "engine parameter values can't launch: context per request of 262145 tokens is above the model's maximum context of 262144 tokens; lower it"
     );
     launch(4096).expect("context per request within the maximum");
 }
@@ -3378,6 +3566,10 @@ engineKind: "ENGINE_KIND_LLAMA_CPP"
 version: "fixture"
 parameterSchema:
   schemaId: "fixture-shared"
+  contextBehavior:
+    shared:
+      aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_UNUSED"
+      whenFull: "CONTEXT_POOL_FULL_ACTIVE_REQUESTS_FAIL"
   parameters:
     - parameterId: "total-context"
       displayName: "Total context"

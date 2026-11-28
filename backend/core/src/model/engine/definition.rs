@@ -9,7 +9,7 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use dotcore_artifact::PreparedModelArtifacts;
-use dotcore_catalog::shared_parameters;
+use dotcore_catalog::launch_rejection::LaunchRejection;
 use dotcore_domain::WorkloadArtifactKind;
 use dotcore_proto::dotcore::{
     catalog::v1::{
@@ -23,8 +23,8 @@ use dotcore_proto::dotcore::{
 use dotcore_runtime::{ExecutionTarget, LoopbackEndpoint, WorkloadSpec};
 
 use super::{
-    llama_cpp, ninfer, realization::ResolvedEngineSelection, startup_facts::StartupFactExtractor,
-    startup_refusal::StartupRefusal, strata, vllm,
+    EngineSettings, llama_cpp, ninfer, realization::ResolvedEngineSelection,
+    startup_facts::StartupFactExtractor, startup_refusal::StartupRefusal, strata, vllm,
 };
 use crate::{
     inference::{EngineBindingError, EngineReadinessProbe, EngineTransportFactory},
@@ -67,25 +67,17 @@ pub(crate) trait EngineDefinition: Send + Sync {
         hardware_classes: &[&HardwareClass],
     ) -> Vec<anyhow::Error>;
 
-    /// How the engine relates the context values of one configuration, which resolution derives
-    /// the omitted ones by. By default it is the shared rule, for engines whose requests share one
-    /// total context.
-    fn context_rule(
-        &self,
-        _configuration: &ModelEngineConfiguration,
-    ) -> &'static dyn shared_parameters::ContextRule {
-        &shared_parameters::SharedContextRule
+    /// Whether a configuration with these settings can't use more than one request's context in
+    /// total, so its derived total stops at the maximum context; glue for what the release's
+    /// context behavior can't express per configuration.
+    fn derived_total_capped_at_maximum_context(&self, _settings: EngineSettings<'_>) -> bool {
+        false
     }
 
-    /// Rejects complete engine parameter values the engine cannot launch together, or cannot launch
-    /// for the model's configuration, even though each value lies within its own range. Launch
-    /// resolution applies it after sizing derivations.
-    fn validate_parameter_values(
-        &self,
-        _model: &Model,
-        _configuration: &ModelEngineConfiguration,
-        _values: &ParameterValues,
-    ) -> anyhow::Result<()> {
+    /// Rejects complete engine parameter values by the engine's own launch limits, beyond the
+    /// context behavior's checks and each value's range. Launch resolution applies it after sizing
+    /// derivations.
+    fn validate_parameter_values(&self, _values: &ParameterValues) -> Result<(), LaunchRejection> {
         Ok(())
     }
 
@@ -126,11 +118,14 @@ pub(crate) trait EngineDefinition: Send + Sync {
         snapshot: &ResolvedLocalModelDeploymentSnapshot,
     ) -> anyhow::Result<PortableModelLaunchPlan>;
 
-    /// Reports whether the snapshot places KV cache in host memory.
-    fn enables_host_kv_offload(
+    /// Whether the snapshot's custom arguments keep active requests' context in host memory, which
+    /// only the engine can read from its own flags.
+    fn custom_arguments_hold_context_in_host(
         &self,
-        snapshot: &ResolvedLocalModelDeploymentSnapshot,
-    ) -> anyhow::Result<bool>;
+        _snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    ) -> bool {
+        false
+    }
 
     /// Executable artifact kinds this engine's workloads can launch from.
     fn artifact_kinds(&self) -> &'static [WorkloadArtifactKind];

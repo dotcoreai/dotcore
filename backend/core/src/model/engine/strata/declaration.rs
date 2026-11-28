@@ -6,15 +6,14 @@
 //! on exactly one NVIDIA accelerator, and keep exactly the release parameters its engine path
 //! launches with. Only the Inkling engine realizes options: a vision option with its vision file,
 //! which alone makes image input available, a DFlash switch with its drafter file, and a KV cache
-//! precision option. Launch values must give Strata a total context that is exactly what its
-//! parallel requests hold.
+//! precision option.
 
 use std::collections::BTreeSet;
 
 use dotcore_catalog::{
     options::SPECULATIVE_ENABLED_PARAMETER_ID,
     shared_parameters::{
-        self, CONTEXT_PER_REQUEST_PARAMETER_ID, ContextRule, PARALLEL_REQUESTS_PARAMETER_ID,
+        CONTEXT_PER_REQUEST_PARAMETER_ID, PARALLEL_REQUESTS_PARAMETER_ID,
         TOTAL_CONTEXT_PARAMETER_ID, is_shared_parameter,
     },
     typed_parameters::is_secret,
@@ -24,7 +23,7 @@ use dotcore_proto::dotcore::{
     catalog::v1::{
         EngineRelease, HardwareClass, HuggingFaceArtifactSource, HuggingFaceSnapshotArtifact,
         Model, ModelConfigurationOption, ModelEngineConfiguration, ModelInputModality,
-        ModelParallelShape, ParameterValues, SpeculativeDecodingMethod, StoragePlacement,
+        ModelParallelShape, SpeculativeDecodingMethod, StoragePlacement,
         hugging_face_artifact_source::Content as HuggingFaceContent,
         model_option::Kind as ModelOptionKind,
         model_option_parameter_definition::ParameterType as ModelOptionParameterType,
@@ -45,7 +44,6 @@ use dotcore_proto::dotcore::observation::v1::AcceleratorMemoryArchitecture;
 use super::plan::KV_CACHE_PRECISIONS;
 use crate::model::engine::{
     declaration::{classes_outside_vendors, offered_kv_cache_precisions},
-    definition::unsigned_parameter_value,
     split_gguf::split_gguf_entry,
 };
 
@@ -59,57 +57,6 @@ const DRAFT_LAYER_FILES: [&str; 3] = ["dense.bin", "dense.txt", "experts.bin"];
 const READY_PACK_FILES: [&str; 2] = ["native_experts.txt", "tokenizer/vocab.json"];
 /// Files at the root of an Inkling tokenizer artifact the start wrapper builds the tokenizer from.
 const INKLING_TOKENIZER_FILES: [&str; 2] = ["tokenizer.json", "chat_template.jinja"];
-
-/// Strata's context rule: it holds a full context per request for each parallel request, so a
-/// total context fills the context per request as its even split among the parallel requests,
-/// capped by the maximum context, and the derived total context is exactly the context per request
-/// times the parallel requests, as the shared rule derives it.
-pub(super) struct StrataContextRule;
-
-impl ContextRule for StrataContextRule {
-    fn filled_context_per_request(
-        &self,
-        total_context: u64,
-        parallel_requests: u64,
-        maximum_context_tokens: u64,
-    ) -> u64 {
-        (total_context / parallel_requests.max(1)).min(maximum_context_tokens)
-    }
-}
-
-/// Rejects a context per request other than the total context split evenly among the parallel
-/// requests, rounded down: Strata holds that much for each parallel request, at most the total
-/// context sizing counts. A split above the configuration's maximum context can't launch at all.
-pub(crate) fn validate_parameter_values(
-    model: &Model,
-    configuration: &ModelEngineConfiguration,
-    values: &ParameterValues,
-) -> anyhow::Result<()> {
-    let (Some(total_context), Some(context_per_request), Some(parallel_requests)) = (
-        unsigned_parameter_value(values, TOTAL_CONTEXT_PARAMETER_ID),
-        unsigned_parameter_value(values, CONTEXT_PER_REQUEST_PARAMETER_ID),
-        unsigned_parameter_value(values, PARALLEL_REQUESTS_PARAMETER_ID),
-    ) else {
-        return Ok(());
-    };
-    let split = total_context / parallel_requests.max(1);
-    let maximum = u64::from(shared_parameters::maximum_context_tokens(
-        model,
-        configuration,
-    ));
-    if split > maximum {
-        anyhow::bail!(
-            "total context of {total_context} tokens gives each of {parallel_requests} parallel requests {split} tokens, above the maximum context of {maximum} tokens; Strata holds a full context per request for each parallel request, so lower the total context to at most {} tokens or raise the parallel requests",
-            maximum.saturating_mul(parallel_requests)
-        );
-    }
-    if context_per_request != split {
-        anyhow::bail!(
-            "context per request of {context_per_request} tokens is not the total context of {total_context} tokens split among {parallel_requests} parallel requests, {split} tokens each; Strata holds a full context per request for each parallel request, so leave the context per request out or set it to {split} tokens"
-        );
-    }
-    Ok(())
-}
 
 /// Accepts a release of non-empty unsigned-integer or secret parameters that ships only Linux
 /// artifacts and declares a deployment-scoped storage at the wrapper's data folder. The catalog
@@ -1577,7 +1524,16 @@ mod tests {
     fn rejects_a_context_per_request_other_than_the_total_split_among_parallel_requests() {
         let catalog = profile_shaped_catalog();
 
-        for (context_per_request, split) in [(16_384, 32_768), (65_536, 32_768)] {
+        for (context_per_request, rejection) in [
+            (
+                16_384,
+                "total context of 65536 tokens is above the 32768 tokens the parallel requests use at this context per request; lower the total context, or raise the parallel requests or the context per request",
+            ),
+            (
+                65_536,
+                "context per request of 65536 tokens is above the 32768 tokens one request can use of the total context; lower the context per request or raise the total context",
+            ),
+        ] {
             assert_eq!(
                 launch(
                     &catalog,
@@ -1589,9 +1545,7 @@ mod tests {
                 )
                 .expect_err("context per request unlike the split")
                 .to_string(),
-                format!(
-                    "invalid engine parameter values: context per request of {context_per_request} tokens is not the total context of 65536 tokens split among 2 parallel requests, {split} tokens each; Strata holds a full context per request for each parallel request, so leave the context per request out or set it to {split} tokens"
-                )
+                format!("engine parameter values can't launch: {rejection}")
             );
         }
     }
@@ -1714,7 +1668,7 @@ mod tests {
             )
             .expect_err("half the total context above the maximum context")
             .to_string(),
-            "invalid engine parameter values: total context of 1048576 tokens gives each of 2 parallel requests 524288 tokens, above the maximum context of 262144 tokens; Strata holds a full context per request for each parallel request, so lower the total context to at most 524288 tokens or raise the parallel requests"
+            "engine parameter values can't launch: total context of 1048576 tokens is above the 524288 tokens the parallel requests use at this context per request; lower the total context, or raise the parallel requests or the context per request"
         );
     }
 

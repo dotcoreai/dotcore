@@ -45,7 +45,6 @@ pub(crate) fn realize_model(
         .ok_or_else(|| anyhow::anyhow!("configuration has no ninfer payload"))?;
     let fixed_settings = payload
         .fixed_settings
-        .clone()
         .ok_or_else(|| anyhow::anyhow!("configuration has no fixed ninfer settings"))?;
     if !binding.auxiliary_artifact_ids.is_empty() {
         anyhow::bail!("ninfer binding selects auxiliary artifacts");

@@ -3,14 +3,13 @@
 use std::collections::BTreeSet;
 
 use dotcore_catalog::shared_parameters::{
-    CONTEXT_PER_REQUEST_PARAMETER_ID, ContextRule, PARALLEL_REQUESTS_PARAMETER_ID,
-    SharedContextRule, TOTAL_CONTEXT_PARAMETER_ID, maximum_context_tokens,
+    CONTEXT_PER_REQUEST_PARAMETER_ID, PARALLEL_REQUESTS_PARAMETER_ID, TOTAL_CONTEXT_PARAMETER_ID,
 };
 use dotcore_domain::Accelerator;
 use dotcore_proto::dotcore::{
     catalog::v1::{
         EngineRelease, HardwareClass, Model, ModelConfigurationOption, ModelEngineConfiguration,
-        ModelInputModality, ParameterDefinition, ParameterValues, SpeculativeDecodingMethod,
+        ModelInputModality, ParameterDefinition, SpeculativeDecodingMethod,
         hugging_face_artifact_source::Content as HuggingFaceContent,
         model_option::Kind as ModelOptionKind,
         model_option_parameter_definition::ParameterType as ModelOptionParameterType,
@@ -22,7 +21,10 @@ use dotcore_proto::dotcore::{
             LlamaCppModelConfiguration, LlamaCppOptionRealization,
             llama_cpp_option_realization::Realization,
         },
-        v1::engine_model_configuration::Configuration,
+        v1::{
+            engine_model_configuration::Configuration,
+            resolved_engine_model_state::State as ResolvedState,
+        },
     },
 };
 
@@ -31,10 +33,10 @@ use super::plan::{
     speculative_type,
 };
 use crate::model::engine::{
+    EngineSettings,
     declaration::{classes_outside_vendors, offered_kv_cache_precisions},
     speculative_draft::{self, SpeculativeDraft},
     split_gguf::split_gguf_entry,
-    unsigned_parameter_value,
 };
 
 /// Accepts a release whose schema declares exactly the shared total context, context per request
@@ -104,57 +106,6 @@ pub(crate) fn validate_hardware_support(
         .collect()
 }
 
-/// Context rule of a configuration that processes prompts in a single micro-batch: the
-/// micro-batch, and so compute memory, spans the total context while no request could use more
-/// than the maximum context, so the derived total context is capped at the maximum context.
-struct SingleMicroBatchContextRule;
-
-impl ContextRule for SingleMicroBatchContextRule {
-    fn derived_total_context(
-        &self,
-        context_per_request: u64,
-        parallel_requests: u64,
-        maximum_context_tokens: u64,
-    ) -> u64 {
-        context_per_request
-            .saturating_mul(parallel_requests)
-            .min(maximum_context_tokens)
-    }
-}
-
-/// Returns the context rule of a configuration: the single micro-batch rule when its fixed
-/// settings process prompts in one micro-batch, else the shared rule.
-pub(super) fn context_rule(configuration: &ModelEngineConfiguration) -> &'static dyn ContextRule {
-    if uses_single_micro_batch(configuration) {
-        &SingleMicroBatchContextRule
-    } else {
-        &SharedContextRule
-    }
-}
-
-/// Rejects a total context above the maximum context of a single micro-batch configuration, whose
-/// micro-batch, and so compute memory, grows with the total context while no request could use
-/// the excess.
-pub(crate) fn validate_parameter_values(
-    model: &Model,
-    configuration: &ModelEngineConfiguration,
-    values: &ParameterValues,
-) -> anyhow::Result<()> {
-    if !uses_single_micro_batch(configuration) {
-        return Ok(());
-    }
-    let maximum = maximum_context_tokens(model, configuration);
-    if let Some(total_context) = unsigned_parameter_value(values, TOTAL_CONTEXT_PARAMETER_ID)
-        && total_context > u64::from(maximum)
-    {
-        anyhow::bail!(
-            "total context of {total_context} tokens is above the maximum context of {maximum} tokens of configuration {:?}, which processes prompts in a single llama.cpp micro-batch; lower the total context",
-            configuration.configuration_id
-        );
-    }
-    Ok(())
-}
-
 /// Checks that explicitly pinned sampling values have finite, usable engine ranges.
 /// Missing values leave the corresponding llama.cpp default unchanged.
 pub(super) fn validate_sampling_settings(
@@ -209,20 +160,25 @@ pub(super) fn validate_sampling_settings(
     Ok(())
 }
 
-/// Whether the configuration's fixed llama.cpp settings process each prompt in a single
-/// micro-batch.
-fn uses_single_micro_batch(configuration: &ModelEngineConfiguration) -> bool {
-    matches!(
-        configuration
+/// Whether the fixed llama.cpp settings, of a configuration or a resolved snapshot, process each
+/// prompt in a single micro-batch, which spans the total context while no request can use more
+/// than the maximum context.
+pub(super) fn uses_single_micro_batch(settings: EngineSettings<'_>) -> bool {
+    let fixed = match settings {
+        EngineSettings::Configuration(configuration) => match configuration
             .engine_configuration
             .as_ref()
-            .and_then(|payload| payload.configuration.as_ref()),
-        Some(Configuration::LlamaCpp(payload))
-            if payload
-                .fixed_settings
-                .as_ref()
-                .is_some_and(|fixed| fixed.single_micro_batch)
-    )
+            .and_then(|payload| payload.configuration.as_ref())
+        {
+            Some(Configuration::LlamaCpp(payload)) => payload.fixed_settings.as_ref(),
+            _ => None,
+        },
+        EngineSettings::Resolved(state) => match state.state.as_ref() {
+            Some(ResolvedState::LlamaCpp(state)) => state.fixed_settings.as_ref(),
+            _ => None,
+        },
+    };
+    fixed.is_some_and(|fixed| fixed.single_micro_batch)
 }
 
 /// Checks that every bound model artifact is a GGUF file or a split GGUF set, and every bound
@@ -645,7 +601,7 @@ mod tests {
     };
 
     use super::{
-        LlamaCppSamplingError, context_rule, valid_realization, validate_engine_release,
+        LlamaCppSamplingError, valid_realization, validate_engine_release,
         validate_hardware_support, validate_model_configuration, validate_sampling_settings,
     };
     use crate::model::engine::declaration_validator;
@@ -1216,7 +1172,21 @@ mod tests {
                 }),
                 ..Default::default()
             };
-            context_rule(&configuration).derived_total_context(16_384, parallel_requests, 16_384)
+            let schema = dotcore_proto::dotcore::catalog::v1::EngineParameterSchema {
+                context_behavior: Some(
+                    dotcore_domain::test_support::model::shared_context_behavior(),
+                ),
+                ..Default::default()
+            };
+            crate::model::engine::EngineContext::for_configuration(
+                EngineKind::LlamaCpp as i32,
+                &Model::default(),
+                &configuration,
+                &schema,
+            )
+            .expect("declared context behavior")
+            .behavior()
+            .derived_total(16_384, parallel_requests, 16_384)
         };
 
         assert_eq!(derived_total(true, 1), 16_384);

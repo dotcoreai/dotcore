@@ -26,6 +26,7 @@ use dotcore_proto::dotcore::catalog::v1::{
 use super::common::{lower_hex, validate_license};
 use super::same_parameter_schema;
 use crate::{
+    context_behavior::ContextBehavior,
     options::{
         KV_CACHE_PRECISION_PARAMETER_ID, SPECULATIVE_ENABLED_PARAMETER_ID,
         SPECULATIVE_TOKEN_COUNT_PARAMETER_ID, reject_multiple_active_speculative_options,
@@ -429,7 +430,8 @@ fn validate_approved_engine_releases<'a>(
 }
 
 /// Checks that a configuration excludes each engine parameter at most once, only parameters its
-/// release declares, and never a shared engine parameter, which every configuration keeps.
+/// release declares, and never a shared engine parameter, which every configuration keeps, nor the
+/// host cache its release's context behavior reads.
 fn validate_excluded_engine_parameters(
     configuration: &ModelEngineConfiguration,
     engine: &EngineRelease,
@@ -441,6 +443,13 @@ fn validate_excluded_engine_parameters(
         .flat_map(|schema| &schema.parameters)
         .map(|parameter| parameter.parameter_id.as_str())
         .collect::<BTreeSet<_>>();
+    let behavior = engine
+        .parameter_schema
+        .as_ref()
+        .and_then(|schema| ContextBehavior::from_schema(schema).ok());
+    let host_cache = behavior
+        .as_ref()
+        .and_then(ContextBehavior::host_cache_parameter_id);
     let mut excluded = BTreeSet::new();
     for parameter_id in &configuration.excluded_engine_parameter_ids {
         let problem = if !excluded.insert(parameter_id.as_str()) {
@@ -449,6 +458,8 @@ fn validate_excluded_engine_parameters(
             "which its engine release doesn't declare"
         } else if is_shared_parameter(parameter_id) {
             "which every configuration keeps"
+        } else if host_cache == Some(parameter_id.as_str()) {
+            "which its engine release's context behavior names as its host cache"
         } else {
             continue;
         };
@@ -1449,6 +1460,9 @@ mod tests {
                     definition("mlock", boolean(None)),
                 ],
                 parameter_groups: Vec::new(),
+                context_behavior: Some(
+                    dotcore_domain::test_support::model::shared_context_behavior(),
+                ),
             }),
             ..Default::default()
         };

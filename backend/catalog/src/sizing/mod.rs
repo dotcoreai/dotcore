@@ -987,6 +987,7 @@ mod tests {
                 group_id: None,
             }],
             parameter_groups: Vec::new(),
+            context_behavior: Some(dotcore_domain::test_support::model::shared_context_behavior()),
         }
     }
 
@@ -1660,6 +1661,7 @@ mod tests {
     fn offload_schema() -> EngineParameterSchema {
         let mut schema = schema();
         schema.parameters.push(ParameterDefinition {
+            summary: "Summary.".into(),
             parameter_id: "offload-gib".to_owned(),
             display_name: "Offload".to_owned(),
             parameter_type: Some(ParameterType::UnsignedInteger(

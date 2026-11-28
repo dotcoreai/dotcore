@@ -4972,7 +4972,7 @@ async fn profile_compatibility_sizes_a_scenario_against_the_simulated_target_mem
                 memory_fit as i32,
                 free_memory_fit as i32,
                 SizingScenarioUnsupportedReason::Unspecified as i32,
-                Some(113_278)
+                Some(112_640)
             )]
         );
     }
@@ -5165,6 +5165,7 @@ async fn model_recommendations_rank_the_simulated_site_through_the_model_service
                 model_deployment_id: None,
                 starting_total_context_tokens: Some(starting_total_context_tokens),
                 starting_context_tokens_per_request: None,
+                starting_overcommit: compatible.starting_overcommit,
             }],
         }],
     }];
@@ -5304,14 +5305,14 @@ async fn rejected_local_configurations_return_their_reason_through_the_model_ser
 
     for (values, custom_arguments, message) in [
         (
-            [("total-context", 16_385)].as_slice(),
+            [("total-context", 8192), ("context-per-request", 16_384)].as_slice(),
             [].as_slice(),
-            "invalid engine parameter values: total context of 16385 tokens is above the maximum context of 16384 tokens of configuration \"fixture-configuration\", which processes prompts in a single llama.cpp micro-batch; lower the total context",
+            "engine parameter values can't launch: context per request of 16384 tokens is above the 8192 tokens one request can use of the total context; lower the context per request or raise the total context",
         ),
         (
             [("context-per-request", 16_385)].as_slice(),
             [].as_slice(),
-            "engine parameter values give each request 16385 tokens of context, above the maximum context of 16384 tokens of configuration \"fixture-configuration\" of catalog model \"fixture-model\"; reduce the context per request",
+            "engine parameter values can't launch: context per request of 16385 tokens is above the model's maximum context of 16384 tokens; lower it",
         ),
         (
             [("parallel-requests", 65)].as_slice(),

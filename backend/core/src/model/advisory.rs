@@ -1,9 +1,10 @@
-//! Derives non-blocking advisories for a resolved local model deployment, such as host KV cache
-//! offload configured on a target whose accelerators already share host memory, or a unified
-//! memory pool smaller than the profile's per-device accelerator memory minimum.
+//! Derives non-blocking advisories for a resolved local model deployment, such as a host cache
+//! holding active requests' context on a target whose accelerators already share host memory, or a
+//! unified memory pool smaller than the profile's per-device accelerator memory minimum.
 //!
-//! Advisories never change the snapshot or block creation. Engine-specific meaning comes from the
-//! engine adapters, so the console can show warnings without interpreting engine parameters.
+//! Advisories never change the snapshot or block creation. What a host cache holds comes from the
+//! engine release's context behavior retained in the snapshot, so the console can show warnings
+//! without interpreting engine parameters.
 
 use dotcore_domain::MemoryArchitecture;
 use dotcore_proto::dotcore::model::v1::{
@@ -13,7 +14,7 @@ use dotcore_proto::dotcore::model::v1::{
 use crate::{
     hardware::capacity::below_device_minimum,
     model::{
-        engine::{EngineIntegrationError, EngineIntegrationRegistry},
+        engine::{EngineIntegrationError, EngineIntegrationRegistry, snapshot_context_behavior},
         resolved::selected_target_memory_architecture,
     },
 };
@@ -27,7 +28,7 @@ pub(crate) fn local_deployment_advisories(
         .map_err(|source| LocalDeploymentAdvisoryError::Snapshot(anyhow::Error::new(source)))?;
     let mut advisories = Vec::new();
     if memory_architecture == MemoryArchitecture::Unified
-        && registry.enables_host_kv_offload(snapshot)?
+        && holds_context_in_host(registry, snapshot)?
     {
         advisories.push(LocalModelDeploymentAdvisory::HostKvOffloadSharesMemory);
     }
@@ -37,6 +38,19 @@ pub(crate) fn local_deployment_advisories(
         advisories.push(LocalModelDeploymentAdvisory::UnifiedMemoryPoolBelowDeviceMinimum);
     }
     Ok(advisories)
+}
+
+/// Whether the snapshot keeps active requests' context in host memory: through the host cache its
+/// release's context behavior names, or through the engine's own custom arguments.
+fn holds_context_in_host(
+    registry: &EngineIntegrationRegistry,
+    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+) -> Result<bool, LocalDeploymentAdvisoryError> {
+    let behavior = snapshot_context_behavior(snapshot)
+        .map_err(|source| LocalDeploymentAdvisoryError::Snapshot(anyhow::Error::new(source)))?;
+    let values = snapshot.engine_parameter_values.clone().unwrap_or_default();
+    Ok(behavior.holds_active_requests_in_host(&values)
+        || registry.custom_arguments_hold_context_in_host(snapshot)?)
 }
 
 /// Returns whether the retained unified memory-pool total is below the resolved hardware class's
@@ -114,6 +128,70 @@ mod tests {
                     Vec::new()
                 },
                 "{memory_architecture:?} with {tokens:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn host_kv_offload_advisory_follows_a_host_cache_that_holds_active_requests() {
+        use dotcore_proto::dotcore::catalog::v1::{
+            ContextAboveDerivedTotal, ContextBehavior, ContextHostCache, ContextPoolFull,
+            SharedContextPool, context_behavior::Pool,
+        };
+
+        // The fixture snapshot's prompt cache is at 0 unless a case raises it.
+        let cases = [
+            (Some(ContextPoolFull::RequestsSwapToHost), 2048, true),
+            (Some(ContextPoolFull::RequestsSwapToHost), 0, false),
+            (None, 2048, false),
+        ];
+        for (when_full, cache_mib, expected) in cases {
+            let mut snapshot = crate::test_support::local_model_snapshot("fixture-model");
+            let Some(Source::Local(local)) = snapshot.source.as_mut() else {
+                panic!("local snapshot");
+            };
+            local
+                .selected_target
+                .as_mut()
+                .expect("selected target")
+                .accelerator_memory_architecture = AcceleratorMemoryArchitecture::Unified as i32;
+            local
+                .engine_parameter_schema
+                .as_mut()
+                .expect("schema")
+                .context_behavior = Some(ContextBehavior {
+                pool: Some(Pool::Shared(SharedContextPool {
+                    above_derived_total: ContextAboveDerivedTotal::KeepsPrefixes as i32,
+                    when_full: ContextPoolFull::RequestsRecompute as i32,
+                    host_cache: Some(ContextHostCache {
+                        parameter_id: "prompt-cache-memory-mib".to_owned(),
+                        when_full: when_full.map(|answer| answer as i32),
+                    }),
+                })),
+            });
+            local
+                .engine_parameter_values
+                .as_mut()
+                .expect("values")
+                .values
+                .iter_mut()
+                .find(|value| value.parameter_id == "prompt-cache-memory-mib")
+                .expect("prompt cache value")
+                .value = Some(
+                dotcore_proto::dotcore::catalog::v1::parameter_value::Value::UnsignedInteger(
+                    cache_mib,
+                ),
+            );
+
+            assert_eq!(
+                local_deployment_advisories(&EngineIntegrationRegistry::production(), local)
+                    .expect("advisories"),
+                if expected {
+                    vec![LocalModelDeploymentAdvisory::HostKvOffloadSharesMemory]
+                } else {
+                    Vec::new()
+                },
+                "{when_full:?} at {cache_mib} MiB"
             );
         }
     }

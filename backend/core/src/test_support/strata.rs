@@ -330,6 +330,13 @@ pub(crate) fn release() -> EngineRelease {
             )
             .collect(),
             parameter_groups: Vec::new(),
+            context_behavior: Some(dotcore_proto::dotcore::catalog::v1::ContextBehavior {
+                pool: Some(
+                    dotcore_proto::dotcore::catalog::v1::context_behavior::Pool::RequestShares(
+                        dotcore_proto::dotcore::catalog::v1::RequestShareContextPool {},
+                    ),
+                ),
+            }),
         }),
         storage_bindings: vec![StorageBinding {
             binding_name: "data".to_owned(),
@@ -806,6 +813,8 @@ engineKind: "ENGINE_KIND_STRATA"
 version: "1"
 parameterSchema:
   schemaId: "fixture-strata-v1"
+  contextBehavior:
+    requestShares: {}
   parameters:
     - { parameterId: "total-context", displayName: "Total context", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_BASIC", description: "total-context", unsignedInteger: { minimum: "512", unit: "tokens" } }
     - { parameterId: "context-per-request", displayName: "Context per request", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_BASIC", description: "context-per-request", unsignedInteger: { minimum: "512", maximum: "2147483639", unit: "tokens", defaultValue: "32768" } }

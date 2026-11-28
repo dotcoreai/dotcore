@@ -19,12 +19,11 @@ mod workload;
 use std::sync::Arc;
 
 use dotcore_artifact::PreparedModelArtifacts;
-use dotcore_catalog::shared_parameters::ContextRule;
 use dotcore_domain::WorkloadArtifactKind;
 use dotcore_proto::dotcore::{
     catalog::v1::{
         EngineRelease, HardwareClass, InferenceRequestKind, Model, ModelArtifactBinding,
-        ModelEngineConfiguration, ModelOptionValues, ParameterValues,
+        ModelEngineConfiguration, ModelOptionValues,
         hugging_face_artifact_source::Content as HuggingFaceContent,
     },
     engine::{
@@ -100,19 +99,6 @@ impl EngineDefinition for Strata {
         declaration::validate_hardware_support(configuration, hardware_classes)
     }
 
-    fn context_rule(&self, _configuration: &ModelEngineConfiguration) -> &'static dyn ContextRule {
-        &declaration::StrataContextRule
-    }
-
-    fn validate_parameter_values(
-        &self,
-        model: &Model,
-        configuration: &ModelEngineConfiguration,
-        values: &ParameterValues,
-    ) -> anyhow::Result<()> {
-        declaration::validate_parameter_values(model, configuration, values)
-    }
-
     /// The main engine's expert accelerator memory cap comes from sizing, and the Inkling engine
     /// takes whatever accelerator memory it finds, so every launch needs an estimate of its use.
     fn launch_requires_sizing(&self) -> bool {
@@ -153,14 +139,6 @@ impl EngineDefinition for Strata {
             }
             error => error.into(),
         })
-    }
-
-    /// Strata keeps every request's context on the accelerator.
-    fn enables_host_kv_offload(
-        &self,
-        _snapshot: &ResolvedLocalModelDeploymentSnapshot,
-    ) -> anyhow::Result<bool> {
-        Ok(false)
     }
 
     fn artifact_kinds(&self) -> &'static [WorkloadArtifactKind] {
