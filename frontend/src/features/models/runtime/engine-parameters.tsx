@@ -68,13 +68,13 @@ export function EngineParametersForm({
     const fit = memoryParameterSizes?.fits.get(view.id);
     return (
       <SizeField
+        bounded
         emptyValue={memoryParameterSizes?.sized.get(view.id)}
         error={errors.get(view.id)}
         help={view.description || undefined}
         input={inputs.get(view.id) ?? ""}
         inputRefs={inputRefs}
         key={view.id}
-        largestFit={fit === undefined ? undefined : { value: fit }}
         onBlur={onBlur}
         onChange={onChange}
         parameter={parameter}

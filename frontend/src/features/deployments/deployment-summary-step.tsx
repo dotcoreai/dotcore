@@ -1,8 +1,10 @@
 import type { ReactNode, RefObject } from "react";
 
 import { DetailList } from "@/components/ui/detail-list";
-import { FieldError } from "@/components/ui/field-error";
+import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { LinkToggle } from "@/components/ui/link-toggle";
+import { cn } from "@/lib/utils";
 
 import { DeploymentFormSection, DeploymentStepHeading } from "./deployment-form-layout";
 
@@ -21,8 +23,19 @@ interface DeploymentSummaryStepProps {
   onNameChange: (name: string) => void;
   /** Fields that follow the name, such as the route name. */
   nameFields?: ReactNode;
+  /** Makes the name a linked field, following another value until the operator sets it. */
+  nameLink?: DeploymentNameLink;
   /** The step's name for assistive technology; Deploy by default. */
   stepName?: string;
+}
+
+/** What a linked deployment name follows, and how it switches between following and custom. */
+export interface DeploymentNameLink {
+  following: boolean;
+  /** What the name follows, such as "the model ID". */
+  source: string;
+  onCustomize: () => void;
+  onFollow: () => void;
 }
 
 /**
@@ -41,29 +54,42 @@ export function DeploymentSummaryStep({
   onNameBlur,
   onNameChange,
   nameFields,
+  nameLink,
   stepName = "Deploy",
 }: DeploymentSummaryStepProps) {
-  const errorId = `${nameInputId}-error`;
-
   return (
     <div className="grid gap-4">
       <DeploymentStepHeading>{stepName}</DeploymentStepHeading>
       {notices}
-      {/* The error sits outside the label so it describes the field instead of naming it. */}
-      <div className="grid gap-1 text-sm">
-        <label htmlFor={nameInputId}>Deployment name</label>
-        <Input
-          aria-describedby={nameError ? errorId : undefined}
-          aria-invalid={nameError ? "true" : undefined}
-          disabled={disabled}
-          id={nameInputId}
-          onBlur={onNameBlur}
-          onChange={(event) => onNameChange(event.target.value)}
-          ref={nameRef}
-          value={name}
-        />
-        {nameError ? <FieldError id={errorId}>{nameError}</FieldError> : null}
-      </div>
+      <Field
+        className="text-sm"
+        controlId={nameInputId}
+        error={nameError}
+        label="Deployment name"
+        labelAddons={
+          nameLink ? (
+            <LinkToggle
+              disabled={disabled}
+              following={nameLink.following}
+              onCustomize={nameLink.onCustomize}
+              onFollow={nameLink.onFollow}
+              source={nameLink.source}
+            />
+          ) : undefined
+        }
+      >
+        {(control) => (
+          <Input
+            {...control}
+            className={cn(nameLink?.following && "text-muted-foreground")}
+            disabled={disabled}
+            onBlur={onNameBlur}
+            onChange={(event) => onNameChange(event.target.value)}
+            ref={nameRef}
+            value={name}
+          />
+        )}
+      </Field>
       {nameFields}
       <DeploymentFormSection title="Summary">
         <div className="rounded-lg border border-border bg-muted/30 px-3 pb-3">

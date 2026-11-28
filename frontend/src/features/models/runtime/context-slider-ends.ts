@@ -28,12 +28,52 @@ export interface ContextSliderEnds {
 }
 
 /**
- * The slider ends of one engine configuration. The context per request ends at the smaller of the
- * model's maximum context and the engine's own maximum, or the model's alone when the engine
- * declares none; the total context ends at that context for each parallel request, within the
- * engine's total maximum. Undefined without a context parameter or a context per request end.
+ * The deploy dialog's slider ends for one configuration on its target, from the bounds capacity
+ * answers. Without an answered bound, the context per request ends at the smaller of the model's
+ * maximum context and the engine's own maximum, and the total context at the largest of that, the
+ * derived total and the shown total, so the slider holds every value in play. Undefined without a
+ * context parameter or a context per request end.
  */
-export function contextSliderEnds({
+export function answeredContextSliderEnds({
+  contextPerRequest,
+  derivedTotal,
+  maximumContext: modelMaximum,
+  perRequestBound,
+  total,
+  totalBound,
+  totalContext,
+}: {
+  contextPerRequest?: ParameterDefinition;
+  /** The total context capacity derives from the dialog's values. */
+  derivedTotal?: number;
+  /** The model's maximum context, or its configuration's lower one. */
+  maximumContext?: number;
+  /** The context per request's answered bound. */
+  perRequestBound?: number;
+  /** The shown total context. */
+  total?: number;
+  /** The total context's answered bound. */
+  totalBound?: number;
+  totalContext?: ParameterDefinition;
+}): ContextSliderEnds | undefined {
+  const perRequestRange = integerRange(contextPerRequest);
+  const totalRange = integerRange(totalContext);
+  const minimums = [perRequestRange, totalRange].flatMap((range) => range?.minimum ?? []);
+  const perRequest = perRequestBound ?? smallest([modelMaximum, perRequestRange?.maximum]);
+  if (!minimums.length || perRequest === undefined) return undefined;
+
+  return {
+    minimum: Math.min(...minimums),
+    perRequest,
+    total: totalBound ?? Math.max(perRequest, derivedTotal ?? 0, total ?? 0),
+  };
+}
+
+// The slider ends of one engine configuration with no target, for a scenario across profiles. The
+// context per request ends at the smaller of the model's maximum context and the engine's own
+// maximum, or the model's alone when the engine declares none; the total context ends at that
+// context for each parallel request, within the engine's total maximum.
+function contextSliderEnds({
   contextPerRequest,
   maximumContext: modelMaximum,
   parallelRequests,
@@ -55,6 +95,8 @@ export function contextSliderEnds({
   return {
     minimum: Math.min(...minimums),
     perRequest,
+    // TODO: end the catalog page's total context at the bound capacity answers instead of per
+    // request × parallel, a context rule the console must not hold; it needs a target to ask.
     total: Math.min(perRequest * parallelRequests, totalRange?.maximum ?? Infinity),
   };
 }

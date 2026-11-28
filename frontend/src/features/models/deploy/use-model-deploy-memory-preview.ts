@@ -1,7 +1,11 @@
 import { useState } from "react";
 
+import type { FieldMessage } from "@/components/ui/field-message-model";
 import { executionTargetName } from "@/domain/execution-target";
-import { previewMemory } from "@/features/models/deploy/memory/model-deploy-memory";
+import {
+  memoryCapacityMessage,
+  previewMemory,
+} from "@/features/models/deploy/memory/model-deploy-memory";
 import type { ProfileCompatibility } from "@/features/models/profiles/profile-compatibility";
 import { localDeploymentConfiguration } from "@/features/models/runtime/local-deployment-configuration";
 import type { ApplicationDeployment } from "@/gen/dotcore/application/v1/deployment_pb";
@@ -14,6 +18,7 @@ import { LocalModelDeploymentAdvisory } from "@/gen/dotcore/model/v1/service_pb"
 import type { AcceleratorMemoryArchitecture } from "@/gen/dotcore/observation/v1/observation_pb";
 import type { ConfiguredExecutionTarget } from "@/gen/dotcore/site/v1/service_pb";
 import { useKeyedRead } from "@/hooks/use-keyed-read";
+import { formatBytes } from "@/lib/format";
 
 import {
   type LocalResourceEstimateValues,
@@ -167,11 +172,33 @@ export function useModelDeployMemoryPreview({
       LocalModelDeploymentAdvisory.UNIFIED_MEMORY_POOL_BELOW_DEVICE_MINIMUM,
     ),
   );
+  const capacity = predictedMemory && memoryCapacityMessage(predictedMemory);
+  const memoryWarnings: FieldMessage[] = [
+    ...(capacity ? [capacity] : []),
+    ...(poolBelowDeviceMinimum && memoryPreview
+      ? [
+          {
+            tag: "Below memory minimum",
+            text: poolBelowDeviceMinimumMessage(memoryPreview),
+            tone: "warning" as const,
+          },
+        ]
+      : []),
+    ...(hostKvOffloadSharesMemory
+      ? [
+          {
+            tag: "Offload adds no room",
+            text: "KV cache offload adds no capacity on this target. Its GPU already uses shared system memory, so offloaded cache takes memory from the same pool.",
+            tone: "warning" as const,
+          },
+        ]
+      : []),
+  ];
   return {
     estimate,
-    hostKvOffloadSharesMemory,
     memoryPreview,
-    poolBelowDeviceMinimum,
+    /** The launch's memory warnings tied to no field, for the memory strip and the review step. */
+    memoryWarnings,
     predictedMemory,
   };
 }
@@ -225,4 +252,17 @@ interface MemoryPreviewResult {
   preview?: LocalDeploymentMemoryPreview;
   placement: ExactPlacement;
   profileId: string;
+}
+
+/** The warning for system memory below the profile's minimum, with sizes when known. */
+function poolBelowDeviceMinimumMessage({
+  memoryPoolTotalBytes,
+  minimumMemoryBytesPerDevice,
+}: LocalDeploymentMemoryPreview): string {
+  const comparison =
+    memoryPoolTotalBytes !== undefined && minimumMemoryBytesPerDevice !== undefined
+      ? `This target's system memory (${formatBytes(memoryPoolTotalBytes)}) is below this profile's ${formatBytes(minimumMemoryBytesPerDevice)} minimum.`
+      : "This target's system memory is below this profile's minimum.";
+
+  return `${comparison} The model may fail to load or slow down the machine.`;
 }

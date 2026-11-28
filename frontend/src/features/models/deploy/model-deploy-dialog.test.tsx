@@ -55,6 +55,7 @@ import {
   ResolvedLocalModelDeploymentSnapshotSchema,
 } from "@/gen/dotcore/model/v1/deployment_pb";
 import {
+  ContextBoundReason,
   LocalModelDeploymentAdvisory,
   ModelCompatibilityReasonCode,
   ModelCompatibilityStatus,
@@ -70,7 +71,6 @@ import {
 import { productionTiming, setTiming } from "@/lib/timing";
 import type { FakeResourceWatch } from "@/test/fake-resource-watch";
 import { useFakeTimersWithWaits } from "@/test/fake-timers";
-import { readFieldHelpFacts } from "@/test/field-help";
 import { expectResourceMarker, inspectorTitle } from "@/test/resource-marker";
 import { setupUser } from "@/test/user";
 
@@ -298,8 +298,10 @@ describe("ModelDeployDialog", () => {
       const total = screen.getByRole("textbox", { name: /Total context/ });
       const parallel = screen.getByRole("textbox", { name: "Parallel requests" });
       const prefixCaching = screen.getByRole("switch", { name: "Prefix caching" });
-      expect(parallel.compareDocumentPosition(total)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-      expect(total.compareDocumentPosition(prefixCaching)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+      expect(total.compareDocumentPosition(parallel)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+      expect(parallel.compareDocumentPosition(prefixCaching)).toBe(
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      );
       expect(prefixCaching).toHaveAccessibleDescription("Caches reusable prompt prefixes.");
       await user.clear(parallel);
       await user.type(parallel, "2");
@@ -386,7 +388,7 @@ describe("ModelDeployDialog", () => {
       const revealed = screen.getByRole("textbox", { name: "Prompt cache memory" });
       await waitFor(() => expect(revealed).toHaveFocus());
       expect(revealed).toHaveAttribute("aria-invalid", "true");
-      expect(screen.getByText(/^Prompt cache memory must/)).toBeVisible();
+      expect(screen.getByRole("alert")).toHaveTextContent(/^Prompt cache memory must/);
       expect(onSubmit).not.toHaveBeenCalled();
     });
   });
@@ -2419,10 +2421,13 @@ describe("ModelDeployDialog", () => {
       });
 
       await openAdvancedStep(user);
+      await waitFor(() =>
+        expect(onPreviewMemory).toHaveBeenLastCalledWith(kvOffloadRequest(32768n)),
+      );
+      // The advisory is tied to no field: the review step lists it, and it never stops the way.
+      await goToDeploy(user);
       expect(await screen.findByText(unifiedKvOffloadWarning)).toBeVisible();
-      expect(onPreviewMemory).toHaveBeenLastCalledWith(kvOffloadRequest(32768n));
-      // The advisory is non-blocking.
-      expect(screen.getByRole("button", { name: "Next" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Deploy" })).toBeEnabled();
     });
 
     it("warns on the Deploy step when a unified target's memory pool is below the profile minimum", async () => {
@@ -2485,12 +2490,13 @@ describe("ModelDeployDialog", () => {
       renderDialog({ engineReleases: kvOffloadReleases, model: kvOffloadModel, onPreviewMemory });
 
       await openAdvancedStep(user);
+      await goToDeploy(user);
       expect(await screen.findByText(unifiedKvOffloadWarning)).toBeVisible();
 
-      await user.click(screen.getByRole("button", { name: "Back" }));
+      await user.click(screen.getByRole("button", { name: /^\d\. Context$/ }));
       await user.clear(screen.getByRole("textbox", { name: /Total context/ }));
       await user.type(screen.getByRole("textbox", { name: /Total context/ }), "16384");
-      await user.click(screen.getByRole("button", { name: "Next" }));
+      await goToDeploy(user);
       await waitFor(() =>
         expect(screen.queryByText(unifiedKvOffloadWarning)).not.toBeInTheDocument(),
       );
@@ -2860,7 +2866,7 @@ describe("ModelDeployDialog", () => {
         ),
         onEstimate: () =>
           Promise.resolve({
-            largestTotalContext: 16_384,
+            totalContextBound: { reason: ContextBoundReason.LARGEST_FIT, tokens: 16_384 },
             placementPreview: placementPreview([
               devicePool(
                 32n * gib,
@@ -2889,10 +2895,14 @@ describe("ModelDeployDialog", () => {
         ),
       ).toEqual(["fit"]);
 
+      // The memory warning is tied to no field, so it is a tag in the strip's header line.
+      expect(
+        within(strip).getByRole("button", {
+          name: "Little memory left: This deployment leaves less than 1% of memory free on node / NVIDIA GeForce RTX 5090: VRAM by 147 MiB.",
+        }),
+      ).toBeVisible();
+
       await user.click(screen.getByRole("button", { name: "Next" }));
-      expect(await readFieldHelpFacts("Total context")).toContain(
-        "Up to 16k on node / NVIDIA GeForce RTX 5090",
-      );
       expect(screen.getByRole("textbox", { name: /Total context/ })).toHaveValue("16k");
       expect(screen.queryByRole("note")).not.toBeInTheDocument();
 

@@ -163,6 +163,8 @@ export function CatalogSizedFor({
           {label("total", "Total context")}
           <SizeInput
             describedBy={errorId("total")}
+            // TODO: show the derived total capacity answers instead of per request × parallel, a
+            // context rule the console must not hold; it needs a target to ask.
             emptyValue={
               perRequest !== undefined && parallel !== undefined ? perRequest * parallel : undefined
             }

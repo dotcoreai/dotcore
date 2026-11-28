@@ -186,8 +186,8 @@ function fitsPerRequest(
 
   const fits = scopes.flatMap((scope) =>
     profileTargetVerdicts(compatibility, model.modelId, profileId, scope).flatMap((verdict) =>
-      verdict.status === "runs" && verdict.largestContextTokensPerRequest !== undefined
-        ? [verdict.largestContextTokensPerRequest]
+      verdict.status === "runs" && verdict.allAtOnceContextTokensPerRequest !== undefined
+        ? [verdict.allAtOnceContextTokensPerRequest]
         : [],
     ),
   );

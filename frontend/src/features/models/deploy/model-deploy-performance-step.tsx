@@ -1,6 +1,5 @@
 import type { ReactNode, RefObject } from "react";
 
-import { Notice } from "@/components/ui/notice";
 import {
   DeploymentForm,
   DeploymentStepHeading,
@@ -16,8 +15,6 @@ interface ModelDeployPerformanceStepProps {
   exposedParameters: readonly ParameterDefinition[];
   fieldErrors: FieldErrors;
   inputs: ReadonlyMap<string, string>;
-  /** Warns that host KV offload shares the accelerator's memory pool on this target. */
-  hostKvOffloadSharesMemory: boolean;
   /** The latest estimate's memory parameter sizes, for the memory parameters' sliders. */
   memoryParameterSizes?: MemoryParameterSizes;
   onParameterBlur: (parameter: ParameterDefinition) => void;
@@ -37,7 +34,6 @@ export function ModelDeployPerformanceStep({
   engineParameterRefs,
   exposedParameters,
   fieldErrors,
-  hostKvOffloadSharesMemory,
   inputs,
   memoryParameterSizes,
   onParameterBlur,
@@ -59,12 +55,6 @@ export function ModelDeployPerformanceStep({
           onChange={onParameterChange}
           parameters={exposedParameters}
         />
-      ) : null}
-      {hostKvOffloadSharesMemory ? (
-        <Notice tone="warning">
-          KV cache offload adds no capacity on this target. Its GPU already uses shared system
-          memory, so offloaded cache takes memory from the same pool.
-        </Notice>
       ) : null}
       {options}
     </DeploymentForm>

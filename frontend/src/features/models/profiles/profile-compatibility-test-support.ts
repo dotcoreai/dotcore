@@ -23,14 +23,14 @@ export interface ProfileEntryInit {
   freeMemoryFit?: MemoryFit;
   /** The memory fit on the total of a profile that runs; defaults to fits. */
   memoryFit?: MemoryFit;
-  /** The largest context per request that fits the target, for a profile that runs. */
-  largestContextTokensPerRequest?: number;
+  /** The largest context per request all parallel requests reach at once, for a profile that runs. */
+  allAtOnceContextTokensPerRequest?: number;
   /** The largest total context that fits the target, for a profile that runs. */
   largestTotalContextTokens?: number;
   reason?: MessageInitShape<typeof ModelCompatibilityReasonSchema>;
   /** The lowered context per request a deployment starts from on the target. */
   startingContextTokensPerRequest?: number;
-  /** Where the starting total context comes from; per request times parallel when one is given. */
+  /** Where the starting total context comes from; the derived total when one is given. */
   startingTotalContextSource?: StartingTotalContextSource;
   /** The total context a deployment starts from on the target, for a profile that runs. */
   startingTotalContextTokens?: number;
@@ -86,7 +86,7 @@ export function compatibilityResponse(
           hardwareClassId = "nvidia",
           memoryFit = MemoryFit.FITS,
           freeMemoryFit = memoryFit,
-          largestContextTokensPerRequest,
+          allAtOnceContextTokensPerRequest,
           largestTotalContextTokens,
           profileId,
           reason,
@@ -94,7 +94,7 @@ export function compatibilityResponse(
           startingTotalContextTokens,
           startingTotalContextSource = startingTotalContextTokens === undefined
             ? StartingTotalContextSource.UNSPECIFIED
-            : StartingTotalContextSource.PER_REQUEST_TIMES_PARALLEL,
+            : StartingTotalContextSource.DERIVED_TOTAL,
           unsupportedReason = SizingScenarioUnsupportedReason.UNSPECIFIED,
         }) => ({
           advisories,
@@ -108,7 +108,7 @@ export function compatibilityResponse(
             : {
                 freeMemoryFit,
                 hardwareClassId,
-                largestContextTokensPerRequest: bigintOf(largestContextTokensPerRequest),
+                allAtOnceContextTokensPerRequest: bigintOf(allAtOnceContextTokensPerRequest),
                 largestTotalContextTokens: bigintOf(largestTotalContextTokens),
                 memoryFit,
                 startingContextTokensPerRequest: bigintOf(startingContextTokensPerRequest),

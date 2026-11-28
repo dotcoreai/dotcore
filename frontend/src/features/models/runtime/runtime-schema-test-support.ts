@@ -313,7 +313,6 @@ export const runtimeSchemaModel = create(ModelSchema, {
               kvCacheMemoryBytesParameterId: "kv-cache-memory-bytes",
               maximumBatchedTokensParameterId: "maximum-batched-tokens",
               maximumCudaGraphCaptureSizeParameterId: "maximum-cudagraph-capture-size",
-              kvOffloadingSizeGibParameterId: "kv-offloading-size-gib",
             },
           },
         },
@@ -330,9 +329,7 @@ export const runtimeSchemaModel = create(ModelSchema, {
         configuration: {
           case: "ninfer",
           value: {
-            fixedSettings: {
-              hostContextMibParameterId: "host-context-mib",
-            },
+            fixedSettings: {},
           },
         },
       },

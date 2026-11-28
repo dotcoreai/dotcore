@@ -18,6 +18,7 @@ import { UseCase } from "@/gen/dotcore/catalog/v1/recommendation_pb";
 import type { ExactPlacement } from "@/gen/dotcore/deployment/v1/placement_pb";
 import type { ModelDeployment } from "@/gen/dotcore/model/v1/deployment_pb";
 import type {
+  ContextOvercommitConsequence,
   ModelRecommendationFit,
   RecommendedModelProfile,
 } from "@/gen/dotcore/model/v1/service_pb";
@@ -76,6 +77,11 @@ export interface ModelProposal {
    * absent when unknown, so resolution derives it.
    */
   totalContextTokens?: bigint;
+  /**
+   * What the engine does when requests fill the pool, when the target's starting values are
+   * overcommitted; absent otherwise and once customized.
+   */
+  startingOvercommit?: ContextOvercommitConsequence;
   /** The running or starting deployment on the target; its id is set before the watch lists it. */
   deploymentId?: string;
   deployment?: ModelDeployment;
@@ -203,6 +209,8 @@ function modelProposal(
     fit: target.fit,
     modelId: row.modelId,
     profileId: row.profileId,
+    // A running deployment keeps its own values, which the start no longer describes.
+    startingOvercommit: deploymentId ? undefined : target.startingOvercommit?.consequence,
     target: target.target,
     totalContextTokens: target.startingTotalContextTokens,
   };

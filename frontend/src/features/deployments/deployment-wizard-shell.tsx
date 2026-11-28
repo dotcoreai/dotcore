@@ -2,6 +2,7 @@ import type { ReactNode, RefObject } from "react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { FieldMessagesInLabelRow } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { cn } from "@/lib/utils";
 
@@ -44,7 +45,8 @@ export interface DeploymentWizardShellProps {
 
 /**
  * Provides shared presentation and navigation for deployment wizards: step headers, footer layout,
- * focus on step change, and announcements. Dialogs own their steps, content, validation, and which
+ * focus on step change, and announcements. Every field message in its steps shows as a tag in its
+ * field's label row. Dialogs own their steps, content, validation, and which
  * step receives submit errors. A single step renders without step headers or Back.
  */
 export function DeploymentWizardShell({
@@ -137,11 +139,11 @@ export function DeploymentWizardShell({
         </p>
       ) : null}
       {submitError ? (
-        <Notice className="mb-4" role="alert" tone="destructive">
+        <Notice className="mb-4" icon role="alert" tone="destructive">
           {submitError}
         </Notice>
       ) : null}
-      {children}
+      <FieldMessagesInLabelRow>{children}</FieldMessagesInLabelRow>
     </DeploymentDialogFrame>
   );
 }

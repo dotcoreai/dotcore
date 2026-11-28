@@ -59,8 +59,11 @@ export interface CompatibilityVerdict {
   freeMemoryFit?: MemoryFit;
   /** The advisory memory fit of a profile that runs, against the target's total memory. */
   memoryFit?: MemoryFit;
-  /** The largest context per request that fits the target at the scenario's parallel requests. */
-  largestContextTokensPerRequest?: number;
+  /**
+   * The largest context per request every one of the scenario's parallel requests can use at once
+   * in the target's free memory.
+   */
+  allAtOnceContextTokensPerRequest?: number;
   /** The largest total context that fits the target's free memory. */
   largestTotalContextTokens?: number;
   /**
@@ -365,7 +368,7 @@ function verdict(
     freeMemoryFit?: ProtoMemoryFit;
     memoryFit?: ProtoMemoryFit;
     reason?: ModelCompatibilityReason;
-    largestContextTokensPerRequest?: bigint;
+    allAtOnceContextTokensPerRequest?: bigint;
     largestTotalContextTokens?: bigint;
     startingContextTokensPerRequest?: bigint;
     startingTotalContextTokens?: bigint;
@@ -391,7 +394,7 @@ function verdict(
     hardwareClassId: entry.hardwareClassId || undefined,
     memoryFit: fit(entry.memoryFit),
     reason: entry.reason,
-    largestContextTokensPerRequest: tokens(entry.largestContextTokensPerRequest),
+    allAtOnceContextTokensPerRequest: tokens(entry.allAtOnceContextTokensPerRequest),
     largestTotalContextTokens: tokens(entry.largestTotalContextTokens),
     startingContextTokensPerRequest: tokens(entry.startingContextTokensPerRequest),
     startingTotalContextTokens: tokens(entry.startingTotalContextTokens),

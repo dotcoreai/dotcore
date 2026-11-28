@@ -1,9 +1,16 @@
 import type { ProfileCompatibilityLoader } from "@/features/models/profiles/use-profile-compatibility";
 import { maximumContext } from "@/features/models/runtime/engine-parameter-values";
 import type { Model } from "@/gen/dotcore/catalog/v1/model_pb";
-import type { ListModelProfileCompatibilityResponse } from "@/gen/dotcore/model/v1/service_pb";
+import {
+  ContextBoundReason,
+  type ListModelProfileCompatibilityResponse,
+} from "@/gen/dotcore/model/v1/service_pb";
 
-import type { ResourceEstimateLoader } from "./use-resource-estimate";
+import type {
+  ContextAnswers,
+  LocalResourceEstimateValues,
+  ResourceEstimateLoader,
+} from "./use-resource-estimate";
 
 /**
  * An estimate loader for `model` that answers with the context per request the backend fills for
@@ -33,9 +40,9 @@ export function sharedContextEstimate(model: Model): ResourceEstimateLoader {
 
 /**
  * Pairs `listProfileCompatibility` with an estimate loader answering like the backend at a
- * profile's values: the context per request `sharedContextEstimate` fills, and the largest context
- * per request and total context of the latest compatibility read's entry for the profile and
- * placement. The pass-through
+ * profile's values: the context per request `sharedContextEstimate` fills, and the largest total
+ * context of the latest compatibility read's entry for the profile and placement as the total
+ * context's bound. The pass-through
  * loader records each read without adding calls, so tests keep counting the reads they asked for.
  */
 export function compatibilityFitEstimates(
@@ -64,11 +71,31 @@ export function compatibilityFitEstimates(
       );
       const number = (value: bigint | undefined) =>
         value === undefined ? undefined : Number(value);
+      const largestTotal = number(entry?.largestTotalContextTokens);
       return {
         ...(await filled(values)),
-        largestContextPerRequest: number(entry?.largestContextTokensPerRequest),
-        largestTotalContext: number(entry?.largestTotalContextTokens),
+        totalContextBound:
+          largestTotal === undefined
+            ? undefined
+            : { reason: ContextBoundReason.LARGEST_FIT, tokens: largestTotal },
       };
     },
   };
+}
+
+/**
+ * An estimate loader for `model` that fills the context per request like `sharedContextEstimate`
+ * and answers capacity's context answers as given, for every configuration or per configuration.
+ * The answers need not follow any engine's rule, so a test shows the console draws them as they
+ * come.
+ */
+export function answeringEstimate(
+  model: Model,
+  answers: ContextAnswers | ((values: LocalResourceEstimateValues) => ContextAnswers),
+): ResourceEstimateLoader {
+  const filled = sharedContextEstimate(model);
+  return async (values) => ({
+    ...(await filled(values)),
+    ...(typeof answers === "function" ? answers(values) : answers),
+  });
 }

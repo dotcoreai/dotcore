@@ -131,6 +131,8 @@ frontend/src/
 - Set sizes and spacing with Tailwind classes at the call site; the scale takes fractional steps,
   so most pixel values fit. Use an arbitrary value such as `text-[12.5px]` only when the scale
   can't express it, typically type size or line height.
+- An input's width follows the length of the value it holds: numbers, sizes and counts get a
+  compact box (`Input`'s `length="short"`) with their unit beside it; only long values fill the row.
 - Keep a rule in `src/index.css` outside the Tailwind layers only when no utility can express it
   (a sibling combinator, scrollbar styling), with a comment saying why. Never add one to override a
   primitive's own utility: change the primitive.

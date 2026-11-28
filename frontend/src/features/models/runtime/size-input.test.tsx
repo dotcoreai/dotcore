@@ -28,13 +28,13 @@ describe("SizeInput with a byte unit", () => {
     expect(box).toHaveValue("0.1g");
   });
 
-  it("drags linearly in quarter GiB steps, offers powers of two GiB, then the largest fit", () => {
+  it("drags linearly in quarter GiB steps to its range end, offering powers of two GiB within it", () => {
     const { onChange } = renderMemoryInput("12288");
     const slider = screen.getByRole("slider", { name: "Expert memory" });
     // 12288 MiB sits 12288/12595 along the linear scale from 0.
     expect(slider).toHaveValue("976");
     expect(slider).toHaveAttribute("aria-valuetext", "12 GiB");
-    expect(chipLabels()).toEqual(["1 GiB", "2 GiB", "4 GiB", "8 GiB", "12.3 GiB"]);
+    expect(chipLabels()).toEqual(["1 GiB", "2 GiB", "4 GiB", "8 GiB"]);
 
     fireEvent.change(slider, { target: { value: "500" } });
     expect(onChange).toHaveBeenLastCalledWith("6400", true);
@@ -83,7 +83,7 @@ describe("SizeInput with a byte unit", () => {
   });
 });
 
-// A MiB input whose owner keeps the value, over 0 MiB to a largest fit of 12595 MiB.
+// A MiB input whose owner keeps the value, over 0 MiB to a range end of 12595 MiB.
 function renderMemoryInput(initial: string, emptyValue?: number) {
   const onChange = vi.fn();
   function Owner() {
@@ -95,7 +95,6 @@ function renderMemoryInput(initial: string, emptyValue?: number) {
           emptyValue={emptyValue}
           id="memory"
           label="Expert memory"
-          largestFit={{ value: 12595 }}
           onBlur={vi.fn()}
           onChange={(input, settled) => {
             onChange(input, settled);

@@ -1,11 +1,10 @@
 import type { ReactNode, RefObject } from "react";
 
 import { Detail } from "@/components/ui/detail-list";
+import type { FieldMessage } from "@/components/ui/field-message-model";
 import { Notice } from "@/components/ui/notice";
 import { executionTargetName } from "@/domain/execution-target";
 import { DeploymentSummaryStep } from "@/features/deployments/deployment-summary-step";
-import type { PredictedMemory } from "@/features/models/deploy/memory/model-deploy-memory";
-import { MemoryCapacityWarning } from "@/features/models/deploy/memory/model-deploy-memory-strip";
 import {
   CONTEXT_PER_REQUEST_PARAMETER_ID,
   PARALLEL_REQUESTS_PARAMETER_ID,
@@ -14,13 +13,11 @@ import {
 import type { ChangedEngineParameter } from "@/features/models/runtime/local-deployment-configuration";
 import type { ParameterDefinition } from "@/gen/dotcore/catalog/v1/parameter_pb";
 import type { ConfiguredExecutionTarget } from "@/gen/dotcore/site/v1/service_pb";
-import { formatBytes, formatCompactCount } from "@/lib/format";
-
-import type { LocalDeploymentMemoryPreview } from "./use-model-deploy-memory-preview";
+import { formatCompactCount } from "@/lib/format";
 
 /**
- * The deploy dialog's Review & deploy step: the deployment name and route, notices about the site
- * and the launch's memory, and a summary of the target, profile, weights, context, the basic
+ * The deploy dialog's Review & deploy step: a launch rejection no field fixes, notices about the
+ * site, every warning that stands for the launch, the deployment name and route, and a summary of the target, profile, weights, context, the basic
  * capabilities, each changed parameter and the other customized advanced settings.
  */
 export function ModelDeploySummaryStep({
@@ -32,17 +29,16 @@ export function ModelDeploySummaryStep({
   filledContextPerRequest,
   inputs,
   launchValuesLoadingVisible,
-  memoryPreview,
   name,
   nameError,
   nameRef,
   onNameBlur,
   onNameChange,
-  poolBelowDeviceMinimum,
-  predictedMemory,
   profileName,
+  rejection,
   siteNotice,
   target,
+  warnings,
   weights,
 }: ModelDeploySummaryStepProps) {
   return (
@@ -60,10 +56,16 @@ export function ModelDeploySummaryStep({
               Loading launch values…
             </p>
           ) : null}
-          {predictedMemory ? <MemoryCapacityWarning memory={predictedMemory} /> : null}
-          {poolBelowDeviceMinimum && memoryPreview ? (
-            <Notice tone="warning">{poolBelowDeviceMinimumMessage(memoryPreview)}</Notice>
+          {rejection ? (
+            <Notice icon role="alert" tone="destructive">
+              {rejection.text}
+            </Notice>
           ) : null}
+          {warnings.map((warning) => (
+            <Notice icon key={warning.text} role="note" tone="warning">
+              {warning.text}
+            </Notice>
+          ))}
         </>
       }
       onNameBlur={onNameBlur}
@@ -107,19 +109,19 @@ export interface ModelDeploySummaryStepProps {
   /** The launch's engine parameter inputs. */
   inputs: ReadonlyMap<string, string>;
   launchValuesLoadingVisible: boolean;
-  memoryPreview?: LocalDeploymentMemoryPreview;
   name: string;
   nameError?: string;
   nameRef: RefObject<HTMLInputElement | null>;
   onNameBlur: () => void;
   onNameChange: (name: string) => void;
-  /** Whether the target's system memory is below the profile's per-device minimum. */
-  poolBelowDeviceMinimum: boolean;
-  predictedMemory?: PredictedMemory;
   profileName: string;
+  /** Why a launch would reject the values, when no field fixes it. */
+  rejection?: FieldMessage;
   /** A notice about the site's execution targets, when none can deploy. */
   siteNotice?: ReactNode;
   target?: ConfiguredExecutionTarget;
+  /** Every warning that stands for the launch, from its fields and its memory. */
+  warnings: readonly FieldMessage[];
   /** The profile's weights, such as their quantization. */
   weights?: string;
 }
@@ -159,17 +161,4 @@ function typedText(parameter: ParameterDefinition, inputs: ReadonlyMap<string, s
 
 function capitalized(text: string): string {
   return `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
-}
-
-/** The warning for system memory below the profile's minimum, with sizes when known. */
-function poolBelowDeviceMinimumMessage({
-  memoryPoolTotalBytes,
-  minimumMemoryBytesPerDevice,
-}: LocalDeploymentMemoryPreview): string {
-  const comparison =
-    memoryPoolTotalBytes !== undefined && minimumMemoryBytesPerDevice !== undefined
-      ? `This target's system memory (${formatBytes(memoryPoolTotalBytes)}) is below this profile's ${formatBytes(minimumMemoryBytesPerDevice)} minimum.`
-      : "This target's system memory is below this profile's minimum.";
-
-  return `${comparison} The model may fail to load or slow down the machine.`;
 }

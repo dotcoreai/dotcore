@@ -1,3 +1,4 @@
+import type { FieldMessage } from "@/components/ui/field-message-model";
 import { type MemoryFocusStatus, type MemoryRowCapacity } from "@/features/memory/memory-rows";
 import { deploymentRefs, deviceLabel, poolKinds, poolSpans } from "@/features/memory/pool-spans";
 import {
@@ -21,6 +22,7 @@ import {
 import { MemoryFit } from "@/gen/dotcore/deployment/v1/memory_fit_pb";
 import { type ExactPlacement } from "@/gen/dotcore/deployment/v1/placement_pb";
 import { type ModelDeployment } from "@/gen/dotcore/model/v1/deployment_pb";
+import { formatBytes } from "@/lib/format";
 
 /**
  * The selected target's memory with this deployment added, as the estimate's placement preview
@@ -269,4 +271,40 @@ function headroomPercent({ fitLineBytes, pool }: MemoryPoolPreview & { pool: Mem
 
 function sum(values: readonly bigint[]): bigint {
   return values.reduce((total, value) => total + value, 0n);
+}
+
+/**
+ * The warning naming the memory this deployment may take beyond capacity, and the pools where it
+ * leaves less than the fit line's headroom free; undefined when neither.
+ */
+export function memoryCapacityMessage(memory: PredictedMemory): FieldMessage | undefined {
+  if (memory.kind !== "ready" || !memory.overCapacity.length) return undefined;
+
+  const beyond = memory.overCapacity.filter((entry) => entry.beyondTotal);
+  const tight = memory.overCapacity.filter((entry) => !entry.beyondTotal);
+  const sentences = [
+    beyond.length
+      ? `This deployment may exceed memory capacity on ${memory.targetName}: ${rowAmounts(beyond)}.`
+      : undefined,
+    tight.length
+      ? beyond.length
+        ? `It leaves less than ${headroom(tight)} of memory free there: ${rowAmounts(tight)}.`
+        : `This deployment leaves less than ${headroom(tight)} of memory free on ${memory.targetName}: ${rowAmounts(tight)}.`
+      : undefined,
+  ];
+
+  return {
+    tag: beyond.length ? "May exceed memory" : "Little memory left",
+    text: sentences.filter(Boolean).join(" "),
+    tone: "warning",
+  };
+}
+
+/** The headroom the pools' fit lines keep free, the same share on every pool. */
+function headroom(entries: MemoryOverCapacity[]): string {
+  return `${entries[0].headroomPercent}%`;
+}
+
+function rowAmounts(entries: MemoryOverCapacity[]): string {
+  return entries.map((entry) => `${entry.label} by ${formatBytes(entry.bytes)}`).join(", ");
 }

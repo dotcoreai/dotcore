@@ -11,8 +11,13 @@ import { setupUser } from "@/test/user";
 import { getResourceColor } from "@/theme/resource-color";
 import { ResourceColorContext } from "@/theme/resource-color-context";
 
-import { previewMemory, type PreviewMemoryInput, type PreviewTarget } from "./model-deploy-memory";
-import { MemoryCapacityWarning, ModelDeployMemoryStrip } from "./model-deploy-memory-strip";
+import {
+  memoryCapacityMessage,
+  previewMemory,
+  type PreviewMemoryInput,
+  type PreviewTarget,
+} from "./model-deploy-memory";
+import { ModelDeployMemoryStrip } from "./model-deploy-memory-strip";
 import {
   application,
   claimed,
@@ -118,7 +123,7 @@ describe("ModelDeployMemoryStrip", () => {
     expect(within(strip).queryByRole("button", { name: /^VRAM/ })).not.toBeInTheDocument();
   });
 
-  it("marks a pool beyond its total with a marker, a ▲ readout, and a Deploy warning", () => {
+  it("marks a pool beyond its total with a marker, a ▲ readout, and a warning tag", () => {
     const memory = renderStrip({
       estimate: settled(
         dedicatedPreview({ accelerator: 26n * gib, device: exceeding(6n * gib, true) }),
@@ -141,6 +146,12 @@ describe("ModelDeployMemoryStrip", () => {
     expect(screen.getByRole("note")).toHaveTextContent(
       "This deployment may exceed memory capacity on gpu1 / NVIDIA GeForce RTX 5090: VRAM by 6 GiB.",
     );
+    // The warning sits in the strip's header line as a tag.
+    expect(
+      within(strip).getByRole("button", {
+        name: "May exceed memory: This deployment may exceed memory capacity on gpu1 / NVIDIA GeForce RTX 5090: VRAM by 6 GiB.",
+      }),
+    ).toHaveTextContent("May exceed memory");
   });
 
   it("warns within the headroom from the pool's verdict while the bar stays under the total", () => {
@@ -433,12 +444,14 @@ describe("ModelDeployMemoryStrip", () => {
   });
 });
 
+// The strip with its capacity warning as a header tag, and the warning's sentence as a note.
 function renderStrip(overrides: Partial<PreviewMemoryInput>) {
   const memory = previewMemory(input(overrides));
+  const warning = memoryCapacityMessage(memory);
   render(
     <ResourceColorContext.Provider value={{ colorOf: getResourceColor, nextColor }}>
-      <ModelDeployMemoryStrip memory={memory} />
-      <MemoryCapacityWarning memory={memory} />
+      <ModelDeployMemoryStrip memory={memory} warnings={warning ? [warning] : []} />
+      {warning ? <p role="note">{warning.text}</p> : null}
     </ResourceColorContext.Provider>,
   );
   return memory;

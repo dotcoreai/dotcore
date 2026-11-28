@@ -1,32 +1,33 @@
-import type { ReactNode, RefObject } from "react";
+import type { RefObject } from "react";
 
-import { Button } from "@/components/ui/button";
+import { LinkToggle } from "@/components/ui/link-toggle";
 import {
   DeploymentForm,
   DeploymentStepHeading,
 } from "@/features/deployments/deployment-form-layout";
-import { contextSliderEnds, requestCount } from "@/features/models/runtime/context-slider-ends";
+import { answeredContextSliderEnds } from "@/features/models/runtime/context-slider-ends";
 import {
   maximumContext,
-  PARALLEL_REQUESTS_PARAMETER_ID,
   runtimeParameterGroups,
 } from "@/features/models/runtime/engine-parameter-values";
 import { EngineParametersForm } from "@/features/models/runtime/engine-parameters";
 import type { MemoryParameterSizes } from "@/features/models/runtime/memory-parameter-sizes";
 import { SizeField } from "@/features/models/runtime/size-field";
-import type { SizeLargestFit, SizeRange } from "@/features/models/runtime/size-input";
+import type { SizeRange } from "@/features/models/runtime/size-input";
 import type { Model, ModelEngineConfiguration } from "@/gen/dotcore/catalog/v1/model_pb";
 import type { ParameterDefinition, ParameterGroup } from "@/gen/dotcore/catalog/v1/parameter_pb";
 import type { FieldErrors } from "@/lib/form-validation";
-import { formatCompactCount } from "@/lib/format";
+import { parseSafeInteger } from "@/lib/safe-integer";
+
+import type { ContextFieldView } from "./use-model-deploy-context";
 
 interface ModelDeployContextStepProps {
   /** The configuration the selected profile launches with on the chosen target. */
   configuration?: ModelEngineConfiguration;
-  /** The largest values that fit the selected target, offered as each context field's last chip. */
-  contextFits: ContextValues<SizeLargestFit>;
-  /** The largest values that fit the selected target, in each context field's help. */
-  contextHints: ContextValues<string>;
+  /** What capacity answers on each context field: its bound, error and message. */
+  contextFields: { perRequest: ContextFieldView; total: ContextFieldView };
+  /** The total context capacity derives from the dialog's values. */
+  derivedTotalContext?: number;
   disabled: boolean;
   engineParameterRefs: RefObject<Map<string, HTMLElement | null>>;
   /** The context parameters the profile exposes. */
@@ -38,6 +39,8 @@ interface ModelDeployContextStepProps {
   /** The latest estimate's memory parameter sizes, for the memory parameters' sliders. */
   memoryParameterSizes?: MemoryParameterSizes;
   model: Model;
+  /** Makes the shown total context the operator's own. */
+  onCustomizeTotal: () => void;
   /** Makes the total context follow the context per request and parallel requests again. */
   onFollowTotal: () => void;
   onParameterBlur: (parameter: ParameterDefinition) => void;
@@ -55,22 +58,16 @@ interface ModelDeployContextStepProps {
   totalFollows: boolean;
 }
 
-/** One value for each context size field. */
-export interface ContextValues<T> {
-  perRequest?: T;
-  total?: T;
-}
-
 /**
- * The Context step of the model deploy dialog: the requests served at once, the context one
- * request may use, and the total context they share, which follows the other two until set, then
+ * The Context step of the model deploy dialog: the total context the requests share, which follows
+ * the other two until set, the requests served at once, and the context one request may use, then
  * the profile's other basic engine parameters. Each field shows only when the selected profile
- * exposes its engine parameter.
+ * exposes its engine parameter, and draws the bound and messages capacity answers for it.
  */
 export function ModelDeployContextStep({
   configuration,
-  contextFits,
-  contextHints,
+  contextFields,
+  derivedTotalContext,
   disabled,
   engineParameterRefs,
   exposedParameters,
@@ -79,6 +76,7 @@ export function ModelDeployContextStep({
   inputs,
   memoryParameterSizes,
   model,
+  onCustomizeTotal,
   onFollowTotal,
   onParameterBlur,
   onParameterChange,
@@ -87,11 +85,15 @@ export function ModelDeployContextStep({
 }: ModelDeployContextStepProps) {
   const { contextPerRequest, parallelRequests, totalContext } =
     runtimeParameterGroups(exposedParameters).context;
-  const maximum = maximumContext(model, configuration);
-  const ends = contextSliderEnds({
+  const ends = answeredContextSliderEnds({
     contextPerRequest,
-    maximumContext: maximum,
-    parallelRequests: requestCount(inputs.get(PARALLEL_REQUESTS_PARAMETER_ID)),
+    derivedTotal: derivedTotalContext,
+    maximumContext: maximumContext(model, configuration),
+    perRequestBound: contextFields.perRequest.end,
+    total: totalContext
+      ? parseSafeInteger(inputs.get(totalContext.parameterId)?.trim() ?? "")
+      : undefined,
+    totalBound: contextFields.total.end,
     totalContext,
   });
   // Total context and context per request follow each other, so their sliders share one scale.
@@ -102,26 +104,37 @@ export function ModelDeployContextStep({
   const contextField = (
     parameter: ParameterDefinition,
     end: number | undefined,
-    field: {
-      actions?: ReactNode;
-      emptyValue?: number;
-      facts?: readonly string[];
-      help?: string;
-      largestFit?: SizeLargestFit;
-      summary?: string;
-    } = {},
+    view: ContextFieldView,
+    field: { emptyValue?: number; following?: boolean; linked?: boolean } = {},
   ) => (
     <SizeField
+      bounded={view.end !== undefined}
       disabled={disabled}
-      error={fieldErrors.get(parameter.parameterId)}
+      emptyValue={field.emptyValue}
+      error={view.error}
+      following={field.following}
+      help={parameter.description}
       input={inputs.get(parameter.parameterId) ?? ""}
       inputRefs={engineParameterRefs}
+      labelAddons={
+        field.linked ? (
+          <LinkToggle
+            disabled={disabled}
+            following={totalFollows}
+            onCustomize={onCustomizeTotal}
+            onFollow={onFollowTotal}
+            source="the other context fields"
+          />
+        ) : undefined
+      }
+      message={view.message}
       onBlur={onParameterBlur}
       onChange={onParameterChange}
       parameter={parameter}
       range={fieldRange(parameter, end)}
       sliderRange={sliderRange}
-      {...field}
+      summary={parameter.summary}
+      tone={view.tone}
     />
   );
 
@@ -133,6 +146,12 @@ export function ModelDeployContextStep({
           This profile sets its context itself.
         </p>
       )}
+      {totalContext
+        ? contextField(totalContext, ends?.total, contextFields.total, {
+            following: totalFollows,
+            linked: true,
+          })
+        : null}
       {parallelRequests ? (
         <EngineParametersForm
           errors={fieldErrors}
@@ -145,36 +164,8 @@ export function ModelDeployContextStep({
         />
       ) : null}
       {contextPerRequest
-        ? contextField(contextPerRequest, ends?.perRequest, {
+        ? contextField(contextPerRequest, ends?.perRequest, contextFields.perRequest, {
             emptyValue: filledContextPerRequest,
-            facts: [
-              ...(contextHints.perRequest ? [contextHints.perRequest] : []),
-              ...(maximum === undefined
-                ? []
-                : [`Up to ${formatCompactCount(maximum)} (model maximum)`]),
-            ],
-            help: contextPerRequest.description,
-            largestFit: contextFits.perRequest,
-            summary: contextPerRequest.summary,
-          })
-        : null}
-      {totalContext
-        ? contextField(totalContext, ends?.total, {
-            actions: totalFollows ? undefined : (
-              <Button
-                className="h-auto p-0 text-xs"
-                disabled={disabled}
-                onClick={onFollowTotal}
-                type="button"
-                variant="link"
-              >
-                Follow per request × parallel
-              </Button>
-            ),
-            facts: contextHints.total ? [contextHints.total] : undefined,
-            help: totalContext.description,
-            largestFit: contextFits.total,
-            summary: totalContext.summary,
           })
         : null}
       {parameters.shown.length ? (

@@ -192,7 +192,7 @@ export function engineParameterValues(
 
 /**
  * Why a parameter's input in `inputs` can't launch, or undefined when it can: a value its type
- * refuses, or a context per request above the total context. An empty input is valid for a secret,
+ * refuses. An empty input is valid for a secret,
  * which is generated at deploy, for the context sizes, and for a parameter in `derived`.
  */
 export function engineParameterError(
@@ -204,15 +204,7 @@ export function engineParameterError(
   const input = inputs.get(parameter.parameterId) ?? "";
   if (!view || omitsEngineValue(view, input, derived)) return undefined;
 
-  const typeError = parameterInputError(view, input);
-  if (typeError) return typeError;
-
-  const total = inputs.get(TOTAL_CONTEXT_PARAMETER_ID) ?? "";
-  return view.id === CONTEXT_PER_REQUEST_PARAMETER_ID &&
-    /^\d+$/.test(total) &&
-    BigInt(input) > BigInt(total)
-    ? `${view.label} must be at most the total context.`
-    : undefined;
+  return parameterInputError(view, input);
 }
 
 /** Common context sizes, in tokens, offered as presets wherever a context size is entered. */

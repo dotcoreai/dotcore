@@ -11,10 +11,13 @@ import {
   type SizeUnit,
 } from "@/lib/format";
 import { parseSafeInteger } from "@/lib/safe-integer";
+import { cn } from "@/lib/utils";
 
 import { contextSizePresets } from "./engine-parameter-values";
 
 interface SizeInputProps {
+  /** Whether the range's maximum is the field's bound, offered as the last chip. */
+  bounded?: boolean;
   /** Ids of the texts that describe the box, such as its description and error. */
   describedBy?: string;
   disabled?: boolean;
@@ -23,15 +26,12 @@ interface SizeInputProps {
    * placeholder and the slider sits at it.
    */
   emptyValue?: number;
+  /** Whether the value follows other values, which draws it muted until the operator sets it. */
+  following?: boolean;
   /** The box's id, which the caller's label names. */
   id: string;
   inputRef?: Ref<HTMLInputElement>;
   invalid?: boolean;
-  /**
-   * The largest size that fits where the model runs, offered as the last chip. The size chips stop
-   * below it. Its click sets the value like a size chip.
-   */
-  largestFit?: SizeLargestFit;
   /** The accessible name of the slider and of the chip group. */
   label: string;
   onBlur: () => void;
@@ -51,15 +51,12 @@ interface SizeInputProps {
    * up. The slider stops at the input's own bounds and marks the stretch beyond them unreachable.
    */
   sliderRange?: SizeRange;
+  /** `warning` draws the slider's filled part soft amber, such as while the value is overcommitted. */
+  tone?: "warning";
   /** The unit of the value: tokens get a log-scale slider, byte units a linear one. */
   unit: SizeUnit;
   /** The owner's value: digits in the unit, empty, or typed text that isn't a size. */
   value: string;
-}
-
-/** The largest size that fits. */
-export interface SizeLargestFit {
-  value: number;
 }
 
 /** A range of sizes, in the input's unit. */
@@ -69,25 +66,27 @@ export interface SizeRange {
 }
 
 /**
- * A size control: a slider, a box showing the size in the largest exact unit, and size chips with
- * an optional largest fit chip last. The box reads typed sizes with unit suffixes and hands its
+ * A size control: a slider, a box showing the size in the largest exact unit, and round size chips
+ * within the range, ending with the bound for a bounded range. The box reads typed sizes with unit suffixes and hands its
  * owner digits in the input's unit; the owner validates them. A chip is pressed only right after
  * it is clicked, until the slider moves or the operator types.
  */
 export function SizeInput({
+  bounded = false,
   describedBy,
   disabled = false,
   emptyValue,
+  following = false,
   id,
   inputRef,
   invalid = false,
-  largestFit,
   label,
   onBlur,
   onChange,
   onKeyDown,
   range,
   sliderRange = range,
+  tone,
   unit,
   value: input,
 }: SizeInputProps) {
@@ -98,9 +97,7 @@ export function SizeInput({
   const shownValue = value ?? (input.trim() === "" ? emptyValue : undefined);
   const text =
     draft?.input === input ? draft.text : value === undefined ? input : exactSize(value, unit);
-  const chips = range
-    ? sizeChips(unit, range).filter((chip) => largestFit === undefined || chip < largestFit.value)
-    : [];
+  const chips = range ? sizeChips(unit, range, bounded) : [];
 
   const type = (typed: string) => {
     const trimmed = typed.trim();
@@ -132,6 +129,7 @@ export function SizeInput({
             onKeyDown={onKeyDown}
             range={range}
             sliderRange={sliderRange}
+            tone={tone}
             unit={unit}
             value={shownValue}
           />
@@ -139,9 +137,13 @@ export function SizeInput({
         <Input
           aria-describedby={describedBy}
           aria-invalid={invalid ? "true" : undefined}
-          className="w-28 text-right placeholder:italic"
+          className={cn(
+            "text-right placeholder:italic",
+            following && "text-muted-foreground italic",
+          )}
           disabled={disabled}
           id={id}
+          length="short"
           onBlur={() => {
             setDraft(undefined);
             onBlur();
@@ -153,7 +155,7 @@ export function SizeInput({
           value={text}
         />
       </div>
-      {chips.length || largestFit ? (
+      {chips.length ? (
         <div aria-label={`${label} presets`} className="flex flex-wrap gap-1.5" role="group">
           {chips.map((chip) => (
             <SizeChip
@@ -164,20 +166,6 @@ export function SizeInput({
               pressed={pressed === chip && value === chip}
             />
           ))}
-          {largestFit ? (
-            <SizeChip
-              ariaLabel={`${formatQuantity(largestFit.value, unit)}, largest fit`}
-              disabled={disabled}
-              label={formatQuantity(largestFit.value, unit)}
-              largestFit
-              onClick={() => {
-                setDraft(undefined);
-                setPressed(largestFit.value);
-                if (value !== largestFit.value) onChange(String(largestFit.value), true);
-              }}
-              pressed={pressed === largestFit.value && value === largestFit.value}
-            />
-          ) : null}
         </div>
       ) : null}
     </>
@@ -197,6 +185,7 @@ function SizeSlider({
   onKeyDown,
   range,
   sliderRange,
+  tone,
   unit,
   value,
 }: {
@@ -207,6 +196,7 @@ function SizeSlider({
   onKeyDown?: (event: KeyboardEvent) => void;
   range: SizeRange;
   sliderRange: SizeRange;
+  tone?: "warning";
   unit: SizeUnit;
   value: number | undefined;
 }) {
@@ -226,7 +216,10 @@ function SizeSlider({
       <input
         aria-label={label}
         aria-valuetext={value === undefined ? undefined : spokenSize(value, unit)}
-        className="h-5 w-0 min-w-0 flex-1 accent-primary"
+        className={cn(
+          "h-5 w-0 min-w-0 flex-1 accent-primary",
+          tone === "warning" && "accent-warning-foreground/70",
+        )}
         disabled={disabled}
         max={SLIDER_STEPS}
         min={0}
@@ -242,28 +235,22 @@ function SizeSlider({
   );
 }
 
-/** A round size chip; the largest fit chip keeps a dashed border while not pressed. */
+/** A size chip. */
 function SizeChip({
-  ariaLabel,
   disabled,
   label,
-  largestFit = false,
   onClick,
   pressed,
 }: {
-  ariaLabel?: string;
   disabled: boolean;
   label: string;
-  largestFit?: boolean;
   onClick: () => void;
   pressed: boolean;
 }) {
   return (
     <Button
-      aria-label={ariaLabel}
       aria-pressed={pressed}
-      className="rounded-full data-[largest-fit]:aria-[pressed=false]:border-dashed aria-pressed:border-primary aria-pressed:text-primary"
-      data-largest-fit={largestFit ? "" : undefined}
+      className="rounded-full aria-pressed:border-primary aria-pressed:text-primary"
       disabled={disabled}
       onClick={onClick}
       size="xs"
@@ -359,12 +346,16 @@ function sliderScale(unit: SizeUnit, min: number, max: number): SliderScale {
 }
 
 // Token chips are the common context sizes; byte chips are powers of two GiB, both within range.
-function sizeChips(unit: SizeUnit, { maximum, minimum }: SizeRange): number[] {
+// A bounded range's maximum follows them, unless it is one of them.
+function sizeChips(unit: SizeUnit, { maximum, minimum }: SizeRange, bounded: boolean): number[] {
   const sizes =
     unit === "tokens"
       ? contextSizePresets
       : powersOfTwo(GIB, maximum * bytesPerUnit(unit)).map((bytes) => bytes / bytesPerUnit(unit));
-  return sizes.filter((size) => Number.isInteger(size) && size >= minimum && size <= maximum);
+  const round = sizes.filter(
+    (size) => Number.isInteger(size) && size >= minimum && size <= maximum,
+  );
+  return bounded && maximum >= minimum && !round.includes(maximum) ? [...round, maximum] : round;
 }
 
 function powersOfTwo(from: number, upTo: number): number[] {

@@ -47,6 +47,37 @@ describe("ParametersForm", () => {
     expect(slots).not.toHaveAccessibleDescription();
   });
 
+  it("gives a number a compact right-aligned box and lets text fill the row", () => {
+    const parameters: ParameterView[] = [
+      {
+        id: "batched",
+        label: "Maximum batched tokens",
+        type: { kind: "unsignedInteger", minimum: 1n, unit: "tokens" },
+      },
+      { id: "user", label: "Username", type: { kind: "text", minimumLength: 0 } },
+    ];
+    render(
+      <ParametersForm
+        errors={new Map()}
+        groups={[]}
+        idPrefix="test"
+        inputRefs={{ current: new Map() }}
+        inputs={new Map()}
+        onBlur={() => {}}
+        onChange={() => {}}
+        parameters={parameters}
+      />,
+    );
+
+    const batched = screen.getByRole("textbox", { name: "Maximum batched tokens" });
+    expect(batched.className.split(" ")).toEqual(expect.arrayContaining(["w-28", "text-right"]));
+    expect(batched.className.split(" ")).not.toContain("w-full");
+    expect(batched.parentElement?.textContent).toBe("tokens");
+    const user = screen.getByRole("textbox", { name: "Username" });
+    expect(user.className.split(" ")).toContain("w-full");
+    expect(user.className.split(" ")).not.toContain("w-28");
+  });
+
   it("shows a secret's generated-at-deploy notice as a muted italic placeholder, not a value", () => {
     const parameters: ParameterView[] = [
       { id: "pass", label: "Password", type: { kind: "secret", minimumLength: 1 } },

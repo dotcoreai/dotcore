@@ -96,7 +96,10 @@ export function ModelDeployDialog(props: ModelDeployDialogProps) {
       pending={pending}
       persistentContent={
         memory.predictedMemory ? (
-          <ModelDeployMemoryStrip memory={memory.predictedMemory} />
+          <ModelDeployMemoryStrip
+            memory={memory.predictedMemory}
+            warnings={memory.memoryWarnings}
+          />
         ) : undefined
       }
       primaryDisabled={step === "Review & deploy" && form.deployDisabled}
@@ -210,16 +213,17 @@ export function ModelDeployDialog(props: ModelDeployDialogProps) {
       {step === "Context" ? (
         <ModelDeployContextStep
           configuration={machine.configuration}
-          contextFits={context.contextFits}
-          contextHints={context.contextHints}
+          contextFields={context.fields}
+          derivedTotalContext={context.derivedTotalContext}
           disabled={disabled}
           engineParameterRefs={parameters.engineParameterRefs}
           exposedParameters={parameters.contextParameters}
-          fieldErrors={context.contextFieldErrors}
+          fieldErrors={fieldErrors}
           filledContextPerRequest={memory.estimate.filledContextPerRequest}
           inputs={parameters.engineParameterInputs}
           memoryParameterSizes={memory.estimate.memoryParameterSizes}
           model={model}
+          onCustomizeTotal={context.customizeTotal}
           onFollowTotal={context.followTotal}
           onParameterBlur={context.blurContext}
           onParameterChange={context.changeContext}
@@ -237,7 +241,6 @@ export function ModelDeployDialog(props: ModelDeployDialogProps) {
           engineParameterRefs={parameters.engineParameterRefs}
           exposedParameters={parameters.advancedParameters}
           fieldErrors={fieldErrors}
-          hostKvOffloadSharesMemory={memory.hostKvOffloadSharesMemory}
           inputs={parameters.engineParameterInputs}
           memoryParameterSizes={memory.estimate.memoryParameterSizes}
           onParameterBlur={parameters.blurParameter}
@@ -300,7 +303,6 @@ export function ModelDeployDialog(props: ModelDeployDialogProps) {
           filledContextPerRequest={memory.estimate.filledContextPerRequest}
           inputs={parameters.engineParameterInputs}
           launchValuesLoadingVisible={machine.launchValuesLoadingVisible}
-          memoryPreview={memory.memoryPreview}
           name={form.name}
           nameError={fieldErrors.get("name")}
           nameRef={form.nameRef}
@@ -315,11 +317,13 @@ export function ModelDeployDialog(props: ModelDeployDialogProps) {
             if (form.following && fieldErrors.has("routeName"))
               setFieldError("routeName", form.validateRoute(form.exposureValues, nextName));
           }}
-          poolBelowDeviceMinimum={memory.poolBelowDeviceMinimum}
-          predictedMemory={memory.predictedMemory}
           profileName={machine.profile?.displayName || machine.profileId}
+          rejection={
+            context.launchRejection?.parameter ? undefined : context.launchRejection?.message
+          }
           siteNotice={siteNotice}
           target={machine.selectedExecutionTarget}
+          warnings={[...context.standingWarnings, ...memory.memoryWarnings]}
           weights={selectedProfileRow?.quantization}
         />
       ) : null}

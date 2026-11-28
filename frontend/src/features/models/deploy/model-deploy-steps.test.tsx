@@ -29,6 +29,10 @@ import {
   SpeculativeDecodingMethod,
 } from "@/gen/dotcore/catalog/v1/model_pb";
 import { ParameterValuesSchema, ParameterVisibility } from "@/gen/dotcore/catalog/v1/parameter_pb";
+import {
+  ContextBoundReason,
+  ContextOvercommitConsequence,
+} from "@/gen/dotcore/model/v1/service_pb";
 import { AcceleratorMemoryArchitecture } from "@/gen/dotcore/observation/v1/observation_pb";
 import {
   ConfiguredExecutionTargetSchema,
@@ -36,28 +40,29 @@ import {
   NodeObservationState,
 } from "@/gen/dotcore/site/v1/service_pb";
 import { readFieldHelpFacts } from "@/test/field-help";
+import { fieldError } from "@/test/field-message";
 import { setupUser } from "@/test/user";
 
 import { ModelDeployDialog } from "./model-deploy-dialog";
 import type { LocalDeploymentValues } from "./model-deploy-launch";
 import { goToStep, openAdvancedStep } from "./model-deploy-test-steps";
-import { sharedContextEstimate } from "./resource-estimate-test-support";
+import { answeringEstimate, sharedContextEstimate } from "./resource-estimate-test-support";
 
 const poolPlacement = { executionTargetId: "pool", siteNodeId: "node" };
 
 describe("ModelDeployDialog Settings step", () => {
-  it("asks parallel requests, context per request and total context in order, in both modes, with short help", async () => {
+  it("asks total context, parallel requests and context per request in order, in both modes, with short help", async () => {
     const user = setupUser();
     renderDialog({ initialProfileId: "q4-xl" });
 
     await screen.findByText("Step 1 of 3 — Model & machine");
     await user.click(screen.getByRole("button", { name: "Next" }));
     expect(screen.getByText("Step 2 of 3 — Context")).toBeVisible();
-    // The total context starts at the context per request times the parallel requests.
+    // The total context starts at the read's value for the context per request and parallel requests.
     expect(textboxValues()).toEqual([
+      ["engine-parameter-total-context", "128k"],
       ["engine-parameter-parallel-requests", "4"],
       ["engine-parameter-context-per-request", "32k"],
-      ["engine-parameter-total-context", "128k"],
     ]);
     expect(
       screen.getByRole("textbox", { name: "Context per request" }),
@@ -67,30 +72,34 @@ describe("ModelDeployDialog Settings step", () => {
     expect(screen.getByRole("textbox", { name: "Parallel requests" })).toHaveAccessibleDescription(
       "Requests the server generates at the same time; further requests wait in a queue. All of them share the total context, so each added request only adds its own small state.",
     );
-    expect(await readFieldHelpFacts("Context per request")).toContain("Up to 256k (model maximum)");
-    expect(screen.queryByRole("button", { name: /^Follow/ })).not.toBeInTheDocument();
+    expect(followToggle()).toHaveAttribute("aria-pressed", "true");
 
     await user.click(preset("64k", "Context per request"));
     expect(screen.getByRole("textbox", { name: "Total context" })).toHaveValue("256k");
     await user.click(screen.getByRole("checkbox", { name: "Advanced" }));
     expect(screen.getByText("Step 2 of 5 — Context")).toBeVisible();
     expect(textboxValues()).toEqual([
+      ["engine-parameter-total-context", "256k"],
       ["engine-parameter-parallel-requests", "4"],
       ["engine-parameter-context-per-request", "64k"],
-      ["engine-parameter-total-context", "256k"],
     ]);
   });
 
   it("edits the llama.cpp context with a log slider from the declared minimum, an input and presets", async () => {
     const user = setupUser();
-    renderDialog({ initialProfileId: "q4-xl" });
+    renderDialog({
+      initialProfileId: "q4-xl",
+      onEstimate: answeringEstimate(runtimeSchemaModel, {
+        totalContextBound: { reason: ContextBoundReason.LARGEST_FIT, tokens: 1048576 },
+      }),
+    });
 
     await openAdvancedSettings(user);
     const slider = screen.getByRole("slider", { name: "Total context" });
     const input = screen.getByRole("textbox", { name: "Total context" });
     expect(input).toHaveValue("128k");
-    // The total ends at the 256k model maximum for each of the 4 parallel requests, so 131072 tokens
-    // sits eight elevenths along the log scale from the declared 512 tokens to 1048576 tokens.
+    // The total ends at the answered 1M bound, so 131072 tokens sits eight elevenths along the log
+    // scale from the declared 512 tokens to 1048576 tokens.
     expect(slider).toHaveValue("727");
     expect(slider).toHaveAttribute("aria-valuetext", "131,072 tokens");
     expect(presetLabels()).toEqual(["8k", "32k", "64k", "128k", "256k", "1M"]);
@@ -124,7 +133,7 @@ describe("ModelDeployDialog Settings step", () => {
     await user.type(input, "3000000000");
     await user.tab();
     const error = "Total context must be an integer from 512 to 2,147,483,647 tokens.";
-    expect(await screen.findByText(error)).toBeVisible();
+    await waitFor(() => expect(fieldError(error)).toBeInTheDocument());
     expect(input).toHaveAttribute("aria-invalid", "true");
     expect(input).toHaveAccessibleDescription(
       `Context memory the server holds from the start and shares among the requests it generates at once. Each active request stores its own tokens in it, even when requests start with the same prompt. When it fills, the server frees idle requests first, then fails the active ones. ${error}`,
@@ -137,7 +146,8 @@ describe("ModelDeployDialog Settings step", () => {
     renderDialog({ initialProfileId: "nvfp4-text", onSubmit });
 
     await openAdvancedSettings(user);
-    expect(presetLabels()).toEqual(["8k", "32k", "64k", "128k", "256k", "1M"]);
+    // Without an answered bound, the total's slider ends at the model maximum.
+    expect(presetLabels()).toEqual(["8k", "32k", "64k", "128k", "256k"]);
     await user.click(preset("64k"));
     await user.click(screen.getByRole("button", { name: "Next" }));
     // The group has one member, so it shows no heading.
@@ -215,9 +225,9 @@ describe("ModelDeployDialog Settings step", () => {
 
       await openAdvancedSettings(user);
       expect(textboxValues()).toEqual([
+        ["engine-parameter-total-context", "128k"],
         ["engine-parameter-parallel-requests", "4"],
         ["engine-parameter-context-per-request", "32k"],
-        ["engine-parameter-total-context", "128k"],
       ]);
       expect(screen.getByRole("slider", { name: "Context per request" })).toHaveAttribute(
         "aria-valuetext",
@@ -232,7 +242,7 @@ describe("ModelDeployDialog Settings step", () => {
       expect(submittedValues(onSubmit)).toEqual([...defaults, ["total-context", 131072n]]);
     });
 
-    it("follows the context per request and parallel requests with the total until it is edited, and relinks it", async () => {
+    it("follows the context per request and parallel requests with the total until it is edited, raises it to fit, and relinks it", async () => {
       const user = setupUser();
       const onSubmit = vi.fn();
       renderDialog({ initialProfileId: profileId, onSubmit });
@@ -241,6 +251,7 @@ describe("ModelDeployDialog Settings step", () => {
       const total = screen.getByRole("textbox", { name: "Total context" });
       const perRequest = screen.getByRole("textbox", { name: "Context per request" });
       const parallel = screen.getByRole("textbox", { name: "Parallel requests" });
+      expect(total).toHaveClass("italic");
 
       // A typed context per request moves the total.
       await user.clear(perRequest);
@@ -252,53 +263,165 @@ describe("ModelDeployDialog Settings step", () => {
       await user.tab();
       expect(total).toHaveValue("128k");
 
-      // An edited total stays put, and the link makes it follow again.
+      // An edited total stays put and unlinks.
       await user.click(preset("32k"));
-      expect(screen.getByRole("button", { name: "Follow per request × parallel" })).toBeVisible();
+      expect(followToggle()).toHaveAttribute("aria-pressed", "false");
+      expect(total).not.toHaveClass("italic");
       await user.clear(parallel);
       await user.type(parallel, "4");
       await user.tab();
       expect(total).toHaveValue("32k");
-      // Above the edited total, the context per request can't start.
-      await user.click(screen.getByRole("button", { name: "Next" }));
+
+      // A context per request above it raises it to fit, and it stays the operator's.
+      await user.clear(perRequest);
+      await user.type(perRequest, "48k");
+      await user.tab();
+      expect(total).toHaveValue("48k");
+      expect(followToggle()).toHaveAttribute("aria-pressed", "false");
       expect(
-        screen.getByText("Context per request must be at most the total context."),
+        screen.getByRole("button", {
+          name: "Raised to fit: Raised to 48k so one request at the new context per request fits.",
+        }),
       ).toBeVisible();
-      await user.click(screen.getByRole("button", { name: "Follow per request × parallel" }));
-      expect(total).toHaveValue("256k");
-      expect(screen.queryByRole("button", { name: /^Follow/ })).not.toBeInTheDocument();
+      // Below it, nothing is raised.
+      await user.clear(perRequest);
+      await user.type(perRequest, "16k");
+      await user.tab();
+      expect(total).toHaveValue("48k");
+
+      // The link makes it follow again.
+      await user.click(followToggle());
+      expect(total).toHaveValue("64k");
+      expect(followToggle()).toHaveAttribute("aria-pressed", "true");
+      expect(screen.queryByRole("button", { name: /^Raised to fit/ })).toBeNull();
 
       await deployFromSettings(user);
       await user.click(screen.getByRole("button", { name: "Deploy" }));
       await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
       expect(Object.fromEntries(submittedValues(onSubmit))).toMatchObject({
-        "context-per-request": 65536n,
+        "context-per-request": 16384n,
         "parallel-requests": 4n,
-        "total-context": 262144n,
+        "total-context": 65536n,
       });
+    });
+
+    it("unlinks the following total at its shown value", async () => {
+      const user = setupUser();
+      renderDialog({ initialProfileId: profileId });
+
+      await openAdvancedSettings(user);
+      await user.click(followToggle());
+      expect(followToggle()).toHaveAttribute("aria-pressed", "false");
+      await user.clear(screen.getByRole("textbox", { name: "Parallel requests" }));
+      await user.type(screen.getByRole("textbox", { name: "Parallel requests" }), "2");
+      await user.tab();
+      expect(screen.getByRole("textbox", { name: "Total context" })).toHaveValue("128k");
     });
   });
 
-  it("draws the ninfer context sliders on one scale, stopping context per request at the model maximum", async () => {
+  it("ends the context sliders at the bounds capacity answers, not at per request × parallel", async () => {
     const user = setupUser();
-    renderDialog({ initialProfileId: "ninfer-nvfp4" });
+    // Bounds no engine rule gives for 4 requests at 32k: the total ends at 192k, per request at 96k.
+    renderDialog({
+      initialProfileId: "ninfer-nvfp4",
+      onEstimate: answeringEstimate(runtimeSchemaModel, {
+        contextPerRequestBound: { reason: ContextBoundReason.LARGEST_FIT, tokens: 98304 },
+        derivedTotalContext: 131072,
+        totalContextBound: { reason: ContextBoundReason.ENGINE_MAXIMUM, tokens: 196608 },
+      }),
+    });
 
     await openAdvancedSettings(user);
-    const totalSlider = screen.getByRole("slider", { name: "Total context" });
-    const perRequestSlider = screen.getByRole("slider", { name: "Context per request" });
-    // The scale runs from 512 tokens to the total's end, the 256k model maximum for each of the 4
-    // parallel requests: 32768 tokens sits six elevenths along, and 131072 tokens eight.
-    expect(perRequestSlider).toHaveValue("545");
-    expect(totalSlider).toHaveValue("727");
+    // Round chips below each bound, then the bound itself; nothing beside the labels.
+    await waitFor(() => expect(presetLabels()).toEqual(["8k", "32k", "64k", "128k", "192k"]));
+    expect(presetLabels("Context per request")).toEqual(["8k", "32k", "64k", "96k"]);
+    expect(screen.queryByText(/^up to /)).not.toBeInTheDocument();
 
-    // The end of the shared scale clamps context per request to the 262144 model maximum, below
-    // ninfer's own, nine elevenths along, and the total follows it for 4 parallel requests.
-    fireEvent.change(perRequestSlider, { target: { value: "1000" } });
-    expect(screen.getByRole("textbox", { name: "Context per request" })).toHaveValue("256k");
-    expect(screen.getByRole("textbox", { name: "Total context" })).toHaveValue("1M");
-    expect(perRequestSlider).toHaveValue("818");
-    expect(totalSlider).toHaveValue("1000");
-    expect(presetLabels("Context per request")).toEqual(["8k", "32k", "64k", "128k", "256k"]);
+    await user.click(preset("192k"));
+    expect(screen.getByRole("textbox", { name: "Total context" })).toHaveValue("192k");
+    await user.click(preset("96k", "Context per request"));
+    expect(screen.getByRole("textbox", { name: "Context per request" })).toHaveValue("96k");
+
+    await user.click(preset("64k"));
+    await user.click(preset("32k", "Context per request"));
+    fireEvent.change(screen.getByRole("slider", { name: "Total context" }), {
+      target: { value: "1000" },
+    });
+    expect(screen.getByRole("textbox", { name: "Total context" })).toHaveValue("192k");
+    fireEvent.change(screen.getByRole("slider", { name: "Context per request" }), {
+      target: { value: "1000" },
+    });
+    expect(screen.getByRole("textbox", { name: "Context per request" })).toHaveValue("96k");
+  });
+
+  it("draws an overcommitted total with a warning tag and an amber slider, from the answered consequence", async () => {
+    const user = setupUser();
+    const overcommit = vi.fn(() => ContextOvercommitConsequence.REQUESTS_RECOMPUTED);
+    renderDialog({
+      initialProfileId: "ninfer-nvfp4",
+      onEstimate: answeringEstimate(runtimeSchemaModel, () => ({
+        derivedTotalContext: 262144,
+        overcommit: overcommit(),
+      })),
+    });
+
+    await openAdvancedSettings(user);
+    const tag = await screen.findByRole("button", { name: /^Requests may slow down: / });
+    expect(tag).toHaveAccessibleName(
+      "Requests may slow down: Total context (128k) is below the 256k all 4 parallel requests need at their full context per request. If the requests fill it, a request is stopped and processed again from the start once there is room, so it finishes later. Raise the total context, or lower the context per request or the parallel requests.",
+    );
+    const totalField = screen
+      .getByRole("textbox", { name: "Total context" })
+      .closest("[data-slot=field]");
+    expect(totalField).toContainElement(tag);
+    expect(screen.getByRole("slider", { name: "Total context" })).toHaveClass(
+      "accent-warning-foreground/70",
+    );
+    expect(screen.getByRole("slider", { name: "Context per request" })).not.toHaveClass(
+      "accent-warning-foreground/70",
+    );
+
+    // A warning never stops the step, and the review step lists it.
+    await goToStep(user, "Review & deploy");
+    expect(screen.getByRole("note")).toHaveTextContent(
+      /^Total context \(128k\) is below the 256k /,
+    );
+    await user.click(screen.getByRole("button", { name: /^\d\. Context$/ }));
+
+    // Requests that move to host memory need no message.
+    overcommit.mockReturnValue(ContextOvercommitConsequence.REQUESTS_SWAP_TO_HOST);
+    await user.click(preset("64k"));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /^Requests may slow down/ })).toBeNull(),
+    );
+    expect(screen.getByRole("slider", { name: "Total context" })).not.toHaveClass(
+      "accent-warning-foreground/70",
+    );
+  });
+
+  it("notes a total context above what the engine can use, from the answered bound", async () => {
+    const user = setupUser();
+    renderDialog({
+      initialProfileId: "q4-xl",
+      onEstimate: answeringEstimate(runtimeSchemaModel, {
+        totalContextBound: { reason: ContextBoundReason.ENGINE_CANNOT_USE_MORE, tokens: 131072 },
+      }),
+    });
+
+    await openAdvancedSettings(user);
+    expect(screen.queryByRole("button", { name: /unused/ })).toBeNull();
+    const total = screen.getByRole("textbox", { name: "Total context" });
+    await user.clear(total);
+    await user.type(total, "192k");
+    await user.tab();
+    expect(
+      await screen.findByRole("button", {
+        name: "64k unused: The engine can't use total context above 128k with these values, so the extra 64k only takes memory. Lower the total context to 128k.",
+      }),
+    ).toBeVisible();
+    // A note never stops the step.
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    expect(screen.getByText(/^Step 3 of 5 — /)).toBeVisible();
   });
 
   it("stops context per request at the llama.cpp maximum when the model allows more", async () => {
@@ -314,33 +437,6 @@ describe("ModelDeployDialog Settings step", () => {
     expect(screen.getByRole("textbox", { name: "Context per request" })).toHaveValue("2147483647");
     // The total's end, 4 requests at that context, stops at llama.cpp's total maximum too.
     expect(screen.getByRole("slider", { name: "Total context" })).toHaveValue("1000");
-  });
-
-  it("ends vLLM context per request at the model maximum and the total at it per parallel request", async () => {
-    const user = setupUser();
-    renderDialog({ initialProfileId: "nvfp4-text" });
-
-    await openAdvancedSettings(user);
-    const totalSlider = screen.getByRole("slider", { name: "Total context" });
-    const perRequestSlider = screen.getByRole("slider", { name: "Context per request" });
-    expect(await readFieldHelpFacts("Context per request")).toContain("Range 512 or more tokens");
-    expect(await readFieldHelpFacts("Total context")).toContain("Range 512 or more tokens");
-    // Without an engine maximum, context per request ends at the 256k model maximum and the total
-    // at that for each of the 4 parallel requests.
-    expect(totalSlider).toHaveValue("727");
-    expect(presetLabels()).toEqual(["8k", "32k", "64k", "128k", "256k", "1M"]);
-    expect(presetLabels("Context per request")).toEqual(["8k", "32k", "64k", "128k", "256k"]);
-    fireEvent.change(perRequestSlider, { target: { value: "1000" } });
-    expect(screen.getByRole("textbox", { name: "Context per request" })).toHaveValue("256k");
-
-    // One parallel request brings the total's end down to the context per request's.
-    const parallel = screen.getByRole("textbox", { name: "Parallel requests" });
-    await user.clear(parallel);
-    await user.type(parallel, "1");
-    await user.tab();
-    expect(screen.getByRole("textbox", { name: "Total context" })).toHaveValue("256k");
-    expect(totalSlider).toHaveValue("1000");
-    expect(presetLabels()).toEqual(["8k", "32k", "64k", "128k", "256k"]);
   });
 
   it("steps parallel requests with the stepper, and the following total context follows", async () => {
@@ -385,8 +481,11 @@ describe("ModelDeployDialog Settings step", () => {
     renderDialog({ initialProfileId: "q4-xl", model });
 
     await openAdvancedSettings(user);
-    expect(await readFieldHelpFacts("Context per request")).toContain("Up to 16k (model maximum)");
     expect(presetLabels("Context per request")).toEqual(["8k"]);
+    fireEvent.change(screen.getByRole("slider", { name: "Context per request" }), {
+      target: { value: "1000" },
+    });
+    expect(screen.getByRole("textbox", { name: "Context per request" })).toHaveValue("16k");
   });
 
   it("shows no total context on a profile that hides it, and submits none for resolution to derive", async () => {
@@ -539,6 +638,7 @@ describe("ModelDeployDialog Advanced step", () => {
       "8 GiB",
       "12.3 GiB",
     ]);
+    expect(screen.queryByText(/^up to /)).not.toBeInTheDocument();
 
     // A size past the fit is accepted: the thumb stays at the end and the box keeps it.
     await user.type(box, "20g");
@@ -643,7 +743,11 @@ describe("ModelDeployDialog Advanced step", () => {
     await waitFor(() =>
       expect(screen.getByRole("textbox", { name: "Expert host memory" })).toHaveFocus(),
     );
-    expect(screen.getByText(error)).toBeVisible();
+    // Its field has focus, so its tag opens the sentence.
+    expect(fieldError(error)).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: /^Invalid value: / })).toHaveTextContent(
+      error,
+    );
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
@@ -901,7 +1005,7 @@ describe("ModelDeployDialog Advanced step", () => {
 
       await user.selectOptions(speculativeMethod(), "MTP");
       expect(speculativeCount()).toHaveValue("12");
-      expect(screen.getByText(mtpError)).toBeVisible();
+      expect(fieldError(mtpError)).toBeInTheDocument();
       expect(speculativeCount()).toHaveAttribute("aria-invalid", "true");
 
       await user.selectOptions(speculativeMethod(), "DFlash");
@@ -1386,6 +1490,10 @@ function preset(label: string, field = "Total context") {
 }
 
 // Each textbox of the step, as `[id, value]`.
+function followToggle() {
+  return screen.getByRole("button", { name: "Follow the other context fields" });
+}
+
 function textboxValues() {
   return screen.getAllByRole("textbox").map((input) => [input.id, input.getAttribute("value")]);
 }

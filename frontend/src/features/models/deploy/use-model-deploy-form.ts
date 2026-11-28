@@ -143,15 +143,28 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
     engineParameterInputs,
     engineParameterInputsRef: parameters.engineParameterInputsRef,
     estimate: memory.estimate,
+    exposedParameters: machine.exposedParameters,
     fieldErrors,
     placement,
     profileId,
-    selectedExecutionTarget: machine.selectedExecutionTarget,
     setContext,
     setFieldError,
     setFieldErrors,
-    targetVerdict: machine.targetVerdict,
   });
+  // A launch rejection stops the step whose field fixes it, or the review step when no field does.
+  const rejection = contextStep.launchRejection;
+  const rejectionStep: ModelDeployStep | undefined = !rejection
+    ? undefined
+    : !rejection.parameter
+      ? "Review & deploy"
+      : parameters.advancedParameters.includes(rejection.parameter)
+        ? "Performance & memory"
+        : "Context";
+  const rejectionError = (step: ModelDeployStep): [string, string | undefined] => [
+    launchRejectionField,
+    // Held while the next estimate loads: leaving a field restarts it, so Next would pass.
+    rejectionStep === step ? rejection?.message.text : undefined,
+  ];
 
   const following = exposureValues.routeName === undefined;
   const routeBlocking = routeBlockingMessage({
@@ -198,13 +211,13 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
         return toFieldErrors([
           ...parameters.parameterErrors(parameters.contextParameters),
           ...parameters.parameterErrors(parameters.basicParameters),
-          // Held while the next estimate loads: leaving a field restarts it, so Next would pass.
-          [launchRejectionField, contextStep.launchRejectionMessage],
+          rejectionError("Context"),
         ]);
       case "Performance & memory":
         return toFieldErrors([
           ...parameters.parameterErrors(parameters.advancedParameters),
           ...modelOptions.errorsAt(ParameterVisibility.ADVANCED),
+          rejectionError("Performance & memory"),
         ]);
       // A rejected command blocks the deploy, not the way through the steps.
       case "Command":
@@ -216,6 +229,7 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
         return toFieldErrors([
           ["name", nameError],
           ["routeName", routeError],
+          rejectionError("Review & deploy"),
         ]);
       }
     }
@@ -228,10 +242,8 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
       ...modelOptions.fieldControls(),
       [
         launchRejectionField,
-        contextStep.launchRejectionParameter
-          ? (parameters.engineParameterRefs.current.get(
-              contextStep.launchRejectionParameter.parameterId,
-            ) ?? null)
+        rejection?.parameter
+          ? (parameters.engineParameterRefs.current.get(rejection.parameter.parameterId) ?? null)
           : null,
       ],
       ["name", nameRef.current],

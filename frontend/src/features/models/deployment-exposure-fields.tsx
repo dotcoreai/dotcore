@@ -1,12 +1,10 @@
-import { Link2Icon, Unlink2Icon } from "lucide-react";
 import type { RefObject } from "react";
 
-import { Button } from "@/components/ui/button";
-import { FieldHelp } from "@/components/ui/field";
-import { FieldError } from "@/components/ui/field-error";
+import { Field } from "@/components/ui/field";
+import { useFieldMessagesInLabelRow } from "@/components/ui/field-message-layout";
 import { Input } from "@/components/ui/input";
+import { LinkToggle } from "@/components/ui/link-toggle";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
 import type { DeploymentExposureValues } from "./deployment-exposure";
@@ -40,18 +38,11 @@ export function DeploymentExposureFields({
   routeNameRef?: RefObject<HTMLInputElement | null>;
   disabled?: boolean;
 }) {
+  const labelRowMessages = useFieldMessagesInLabelRow();
   const direct = values.exposure === "direct";
   const routeNameDisabled = disabled || !direct;
   const following = values.routeName === undefined;
   const showExposureChoice = advanced || !direct;
-  const describedBy =
-    [
-      routeNameDescriptionId,
-      routeNameError ? "deployment-route-name-error" : undefined,
-      direct ? undefined : hiddenNoteId,
-    ]
-      .filter(Boolean)
-      .join(" ") || undefined;
   const setExposure = (exposure: DeploymentExposureValues["exposure"]) =>
     onChange({ ...values, exposure });
   const followDeploymentName = () => {
@@ -74,74 +65,61 @@ export function DeploymentExposureFields({
   };
 
   return (
-    <div className="grid gap-1 text-sm">
-      <div className="flex min-h-control-xs flex-wrap items-center gap-x-1">
-        <label htmlFor="deployment-route-name">Route name</label>
-        <FieldHelp descriptionId={routeNameDescriptionId} label="Route name">
-          The model name callers send in requests. It follows the deployment name until you change
-          it.
-        </FieldHelp>
-        {direct ? (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  aria-label="Follow the deployment name"
-                  aria-pressed={following}
-                  className="text-muted-foreground"
-                  disabled={disabled}
-                  onClick={following ? customizeRouteName : followDeploymentName}
-                  size="icon-xs"
-                  type="button"
-                  variant="ghost"
-                />
-              }
-            >
-              {following ? <Link2Icon aria-hidden="true" /> : <Unlink2Icon aria-hidden="true" />}
-            </TooltipTrigger>
-            <TooltipContent side="right">
-              {following
-                ? "Follows the deployment name. Click to edit"
-                : "Custom name. Click to follow deployment name"}
-            </TooltipContent>
-          </Tooltip>
-        ) : null}
-        {showExposureChoice ? (
-          <SegmentedControl
-            aria-label="Exposure"
-            className="ml-auto"
-            disabled={disabled}
-            onValueChange={setExposure}
-            options={EXPOSURE_OPTIONS}
-            value={values.exposure}
+    <Field
+      className="text-sm"
+      controlId="deployment-route-name"
+      describedBy={direct ? undefined : hiddenNoteId}
+      error={routeNameError}
+      help="The model name callers send in requests. It follows the deployment name until you change it."
+      label="Route name"
+      labelAddons={
+        <>
+          {direct ? (
+            <LinkToggle
+              disabled={disabled}
+              following={following}
+              onCustomize={customizeRouteName}
+              onFollow={followDeploymentName}
+              source="the deployment name"
+            />
+          ) : null}
+          {showExposureChoice ? (
+            <SegmentedControl
+              aria-label="Exposure"
+              // A label-row error tag takes the row's end, so the choice sits before it.
+              className={cn(!(routeNameError && labelRowMessages) && "ml-auto")}
+              disabled={disabled}
+              onValueChange={setExposure}
+              options={EXPOSURE_OPTIONS}
+              value={values.exposure}
+            />
+          ) : null}
+        </>
+      }
+    >
+      {(control) => (
+        <>
+          <Input
+            {...control}
+            className={cn(following && "text-muted-foreground")}
+            disabled={routeNameDisabled}
+            onBlur={handleBlur}
+            onChange={(event) => onChange({ ...values, routeName: event.target.value })}
+            ref={routeNameRef}
+            required
+            value={values.routeName ?? defaultRouteName}
           />
-        ) : null}
-      </div>
-      <Input
-        required
-        ref={routeNameRef}
-        aria-describedby={describedBy}
-        aria-invalid={routeNameError ? "true" : undefined}
-        className={cn(following && "text-muted-foreground")}
-        disabled={routeNameDisabled}
-        id="deployment-route-name"
-        onBlur={handleBlur}
-        onChange={(event) => onChange({ ...values, routeName: event.target.value })}
-        value={values.routeName ?? defaultRouteName}
-      />
-      {routeNameError ? (
-        <FieldError id="deployment-route-name-error">{routeNameError}</FieldError>
-      ) : null}
-      {direct ? null : (
-        <p className="text-sm text-muted-foreground" id={hiddenNoteId}>
-          Hidden: no route of its own. Reachable only through other routes.
-        </p>
+          {direct ? null : (
+            <p className="text-sm text-muted-foreground" id={hiddenNoteId}>
+              Hidden: no route of its own. Reachable only through other routes.
+            </p>
+          )}
+        </>
       )}
-    </div>
+    </Field>
   );
 }
 
-const routeNameDescriptionId = "deployment-route-name-description";
 const hiddenNoteId = "deployment-route-name-hidden-note";
 
 const EXPOSURE_OPTIONS: readonly SegmentedControlOption<DeploymentExposureValues["exposure"]>[] = [

@@ -11,6 +11,7 @@ import {
   type ExactPlacement,
   ExactPlacementSchema,
 } from "@/gen/dotcore/deployment/v1/placement_pb";
+import { LaunchRejectionReason } from "@/gen/dotcore/model/v1/service_pb";
 
 import {
   type LocalResourceEstimate,
@@ -51,17 +52,23 @@ describe("useResourceEstimate", () => {
     );
     const rejected = dedicatedPreview({ accelerator: 3n * gib });
 
-    resolvers[0]({ launchRejection: "total context is too large", placementPreview: rejected });
+    const launchRejection = {
+      limit: 131072,
+      parameterId: "total-context",
+      reason: LaunchRejectionReason.ABOVE_DERIVED_TOTAL,
+      value: 262144,
+    };
+    resolvers[0]({ launchRejection, placementPreview: rejected });
     await waitFor(() => expect(result.current.pending).toBe(false));
     expect(result.current).toMatchObject({
       error: undefined,
-      launchRejection: "total context is too large",
+      launchRejection,
       placementPreview: rejected,
     });
 
     rerender({ key: "b" });
     expect(result.current.pending).toBe(true);
-    expect(result.current.launchRejection).toBe("total context is too large");
+    expect(result.current.launchRejection).toBe(launchRejection);
 
     const next = dedicatedPreview({ accelerator: 2n * gib });
     resolvers[1]({ placementPreview: next });

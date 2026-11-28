@@ -55,7 +55,14 @@ describe("model option fields", () => {
           onCountChange={noop}
           onMethodChange={noop}
           options={[
-            { defaultCount: 2, displayName: "MTP", maximum: 5, minimum: 1, optionId: "mtp" },
+            {
+              defaultCount: 2,
+              displayName: "MTP",
+              maximum: 5,
+              minimum: 1,
+              optionId: "mtp",
+              switch: false,
+            },
           ]}
         />
       </>,
@@ -67,6 +74,6 @@ describe("model option fields", () => {
       screen.getByRole("combobox", { name: "KV cache precision" }),
       screen.getByRole("combobox", { name: "Speculative decoding" }),
     ].map((control) => control.closest("[data-slot=field]")?.className);
-    expect(fields).toEqual(["grid gap-1", "grid gap-1", "grid gap-1", "grid gap-1"]);
+    expect(fields).toEqual(Array(4).fill("@container/field grid gap-1"));
   });
 });

@@ -16,6 +16,10 @@ import {
 } from "@/features/models/profiles/profile-compatibility";
 import type { CatalogChips } from "@/features/models/profiles/profile-table-seed";
 import type { SizingScenario } from "@/features/models/profiles/sizing-scenario";
+import {
+  contextFieldBound,
+  parameterLaunchRejection,
+} from "@/features/models/runtime/context-answers";
 import { CONTEXT_PER_REQUEST_PARAMETER_ID } from "@/features/models/runtime/engine-parameter-values";
 import { memoryParameterSizes } from "@/features/models/runtime/memory-parameter-sizes";
 import {
@@ -318,20 +322,19 @@ export function modelDeployRequests(
       return {
         filledContextPerRequest:
           filled?.case === "unsignedInteger" ? Number(filled.value) : undefined,
-        largestContextPerRequest:
-          response.largestContextTokensPerRequest === undefined
+        contextPerRequestBound: contextFieldBound(response.contextPerRequestBound),
+        derivedTotalContext:
+          response.derivedTotalContextTokens === undefined
             ? undefined
-            : Number(response.largestContextTokensPerRequest),
-        largestTotalContext:
-          response.largestTotalContextTokens === undefined
-            ? undefined
-            : Number(response.largestTotalContextTokens),
-        launchRejection: estimate?.launchRejection,
+            : Number(response.derivedTotalContextTokens),
+        launchRejection: parameterLaunchRejection(estimate?.launchRejection),
         memoryParameterSizes: memoryParameterSizes(
           response.memoryParameterFits,
           estimate?.derivedEngineParameterValues?.values,
         ),
+        overcommit: response.overcommit?.consequence,
         placementPreview: response.placementPreview,
+        totalContextBound: contextFieldBound(response.totalContextBound),
       };
     },
     onPreview: async (values) =>

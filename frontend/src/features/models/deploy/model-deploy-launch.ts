@@ -66,6 +66,8 @@ export interface LaunchContext {
   edits: Partial<Record<ScenarioInput, string>>;
   /** The latest valid chosen values, which the context's compatibility read sizes. */
   scenario?: SizingScenario;
+  /** Whether the console raised the operator's total context so one request at their context per request fits. */
+  totalRaised?: boolean;
 }
 
 /** The context values a deployment starts from on its target, from the compatibility read. */
@@ -114,18 +116,18 @@ export const MODEL_DEPLOY_ADVANCED_STEPS: readonly ModelDeployStep[] = [
   "Command",
 ];
 
-/** Keys a launch rejection among the Context step's errors. */
+/** Keys a launch rejection among a step's errors. */
 export const launchRejectionField = "launchRejection";
 
 /**
  * The engine parameter inputs a launch shows and the declared values it submits beneath them. The
  * declared values are the starting values: the backend's read for the dialog's scenario, else its
  * read without a scenario, else the profile's defaults with the release defaults they leave out. A
- * total context the profile hides is left out, so resolution derives it by the engine's rule. The
- * inputs overlay them with the operator's parameter edits, then the launch's context: each value
- * the operator chose, else the target's starting value, else the scenario's, else the read's. A
- * total context known from none of them is the context per request times the parallel requests,
- * which is also the total of a profile that hides it.
+ * total context the profile hides is left out of both, so resolution derives it from the engine's
+ * context behavior. The inputs overlay them with the operator's parameter edits, then the launch's
+ * context: each value the operator chose, else the target's starting value, else the scenario's,
+ * else the read's. A shown total context known from none of them is the context per request times
+ * the parallel requests until a read answers.
  */
 export function useLaunchEngineValues(
   scenarioValues: ParameterValues | undefined,
@@ -159,19 +161,24 @@ export function useLaunchEngineValues(
         tokenInput(start?.contextTokensPerRequest) ??
         tokenInput(scenario?.contextTokensPerRequest),
     );
-    const followedTotal = product(
-      inputs.get(CONTEXT_PER_REQUEST_PARAMETER_ID),
-      inputs.get(PARALLEL_REQUESTS_PARAMETER_ID),
-    );
+    if (!totalShown) {
+      inputs.delete(TOTAL_CONTEXT_PARAMETER_ID);
+      return { declaredValues: startingValues, engineParameterInputs: inputs };
+    }
+
     set(
       TOTAL_CONTEXT_PARAMETER_ID,
-      totalShown
-        ? (chosen.total ??
-            tokenInput(start?.totalContextTokens) ??
-            tokenInput(scenario?.totalContextTokens) ??
-            inputs.get(TOTAL_CONTEXT_PARAMETER_ID) ??
-            capped(followedTotal, start?.totalCeilingTokens))
-        : followedTotal,
+      chosen.total ??
+        tokenInput(start?.totalContextTokens) ??
+        tokenInput(scenario?.totalContextTokens) ??
+        inputs.get(TOTAL_CONTEXT_PARAMETER_ID) ??
+        capped(
+          product(
+            inputs.get(CONTEXT_PER_REQUEST_PARAMETER_ID),
+            inputs.get(PARALLEL_REQUESTS_PARAMETER_ID),
+          ),
+          start?.totalCeilingTokens,
+        ),
     );
     return { declaredValues: startingValues, engineParameterInputs: inputs };
   }, [context, edits, engineRelease, profile, scenarioValues, start]);
@@ -205,6 +212,25 @@ export function settledContext(context: LaunchContext, shownPerRequest: string):
   return settled && !sameSizingScenario(settled, scenario)
     ? { ...context, scenario: settled }
     : context;
+}
+
+/**
+ * The context with an operator's total context below a new context per request raised to it, so
+ * one request fits, and marked raised; any other context unchanged. A total that follows needs no
+ * raise, since the read starts it from the new context per request.
+ */
+export function raisedTotalContext(context: LaunchContext, perRequestInput: string): LaunchContext {
+  const total = context.edits.total?.trim() ?? "";
+  const perRequest = perRequestInput.trim();
+  if (!/^\d+$/.test(total) || !/^\d+$/.test(perRequest) || BigInt(perRequest) <= BigInt(total))
+    return context;
+
+  return { ...context, edits: { ...context.edits, total: perRequest }, totalRaised: true };
+}
+
+/** The context with the shown total context as the operator's own, so it stops following. */
+export function customTotalContext(context: LaunchContext, shownTotal: string): LaunchContext {
+  return { ...context, edits: { ...context.edits, total: shownTotal } };
 }
 
 /**
@@ -311,11 +337,6 @@ export function exactPlacement(target: ConfiguredExecutionTarget): ExactPlacemen
     siteNodeId: target.siteNodeId,
     executionTargetId: target.executionTargetId,
   });
-}
-
-/** The backend's rejection reason as a sentence of the form. */
-export function operatorSentence(reason: string): string {
-  return `${reason.charAt(0).toUpperCase()}${reason.slice(1)}.`;
 }
 
 function profileSpeculativeChoice(model: Model, profileId: string): SpeculativeChoice {
