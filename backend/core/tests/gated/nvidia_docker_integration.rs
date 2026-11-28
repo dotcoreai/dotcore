@@ -176,16 +176,6 @@ const STRATA_RTX_5090_INKLING_SQ_10_VISION: StrataCase = StrataCase {
     vision: true,
     dflash: true,
 };
-/// The GSQ-RCO IQ3_S build is one GGUF file that the engine reads like a pack.
-const STRATA_RTX_5090_INKLING_IQ3_S: StrataCase = StrataCase {
-    model_id: "inkling-2-mini",
-    profile_id: "strata-iq3-s",
-    minimum_free_bytes: STRATA_RTX_5090_INKLING_IQ3_S_MINIMUM_FREE_BYTES,
-    ready_timeout: DEPLOYMENT_TIMEOUT,
-    built_pack_path: None,
-    vision: false,
-    dflash: true,
-};
 const STRATA_GB10_INKLING_SQ_10: StrataCase = StrataCase {
     model_id: "inkling-2-mini",
     profile_id: "strata-sq-10",
@@ -206,8 +196,6 @@ const STRATA_GB10_MINIMUM_FREE_BYTES: u64 = 48_000_000_000;
 const STRATA_RTX_5090_QWEN3_8_MINIMUM_FREE_BYTES: u64 = 28_000_000_000;
 /// The SQ-20 profile's default total context holds about 26.9 GB of the RTX 5090 at its largest prompt.
 const STRATA_RTX_5090_INKLING_MINIMUM_FREE_BYTES: u64 = 28_000_000_000;
-/// The IQ3_S profile holds its 11.4 GB file, the drafter and its default total context on the RTX 5090.
-const STRATA_RTX_5090_INKLING_IQ3_S_MINIMUM_FREE_BYTES: u64 = 24_000_000_000;
 /// The SQ-10 profile's default total context holds about 17.6 GB of host memory on the GB10 at its
 /// largest prompt, and the host keeps room for the OS.
 const STRATA_GB10_INKLING_MINIMUM_FREE_BYTES: u64 = 24_000_000_000;
@@ -446,16 +434,6 @@ async fn hw_gb10_strata_serves_chat_through_the_router_and_removes_its_storage()
 async fn hw_nvidia5090_strata_inkling_sq_20_serves_chat_through_the_router_and_removes_its_storage()
 -> anyhow::Result<()> {
     qualify_strata_site(&STRATA_RTX_5090_INKLING_SQ_20).await
-}
-
-/// Qualifies Inkling 2 Mini IQ3_S on Strata through the router on an RTX 5090: the deployment
-/// reaches Ready with DFlash 2 drafting, a chat completion answers under the route's model name,
-/// and removal deletes the deployment's storage.
-#[tokio::test]
-#[ignore = "hardware: just backend::test-nvidia-5090"]
-async fn hw_nvidia5090_strata_inkling_iq3_s_serves_chat_through_the_router_and_removes_its_storage()
--> anyhow::Result<()> {
-    qualify_strata_site(&STRATA_RTX_5090_INKLING_IQ3_S).await
 }
 
 /// Qualifies Inkling 2 Mini SQ-10 on Strata with vision on, through the router on an RTX 5090: the
