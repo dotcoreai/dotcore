@@ -2,8 +2,8 @@
 // @generated from file dotcore/catalog/v1/engine_release.proto (package dotcore.catalog.v1, syntax proto3)
 /* eslint-disable */
 
-import type { GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
-import { fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
+import type { GenEnum, GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
+import { enumDesc, fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
 import type { NixArtifact } from "./nix_pb";
 import { file_dotcore_catalog_v1_nix } from "./nix_pb";
 import type { OciImageReference } from "./oci_pb";
@@ -22,7 +22,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file dotcore/catalog/v1/engine_release.proto.
  */
 export const file_dotcore_catalog_v1_engine_release: GenFile = /*@__PURE__*/
-  fileDesc("Cidkb3Rjb3JlL2NhdGFsb2cvdjEvZW5naW5lX3JlbGVhc2UucHJvdG8SEmRvdGNvcmUuY2F0YWxvZy52MSKpAgoNRW5naW5lUmVsZWFzZRIZChFlbmdpbmVfcmVsZWFzZV9pZBgBIAEoCRIyCgtlbmdpbmVfa2luZBgCIAEoDjIdLmRvdGNvcmUuZW5naW5lLnYxLkVuZ2luZUtpbmQSDwoHdmVyc2lvbhgDIAEoCRI1CglhcnRpZmFjdHMYBCADKAsyIi5kb3Rjb3JlLmNhdGFsb2cudjEuRW5naW5lQXJ0aWZhY3QSQwoQcGFyYW1ldGVyX3NjaGVtYRgFIAEoCzIpLmRvdGNvcmUuY2F0YWxvZy52MS5FbmdpbmVQYXJhbWV0ZXJTY2hlbWESPAoQc3RvcmFnZV9iaW5kaW5ncxgGIAMoCzIiLmRvdGNvcmUuY2F0YWxvZy52MS5TdG9yYWdlQmluZGluZyLEAQoORW5naW5lQXJ0aWZhY3QSEwoLYXJ0aWZhY3RfaWQYASABKAkSNAoDb2NpGAIgASgLMiUuZG90Y29yZS5jYXRhbG9nLnYxLk9jaUltYWdlUmVmZXJlbmNlSAASLgoDbml4GAQgASgLMh8uZG90Y29yZS5jYXRhbG9nLnYxLk5peEFydGlmYWN0SAASLwoJc2VsZWN0b3JzGAMgAygLMhwuZG90Y29yZS5jYXRhbG9nLnYxLlNlbGVjdG9yQgYKBGtpbmQiUAoXRW5naW5lQXJ0aWZhY3RSZWZlcmVuY2USGQoRZW5naW5lX3JlbGVhc2VfaWQYASABKAkSGgoSZW5naW5lX2FydGlmYWN0X2lkGAIgASgJIqUBChVFbmdpbmVQYXJhbWV0ZXJTY2hlbWESEQoJc2NoZW1hX2lkGAEgASgJEjsKCnBhcmFtZXRlcnMYAiADKAsyJy5kb3Rjb3JlLmNhdGFsb2cudjEuUGFyYW1ldGVyRGVmaW5pdGlvbhI8ChBwYXJhbWV0ZXJfZ3JvdXBzGAMgAygLMiIuZG90Y29yZS5jYXRhbG9nLnYxLlBhcmFtZXRlckdyb3VwYgZwcm90bzM", [file_dotcore_catalog_v1_nix, file_dotcore_catalog_v1_oci, file_dotcore_catalog_v1_parameter, file_dotcore_catalog_v1_selector, file_dotcore_catalog_v1_storage, file_dotcore_engine_v1_engine]);
+  fileDesc("Cidkb3Rjb3JlL2NhdGFsb2cvdjEvZW5naW5lX3JlbGVhc2UucHJvdG8SEmRvdGNvcmUuY2F0YWxvZy52MSKpAgoNRW5naW5lUmVsZWFzZRIZChFlbmdpbmVfcmVsZWFzZV9pZBgBIAEoCRIyCgtlbmdpbmVfa2luZBgCIAEoDjIdLmRvdGNvcmUuZW5naW5lLnYxLkVuZ2luZUtpbmQSDwoHdmVyc2lvbhgDIAEoCRI1CglhcnRpZmFjdHMYBCADKAsyIi5kb3Rjb3JlLmNhdGFsb2cudjEuRW5naW5lQXJ0aWZhY3QSQwoQcGFyYW1ldGVyX3NjaGVtYRgFIAEoCzIpLmRvdGNvcmUuY2F0YWxvZy52MS5FbmdpbmVQYXJhbWV0ZXJTY2hlbWESPAoQc3RvcmFnZV9iaW5kaW5ncxgGIAMoCzIiLmRvdGNvcmUuY2F0YWxvZy52MS5TdG9yYWdlQmluZGluZyLEAQoORW5naW5lQXJ0aWZhY3QSEwoLYXJ0aWZhY3RfaWQYASABKAkSNAoDb2NpGAIgASgLMiUuZG90Y29yZS5jYXRhbG9nLnYxLk9jaUltYWdlUmVmZXJlbmNlSAASLgoDbml4GAQgASgLMh8uZG90Y29yZS5jYXRhbG9nLnYxLk5peEFydGlmYWN0SAASLwoJc2VsZWN0b3JzGAMgAygLMhwuZG90Y29yZS5jYXRhbG9nLnYxLlNlbGVjdG9yQgYKBGtpbmQiUAoXRW5naW5lQXJ0aWZhY3RSZWZlcmVuY2USGQoRZW5naW5lX3JlbGVhc2VfaWQYASABKAkSGgoSZW5naW5lX2FydGlmYWN0X2lkGAIgASgJIuQBChVFbmdpbmVQYXJhbWV0ZXJTY2hlbWESEQoJc2NoZW1hX2lkGAEgASgJEjsKCnBhcmFtZXRlcnMYAiADKAsyJy5kb3Rjb3JlLmNhdGFsb2cudjEuUGFyYW1ldGVyRGVmaW5pdGlvbhI8ChBwYXJhbWV0ZXJfZ3JvdXBzGAMgAygLMiIuZG90Y29yZS5jYXRhbG9nLnYxLlBhcmFtZXRlckdyb3VwEj0KEGNvbnRleHRfYmVoYXZpb3IYBCABKAsyIy5kb3Rjb3JlLmNhdGFsb2cudjEuQ29udGV4dEJlaGF2aW9yIpkBCg9Db250ZXh0QmVoYXZpb3ISNwoGc2hhcmVkGAEgASgLMiUuZG90Y29yZS5jYXRhbG9nLnYxLlNoYXJlZENvbnRleHRQb29sSAASRQoOcmVxdWVzdF9zaGFyZXMYAiABKAsyKy5kb3Rjb3JlLmNhdGFsb2cudjEuUmVxdWVzdFNoYXJlQ29udGV4dFBvb2xIAEIGCgRwb29sItABChFTaGFyZWRDb250ZXh0UG9vbBJJChNhYm92ZV9kZXJpdmVkX3RvdGFsGAEgASgOMiwuZG90Y29yZS5jYXRhbG9nLnYxLkNvbnRleHRBYm92ZURlcml2ZWRUb3RhbBI2Cgl3aGVuX2Z1bGwYAiABKA4yIy5kb3Rjb3JlLmNhdGFsb2cudjEuQ29udGV4dFBvb2xGdWxsEjgKCmhvc3RfY2FjaGUYAyABKAsyJC5kb3Rjb3JlLmNhdGFsb2cudjEuQ29udGV4dEhvc3RDYWNoZSJzChBDb250ZXh0SG9zdENhY2hlEhQKDHBhcmFtZXRlcl9pZBgBIAEoCRI7Cgl3aGVuX2Z1bGwYAiABKA4yIy5kb3Rjb3JlLmNhdGFsb2cudjEuQ29udGV4dFBvb2xGdWxsSACIAQFCDAoKX3doZW5fZnVsbCIZChdSZXF1ZXN0U2hhcmVDb250ZXh0UG9vbCqfAQoYQ29udGV4dEFib3ZlRGVyaXZlZFRvdGFsEisKJ0NPTlRFWFRfQUJPVkVfREVSSVZFRF9UT1RBTF9VTlNQRUNJRklFRBAAEi4KKkNPTlRFWFRfQUJPVkVfREVSSVZFRF9UT1RBTF9LRUVQU19QUkVGSVhFUxABEiYKIkNPTlRFWFRfQUJPVkVfREVSSVZFRF9UT1RBTF9VTlVTRUQQAiq3AQoPQ29udGV4dFBvb2xGdWxsEiEKHUNPTlRFWFRfUE9PTF9GVUxMX1VOU1BFQ0lGSUVEEAASKgomQ09OVEVYVF9QT09MX0ZVTExfQUNUSVZFX1JFUVVFU1RTX0ZBSUwQARIoCiRDT05URVhUX1BPT0xfRlVMTF9SRVFVRVNUU19SRUNPTVBVVEUQAhIrCidDT05URVhUX1BPT0xfRlVMTF9SRVFVRVNUU19TV0FQX1RPX0hPU1QQA2IGcHJvdG8z", [file_dotcore_catalog_v1_nix, file_dotcore_catalog_v1_oci, file_dotcore_catalog_v1_parameter, file_dotcore_catalog_v1_selector, file_dotcore_catalog_v1_storage, file_dotcore_engine_v1_engine]);
 
 /**
  * An immutable artifact-manager catalog declaration for reusable engine
@@ -186,6 +186,13 @@ export type EngineParameterSchema = Message<"dotcore.catalog.v1.EngineParameterS
    * @generated from field: repeated dotcore.catalog.v1.ParameterGroup parameter_groups = 3;
    */
   parameterGroups: ParameterGroup[];
+
+  /**
+   * How the engine uses its total context; every release declares it.
+   *
+   * @generated from field: dotcore.catalog.v1.ContextBehavior context_behavior = 4;
+   */
+  contextBehavior?: ContextBehavior;
 };
 
 /**
@@ -194,4 +201,197 @@ export type EngineParameterSchema = Message<"dotcore.catalog.v1.EngineParameterS
  */
 export const EngineParameterSchemaSchema: GenMessage<EngineParameterSchema> = /*@__PURE__*/
   messageDesc(file_dotcore_catalog_v1_engine_release, 3);
+
+/**
+ * How an engine release uses total context, as closed answers rather than engine rules. The
+ * catalog cites each answer's upstream source at the pinned version.
+ *
+ * @generated from message dotcore.catalog.v1.ContextBehavior
+ */
+export type ContextBehavior = Message<"dotcore.catalog.v1.ContextBehavior"> & {
+  /**
+   * How the engine lays out its context pool.
+   *
+   * @generated from oneof dotcore.catalog.v1.ContextBehavior.pool
+   */
+  pool: {
+    /**
+     * One pool every active request draws from.
+     *
+     * @generated from field: dotcore.catalog.v1.SharedContextPool shared = 1;
+     */
+    value: SharedContextPool;
+    case: "shared";
+  } | {
+    /**
+     * One fixed share of context per request for each parallel request.
+     *
+     * @generated from field: dotcore.catalog.v1.RequestShareContextPool request_shares = 2;
+     */
+    value: RequestShareContextPool;
+    case: "requestShares";
+  } | { case: undefined; value?: undefined };
+};
+
+/**
+ * Describes the message dotcore.catalog.v1.ContextBehavior.
+ * Use `create(ContextBehaviorSchema)` to create a new message.
+ */
+export const ContextBehaviorSchema: GenMessage<ContextBehavior> = /*@__PURE__*/
+  messageDesc(file_dotcore_catalog_v1_engine_release, 4);
+
+/**
+ * A context pool that every active request draws from as it grows, so the derived total holds
+ * every parallel request at its full context per request.
+ *
+ * @generated from message dotcore.catalog.v1.SharedContextPool
+ */
+export type SharedContextPool = Message<"dotcore.catalog.v1.SharedContextPool"> & {
+  /**
+   * What a total context above the derived total does.
+   *
+   * @generated from field: dotcore.catalog.v1.ContextAboveDerivedTotal above_derived_total = 1;
+   */
+  aboveDerivedTotal: ContextAboveDerivedTotal;
+
+  /**
+   * What the engine does when active requests fill the pool, while no host cache is set.
+   *
+   * @generated from field: dotcore.catalog.v1.ContextPoolFull when_full = 2;
+   */
+  whenFull: ContextPoolFull;
+
+  /**
+   * The host memory cache parameter that can change what a full pool does; absent when the release has none.
+   *
+   * @generated from field: dotcore.catalog.v1.ContextHostCache host_cache = 3;
+   */
+  hostCache?: ContextHostCache;
+};
+
+/**
+ * Describes the message dotcore.catalog.v1.SharedContextPool.
+ * Use `create(SharedContextPoolSchema)` to create a new message.
+ */
+export const SharedContextPoolSchema: GenMessage<SharedContextPool> = /*@__PURE__*/
+  messageDesc(file_dotcore_catalog_v1_engine_release, 5);
+
+/**
+ * A host memory cache an operator may set, and how it changes what a full pool does.
+ *
+ * @generated from message dotcore.catalog.v1.ContextHostCache
+ */
+export type ContextHostCache = Message<"dotcore.catalog.v1.ContextHostCache"> & {
+  /**
+   * Host-memory integer parameter of the same release that sizes the cache; 0 turns it off.
+   *
+   * @generated from field: string parameter_id = 1;
+   */
+  parameterId: string;
+
+  /**
+   * What the engine does when the pool fills while the parameter is above 0; absent when that is unchanged. Set, it means active requests' context can live in host memory, not only idle conversations.
+   *
+   * @generated from field: optional dotcore.catalog.v1.ContextPoolFull when_full = 2;
+   */
+  whenFull?: ContextPoolFull;
+};
+
+/**
+ * Describes the message dotcore.catalog.v1.ContextHostCache.
+ * Use `create(ContextHostCacheSchema)` to create a new message.
+ */
+export const ContextHostCacheSchema: GenMessage<ContextHostCache> = /*@__PURE__*/
+  messageDesc(file_dotcore_catalog_v1_engine_release, 6);
+
+/**
+ * A pool split into one fixed share of context per request for each parallel request, so the total
+ * context is always the derived total and can't be overcommitted.
+ *
+ * @generated from message dotcore.catalog.v1.RequestShareContextPool
+ */
+export type RequestShareContextPool = Message<"dotcore.catalog.v1.RequestShareContextPool"> & {
+};
+
+/**
+ * Describes the message dotcore.catalog.v1.RequestShareContextPool.
+ * Use `create(RequestShareContextPoolSchema)` to create a new message.
+ */
+export const RequestShareContextPoolSchema: GenMessage<RequestShareContextPool> = /*@__PURE__*/
+  messageDesc(file_dotcore_catalog_v1_engine_release, 7);
+
+/**
+ * What a shared pool does with total context above the derived total.
+ *
+ * @generated from enum dotcore.catalog.v1.ContextAboveDerivedTotal
+ */
+export enum ContextAboveDerivedTotal {
+  /**
+   * No answer was declared; invalid in a catalog.
+   *
+   * @generated from enum value: CONTEXT_ABOVE_DERIVED_TOTAL_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * The engine keeps prompt prefixes in the extra room, so later requests sharing them skip work.
+   *
+   * @generated from enum value: CONTEXT_ABOVE_DERIVED_TOTAL_KEEPS_PREFIXES = 1;
+   */
+  KEEPS_PREFIXES = 1,
+
+  /**
+   * No request can use the extra room; it only costs memory.
+   *
+   * @generated from enum value: CONTEXT_ABOVE_DERIVED_TOTAL_UNUSED = 2;
+   */
+  UNUSED = 2,
+}
+
+/**
+ * Describes the enum dotcore.catalog.v1.ContextAboveDerivedTotal.
+ */
+export const ContextAboveDerivedTotalSchema: GenEnum<ContextAboveDerivedTotal> = /*@__PURE__*/
+  enumDesc(file_dotcore_catalog_v1_engine_release, 0);
+
+/**
+ * What an engine does when its active requests fill a shared context pool.
+ *
+ * @generated from enum dotcore.catalog.v1.ContextPoolFull
+ */
+export enum ContextPoolFull {
+  /**
+   * No answer was declared; invalid in a catalog.
+   *
+   * @generated from enum value: CONTEXT_POOL_FULL_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * Every active request fails.
+   *
+   * @generated from enum value: CONTEXT_POOL_FULL_ACTIVE_REQUESTS_FAIL = 1;
+   */
+  ACTIVE_REQUESTS_FAIL = 1,
+
+  /**
+   * Requests are stopped and later processed again from their prompt.
+   *
+   * @generated from enum value: CONTEXT_POOL_FULL_REQUESTS_RECOMPUTE = 2;
+   */
+  REQUESTS_RECOMPUTE = 2,
+
+  /**
+   * Requests move to host memory and resume from it.
+   *
+   * @generated from enum value: CONTEXT_POOL_FULL_REQUESTS_SWAP_TO_HOST = 3;
+   */
+  REQUESTS_SWAP_TO_HOST = 3,
+}
+
+/**
+ * Describes the enum dotcore.catalog.v1.ContextPoolFull.
+ */
+export const ContextPoolFullSchema: GenEnum<ContextPoolFull> = /*@__PURE__*/
+  enumDesc(file_dotcore_catalog_v1_engine_release, 1);
 

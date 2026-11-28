@@ -14,16 +14,18 @@ use dotcore_proto::{
             PlacementPreview, memory_segment,
         },
         catalog::v1::{
-            ApplicationServiceArtifact, BooleanModelOptionParameterSchema, EngineArtifact,
-            EngineArtifactReference, EngineParameterSchema, EngineRelease, Model, ModelArtifact,
-            ModelArtifactBinding, ModelAuxiliaryArtifact, ModelConfigurationOption,
+            ApplicationServiceArtifact, BooleanModelOptionParameterSchema,
+            ContextAboveDerivedTotal, ContextBehavior, ContextHostCache, ContextPoolFull,
+            EngineArtifact, EngineArtifactReference, EngineParameterSchema, EngineRelease, Model,
+            ModelArtifact, ModelArtifactBinding, ModelAuxiliaryArtifact, ModelConfigurationOption,
             ModelEngineConfiguration, ModelExecutionCapabilities, ModelInputCapabilities,
             ModelInputModality, ModelOption, ModelOptionParameterDefinition,
             ModelOptionParameterValue, ModelOptionValues, ModelParallelShape, ModelProfile,
             OciImageReference, OciPlatform, ParameterDefinition, ParameterValue, ParameterValues,
-            ParameterVisibility, ParameterVisibilityOverride, Selector,
-            StringEnumModelOptionParameterSchema, UnsignedIntegerModelOptionParameterSchema,
-            UnsignedIntegerParameterSchema, VisionModelOption, engine_artifact,
+            ParameterVisibility, ParameterVisibilityOverride, RequestShareContextPool, Selector,
+            SharedContextPool, StringEnumModelOptionParameterSchema,
+            UnsignedIntegerModelOptionParameterSchema, UnsignedIntegerParameterSchema,
+            VisionModelOption, context_behavior::Pool as ContextPool, engine_artifact,
             model_option::Kind as ModelOptionKind,
             model_option_parameter_definition::ParameterType as ModelOptionParameterType,
             model_option_parameter_value::Value as ModelOptionValueKind,
@@ -44,18 +46,20 @@ use dotcore_proto::{
             },
         },
         model::v1::{
+            ContextBound, ContextBoundReason, ContextOvercommit, ContextOvercommitConsequence,
             CreateLocalModelDeploymentRequest, CreateModelDeploymentRequest,
             EstimateLocalModelResourcesRequest, EstimateLocalModelResourcesResponse,
-            HardwareClassResourceEstimate, ListModelDeploymentsResponse, MemoryParameterFit,
-            ModelDeployment, ModelDeploymentDeclaration, ModelDeploymentDesiredState,
-            ModelDeploymentMetadata, ModelDeploymentProgress, ModelDeploymentProgressUnit,
-            ModelDeploymentSnapshot, ModelDeploymentState, ModelDeploymentStatus,
-            PauseModelRequest, PauseModelResponse, PortableModelArtifactBinding,
-            PortableModelLaunchArgumentToken, PortableModelLaunchPlan,
-            PreviewLocalModelDeploymentRequest, PreviewLocalModelDeploymentResponse,
-            ResolvedEngineArtifact, ResolvedHardwareSupport, ResolvedLocalModelDeploymentSnapshot,
-            ResolvedModelOption, ResumeModelRequest, ResumeModelResponse, ScalarResourceEstimate,
-            UpdateModelDeploymentMetadataRequest, UpdateModelDeploymentMetadataResponse,
+            HardwareClassResourceEstimate, LaunchRejection, LaunchRejectionReason,
+            ListModelDeploymentsResponse, MemoryParameterFit, ModelDeployment,
+            ModelDeploymentDeclaration, ModelDeploymentDesiredState, ModelDeploymentMetadata,
+            ModelDeploymentProgress, ModelDeploymentProgressUnit, ModelDeploymentSnapshot,
+            ModelDeploymentState, ModelDeploymentStatus, PauseModelRequest, PauseModelResponse,
+            PortableModelArtifactBinding, PortableModelLaunchArgumentToken,
+            PortableModelLaunchPlan, PreviewLocalModelDeploymentRequest,
+            PreviewLocalModelDeploymentResponse, ResolvedEngineArtifact, ResolvedHardwareSupport,
+            ResolvedLocalModelDeploymentSnapshot, ResolvedModelOption, ResumeModelRequest,
+            ResumeModelResponse, ScalarResourceEstimate, UpdateModelDeploymentMetadataRequest,
+            UpdateModelDeploymentMetadataResponse,
             model_deployment_snapshot::Source as ModelDeploymentSnapshotSource,
             portable_model_artifact_binding::Artifact as PortableModelArtifact,
             portable_model_launch_argument_token::Value as PortableArgumentValue,
@@ -356,6 +360,16 @@ fn generated_bindings_preserve_exact_ordered_custom_argument_tokens_in_preview_a
                 group_id: None,
             }],
             parameter_groups: Vec::new(),
+            context_behavior: Some(ContextBehavior {
+                pool: Some(ContextPool::Shared(SharedContextPool {
+                    above_derived_total: ContextAboveDerivedTotal::Unused as i32,
+                    when_full: ContextPoolFull::ActiveRequestsFail as i32,
+                    host_cache: Some(ContextHostCache {
+                        parameter_id: "prompt-cache-memory-mib".to_owned(),
+                        when_full: None,
+                    }),
+                })),
+            }),
         }),
         profile_engine_parameter_defaults: None,
         profile_engine_parameter_visibility_overrides: Vec::new(),
@@ -479,7 +493,12 @@ fn generated_bindings_preserve_minimal_generic_resource_estimates() {
                     value: Some(EngineParameterValueKind::UnsignedInteger(5_443_884_300)),
                 }],
             }),
-            launch_rejection: Some("lower the total context".to_owned()),
+            launch_rejection: Some(LaunchRejection {
+                parameter_id: "context-per-request".to_owned(),
+                reason: LaunchRejectionReason::NotStepMultiple as i32,
+                value: 1_000,
+                limit: 128,
+            }),
         }],
         placement_preview: Some(PlacementPreview {
             pools: vec![
@@ -531,8 +550,18 @@ fn generated_bindings_preserve_minimal_generic_resource_estimates() {
             parameter_id: "kv-offloading-size-gib".to_owned(),
             largest_fit: 48,
         }],
-        largest_total_context_tokens: Some(131_072),
-        largest_context_tokens_per_request: Some(32_768),
+        total_context_bound: Some(ContextBound {
+            tokens: 131_072,
+            reason: ContextBoundReason::LargestFit as i32,
+        }),
+        context_per_request_bound: Some(ContextBound {
+            tokens: 65_536,
+            reason: ContextBoundReason::ModelMaximum as i32,
+        }),
+        derived_total_context_tokens: Some(262_144),
+        overcommit: Some(ContextOvercommit {
+            consequence: ContextOvercommitConsequence::RequestsRecomputed as i32,
+        }),
     };
     assert_eq!(
         EstimateLocalModelResourcesResponse::decode(response.encode_to_vec().as_slice())
@@ -584,6 +613,7 @@ fn generated_bindings_round_trip_model_configurations_and_typed_context_schema()
             },
         ],
         parameter_groups: Vec::new(),
+        context_behavior: None,
     };
     assert_eq!(
         EngineParameterSchema::decode(schema.encode_to_vec().as_slice())
@@ -968,6 +998,68 @@ configurations:
 }
 
 #[test]
+fn context_behavior_yaml_decodes_each_pool_shape_and_rejects_two() {
+    let shared = yaml::from_str::<ContextBehavior>(
+        r#"shared:
+  aboveDerivedTotal: CONTEXT_ABOVE_DERIVED_TOTAL_KEEPS_PREFIXES
+  whenFull: CONTEXT_POOL_FULL_REQUESTS_RECOMPUTE
+  hostCache:
+    parameterId: host-context-mib
+    whenFull: CONTEXT_POOL_FULL_REQUESTS_SWAP_TO_HOST
+"#,
+    )
+    .expect("shared context behavior YAML");
+    assert_eq!(
+        shared,
+        ContextBehavior {
+            pool: Some(ContextPool::Shared(SharedContextPool {
+                above_derived_total: ContextAboveDerivedTotal::KeepsPrefixes as i32,
+                when_full: ContextPoolFull::RequestsRecompute as i32,
+                host_cache: Some(ContextHostCache {
+                    parameter_id: "host-context-mib".to_owned(),
+                    when_full: Some(ContextPoolFull::RequestsSwapToHost as i32),
+                }),
+            })),
+        }
+    );
+
+    // A host cache that leaves a full pool unchanged keeps its answer absent, apart from any value.
+    let unchanged = yaml::from_str::<ContextBehavior>(
+        r#"shared:
+  aboveDerivedTotal: CONTEXT_ABOVE_DERIVED_TOTAL_UNUSED
+  whenFull: CONTEXT_POOL_FULL_ACTIVE_REQUESTS_FAIL
+  hostCache: { parameterId: prompt-cache-memory-mib }
+"#,
+    )
+    .expect("shared context behavior YAML without a host cache answer");
+    let Some(ContextPool::Shared(pool)) = unchanged.pool else {
+        panic!("shared pool");
+    };
+    assert_eq!(
+        pool.host_cache,
+        Some(ContextHostCache {
+            parameter_id: "prompt-cache-memory-mib".to_owned(),
+            when_full: None,
+        })
+    );
+
+    assert_eq!(
+        yaml::from_str::<ContextBehavior>("requestShares: {}\n")
+            .expect("request share context behavior YAML"),
+        ContextBehavior {
+            pool: Some(ContextPool::RequestShares(RequestShareContextPool {})),
+        }
+    );
+    assert!(
+        yaml::from_str::<ContextBehavior>(
+            "shared: { aboveDerivedTotal: CONTEXT_ABOVE_DERIVED_TOTAL_UNUSED }\nrequestShares: {}\n"
+        )
+        .is_err(),
+        "a context behavior must declare one pool shape"
+    );
+}
+
+#[test]
 fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
     let descriptor = FileDescriptorSet::decode(FILE_DESCRIPTOR_SET)
         .expect("the generated descriptor set must decode");
@@ -1045,6 +1137,59 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("schema_id", 1, "TYPE_STRING"),
             ("parameters", 2, ".dotcore.catalog.v1.ParameterDefinition"),
             ("parameter_groups", 3, ".dotcore.catalog.v1.ParameterGroup"),
+            ("context_behavior", 4, ".dotcore.catalog.v1.ContextBehavior"),
+        ]
+    );
+    assert_eq!(
+        field_layout(engine, "ContextBehavior"),
+        [
+            ("shared", 1, ".dotcore.catalog.v1.SharedContextPool"),
+            (
+                "request_shares",
+                2,
+                ".dotcore.catalog.v1.RequestShareContextPool"
+            ),
+        ]
+    );
+    assert_eq!(
+        field_layout(engine, "SharedContextPool"),
+        [
+            (
+                "above_derived_total",
+                1,
+                ".dotcore.catalog.v1.ContextAboveDerivedTotal"
+            ),
+            ("when_full", 2, ".dotcore.catalog.v1.ContextPoolFull"),
+            ("host_cache", 3, ".dotcore.catalog.v1.ContextHostCache"),
+        ]
+    );
+    assert_eq!(
+        field_layout(engine, "ContextHostCache"),
+        [
+            ("parameter_id", 1, "TYPE_STRING"),
+            ("when_full", 2, ".dotcore.catalog.v1.ContextPoolFull"),
+        ]
+    );
+    assert!(
+        field_is_proto3_optional(engine, "ContextHostCache", "when_full"),
+        "a host cache's full-pool answer must preserve presence"
+    );
+    assert_eq!(field_layout(engine, "RequestShareContextPool"), []);
+    assert_eq!(
+        enum_values(engine, "ContextAboveDerivedTotal"),
+        [
+            ("CONTEXT_ABOVE_DERIVED_TOTAL_UNSPECIFIED", 0),
+            ("CONTEXT_ABOVE_DERIVED_TOTAL_KEEPS_PREFIXES", 1),
+            ("CONTEXT_ABOVE_DERIVED_TOTAL_UNUSED", 2),
+        ]
+    );
+    assert_eq!(
+        enum_values(engine, "ContextPoolFull"),
+        [
+            ("CONTEXT_POOL_FULL_UNSPECIFIED", 0),
+            ("CONTEXT_POOL_FULL_ACTIVE_REQUESTS_FAIL", 1),
+            ("CONTEXT_POOL_FULL_REQUESTS_RECOMPUTE", 2),
+            ("CONTEXT_POOL_FULL_REQUESTS_SWAP_TO_HOST", 3),
         ]
     );
     assert_eq!(
@@ -1347,8 +1492,56 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
                 3,
                 ".dotcore.model.v1.MemoryParameterFit"
             ),
-            ("largest_total_context_tokens", 4, "TYPE_UINT64"),
-            ("largest_context_tokens_per_request", 5, "TYPE_UINT64"),
+            ("total_context_bound", 6, ".dotcore.model.v1.ContextBound"),
+            (
+                "context_per_request_bound",
+                7,
+                ".dotcore.model.v1.ContextBound"
+            ),
+            ("derived_total_context_tokens", 8, "TYPE_UINT64"),
+            ("overcommit", 9, ".dotcore.model.v1.ContextOvercommit"),
+        ]
+    );
+    assert!(
+        field_is_proto3_optional(
+            service,
+            "EstimateLocalModelResourcesResponse",
+            "derived_total_context_tokens"
+        ),
+        "the estimate's derived total must preserve scalar presence"
+    );
+    assert_eq!(
+        field_layout(service, "ContextBound"),
+        [
+            ("tokens", 1, "TYPE_UINT64"),
+            ("reason", 2, ".dotcore.model.v1.ContextBoundReason"),
+        ]
+    );
+    assert_eq!(
+        enum_values(service, "ContextBoundReason"),
+        [
+            ("CONTEXT_BOUND_REASON_UNSPECIFIED", 0),
+            ("CONTEXT_BOUND_REASON_MODEL_MAXIMUM", 1),
+            ("CONTEXT_BOUND_REASON_ENGINE_MAXIMUM", 2),
+            ("CONTEXT_BOUND_REASON_ENGINE_CANNOT_USE_MORE", 4),
+            ("CONTEXT_BOUND_REASON_LARGEST_FIT", 5),
+        ]
+    );
+    assert_eq!(
+        field_layout(service, "ContextOvercommit"),
+        [(
+            "consequence",
+            1,
+            ".dotcore.model.v1.ContextOvercommitConsequence"
+        )]
+    );
+    assert_eq!(
+        enum_values(service, "ContextOvercommitConsequence"),
+        [
+            ("CONTEXT_OVERCOMMIT_CONSEQUENCE_UNSPECIFIED", 0),
+            ("CONTEXT_OVERCOMMIT_CONSEQUENCE_ACTIVE_REQUESTS_FAIL", 1),
+            ("CONTEXT_OVERCOMMIT_CONSEQUENCE_REQUESTS_RECOMPUTED", 2),
+            ("CONTEXT_OVERCOMMIT_CONSEQUENCE_REQUESTS_SWAP_TO_HOST", 3),
         ]
     );
     assert_eq!(
@@ -1458,12 +1651,35 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
         ]
     );
     assert_eq!(
-        field_numbers(service, "HardwareClassResourceEstimate"),
+        field_layout(service, "HardwareClassResourceEstimate"),
         [
-            ("hardware_class_id", 1),
-            ("estimates", 2),
-            ("derived_engine_parameter_values", 3),
-            ("launch_rejection", 4)
+            ("hardware_class_id", 1, "TYPE_STRING"),
+            ("estimates", 2, ".dotcore.model.v1.ScalarResourceEstimate"),
+            (
+                "derived_engine_parameter_values",
+                3,
+                ".dotcore.catalog.v1.ParameterValues"
+            ),
+            ("launch_rejection", 4, ".dotcore.model.v1.LaunchRejection"),
+        ]
+    );
+    assert_eq!(
+        field_layout(service, "LaunchRejection"),
+        [
+            ("parameter_id", 1, "TYPE_STRING"),
+            ("reason", 2, ".dotcore.model.v1.LaunchRejectionReason"),
+            ("value", 3, "TYPE_UINT64"),
+            ("limit", 4, "TYPE_UINT64"),
+        ]
+    );
+    assert_eq!(
+        enum_values(service, "LaunchRejectionReason"),
+        [
+            ("LAUNCH_REJECTION_REASON_UNSPECIFIED", 0),
+            ("LAUNCH_REJECTION_REASON_ABOVE_MODEL_MAXIMUM", 1),
+            ("LAUNCH_REJECTION_REASON_ABOVE_TOTAL_CONTEXT", 2),
+            ("LAUNCH_REJECTION_REASON_ABOVE_DERIVED_TOTAL", 3),
+            ("LAUNCH_REJECTION_REASON_NOT_STEP_MULTIPLE", 4),
         ]
     );
     assert_eq!(
@@ -1520,6 +1736,11 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("model_deployment_id", 3, "TYPE_STRING"),
             ("starting_total_context_tokens", 4, "TYPE_UINT64"),
             ("starting_context_tokens_per_request", 5, "TYPE_UINT64"),
+            (
+                "starting_overcommit",
+                6,
+                ".dotcore.model.v1.ContextOvercommit"
+            ),
         ]
     );
     assert_eq!(
@@ -1545,16 +1766,21 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("free_memory_fit", 11),
             ("unsupported_reason", 9),
             ("largest_total_context_tokens", 10),
-            ("largest_context_tokens_per_request", 14),
+            ("all_at_once_context_tokens_per_request", 14),
             ("starting_context_tokens_per_request", 15),
             ("starting_total_context_tokens", 12),
             ("starting_total_context_source", 13),
+            ("starting_overcommit", 17),
         ]
+    );
+    assert_eq!(
+        field_type_name(service, "ModelProfileCompatibility", "starting_overcommit"),
+        ".dotcore.model.v1.ContextOvercommit"
     );
     for field in [
         "largest_total_context_tokens",
         "starting_total_context_tokens",
-        "largest_context_tokens_per_request",
+        "all_at_once_context_tokens_per_request",
         "starting_context_tokens_per_request",
     ] {
         assert!(
@@ -1624,10 +1850,7 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
         [
             ("STARTING_TOTAL_CONTEXT_SOURCE_UNSPECIFIED", 0),
             ("STARTING_TOTAL_CONTEXT_SOURCE_LARGEST_FIT", 1),
-            (
-                "STARTING_TOTAL_CONTEXT_SOURCE_PER_REQUEST_TIMES_PARALLEL",
-                2
-            ),
+            ("STARTING_TOTAL_CONTEXT_SOURCE_DERIVED_TOTAL", 2),
             ("STARTING_TOTAL_CONTEXT_SOURCE_SCENARIO_TOTAL", 3),
         ]
     );

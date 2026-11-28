@@ -33,9 +33,6 @@ message NinferFixedModelSettings {
   // Whether closed-turn assistant reasoning is preserved by default.
   bool preserve_thinking = 3;
 
-  // Generic engine parameter containing the shared pinned host context budget in MiB.
-  string host_context_mib_parameter_id = 7;
-
   // Bytes of one request's continuation state, also the device context pool's block size.
   uint64 state_image_bytes = 8;
 

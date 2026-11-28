@@ -45,9 +45,6 @@ message VllmFixedModelSettings {
   // Generic engine parameter containing the CUDA-graph capture limit.
   string maximum_cuda_graph_capture_size_parameter_id = 9;
 
-  // Generic engine parameter containing host-memory KV offload GiB.
-  string kv_offloading_size_gib_parameter_id = 10;
-
   // KV offload implementation.
   VllmKvOffloadingBackend kv_offloading_backend = 11;
 

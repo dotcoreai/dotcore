@@ -68,4 +68,73 @@ message EngineParameterSchema {
 
   // Plain groups presenting consecutive parameters together, in display order.
   repeated ParameterGroup parameter_groups = 3;
+
+  // How the engine uses its total context; every release declares it.
+  ContextBehavior context_behavior = 4;
+}
+
+// How an engine release uses total context, as closed answers rather than engine rules. The
+// catalog cites each answer's upstream source at the pinned version.
+message ContextBehavior {
+  // How the engine lays out its context pool.
+  oneof pool {
+    // One pool every active request draws from.
+    SharedContextPool shared = 1;
+
+    // One fixed share of context per request for each parallel request.
+    RequestShareContextPool request_shares = 2;
+  }
+}
+
+// A context pool that every active request draws from as it grows, so the derived total holds
+// every parallel request at its full context per request.
+message SharedContextPool {
+  // What a total context above the derived total does.
+  ContextAboveDerivedTotal above_derived_total = 1;
+
+  // What the engine does when active requests fill the pool, while no host cache is set.
+  ContextPoolFull when_full = 2;
+
+  // The host memory cache parameter that can change what a full pool does; absent when the release has none.
+  ContextHostCache host_cache = 3;
+}
+
+// A host memory cache an operator may set, and how it changes what a full pool does.
+message ContextHostCache {
+  // Host-memory integer parameter of the same release that sizes the cache; 0 turns it off.
+  string parameter_id = 1;
+
+  // What the engine does when the pool fills while the parameter is above 0; absent when that is unchanged. Set, it means active requests' context can live in host memory, not only idle conversations.
+  optional ContextPoolFull when_full = 2;
+}
+
+// A pool split into one fixed share of context per request for each parallel request, so the total
+// context is always the derived total and can't be overcommitted.
+message RequestShareContextPool {}
+
+// What a shared pool does with total context above the derived total.
+enum ContextAboveDerivedTotal {
+  // No answer was declared; invalid in a catalog.
+  CONTEXT_ABOVE_DERIVED_TOTAL_UNSPECIFIED = 0;
+
+  // The engine keeps prompt prefixes in the extra room, so later requests sharing them skip work.
+  CONTEXT_ABOVE_DERIVED_TOTAL_KEEPS_PREFIXES = 1;
+
+  // No request can use the extra room; it only costs memory.
+  CONTEXT_ABOVE_DERIVED_TOTAL_UNUSED = 2;
+}
+
+// What an engine does when its active requests fill a shared context pool.
+enum ContextPoolFull {
+  // No answer was declared; invalid in a catalog.
+  CONTEXT_POOL_FULL_UNSPECIFIED = 0;
+
+  // Every active request fails.
+  CONTEXT_POOL_FULL_ACTIVE_REQUESTS_FAIL = 1;
+
+  // Requests are stopped and later processed again from their prompt.
+  CONTEXT_POOL_FULL_REQUESTS_RECOMPUTE = 2;
+
+  // Requests move to host memory and resume from it.
+  CONTEXT_POOL_FULL_REQUESTS_SWAP_TO_HOST = 3;
 }
