@@ -23,6 +23,7 @@ import {
   type ParameterValues,
   ParameterVisibility,
 } from "@/gen/dotcore/catalog/v1/parameter_pb";
+import type { FieldMessage } from "@/lib/field-message";
 
 /**
  * The shared engine parameter that sets the total context in tokens, declared by every engine. Left
@@ -199,7 +200,7 @@ export function engineParameterError(
   parameter: ParameterDefinition,
   inputs: ReadonlyMap<string, string>,
   derived: ReadonlySet<string> = noDerivedParameters,
-): string | undefined {
+): FieldMessage | undefined {
   const view = parameterView(parameter);
   const input = inputs.get(parameter.parameterId) ?? "";
   if (!view || omitsEngineValue(view, input, derived)) return undefined;

@@ -3,7 +3,11 @@ import type { ReactNode, RefObject } from "react";
 import { useRef, useState } from "react";
 
 import type { DeploymentLogOperations } from "@/api/deployment-log-client";
-import { InspectorActions } from "@/components/inspector-actions/inspector-actions";
+import {
+  type InspectorActionError,
+  InspectorActions,
+} from "@/components/inspector-actions/inspector-actions";
+import { ActionButton } from "@/components/ui/action-button";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -14,7 +18,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { InspectorShell } from "@/components/ui/inspector-shell";
-import { Notice } from "@/components/ui/notice";
 import { ResourceMarker, ResourceTitle } from "@/components/ui/resource-marker";
 import {
   deploymentStatus,
@@ -55,7 +58,6 @@ export function DeploymentModelInspector({
   deployment,
   error,
   executionTargets,
-  teardownError,
   floatingLayer,
   logOpenerRef,
   logs,
@@ -80,6 +82,7 @@ export function DeploymentModelInspector({
   suspendDismissal = false,
 }: DeploymentModelInspectorProps) {
   const [confirmingTeardown, setConfirmingTeardown] = useState(false);
+  const teardownError = error?.action === "Teardown" ? error.message : undefined;
   const cancelTeardownRef = useRef<HTMLButtonElement>(null);
   const teardownButtonRef = useRef<HTMLElement>(null);
   const model = localModelSnapshot(deployment.snapshot);
@@ -96,11 +99,6 @@ export function DeploymentModelInspector({
       <InspectorShell
         body={
           <div className="inspector-sections">
-            {error && !(confirmingTeardown && teardownError) ? (
-              <Notice role="alert" tone="destructive">
-                {error}
-              </Notice>
-            ) : null}
             {screen === "overview" ? (
               <DeploymentOverview
                 catalogModel={catalogModel}
@@ -126,6 +124,8 @@ export function DeploymentModelInspector({
         floatingLayer={floatingLayer}
         footer={
           <InspectorActions
+            // The dialog shows a teardown failure on its own button while it is open.
+            error={confirmingTeardown && teardownError ? undefined : error}
             more={[
               {
                 disabled:
@@ -209,11 +209,6 @@ export function DeploymentModelInspector({
         >
           <DialogHeader>
             <DialogTitle>Teardown {presentationName}?</DialogTitle>
-            {teardownError ? (
-              <Notice role="alert" tone="destructive">
-                {teardownError}
-              </Notice>
-            ) : null}
             <DialogDescription id="teardown-deployment-description">
               This removes model deployment{" "}
               <ResourceMarker colorKey={deployment.modelDeploymentId} />
@@ -230,8 +225,9 @@ export function DeploymentModelInspector({
             >
               Cancel
             </Button>
-            <Button
+            <ActionButton
               disabled={pending}
+              error={pending ? undefined : teardownError}
               onClick={() => {
                 void onUnload().then((accepted) => {
                   if (accepted) setConfirmingTeardown(false);
@@ -240,8 +236,8 @@ export function DeploymentModelInspector({
               type="button"
               variant="destructive"
             >
-              {pending ? "Tearing down…" : teardownError ? "Try again" : "Teardown"}
-            </Button>
+              {pending ? "Tearing down…" : "Teardown"}
+            </ActionButton>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -263,10 +259,10 @@ interface DeploymentModelInspectorProps {
   onConnect?: (routeId: string) => void;
   containingRoutes?: readonly RouteMention[];
   deployment: ModelDeployment;
-  error?: string;
+  /** The last failed action, shown on that action; a teardown failure also shows in its dialog. */
+  error?: InspectorActionError;
   /** The site's configured execution targets, undefined until read; they name the placement. */
   executionTargets?: readonly ConfiguredExecutionTarget[];
-  teardownError?: string;
   floatingLayer?: ReactNode;
   logOpenerRef?: RefObject<HTMLButtonElement | null>;
   /** The deployment's memory row, shown in its Deployment section, supplied by the page that reads the site's memory. */

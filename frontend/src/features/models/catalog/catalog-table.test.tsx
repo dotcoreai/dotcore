@@ -75,7 +75,7 @@ function cells(name: string): string[] {
 }
 
 function footer() {
-  return screen.getByText(/ of \d+ models?$/);
+  return screen.getByText(/ of \d+ models?(?: · .+)?$/);
 }
 
 async function loaded() {

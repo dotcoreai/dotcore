@@ -66,7 +66,7 @@ describe("RouteSidebarHost", () => {
 
     await screen.findByRole("complementary", { name: "chat" });
     await chooseMoreAction(user, "Edit");
-    const name = await screen.findByRole("textbox", { name: "Name" });
+    const name = await screen.findByRole("textbox", { name: "Route name" });
     expect(currentLocation(router)).toBe(`/overview?${routePanel}&${editPanel}`);
     await user.type(name, "-two");
 
@@ -77,7 +77,7 @@ describe("RouteSidebarHost", () => {
       expect(screen.queryByRole("dialog", { name: "Discard changes?" })).not.toBeInTheDocument(),
     );
     expect(currentLocation(router)).toBe(`/overview?${routePanel}&${editPanel}`);
-    expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue("chat-two");
+    expect(screen.getByRole("textbox", { name: "Route name" })).toHaveValue("chat-two");
 
     await user.click(screen.getByRole("button", { name: "Save" }));
     expect(client.route.replaceRoute).toHaveBeenCalledWith({

@@ -1,11 +1,14 @@
 import { Combobox as ComboboxPrimitive } from "@base-ui/react/combobox";
-import { CheckIcon, ChevronDownIcon, XIcon } from "lucide-react";
+import { BanIcon, CheckIcon, ChevronDownIcon, XIcon } from "lucide-react";
 import * as React from "react";
 
-import { FieldHelp } from "@/components/ui/field";
+import { FieldLabelRow } from "@/components/ui/field";
 import { useInspectorFloatingLayerRegistration } from "@/components/ui/inspector-shell";
 import { ResourceMarker } from "@/components/ui/resource-marker";
+import { Status } from "@/components/ui/status";
 import { StatusDot } from "@/components/ui/status-badge";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import type { FieldMessage } from "@/lib/field-message";
 import type { StatusProjection } from "@/lib/status-projection";
 import { cn } from "@/lib/utils";
 
@@ -23,27 +26,35 @@ export type ComboboxOption = {
    * chip. It is excluded from filtering and accessible labels.
    */
   markerColorKey?: string;
+  /** Why the option can't be picked: a short tag on the option, with the sentence on hover. */
+  reason?: ComboboxOptionReason;
   /** The option's current status, shown beside the option and as a dot on its chip. */
   status?: StatusProjection;
 };
 
+/** Why an option can't be picked: a two or three word tag and the full sentence. */
+export type ComboboxOptionReason = { tag: string; text: string };
+
 type ComboboxSharedProps = {
   label: string;
   options: readonly ComboboxOption[];
-  ariaInvalid?: boolean;
   className?: string;
   disabled?: boolean;
-  errorDescriptionId?: string;
   /** What the field does, shown in a help popover beside the label. */
   help?: string;
-  /** Keeps the label for assistive technology only, where the surrounding layout names the field. */
+  /**
+   * Keeps the label for assistive technology only, where the surrounding layout names the field.
+   * The message then only describes the input; the caller shows its tag where the name shows.
+   */
   hideLabel?: boolean;
   inputRef?: React.Ref<HTMLInputElement>;
   loading?: boolean;
   loadingMessageVisible?: boolean;
+  /** An error, warning or note about the value, as a tag in the label row like a field's. */
+  message?: FieldMessage;
   onBlur?: React.FocusEventHandler<HTMLInputElement>;
   placeholder?: string;
-  /** The field's current state, such as that its options are loading, shown under the input. */
+  /** Work the field waits on, such as reading its options, shown in the input's place. */
   status?: string;
 };
 
@@ -78,17 +89,16 @@ function Combobox(props: ComboboxProps) {
 }
 
 function SingleCombobox({
-  ariaInvalid,
   className,
   clearable = true,
   disabled,
-  errorDescriptionId,
   help,
   hideLabel = false,
   inputRef,
   label,
   loading = false,
   loadingMessageVisible = loading,
+  message,
   onBlur,
   onValueChange,
   options,
@@ -99,11 +109,12 @@ function SingleCombobox({
 }: SingleComboboxProps) {
   const inputId = React.useId();
   const labelId = React.useId();
-  const { describedBy, descriptionId, statusId } = useComboboxDescription({
-    errorDescriptionId,
+  const { describedBy, descriptionId, messageId, statusId } = useComboboxDescription({
     help,
+    message,
     status,
   });
+  const [focused, setFocused] = React.useState(false);
   const registerFloatingLayer = useInspectorFloatingLayerRegistration();
 
   return (
@@ -124,19 +135,35 @@ function SingleCombobox({
           id={labelId}
           inputId={inputId}
           label={label}
+          message={message}
+          messageId={messageId}
+          messageOpen={focused}
         />
-        <ComboboxPrimitive.InputGroup className="flex h-control-md items-center rounded-lg border border-input bg-card pr-1 transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50 dark:bg-input/30">
+        <ComboboxPrimitive.InputGroup
+          className="relative flex h-control-md items-center rounded-lg border border-input bg-card pr-1 transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50 dark:bg-input/30"
+          onBlur={() => setFocused(false)}
+          onFocus={() => setFocused(true)}
+        >
           <ComboboxPrimitive.Input
             id={inputId}
             aria-describedby={describedBy || undefined}
             aria-labelledby={labelId}
-            aria-invalid={ariaInvalid || undefined}
-            className="min-w-0 flex-1 bg-transparent px-2.5 py-1 text-sm outline-none pointer-coarse:text-base placeholder:text-muted-foreground disabled:cursor-not-allowed"
+            aria-invalid={message?.tone === "error" || undefined}
+            className={cn(
+              "min-w-0 flex-1 bg-transparent px-2.5 py-1 text-sm outline-none pointer-coarse:text-base placeholder:text-muted-foreground disabled:cursor-not-allowed",
+              // The status takes the value's place while it shows.
+              status && "text-transparent",
+            )}
             onBlur={onBlur}
-            placeholder={placeholder ?? (searchable ? "Search options" : "Select an option")}
+            placeholder={
+              status
+                ? undefined
+                : (placeholder ?? (searchable ? "Search options" : "Select an option"))
+            }
             readOnly={!searchable}
             ref={inputRef}
           />
+          {status ? <ComboboxStatus id={statusId} status={status} /> : null}
           {clearable ? <ClearButton label={label} /> : null}
           <ComboboxPrimitive.Trigger
             aria-label={`Show ${label} options`}
@@ -145,7 +172,6 @@ function SingleCombobox({
             <ChevronDownIcon />
           </ComboboxPrimitive.Trigger>
         </ComboboxPrimitive.InputGroup>
-        <ComboboxStatus id={statusId} status={status} />
       </div>
       <ComboboxPopup
         loading={loading}
@@ -158,17 +184,16 @@ function SingleCombobox({
 }
 
 function MultipleCombobox({
-  ariaInvalid,
   className,
   closeOnSelect = false,
   disabled,
-  errorDescriptionId,
   help,
   hideLabel = false,
   inputRef,
   label,
   loading = false,
   loadingMessageVisible = loading,
+  message,
   onBlur,
   onValueChange,
   options,
@@ -178,11 +203,12 @@ function MultipleCombobox({
 }: MultipleComboboxProps) {
   const inputId = React.useId();
   const labelId = React.useId();
-  const { describedBy, descriptionId, statusId } = useComboboxDescription({
-    errorDescriptionId,
+  const { describedBy, descriptionId, messageId, statusId } = useComboboxDescription({
     help,
+    message,
     status,
   });
+  const [focused, setFocused] = React.useState(false);
   const optionLabel = createOptionLabel(options);
   const findOption = (id: string) => options.find((option) => option.id === id);
   const registerFloatingLayer = useInspectorFloatingLayerRegistration();
@@ -224,8 +250,15 @@ function MultipleCombobox({
           id={labelId}
           inputId={inputId}
           label={label}
+          message={message}
+          messageId={messageId}
+          messageOpen={focused}
         />
-        <ComboboxPrimitive.InputGroup className="flex min-h-control-md items-start gap-1 rounded-lg border border-input bg-card p-1 transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50 dark:bg-input/30">
+        <ComboboxPrimitive.InputGroup
+          className="relative flex min-h-control-md items-start gap-1 rounded-lg border border-input bg-card p-1 transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50 dark:bg-input/30"
+          onBlur={() => setFocused(false)}
+          onFocus={() => setFocused(true)}
+        >
           {/* Chips and the input wrap as one flow beside the trigger, which stays on the first line.
               The vertical padding centers the first line on the taller trigger. */}
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1 py-0.5">
@@ -254,16 +287,17 @@ function MultipleCombobox({
               id={inputId}
               aria-describedby={describedBy || undefined}
               aria-labelledby={labelId}
-              aria-invalid={ariaInvalid || undefined}
+              aria-invalid={message?.tone === "error" || undefined}
               // Positioned so it stacks above the last chip's remove tap area.
               className="relative min-w-24 flex-1 bg-transparent px-1.5 py-0.5 text-sm outline-none pointer-coarse:text-base placeholder:text-muted-foreground disabled:cursor-not-allowed"
               onBlur={onBlur}
               onKeyDown={preventImplicitSubmit}
               // Chips already show the selection, so the placeholder would only crowd the input.
-              placeholder={value.length ? undefined : placeholder}
+              placeholder={value.length || status ? undefined : placeholder}
               ref={inputRef}
             />
           </div>
+          {status && !value.length ? <ComboboxStatus id={statusId} status={status} /> : null}
           <ComboboxPrimitive.Trigger
             aria-label={`Show ${label} options`}
             className="flex size-control-sm shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted disabled:pointer-events-none disabled:opacity-50"
@@ -271,7 +305,6 @@ function MultipleCombobox({
             <ChevronDownIcon />
           </ComboboxPrimitive.Trigger>
         </ComboboxPrimitive.InputGroup>
-        <ComboboxStatus id={statusId} status={status} />
       </div>
       <ComboboxPopup
         loading={loading}
@@ -284,35 +317,37 @@ function MultipleCombobox({
 }
 
 /**
- * Ids for a combobox's help, status and error descriptions, plus the `aria-describedby` that
+ * Ids for a combobox's help, status and message descriptions, plus the `aria-describedby` that
  * joins the ones currently shown.
  */
 function useComboboxDescription({
-  errorDescriptionId,
   help,
+  message,
   status,
-}: Pick<ComboboxSharedProps, "errorDescriptionId" | "help" | "status">) {
+}: Pick<ComboboxSharedProps, "help" | "message" | "status">) {
   const descriptionId = React.useId();
+  const messageId = React.useId();
   const statusId = React.useId();
   const describedBy = [
     help ? descriptionId : undefined,
     status ? statusId : undefined,
-    errorDescriptionId,
+    message ? messageId : undefined,
   ]
     .filter(Boolean)
     .join(" ");
 
-  return { describedBy, descriptionId, statusId };
+  return { describedBy, descriptionId, messageId, statusId };
 }
 
-/** The field's current state, shown under the input and referenced by its description. */
-function ComboboxStatus({ id, status }: Pick<ComboboxSharedProps, "status"> & { id: string }) {
-  if (!status) return null;
-
+/**
+ * Work the field waits on, drawn over the input where its value shows, so it adds no line.
+ * Pointer events pass through to the input.
+ */
+function ComboboxStatus({ id, status }: { id: string; status: string }) {
   return (
-    <p className="text-sm text-muted-foreground" id={id}>
-      {status}
-    </p>
+    <Status className="pointer-events-none absolute inset-y-0 left-2.5 right-16 text-sm" id={id}>
+      <span className="block truncate">{status}</span>
+    </Status>
   );
 }
 
@@ -328,6 +363,9 @@ function ComboboxLabel({
   id,
   inputId,
   label,
+  message,
+  messageId,
+  messageOpen,
 }: {
   descriptionId: string;
   help?: string;
@@ -335,24 +373,43 @@ function ComboboxLabel({
   id: string;
   inputId: string;
   label: string;
+  message?: FieldMessage;
+  messageId: string;
+  messageOpen: boolean;
 }) {
-  const labelElement = (
-    <label
-      className={cn("text-sm font-medium text-foreground", hidden && "sr-only")}
-      htmlFor={inputId}
-      id={id}
-    >
-      {label}
-    </label>
-  );
-  if (!help) return labelElement;
+  if (hidden) {
+    return (
+      <>
+        <label className="sr-only" htmlFor={inputId} id={id}>
+          {label}
+        </label>
+        {message ? (
+          <span
+            className="sr-only"
+            id={messageId}
+            role={message.tone === "error" ? "alert" : undefined}
+          >
+            {message.text}
+          </span>
+        ) : null}
+      </>
+    );
+  }
 
   return (
-    <div className="flex min-w-0 items-center gap-1.5">
-      {labelElement}
-      <FieldHelp descriptionId={descriptionId} label={label}>
-        {help}
-      </FieldHelp>
+    // A field's label row, so the combobox reads and behaves like the fields around it.
+    <div className="@container/field">
+      <FieldLabelRow
+        className="text-sm text-foreground"
+        descriptionId={descriptionId}
+        help={help}
+        htmlFor={inputId}
+        label={label}
+        labelId={id}
+        message={message}
+        messageId={messageId}
+        messageOpen={messageOpen}
+      />
     </div>
   );
 }
@@ -390,9 +447,7 @@ function ComboboxPopup({
         <ComboboxPrimitive.Popup className="max-h-(--available-height) w-(--anchor-width) overflow-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10">
           {loading ? (
             loadingMessageVisible ? (
-              <p className="px-2 py-1.5 text-sm text-muted-foreground" role="status">
-                Loading options…
-              </p>
+              <Status className="px-2 py-1.5">Loading options…</Status>
             ) : null
           ) : (
             <>
@@ -406,30 +461,38 @@ function ComboboxPopup({
                   return (
                     <ComboboxPrimitive.Item
                       key={option.id}
-                      aria-label={[option.label, option.detail ?? option.id, option.status?.label]
+                      aria-label={[
+                        option.label,
+                        option.detail ?? option.id,
+                        option.status?.label,
+                        option.reason?.text,
+                      ]
                         .filter(Boolean)
                         .join(" ")}
                       aria-selected={selected}
                       disabled={option.disabled}
                       value={option.id}
-                      className="flex min-h-menu-row cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-sm outline-none select-none data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50"
+                      className="group/option flex min-h-menu-row cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-sm outline-none select-none data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:cursor-not-allowed"
                     >
                       {selected ? (
                         <CheckIcon aria-hidden="true" className="size-4" />
                       ) : (
                         <span className="size-4" />
                       )}
-                      <span className="min-w-0 flex-1 wrap-anywhere sm:truncate">
+                      {/* A disabled option dims its name and facts but keeps its reason readable
+                          and hoverable. */}
+                      <span className="min-w-0 flex-1 wrap-anywhere group-data-disabled/option:opacity-50 sm:truncate">
                         <OptionMarker colorKey={option.markerColorKey} />
                         {option.label}
                       </span>
+                      {option.reason ? <OptionReason reason={option.reason} /> : null}
                       {option.status ? (
-                        <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+                        <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground group-data-disabled/option:opacity-50">
                           <StatusDot status={option.status} />
                           {option.status.label}
                         </span>
                       ) : null}
-                      <span className="max-w-[40%] truncate text-xs text-muted-foreground">
+                      <span className="max-w-[40%] truncate text-xs text-muted-foreground group-data-disabled/option:opacity-50">
                         {option.detail ?? option.id}
                       </span>
                     </ComboboxPrimitive.Item>
@@ -444,6 +507,27 @@ function ComboboxPopup({
         </ComboboxPrimitive.Popup>
       </ComboboxPrimitive.Positioner>
     </ComboboxPrimitive.Portal>
+  );
+}
+
+/**
+ * Why an option can't be picked, as a short tag with the full sentence on hover. The option's
+ * accessible name already carries the sentence, so the tag is hidden from assistive technology.
+ */
+function OptionReason({ reason }: { reason: ComboboxOptionReason }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        aria-hidden="true"
+        className="flex shrink-0 items-center gap-1 text-xs whitespace-nowrap text-warning-foreground"
+        data-slot="option-reason"
+        render={<span />}
+      >
+        <BanIcon aria-hidden="true" className="size-3.5 shrink-0" />
+        {reason.tag}
+      </TooltipTrigger>
+      <TooltipContent>{reason.text}</TooltipContent>
+    </Tooltip>
   );
 }
 

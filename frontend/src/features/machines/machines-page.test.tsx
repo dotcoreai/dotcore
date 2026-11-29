@@ -1039,8 +1039,14 @@ describe("MachinesPage", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
-    expect(screen.getByRole("alert")).toHaveTextContent(
+    const notice = screen.getByRole("alert");
+    expect(notice).toHaveTextContent(
       "The machines request failed: the resource watch is unavailable.",
+    );
+    // A tinted notice in the Inventory section, where the machines go, not a line of red text.
+    expect(notice).toHaveAttribute("data-slot", "notice");
+    expect(within(screen.getByRole("region", { name: "Inventory" })).getByRole("alert")).toBe(
+      notice,
     );
 
     await act(async () => {

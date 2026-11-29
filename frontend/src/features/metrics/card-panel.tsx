@@ -2,7 +2,7 @@ import { MetricCard, MetricCardDetail } from "@/components/metrics/metric-card/m
 import { Sparkline } from "@/components/metrics/sparkline/sparkline";
 import { formatChartValueParts } from "@/components/metrics/time-series-chart/chart-data";
 import { TimeSeriesChart } from "@/components/metrics/time-series-chart/time-series-chart";
-import { cn } from "@/lib/utils";
+import { FieldMessageTag } from "@/components/ui/field-message";
 
 import type {
   MetricCard as MetricCardModel,
@@ -93,23 +93,23 @@ export function CardChartDetail({
   );
 }
 
-/** Says a panel's readings stopped updating while the last ones stay in view; nothing otherwise. */
-export function ReadingsStoppedNote({
-  className,
-  failed,
+/**
+ * The "Out of date" tag for readings that stopped updating while the last ones stay in view. It
+ * goes in a section heading's row, in room the row already has, so it never moves the layout.
+ */
+export function ReadingsStoppedTag({
   subject,
 }: {
-  className?: string;
-  failed: boolean;
-  /** What the readings are of, as a sentence start, such as "Request". */
-  subject: string;
+  /** What the readings are of, such as "Request". */ subject: string;
 }) {
-  if (!failed) return null;
-
   return (
-    <p className={cn("text-xs text-muted-foreground", className)} role="status">
-      {subject} readings stopped updating; showing the last values read.
-    </p>
+    <FieldMessageTag
+      message={{
+        tag: "Out of date",
+        text: `${subject} readings stopped updating; showing the last values read.`,
+        tone: "warning",
+      }}
+    />
   );
 }
 

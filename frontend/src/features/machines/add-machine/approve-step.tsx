@@ -16,7 +16,7 @@ import { peerHost } from "./join-format";
  * the machine's own screen, then where it is, what it runs and what changes for a machine that
  * joins again.
  */
-export function ApproveStep({ error, proposal }: { error?: string; proposal: JoinProposal }) {
+export function ApproveStep({ proposal }: { proposal: JoinProposal }) {
   const { kind } = proposal;
 
   return (
@@ -54,7 +54,6 @@ export function ApproveStep({ error, proposal }: { error?: string; proposal: Joi
           Connected from {peerHost(proposal.peerAddress)}, which is not the address it gave.
         </Notice>
       ) : null}
-      {error ? <Notice tone="destructive">{error}</Notice> : null}
     </>
   );
 }

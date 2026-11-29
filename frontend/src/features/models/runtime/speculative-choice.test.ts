@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { SpeculativeOption } from "@/features/models/profiles/model-row";
+import { fieldError } from "@/lib/field-message";
 
 import {
   defaultSpeculativeChoice,
@@ -37,8 +38,8 @@ describe("speculative choice", () => {
     expect(overrides([mtp, dflash], { count: "03", optionId: "mtp" })).toEqual([]);
 
     expect(speculativeOptionOverrides([mtp], { count: "0", optionId: "mtp" })).toBeUndefined();
-    expect(speculativeChoiceError([mtp], { count: "9", optionId: "mtp" })).toBe(
-      "Speculative token count must be an integer from 1 to 8 tokens.",
+    expect(speculativeChoiceError([mtp], { count: "9", optionId: "mtp" })).toEqual(
+      fieldError("Out of range", "Speculative token count must be an integer from 1 to 8 tokens."),
     );
     expect(speculativeChoiceError([mtp], { count: "", optionId: "" })).toBeUndefined();
   });

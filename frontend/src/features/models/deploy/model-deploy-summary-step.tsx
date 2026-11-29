@@ -1,8 +1,8 @@
 import type { ReactNode, RefObject } from "react";
 
 import { Detail } from "@/components/ui/detail-list";
-import type { FieldMessage } from "@/components/ui/field-message-model";
-import { Notice } from "@/components/ui/notice";
+import { FieldMessageTag } from "@/components/ui/field-message";
+import { Status } from "@/components/ui/status";
 import { executionTargetName } from "@/domain/execution-target";
 import { DeploymentSummaryStep } from "@/features/deployments/deployment-summary-step";
 import {
@@ -13,12 +13,13 @@ import {
 import type { ChangedEngineParameter } from "@/features/models/runtime/local-deployment-configuration";
 import type { ParameterDefinition } from "@/gen/dotcore/catalog/v1/parameter_pb";
 import type { ConfiguredExecutionTarget } from "@/gen/dotcore/site/v1/service_pb";
+import type { FieldMessage } from "@/lib/field-message";
 import { formatCompactCount } from "@/lib/format";
 
 /**
- * The deploy dialog's Review & deploy step: a launch rejection no field fixes, notices about the
- * site, every warning that stands for the launch, the deployment name and route, and a summary of the target, profile, weights, context, the basic
- * capabilities, each changed parameter and the other customized advanced settings.
+ * The deploy dialog's Review & deploy step: the deployment name and route, and a summary of the
+ * machine, profile, weights, context, the basic capabilities, each changed parameter, the other
+ * customized advanced settings and every warning that stands for the launch.
  */
 export function ModelDeploySummaryStep({
   capabilities,
@@ -35,8 +36,6 @@ export function ModelDeploySummaryStep({
   onNameBlur,
   onNameChange,
   profileName,
-  rejection,
-  siteNotice,
   target,
   warnings,
   weights,
@@ -48,35 +47,24 @@ export function ModelDeploySummaryStep({
       nameError={nameError}
       nameInputId="model-deployment-name"
       nameRef={nameRef}
-      notices={
-        <>
-          {siteNotice}
-          {launchValuesLoadingVisible ? (
-            <p className="text-xs text-muted-foreground" role="status">
-              Loading launch values…
-            </p>
-          ) : null}
-          {rejection ? (
-            <Notice icon role="alert" tone="destructive">
-              {rejection.text}
-            </Notice>
-          ) : null}
-          {warnings.map((warning) => (
-            <Notice icon key={warning.text} role="note" tone="warning">
-              {warning.text}
-            </Notice>
-          ))}
-        </>
-      }
       onNameBlur={onNameBlur}
       onNameChange={onNameChange}
       nameFields={exposureFields}
       stepName="Review & deploy"
     >
-      <Detail label="Runs on" value={target ? executionTargetName(target) : "None"} />
+      <Detail label="Machine" value={target ? executionTargetName(target) : "None"} />
       <Detail label="Profile" value={profileName} />
       {weights ? <Detail label="Weights" value={weights} /> : null}
-      <Detail label="Context" value={contextSummary(inputs, filledContextPerRequest)} />
+      <Detail
+        label="Context"
+        value={
+          launchValuesLoadingVisible ? (
+            <Status className="justify-end text-xs font-normal">Loading launch values…</Status>
+          ) : (
+            contextSummary(inputs, filledContextPerRequest)
+          )
+        }
+      />
       {capabilities.map(({ label, value }) => (
         <Detail key={label} label={label} value={value} />
       ))}
@@ -89,6 +77,18 @@ export function ModelDeploySummaryStep({
       ))}
       {customizations.length ? (
         <Detail label="Advanced" value={`Customized: ${customizations.join(" · ")}`} />
+      ) : null}
+      {warnings.length ? (
+        <Detail
+          label="Warnings"
+          value={
+            <span className="flex flex-wrap justify-end gap-x-3 gap-y-1 font-normal">
+              {warnings.map((warning) => (
+                <FieldMessageTag key={warning.text} message={warning} />
+              ))}
+            </span>
+          }
+        />
       ) : null}
     </DeploymentSummaryStep>
   );
@@ -110,15 +110,11 @@ export interface ModelDeploySummaryStepProps {
   inputs: ReadonlyMap<string, string>;
   launchValuesLoadingVisible: boolean;
   name: string;
-  nameError?: string;
+  nameError?: FieldMessage;
   nameRef: RefObject<HTMLInputElement | null>;
   onNameBlur: () => void;
   onNameChange: (name: string) => void;
   profileName: string;
-  /** Why a launch would reject the values, when no field fixes it. */
-  rejection?: FieldMessage;
-  /** A notice about the site's execution targets, when none can deploy. */
-  siteNotice?: ReactNode;
   target?: ConfiguredExecutionTarget;
   /** Every warning that stands for the launch, from its fields and its memory. */
   warnings: readonly FieldMessage[];

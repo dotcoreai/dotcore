@@ -6,9 +6,11 @@ import { DataTable } from "@/components/data-table/data-table";
 import { buildDataTable } from "@/components/data-table/data-table-model";
 import { DataTableToolbar } from "@/components/data-table/data-table-toolbar";
 import { useDataTableView } from "@/components/data-table/use-data-table-view";
+import type { InspectorActionError } from "@/components/inspector-actions/inspector-actions";
 import { DeployActionIcon } from "@/components/ui/action-icons";
 import { AddAction } from "@/components/ui/add-action";
 import { EmptyState } from "@/components/ui/empty-state";
+import { FieldMessageTag } from "@/components/ui/field-message";
 import { InspectorPlaceholder } from "@/components/ui/inspector-placeholder";
 import { Notice } from "@/components/ui/notice";
 import {
@@ -18,6 +20,7 @@ import {
   PageSectionHeading,
 } from "@/components/ui/page-header";
 import { AppsSectionIcon } from "@/components/ui/section-icons";
+import { Status } from "@/components/ui/status";
 import { applicationDeploymentPresentationName } from "@/domain/application-deployment-name";
 import { placementMachine } from "@/domain/placement";
 import { DeploymentApplicationInspector } from "@/features/applications/application-inspector";
@@ -149,9 +152,13 @@ export function ApplicationsPage() {
   const initialLoadFailed = Boolean(
     statuses.catalog.error || statuses.deployments.error || statuses.executionTargets.error,
   );
-  const selectionError =
+  // A failed name save started from Edit, so it shows there.
+  const selectionError: InspectorActionError | undefined =
     mutationError && isSameSelection(mutationError.selection, selection)
-      ? mutationError.message
+      ? {
+          action: mutationError.action === "Update metadata" ? "Edit" : mutationError.action,
+          message: mutationError.message,
+        }
       : undefined;
 
   const selectedDeployment = selection
@@ -251,11 +258,7 @@ export function ApplicationsPage() {
             <AddAction icon={DeployActionIcon} label="Deploy" to={panelPagePath("app-catalog")} />
           </PageActions>
         </PageHeader>
-        {loadingFeedbackVisible && !initialLoadFailed ? (
-          <p className="models-page-feedback text-sm text-muted-foreground" role="status">
-            Loading apps…
-          </p>
-        ) : null}
+        {loadingFeedbackVisible && !initialLoadFailed ? <Status>Loading apps…</Status> : null}
 
         {snapshot && (!loadingFeedbackVisible || initialLoadFailed) ? (
           <>
@@ -263,17 +266,26 @@ export function ApplicationsPage() {
               aria-labelledby="installed-applications-heading"
               className="flex flex-col gap-4"
             >
-              <div>
+              <div className="@container/field flex min-w-0 items-center gap-2">
                 <PageSectionHeading id="installed-applications-heading">
                   Installed
                 </PageSectionHeading>
+                {/* The last deployments stay while a refresh fails; the tag is in the heading's row. */}
+                {statuses.deployments.error && statuses.deployments.hasData ? (
+                  <FieldMessageTag
+                    message={{
+                      tag: "Out of date",
+                      text: statuses.deployments.error,
+                      tone: "warning",
+                    }}
+                  />
+                ) : null}
               </div>
-              {statuses.deployments.error ? (
+              {statuses.deployments.error && !statuses.deployments.hasData ? (
                 <Notice aria-label="Installed status" role="alert" tone="destructive">
                   {statuses.deployments.error}
                 </Notice>
-              ) : null}
-              {snapshot.deployments.length ? (
+              ) : snapshot.deployments.length ? (
                 <div className="flex min-w-0 flex-col gap-2">
                   <DataTableToolbar
                     facets={deploymentTable.facets}

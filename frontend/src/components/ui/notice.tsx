@@ -18,26 +18,26 @@ const noticeVariants = cva("rounded-lg border px-[15px] py-[13px] text-[12.5px]"
 });
 
 /**
- * A message that belongs to no field, in a tinted box. With `icon`, the tone's icon leads the
- * text.
+ * A message in a tinted box led by its tone's icon, such as a read that failed, shown in the place
+ * of the content it stands for, or a resource's observed failure shown with its data. It is never
+ * inserted above or below other content.
  */
 function Notice({
   children,
   className,
-  icon = false,
   tone,
   ...props
-}: React.ComponentProps<"p"> & VariantProps<typeof noticeVariants> & { icon?: boolean }) {
+}: React.ComponentProps<"p"> & VariantProps<typeof noticeVariants>) {
   const Icon = noticeIcons[tone ?? "info"];
 
   return (
     <p
       data-slot="notice"
-      className={cn(noticeVariants({ tone }), icon && "flex gap-2", className)}
+      className={cn(noticeVariants({ tone }), "flex gap-2", className)}
       {...props}
     >
-      {icon ? <Icon aria-hidden="true" className="mt-px size-4 shrink-0" /> : null}
-      {icon ? <span className="min-w-0">{children}</span> : children}
+      <Icon aria-hidden="true" className="mt-px size-4 shrink-0" />
+      <span className="min-w-0">{children}</span>
     </p>
   );
 }

@@ -1,8 +1,9 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { useRef, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
+import { fieldError } from "@/lib/field-message";
 import { expectResourceMarker } from "@/test/resource-marker";
 import { setupUser } from "@/test/user";
 
@@ -45,25 +46,27 @@ function SingleCombobox({
   );
 }
 
-function InvalidCombobox() {
+const requiredError = fieldError("Required", "Choose a deployment before saving.");
+
+function InvalidCombobox({ hideLabel }: { hideLabel?: boolean }) {
   const [value, setValue] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   return (
     <>
       <Combobox
-        ariaInvalid
-        errorDescriptionId="deployment-error"
+        hideLabel={hideLabel}
         inputRef={inputRef}
         label="Deployment"
+        message={requiredError}
         onValueChange={setValue}
         options={options}
         value={value}
       />
-      <p id="deployment-error">Choose a deployment before saving.</p>
       <button type="button" onClick={() => inputRef.current?.focus()}>
         Focus invalid deployment
       </button>
+      <button type="button">Elsewhere</button>
     </>
   );
 }
@@ -106,21 +109,38 @@ describe("Combobox", () => {
     );
   });
 
-  it("shows its status under the input and in the input's description", () => {
-    render(
+  it("shows its status with a spinner inside the empty input, in place of the placeholder", () => {
+    const { rerender } = render(
       <Combobox
         label="Deployment"
         onValueChange={() => {}}
         options={options}
+        placeholder="Choose a deployment"
         status="Loading deployments…"
         value={null}
       />,
     );
 
-    expect(screen.getByText("Loading deployments…")).toBeVisible();
-    expect(screen.getByRole("combobox", { name: "Deployment" })).toHaveAccessibleDescription(
-      "Loading deployments…",
+    const input = screen.getByRole("combobox", { name: "Deployment" });
+    const status = screen.getByRole("status");
+    expect(status).toHaveTextContent("Loading deployments…");
+    expect(status.querySelector("svg.animate-spin")).not.toBeNull();
+    // The status sits in the input's box, so it adds no line to the field.
+    expect(input.parentElement).toContainElement(status);
+    expect(input).not.toHaveAttribute("placeholder");
+    expect(input).toHaveAccessibleDescription("Loading deployments…");
+
+    rerender(
+      <Combobox
+        label="Deployment"
+        onValueChange={() => {}}
+        options={options}
+        placeholder="Choose a deployment"
+        value={null}
+      />,
     );
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(input).toHaveAttribute("placeholder", "Choose a deployment");
   });
 
   it("filters options by label and stable ID", async () => {
@@ -272,16 +292,100 @@ describe("Combobox", () => {
     expect(bravo.querySelector("svg")).toBeNull();
   });
 
-  it("wires invalid state and the described error to the input ref", async () => {
+  it("shows an error as a tag in the label row, opening its sentence while the input has focus", async () => {
     const user = setupUser();
     render(<InvalidCombobox />);
 
     const input = screen.getByRole("combobox", { name: "Deployment" });
+    const tag = screen.getByRole("button", {
+      name: "Required: Choose a deployment before saving.",
+    });
+    expect(tag).toHaveTextContent("Required");
+    expect(screen.getByText("Deployment", { selector: "label" }).parentElement).toContainElement(
+      tag,
+    );
     expect(input).toHaveAttribute("aria-invalid", "true");
-    expect(input).toHaveAttribute("aria-describedby", "deployment-error");
+    expect(input).toHaveAccessibleDescription("Choose a deployment before saving.");
+    expect(screen.getByRole("alert")).toHaveTextContent("Choose a deployment before saving.");
+    expect(screen.queryByRole("dialog")).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "Focus invalid deployment" }));
     expect(input).toHaveFocus();
+    expect(await screen.findByRole("dialog")).toHaveTextContent(
+      "Choose a deployment before saving.",
+    );
+
+    await user.click(screen.getByRole("button", { name: "Elsewhere" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("shows a warning tag without marking the input invalid", () => {
+    render(
+      <Combobox
+        label="Deployment"
+        message={{ tag: "None deployable", text: "No deployment can take it.", tone: "warning" }}
+        onValueChange={() => {}}
+        options={options}
+        value={null}
+      />,
+    );
+
+    const input = screen.getByRole("combobox", { name: "Deployment" });
+    expect(
+      screen.getByRole("button", { name: "None deployable: No deployment can take it." }),
+    ).toBeVisible();
+    expect(input).not.toHaveAttribute("aria-invalid");
+    expect(input).toHaveAccessibleDescription("No deployment can take it.");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("with a hidden label, describes the input with its message and shows no tag", () => {
+    render(<InvalidCombobox hideLabel />);
+
+    const input = screen.getByRole("combobox", { name: "Deployment" });
+    expect(input).toHaveAttribute("aria-invalid", "true");
+    expect(input).toHaveAccessibleDescription("Choose a deployment before saving.");
+    expect(screen.getByRole("alert")).toHaveClass("sr-only");
+    expect(screen.queryByRole("button", { name: /^Required/ })).toBeNull();
+  });
+
+  it("tags an option that can't be picked with its reason, the sentence on hover", async () => {
+    const user = setupUser();
+    const onValueChange = vi.fn();
+    render(
+      <Combobox
+        label="Machine"
+        onValueChange={onValueChange}
+        options={[
+          { id: "gpu1", label: "gpu1", detail: "linux/amd64" },
+          {
+            id: "gpu2",
+            label: "gpu2",
+            detail: "linux/arm64",
+            disabled: true,
+            reason: { tag: "Disconnected", text: "Machine is disconnected." },
+          },
+        ]}
+        value={null}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Show Machine options" }));
+    const gpu2 = await screen.findByRole("option", {
+      name: "gpu2 linux/arm64 Machine is disconnected.",
+    });
+    expect(gpu2).toHaveAttribute("aria-disabled", "true");
+    const reason = within(gpu2).getByText("Disconnected");
+    expect(reason).toHaveAttribute("data-slot", "option-reason");
+    expect(
+      within(screen.getByRole("option", { name: "gpu1 linux/amd64" })).queryByText("Disconnected"),
+    ).toBeNull();
+
+    await user.hover(reason);
+    expect(await screen.findByText("Machine is disconnected.")).toBeVisible();
+
+    await user.click(gpu2);
+    expect(onValueChange).not.toHaveBeenCalled();
   });
 
   it("preserves multiple value order and removes selected values through their chips", async () => {
@@ -444,7 +548,7 @@ describe("Combobox", () => {
     const { rerender } = render(<SingleCombobox loading />);
     const input = screen.getByRole("combobox", { name: "Deployment" });
     await user.click(input);
-    expect(screen.getByText("Loading options…")).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent("Loading options…");
 
     rerender(<SingleCombobox loading loadingMessageVisible={false} />);
     expect(screen.queryByText("Loading options…")).not.toBeInTheDocument();

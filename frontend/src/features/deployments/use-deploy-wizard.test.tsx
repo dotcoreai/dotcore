@@ -1,6 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { fieldError } from "@/lib/field-message";
 import type { FieldErrors } from "@/lib/form-validation";
 
 import { type DeployWizardOptions, useDeployWizard } from "./use-deploy-wizard";
@@ -74,7 +75,9 @@ describe("useDeployWizard", () => {
   it("reveals an error on a hidden step by turning Advanced on and focusing its field", () => {
     const control = document.createElement("input");
     document.body.append(control);
-    const errors = new Map([["speculativeCount", "Enter a count from 1 to 8."]]);
+    const errors = new Map([
+      ["speculativeCount", fieldError("Out of range", "Enter a count from 1 to 8.")],
+    ]);
     const setFieldErrors = vi.fn();
     const { result } = renderWizard({
       errorsFor: (step) => (step === "Advanced" ? errors : new Map()),
@@ -96,9 +99,85 @@ describe("useDeployWizard", () => {
     expect(document.activeElement).toBe(control);
   });
 
+  it("drops a focus request its field never took once the operator changes step", () => {
+    const control = document.createElement("input");
+    control.disabled = true;
+    document.body.append(control);
+    const errors = new Map([["speculativeCount", fieldError("Out of range", "Enter 1 to 8.")]]);
+    const { rerender, result } = renderWizard({
+      errorsFor: (step) => (step === "Advanced" ? errors : new Map()),
+      fieldControls: () => new Map([["speculativeCount", control]]),
+    });
+
+    act(() => {
+      result.current.revealFirstError();
+    });
+    expect(result.current.step).toBe("Advanced");
+    expect(document.activeElement).not.toBe(control);
+
+    act(() => result.current.goTo("Profile"));
+    control.disabled = false;
+    rerender(
+      options({
+        errorsFor: (step) => (step === "Advanced" ? errors : new Map()),
+        fieldControls: () => new Map([["speculativeCount", control]]),
+      }),
+    );
+    expect(document.activeElement).not.toBe(control);
+  });
+
+  it("reveals given errors on a step basic mode hides, such as a machine found unavailable at Deploy", () => {
+    const control = document.createElement("input");
+    document.body.append(control);
+    const errors = new Map([
+      ["placement", fieldError("Unavailable", "gpu1 can no longer take this deployment.")],
+    ]);
+    const setFieldErrors = vi.fn();
+    const { result } = renderWizard({
+      fieldControls: () => new Map([["placement", control]]),
+      setFieldErrors,
+    });
+    act(() => result.current.primary());
+    act(() => result.current.primary());
+    expect(result.current.step).toBe("Deploy");
+
+    act(() => result.current.reveal("Target", errors));
+
+    expect(result.current.advanced).toBe(true);
+    expect(result.current.announcement).toBe("Advanced on to fix target settings");
+    expect(result.current.step).toBe("Target");
+    expect(setFieldErrors).toHaveBeenLastCalledWith(errors);
+    expect(document.activeElement).toBe(control);
+  });
+
+  it("keeps every step of a wizard without advanced steps, where Advanced only adds fields", () => {
+    const onSubmit = vi.fn();
+    const { result } = renderHook(() =>
+      useDeployWizard<"Connection" | "Deploy">({
+        advancedSteps: [],
+        errorsFor: () => new Map(),
+        fieldControls: () => new Map(),
+        hasFields: () => true,
+        onSubmit,
+        open: true,
+        order: ["Connection", "Deploy"],
+        setFieldErrors: vi.fn(),
+      }),
+    );
+    expect(result.current.steps).toEqual(["Connection", "Deploy"]);
+
+    act(() => result.current.toggleAdvanced(true));
+    expect(result.current.steps).toEqual(["Connection", "Deploy"]);
+    expect(result.current.announcement).toBe("Advanced on: 2 steps");
+    act(() => result.current.primary());
+    expect(result.current.step).toBe("Deploy");
+    act(() => result.current.primary());
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
   it("blocks moving forward past a step with errors, but not going back or a clean submit", () => {
     const onSubmit = vi.fn();
-    let settingsErrors: FieldErrors = new Map([["name", "Enter a name."]]);
+    let settingsErrors: FieldErrors = new Map([["name", fieldError("Required", "Enter a name.")]]);
     const setFieldErrors = vi.fn();
     const { result } = renderWizard({
       errorsFor: (step) => (step === "Settings" ? settingsErrors : new Map()),

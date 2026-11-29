@@ -8,6 +8,11 @@ export interface ChatTurn extends ChatMessage {
   reasoning?: string;
   /** How long an assistant reply took and how many tokens it used, measured as it streams. */
   metrics?: ChatReplyMetrics;
+  /**
+   * A user message whose reply failed before any text while the composer held other text. It
+   * stays in view so it isn't lost, and is never sent back to the API.
+   */
+  unsent?: boolean;
 }
 
 /**
@@ -27,12 +32,13 @@ export interface Chat {
   messages: ChatTurn[];
   streaming: boolean;
   error?: string;
+  /** The composer's text. A message whose reply fails before any text comes back here when empty. */
+  draft: string;
+  setDraft: (text: string) => void;
   /** Sends a user message to the route; ignored while streaming or without text. */
   send: (text: string) => void;
   /** Stops the reply being streamed and keeps the text received so far. */
   stop: () => void;
-  /** Resends the last user message after a failed reply. */
-  retry: () => void;
   /** Clears the conversation. */
   reset: () => void;
 }
@@ -50,6 +56,8 @@ export function useChat(
   const [messages, setMessages] = useState<ChatTurn[]>([]);
   const [streaming, setStreaming] = useState(false);
   const [error, setError] = useState<string>();
+  const [draft, setDraftState] = useState("");
+  const draftRef = useRef(draft);
   const controllerRef = useRef<AbortController | undefined>(undefined);
   const nextId = useRef(1);
   const messagesRef = useRef(messages);
@@ -59,6 +67,11 @@ export function useChat(
   }, [messages]);
 
   useEffect(() => () => controllerRef.current?.abort(), []);
+
+  const setDraft = useCallback((text: string) => {
+    draftRef.current = text;
+    setDraftState(text);
+  }, []);
 
   const run = useCallback(
     async (history: ChatTurn[]) => {
@@ -76,6 +89,8 @@ export function useChat(
           current.map((turn) => (turn.id === replyId ? change(turn) : turn)),
         );
 
+      let received = false;
+      let failed = false;
       const startedAt = now();
       let firstTokenAt: number | undefined;
       // Reads the clock once per event, outside the state updater, which React may run twice.
@@ -92,7 +107,9 @@ export function useChat(
         return measure({ generationMs: at - firstTokenAt });
       };
 
-      const payload = history.map(({ role, content }) => ({ role, content }));
+      const payload = history
+        .filter((turn) => !turn.unsent)
+        .map(({ role, content }) => ({ role, content }));
       for await (const event of client.streamChat({
         model: route,
         messages: payload,
@@ -102,9 +119,11 @@ export function useChat(
         if (controllerRef.current !== controller) break;
 
         if (event.type === "content") {
+          received = true;
           const measured = measureToken();
           update((reply) => measured({ ...reply, content: reply.content + event.text }));
         } else if (event.type === "reasoning") {
+          received = true;
           const measured = measureToken();
           update((reply) =>
             measured({ ...reply, reasoning: (reply.reasoning ?? "") + event.text }),
@@ -113,6 +132,7 @@ export function useChat(
           const { promptTokens, completionTokens } = event.usage;
           update(measure({ inputTokens: promptTokens, outputTokens: completionTokens }));
         } else if (event.type === "error") {
+          failed = true;
           setError(event.message);
         }
       }
@@ -121,13 +141,25 @@ export function useChat(
         controllerRef.current = undefined;
         setStreaming(false);
         update(measure());
+        const last = history.at(-1);
+        if (failed && !received && last?.role === "user") {
+          // Nothing came back: the message goes back to an empty composer to be sent again, or
+          // stays in view, marked unsent, when the operator has typed something else meanwhile.
+          if (draftRef.current.trim()) {
+            setMessages([...history.slice(0, -1), { ...last, unsent: true }]);
+          } else {
+            setDraft(last.content);
+            setMessages(history.slice(0, -1));
+          }
+          return;
+        }
         // An empty reply carries nothing to show; the error or the stop is the whole outcome.
         setMessages((current) =>
           current.filter((turn) => turn.id !== replyId || turn.content || turn.reasoning),
         );
       }
     },
-    [client, now, route],
+    [client, now, route, setDraft],
   );
 
   const send = useCallback(
@@ -143,16 +175,6 @@ export function useChat(
 
   const stop = useCallback(() => controllerRef.current?.abort(), []);
 
-  const retry = useCallback(() => {
-    if (controllerRef.current) return;
-
-    const history = messagesRef.current;
-    const lastUser = history.map((turn) => turn.role).lastIndexOf("user");
-    if (lastUser === -1) return;
-
-    void run(history.slice(0, lastUser + 1));
-  }, [run]);
-
   const reset = useCallback(() => {
     controllerRef.current?.abort();
     controllerRef.current = undefined;
@@ -161,7 +183,7 @@ export function useChat(
     setError(undefined);
   }, []);
 
-  return { messages, streaming, error, send, stop, retry, reset };
+  return { messages, streaming, error, draft, setDraft, send, stop, reset };
 }
 
 function performanceNow(): number {

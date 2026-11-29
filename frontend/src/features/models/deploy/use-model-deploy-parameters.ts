@@ -18,6 +18,7 @@ import {
   ParameterVisibility,
 } from "@/gen/dotcore/catalog/v1/parameter_pb";
 import type { DirtyFields } from "@/hooks/use-dirty-fields";
+import type { FieldMessage } from "@/lib/field-message";
 import type { FieldErrors } from "@/lib/form-validation";
 
 import {
@@ -59,7 +60,7 @@ export function useModelDeployParameters({
   /** The context's read of the profile's values, which replace its defaults. */
   scenarioValues?: ParameterValues;
   selection: ProfileSelection;
-  setFieldError: (field: string, error: string | undefined) => void;
+  setFieldError: (field: string, error: FieldMessage | undefined) => void;
   setFieldErrors: (update: (errors: FieldErrors) => FieldErrors) => void;
 }) {
   // The operator's engine parameter edits over the inputs the profile or scenario starts from.
@@ -148,7 +149,9 @@ export function useModelDeployParameters({
         engineParameterRefs.current.get(parameter.parameterId) ?? null,
       ]),
     /** The current errors of the given parameters. */
-    parameterErrors: (parameters: readonly ParameterDefinition[]): [string, string | undefined][] =>
+    parameterErrors: (
+      parameters: readonly ParameterDefinition[],
+    ): [string, FieldMessage | undefined][] =>
       parameters.map((parameter) => [
         parameter.parameterId,
         engineParameterError(parameter, engineParameterInputs, derivedParameterIds),

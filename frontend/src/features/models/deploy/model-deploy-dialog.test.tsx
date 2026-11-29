@@ -77,10 +77,11 @@ import { setupUser } from "@/test/user";
 import { ModelDeployDialog } from "./model-deploy-dialog";
 import { goToStep, openAdvancedStep } from "./model-deploy-test-steps";
 import { compatibilityFitEstimates } from "./resource-estimate-test-support";
+import * as parametersModule from "./use-model-deploy-parameters";
 import { type LocalResourceEstimate } from "./use-resource-estimate";
 
 const unifiedKvOffloadWarning =
-  "KV cache offload adds no capacity on this target. Its GPU already uses shared system memory, so offloaded cache takes memory from the same pool.";
+  "KV cache offload adds no capacity on this machine. Its GPU already uses shared system memory, so offloaded cache takes memory from the same pool.";
 const profileResetHint = "Changing the profile resets runtime settings to its defaults.";
 
 afterEach(() => {
@@ -121,7 +122,7 @@ describe("ModelDeployDialog", () => {
       );
       await pickTarget(user, /Worker/);
       await goToDeploy(user);
-      expect(summaryRows()[0]).toEqual(["Runs on", "Worker / NVIDIA GB10"]);
+      expect(summaryRows()[0]).toEqual(["Machine", "Worker / NVIDIA GB10"]);
     });
 
     it("adds Performance & memory and Command with Advanced, and never a Target step", async () => {
@@ -193,7 +194,7 @@ describe("ModelDeployDialog", () => {
       expect(screen.getByText("Step 3 of 3 — Review & deploy")).toBeVisible();
       expect(screen.getByRole("status")).toHaveTextContent("Advanced off: 3 steps");
       expect(summaryRows()).toEqual([
-        ["Runs on", "node / NVIDIA GeForce RTX 5090"],
+        ["Machine", "node / NVIDIA GeForce RTX 5090"],
         ["Profile", "Fast start"],
         ["Weights", "Q4_K_M"],
         ["Context", "16k per request · 16k total"],
@@ -310,7 +311,7 @@ describe("ModelDeployDialog", () => {
       await user.click(screen.getByRole("button", { name: "Next" }));
       expect(screen.getByText("Step 3 of 3 — Review & deploy")).toBeVisible();
       expect(summaryRows()).toEqual([
-        ["Runs on", "node / NVIDIA GeForce RTX 5090"],
+        ["Machine", "node / NVIDIA GeForce RTX 5090"],
         ["Profile", "NVFP4 text"],
         ["Weights", "NVFP4"],
         ["Context", "32k per request · 2 parallel · 32k total"],
@@ -403,7 +404,7 @@ describe("ModelDeployDialog", () => {
 
       expect(screen.getByRole("textbox", { name: "Deployment name" })).toHaveValue("Test Model");
       expect(summaryRows()).toEqual([
-        ["Runs on", "node / NVIDIA GeForce RTX 5090"],
+        ["Machine", "node / NVIDIA GeForce RTX 5090"],
         ["Profile", "Fast start"],
         ["Weights", "Q4_K_M"],
         ["Context", "8k per request · 8k total"],
@@ -458,7 +459,7 @@ describe("ModelDeployDialog", () => {
       await goToDeploy(user);
 
       expect(summaryRows()).toEqual([
-        ["Runs on", "node / NVIDIA GeForce RTX 5090"],
+        ["Machine", "node / NVIDIA GeForce RTX 5090"],
         ["Profile", "NVFP4 text"],
         ["Weights", "NVFP4"],
         ["Context", "32k per request · 4 parallel · 32k total"],
@@ -683,7 +684,7 @@ describe("ModelDeployDialog", () => {
       expect(profileRows()).toEqual(["Fast start"]);
       expect(
         within(screen.getByRole("row", { name: "Fast start" })).getByText(
-          "KV cache offload adds no capacity on this target",
+          "KV cache offload adds no capacity on this machine",
         ),
       ).toHaveClass("text-warning-foreground");
       expect(screen.getByText("1 of 2 profiles")).toBeVisible();
@@ -763,7 +764,7 @@ describe("ModelDeployDialog", () => {
 
       await user.click(screen.getByRole("button", { name: "Next" }));
       await user.click(screen.getByRole("button", { name: "Next" }));
-      expect(summaryRows()[0]).toEqual(["Runs on", "Worker / NVIDIA GB10"]);
+      expect(summaryRows()[0]).toEqual(["Machine", "Worker / NVIDIA GB10"]);
       await user.click(screen.getByRole("button", { name: "Deploy" }));
       await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
       expect(onSubmit.mock.calls[0][0].placement).toMatchObject(workerPlacement);
@@ -786,7 +787,7 @@ describe("ModelDeployDialog", () => {
       expect(screen.getByRole("combobox", { name: "Machine" })).toHaveValue("Worker / NVIDIA GB10");
       await user.click(screen.getByRole("button", { name: "Next" }));
       await user.click(screen.getByRole("button", { name: "Next" }));
-      expect(summaryRows()[0]).toEqual(["Runs on", "Worker / NVIDIA GB10"]);
+      expect(summaryRows()[0]).toEqual(["Machine", "Worker / NVIDIA GB10"]);
       await user.click(screen.getByRole("button", { name: "Deploy" }));
       await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
       expect(onSubmit.mock.calls[0][0].placement).toMatchObject(workerPlacement);
@@ -812,19 +813,25 @@ describe("ModelDeployDialog", () => {
       ).toEqual(["node / NVIDIA GeForce RTX 5090 linux/amd64", "Worker / NVIDIA GB10 linux/amd64"]);
       await user.keyboard("{Escape}");
 
-      // Next asks for a target before going on.
-      await user.click(screen.getByRole("button", { name: "Next" }));
+      // Next stays enabled, asks for a machine before going on and focuses the picker.
+      const next = screen.getByRole("button", { name: "Next" });
+      expect(next).toBeEnabled();
+      await user.click(next);
       expect(screen.getByText("Step 1 of 3 — Model & machine")).toBeVisible();
-      expect(screen.getByText("Execution target is required.")).toBeVisible();
+      expect(screen.getByRole("button", { name: "Required: Choose a machine." })).toHaveTextContent(
+        "Required",
+      );
+      await waitFor(() => expect(picker).toHaveFocus());
+      expect(picker).toHaveAccessibleDescription("Choose a machine.");
 
       // Advanced lists every target, with those that can't run the profile disabled.
       await enableAdvanced(user);
       await user.click(picker);
-      expect(
-        screen.getByRole("option", {
-          name: /^Lab \/ 2× NVIDIA GeForce RTX 4090 — Needs NVIDIA driver 575 or later \(has 560\)/,
-        }),
-      ).toHaveAttribute("aria-disabled", "true");
+      const lab = await screen.findByRole("option", {
+        name: /^Lab \/ 2× NVIDIA GeForce RTX 4090 .*Needs NVIDIA driver 575 or later \(has 560\)/,
+      });
+      expect(lab).toHaveAttribute("aria-disabled", "true");
+      expect(within(lab).getByText("Can't run")).toHaveAttribute("data-slot", "option-reason");
       expect(screen.getByRole("option", { name: /^Worker/ })).not.toHaveAttribute(
         "aria-disabled",
         "true",
@@ -872,7 +879,7 @@ describe("ModelDeployDialog", () => {
 
       await user.click(screen.getByRole("button", { name: "Next" }));
       await user.click(screen.getByRole("button", { name: "Next" }));
-      expect(summaryRows()[0]).toEqual(["Runs on", "Worker / NVIDIA GB10"]);
+      expect(summaryRows()[0]).toEqual(["Machine", "Worker / NVIDIA GB10"]);
     });
 
     it("asks among one machine's targets when the chip names a machine with several", async () => {
@@ -1063,16 +1070,17 @@ describe("ModelDeployDialog", () => {
       await user.click(screen.getByRole("button", { name: "Next" }));
       await user.click(screen.getByRole("button", { name: "Deploy" }));
 
+      // Deploy goes back to the machine step and focuses the Machine field with its error.
       expect(
-        await screen.findByText(
-          "Worker / NVIDIA GB10 is no longer eligible to run this deployment.",
-        ),
-      ).toBeVisible();
+        await screen.findByRole("button", {
+          name: "Unavailable: Worker / NVIDIA GB10 can no longer take this deployment. Choose another machine.",
+        }),
+      ).toHaveTextContent("Unavailable");
       expect(screen.getByText("Step 1 of 3 — Model & machine")).toBeVisible();
-      expect(screen.queryByRole("heading", { name: "Machine" })).not.toBeInTheDocument();
+      await waitFor(() => expect(screen.getByRole("combobox", { name: "Machine" })).toHaveFocus());
       await user.click(screen.getByRole("button", { name: "Next" }));
       await user.click(screen.getByRole("button", { name: "Next" }));
-      expect(summaryRows()[0]).toEqual(["Runs on", "node / NVIDIA GeForce RTX 5090"]);
+      expect(summaryRows()[0]).toEqual(["Machine", "node / NVIDIA GeForce RTX 5090"]);
       await user.click(screen.getByRole("button", { name: "Deploy" }));
       await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
       expect(onSubmit.mock.calls[0][0].placement).toMatchObject(poolPlacement);
@@ -1109,13 +1117,13 @@ describe("ModelDeployDialog", () => {
       await settle();
       fireEvent.click(screen.getByRole("button", { name: "Next" }));
       fireEvent.click(screen.getByRole("button", { name: "Next" }));
-      expect(summaryRows()[0]).toEqual(["Runs on", "node / NVIDIA GeForce RTX 5090"]);
+      expect(summaryRows()[0]).toEqual(["Machine", "node / NVIDIA GeForce RTX 5090"]);
 
       await act(async () => {
         await vi.advanceTimersByTimeAsync(productionTiming.profileCompatibilityRefreshMs);
       });
       expect(loader).toHaveBeenCalledTimes(2);
-      expect(summaryRows()[0]).toEqual(["Runs on", "node / NVIDIA GeForce RTX 5090"]);
+      expect(summaryRows()[0]).toEqual(["Machine", "node / NVIDIA GeForce RTX 5090"]);
       fireEvent.click(screen.getByRole("button", { name: "Deploy" }));
       await settle();
       expect(onSubmit).toHaveBeenCalledOnce();
@@ -1240,7 +1248,9 @@ describe("ModelDeployDialog", () => {
       renderDialog({ listProfileCompatibility: compatibilityLoader() });
 
       expect(
-        await screen.findByText("Couldn't check which profiles can run on this site."),
+        await screen.findByRole("button", {
+          name: /^Not checked: Couldn't check which profiles can run on this site\./,
+        }),
       ).toBeVisible();
       expect(screen.queryByRole("button", { name: /^Runs on filter/ })).not.toBeInTheDocument();
       expect(profileRows()).toEqual(["Fast start", "Large context"]);
@@ -1256,7 +1266,9 @@ describe("ModelDeployDialog", () => {
       });
 
       expect(
-        await screen.findByText("Couldn't check which profiles can run on this site."),
+        await screen.findByRole("button", {
+          name: /^Not checked: Couldn't check which profiles can run on this site\./,
+        }),
       ).toBeVisible();
       expect(screen.queryByRole("button", { name: /^Runs on filter/ })).not.toBeInTheDocument();
       expect(profileRows()).toEqual(["Fast start", "Large context"]);
@@ -1291,11 +1303,14 @@ describe("ModelDeployDialog", () => {
           name: "node / NVIDIA GeForce RTX 5090 · GPU 0 linux/amd64",
         }),
       ).not.toHaveAttribute("aria-disabled", "true");
-      expect(
-        screen.getByRole("option", {
-          name: /^node \/ NVIDIA GeForce RTX 5090 · GPU 2 — Runtime is unavailable\./,
-        }),
-      ).toHaveAttribute("aria-disabled", "true");
+      const unavailable = screen.getByRole("option", {
+        name: /^node \/ NVIDIA GeForce RTX 5090 · GPU 2 linux\/amd64 Runtime is unavailable\./,
+      });
+      expect(unavailable).toHaveAttribute("aria-disabled", "true");
+      expect(within(unavailable).getByText("Runtime unavailable")).toHaveAttribute(
+        "data-slot",
+        "option-reason",
+      );
     });
 
     it("tells apart targets with the same ID on different nodes", async () => {
@@ -1351,14 +1366,16 @@ describe("ModelDeployDialog", () => {
       ).toEqual(["node / NVIDIA GeForce RTX 5090 · GPU 7 linux/amd64"]);
     });
 
-    it("shows no machine section for the only target, in advanced mode too", async () => {
+    it("shows the only target picked in the Machine field, without target facts", async () => {
       const user = setupUser();
       renderDialog();
 
       await screen.findByText("Step 1 of 3 — Model & machine");
       await enableAdvanced(user);
 
-      expect(screen.queryByRole("combobox", { name: "Machine" })).not.toBeInTheDocument();
+      expect(screen.getByRole("combobox", { name: "Machine" })).toHaveValue(
+        "node / NVIDIA GeForce RTX 5090",
+      );
       expect(screen.queryByRole("heading", { name: "Machine" })).not.toBeInTheDocument();
       expect(screen.getByRole("heading", { name: "Profile" })).toBeVisible();
       for (const fact of [
@@ -1391,15 +1408,15 @@ describe("ModelDeployDialog", () => {
       expect(screen.getByText("Step 1 of 3 — Model & machine")).toBeVisible();
       fireEvent.click(screen.getByRole("checkbox", { name: "Advanced" }));
       expect(screen.getByRole("combobox", { name: "Machine" })).toBeDisabled();
-      expect(screen.queryByText("Loading configured execution targets…")).not.toBeInTheDocument();
+      expect(screen.queryByText("Loading machines…")).not.toBeInTheDocument();
       expect(screen.getByRole("combobox", { name: "Machine" })).not.toHaveAccessibleDescription();
 
       await act(async () => {
         await vi.advanceTimersByTimeAsync(productionTiming.loadingRevealMs);
       });
-      expect(screen.getByText("Loading configured execution targets…")).toBeVisible();
+      expect(screen.getByText("Loading machines…")).toBeVisible();
       expect(screen.getByRole("combobox", { name: "Machine" })).toHaveAccessibleDescription(
-        "Loading configured execution targets…",
+        "Loading machines…",
       );
 
       await act(async () => {
@@ -1407,15 +1424,15 @@ describe("ModelDeployDialog", () => {
         await Promise.resolve();
       });
       expect(screen.getByRole("combobox", { name: "Machine" })).toBeEnabled();
-      expect(screen.getByText("Loading configured execution targets…")).toBeVisible();
+      expect(screen.getByText("Loading machines…")).toBeVisible();
       expect(screen.getByRole("combobox", { name: "Machine" })).toHaveAccessibleDescription(
-        "Loading configured execution targets…",
+        "Loading machines…",
       );
 
       await act(async () => {
         await vi.advanceTimersByTimeAsync(productionTiming.loadingMinimumVisibleMs);
       });
-      expect(screen.queryByText("Loading configured execution targets…")).not.toBeInTheDocument();
+      expect(screen.queryByText("Loading machines…")).not.toBeInTheDocument();
       expect(screen.getByRole("combobox", { name: "Machine" })).not.toHaveAccessibleDescription();
     });
 
@@ -1450,18 +1467,18 @@ describe("ModelDeployDialog", () => {
       expect(watch.watchedKinds()).toEqual(["executionTargets"]);
       expect(screen.getByRole("combobox", { name: "Machine" })).toHaveValue("");
       expect(
-        screen.getByText("Configured targets are visible, but none are deployable."),
-      ).toBeVisible();
+        screen.getByRole("button", {
+          name: "None available: No machine can take deployments right now.",
+        }),
+      ).toHaveTextContent("None available");
       expect(screen.getByRole("combobox", { name: "Machine" })).toHaveAccessibleDescription(
-        "Configured targets are visible, but none are deployable.",
+        "No machine can take deployments right now.",
       );
 
       await act(async () => {
         await watch.tick();
       });
-      expect(
-        screen.queryByText("Configured targets are visible, but none are deployable."),
-      ).not.toBeInTheDocument();
+      expect(screen.queryByText("None available")).not.toBeInTheDocument();
       expect(screen.getByRole("combobox", { name: "Machine" })).not.toHaveAccessibleDescription();
       // The operator never chose, so the default target comes back with its availability.
       expect(screen.getByRole("combobox", { name: "Machine" })).toHaveValue(
@@ -1488,19 +1505,21 @@ describe("ModelDeployDialog", () => {
 
       await waitFor(() => expect(listTargets).toHaveBeenCalledOnce());
       expect(onSubmit).not.toHaveBeenCalled();
-      // The target was placed automatically, so the operator returns to the profile.
-      expect(
-        await screen.findByText(
-          "node / NVIDIA GeForce RTX 5090 is no longer eligible to run this deployment.",
-        ),
-      ).toBeVisible();
+      // Deploy returns to the machine step and focuses the Machine field with its error.
+      const picker = await screen.findByRole("combobox", { name: "Machine" });
       expect(screen.getByText("Step 1 of 3 — Model & machine")).toBeVisible();
-      expect(
-        screen.getByText("No configured execution target can deploy models right now."),
-      ).toBeVisible();
-      await user.click(screen.getByRole("button", { name: "Next" }));
-      await user.click(screen.getByRole("button", { name: "Next" }));
-      expect(screen.getByRole("button", { name: "Deploy" })).toBeDisabled();
+      await waitFor(() => expect(picker).toHaveFocus());
+      expect(picker).toHaveAccessibleDescription(
+        "node / NVIDIA GeForce RTX 5090 can no longer take this deployment. Choose another machine.",
+      );
+      expect(screen.getByText("Unavailable")).toBeVisible();
+
+      // With no machine left, Next stays enabled and keeps the operator on the step.
+      const next = screen.getByRole("button", { name: "Next" });
+      expect(next).toBeEnabled();
+      await user.click(next);
+      expect(screen.getByText("Step 1 of 3 — Model & machine")).toBeVisible();
+      expect(picker).toHaveAccessibleDescription("No machine can take deployments right now.");
     });
 
     it("submits a connected worker target and keeps a stale worker target disabled", async () => {
@@ -1535,7 +1554,7 @@ describe("ModelDeployDialog", () => {
       await user.click(executionTarget);
       expect(
         screen.getByRole("option", {
-          name: /^Name of stale-worker \/ NVIDIA GB10 — Machine observation is overdue\. — .*Stale/,
+          name: /^Name of stale-worker \/ NVIDIA GB10 linux\/arm64 Machine observation is overdue\./,
         }),
       ).toHaveAttribute("aria-disabled", "true");
       await user.click(screen.getByRole("option", { name: /^Name of connected-worker/ }));
@@ -1546,7 +1565,7 @@ describe("ModelDeployDialog", () => {
 
       await goToDeploy(user);
       expect(screen.getByText("Step 4 of 4 — Review & deploy")).toBeVisible();
-      expect(summaryRows()[0]).toEqual(["Runs on", "Name of connected-worker / NVIDIA GB10"]);
+      expect(summaryRows()[0]).toEqual(["Machine", "Name of connected-worker / NVIDIA GB10"]);
       await user.click(screen.getByRole("button", { name: "Deploy" }));
 
       await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
@@ -1570,9 +1589,11 @@ describe("ModelDeployDialog", () => {
       expect(executionTarget).toHaveValue("");
       expect(executionTarget).not.toHaveAccessibleDescription();
       expect(executionTarget).toHaveAttribute("placeholder", "Choose a machine…");
-      expect(screen.queryByText("Execution target is required.")).not.toBeInTheDocument();
+      expect(screen.queryByText("Required")).not.toBeInTheDocument();
       await user.tab();
-      expect(await screen.findByText("Execution target is required.")).toBeVisible();
+      expect(
+        await screen.findByRole("button", { name: "Required: Choose a machine." }),
+      ).toHaveTextContent("Required");
 
       await user.click(screen.getByRole("button", { name: "Next" }));
       expect(executionTarget).toHaveAttribute("aria-invalid", "true");
@@ -1582,39 +1603,46 @@ describe("ModelDeployDialog", () => {
   });
 
   describe("notices", () => {
-    it("blocks Deploy when no execution targets are configured", async () => {
+    it("keeps the operator on the machine step when the site has no machine for models", async () => {
       const user = setupUser();
       renderDialog({ listConfiguredExecutionTargets: targetsLoader() });
 
       await screen.findByText("Step 1 of 3 — Model & machine");
-      const notice = "No model execution targets are configured. Configure one before deploying.";
-      expect(screen.getByText(notice)).toBeVisible();
-      await user.click(screen.getByRole("button", { name: "Next" }));
-      await user.click(screen.getByRole("button", { name: "Next" }));
-      expect(screen.getByText(notice)).toBeVisible();
-      expect(screen.getByRole("button", { name: "Deploy" })).toBeDisabled();
+      const picker = screen.getByRole("combobox", { name: "Machine" });
+      const tag = screen.getByRole("button", {
+        name: "No machine: No machine can run models yet. Add one on the Machines page.",
+      });
+      expect(tag).toHaveTextContent("No machine");
+      const next = screen.getByRole("button", { name: "Next" });
+      expect(next).toBeEnabled();
+      await user.click(next);
+      expect(screen.getByText("Step 1 of 3 — Model & machine")).toBeVisible();
+      await waitFor(() => expect(picker).toHaveFocus());
     });
 
-    it("blocks Deploy and lists the reason when no target is deployable", async () => {
+    it("tags the only machine with why it can't deploy and stays on the machine step", async () => {
       const user = setupUser();
       renderDialog({
         listConfiguredExecutionTargets: targetsLoader(poolTarget({ available: false })),
       });
 
       await screen.findByText("Step 1 of 3 — Model & machine");
-      const notice = "No configured execution target can deploy models right now.";
-      expect(screen.getByText(notice)).toBeVisible();
-      await user.click(screen.getByRole("button", { name: "Next" }));
-      await user.click(screen.getByRole("button", { name: "Next" }));
-      expect(screen.getByText(notice)).toBeVisible();
-      expect(screen.getByRole("button", { name: "Deploy" })).toBeDisabled();
+      const picker = screen.getByRole("combobox", { name: "Machine" });
+      expect(picker).toHaveAccessibleDescription("No machine can take deployments right now.");
+      await user.click(screen.getByRole("button", { name: "Show Machine options" }));
+      const option = await screen.findByRole("option", { name: /^node \/ NVIDIA/ });
+      expect(within(option).getByText("Runtime unavailable")).toHaveAttribute(
+        "data-slot",
+        "option-reason",
+      );
+      expect(option).toHaveAccessibleName(
+        "node / NVIDIA GeForce RTX 5090 linux/amd64 Runtime is unavailable. Offline",
+      );
+      await user.keyboard("{Escape}");
 
-      await user.click(screen.getByRole("button", { name: "Back" }));
-      await user.click(screen.getByRole("button", { name: "Back" }));
-      expect(screen.queryByRole("heading", { name: "Machine" })).not.toBeInTheDocument();
-      expect(
-        screen.getByText("node / NVIDIA GeForce RTX 5090 — Runtime is unavailable."),
-      ).toBeVisible();
+      await user.click(screen.getByRole("button", { name: "Next" }));
+      expect(screen.getByText("Step 1 of 3 — Model & machine")).toBeVisible();
+      await waitFor(() => expect(picker).toHaveFocus());
     });
 
     it("shows a taken derived route on the route field as the step opens and clears it on rename", async () => {
@@ -1624,7 +1652,7 @@ describe("ModelDeployDialog", () => {
       await openSettings(user);
       await user.click(screen.getByRole("button", { name: "Next" }));
       const route = screen.getByRole("textbox", { name: "Route name" });
-      expect(screen.getByRole("button", { name: "Deploy" })).toBeDisabled();
+      await expectDeployStopsOn(user, screen.getByRole("textbox", { name: "Route name" }));
       expect(route).toHaveAttribute("aria-invalid", "true");
       expect(route).toHaveAccessibleDescription(
         'The model name callers send in requests. It follows the deployment name until you change it. An inference route named "test-model" already exists. Change the route or the deployment name.',
@@ -1658,7 +1686,7 @@ describe("ModelDeployDialog", () => {
       const route = screen.getByRole("textbox", { name: "Route name" });
       await user.clear(route);
       await user.type(route, "taken");
-      expect(screen.getByRole("button", { name: "Deploy" })).toBeDisabled();
+      await expectDeployStopsOn(user, screen.getByRole("textbox", { name: "Route name" }));
       expect(route).toHaveAccessibleDescription(
         'The model name callers send in requests. It follows the deployment name until you change it. An inference route named "taken" already exists.',
       );
@@ -1671,7 +1699,7 @@ describe("ModelDeployDialog", () => {
       await openSettings(user);
       await user.click(screen.getByRole("button", { name: "Next" }));
       const route = screen.getByRole("textbox", { name: "Route name" });
-      expect(screen.getByRole("button", { name: "Deploy" })).toBeDisabled();
+      await expectDeployStopsOn(user, screen.getByRole("textbox", { name: "Route name" }));
       expect(route).toHaveAccessibleDescription(
         'The model name callers send in requests. It follows the deployment name until you change it. An inference route named "test-model" already exists. Change the route or the deployment name.',
       );
@@ -1690,9 +1718,33 @@ describe("ModelDeployDialog", () => {
       expect(screen.queryByText(/Deploy was rejected/)).not.toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: "Next" }));
       await user.click(screen.getByRole("button", { name: "Next" }));
-      expect(screen.getByRole("alert")).toHaveTextContent(
-        "Deploy was rejected (Internal): the model service is unavailable.",
+      const sentence = "Deploy was rejected (Internal): the model service is unavailable.";
+      expect(screen.getByRole("button", { name: "Deploy" })).toHaveAccessibleDescription(sentence);
+      expect(screen.getByRole("button", { name: "3. Review & deploy" })).toHaveAttribute(
+        "data-error",
       );
+      expect(screen.getByRole("alert")).toHaveTextContent(sentence);
+    });
+
+    it("says so on Deploy when a launch setting has no usable value and no field shows why", async () => {
+      const real = parametersModule.useModelDeployParameters;
+      vi.spyOn(parametersModule, "useModelDeployParameters").mockImplementation((options) => ({
+        ...real(options),
+        values: undefined,
+      }));
+      const user = setupUser();
+      const onSubmit = vi.fn();
+      renderDialog({ onSubmit });
+
+      await screen.findByText("Step 1 of 3 — Model & machine");
+      await user.click(screen.getByRole("button", { name: "Next" }));
+      await user.click(screen.getByRole("button", { name: "Next" }));
+      await user.click(screen.getByRole("button", { name: "Deploy" }));
+
+      expect(screen.getByRole("button", { name: "Deploy" })).toHaveAccessibleDescription(
+        "Some launch settings have no usable value. Review each step, then deploy again.",
+      );
+      expect(onSubmit).not.toHaveBeenCalled();
     });
 
     it("keeps Deploy available while the estimate is loading or failed", async () => {
@@ -1937,7 +1989,7 @@ describe("ModelDeployDialog", () => {
           "No valid route name can be derived from the deployment name. Enter a route name.",
         ),
       ).toBeVisible();
-      expect(screen.getByRole("button", { name: "Deploy" })).toBeDisabled();
+      await expectDeployStopsOn(user, screen.getByRole("textbox", { name: "Route name" }));
     });
   });
 
@@ -1954,7 +2006,6 @@ describe("ModelDeployDialog", () => {
       );
       expect(screen.getByRole("radio", { name: /Fast start/ })).toBeChecked();
       expect(screen.queryByRole("textbox", { name: /Total context/ })).not.toBeInTheDocument();
-      expect(screen.queryByRole("combobox", { name: "Machine" })).not.toBeInTheDocument();
       expect(screen.queryByLabelText("Route name")).not.toBeInTheDocument();
       await user.click(screen.getByRole("radio", { name: /Large context/ }));
       expect(screen.getByRole("radio", { name: /Large context/ })).toBeChecked();
@@ -2160,7 +2211,9 @@ describe("ModelDeployDialog", () => {
 
       await openAdvancedStep(user, "Command");
       const box = screen.getByRole("textbox", { name: "Custom arguments" });
-      expect(box).not.toHaveAccessibleDescription();
+      expect(box).toHaveAccessibleDescription(
+        "Arguments added at the end of the launch command, one per line or as a pasted command line.",
+      );
       expect(box).toHaveAttribute("placeholder", "--temp 0.7\n--top-k 40");
       await user.type(box, "--flag=value{Enter}'  spaced  '{Enter}''");
       // One flag per line with its values, each line but the last ending in a backslash.
@@ -2426,7 +2479,7 @@ describe("ModelDeployDialog", () => {
       );
       // The advisory is tied to no field: the review step lists it, and it never stops the way.
       await goToDeploy(user);
-      expect(await screen.findByText(unifiedKvOffloadWarning)).toBeVisible();
+      expect(await findSummaryWarning(unifiedKvOffloadWarning)).toBeVisible();
       expect(screen.getByRole("button", { name: "Deploy" })).toBeEnabled();
     });
 
@@ -2448,11 +2501,11 @@ describe("ModelDeployDialog", () => {
       await openSettings(user);
       await goToDeploy(user);
       expect(
-        await screen.findByText(
-          "This target's system memory (8 GiB) is below this profile's 11.2 GiB minimum. The model may fail to load or slow down the machine.",
+        await findSummaryWarning(
+          "This machine's system memory (8 GiB) is below this profile's 11.2 GiB minimum. The model may fail to load or slow down the machine.",
         ),
       ).toBeVisible();
-      expect(screen.queryByText(unifiedKvOffloadWarning)).not.toBeInTheDocument();
+      expect(querySummaryWarning(unifiedKvOffloadWarning)).not.toBeInTheDocument();
       // The advisory is non-blocking.
       expect(screen.getByRole("button", { name: "Deploy" })).toBeEnabled();
     });
@@ -2472,7 +2525,7 @@ describe("ModelDeployDialog", () => {
 
       await openAdvancedStep(user, "Command");
       await waitFor(() => expect(onPreviewMemory).toHaveBeenCalled());
-      expect(screen.queryByText(unifiedKvOffloadWarning)).not.toBeInTheDocument();
+      expect(querySummaryWarning(unifiedKvOffloadWarning)).not.toBeInTheDocument();
     });
 
     it("updates the KV offload warning when the previewed values change", async () => {
@@ -2491,14 +2544,14 @@ describe("ModelDeployDialog", () => {
 
       await openAdvancedStep(user);
       await goToDeploy(user);
-      expect(await screen.findByText(unifiedKvOffloadWarning)).toBeVisible();
+      expect(await findSummaryWarning(unifiedKvOffloadWarning)).toBeVisible();
 
       await user.click(screen.getByRole("button", { name: /^\d\. Context$/ }));
       await user.clear(screen.getByRole("textbox", { name: /Total context/ }));
       await user.type(screen.getByRole("textbox", { name: /Total context/ }), "16384");
       await goToDeploy(user);
       await waitFor(() =>
-        expect(screen.queryByText(unifiedKvOffloadWarning)).not.toBeInTheDocument(),
+        expect(querySummaryWarning(unifiedKvOffloadWarning)).not.toBeInTheDocument(),
       );
       expect(onPreviewMemory).toHaveBeenLastCalledWith(kvOffloadRequest(16384n));
     });
@@ -2517,7 +2570,7 @@ describe("ModelDeployDialog", () => {
 
       await openAdvancedStep(user, "Command");
       await waitFor(() => expect(onPreviewMemory).toHaveBeenCalled());
-      expect(screen.queryByText(unifiedKvOffloadWarning)).not.toBeInTheDocument();
+      expect(querySummaryWarning(unifiedKvOffloadWarning)).not.toBeInTheDocument();
       // Background failures stay quiet; the Command step's command preview reports them.
       expect(screen.queryByText("Execution target is unavailable.")).not.toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Next" })).toBeEnabled();
@@ -2704,7 +2757,9 @@ describe("ModelDeployDialog", () => {
 
       expect(await screen.findByText("Step 3 of 4 — Command")).toBeVisible();
       expect(screen.getByRole("checkbox", { name: "Advanced" })).toBeChecked();
-      expect(screen.getByText("Deploy was rejected: unknown argument --bogus.")).toBeVisible();
+      expect(screen.getByRole("button", { name: "Next" })).toHaveAccessibleDescription(
+        "Deploy was rejected: unknown argument --bogus.",
+      );
     });
   });
 
@@ -2750,7 +2805,7 @@ describe("ModelDeployDialog", () => {
       const strip = await screen.findByRole("region", { name: "Predicted memory" });
       expect(await screen.findByText("No profile runs here")).toBeVisible();
       // No target can run a profile, so none is placed.
-      expect(within(strip).getByText("No execution target")).toBeVisible();
+      expect(within(strip).getByText("No machine")).toBeVisible();
       expect(within(strip).queryByRole("button", { name: /^VRAM/ })).not.toBeInTheDocument();
     });
 
@@ -2839,16 +2894,16 @@ describe("ModelDeployDialog", () => {
       expect(
         await screen.findByRole("button", { name: "VRAM 26 / 32 GiB, over capacity by 6 GiB" }),
       ).toBeVisible();
-      expect(screen.queryByRole("note")).not.toBeInTheDocument();
+      expect(screen.queryByRole("region", { name: "Summary" })).not.toBeInTheDocument();
 
       await user.click(screen.getByRole("button", { name: "Next" }));
       await user.click(screen.getByRole("button", { name: "Next" }));
 
       expect(
-        within(screen.getByTestId("deployment-dialog-body")).getByRole("note"),
-      ).toHaveTextContent(
-        "This deployment may exceed memory capacity on node / NVIDIA GeForce RTX 5090: VRAM by 6 GiB.",
-      );
+        await findSummaryWarning(
+          "This deployment may exceed memory capacity on node / NVIDIA GeForce RTX 5090: VRAM by 6 GiB.",
+        ),
+      ).toBeVisible();
       const deploy = screen.getByRole("button", { name: "Deploy" });
       expect(deploy).toBeEnabled();
       await user.click(deploy);
@@ -2904,14 +2959,14 @@ describe("ModelDeployDialog", () => {
 
       await user.click(screen.getByRole("button", { name: "Next" }));
       expect(screen.getByRole("textbox", { name: /Total context/ })).toHaveValue("16k");
-      expect(screen.queryByRole("note")).not.toBeInTheDocument();
+      expect(screen.queryByRole("region", { name: "Summary" })).not.toBeInTheDocument();
 
       await user.click(screen.getByRole("button", { name: "Next" }));
       expect(
-        within(screen.getByTestId("deployment-dialog-body")).getByRole("note"),
-      ).toHaveTextContent(
-        "This deployment leaves less than 1% of memory free on node / NVIDIA GeForce RTX 5090: VRAM by 147 MiB.",
-      );
+        await findSummaryWarning(
+          "This deployment leaves less than 1% of memory free on node / NVIDIA GeForce RTX 5090: VRAM by 147 MiB.",
+        ),
+      ).toBeVisible();
     });
 
     it("draws a unified target's preview beyond its total with the marker and warning", async () => {
@@ -2959,10 +3014,10 @@ describe("ModelDeployDialog", () => {
       expect(screen.queryByText(/^Up to /)).not.toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: "Next" }));
       expect(
-        within(screen.getByTestId("deployment-dialog-body")).getByRole("note"),
-      ).toHaveTextContent(
-        "This deployment may exceed memory capacity on Worker / NVIDIA GB10: RAM by 12 GiB.",
-      );
+        await findSummaryWarning(
+          "This deployment may exceed memory capacity on Worker / NVIDIA GB10: RAM by 12 GiB.",
+        ),
+      ).toBeVisible();
     });
 
     it("lists a pool of unknown size as unreadable and warns about nothing", async () => {
@@ -2991,7 +3046,7 @@ describe("ModelDeployDialog", () => {
       await user.click(screen.getByRole("button", { name: "Next" }));
       await user.click(screen.getByRole("button", { name: "Next" }));
       expect(screen.getByText("Step 3 of 3 — Review & deploy")).toBeVisible();
-      expect(screen.queryByRole("note")).not.toBeInTheDocument();
+      expect(summaryRows().map(([label]) => label)).not.toContain("Warnings");
     });
 
     it("holds an empty row while the launch values the estimate waits for load", async () => {
@@ -3256,6 +3311,29 @@ async function openSettings(user: UserEvent) {
   await screen.findByText("Step 1 of 3 — Model & machine");
   await user.click(screen.getByRole("button", { name: "Next" }));
   expect(screen.getByText("Step 2 of 3 — Context")).toBeVisible();
+}
+
+/** The Review step's warning tag whose sentence is `text`, once the step shows it. */
+async function findSummaryWarning(text: string) {
+  const summary = await screen.findByRole("region", { name: "Summary" });
+  return within(summary).findByRole("button", { name: (name) => name.endsWith(`: ${text}`) });
+}
+
+/** The Review step's warning tag whose sentence is `text`, or null when none shows. */
+function querySummaryWarning(text: string) {
+  const summary = screen.queryByRole("region", { name: "Summary" });
+  return summary
+    ? within(summary).queryByRole("button", { name: (name) => name.endsWith(`: ${text}`) })
+    : null;
+}
+
+/** Presses Deploy, which stays enabled, and checks it stops on `field`, focused with its error. */
+async function expectDeployStopsOn(user: UserEvent, field: HTMLElement) {
+  const deploy = screen.getByRole("button", { name: "Deploy" });
+  expect(deploy).toBeEnabled();
+  await user.click(deploy);
+  await waitFor(() => expect(field).toHaveFocus());
+  expect(field).toHaveAttribute("aria-invalid", "true");
 }
 
 async function goToDeploy(user: UserEvent) {

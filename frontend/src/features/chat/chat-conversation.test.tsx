@@ -1,4 +1,4 @@
-import { render } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { ChatConversation } from "@/features/chat/chat-conversation";
@@ -10,6 +10,22 @@ function renderTurns(messages: ChatTurn[]) {
 }
 
 describe("ChatConversation", () => {
+  it("marks a message that got no reply as not sent, keeping its text", () => {
+    const { container } = render(
+      <ChatConversation
+        messages={[{ id: 1, role: "user", content: "question", unsent: true }]}
+        streaming={false}
+      />,
+    );
+
+    expect(container.querySelector("[data-unsent]")).toHaveTextContent("question");
+    expect(
+      screen.getByRole("button", {
+        name: "Not sent: The reply failed before any text, so this message isn't part of the conversation. Send it again to retry.",
+      }),
+    ).toBeVisible();
+  });
+
   it("drops boundary blank lines of reasoning and answer but keeps interior line breaks", () => {
     const texts = renderTurns([
       {

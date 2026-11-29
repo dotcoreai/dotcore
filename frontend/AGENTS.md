@@ -155,10 +155,22 @@ frontend/src/
   page is hidden. Never use an always-on `setInterval` or a poll that outlives what displays its
   data.
 - A change of state (an error, a warning, a value the console adjusted, a check in progress) never
-  shifts the layout: elements around it keep their size and position, so the view never moves
-  under the operator's pointer or eyes. A state may add something, such as a tag, an icon or a
-  border, only in space that is already there; never push content by inserting a line, box or
-  banner above or below an element.
+  shifts the layout: elements around it keep their size and position. A state may add a tag, icon or
+  border only in space already there; never insert a line, box or banner.
+- Show every message through the shared pieces in `src/components/ui/`; never a red line under a
+  control or a box inserted into the page:
+  - On a field: its `FieldMessage` (`Field` `error` or `message`, or combobox `message`); the
+    validator names the two or three word tag.
+  - Error with no field (rejected deploy, save or action): on the button whose action failed,
+    `ActionButton` `error`, or `InspectorActions`' `error` in inspectors; a wizard's
+    `submitError` also marks its step. Never drop an error: if its button is gone, it goes on the
+    nearest control that remains.
+  - `Notice` only for a failed read, in place of the missing content, or a resource's observed
+    failure.
+  - Loading: `Status` where the content goes. Option that can't be picked: its `reason`. Value
+    that follows another: `LinkToggle`.
+- Never disable Next, Deploy or Save to signal a problem: pressing it shows the error and
+  focuses the first field that fixes it.
 
 ## UI copy
 

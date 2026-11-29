@@ -125,9 +125,14 @@ describe("RequestCards", () => {
     rerender(<RequestCards client={client} headingId="h" paused specs={specs} />);
     rerender(<RequestCards client={client} headingId="h" paused={false} specs={specs} />);
 
-    expect(await screen.findByRole("status")).toHaveTextContent(
-      "Request readings stopped updating; showing the last values read.",
+    const tag = await within(section).findByRole("button", {
+      name: "Out of date: Request readings stopped updating; showing the last values read.",
+    });
+    // The tag sits in the heading's row, so the section gains no line.
+    expect(tag.closest("div")?.parentElement).toContainElement(
+      within(section).getByRole("heading", { name: "Requests" }),
     );
+    expect(within(section).queryByRole("status")).toBeNull();
     expect(within(section).getByRole("button", { name: /^Time to first token/ })).toHaveTextContent(
       "Time to first token250 ms",
     );

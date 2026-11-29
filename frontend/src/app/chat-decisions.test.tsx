@@ -196,7 +196,7 @@ describe("Chat decisions", () => {
     expect(askButton()).toBeEnabled();
   });
 
-  it("clears the answers on a failed Ask, shows its status, code and message, and retries it", async () => {
+  it("clears the answers on a failed Ask, shows its status, code and message on Ask, and asks again from it", async () => {
     const decisions = fakeDecisionClient();
     const user = await openDecisions(decisions.client);
 
@@ -212,7 +212,12 @@ describe("Chat decisions", () => {
       "400 context_length_exceeded · The request is larger than the deployment's context.",
     );
 
-    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(askButton()).toHaveAccessibleDescription(
+      "400 context_length_exceeded · The request is larger than the deployment's context.",
+    );
+    expect(within(panel()).queryByRole("button", { name: "Retry" })).toBeNull();
+
+    await user.click(askButton());
 
     expect(decisions.requests.map((request) => request.body)).toEqual([
       formToBody(supportTriage),
@@ -224,15 +229,17 @@ describe("Chat decisions", () => {
     expect(answerLines("refund")).toEqual(["Yes | 80% probability of yes", "yes | 80%"]);
   });
 
-  it("shows a network failure's message with Retry", async () => {
+  it("shows a network failure's message on the Ask button", async () => {
     const decisions = fakeDecisionClient();
     const user = await openDecisions(decisions.client);
 
     await user.click(askButton());
     await decisions.answer({ kind: "unreachable", message: "Could not reach the inference API." });
 
-    const alert = within(panel()).getByRole("alert");
-    expect(alert).toHaveTextContent(/^Could not reach the inference API\.Retry$/);
+    expect(within(panel()).getByRole("alert")).toHaveTextContent(
+      /^Could not reach the inference API\.$/,
+    );
+    expect(askButton()).toHaveAccessibleDescription("Could not reach the inference API.");
   });
 
   it("drops the answer of a request still in flight when the route changes", async () => {
@@ -345,17 +352,24 @@ describe("Chat decisions", () => {
     expect(within(panel()).queryByText("43 ms")).toBeNull();
   });
 
-  it("disables Ask with the reason while the draft can't build a request", async () => {
+  it("shows why the draft can't build a request on Ask once it is pressed, and asks nothing", async () => {
     const decisions = fakeDecisionClient();
     const user = await openDecisions(decisions.client);
 
     await user.click(within(panel()).getByRole("button", { name: /^topic \(/ }));
     await user.clear(within(row("topic")).getByRole("textbox", { name: "Question name" }));
 
-    expect(askButton()).toBeDisabled();
-    expect(within(panel()).getByRole("status")).toHaveTextContent("Every question needs a name.");
+    expect(askButton()).toBeEnabled();
+    expect(within(panel()).queryByRole("alert")).toBeNull();
+
     await user.click(askButton());
+
+    expect(within(panel()).getByRole("alert")).toHaveTextContent("Every question needs a name.");
+    expect(askButton()).toHaveAccessibleDescription("Every question needs a name.");
     expect(decisions.requests).toEqual([]);
+
+    await user.type(within(panel()).getByRole("textbox", { name: "Question name" }), "topic");
+    expect(within(panel()).queryByRole("alert")).toBeNull();
   });
 
   it("loads an example and asks it", async () => {
@@ -472,18 +486,19 @@ describe("Chat page decisions", () => {
     expect(within(panel()).queryByRole("textbox", { name: "State" })).toBeNull();
   });
 
-  it("blocks Ask while the JSON doesn't parse or sets model, with the reason", async () => {
+  it("shows why the JSON can't be asked on Ask, when it doesn't parse or sets model", async () => {
     const decisions = fakeDecisionClient();
     const user = await openPage(decisions.client);
     await switchEditor(user, "JSON");
 
     await replaceBody(user, '{"state": "s",');
-    expect(pageAsk()).toBeDisabled();
-    expect(within(page()).getByRole("status")).toHaveTextContent("The JSON doesn't parse.");
+    expect(pageAsk()).toBeEnabled();
+    expect(within(page()).queryByRole("alert")).toBeNull();
+    await user.click(pageAsk());
+    expect(within(page()).getByRole("alert")).toHaveTextContent("The JSON doesn't parse.");
 
     await replaceBody(user, '{"model": "other", "state": "s", "questions": {}}');
-    expect(pageAsk()).toBeDisabled();
-    expect(within(page()).getByRole("status")).toHaveTextContent(
+    expect(within(page()).getByRole("alert")).toHaveTextContent(
       "Pick the route above; remove model.",
     );
     await user.click(pageAsk());
@@ -617,14 +632,15 @@ describe("Chat decision storage", () => {
     await user.clear(within(row("topic")).getByRole("textbox", { name: "Question name" }));
     cleanup();
 
-    await openDecisions(decisions.client, storage);
+    const reloaded = await openDecisions(decisions.client, storage);
 
     expect(within(panel()).getByRole("textbox", { name: "State" })).toHaveValue(
       `${supportTriage.state} Thanks.`,
     );
     expect(within(panel()).getByText("Questions (3)")).toBeVisible();
-    expect(within(panel()).getByRole("status")).toHaveTextContent("Every question needs a name.");
-    expect(askButton()).toBeDisabled();
+    expect(within(panel()).queryByRole("alert")).toBeNull();
+    await reloaded.click(askButton());
+    expect(within(panel()).getByRole("alert")).toHaveTextContent("Every question needs a name.");
   });
 
   it("restores JSON text that doesn't parse after a reload", async () => {
@@ -639,7 +655,6 @@ describe("Chat decision storage", () => {
     const notices = within(panel()).getAllByRole("status");
     expect(notices.map((notice) => notice.textContent)).toEqual([
       "Edited as JSONOpen the Chat page",
-      "The JSON doesn't parse.",
     ]);
     const notice = notices[0];
     await reloaded.click(within(notice).getByRole("button", { name: "Open the Chat page" }));
@@ -647,8 +662,9 @@ describe("Chat decision storage", () => {
 
     expect(within(page()).getByRole("radio", { name: "JSON" })).toBeChecked();
     expect(requestBody()).toHaveValue('{"state": "s",');
-    expect(within(page()).getByRole("status")).toHaveTextContent("The JSON doesn't parse.");
-    expect(pageAsk()).toBeDisabled();
+    expect(pageAsk()).toBeEnabled();
+    await reloaded.click(pageAsk());
+    expect(within(page()).getByRole("alert")).toHaveTextContent("The JSON doesn't parse.");
   });
 
   it("saves, loads and deletes a named set", async () => {

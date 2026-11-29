@@ -744,9 +744,14 @@ describe("GetStartedPage", () => {
 
       await user.click(screen.getByRole("button", { name: "Deploy" }));
 
-      expect((await screen.findByRole("alert")).textContent).toBe(
-        'An inference route named "qwen3.8-27b" already exists. Change the model\'s name in Customize.',
+      const routeConflict =
+        'An inference route named "qwen3.8-27b" already exists. Change the model\'s name in Customize.';
+      expect((await screen.findByRole("alert")).textContent).toBe(routeConflict);
+      // The Deploy button carries the error, so the card gains no notice box.
+      expect(screen.getByRole("button", { name: "Deploy" })).toHaveAccessibleDescription(
+        routeConflict,
       );
+      expect(document.querySelector('[data-slot="notice"][role="alert"]')).toBeNull();
       expect(createLocalModelDeployment).toHaveBeenCalledOnce();
       expect(createApplicationDeployment).not.toHaveBeenCalled();
       expect(primaryAction()).toEqual({ disabled: false, name: "Deploy" });
@@ -1216,7 +1221,7 @@ describe("GetStartedPage", () => {
       });
 
       expect(
-        await screen.findByText(/Saving the Get started setting outcome is uncertain/),
+        await screen.findByText(/Saving the Get started setting may not have completed/),
       ).toBeVisible();
       await act(() => watch.tick());
       expect(settings.updates).toEqual([hiddenRequest(true)]);
@@ -1248,9 +1253,12 @@ describe("GetStartedPage", () => {
 
       await user.click(screen.getByRole("button", { name: "Dismiss" }));
 
-      expect(
-        await screen.findByText(/Saving the Get started setting outcome is uncertain/),
-      ).toBeVisible();
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        /Saving the Get started setting may not have completed/,
+      );
+      expect(screen.getByRole("button", { name: "Dismiss" })).toHaveAccessibleDescription(
+        /Saving the Get started setting may not have completed/,
+      );
       expect(screen.getByRole("heading", { name: "Get started" })).toBeVisible();
       expect(settings.updates).toEqual([hiddenRequest(true)]);
     });
@@ -1947,6 +1955,6 @@ function contextValues(
 
 function summaryTarget(dialog: HTMLElement) {
   const summary = within(dialog).getByRole("region", { name: "Summary" });
-  const target = within(summary).getByText("Runs on");
+  const target = within(summary).getByText("Machine");
   return target.nextElementSibling?.textContent;
 }

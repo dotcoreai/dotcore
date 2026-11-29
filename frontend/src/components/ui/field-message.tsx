@@ -1,21 +1,23 @@
 import { CircleAlertIcon, InfoIcon, TriangleAlertIcon } from "lucide-react";
 
-import type { FieldMessage, FieldMessageTone } from "@/components/ui/field-message-model";
 import { HintPopover } from "@/components/ui/hint-popover";
+import type { FieldMessage, FieldMessageTone } from "@/lib/field-message";
 import { cn } from "@/lib/utils";
 
 /**
  * A field message as a short tag in its field's label row, with the full sentence on hover, focus
- * and tap. The tag fits in space the label row already has, so a message never moves the layout;
- * in a narrow field only its icon shows. A hidden copy of the sentence carries `id` for the
- * control's accessible description, and an error's copy is announced when it appears.
+ * and tap. The tag fits in space the row already has, so a message never moves the layout. It
+ * collapses to its icon only inside a narrow `Field` or a stretching `@container/field` row;
+ * heading rows mark no container, so the word shows and truncates. With `id`, a hidden copy of the
+ * sentence describes the control, and an error's copy is announced when it appears.
  */
 export function FieldMessageTag({
   id,
   message,
   open = false,
 }: {
-  id: string;
+  /** Omitted where another element, such as a combobox, already describes the control. */
+  id?: string;
   message: FieldMessage;
   /** Opens the sentence, such as while the field with an error has focus. */
   open?: boolean;
@@ -37,9 +39,11 @@ export function FieldMessageTag({
       >
         <p>{message.text}</p>
       </HintPopover>
-      <span className="sr-only" id={id} role={message.tone === "error" ? "alert" : undefined}>
-        {message.text}
-      </span>
+      {id ? (
+        <span className="sr-only" id={id} role={message.tone === "error" ? "alert" : undefined}>
+          {message.text}
+        </span>
+      ) : null}
     </>
   );
 }

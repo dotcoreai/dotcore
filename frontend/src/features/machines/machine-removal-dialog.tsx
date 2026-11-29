@@ -2,6 +2,7 @@ import { type RefObject, useCallback, useEffect, useRef, useState } from "react"
 import { useLocation } from "react-router-dom";
 
 import type { SiteMembershipClient } from "@/api/site-membership-client";
+import { ActionButton } from "@/components/ui/action-button";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -92,15 +93,18 @@ function RemovalFlow({
 }) {
   const [step, setStep] = useState<RemovalStep>({ kind: "loading" });
   const [removing, setRemoving] = useState(false);
+  // Why the last removal failed; the confirm step stays so the same button retries it.
+  const [removeError, setRemoveError] = useState<string>();
   const latestRequest = useRef(0);
 
   // Applies a call's result unless a newer call or the dialog closing has replaced it.
   const settle = useCallback(
-    (request: number, result: Promise<RemovalStep | "removed">) => {
+    (request: number, result: Promise<RemovalStep | "removed">, removal = false) => {
       void result.then((next) => {
         if (request !== latestRequest.current) return;
         setRemoving(false);
         if (next === "removed") onRemoved();
+        else if (removal && next.kind === "failed") setRemoveError(next.message);
         else setStep(next);
       });
     },
@@ -110,8 +114,13 @@ function RemovalFlow({
   // Shows the pending state, then runs a preview or the removal itself.
   const start = (forget: boolean, validateOnly: boolean) => {
     setRemoving(!validateOnly);
+    setRemoveError(undefined);
     if (validateOnly) setStep({ kind: "loading" });
-    settle(++latestRequest.current, callRemoval(client, machineId, forget, validateOnly));
+    settle(
+      ++latestRequest.current,
+      callRemoval(client, machineId, forget, validateOnly),
+      !validateOnly,
+    );
   };
 
   useEffect(() => {
@@ -154,14 +163,15 @@ function RemovalFlow({
         {step.forget ? <ForgottenDetails plan={step.plan} /> : null}
         <DialogFooter>
           {cancel}
-          <Button
+          <ActionButton
             disabled={removing}
+            error={removeError}
             onClick={() => start(step.forget, false)}
             type="button"
             variant="destructive"
           >
             {removing ? "Removing…" : label}
-          </Button>
+          </ActionButton>
         </DialogFooter>
       </>
     );

@@ -118,6 +118,85 @@ describe("InspectorActions", () => {
     );
   });
 
+  it("shows a failed action's sentence on its button and keeps the others unchanged", () => {
+    render(
+      <InspectorActions
+        primary={{
+          error: "Deploy was rejected.",
+          icon: MessageSquare,
+          label: "Deploy",
+          onSelect: () => {},
+        }}
+        secondary={[{ icon: Code, label: "Connect", onSelect: () => {} }]}
+      />,
+    );
+
+    const deploy = screen.getByRole("button", { name: "Deploy" });
+    expect(deploy).toHaveAccessibleDescription("Deploy was rejected.");
+    expect(deploy).toHaveAttribute("data-error");
+    expect(deploy.querySelector("svg")).toHaveClass("lucide-circle-alert");
+    expect(screen.getByRole("button", { name: "Connect" })).not.toHaveAttribute("data-error");
+    expect(screen.getByRole("alert")).toHaveTextContent("Deploy was rejected.");
+  });
+
+  it("turns the more-actions button and the failed item red for a failed menu action", async () => {
+    const user = setupUser();
+    render(<InspectorActions more={[edit, { ...remove, error: "Delete failed." }]} />);
+
+    const more = screen.getByRole("button", { name: "More actions" });
+    expect(more).toHaveAccessibleDescription("Delete failed.");
+    expect(more).toHaveAttribute("data-error");
+    expect(await moreActionNames(user)).toEqual(["Edit", "Delete…"]);
+    const failed = screen.getByRole("menuitem", { name: "Delete…" });
+    expect(failed).toHaveAttribute("data-error");
+    expect(failed).toHaveAccessibleDescription("Delete failed.");
+    expect(failed.querySelector("svg")).toHaveClass("lucide-circle-alert");
+    expect(screen.getByRole("menuitem", { name: "Edit" })).not.toHaveAttribute("data-error");
+  });
+
+  it("puts an error on the action with its label, or on the menu once that action is gone", () => {
+    const { rerender } = render(
+      <InspectorActions
+        error={{ action: "Edit", message: "Save failed." }}
+        primary={edit}
+        more={[disable, remove]}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Edit" })).toHaveAccessibleDescription(
+      "Save failed.",
+    );
+    expect(screen.getByRole("button", { name: "More actions" })).not.toHaveAttribute("data-error");
+
+    rerender(
+      <InspectorActions
+        error={{ action: "Resume", message: "Resume failed." }}
+        primary={edit}
+        more={[disable, remove]}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Edit" })).not.toHaveAttribute("data-error");
+    expect(screen.getByRole("button", { name: "More actions" })).toHaveAccessibleDescription(
+      "Resume failed.",
+    );
+  });
+
+  it("keeps a failed action's sentence on a blocked button, before its reason", () => {
+    render(
+      <InspectorActions
+        primary={{
+          ...edit,
+          disabled: true,
+          disabledReason: "Tearing down.",
+          error: "Save failed.",
+        }}
+      />,
+    );
+
+    const blocked = screen.getByRole("button", { name: "Edit" });
+    expect(blocked).toHaveAttribute("data-error");
+    expect(blocked).toHaveAccessibleDescription("Save failed. Tearing down.");
+  });
+
   it("omits the separator when the menu holds no destructive action", async () => {
     const user = setupUser();
     render(<InspectorActions more={[edit, disable]} />);

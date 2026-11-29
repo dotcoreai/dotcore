@@ -2,26 +2,35 @@ import type { RefObject } from "react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 
-import { Button } from "@/components/ui/button";
+import { ActionButton } from "@/components/ui/action-button";
 import { Detail, DetailList } from "@/components/ui/detail-list";
-import { FieldError } from "@/components/ui/field-error";
+import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { InspectorShell } from "@/components/ui/inspector-shell";
 import { Notice } from "@/components/ui/notice";
 import { ResourceTitle } from "@/components/ui/resource-marker";
 import type { DeploymentMetadata, DeploymentMetadataUpdate } from "@/domain/deployment-metadata";
 import { validateDeploymentName } from "@/domain/deployment-name";
+import { useDirtyFields } from "@/hooks/use-dirty-fields";
+import type { FieldMessage } from "@/lib/field-message";
+import { focusFirstInvalidField, toFieldErrors } from "@/lib/form-validation";
 import { usePanelDirtyGuard, usePanelNavigation } from "@/panels/panel-navigation";
 import { usePanelPendingNavigation } from "@/panels/panel-navigation-pending";
 import { popPanelLocation } from "@/panels/panel-stack";
 
 export interface DeploymentNameSectionProps {
   draft: string;
-  error?: string;
+  /** A validation error of the name, shown as a tag in the label row. */
+  error?: FieldMessage;
   inputRef: RefObject<HTMLInputElement | null>;
+  /** A note about the name, such as that it was saved; an error takes its place. */
+  message?: FieldMessage;
+  onBlur: () => void;
   onChange: (value: string) => void;
   onSave: () => void;
   pending: boolean;
+  /** Why the last save failed; the Save button shows it until the next save. */
+  saveError?: string;
   terminal: boolean;
 }
 
@@ -30,37 +39,44 @@ export function DeploymentNameSection({
   draft,
   error,
   inputRef,
+  message,
+  onBlur,
   onChange,
   onSave,
   pending,
+  saveError,
   terminal,
 }: DeploymentNameSectionProps) {
   return (
     <section className="mt-6">
-      <div className="grid gap-1">
-        <label className="text-xs font-medium" htmlFor="deployment-name">
-          Name
-        </label>
-        <Input
-          ref={inputRef}
-          aria-describedby={error ? "deployment-name-error" : undefined}
-          aria-invalid={error ? "true" : undefined}
-          disabled={pending || terminal}
-          id="deployment-name"
-          onChange={(event) => onChange(event.target.value)}
-          value={draft}
-        />
-        {error ? <FieldError id="deployment-name-error">{error}</FieldError> : null}
-      </div>
-      <Button
+      <Field
+        className="text-xs font-medium"
+        controlId="deployment-name"
+        error={error}
+        label="Deployment name"
+        message={message}
+      >
+        {(control) => (
+          <Input
+            {...control}
+            ref={inputRef}
+            disabled={pending || terminal}
+            onBlur={onBlur}
+            onChange={(event) => onChange(event.target.value)}
+            value={draft}
+          />
+        )}
+      </Field>
+      <ActionButton
         className="mt-4"
         disabled={pending || terminal}
+        error={pending ? undefined : saveError}
         onClick={onSave}
         size="console"
         type="button"
       >
         {pending ? "Saving…" : "Save"}
-      </Button>
+      </ActionButton>
     </section>
   );
 }
@@ -96,7 +112,9 @@ export function DeploymentEditor({
   const displayName = metadata.displayName;
   const [baseline, setBaseline] = useState(metadata);
   const [draft, setDraft] = useState(displayName);
-  const [error, setError] = useState<string>();
+  const [error, setError] = useState<FieldMessage>();
+  const [saveError, setSaveError] = useState<string>();
+  const dirtyFields = useDirtyFields<"name">(open);
   const [pending, setPending] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const terminalRef = useRef(terminal);
@@ -127,19 +145,23 @@ export function DeploymentEditor({
   usePanelDirtyGuard(dirty && !terminal, () => {
     setDraft(baseline.displayName);
     setError(undefined);
+    setSaveError(undefined);
   });
   usePanelPendingNavigation(pending, "Saving changes. Inspector navigation is unavailable.");
 
   const save = async () => {
     const validationError = validateDeploymentName(draft);
+    setError(validationError);
     if (validationError) {
-      setError(validationError);
-      inputRef.current?.focus();
+      focusFirstInvalidField(
+        toFieldErrors([["name", validationError]]),
+        new Map([["name", inputRef.current]]),
+      );
       return;
     }
 
     setPending(true);
-    setError(undefined);
+    setSaveError(undefined);
     try {
       const accepted = await onSaveMetadata({
         fields: ["displayName"],
@@ -153,8 +175,10 @@ export function DeploymentEditor({
         bypassPendingGuard: true,
         replace: true,
       });
-    } catch (saveError) {
-      setError(saveError instanceof Error ? saveError.message : "Name could not be saved.");
+    } catch (failure) {
+      setSaveError(
+        failure instanceof Error ? failure.message : "Deployment name could not be saved.",
+      );
     } finally {
       setPending(false);
     }
@@ -176,12 +200,17 @@ export function DeploymentEditor({
             draft={draft}
             error={error}
             inputRef={inputRef}
+            onBlur={() => {
+              if (dirtyFields.isDirty("name")) setError(validateDeploymentName(draft));
+            }}
             onChange={(value) => {
+              dirtyFields.markDirty("name");
               setDraft(value);
-              setError(undefined);
+              if (error) setError(validateDeploymentName(value));
             }}
             onSave={() => void save()}
             pending={pending}
+            saveError={saveError}
             terminal={terminal}
           />
         </div>

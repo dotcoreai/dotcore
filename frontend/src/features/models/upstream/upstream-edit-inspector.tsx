@@ -1,8 +1,9 @@
 import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 
-import { Button } from "@/components/ui/button";
+import { ActionButton } from "@/components/ui/action-button";
 import { Detail, DetailList } from "@/components/ui/detail-list";
+import { FieldMessageTag } from "@/components/ui/field-message";
 import { InspectorShell } from "@/components/ui/inspector-shell";
 import { Notice } from "@/components/ui/notice";
 import { ResourceTitle } from "@/components/ui/resource-marker";
@@ -14,7 +15,9 @@ import {
   type ModelDeployment,
   ModelDeploymentDesiredState,
 } from "@/gen/dotcore/model/v1/deployment_pb";
-import type { FieldErrors } from "@/lib/form-validation";
+import { useDirtyFields } from "@/hooks/use-dirty-fields";
+import type { FieldMessage } from "@/lib/field-message";
+import { type FieldErrors, focusFirstInvalidField, toFieldErrors } from "@/lib/form-validation";
 import { usePanelDirtyGuard, usePanelNavigation } from "@/panels/panel-navigation";
 import { usePanelPendingNavigation } from "@/panels/panel-navigation-pending";
 import { popPanelLocation } from "@/panels/panel-stack";
@@ -73,7 +76,9 @@ export function UpstreamEditInspector({
   const [nameDraft, setNameDraft] = useState(nameBaseline);
   const [endpointError, setEndpointError] = useState<string>();
   const [endpointFieldErrors, setEndpointFieldErrors] = useState<FieldErrors>(new Map());
-  const [nameError, setNameError] = useState<string>();
+  const [nameError, setNameError] = useState<FieldMessage>();
+  const [nameSaveError, setNameSaveError] = useState<string>();
+  const dirtyFields = useDirtyFields<"baseUrl" | "name" | "upstreamModelId">(open);
   const [savedSection, setSavedSection] = useState<"name" | "endpoint">();
   const [pending, setPending] = useState(initiallyPending);
   const initializedProjection = useRef(false);
@@ -127,7 +132,9 @@ export function UpstreamEditInspector({
     setEndpointDraft(endpointBaseline);
     setNameDraft(nameBaseline);
     setEndpointError(undefined);
+    setEndpointFieldErrors(new Map());
     setNameError(undefined);
+    setNameSaveError(undefined);
   });
   usePanelPendingNavigation(pending, "Saving changes. Inspector navigation is unavailable.");
 
@@ -138,15 +145,22 @@ export function UpstreamEditInspector({
       replace: true,
     });
   };
+  const markChangedEndpointFields = (before: UpstreamFormValues, after: UpstreamFormValues) => {
+    if (before.baseUrl !== after.baseUrl) dirtyFields.markDirty("baseUrl");
+    if (before.upstreamModelId !== after.upstreamModelId) dirtyFields.markDirty("upstreamModelId");
+  };
   const saveName = async () => {
     const validationError = validateDeploymentName(nameDraft);
+    setNameError(validationError);
     if (validationError) {
-      setNameError(validationError);
-      nameRef.current?.focus();
+      focusFirstInvalidField(
+        toFieldErrors([["name", validationError]]),
+        new Map([["name", nameRef.current]]),
+      );
       return;
     }
     setPending(true);
-    setNameError(undefined);
+    setNameSaveError(undefined);
     try {
       const accepted = await onSaveMetadata({
         fields: ["displayName"],
@@ -161,28 +175,29 @@ export function UpstreamEditInspector({
         return;
       }
       returnToParent();
-    } catch (saveError) {
-      setNameError(saveError instanceof Error ? saveError.message : "Name could not be saved.");
+    } catch (failure) {
+      setNameSaveError(
+        failure instanceof Error ? failure.message : "Deployment name could not be saved.",
+      );
     } finally {
       setPending(false);
     }
   };
   const saveEndpoint = async () => {
-    const fieldErrors = new Map<string, string>();
-    const baseUrlError = validateUpstreamBaseUrl(endpointDraft.baseUrl);
-    if (baseUrlError) fieldErrors.set("baseUrl", baseUrlError);
-    const upstreamError = validateModelId(endpointDraft.upstreamModelId.trim());
-    if (upstreamError) {
-      fieldErrors.set("upstreamModelId", upstreamError);
-    }
+    const fieldErrors = validateEndpoint(endpointDraft);
+    setEndpointFieldErrors(fieldErrors);
     if (fieldErrors.size) {
-      setEndpointFieldErrors(fieldErrors);
-      (fieldErrors.has("baseUrl") ? baseUrlRef : upstreamModelIdRef).current?.focus();
+      focusFirstInvalidField(
+        fieldErrors,
+        new Map([
+          ["baseUrl", baseUrlRef.current],
+          ["upstreamModelId", upstreamModelIdRef.current],
+        ]),
+      );
       return;
     }
     setPending(true);
     setEndpointError(undefined);
-    setEndpointFieldErrors(new Map());
     try {
       const accepted = onSaveEndpoint
         ? await onSaveEndpoint(endpointDraft)
@@ -218,28 +233,47 @@ export function UpstreamEditInspector({
               This deployment is tearing down and can no longer be edited.
             </Notice>
           ) : null}
-          {savedSection === "name" && endpointDirty && !pending ? (
-            <Notice role="status">Name saved. Endpoint changes are still unsaved.</Notice>
-          ) : null}
-          {savedSection === "endpoint" && nameDirty && !pending ? (
-            <Notice role="status">Endpoint saved. Name changes are still unsaved.</Notice>
-          ) : null}
           <DeploymentNameSection
             draft={nameDraft}
             error={nameError}
             inputRef={nameRef}
+            message={
+              savedSection === "name" && endpointDirty && !pending
+                ? {
+                    tag: "Saved",
+                    text: "Name saved. Endpoint changes are still unsaved.",
+                    tone: "note",
+                  }
+                : undefined
+            }
+            onBlur={() => {
+              if (dirtyFields.isDirty("name")) setNameError(validateDeploymentName(nameDraft));
+            }}
             onChange={(value) => {
+              dirtyFields.markDirty("name");
               setNameDraft(value);
-              setNameError(undefined);
+              if (nameError) setNameError(validateDeploymentName(value));
             }}
             onSave={() => void saveName()}
             pending={pending}
+            saveError={nameSaveError}
             terminal={terminal}
           />
           <section aria-labelledby="endpoint-heading">
-            <h3 className="text-sm font-semibold" id="endpoint-heading">
-              Endpoint
-            </h3>
+            <div className="@container/field flex min-w-0 items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold" id="endpoint-heading">
+                Endpoint
+              </h3>
+              {savedSection === "endpoint" && nameDirty && !pending ? (
+                <FieldMessageTag
+                  message={{
+                    tag: "Saved",
+                    text: "Endpoint saved. Name changes are still unsaved.",
+                    tone: "note",
+                  }}
+                />
+              ) : null}
+            </div>
             <p className="mt-3 text-sm text-muted-foreground">
               Replace the endpoint configuration. Leave the API key blank to retain the stored key.
             </p>
@@ -255,20 +289,45 @@ export function UpstreamEditInspector({
               <UpstreamEndpointFields
                 editing
                 storedApiKey={deployment.upstreamDesiredConfiguration?.apiKey ?? ""}
-                error={error ?? endpointError}
                 baseUrlRef={baseUrlRef}
                 fieldErrors={endpointFieldErrors}
                 onChange={(next) => {
+                  markChangedEndpointFields(endpointDraft, next);
                   setEndpointDraft(next);
-                  setEndpointError(undefined);
-                  setEndpointFieldErrors(new Map());
+                  if (endpointFieldErrors.size) {
+                    // Fields showing an error are checked again against the new values.
+                    const validation = validateEndpoint(next);
+                    setEndpointFieldErrors(
+                      toFieldErrors(
+                        [...endpointFieldErrors.keys()].map(
+                          (field) => [field, validation.get(field)] as const,
+                        ),
+                      ),
+                    );
+                  }
+                }}
+                onFieldBlur={(field) => {
+                  if (!dirtyFields.isDirty(field)) return;
+                  const message = validateEndpoint(endpointDraft).get(field);
+                  setEndpointFieldErrors((current) => {
+                    const next = new Map(current);
+                    if (message) next.set(field, message);
+                    else next.delete(field);
+                    return next;
+                  });
                 }}
                 upstreamModelIdRef={upstreamModelIdRef}
                 values={endpointDraft}
               />
-              <Button className="mt-4" disabled={pending || terminal} size="console" type="submit">
+              <ActionButton
+                className="mt-4"
+                disabled={pending || terminal}
+                error={pending ? undefined : (error ?? endpointError)}
+                size="console"
+                type="submit"
+              >
                 {pending ? "Saving endpoint…" : "Save endpoint"}
-              </Button>
+              </ActionButton>
             </form>
           </section>
         </div>
@@ -291,6 +350,14 @@ export function UpstreamEditInspector({
       }
     />
   );
+}
+
+/** Validates the endpoint fields in form order; an empty result means the endpoint can be saved. */
+function validateEndpoint(values: UpstreamFormValues): FieldErrors {
+  return toFieldErrors([
+    ["baseUrl", validateUpstreamBaseUrl(values.baseUrl)],
+    ["upstreamModelId", validateModelId(values.upstreamModelId.trim())],
+  ]);
 }
 
 function endpointValuesEqual(left: UpstreamFormValues, right: UpstreamFormValues): boolean {

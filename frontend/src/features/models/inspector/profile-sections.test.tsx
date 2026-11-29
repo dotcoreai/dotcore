@@ -482,7 +482,7 @@ describe("Catalog profile sub-screen", () => {
     expect(within(runsOn).getByText("1 of 3 can run")).toBeVisible();
     expect(runsOnRows()).toEqual([
       [
-        "Workstation / NVIDIA GeForce RTX 5090linux/amd64 · 1 GPUKV cache offload adds no capacity on this target",
+        "Workstation / NVIDIA GeForce RTX 5090linux/amd64 · 1 GPUKV cache offload adds no capacity on this machine",
         "Runs",
       ],
       ["Mac Studio / Apple M3 Ultradarwin/arm64Mac Studio isn't reporting", "Unknown"],

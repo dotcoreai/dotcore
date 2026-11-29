@@ -7,7 +7,6 @@ import { Detail, DetailList } from "@/components/ui/detail-list";
 import { InspectorSectionHeader } from "@/components/ui/inspector-section-header";
 import { InspectorShell } from "@/components/ui/inspector-shell";
 import { LicenseDetail } from "@/components/ui/license-detail";
-import { Notice } from "@/components/ui/notice";
 import { ResourceTitle } from "@/components/ui/resource-marker";
 import {
   localModelSnapshot,
@@ -67,11 +66,6 @@ export function CatalogModelInspector({
     <InspectorShell
       body={
         <div className="inspector-sections">
-          {error ? (
-            <Notice role="alert" tone="destructive">
-              {error}
-            </Notice>
-          ) : null}
           {screen === "overview" ? (
             <CatalogModelOverview
               catalogChips={catalogChips}
@@ -102,6 +96,7 @@ export function CatalogModelInspector({
           primary={{
             disabled: pending || Boolean(deployBlocked),
             disabledReason: deployBlocked,
+            error,
             focusRef: deployOpenerRef,
             icon: DeployActionIcon,
             label: "Deploy",

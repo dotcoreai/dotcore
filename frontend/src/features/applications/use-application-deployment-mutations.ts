@@ -66,6 +66,7 @@ export function useApplicationDeploymentMutations({
       ) {
         if (isSameSelection(selectionRef.current, initiatingSelection)) {
           setMutationError({
+            action: "Teardown",
             message:
               "Teardown response protocol error: missing or mismatched accepted deployment ID.",
             selection: initiatingSelection,
@@ -77,6 +78,7 @@ export function useApplicationDeploymentMutations({
       if (acceptedDeployment.desiredState !== ApplicationDeploymentDesiredState.TEARDOWN) {
         if (isSameSelection(selectionRef.current, initiatingSelection)) {
           setMutationError({
+            action: "Teardown",
             message: "Teardown response protocol error: accepted deployment is not TEARDOWN.",
             selection: initiatingSelection,
           });
@@ -88,6 +90,7 @@ export function useApplicationDeploymentMutations({
     } catch (mutationError) {
       if (isSameSelection(selectionRef.current, initiatingSelection)) {
         setMutationError({
+          action: "Teardown",
           message: describeMutationError("Teardown", mutationError),
           selection: initiatingSelection,
         });
@@ -117,6 +120,7 @@ export function useApplicationDeploymentMutations({
       ) {
         if (isSameSelection(selectionRef.current, initiatingSelection)) {
           setMutationError({
+            action: "Pause",
             message: "Pause response protocol error: missing or mismatched accepted deployment ID.",
             selection: initiatingSelection,
           });
@@ -127,6 +131,7 @@ export function useApplicationDeploymentMutations({
       if (acceptedDeployment.desiredState !== ApplicationDeploymentDesiredState.PAUSED) {
         if (isSameSelection(selectionRef.current, initiatingSelection)) {
           setMutationError({
+            action: "Pause",
             message: "Pause response protocol error: accepted deployment is not PAUSED.",
             selection: initiatingSelection,
           });
@@ -144,6 +149,7 @@ export function useApplicationDeploymentMutations({
       ) {
         if (isSameSelection(selectionRef.current, initiatingSelection)) {
           setMutationError({
+            action: "Pause",
             message:
               "Pause response protocol error: accepted deployment has an invalid lifecycle state.",
             selection: initiatingSelection,
@@ -156,6 +162,7 @@ export function useApplicationDeploymentMutations({
     } catch (mutationError) {
       if (isSameSelection(selectionRef.current, initiatingSelection)) {
         setMutationError({
+          action: "Pause",
           message: describeMutationError("Pause", mutationError),
           selection: initiatingSelection,
         });
@@ -185,6 +192,7 @@ export function useApplicationDeploymentMutations({
       ) {
         if (isSameSelection(selectionRef.current, initiatingSelection)) {
           setMutationError({
+            action: "Resume",
             message:
               "Resume response protocol error: missing or mismatched accepted deployment ID.",
             selection: initiatingSelection,
@@ -196,6 +204,7 @@ export function useApplicationDeploymentMutations({
       if (acceptedDeployment.desiredState !== ApplicationDeploymentDesiredState.PRESENT) {
         if (isSameSelection(selectionRef.current, initiatingSelection)) {
           setMutationError({
+            action: "Resume",
             message: "Resume response protocol error: accepted deployment is not PRESENT.",
             selection: initiatingSelection,
           });
@@ -217,6 +226,7 @@ export function useApplicationDeploymentMutations({
       ) {
         if (isSameSelection(selectionRef.current, initiatingSelection)) {
           setMutationError({
+            action: "Resume",
             message:
               "Resume response protocol error: accepted deployment has an invalid lifecycle state.",
             selection: initiatingSelection,
@@ -229,6 +239,7 @@ export function useApplicationDeploymentMutations({
     } catch (mutationError) {
       if (isSameSelection(selectionRef.current, initiatingSelection)) {
         setMutationError({
+          action: "Resume",
           message: describeMutationError("Resume", mutationError),
           selection: initiatingSelection,
         });
@@ -282,6 +293,7 @@ export function useApplicationDeploymentMutations({
       }
       if (isSameSelection(selectionRef.current, initiatingSelection)) {
         setMutationError({
+          action: "Update metadata",
           message: describeMutationError("Update metadata", error),
           selection: initiatingSelection,
         });
@@ -296,6 +308,8 @@ export function useApplicationDeploymentMutations({
 }
 
 interface MutationError {
+  /** The action that failed, as the inspector labels it. */
+  action: "Pause" | "Resume" | "Teardown" | "Update metadata";
   message: string;
   selection: ApplicationInspectorSelection;
 }

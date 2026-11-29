@@ -50,6 +50,11 @@ export interface DeployWizard<Step extends string> {
   /** Handles the primary action: Next validates the current step, the last step submits. */
   primary: () => void;
   /**
+   * Shows `errors` on `owner`, such as a machine found unavailable at Deploy: opens that step,
+   * turning Advanced on when it is hidden, and focuses the first invalid field.
+   */
+  reveal: (owner: Step, errors: FieldErrors) => void;
+  /**
    * Shows the errors of the first step among `owners` that has any, on that step, and reports
    * whether one did. The default owners are every step with fields.
    */
@@ -101,6 +106,8 @@ export function useDeployWizard<Step extends string>({
     const leavingFirstStep = step === firstStep && next !== firstStep;
     setLockedBasic(next === firstStep ? undefined : leavingFirstStep ? basicSteps() : lockedBasic);
     if (leavingFirstStep) onLeaveFirstStep?.();
+    // A focus request belongs to the step that made it.
+    if (next !== step) pendingFocusRef.current = undefined;
     wizard.goTo(next);
   };
   // Focus waits for the render that shows the errors.
@@ -110,17 +117,17 @@ export function useDeployWizard<Step extends string>({
     if (!errors.size) return true;
     return false;
   };
+  const reveal = (owner: Step, errors: FieldErrors) => {
+    if (!steps.includes(owner))
+      advancedMode.enable(`Advanced on to fix ${owner.toLocaleLowerCase()} settings`);
+    if (owner !== step) goTo(owner);
+    exposeErrors(errors);
+  };
   const revealFirstError = (owners: readonly Step[] = stepsFor(true)): boolean => {
-    for (const owner of owners) {
-      const errors = errorsFor(owner);
-      if (!errors.size) continue;
-      if (!steps.includes(owner))
-        advancedMode.enable(`Advanced on to fix ${owner.toLocaleLowerCase()} settings`);
-      exposeErrors(errors);
-      if (owner !== step) goTo(owner);
-      return true;
-    }
-    return false;
+    const owner = owners.find((candidate) => errorsFor(candidate).size > 0);
+    if (owner === undefined) return false;
+    reveal(owner, errorsFor(owner));
+    return true;
   };
 
   // Runs after the shell focuses a new step heading, so the invalid field keeps focus. The request
@@ -148,6 +155,7 @@ export function useDeployWizard<Step extends string>({
       }
       if (exposeErrors(errorsFor(step))) goTo(steps[steps.indexOf(step) + 1]);
     },
+    reveal,
     revealFirstError,
     step,
     steps,

@@ -432,7 +432,7 @@ describe("ModelDeployMemoryStrip", () => {
     );
 
     rerender(<ModelDeployMemoryStrip memory={previewMemory(input({ target: undefined }))} />);
-    expect(strip).toHaveTextContent(/^No execution target$/);
+    expect(strip).toHaveTextContent(/^No machine$/);
 
     rerender(
       <ModelDeployMemoryStrip

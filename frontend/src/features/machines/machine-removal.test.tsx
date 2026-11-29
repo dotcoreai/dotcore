@@ -247,6 +247,38 @@ describe("machine removal", () => {
     expect(router.state.location.search).toBe(`?${panel}`);
   });
 
+  it("keeps the confirmation and shows a failed removal on its button, which retries", async () => {
+    const user = setupUser();
+    const { membership, router } = renderHost();
+    membership.spies.removeMachine
+      .mockResolvedValueOnce(
+        response({
+          outcome: { case: "wouldRemove", value: { displayName: "Machine one", nodeId: "one" } },
+        }),
+      )
+      .mockRejectedValueOnce(new Error("manager unreachable"))
+      .mockResolvedValueOnce(
+        response({
+          outcome: { case: "removed", value: { displayName: "Machine one", nodeId: "one" } },
+        }),
+      );
+
+    await user.click(await screen.findByRole("button", { name: "Remove…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Remove Machine one?" });
+    await user.click(within(dialog).getByRole("button", { name: "Remove" }));
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("manager unreachable");
+    const remove = within(dialog).getByRole("button", { name: "Remove" });
+    expect(remove).toHaveAccessibleDescription("manager unreachable");
+    expect(remove).toBeEnabled();
+    expect(dialog.querySelector('[data-slot="notice"]')).toBeNull();
+
+    await user.click(remove);
+
+    await waitFor(() => expect(router.state.location.search).toBe(""));
+    expect(membership.spies.removeMachine).toHaveBeenCalledTimes(3);
+  });
+
   it("shows the failure when the removal call fails", async () => {
     const user = setupUser();
     const { membership } = renderHost();

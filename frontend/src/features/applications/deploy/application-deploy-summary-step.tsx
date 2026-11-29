@@ -1,7 +1,6 @@
 import type { RefObject } from "react";
 
 import { Detail } from "@/components/ui/detail-list";
-import { Notice } from "@/components/ui/notice";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { parameterDisplayValue, type ParameterViewValue } from "@/domain/parameter-view";
 import { projectRouteHealth } from "@/domain/route-projection";
@@ -9,6 +8,7 @@ import { DeploymentSummaryStep } from "@/features/deployments/deployment-summary
 import type { StoragePlacement } from "@/gen/dotcore/catalog/v1/storage_pb";
 import type { InferenceRouteView } from "@/gen/dotcore/inference/v1/routes_pb";
 import type { ConfiguredExecutionTarget } from "@/gen/dotcore/site/v1/service_pb";
+import type { FieldMessage } from "@/lib/field-message";
 
 import { formatGpuDevices } from "../application-gpu-devices";
 import type { ApplicationParameterField } from "../application-parameters";
@@ -25,27 +25,23 @@ interface ApplicationDeploySummaryStepProps {
   changedStorage: readonly { field: StorageChoiceField; placement: StoragePlacement }[];
   disabled: boolean;
   name: string;
-  nameError?: string;
+  nameError?: FieldMessage;
   nameRef: RefObject<HTMLInputElement | null>;
   onNameBlur: () => void;
   onNameChange: (name: string) => void;
   /** The route link, for an application that takes a route. */
   route?: {
-    /** Why the link blocks deploying, such as a removed route. */
-    error?: string;
     selected?: InferenceRouteView;
     selectedId: string;
   };
   target?: ConfiguredExecutionTarget;
-  /** Why the chosen target blocks deploying, and where to choose another. */
-  targetNotice?: string;
-  /** The chosen target's name, or what stands in for it. */
+  /** The chosen machine's name, or what stands in for it. */
   targetLabel: string;
 }
 
 /**
- * The Deploy step of the application deploy dialog: what blocks deploying, the deployment name,
- * and a summary of the route link, the target and every setting changed from its default.
+ * The Deploy step of the application deploy dialog: the deployment name, and a summary of the
+ * route link, the machine and every setting changed from its default.
  */
 export function ApplicationDeploySummaryStep({
   changedParameters,
@@ -59,7 +55,6 @@ export function ApplicationDeploySummaryStep({
   route,
   target,
   targetLabel,
-  targetNotice,
 }: ApplicationDeploySummaryStepProps) {
   return (
     <DeploymentSummaryStep
@@ -68,20 +63,6 @@ export function ApplicationDeploySummaryStep({
       nameError={nameError}
       nameInputId="application-deployment-name"
       nameRef={nameRef}
-      notices={
-        <>
-          {targetNotice ? (
-            <Notice aria-label="Deploy execution target status" role="alert" tone="destructive">
-              {targetNotice}
-            </Notice>
-          ) : null}
-          {route?.error ? (
-            <Notice aria-label="Deploy route status" role="alert" tone="destructive">
-              {route.error} Return to Inference route to change the link.
-            </Notice>
-          ) : null}
-        </>
-      }
       onNameBlur={onNameBlur}
       onNameChange={onNameChange}
     >
@@ -102,7 +83,7 @@ export function ApplicationDeploySummaryStep({
           }
         />
       ) : null}
-      <Detail label="Target" value={targetLabel} />
+      <Detail label="Machine" value={targetLabel} />
       {target ? (
         <Detail label="GPU devices" value={formatGpuDevices(target.acceleratorDeviceIds)} />
       ) : null}

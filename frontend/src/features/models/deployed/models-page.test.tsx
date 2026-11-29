@@ -103,6 +103,20 @@ describe("ModelsPage table", () => {
     expect(deploy.querySelector("svg")).toHaveClass("lucide-rocket");
   });
 
+  it("states a failed read in a notice where the running models go", async () => {
+    const failed = Promise.reject(new ConnectError("backend down", Code.Unavailable));
+    failed.catch(() => undefined);
+    renderModelsSection({ modelsResponse: failed });
+
+    const notice = await screen.findByRole("alert");
+    expect(notice).toHaveAttribute("data-slot", "notice");
+    expect(notice).toHaveTextContent(
+      "The catalog or model service is unavailable. Check that the backend is running and try again.",
+    );
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.queryByText("No models running")).not.toBeInTheDocument();
+  });
+
   it("shows no Catalog section; the Catalog has its own page", async () => {
     const gemma = catalogModel("gemma", "Gemma", ["default"]);
     renderModelsSection({ models: [gemma], templates: [upstreamTemplate()] });
@@ -331,9 +345,9 @@ describe("ModelsPage table", () => {
     await user.click(within(confirmation).getByRole("button", { name: "Teardown" }));
 
     expect(await within(confirmation).findByRole("alert")).toHaveTextContent(
-      "Teardown outcome is uncertain (Unavailable): transport interrupted. Check the Running section and service logs before retrying.",
+      "Teardown may not have completed: transport interrupted. Check the Running section and service logs before retrying.",
     );
-    expect(within(confirmation).getByRole("button", { name: "Try again" })).toBeEnabled();
+    expect(within(confirmation).getByRole("button", { name: "Teardown" })).toBeEnabled();
   });
 
   it("passes blocked teardown feedback to the upstream dialog", async () => {
@@ -371,7 +385,7 @@ describe("ModelsPage table", () => {
 
     expect(await within(confirmation).findByRole("alert")).toHaveTextContent(dependencyError);
     expect(screen.getAllByText(dependencyError)).toHaveLength(1);
-    expect(within(confirmation).getByRole("button", { name: "Try again" })).toBeEnabled();
+    expect(within(confirmation).getByRole("button", { name: "Teardown" })).toBeEnabled();
   });
 
   it("keeps a blocked teardown actionable until retry is accepted", async () => {
@@ -411,11 +425,11 @@ describe("ModelsPage table", () => {
 
     const dependencyNotice = await within(confirmation).findByRole("alert");
     expect(dependencyNotice).toHaveTextContent(dependencyError);
-    expect(dependencyNotice).not.toHaveTextContent("Check the request and service logs");
+    expect(dependencyNotice).not.toHaveTextContent("was rejected");
     expect(screen.getAllByText(dependencyError)).toHaveLength(1);
-    expect(within(confirmation).getByRole("button", { name: "Try again" })).toBeEnabled();
+    expect(within(confirmation).getByRole("button", { name: "Teardown" })).toBeEnabled();
 
-    await user.click(within(confirmation).getByRole("button", { name: "Try again" }));
+    await user.click(within(confirmation).getByRole("button", { name: "Teardown" }));
     await waitFor(() => expect(within(confirmation).queryByRole("alert")).not.toBeInTheDocument());
     expect(within(confirmation).getByRole("button", { name: "Tearing down…" })).toBeDisabled();
     expect(within(confirmation).getByRole("button", { name: "Cancel" })).toBeDisabled();

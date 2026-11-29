@@ -137,10 +137,8 @@ export function SizeInput({
         <Input
           aria-describedby={describedBy}
           aria-invalid={invalid ? "true" : undefined}
-          className={cn(
-            "text-right placeholder:italic",
-            following && "text-muted-foreground italic",
-          )}
+          // A following value, typed or shown empty, reads muted like every linked field's.
+          className={cn("text-right", following && "text-muted-foreground")}
           disabled={disabled}
           id={id}
           length="short"

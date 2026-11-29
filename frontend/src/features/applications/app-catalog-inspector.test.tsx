@@ -41,6 +41,28 @@ describe("Catalog application inspector", () => {
     expect(onDeploy).toHaveBeenCalledOnce();
   });
 
+  it("shows a failed deploy on the Deploy button, not as a notice", async () => {
+    const onDeploy = vi.fn();
+    renderUi(
+      <CatalogApplicationInspector
+        application={application}
+        error="Create was rejected (InvalidArgument): bad target."
+        onDeploy={onDeploy}
+        onOpenChange={vi.fn()}
+        open
+        openerRef={createRef<HTMLElement>()}
+        pending={false}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "Deploy" })).toHaveAccessibleDescription(
+      "Create was rejected (InvalidArgument): bad target.",
+    );
+    expect(document.querySelector('[data-slot="notice"]')).toBeNull();
+    await setupUser().click(screen.getByRole("button", { name: "Deploy" }));
+    expect(onDeploy).toHaveBeenCalledOnce();
+  });
+
   it("links the licence identifier to its terms and shows no row without a licence", () => {
     const renderInspector = (license?: { id: string; termsUrl: string }) =>
       renderUi(

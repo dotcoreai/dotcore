@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { EngineReleaseSchema } from "@/gen/dotcore/catalog/v1/engine_release_pb";
 import { ModelProfileSchema } from "@/gen/dotcore/catalog/v1/model_pb";
 import { ParameterVisibility } from "@/gen/dotcore/catalog/v1/parameter_pb";
+import { fieldError } from "@/lib/field-message";
 
 import { engineKindLabel } from "../profiles/model-row";
 import {
@@ -62,8 +63,8 @@ describe("sizing-derived parameters", () => {
     );
 
     expect(typed?.value).toEqual({ case: "unsignedInteger", value: 512n });
-    expect(engineParameterError(expert, new Map([["expert-vram-mib", ""]]))).toBe(
-      "expert-vram-mib must be an integer from 1 to 1,000 MiB.",
+    expect(engineParameterError(expert, new Map([["expert-vram-mib", ""]]))).toEqual(
+      fieldError("Required", "expert-vram-mib must be an integer from 1 to 1,000 MiB."),
     );
     expect(
       engineParameterValues(undefined, parameters, new Map([["parallel-requests", "1"]])),

@@ -1,6 +1,9 @@
 import { Code, ConnectError } from "@connectrpc/connect";
 
-import { describeMutationError as describeSharedMutationError } from "@/lib/mutation-errors";
+import {
+  describeMutationError as describeSharedMutationError,
+  serviceReason,
+} from "@/lib/mutation-errors";
 
 import { parseRouteNameConflict, type RouteNameConflict } from "./deployment-exposure";
 
@@ -12,7 +15,7 @@ export function describeMutationError(
 ): string {
   const connectError = ConnectError.from(error);
   if (action === "Teardown" && connectError.code === Code.FailedPrecondition) {
-    return connectError.rawMessage || "The service returned no details";
+    return serviceReason(connectError);
   }
 
   // Deploys start on the Catalog page, so their hint names the page that lists running models.

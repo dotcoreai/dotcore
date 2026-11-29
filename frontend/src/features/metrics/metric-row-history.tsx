@@ -2,6 +2,7 @@ import { useState } from "react";
 
 import type { ChartSeries, ChartUnit } from "@/components/metrics/time-series-chart/chart-data";
 import { TimeSeriesChart } from "@/components/metrics/time-series-chart/time-series-chart";
+import { FieldMessageTag } from "@/components/ui/field-message";
 import { Notice } from "@/components/ui/notice";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 
@@ -46,7 +47,7 @@ export function MetricRowHistory({
   const empty = emptyWindow(panel.range ?? loadingRange, openedAtMs);
 
   return (
-    <div className="flex flex-col gap-2">
+    <div className="relative flex flex-col gap-2">
       {!rangePicker ? null : panel.ranges.length > 1 ? (
         <SegmentedControl
           aria-label="History range"
@@ -74,9 +75,19 @@ export function MetricRowHistory({
             unit={unit}
           />
           {panel.historyFailed ? (
-            <p className="text-muted-foreground" role="status">
-              History update failed; showing the last values read.
-            </p>
+            // Over the chart's corner, so the tag takes no row of its own. The full-width layer
+            // measures the room for the tag's word and lets clicks through to the chart.
+            <div className="pointer-events-none absolute inset-x-0 top-0 z-10 @container/field">
+              <span className="pointer-events-auto inline-flex rounded bg-background/80 px-1">
+                <FieldMessageTag
+                  message={{
+                    tag: "Out of date",
+                    text: "History update failed; showing the last values read.",
+                    tone: "warning",
+                  }}
+                />
+              </span>
+            </div>
           ) : null}
         </>
       ) : panel.historyFailed || panel.historyUnavailable ? (

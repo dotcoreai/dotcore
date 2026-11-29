@@ -7,7 +7,6 @@ import { Detail, DetailList } from "@/components/ui/detail-list";
 import { InspectorSectionHeader } from "@/components/ui/inspector-section-header";
 import { InspectorShell } from "@/components/ui/inspector-shell";
 import { LicenseDetail } from "@/components/ui/license-detail";
-import { Notice } from "@/components/ui/notice";
 import { ResourceTitle } from "@/components/ui/resource-marker";
 import { applicationDeploymentPresentationName } from "@/domain/application-deployment-name";
 import { projectApplicationDeploymentStatus } from "@/domain/application-projection";
@@ -64,11 +63,6 @@ export function CatalogApplicationInspector({
     <InspectorShell
       body={
         <div className="inspector-sections">
-          {error ? (
-            <Notice role="alert" tone="destructive">
-              {error}
-            </Notice>
-          ) : null}
           <section aria-labelledby="catalog-application-details-heading">
             <InspectorSectionHeader
               headingId="catalog-application-details-heading"
@@ -116,6 +110,7 @@ export function CatalogApplicationInspector({
       footer={
         <InspectorActions
           primary={{
+            error,
             focusRef: deployOpenerRef,
             icon: DeployActionIcon,
             label: "Deploy",

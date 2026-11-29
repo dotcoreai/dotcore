@@ -116,10 +116,13 @@ export function ChatSessionProvider({
     ],
   );
 
-  const { error, messages, reset, retry, send, stop, streaming } = useChat(chatClient, route);
+  const { draft, error, messages, reset, send, setDraft, stop, streaming } = useChat(
+    chatClient,
+    route,
+  );
   const conversation = useMemo(
-    () => ({ error, messages, reset, retry, send, stop, streaming }),
-    [error, messages, reset, retry, send, stop, streaming],
+    () => ({ draft, error, messages, reset, send, setDraft, stop, streaming }),
+    [draft, error, messages, reset, send, setDraft, stop, streaming],
   );
   const decisionStore = useMemo(() => createDecisionStore(storage), [storage]);
   const decisions = useDecisions(decisionClient, route, decisionStore);

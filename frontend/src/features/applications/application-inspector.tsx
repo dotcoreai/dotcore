@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import type { DeploymentLogOperations } from "@/api/deployment-log-client";
 import {
   type InspectorAction,
+  type InspectorActionError,
   InspectorActions,
 } from "@/components/inspector-actions/inspector-actions";
 import { ParametersDetails } from "@/components/parameters/parameters";
@@ -83,7 +84,8 @@ export interface DeploymentApplicationInspectorProps extends InspectorProps {
   /** Link to the catalog application's inspector, when the catalog lists it. */
   applicationHref?: string;
   deployment: ApplicationDeployment;
-  error?: string;
+  /** The last failed action, shown on that action. */
+  error?: InspectorActionError;
   /** The site's configured execution targets, undefined until read; they describe the placement. */
   executionTargets?: readonly ConfiguredExecutionTarget[];
   floatingLayer?: ReactNode;
@@ -200,11 +202,6 @@ export function DeploymentApplicationInspector({
         onBack={onBack}
         body={
           <div className="inspector-sections">
-            {error ? (
-              <Notice role="alert" tone="destructive">
-                {error}
-              </Notice>
-            ) : null}
             <section aria-labelledby="application-deployment-status-heading">
               <InspectorSectionHeader
                 action={
@@ -449,6 +446,7 @@ export function DeploymentApplicationInspector({
         floatingLayer={floatingLayer}
         footer={
           <InspectorActions
+            error={error}
             more={[
               ...(primaryAction ? [editAction] : []),
               ...(canPause

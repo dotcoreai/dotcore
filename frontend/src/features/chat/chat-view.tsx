@@ -168,20 +168,11 @@ function ConversationFooter({
 
   return (
     <>
-      {chat.error ? (
-        <Notice
-          className="mx-3 mb-3 flex items-center justify-between gap-2"
-          role="alert"
-          tone="destructive"
-        >
-          <span className="min-w-0 break-words">{chat.error}</span>
-          <Button onClick={chat.retry} size="xs" type="button" variant="outline">
-            Retry
-          </Button>
-        </Notice>
-      ) : null}
       <ChatComposer
         canSend={Boolean(session.route)}
+        error={chat.error}
+        onTextChange={chat.setDraft}
+        text={chat.draft}
         onSend={(text) => {
           chat.send(text);
           // Keeping focus on a touch device leaves the on-screen keyboard covering the reply.

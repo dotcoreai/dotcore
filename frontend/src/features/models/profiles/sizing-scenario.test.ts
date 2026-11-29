@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { SizingScenarioUnsupportedReason } from "@/gen/dotcore/model/v1/service_pb";
+import { fieldError } from "@/lib/field-message";
 
 import {
   applySizingScenario,
@@ -43,7 +44,6 @@ describe("sizing scenario", () => {
   it.each([
     ["no parameters", ""],
     ["only a total context", "?ctx=32768"],
-    ["a context per request above the total context", "?req=65536&ctx=32768"],
     ["no parallel requests", "?req=32768&par=0"],
     ["a fraction", "?req=32768.5"],
     ["a value no number holds exactly", "?req=9007199254740992"],
@@ -89,20 +89,19 @@ describe("sizing scenario", () => {
     expect(scenarioInputErrors(inputs("1"))).toEqual({});
     expect(scenarioInputErrors(inputs(" 4096 ", " 4 ", " 8192 "))).toEqual({});
     expect(scenarioInputErrors(inputs(""))).toEqual({
-      perRequest: "Context per request must be a whole number of tokens.",
+      perRequest: fieldError("Not whole", "Context per request must be a whole number of tokens."),
     });
     expect(scenarioInputErrors(inputs("9007199254740992"))).toEqual({
-      perRequest: "Context per request must be a whole number of tokens.",
+      perRequest: fieldError("Not whole", "Context per request must be a whole number of tokens."),
     });
     expect(scenarioInputErrors(inputs("4096", "0"))).toEqual({
-      parallel: "Parallel requests must be a whole number of at least 1.",
+      parallel: fieldError("Not whole", "Parallel requests must be a whole number of at least 1."),
     });
     expect(scenarioInputErrors(inputs("4096", "", "8k"))).toEqual({
-      total: "Total context must be a whole number of tokens.",
+      total: fieldError("Not whole", "Total context must be a whole number of tokens."),
     });
-    expect(scenarioInputErrors(inputs("16384", "", "8192"))).toEqual({
-      perRequest: "Context per request must be at most the total context.",
-    });
+    // A total below the context per request is raised to fit by sizing.
+    expect(scenarioInputErrors(inputs("16384", "", "8192"))).toEqual({});
   });
 
   it("reads a scenario from valid inputs only", () => {
@@ -114,9 +113,12 @@ describe("sizing scenario", () => {
       parallelRequests: 4,
       totalContextTokens: 131072,
     });
-    expect(
-      scenarioFromInputs({ parallel: "", perRequest: "262144", total: "131072" }),
-    ).toBeUndefined();
+    // A total below the context per request stays; sizing raises it to fit.
+    expect(scenarioFromInputs({ parallel: "", perRequest: "262144", total: "131072" })).toEqual({
+      contextTokensPerRequest: 262144,
+      totalContextTokens: 131072,
+    });
+    expect(scenarioFromInputs({ parallel: "", perRequest: "", total: "" })).toBeUndefined();
   });
 
   it("says why a profile can't serve the scenario", () => {

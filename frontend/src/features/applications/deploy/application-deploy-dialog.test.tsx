@@ -90,6 +90,32 @@ function summaryRows() {
 }
 
 /** The step labels of the deployment progress, in order. */
+function machinePicker() {
+  return screen.getByRole("combobox", { name: "Machine" });
+}
+
+/** Opens a picker's option list and picks the option whose name starts with `name`. */
+async function pick(user: UserEvent, label: string, name: string) {
+  await user.click(screen.getByRole("button", { name: `Show ${label} options` }));
+  await user.click(
+    await screen.findByRole("option", { name: new RegExp(`^${escapeRegExp(name)}`, "i") }),
+  );
+}
+
+/** The accessible names of a picker's options, read with the list open, which then closes. */
+async function optionNames(user: UserEvent, label: string) {
+  await user.click(screen.getByRole("button", { name: `Show ${label} options` }));
+  const names = (await screen.findAllByRole("option")).map(
+    (option) => option.getAttribute("aria-label") ?? "",
+  );
+  await user.keyboard("{Escape}");
+  return names;
+}
+
+function escapeRegExp(text: string) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 function stepLabels() {
   return Array.from(
     screen.getByRole("list", { name: "Deployment progress" }).querySelectorAll("[data-step-label]"),
@@ -254,22 +280,17 @@ describe("Application deployment dialog", () => {
 
     const route = screen.getByRole("combobox", { name: "Inference route" });
     expect(route).toHaveValue("");
-    expect(route).not.toBeRequired();
-    expect(
-      within(route)
-        .getAllByRole("option")
-        .map((option) => [option.textContent, (option as HTMLOptionElement).disabled]),
-    ).toEqual([
-      ["No inference route", false],
-      ["retired — Disabled", false],
-      ["primary — Available", false],
-      ["idle — Unavailable (No eligible text member)", false],
+    expect(route).toHaveAttribute("placeholder", "No inference route");
+    expect(await optionNames(user, "Inference route")).toEqual([
+      "retired Disabled",
+      "primary Available",
+      "idle No eligible text member Unavailable",
     ]);
-    expect(screen.queryByLabelText("Execution target")).not.toBeInTheDocument();
-    expect(stepLabels()).toEqual(["1. Route", "2. Target", "3. Deploy"]);
+    expect(screen.queryByRole("combobox", { name: "Machine" })).not.toBeInTheDocument();
+    expect(stepLabels()).toEqual(["1. Route", "2. Machine", "3. Deploy"]);
 
     await user.click(screen.getByRole("button", { name: "Next" }));
-    expect(screen.getByLabelText("Execution target")).toHaveValue("machine-a");
+    expect(machinePicker()).toHaveValue("machine-a / Docker applications");
     await user.click(screen.getByRole("button", { name: "Next" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Deploy" })).toBeEnabled());
     await user.click(screen.getByRole("button", { name: "Deploy" }));
@@ -317,7 +338,7 @@ describe("Application deployment dialog", () => {
       );
 
       const route = screen.getByRole("combobox", { name: "Inference route" });
-      await user.selectOptions(route, "route-a");
+      await pick(user, "Inference route", "primary");
 
       expect(route).not.toHaveAttribute("aria-invalid");
       expect(route).toHaveAccessibleDescription(
@@ -339,7 +360,39 @@ describe("Application deployment dialog", () => {
     },
   );
 
-  it("offers chat and mixed routes but not decision-only routes", () => {
+  it("rechecks a Not current route error once the routes are current", async () => {
+    const user = setupUser();
+    const primary = servingRoute("route-a", "primary", 3n);
+    const dialog = (routesCurrent: boolean) => (
+      <ApplicationDeployDialog
+        application={appWithOptionalRoute}
+        onSubmit={vi.fn()}
+        onOpenChange={vi.fn()}
+        open
+        pending={false}
+        executionTargets={[machine]}
+        routes={[primary]}
+        routesCurrent={routesCurrent}
+      />
+    );
+    const { rerender } = render(dialog(true));
+
+    await pick(user, "Inference route", "primary");
+    rerender(dialog(false));
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    const route = screen.getByRole("combobox", { name: "Inference route" });
+    expect(screen.getByText("Not current")).toBeVisible();
+    expect(route).toHaveAttribute("aria-invalid", "true");
+
+    rerender(dialog(true));
+    expect(screen.queryByText("Not current")).not.toBeInTheDocument();
+    expect(route).not.toHaveAttribute("aria-invalid");
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    expect(screen.queryByRole("combobox", { name: "Inference route" })).not.toBeInTheDocument();
+  });
+
+  it("offers chat and mixed routes but not decision-only routes", async () => {
+    const user = setupUser();
     render(
       <ApplicationDeployDialog
         application={appWithOptionalRoute}
@@ -359,11 +412,10 @@ describe("Application deployment dialog", () => {
       />,
     );
 
-    expect(
-      within(screen.getByRole("combobox", { name: "Inference route" }))
-        .getAllByRole("option")
-        .map((option) => option.textContent),
-    ).toEqual(["No inference route", "chat-only — Available", "mixed — Available"]);
+    expect(await optionNames(user, "Inference route")).toEqual([
+      "chat-only Available",
+      "mixed Available",
+    ]);
   });
 
   it("states no serving caveat for a serving route", async () => {
@@ -381,7 +433,7 @@ describe("Application deployment dialog", () => {
     );
 
     const route = screen.getByRole("combobox", { name: "Inference route" });
-    await user.selectOptions(route, "route-a");
+    await pick(user, "Inference route", "primary");
 
     expect(route).toHaveAccessibleDescription(
       "Optional. A linked route passes its current name to the application. Without one, the application still reaches the inference API.",
@@ -432,7 +484,7 @@ describe("Application deployment dialog", () => {
       />,
     );
     const routeControl = screen.getByRole("combobox", { name: "Inference route" });
-    await user.selectOptions(routeControl, "route-a");
+    await pick(user, "Inference route", "primary");
 
     const refreshedRouteA = servingRoute("route-a", "primary-renamed", 5n);
     view.rerender(
@@ -447,9 +499,9 @@ describe("Application deployment dialog", () => {
       />,
     );
 
-    expect(routeControl).toHaveValue("route-a");
+    expect(routeControl).toHaveValue("primary-renamed");
     await user.click(screen.getByRole("button", { name: "Next" }));
-    expect(screen.getByLabelText("Execution target")).toHaveValue("machine-a");
+    expect(machinePicker()).toHaveValue("machine-a / Docker applications");
     await user.click(screen.getByRole("button", { name: "Next" }));
     expect(screen.getByText("Step 3 of 3 — Deploy")).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Deploy" }));
@@ -477,12 +529,12 @@ describe("Application deployment dialog", () => {
     );
     await user.click(screen.getByRole("button", { name: "Back" }));
     await user.click(screen.getByRole("button", { name: "Back" }));
-    expect(screen.getByRole("combobox", { name: "Inference route" })).toHaveValue("route-a");
-    expect(
-      screen.getByRole("option", {
-        name: "primary-renamed — Unavailable (No eligible text member)",
-      }),
-    ).toBeEnabled();
+    expect(screen.getByRole("combobox", { name: "Inference route" })).toHaveValue(
+      "primary-renamed",
+    );
+    expect(await optionNames(user, "Inference route")).toContain(
+      "primary-renamed No eligible text member Unavailable",
+    );
     expect(screen.getByRole("button", { name: "Next" })).toBeEnabled();
 
     view.rerender(
@@ -498,19 +550,28 @@ describe("Application deployment dialog", () => {
     );
 
     const removedRouteControl = screen.getByRole("combobox", { name: "Inference route" });
-    expect(removedRouteControl).toHaveValue("route-a");
-    expect(screen.getByRole("option", { name: "Removed route" })).toBeDisabled();
+    expect(removedRouteControl).toHaveValue("Removed route");
+    // Next stays enabled and stops on the route with its error.
+    const next = screen.getByRole("button", { name: "Next" });
+    expect(next).toBeEnabled();
+    await user.click(next);
+    expect(screen.getByText("Step 1 of 2 — Inference route")).toBeVisible();
+    await waitFor(() => expect(removedRouteControl).toHaveFocus());
     expect(removedRouteControl).toHaveAttribute("aria-invalid", "true");
     expect(removedRouteControl).toHaveAccessibleDescription(
       "Optional. A linked route passes its current name to the application. Without one, the application still reaches the inference API. The selected inference route no longer exists. Select another route or no route.",
     );
-    await waitFor(() => expect(screen.getByRole("button", { name: "Next" })).toBeDisabled());
+    expect(
+      screen.getByRole("button", {
+        name: "Route removed: The selected inference route no longer exists. Select another route or no route.",
+      }),
+    ).toHaveTextContent("Route removed");
 
-    await user.selectOptions(removedRouteControl, "");
-    expect(screen.queryByRole("option", { name: "Removed route" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Clear Inference route" }));
+    expect(removedRouteControl).toHaveValue("");
     expect(removedRouteControl).not.toHaveAttribute("aria-invalid");
     await openAdvanced(user);
-    await waitFor(() => expect(screen.getByLabelText("Execution target")).toHaveValue(""));
+    await waitFor(() => expect(machinePicker()).toHaveValue(""));
   });
 
   it("waits for current execution-target data before applying the machine default", async () => {
@@ -587,15 +648,100 @@ describe("Application deployment dialog", () => {
 
     await waitFor(() => expect(listTargets).toHaveBeenCalledOnce());
     expect(onSubmit).not.toHaveBeenCalled();
-    expect(screen.getByRole("alert", { name: "Deploy execution target status" })).toHaveTextContent(
-      "Configured targets are visible, but none are deployable.",
+    // Deploy opens the machine step, turning Advanced on, and focuses the Machine field.
+    expect(await screen.findByText("Step 1 of 2 — Machine")).toBeVisible();
+    expect(screen.getByRole("checkbox", { name: "Advanced" })).toBeChecked();
+    const picker = machinePicker();
+    await waitFor(() => expect(picker).toHaveFocus());
+    expect(picker).toHaveValue("");
+    expect(picker).toHaveAccessibleDescription(
+      "local / Docker applications can no longer take this deployment. Choose another machine.",
     );
-    expect(screen.getByRole("button", { name: "Deploy" })).toBeDisabled();
-    await user.click(screen.getByRole("checkbox", { name: "Advanced" }));
-    await user.click(screen.getByRole("button", { name: "Back" }));
-    expect(screen.getByText("Step 1 of 2 — Target")).toBeVisible();
-    expect(screen.getByLabelText("Execution target")).toHaveValue("");
-    expect(screen.getByRole("button", { name: "Next" })).toBeDisabled();
+    expect(screen.getByText("Unavailable")).toBeVisible();
+
+    // Next stays enabled and keeps the operator here while no machine can take it.
+    const next = screen.getByRole("button", { name: "Next" });
+    expect(next).toBeEnabled();
+    await user.click(next);
+    expect(screen.getByText("Step 1 of 2 — Machine")).toBeVisible();
+    expect(picker).toHaveAccessibleDescription("No machine can take deployments right now.");
+  });
+
+  it("clears the Unavailable error once the site's default takes the place of a machine it picked", async () => {
+    const onSubmit = vi.fn();
+    const listTargets = vi.fn().mockResolvedValue({
+      executionTargets: [applicationTarget("local", false), applicationTarget("spare")],
+    });
+    const user = setupUser();
+
+    render(
+      <ApplicationDeployDialog
+        application={application}
+        executionTargets={[]}
+        listConfiguredExecutionTargets={listTargets}
+        onOpenChange={vi.fn()}
+        onSubmit={onSubmit}
+        open
+        pending={false}
+      />,
+      {
+        watch: executionTargetsWatch(() =>
+          Promise.resolve({ executionTargets: [applicationTarget("local")] }),
+        ),
+      },
+    );
+    expectDeployOnly();
+    await waitFor(() =>
+      expect(summaryRows()[0]).toEqual(["Machine", "local / Docker applications"]),
+    );
+    await user.click(screen.getByRole("button", { name: "Deploy" }));
+
+    expect(await screen.findByText("Step 1 of 2 — Machine")).toBeVisible();
+    const picker = machinePicker();
+    await waitFor(() => expect(picker).toHaveValue("spare / Docker applications"));
+    expect(picker).not.toHaveAccessibleDescription();
+    expect(screen.queryByText("Unavailable")).not.toBeInTheDocument();
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("keeps the machine and shows on Deploy when the machine couldn't be checked", async () => {
+    const onSubmit = vi.fn();
+    // The watch shows the machine; the fresh read before Deploy fails.
+    const listTargets = vi.fn().mockRejectedValue(new Error("site offline"));
+    const user = setupUser();
+
+    render(
+      <ApplicationDeployDialog
+        application={application}
+        executionTargets={[]}
+        listConfiguredExecutionTargets={listTargets}
+        onOpenChange={vi.fn()}
+        onSubmit={onSubmit}
+        open
+        pending={false}
+      />,
+      {
+        watch: executionTargetsWatch(() =>
+          Promise.resolve({ executionTargets: [applicationTarget("local")] }),
+        ),
+      },
+    );
+    expectDeployOnly();
+    await waitFor(() =>
+      expect(summaryRows()[0]).toEqual(["Machine", "local / Docker applications"]),
+    );
+    const deploy = screen.getByRole("button", { name: "Deploy" });
+    await user.click(deploy);
+
+    await waitFor(() =>
+      expect(deploy).toHaveAccessibleDescription(
+        "Couldn't check the machine before deploying. Deploy again to retry.",
+      ),
+    );
+    expect(deploy).toHaveAttribute("data-error");
+    expect(onSubmit).not.toHaveBeenCalled();
+    expectDeployOnly();
+    expect(summaryRows()[0]).toEqual(["Machine", "local / Docker applications"]);
   });
 
   it("offers an eligible remote target with its node and platform beside the manager default", async () => {
@@ -633,24 +779,11 @@ describe("Application deployment dialog", () => {
     );
 
     // Two deployable targets: basic mode opens on Target.
-    expect(stepLabels()).toEqual(["1. Target", "2. Deploy"]);
-    const targetControl = screen.getByLabelText("Execution target");
+    expect(stepLabels()).toEqual(["1. Machine", "2. Deploy"]);
+    const targetControl = machinePicker();
     // The remote node sorts first, but the site manager's target stays the default.
-    await waitFor(() => expect(targetControl).toHaveValue("local-app"));
-    expect(
-      screen.getByRole("option", {
-        name: "Name of alpha-worker / Docker applications — linux/arm64",
-      }),
-    ).toBeEnabled();
-    expect(
-      screen.getByRole("option", { name: "manager / Docker applications — linux/amd64" }),
-    ).toBeEnabled();
-    expect(
-      screen.getByRole("option", {
-        name: /^Name of beta-worker \/ Docker applications — Machine observation is overdue\. — linux\/arm64/,
-      }),
-    ).toBeDisabled();
-    const section = screen.getByRole("heading", { level: 2, name: "Target" }).parentElement;
+    await waitFor(() => expect(targetControl).toHaveValue("manager / Docker applications"));
+    const section = screen.getByRole("heading", { level: 2, name: "Machine" }).parentElement;
     expect(section).not.toBeNull();
     expect(detailTexts(section!)).toEqual([
       ["Machine", "manager"],
@@ -663,7 +796,22 @@ describe("Application deployment dialog", () => {
       ["Runtime availability", "Available"],
     ]);
 
-    await user.selectOptions(targetControl, "remote-app");
+    await user.click(screen.getByRole("button", { name: "Show Machine options" }));
+    expect(
+      await screen.findByRole("option", {
+        name: "Name of alpha-worker / Docker applications linux/arm64",
+      }),
+    ).not.toHaveAttribute("aria-disabled");
+    expect(
+      screen.getByRole("option", { name: "manager / Docker applications linux/amd64" }),
+    ).not.toHaveAttribute("aria-disabled");
+    const stale = screen.getByRole("option", {
+      name: "Name of beta-worker / Docker applications linux/arm64 Machine observation is overdue.",
+    });
+    expect(stale).toHaveAttribute("aria-disabled", "true");
+    expect(within(stale).getByText("Report overdue")).toHaveAttribute("data-slot", "option-reason");
+    await user.click(screen.getByRole("option", { name: /^Name of alpha-worker/ }));
+    expect(targetControl).toHaveValue("Name of alpha-worker / Docker applications");
     expect(within(section!).getByText("Name of alpha-worker")).toBeVisible();
     expect(within(section!).getByText("remote-app")).toBeVisible();
     expect(within(section!).getByText("linux/arm64")).toBeVisible();
@@ -676,7 +824,8 @@ describe("Application deployment dialog", () => {
     );
   });
 
-  it("names a node's targets by their display names, without their IDs", () => {
+  it("names a node's targets by their display names, without their IDs", async () => {
+    const user = setupUser();
     render(
       <ApplicationDeployDialog
         application={application}
@@ -702,12 +851,11 @@ describe("Application deployment dialog", () => {
       />,
     );
 
-    const options = within(screen.getByLabelText("Execution target")).getAllByRole("option");
-    expect(options.map((option) => option.textContent)).toEqual([
-      "Select an eligible execution target",
-      "Name of alpha-worker / Docker applications — linux/arm64",
-      "Name of alpha-worker / Simulated applications — linux/arm64",
-      "Name of beta-worker / Docker applications — linux/arm64",
+    expect(machinePicker()).toHaveAttribute("placeholder", "Choose a machine…");
+    expect(await optionNames(user, "Machine")).toEqual([
+      "Name of alpha-worker / Docker applications linux/arm64",
+      "Name of alpha-worker / Simulated applications linux/arm64",
+      "Name of beta-worker / Docker applications linux/arm64",
     ]);
   });
 
@@ -824,7 +972,7 @@ describe("Application deployment dialog", () => {
     expect(dialog.style.zIndex).toBe("calc(var(--layer-modal) + 1)");
   });
 
-  it("orders the advanced steps with Target before Deploy", async () => {
+  it("orders the advanced steps with Machine before Deploy", async () => {
     const user = setupUser();
     render(
       <ApplicationDeployDialog
@@ -839,9 +987,9 @@ describe("Application deployment dialog", () => {
 
     const dialog = screen.getByRole("dialog", { name: "OpenWebUI — Deploy application" });
     await openAdvanced(user, within(dialog));
-    expect(stepLabels()).toEqual(["1. Route", "2. Target", "3. Deploy"]);
-    expect(within(dialog).getByText("Step 2 of 3 — Target")).toBeVisible();
-    expect(within(dialog).getByLabelText("Execution target")).toBeVisible();
+    expect(stepLabels()).toEqual(["1. Route", "2. Machine", "3. Deploy"]);
+    expect(within(dialog).getByText("Step 2 of 3 — Machine")).toBeVisible();
+    expect(within(dialog).getByRole("combobox", { name: "Machine" })).toBeVisible();
     expect(
       within(dialog).queryByRole("textbox", { name: "Deployment name" }),
     ).not.toBeInTheDocument();
@@ -849,10 +997,10 @@ describe("Application deployment dialog", () => {
     await user.click(within(dialog).getByRole("button", { name: "Next" }));
     expect(within(dialog).getByText("Step 3 of 3 — Deploy")).toBeVisible();
     expect(within(dialog).getByRole("textbox", { name: "Deployment name" })).toBeVisible();
-    expect(within(dialog).queryByLabelText("Execution target")).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole("combobox", { name: "Machine" })).not.toBeInTheDocument();
     expect(summaryRows()).toEqual([
       ["Inference route", "None"],
-      ["Target", "local / Docker applications"],
+      ["Machine", "local / Docker applications"],
       ["GPU devices", "none"],
     ]);
   });
@@ -872,16 +1020,20 @@ describe("Application deployment dialog", () => {
     );
 
     await openAdvanced(user);
-    const machineControl = screen.getByLabelText("Execution target");
-    expect(machineControl).toBeRequired();
-    await user.selectOptions(machineControl, "");
-    await user.click(screen.getByRole("button", { name: "Next" }));
+    const machineControl = machinePicker();
+    await user.click(screen.getByRole("button", { name: "Clear Machine" }));
+    const next = screen.getByRole("button", { name: "Next" });
+    expect(next).toBeEnabled();
+    await user.click(next);
 
-    expect(screen.getByText("Step 2 of 3 — Target")).toBeVisible();
-    expect(machineControl).toHaveFocus();
+    expect(screen.getByText("Step 2 of 3 — Machine")).toBeVisible();
+    await waitFor(() => expect(machineControl).toHaveFocus());
     expect(machineControl).toHaveAttribute("aria-invalid", "true");
-    expect(machineControl).toHaveAccessibleDescription("Select an eligible execution target.");
-    await user.selectOptions(machineControl, "local");
+    expect(machineControl).toHaveAccessibleDescription("Choose a machine.");
+    expect(screen.getByRole("button", { name: "Required: Choose a machine." })).toHaveTextContent(
+      "Required",
+    );
+    await pick(user, "Machine", "local");
     expect(machineControl).not.toHaveAttribute("aria-invalid");
 
     await user.click(screen.getByRole("button", { name: "Next" }));
@@ -926,7 +1078,7 @@ describe("Application deployment dialog", () => {
     expect(nameControl).toHaveAccessibleDescription("Deployment name is required.");
   });
 
-  it("flags a cleared execution target on blur", async () => {
+  it("flags a cleared machine on blur", async () => {
     const user = setupUser();
     render(
       <ApplicationDeployDialog
@@ -940,7 +1092,7 @@ describe("Application deployment dialog", () => {
     );
 
     await openAdvanced(user);
-    const machineControl = screen.getByLabelText("Execution target");
+    const machineControl = machinePicker();
     await user.click(machineControl);
     await user.tab();
     await act(async () => {
@@ -948,13 +1100,14 @@ describe("Application deployment dialog", () => {
     });
     expect(machineControl).not.toHaveAttribute("aria-invalid");
 
-    await user.selectOptions(machineControl, "");
+    await user.click(screen.getByRole("button", { name: "Clear Machine" }));
+    machineControl.focus();
     await user.tab();
     await waitFor(() => expect(machineControl).toHaveAttribute("aria-invalid", "true"));
-    expect(machineControl).toHaveAccessibleDescription("Select an eligible execution target.");
+    expect(machineControl).toHaveAccessibleDescription("Choose a machine.");
   });
 
-  it("opens Target and turns on Advanced when Deploy finds no eligible target", async () => {
+  it("opens Machine and turns on Advanced when Deploy finds the machine unavailable", async () => {
     const user = setupUser();
     const onSubmit = vi.fn();
     const view = render(
@@ -979,20 +1132,22 @@ describe("Application deployment dialog", () => {
         executionTargets={[applicationTarget("local", false), applicationTarget("spare")]}
       />,
     );
-    expect(
-      await screen.findByRole("alert", { name: "Deploy execution target status" }),
-    ).toHaveTextContent(
-      "The selected execution target is no longer eligible. Turn on Advanced to select an eligible execution target.",
+    // The summary keeps the chosen machine until Deploy checks it.
+    await waitFor(() =>
+      expect(summaryRows()[0]).toEqual(["Machine", "local / Docker applications"]),
     );
-    await waitFor(() => expect(summaryRows()).toEqual([["Target", "Unavailable"]]));
-    await user.click(screen.getByRole("button", { name: "Deploy" }));
+    const deploy = screen.getByRole("button", { name: "Deploy" });
+    expect(deploy).toBeEnabled();
+    await user.click(deploy);
 
     expect(screen.getByRole("checkbox", { name: "Advanced" })).toBeChecked();
-    expect(screen.getByText("Step 1 of 2 — Target")).toBeVisible();
-    const machineControl = screen.getByLabelText("Execution target");
-    expect(machineControl).toHaveFocus();
-    expect(machineControl).toHaveAccessibleDescription("Select an eligible execution target.");
-    expect(screen.getByText("Advanced on to fix target settings")).toBeInTheDocument();
+    expect(screen.getByText("Step 1 of 2 — Machine")).toBeVisible();
+    const machineControl = machinePicker();
+    await waitFor(() => expect(machineControl).toHaveFocus());
+    expect(machineControl).toHaveAccessibleDescription(
+      "local / Docker applications can no longer take this deployment. Choose another machine.",
+    );
+    expect(screen.getByText("Advanced on to fix machine settings")).toBeInTheDocument();
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
@@ -1011,20 +1166,15 @@ describe("Application deployment dialog", () => {
     );
     const view = render(dialog([machine, applicationTarget("spare")]));
 
-    expect(stepLabels()).toEqual(["1. Route", "2. Target", "3. Deploy"]);
+    expect(stepLabels()).toEqual(["1. Route", "2. Machine", "3. Deploy"]);
     await user.click(screen.getByRole("button", { name: "Next" }));
-    expect(screen.getByLabelText("Execution target")).toHaveValue("local");
+    expect(machinePicker()).toHaveValue("local / Docker applications");
     await user.click(screen.getByRole("button", { name: "Next" }));
     view.rerender(dialog([applicationTarget("local", false), applicationTarget("spare")]));
 
-    expect(
-      await screen.findByRole("alert", { name: "Deploy execution target status" }),
-    ).toHaveTextContent(
-      "The selected execution target is no longer eligible. Return to Target and select an eligible execution target.",
-    );
-    expect(stepLabels()).toEqual(["1. Route", "2. Target", "3. Deploy"]);
+    expect(stepLabels()).toEqual(["1. Route", "2. Machine", "3. Deploy"]);
     await user.click(screen.getByRole("button", { name: "Deploy" }));
-    expect(screen.getByText("Step 2 of 3 — Target")).toBeVisible();
+    expect(screen.getByText("Step 2 of 3 — Machine")).toBeVisible();
     expect(screen.getByRole("checkbox", { name: "Advanced" })).not.toBeChecked();
     expect(onSubmit).not.toHaveBeenCalled();
 
@@ -1047,10 +1197,10 @@ describe("Application deployment dialog", () => {
         routes={[route]}
       />,
     );
-    await user.selectOptions(screen.getByRole("combobox", { name: "Inference route" }), "route-a");
+    await pick(user, "Inference route", "primary");
 
     await openAdvanced(user);
-    await user.selectOptions(screen.getByLabelText("Execution target"), "remote");
+    await pick(user, "Machine", "remote");
     await user.click(screen.getByRole("button", { name: "Next" }));
     const nameControl = screen.getByLabelText("Deployment name");
     await user.clear(nameControl);
@@ -1059,20 +1209,20 @@ describe("Application deployment dialog", () => {
     const summary = screen.getByRole("region", { name: "Summary" });
     expect(summaryRows()).toEqual([
       ["Inference route", "PrimaryAvailable"],
-      ["Target", "remote / Docker applications"],
+      ["Machine", "remote / Docker applications"],
       ["GPU devices", "none"],
     ]);
     expect(within(summary).getByText("Available")).toBeVisible();
     expect(within(summary).queryByText("7")).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Back" }));
-    expect(screen.getByLabelText("Execution target")).toHaveValue("remote");
+    expect(machinePicker()).toHaveValue("remote / Docker applications");
     await user.click(screen.getByRole("button", { name: "Back" }));
     expect(screen.getByText("Step 1 of 3 — Inference route")).toBeVisible();
-    expect(screen.getByRole("combobox", { name: "Inference route" })).toHaveValue("route-a");
+    expect(screen.getByRole("combobox", { name: "Inference route" })).toHaveValue("Primary");
 
     await user.click(screen.getByRole("button", { name: "Next" }));
-    expect(screen.getByLabelText("Execution target")).toHaveValue("remote");
+    expect(machinePicker()).toHaveValue("remote / Docker applications");
     await user.click(screen.getByRole("button", { name: "Next" }));
     expect(screen.getByLabelText("Deployment name")).toHaveValue("Team chat");
   });
@@ -1095,23 +1245,23 @@ describe("Application deployment dialog", () => {
     await openAdvanced(user);
     const progress = screen.getByRole("list", { name: "Deployment progress" });
     expect(within(progress).getByRole("button", { name: "3. Deploy" })).toBeDisabled();
-    await user.selectOptions(screen.getByLabelText("Execution target"), "remote");
+    await pick(user, "Machine", "remote");
     await user.click(screen.getByRole("button", { name: "Next" }));
     expect(screen.getByText("Step 3 of 3 — Deploy")).toBeVisible();
     expect(screen.getByRole("button", { name: "Back" })).not.toHaveAttribute("aria-describedby");
 
-    await user.click(within(progress).getByRole("button", { name: "2. Target" }));
-    expect(screen.getByText("Step 2 of 3 — Target")).toBeVisible();
-    expect(screen.getByLabelText("Execution target")).toHaveValue("remote");
+    await user.click(within(progress).getByRole("button", { name: "2. Machine" }));
+    expect(screen.getByText("Step 2 of 3 — Machine")).toBeVisible();
+    expect(machinePicker()).toHaveValue("remote / Docker applications");
     await user.click(within(progress).getByRole("button", { name: "3. Deploy" }));
     expect(screen.getByText("Step 3 of 3 — Deploy")).toBeVisible();
 
     await user.click(within(progress).getByRole("button", { name: "1. Inference route" }));
     expect(screen.getByText("Step 1 of 3 — Inference route")).toBeVisible();
     await user.click(screen.getByRole("checkbox", { name: "Advanced" }));
-    expect(stepLabels()).toEqual(["1. Route", "2. Target", "3. Deploy"]);
+    expect(stepLabels()).toEqual(["1. Route", "2. Machine", "3. Deploy"]);
     await user.click(screen.getByRole("button", { name: "Next" }));
-    expect(screen.getByLabelText("Execution target")).toHaveValue("remote");
+    expect(machinePicker()).toHaveValue("remote / Docker applications");
   });
 
   it("summarizes an unlinked route input as None", async () => {
@@ -1131,12 +1281,12 @@ describe("Application deployment dialog", () => {
     await openDeploy(user);
     expect(summaryRows()).toEqual([
       ["Inference route", "None"],
-      ["Target", "local / Docker applications"],
+      ["Machine", "local / Docker applications"],
       ["GPU devices", "none"],
     ]);
   });
 
-  it("surfaces execution-target and route invalidation while Deploy is open", async () => {
+  it("keeps Deploy open through machine and route invalidation and sends Deploy to the first error", async () => {
     const user = setupUser();
     const route = servingRoute("route-a", "Primary", 7n);
     const view = render(
@@ -1150,7 +1300,7 @@ describe("Application deployment dialog", () => {
         routes={[route]}
       />,
     );
-    await user.selectOptions(screen.getByRole("combobox", { name: "Inference route" }), "route-a");
+    await pick(user, "Inference route", "primary");
     await openAdvanced(user);
     await user.click(screen.getByRole("button", { name: "Next" }));
 
@@ -1166,19 +1316,23 @@ describe("Application deployment dialog", () => {
       />,
     );
 
-    expect(
-      await screen.findByRole("alert", { name: "Deploy execution target status" }),
-    ).toHaveTextContent(
-      "The selected execution target is no longer eligible. Return to Target and select an eligible execution target.",
-    );
-    expect(screen.queryByRole("alert", { name: "Deploy route status" })).not.toBeInTheDocument();
+    // The summary keeps what was chosen; Deploy goes to the first step with an error.
     await waitFor(() =>
       expect(summaryRows()).toEqual([
         ["Inference route", "PrimaryUnavailable"],
-        ["Target", "Unavailable"],
+        ["Machine", "local / Docker applications"],
+        ["GPU devices", "none"],
       ]),
     );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Deploy" }));
+    expect(screen.getByText("Step 2 of 3 — Machine")).toBeVisible();
+    await waitFor(() => expect(machinePicker()).toHaveFocus());
+    expect(machinePicker()).toHaveAccessibleDescription(
+      "local / Docker applications can no longer take this deployment. Choose another machine.",
+    );
 
+    await user.click(screen.getByRole("button", { name: "Next" }));
     view.rerender(
       <ApplicationDeployDialog
         application={appWithOptionalRoute}
@@ -1191,17 +1345,21 @@ describe("Application deployment dialog", () => {
       />,
     );
 
-    expect(screen.getByRole("alert", { name: "Deploy execution target status" })).toHaveTextContent(
-      "No application execution targets are configured.",
+    expect(screen.getByText("Step 2 of 3 — Machine")).toBeVisible();
+    await user.click(
+      within(screen.getByRole("list", { name: "Deployment progress" })).getByRole("button", {
+        name: "1. Inference route",
+      }),
     );
-    expect(screen.getByRole("alert", { name: "Deploy route status" })).toHaveTextContent(
-      "The selected inference route no longer exists. Select another route or no route. Return to Inference route to change the link.",
-    );
-    expect(summaryRows()[0]).toEqual(["Inference route", "Removed route"]);
-    expect(screen.getByRole("button", { name: "Deploy" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    expect(screen.getByText("Step 1 of 3 — Inference route")).toBeVisible();
+    const routeControl = screen.getByRole("combobox", { name: "Inference route" });
+    await waitFor(() => expect(routeControl).toHaveFocus());
+    expect(routeControl).toHaveAttribute("aria-invalid", "true");
   });
 
   it("offers only the unlinked choice when no route exists", async () => {
+    const user = setupUser();
     render(
       <ApplicationDeployDialog
         application={appWithOptionalRoute}
@@ -1214,13 +1372,12 @@ describe("Application deployment dialog", () => {
     );
     const routeControl = screen.getByRole("combobox", { name: "Inference route" });
 
-    expect(routeControl).not.toBeRequired();
-    expect(routeControl).toHaveAttribute("data-slot", "native-select");
-    expect(
-      within(routeControl)
-        .getAllByRole("option")
-        .map((option) => option.textContent),
-    ).toEqual(["No inference route"]);
+    expect(routeControl).toHaveValue("");
+    expect(routeControl).toHaveAttribute("placeholder", "No inference route");
+    await user.click(screen.getByRole("button", { name: "Show Inference route options" }));
+    expect(screen.queryByRole("option")).not.toBeInTheDocument();
+    expect(await screen.findByText("No options available.")).toBeVisible();
+    await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.getByRole("button", { name: "Next" })).toBeEnabled());
     expect(screen.getByRole("checkbox", { name: "Advanced" })).toBeEnabled();
   });
@@ -1244,13 +1401,13 @@ describe("Application deployment dialog", () => {
     expect(screen.getByRole("textbox", { name: "Deployment name" })).toHaveValue("OpenWebUI");
     await waitFor(() =>
       expect(summaryRows()).toEqual([
-        ["Target", "local / Docker applications"],
+        ["Machine", "local / Docker applications"],
         ["GPU devices", "none"],
       ]),
     );
     expect(screen.queryByText(/Turn on Advanced to choose/)).not.toBeInTheDocument();
     expect(summaryRows()).toEqual([
-      ["Target", "local / Docker applications"],
+      ["Machine", "local / Docker applications"],
       ["GPU devices", "none"],
     ]);
     await user.click(screen.getByRole("button", { name: "Deploy" }));
@@ -1346,7 +1503,7 @@ describe("Application deployment dialog GPU devices", () => {
     renderDialog(target);
 
     expect(await summaryRows()).toEqual([
-      ["Target", "local / Docker applications"],
+      ["Machine", "local / Docker applications"],
       ["GPU devices", "nvidia.com/gpu=0, nvidia.com/gpu=1"],
     ]);
   });
@@ -1355,7 +1512,7 @@ describe("Application deployment dialog GPU devices", () => {
     renderDialog(applicationTarget("local"));
 
     expect(await summaryRows()).toEqual([
-      ["Target", "local / Docker applications"],
+      ["Machine", "local / Docker applications"],
       ["GPU devices", "none"],
     ]);
   });
@@ -1445,7 +1602,7 @@ describe("Application deployment dialog parameters", () => {
     await user.type(workers, "4");
 
     await user.click(screen.getByRole("checkbox", { name: "Advanced" }));
-    expect(stepLabels()).toEqual(["1. Target", "2. Settings", "3. Advanced", "4. Deploy"]);
+    expect(stepLabels()).toEqual(["1. Machine", "2. Settings", "3. Advanced", "4. Deploy"]);
     expect(screen.getByText("Step 2 of 4 — Settings")).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Next" }));
     expect(screen.getByText("Step 3 of 4 — Advanced")).toBeVisible();
@@ -1460,7 +1617,7 @@ describe("Application deployment dialog parameters", () => {
     await user.selectOptions(vramMode, "highvram");
     await user.click(screen.getByRole("button", { name: "Next" }));
     expect(summaryRows()).toEqual([
-      ["Target", "local / Docker applications"],
+      ["Machine", "local / Docker applications"],
       ["GPU devices", "none"],
       ["VRAM mode", "highvram"],
       ["Workers", "4"],
@@ -1496,7 +1653,7 @@ describe("Application deployment dialog parameters", () => {
     expect(screen.queryByRole("combobox", { name: "VRAM mode" })).toBeNull();
 
     await user.click(screen.getByRole("checkbox", { name: "Advanced" }));
-    expect(stepLabels()).toEqual(["1. Target", "2. Advanced", "3. Deploy"]);
+    expect(stepLabels()).toEqual(["1. Machine", "2. Advanced", "3. Deploy"]);
     expect(screen.getByText("Step 3 of 3 — Deploy")).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Back" }));
     expect(screen.getByText("Step 2 of 3 — Advanced")).toBeVisible();
@@ -1530,7 +1687,7 @@ describe("Application deployment dialog parameters", () => {
 
     expectDeployOnly();
     await waitFor(() =>
-      expect(summaryRows()[0]).toEqual(["Target", "local / Docker applications"]),
+      expect(summaryRows()[0]).toEqual(["Machine", "local / Docker applications"]),
     );
     await user.click(screen.getByRole("button", { name: "Deploy" }));
 
@@ -1709,7 +1866,7 @@ describe("Application deployment dialog parameters", () => {
 
       await user.click(screen.getByRole("button", { name: "Next" }));
       expect(summaryRows()).toEqual([
-        ["Target", "local / Docker applications"],
+        ["Machine", "local / Docker applications"],
         ["GPU devices", "none"],
       ]);
       await user.click(screen.getByRole("button", { name: "Deploy" }));
@@ -1740,7 +1897,7 @@ describe("Application deployment dialog parameters", () => {
       await user.click(screen.getByRole("button", { name: "Next" }));
       expect(screen.getByText("Step 2 of 2 — Deploy")).toBeVisible();
       expect(summaryRows()).toEqual([
-        ["Target", "local / Docker applications"],
+        ["Machine", "local / Docker applications"],
         ["GPU devices", "none"],
       ]);
       await user.click(screen.getByRole("button", { name: "Back" }));
@@ -1757,7 +1914,7 @@ describe("Application deployment dialog parameters", () => {
       await user.type(password, "typed-password-1");
       await user.click(screen.getByRole("button", { name: "Next" }));
       expect(summaryRows()).toEqual([
-        ["Target", "local / Docker applications"],
+        ["Machine", "local / Docker applications"],
         ["GPU devices", "none"],
         ["Require login", "Enabled"],
         ["Admin password", "typed-password-1"],
@@ -1832,7 +1989,7 @@ describe("Application deployment dialog storage choices", () => {
     // Basic mode has no Advanced step, so no select.
     expect(screen.queryByRole("combobox", { name: "Model library" })).toBeNull();
     await user.click(screen.getByRole("checkbox", { name: "Advanced" }));
-    expect(stepLabels()).toEqual(["1. Target", "2. Advanced", "3. Deploy"]);
+    expect(stepLabels()).toEqual(["1. Machine", "2. Advanced", "3. Deploy"]);
     await user.click(screen.getByRole("button", { name: "Back" }));
 
     const models = screen.getByRole("combobox", { name: "Model library" });
@@ -1859,7 +2016,7 @@ describe("Application deployment dialog storage choices", () => {
     // The default pick is not sent and not summarized.
     await user.click(screen.getByRole("button", { name: "Next" }));
     expect(summaryRows()).toEqual([
-      ["Target", "local / Docker applications"],
+      ["Machine", "local / Docker applications"],
       ["GPU devices", "none"],
     ]);
     await user.click(screen.getByRole("button", { name: "Deploy" }));
@@ -1881,7 +2038,7 @@ describe("Application deployment dialog storage choices", () => {
     );
     await user.click(screen.getByRole("button", { name: "Next" }));
     expect(summaryRows()).toEqual([
-      ["Target", "local / Docker applications"],
+      ["Machine", "local / Docker applications"],
       ["GPU devices", "none"],
       ["Model library", "This deployment"],
     ]);

@@ -49,7 +49,6 @@ export interface Decisions {
   /** Sends the draft's request to the route, replacing the last Ask. */
   ask: () => void;
   /** Sends the last Ask's request again. */
-  retry: () => void;
   /** Drops the last Ask, stopping it when in flight. */
   clear: () => void;
   /** The named question sets saved in the browser, as last read. */
@@ -189,10 +188,6 @@ export function useDecisions(
     if (!("problem" in request)) void send(request);
   }, [send]);
 
-  const retry = useCallback(() => {
-    if (run) void send(run.request);
-  }, [run, send]);
-
   const refreshSets = useCallback(() => setSets(store.readSets()), [store]);
 
   const saveSet = useCallback(
@@ -238,7 +233,6 @@ export function useDecisions(
       loadSet,
       problem,
       refreshSets,
-      retry,
       run,
       saveSet,
       sets,
@@ -256,7 +250,6 @@ export function useDecisions(
       loadSet,
       problem,
       refreshSets,
-      retry,
       run,
       saveSet,
       sets,

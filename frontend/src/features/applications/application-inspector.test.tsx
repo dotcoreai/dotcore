@@ -5,6 +5,7 @@ import { createRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { DeploymentLogOperations } from "@/api/deployment-log-client";
+import type { InspectorActionError } from "@/components/inspector-actions/inspector-actions";
 import {
   ApplicationDeploymentDesiredState,
   ApplicationDeploymentSchema,
@@ -1207,6 +1208,69 @@ describe("Application deployment dialog", () => {
     expect(onPause).toHaveBeenCalledOnce();
     expect(onResume).not.toHaveBeenCalled();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("shows a failed Pause on the more-actions button and a failed Resume on Resume, with no notice", async () => {
+    const user = setupUser();
+    const deployment = (
+      desiredState: ApplicationDeploymentDesiredState,
+      lifecycleState: ApplicationLifecycleState,
+    ) =>
+      create(ApplicationDeploymentSchema, {
+        applicationDeploymentId: "deployment-1",
+        applicationDeploymentName: "open-webui-1",
+        desiredState,
+        snapshot: resolvedSnapshot(application),
+        state: create(ApplicationDeploymentStateSchema, {
+          lifecycleState,
+          readinessState: ApplicationReadinessState.READY,
+        }),
+      });
+    const view = (target: ReturnType<typeof deployment>, error?: InspectorActionError) => (
+      <DeploymentApplicationInspector
+        deployment={target}
+        error={error}
+        onOpenChange={vi.fn()}
+        onPause={vi.fn()}
+        onRemove={vi.fn()}
+        onResume={vi.fn()}
+        open
+        openerRef={createRef<HTMLElement>()}
+        pending={false}
+      />
+    );
+    const present = deployment(
+      ApplicationDeploymentDesiredState.PRESENT,
+      ApplicationLifecycleState.READY,
+    );
+    const { rerender } = render(view(present));
+
+    await chooseMoreAction(user, "Pause");
+    rerender(
+      view(present, { action: "Pause", message: "Pause was rejected (FailedPrecondition): busy." }),
+    );
+    expect(screen.getByRole("button", { name: "More actions" })).toHaveAccessibleDescription(
+      "Pause was rejected (FailedPrecondition): busy.",
+    );
+    expect(screen.getByRole("button", { name: "Edit" })).not.toHaveAttribute("data-error");
+    expect(document.querySelector('[data-slot="notice"]')).toBeNull();
+
+    const paused = deployment(
+      ApplicationDeploymentDesiredState.PAUSED,
+      ApplicationLifecycleState.PAUSED,
+    );
+    rerender(view(paused));
+    await user.click(screen.getByRole("button", { name: "Resume" }));
+    rerender(
+      view(paused, {
+        action: "Resume",
+        message: "Resume was rejected (FailedPrecondition): no memory.",
+      }),
+    );
+    expect(screen.getByRole("button", { name: "Resume" })).toHaveAccessibleDescription(
+      "Resume was rejected (FailedPrecondition): no memory.",
+    );
+    expect(screen.getByRole("button", { name: "More actions" })).not.toHaveAttribute("data-error");
   });
 
   it.each([

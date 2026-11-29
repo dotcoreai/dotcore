@@ -251,7 +251,8 @@ describe("ModelDeployDialog Settings step", () => {
       const total = screen.getByRole("textbox", { name: "Total context" });
       const perRequest = screen.getByRole("textbox", { name: "Context per request" });
       const parallel = screen.getByRole("textbox", { name: "Parallel requests" });
-      expect(total).toHaveClass("italic");
+      expect(total).toHaveClass("text-muted-foreground");
+      expect(total).not.toHaveClass("italic");
 
       // A typed context per request moves the total.
       await user.clear(perRequest);
@@ -266,7 +267,7 @@ describe("ModelDeployDialog Settings step", () => {
       // An edited total stays put and unlinks.
       await user.click(preset("32k"));
       expect(followToggle()).toHaveAttribute("aria-pressed", "false");
-      expect(total).not.toHaveClass("italic");
+      expect(total).not.toHaveClass("text-muted-foreground");
       await user.clear(parallel);
       await user.type(parallel, "4");
       await user.tab();
@@ -383,9 +384,10 @@ describe("ModelDeployDialog Settings step", () => {
 
     // A warning never stops the step, and the review step lists it.
     await goToStep(user, "Review & deploy");
-    expect(screen.getByRole("note")).toHaveTextContent(
-      /^Total context \(128k\) is below the 256k /,
-    );
+    const summary = screen.getByRole("region", { name: "Summary" });
+    expect(
+      within(summary).getByRole("button", { name: /: Total context \(128k\) is below the 256k / }),
+    ).toBeVisible();
     await user.click(screen.getByRole("button", { name: /^\d\. Context$/ }));
 
     // Requests that move to host memory need no message.
@@ -745,9 +747,7 @@ describe("ModelDeployDialog Advanced step", () => {
     );
     // Its field has focus, so its tag opens the sentence.
     expect(fieldError(error)).toBeInTheDocument();
-    expect(await screen.findByRole("dialog", { name: /^Invalid value: / })).toHaveTextContent(
-      error,
-    );
+    expect(await screen.findByRole("dialog", { name: /^Not whole: / })).toHaveTextContent(error);
     expect(onSubmit).not.toHaveBeenCalled();
   });
 

@@ -32,6 +32,7 @@ import type {
 } from "@/gen/dotcore/catalog/v1/model_pb";
 import { ParameterVisibility } from "@/gen/dotcore/catalog/v1/parameter_pb";
 import type { DirtyFields } from "@/hooks/use-dirty-fields";
+import type { FieldMessage } from "@/lib/field-message";
 import type { FieldErrors } from "@/lib/form-validation";
 
 import type { ModelDeployField } from "./model-deploy-launch";
@@ -61,7 +62,7 @@ export function useModelDeployOptions({
   model: Model;
   profile?: ModelProfile;
   selection: ProfileSelection;
-  setFieldError: (field: string, error: string | undefined) => void;
+  setFieldError: (field: string, error: FieldMessage | undefined) => void;
 }) {
   const [storedSpeculativeChoice, setSpeculativeChoice] = useState<SpeculativeChoice>(
     selection.values.speculativeChoice,
@@ -154,7 +155,7 @@ export function useModelDeployOptions({
     /** The controls Performance & memory shows. */
     advancedControls: controlsAt(ParameterVisibility.ADVANCED),
     /** The errors of the controls shown at a visibility. */
-    errorsAt: (visibility: ParameterVisibility): [string, string | undefined][] =>
+    errorsAt: (visibility: ParameterVisibility): [string, FieldMessage | undefined][] =>
       visibilities.speculative === visibility ? [["speculativeCount", speculativeError()]] : [],
     /** Whether any option differs from the profile's, which a profile change resets. */
     changed: changes.length > 0,

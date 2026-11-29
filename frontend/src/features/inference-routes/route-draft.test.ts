@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 
+import { fieldError } from "@/lib/field-message";
+
 import {
   MAX_GROUP_MEMBERS,
   MAX_ROUTE_GROUPS,
@@ -15,6 +17,8 @@ function editor(name: string, groups: string[][]): RouteEditorState {
 }
 
 const label = (id: string) => `Label ${id}`;
+const invalidName =
+  "Use lowercase letters, digits, dashes, and periods, starting with a letter, up to 63 characters.";
 
 describe("route editor validation", () => {
   it("accepts a valid draft", () => {
@@ -28,28 +32,13 @@ describe("route editor validation", () => {
   });
 
   it.each([
-    ["", "Route name is required."],
-    [
-      "Chat",
-      "Use lowercase letters, digits, dashes, and periods, starting with a letter, up to 63 characters.",
-    ],
-    [
-      "chat route",
-      "Use lowercase letters, digits, dashes, and periods, starting with a letter, up to 63 characters.",
-    ],
-    [
-      "-chat",
-      "Use lowercase letters, digits, dashes, and periods, starting with a letter, up to 63 characters.",
-    ],
-    [
-      `a${"b".repeat(63)}`,
-      "Use lowercase letters, digits, dashes, and periods, starting with a letter, up to 63 characters.",
-    ],
-    [
-      "chat_2",
-      "Use lowercase letters, digits, dashes, and periods, starting with a letter, up to 63 characters.",
-    ],
-    ["taken", "A route named taken already exists."],
+    ["", fieldError("Required", "Route name is required.")],
+    ["Chat", fieldError("Invalid name", invalidName)],
+    ["chat route", fieldError("Invalid name", invalidName)],
+    ["-chat", fieldError("Invalid name", invalidName)],
+    [`a${"b".repeat(63)}`, fieldError("Invalid name", invalidName)],
+    ["chat_2", fieldError("Invalid name", invalidName)],
+    ["taken", fieldError("Name taken", "A route named taken already exists.")],
   ])("rejects the name %j", (name, message) => {
     expect(validateRouteEditor(editor(name, [["a"]]), new Set(["taken"]), label)).toEqual(
       new Map([["name", message]]),
@@ -64,11 +53,11 @@ describe("route editor validation", () => {
 
   it("rejects no groups and more than eight groups", () => {
     expect(validateRouteEditor(editor("chat", []), new Set(), label)).toEqual(
-      new Map([["groups", "Routes have one to 8 groups."]]),
+      new Map([["groups", fieldError("Required", "Routes have one to 8 groups.")]]),
     );
     const nine = Array.from({ length: MAX_ROUTE_GROUPS + 1 }, (_, index) => [`d${index}`]);
-    expect(validateRouteEditor(editor("chat", nine), new Set(), label).get("groups")).toBe(
-      "Routes have one to 8 groups.",
+    expect(validateRouteEditor(editor("chat", nine), new Set(), label).get("groups")).toEqual(
+      fieldError("Too many groups", "Routes have one to 8 groups."),
     );
   });
 
@@ -76,8 +65,8 @@ describe("route editor validation", () => {
     const tooMany = Array.from({ length: MAX_GROUP_MEMBERS + 1 }, (_, index) => `m${index}`);
     expect(validateRouteEditor(editor("chat", [["a"], [], tooMany]), new Set(), label)).toEqual(
       new Map([
-        ["group-1-deployment", "Choose one to 32 deployments."],
-        ["group-2-deployment", "Choose one to 32 deployments."],
+        ["group-1-deployment", fieldError("Required", "Choose one to 32 deployments.")],
+        ["group-2-deployment", fieldError("Too many", "Choose one to 32 deployments.")],
       ]),
     );
   });
@@ -92,7 +81,11 @@ describe("route editor validation", () => {
         new Set(),
         label,
       ),
-    ).toEqual(new Map([["group-1-deployment", "Label b is already in another group."]]));
+    ).toEqual(
+      new Map([
+        ["group-1-deployment", fieldError("Already used", "Label b is already in another group.")],
+      ]),
+    );
   });
 
   it("orders errors as the form lays out its fields", () => {

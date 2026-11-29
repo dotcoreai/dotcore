@@ -1,4 +1,6 @@
-export type FieldErrors = ReadonlyMap<string, string>;
+import type { FieldMessage } from "@/lib/field-message";
+
+export type FieldErrors = ReadonlyMap<string, FieldMessage>;
 export type FieldControls = ReadonlyMap<string, HTMLElement | null | undefined>;
 
 /**
@@ -7,9 +9,9 @@ export type FieldControls = ReadonlyMap<string, HTMLElement | null | undefined>;
  * only fields that apply to the submitted form state.
  */
 export function toFieldErrors(
-  entries: Iterable<readonly [string, string | undefined]>,
+  entries: Iterable<readonly [string, FieldMessage | undefined]>,
 ): FieldErrors {
-  const errors = new Map<string, string>();
+  const errors = new Map<string, FieldMessage>();
 
   for (const [field, message] of entries) {
     if (message) errors.set(field, message);
@@ -19,17 +21,18 @@ export function toFieldErrors(
 }
 
 /**
- * Moves focus to the first invalid registered field, preserving validation declaration order, and
- * reports whether one took focus. Form-local callers invoke this after storing errors; transport
- * and backend errors do not use it.
+ * Moves focus to the first invalid registered field that can take it, preserving validation
+ * declaration order, and reports whether one did. Form-local callers invoke this after storing
+ * errors; transport and backend errors do not use it.
  */
 export function focusFirstInvalidField(errors: FieldErrors, controls: FieldControls): boolean {
   for (const field of errors.keys()) {
     const control = controls.get(field);
-    if (control) {
-      control.focus();
-      return true;
-    }
+    if (!control) continue;
+
+    control.focus();
+    // A disabled or hidden control ignores focus.
+    if (control.ownerDocument.activeElement === control) return true;
   }
   return false;
 }
@@ -38,7 +41,7 @@ export function focusFirstInvalidField(errors: FieldErrors, controls: FieldContr
 export function withFieldError(
   errors: FieldErrors,
   field: string,
-  error: string | undefined,
+  error: FieldMessage | undefined,
 ): FieldErrors {
   const next = new Map(errors);
   if (error) next.set(field, error);

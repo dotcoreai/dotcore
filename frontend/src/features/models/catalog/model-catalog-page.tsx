@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
 import { PageActions, PageHeader, PageHeaderHeading } from "@/components/ui/page-header";
 import { CatalogSectionIcon } from "@/components/ui/section-icons";
+import { Status } from "@/components/ui/status";
 import { modelDeploymentPresentationName } from "@/domain/model-projection";
 import { ModelDeployDialog } from "@/features/models/deploy/model-deploy-dialog";
 import { CatalogModelInspector } from "@/features/models/inspector/catalog-model-inspector";
@@ -204,16 +205,12 @@ export function ModelCatalogPage() {
           ) : null}
         </PageHeader>
 
-        {loadingFeedbackVisible && !pollingError ? (
-          <p className="text-sm text-muted-foreground" role="status">
-            Loading models…
-          </p>
-        ) : null}
+        {loadingFeedbackVisible && !pollingError ? <Status>Loading models…</Status> : null}
 
         {pollingError ? (
-          <p className="text-sm text-destructive" role="alert">
+          <Notice role="alert" tone="destructive">
             {pollingError}
-          </p>
+          </Notice>
         ) : null}
 
         {snapshot && !loadingFeedbackVisible ? (
@@ -227,19 +224,14 @@ export function ModelCatalogPage() {
                 ui={catalogUi}
                 view={view.state}
               />
-              {catalog.runsOnNotice ? (
-                <p className="text-xs text-muted-foreground" role="status">
-                  {catalog.runsOnNotice}
-                </p>
-              ) : null}
-              {catalog.sizingNotice ? (
-                <p className="text-xs text-muted-foreground" role="status">
-                  {catalog.sizingNotice}
-                </p>
-              ) : null}
               <DataTable
                 empty={noneRunEmpty}
-                footnote={catalog.hiddenNote}
+                // The notes share the table's count line, which is already there.
+                footnote={
+                  [catalog.hiddenNote, catalog.runsOnNotice, catalog.sizingNotice]
+                    .filter(Boolean)
+                    .join(" · ") || undefined
+                }
                 onOpenChild={({ row }, profile, opener) =>
                   select(
                     { kind: "catalog-profile", modelId: row.modelId, profileId: profile.profileId },
@@ -277,7 +269,6 @@ export function ModelCatalogPage() {
               selectedModel.modelId,
               snapshot?.runningModels ?? [],
             )}
-            error={selectionError}
             executionTargets={catalog.siteTargets}
             memoryPending={panel.panelMemoryPending}
             model={selectedModel}

@@ -516,7 +516,7 @@ describe("ApplicationsPage", () => {
 
   it.each([
     ["Pause", Code.FailedPrecondition, "pause was rejected", "Pause was rejected"],
-    ["Resume", Code.Unavailable, "resume write is uncertain", "Resume outcome is uncertain"],
+    ["Resume", Code.Unavailable, "resume write is uncertain", "Resume may not have completed"],
   ])("reports exact accessible %s errors", async (action, code, detail, message) => {
     const user = setupUser();
     const application = app(`${action.toLowerCase()}-error-app`, `${action} Error App`);
@@ -551,8 +551,8 @@ describe("ApplicationsPage", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       action === "Pause"
-        ? `${message} (${Code[code]}): ${detail}. Check the request and service logs.`
-        : `${message} (${Code[code]}): ${detail}. Check the Installed section and service logs before retrying.`,
+        ? `${message}: ${detail}.`
+        : `${message}: ${detail}. Check the Installed section and service logs before retrying.`,
     );
   });
 
@@ -606,13 +606,10 @@ describe("ApplicationsPage", () => {
   });
 
   it.each([
-    [
-      Code.FailedPrecondition,
-      "Teardown was rejected (FailedPrecondition): controller failed. Check the request and service logs.",
-    ],
+    [Code.FailedPrecondition, "Teardown was rejected: controller failed."],
     [
       Code.Unavailable,
-      "Teardown outcome is uncertain (Unavailable): controller failed. Check the Installed section and service logs before retrying.",
+      "Teardown may not have completed: controller failed. Check the Installed section and service logs before retrying.",
     ],
   ])(
     "distinguishes removal failure code %s and keeps the listed deployment",
@@ -1042,9 +1039,12 @@ describe("ApplicationsPage", () => {
     );
     await act(() => watch.tick());
 
-    expect(screen.getByRole("alert", { name: "Installed status" })).toHaveTextContent(
-      "Installed deployments are unavailable",
-    );
+    expect(
+      screen.getByRole("button", {
+        name: "Out of date: Installed deployments are unavailable. Last successful Installed data remains visible.",
+      }),
+    ).toBeVisible();
+    expect(screen.queryByRole("alert", { name: "Installed status" })).not.toBeInTheDocument();
     expect(screen.getByRole("row", { name: "Retry Application" })).toBeVisible();
   });
 
@@ -1111,8 +1111,8 @@ describe("ApplicationsPage", () => {
       initialEntry: "/apps?panel=apps%2Fdeployment%3Adeployment-1",
     });
 
-    expect(await screen.findByRole("alert", { name: "Installed status" })).toHaveTextContent(
-      "Installed deployments are unavailable",
+    expect((await screen.findByRole("alert", { name: "Installed status" })).textContent).toBe(
+      "Installed deployments are unavailable.",
     );
     expect(currentLocation(router)).toBe("/apps?panel=apps%2Fdeployment%3Adeployment-1");
   });
@@ -1196,7 +1196,7 @@ describe("ApplicationsPage", () => {
     renderAppsSection({ client });
     await user.click(await screen.findByRole("row", { name: "Editable App" }));
     await user.click(screen.getByRole("button", { name: "Edit" }));
-    const nameInput = screen.getByRole("textbox", { name: "Name" });
+    const nameInput = screen.getByRole("textbox", { name: "Deployment name" });
     await user.clear(nameInput);
     await user.type(nameInput, "  Renamed App  ");
     await user.click(screen.getByRole("button", { name: "Save" }));
@@ -1240,7 +1240,7 @@ describe("ApplicationsPage", () => {
     renderAppsSection({ client });
     await user.click(await screen.findByRole("row", { name: "Editable App" }));
     await user.click(screen.getByRole("button", { name: "Edit" }));
-    const nameInput = screen.getByRole("textbox", { name: "Name" });
+    const nameInput = screen.getByRole("textbox", { name: "Deployment name" });
     await user.clear(nameInput);
     await user.type(nameInput, "Renamed App");
     await user.click(screen.getByRole("button", { name: "Save" }));
@@ -1273,12 +1273,14 @@ describe("ApplicationsPage", () => {
     const editor = screen.getByRole("complementary", { name: "Editable App · Edit" });
     expectResourceMarker(inspectorTitle(editor), "application-deployment-1");
     expect(editor).toHaveTextContent("application-deployment-1");
-    expect(within(editor).getByRole("textbox", { name: "Name" })).toHaveAttribute(
+    expect(within(editor).getByRole("textbox", { name: "Deployment name" })).toHaveAttribute(
       "id",
       "deployment-name",
     );
-    expect(within(editor).getAllByText("Name", { exact: true })).toHaveLength(1);
-    expect(within(editor).queryByRole("heading", { name: "Name" })).not.toBeInTheDocument();
+    expect(within(editor).getAllByText("Deployment name", { exact: true })).toHaveLength(1);
+    expect(
+      within(editor).queryByRole("heading", { name: "Deployment name" }),
+    ).not.toBeInTheDocument();
     expect(within(editor).getByRole("button", { name: "Save" })).toBeEnabled();
     expect(within(editor).queryByRole("button", { name: "Save name" })).not.toBeInTheDocument();
     expect(within(editor).getByRole("button", { name: "Back to Editable App" })).toBeVisible();

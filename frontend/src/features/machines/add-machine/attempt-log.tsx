@@ -1,6 +1,7 @@
 import { timestampDate } from "@bufbuild/protobuf/wkt";
-import { LoaderCircle, X } from "lucide-react";
+import { X } from "lucide-react";
 
+import { Status } from "@/components/ui/status";
 import type { JoinAttemptOutcome } from "@/gen/dotcore/site/v1/membership_pb";
 
 import { formatTime } from "./join-format";
@@ -37,13 +38,9 @@ export function AttemptLog({
           ))}
         </ul>
       ) : null}
-      <p className="flex items-center gap-2 text-muted-foreground" role="status">
-        <LoaderCircle
-          aria-hidden="true"
-          className="size-4 animate-spin motion-reduce:animate-none"
-        />
+      <Status>
         {attempts.length > 0 ? "Waiting for the next try" : "Waiting for the machine…"}
-      </p>
+      </Status>
     </div>
   );
 }

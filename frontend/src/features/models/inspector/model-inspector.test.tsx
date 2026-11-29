@@ -4,6 +4,7 @@ import { createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { DeploymentLogOperations } from "@/api/deployment-log-client";
+import type { InspectorActionError } from "@/components/inspector-actions/inspector-actions";
 import { ChatOpenerContext } from "@/features/chat/chat-opener";
 import {
   kvOffloadReleases,
@@ -923,6 +924,79 @@ describe("model inspectors", () => {
     expect(screen.getByRole("button", { name: "Resume" })).toHaveClass("bg-primary");
   });
 
+  it("shows a failed action's sentence on the button that started it, never as a notice", async () => {
+    const user = setupUser();
+    const paused = create(ModelDeploymentSchema, {
+      desiredState: ModelDeploymentDesiredState.PAUSED,
+      intent: readyDeployment.intent,
+      modelDeploymentId: readyDeployment.modelDeploymentId,
+      snapshot: readyDeployment.snapshot,
+      state: { status: ModelDeploymentStatus.PAUSED },
+    });
+    const view = (error?: InspectorActionError) => (
+      <DeploymentModelInspector
+        deployment={paused}
+        error={error}
+        onOpenChange={vi.fn()}
+        onResume={vi.fn()}
+        onUnload={vi.fn()}
+        open
+        openerRef={createRef<HTMLElement>()}
+        pending={false}
+      />
+    );
+    const { container, rerender } = render(view());
+    const resume = screen.getByRole("button", { name: "Resume" });
+    expect(resume).not.toHaveAttribute("data-error");
+
+    await user.click(resume);
+    rerender(
+      view({ action: "Resume", message: "Resume was rejected (FailedPrecondition): no memory." }),
+    );
+
+    expect(screen.getByRole("button", { name: "Resume" })).toHaveAccessibleDescription(
+      "Resume was rejected (FailedPrecondition): no memory.",
+    );
+    expect(screen.getByRole("button", { name: "More actions" })).not.toHaveAttribute("data-error");
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(container.ownerDocument.querySelector('[data-slot="notice"]')).toBeNull();
+
+    // A menu action's failure shows on the menu button and on its item.
+    rerender(view({ action: "Edit", message: "Update metadata was rejected: name taken." }));
+    expect(screen.getByRole("button", { name: "More actions" })).toHaveAccessibleDescription(
+      "Update metadata was rejected: name taken.",
+    );
+    expect(screen.getByRole("button", { name: "Resume" })).not.toHaveAttribute("data-error");
+    await user.click(screen.getByRole("button", { name: "More actions" }));
+    const edit = await screen.findByRole("menuitem", { name: "Edit" });
+    expect(edit).toHaveAttribute("data-error");
+    expect(edit).toHaveAccessibleDescription("Update metadata was rejected: name taken.");
+    expect(screen.getByRole("menuitem", { name: "Teardown…" })).not.toHaveAttribute("data-error");
+  });
+
+  it("keeps a failed Resume on the menu button once Resume is no longer offered", () => {
+    const present = create(ModelDeploymentSchema, {
+      ...readyDeployment,
+      desiredState: ModelDeploymentDesiredState.PRESENT,
+    });
+    render(
+      <DeploymentModelInspector
+        deployment={present}
+        error={{ action: "Resume", message: "Resume may not have completed: timed out." }}
+        onOpenChange={vi.fn()}
+        onUnload={vi.fn()}
+        open
+        openerRef={createRef<HTMLElement>()}
+        pending={false}
+      />,
+    );
+
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+    expect(screen.getByRole("button", { name: "More actions" })).toHaveAccessibleDescription(
+      "Resume may not have completed: timed out.",
+    );
+  });
+
   it("makes Chat primary for a present deployment and opens the chat on its route", async () => {
     const user = setupUser();
     const openChat = vi.fn();
@@ -963,7 +1037,7 @@ describe("model inspectors", () => {
     const { rerender } = render(
       <DeploymentModelInspector
         deployment={deployment}
-        error="Pause failed."
+        error={{ action: "Pause", message: "Pause failed." }}
         onOpenChange={vi.fn()}
         onUnload={onUnload}
         open
@@ -1003,8 +1077,7 @@ describe("model inspectors", () => {
     rerender(
       <DeploymentModelInspector
         deployment={deployment}
-        error={dependencyError}
-        teardownError={dependencyError}
+        error={{ action: "Teardown", message: dependencyError }}
         onOpenChange={vi.fn()}
         onUnload={onUnload}
         open
@@ -1015,17 +1088,23 @@ describe("model inspectors", () => {
     const failedConfirmation = screen.getByRole("dialog", { name: "Teardown Test Model?" });
     expect(within(failedConfirmation).getByRole("alert")).toHaveTextContent(dependencyError);
     expect(screen.getAllByText(dependencyError)).toHaveLength(1);
-    expect(within(failedConfirmation).getByRole("button", { name: "Try again" })).toBeEnabled();
+    expect(within(failedConfirmation).getByRole("button", { name: "Teardown" })).toBeEnabled();
+    expect(
+      within(failedConfirmation).getByRole("button", { name: "Teardown" }),
+    ).toHaveAccessibleDescription(dependencyError);
+    expect(failedConfirmation.querySelector('[data-slot="notice"]')).toBeNull();
 
     await user.click(within(failedConfirmation).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog", { name: "Teardown Test Model?" })).not.toBeInTheDocument();
-    expect(screen.getByRole("alert")).toHaveTextContent(dependencyError);
+    expect(screen.getByRole("button", { name: "More actions" })).toHaveAccessibleDescription(
+      dependencyError,
+    );
     await waitFor(() => expect(screen.getByRole("button", { name: "More actions" })).toHaveFocus());
 
     await chooseMoreAction(user, "Teardown…");
     await user.click(
       within(screen.getByRole("dialog", { name: "Teardown Test Model?" })).getByRole("button", {
-        name: "Try again",
+        name: "Teardown",
       }),
     );
     await waitFor(() =>
@@ -1081,6 +1160,35 @@ describe("model inspectors", () => {
 
     expect(screen.getByRole("button", { name: "Back to model deployment" })).toBeVisible();
     expect(screen.getByRole("heading", { name: /Configuration/ })).toBeVisible();
+  });
+
+  it("shows a failed deploy on the Deploy button, not as a notice", () => {
+    render(
+      <CatalogModelInspector
+        error="Deploy was rejected (InvalidArgument): no machine."
+        memoryPending={false}
+        model={model}
+        onDeploy={vi.fn()}
+        onOpenChange={vi.fn()}
+        open
+        openerRef={createRef<HTMLElement>()}
+        pending={false}
+        row={
+          projectModelRows({
+            deployments: [],
+            engineReleases: [],
+            hardwareClasses: [],
+            estimates: new Map(),
+            models: [model],
+          })[0]
+        }
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "Deploy" })).toHaveAccessibleDescription(
+      "Deploy was rejected (InvalidArgument): no machine.",
+    );
+    expect(document.querySelector('[data-slot="notice"]')).toBeNull();
   });
 
   it("marks the catalog model title with its color and a local deployment title with its own", () => {

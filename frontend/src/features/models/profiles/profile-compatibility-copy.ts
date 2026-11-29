@@ -102,7 +102,7 @@ export function compatibilityAdvisoryText(
         : "System memory is below this profile's minimum";
     }
     case LocalModelDeploymentAdvisory.HOST_KV_OFFLOAD_SHARES_MEMORY:
-      return "KV cache offload adds no capacity on this target";
+      return "KV cache offload adds no capacity on this machine";
     default:
       return undefined;
   }
