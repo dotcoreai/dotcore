@@ -4,6 +4,7 @@ package dotcore.telemetry.v1;
 
 import "dotcore/catalog/v1/model.proto";
 import "dotcore/catalog/v1/parameter.proto";
+import "dotcore/model/v1/deployment.proto";
 import "dotcore/observation/v1/observation.proto";
 import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
@@ -92,6 +93,9 @@ message WorkloadResourceInputs {
   // Complete resolved option values.
   repeated dotcore.catalog.v1.ModelOptionValues option_values = 10;
 
+  // How the launch sized its memory; a record without one was sized by context.
+  dotcore.model.v1.DeploymentMemoryMode memory_mode = 13;
+
   // Custom launch argument tokens in launch order; values of recognized sensitive flags are masked.
   repeated string custom_argument_tokens = 12;
 }
@@ -146,6 +150,9 @@ message WorkloadResourceObservation {
 
   // Accelerator memory attributed to the workload across all devices.
   uint64 attributed_memory_bytes = 3;
+
+  // Context the engine started with, reported or filled; absent when none was read.
+  dotcore.model.v1.StartedContext started_context = 5;
 
   // Engine-specific facts extracted from the workload's startup output.
   oneof engine_facts {

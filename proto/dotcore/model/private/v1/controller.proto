@@ -89,6 +89,9 @@ message ModelDeploymentStatus {
   // Ordered start steps and the current one; present only while the lifecycle is Downloading or
   // Loading.
   dotcore.model.v1.ModelDeploymentSteps steps = 17;
+
+  // Context the engine started with, reported or filled; only with a Ready binding that read one.
+  dotcore.model.v1.StartedContext started_context = 18;
 }
 
 // Node-retained proof that withdrawn intent has no remaining realization. Its identity is

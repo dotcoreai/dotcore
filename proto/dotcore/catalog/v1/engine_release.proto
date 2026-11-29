@@ -71,6 +71,9 @@ message EngineParameterSchema {
 
   // How the engine uses its total context; every release declares it.
   ContextBehavior context_behavior = 4;
+
+  // Memory parameters the engine sets itself when it sizes its own memory, so those launches leave them unset.
+  repeated string engine_sized_parameter_ids = 5;
 }
 
 // How an engine release uses total context, as closed answers rather than engine rules. The
