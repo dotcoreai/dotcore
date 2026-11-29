@@ -9,7 +9,7 @@ description: Add a new model (or a new quantization tier of one) to the Dotcore 
 
 A model is one YAML file in `catalog/models/`: artifacts (pinned weights), configurations (how an engine runs them, with sizing and hardware support) and profiles (named launch presets). Adding a model is a catalog-only change. The neighbouring model files are the reference: their header comments carry provenance and qualification notes, and their naming shows the conventions. Platform coverage follows the root "Platform scope" rule unless the user names a narrower target; record that scope in the change description.
 
-Sizing is owned by the `model-sizing` skill. Catalog loading and validation live in `backend/catalog/`; `backend/AGENTS.md` says what catalog tests may assert.
+Sizing is optional. A configuration may merge not sized: its `hardwareSupport` entries name the hardware classes and carry no sizing, and it deploys by context without an estimate. The default path ends at a smoke test. Sizing is a separate, later task owned by the `model-sizing` skill, and a not-sized model is never recommended. Catalog loading and validation live in `backend/catalog/`; `backend/AGENTS.md` says what catalog tests may assert.
 
 ## Instructions
 
@@ -24,9 +24,9 @@ Sizing is owned by the `model-sizing` skill. Catalog loading and validation live
    * Declare the model's `license` as `catalog/AGENTS.md` describes.
    * Give every option a `summary` as `catalog/AGENTS.md` describes.
    * Prefer the engine-embedded chat template; add a template artifact only when the smoke test shows the embedded one fails.
-   * Size each configuration with the `model-sizing` skill.
+   * Leave sizing out of the declaration; hardware support entries list the classes the smoke test covers.
 
-4. Decide whether the model belongs in any hardware class's lists in `catalog/recommendations/`, for each use case, and place it by priority. An entry may set `contextTokensPerRequest`: coding entries carry the largest context per request that starts on an idle machine at the entry's minimum; the catalog test checks every entry fits. Lists stay short and best first; add a memory minimum only where the model fits but leaves too little room for context.
+4. Do not add a not-sized model to `catalog/recommendations/`. Only when the model is already sized, decide whether it belongs in any hardware class's lists, for each use case, and place it by priority. An entry may set `contextTokensPerRequest`: coding entries carry the largest context per request that starts on an idle machine at the entry's minimum; the catalog test checks every entry fits. Lists stay short and best first; add a memory minimum only where the model fits but leaves too little room for context.
 
 5. Validate the declaration and any list you changed with the catalog tests and the area gates.
 
@@ -35,4 +35,4 @@ Sizing is owned by the `model-sizing` skill. Catalog loading and validation live
    * A finished launch leaves its handle file behind; give each further launch a fresh handle path.
    * Stop and ask the user if the template, parser or load fails; do not improvise workarounds.
 
-7. Record in the change description the chosen sources and why, tiers left out, and each smoke test with its hardware.
+7. Record in the change description the chosen sources and why, tiers left out, and each smoke test with its hardware. Say the model is not sized, and offer the `model-sizing` skill as the optional next task.

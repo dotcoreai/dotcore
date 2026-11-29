@@ -7,6 +7,14 @@ description: Size a Dotcore catalog model, from a first estimate for a new confi
 
 Size the catalog model requested by the user, then write the resulting sizing equation back to its catalog declaration. `dotc dev workload` launches, measures and tears down transient workloads, each measurement writes a telemetry record, `dotc dev telemetry fit` fits equation constants from those records, and `dotc dev telemetry check` compares stored constants with them; their `--help` owns the flags.
 
+A model reaches sizing in tiers; each tier is its own task and change. A not-sized model already deploys by context without an estimate, and only a sized model is recommended:
+
+* Rough: arithmetic from the weight files, runtime overhead and KV bytes per token (step 1), or a fit over the records the model's own deployments already left, with a generous allowance. No new hardware time. The lowest tier a model can be recommended at.
+* Fitted: the measurement plan (steps 2 to 9) and the fit.
+* Validated: the run at the line (step 10).
+
+Do only the tier asked for. Fastest safe path: stop at the lowest tier that answers the request, and leave memory margin on the table rather than spending launches to win it back. Never refit outside a sizing task: an engine bump samples constants (see `bump-engines`) and reports what reads low.
+
 Placement and the deploy wizard trust the estimate. Too low, and deployments fail to start; too high, and users get less context than their machine can hold. Aim for the smallest estimate that covers what every start needs. Sizing decisions (terms, which records count, margins, class constants, hardware requirements) are yours: make them from measurements rather than asking the user.
 
 1. Without a request to measure, derive a first estimate from the weight files, runtime overhead and KV bytes per token, and say so in a comment; set hardware requirements from the smallest tier. Check it against the memory one launch observes, and stop there.
@@ -33,7 +41,7 @@ Placement and the deploy wizard trust the estimate. Too low, and deployments fai
    * Read each group's slopes, local slopes and intercept delta from the default group. Pick the conservative slope when local slopes drift with context, and decide whether a delta larger than the margin needs its own term.
    * An unsolvable fit names its cause and a parameter set that would solve it; pass that set only when the sweep truly cannot separate the others, and say so. Records that predate an option fit at the configuration's default value, so refit them before changing that default.
    * Refit after changing a known constant the equation includes, such as a class offset.
-   * After an engine or equation change, check the stored constants against a few new launches before re-measuring, and re-measure only the terms that moved.
+   * After an equation change, or an engine change a bump reported as reading low, check the stored constants against a few new launches before re-measuring, and re-measure only the terms that moved.
    * A vLLM KV derivation also has to hold each parallel request's own blocks. vLLM counts its pool in whole KV blocks: besides its share of the total context, each running request holds recurrent-state blocks on recurrent hybrids, one more per MTP draft token, and its sliding-window blocks on sliding-window models, while the tokens of the batches in flight hold more sliding-window blocks, counted once. Check them from vLLM's own block layout for every parallel request and MTP draft count, including one request at a context per request equal to the total context, which vLLM's start check requires, and keep the larger of that and the fit. On sliding-window models vLLM's logged capacity and maximum concurrency charge every request the in-flight blocks, so they read below what the pool runs at once.
 7. Keep the simplest equation the fit supports, including its valid range and limitations. Confirm it with one launch beyond the measured range before declaring a context limit.
 8. Start from the fit's proposal block (`.payload.fit.proposal.block`): the base from the default group, each slope from its group, and a margin covering the largest under-prediction, warm peaks included. Raise the margin for load the sweep didn't show, include records under representative load, and report that load.
