@@ -8,10 +8,13 @@ parameterSchema:
   schemaId: "strata-v2"
   # How Strata uses the total context, at 0.2.23; observed in Dotcore's wrapper and adapter, since
   # the engine's internals aren't public. The wrapper passes only a context per request and a
-  # request count, and Strata sets that much aside for every request, so the total is always their
-  # product.
+  # request count, and every request can grow to that much, so the total is always their product.
   contextBehavior:
     requestShares: {}
+  # Observed in Dotcore's wrapper: without an expert accelerator budget it lets the main engine size
+  # its expert cache itself, and without an expert host budget it passes none. The Inkling engine
+  # takes neither and plans its memory by itself.
+  engineSizedParameterIds: ["expert-vram-mib", "expert-host-memory-mib"]
   parameterGroups:
     - groupId: "expert-memory"
       displayName: "Expert memory"
@@ -32,8 +35,8 @@ parameterSchema:
     - parameterId: "context-per-request"
       displayName: "Context per request"
       visibility: "PARAMETER_VISIBILITY_BASIC"
-      description: "Largest context one request may use. The server sets this much aside for every parallel request from the start, used or not, so keep it as small as your longest request needs."
-      summary: "Longest conversation one request can hold, set aside for every request."
+      description: "Largest context one request may use; every parallel request can grow to this much. The main engine sets it aside for every request from the start, used or not; the Inkling engine takes memory as requests grow and keeps it. Keep it as small as your longest request needs."
+      summary: "Longest conversation each parallel request can hold."
       # At least Dotcore's context floor, above the 256 that Strata's Qwen3.6 path refuses below.
       # The wrapper passes it as `--max-context` to the engine; every other model stays on the main
       # path, which refuses 2^31 - 8 or more, for its int32 positions.

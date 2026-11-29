@@ -21,6 +21,8 @@ parameterSchema:
       hostCache:
         parameterId: "kv-offloading-size-gib"
         whenFull: "CONTEXT_POOL_FULL_REQUESTS_SWAP_TO_HOST"
+  # Without a KV cache size, vLLM sizes its cache from its share of the GPU memory.
+  engineSizedParameterIds: ["kv-cache-memory-bytes"]
   parameterGroups:
     - groupId: "host-memory"
       displayName: "Host memory"

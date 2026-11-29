@@ -29,9 +29,10 @@ skill to bump an engine. [`engines/AGENTS.md`](../engines/AGENTS.md) says where 
   to public docs or model cards are fine. Test fixtures carry no such comments. The one exception
   is Dotcore's context floor, the smallest context minimum, which an engine YAML names as its
   source ([catalog spec](../docs/specs/catalog.md#invariants)).
-- The same rule covers every field of an engine release's `contextBehavior`: verify it against the
-  engine at the pin, and where upstream isn't public, against our wrapper or adapter, marking the
-  field observed. The comment states the behavior in plain words. The total context and host cache
+- The same rule covers every field of an engine release's `contextBehavior` and every
+  `engineSizedParameterIds` entry: verify it
+  against the engine at the pin, and where upstream isn't public, against our wrapper or adapter,
+  marking the field observed. The comment states the behavior in plain words. The total context and host cache
   descriptions say what the block declares, in the operator's words.
 - Group parameters that belong together under `parameterGroups`, and set each member's `groupId`;
   members are contiguous. A plain group has a display name and a description.
