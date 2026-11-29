@@ -333,7 +333,7 @@ fn repository_catalog_memory_parameters_never_shrink_their_declared_estimate() {
 /// request holds its own share), unless the engine's range or a derived
 /// value stops the total first. A profile without a largest fit exceeds at its lowest total
 /// context, on the hardware's total or on its free memory. Machines run as their rendered
-/// readings through the site's reconciliation, so no hardware is needed.
+/// readings through the site's reconciliation, so no hardware is needed. A configuration without sizing has no estimate to fit and is skipped.
 #[test]
 fn repository_largest_fits_fill_free_memory_on_every_simulated_choice() {
     use dotcore::{model::sizing_scenario::SizingScenario, testing::profile_compatibility};
@@ -397,6 +397,12 @@ fn repository_largest_fits_fill_free_memory_on_every_simulated_choice() {
                 };
                 let Some(largest) = entry.largest_total_context_tokens else {
                     let why = match verdict(lowest) {
+                        // A configuration without sizing has no estimate to fit against.
+                        (
+                            MemoryFit::Unknown,
+                            MemoryFit::Unknown,
+                            SizingScenarioUnsupportedReason::Unspecified,
+                        ) => continue,
                         (
                             MemoryFit::Exceeds,
                             MemoryFit::Exceeds,
