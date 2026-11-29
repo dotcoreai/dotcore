@@ -24,9 +24,11 @@
   file. Reading it from a pack needs a zstd module the image's Python lacks, and the GGUF
   repositories ship no tokenizer files.
 * The Inkling engine lowers its context to what fits in free GPU memory without failing, and its
-  `/health` may still report the asked value. The wrapper turns its host-RAM KV spill and its
-  smaller-chunk start retry off, so an undersized estimate shrinks the context or fails. Check the engine log for an auto-sizing line when a
-  context looks too large.
+  `/health` reports the lowered value. Its fit over-promises: a request can't fill all of it, so
+  the adapter keeps only a measured share when the engine chose the context itself. The wrapper
+  turns its host-RAM KV spill and its smaller-chunk start retry off, so an undersized estimate
+  shrinks the context or fails. The engine's own lines, such as its auto-sizing line, go to the
+  engine log in the deployment's data folder, not to the container output.
 * Nothing here is part of root `just build`, `test` or `check`.
 * Shared parameters: [`engines/AGENTS.md`](../AGENTS.md) says where their flags and rules live.
 

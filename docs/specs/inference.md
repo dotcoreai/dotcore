@@ -83,6 +83,11 @@ The router resolves the route, admits the request to an eligible member, and inv
   member declares is an invalid request. A declared kind with no ready member is unavailable, unless
   a member is sleeping ([waking a sleeping route](#waking-a-sleeping-route)).
 - Decision requests are non-streaming and text-only. Upstream models serve chat only.
+- The model list shows each route's context per request: the smallest among its eligible targets,
+  each counting the context it started with ([models](models.md#running-a-local-deployment)), else
+  the value its deployment declares. A started value wins even above its declared one. With no value
+  from an eligible target, it is the smallest its members declare. The router never enforces it; the
+  engine applies its own limit.
 - The router joins the route's selected deployment identity to the controller's eligible target.
   Source-private dispatch data is exposed only after selection.
 - Platform-owned request semantics are validated at every entry point. Bounded engine-specific

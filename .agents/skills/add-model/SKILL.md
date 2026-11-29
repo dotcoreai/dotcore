@@ -9,7 +9,7 @@ description: Add a new model (or a new quantization tier of one) to the Dotcore 
 
 A model is one YAML file in `catalog/models/`: artifacts (pinned weights), configurations (how an engine runs them, with sizing and hardware support) and profiles (named launch presets). Adding a model is a catalog-only change. The neighbouring model files are the reference: their header comments carry provenance and qualification notes, and their naming shows the conventions. Platform coverage follows the root "Platform scope" rule unless the user names a narrower target; record that scope in the change description.
 
-Sizing is optional. A configuration may merge not sized: its `hardwareSupport` entries name the hardware classes and carry no sizing, and it deploys by context without an estimate. The default path ends at a smoke test. Sizing is a separate, later task owned by the `model-sizing` skill, and a not-sized model is never recommended. Catalog loading and validation live in `backend/catalog/`; `backend/AGENTS.md` says what catalog tests may assert.
+Sizing is optional. A configuration may merge not sized: its `hardwareSupport` entries name the hardware classes and carry no sizing, and it deploys in full GPU, where the engine sizes itself and the context is its answer. The default path ends at a full GPU smoke test on every engine the model declares. Sizing is a separate, later task owned by the `model-sizing` skill, and a not-sized model is never recommended. Catalog loading and validation live in `backend/catalog/`; `backend/AGENTS.md` says what catalog tests may assert.
 
 ## Instructions
 
@@ -30,9 +30,10 @@ Sizing is optional. A configuration may merge not sized: its `hardwareSupport` e
 
 5. Validate the declaration and any list you changed with the catalog tests and the area gates.
 
-6. Smoke-test one tier per engine on the target hardware with `dotc dev workload` (remote hardware follows `dev/AGENTS.md`).
-   * Check a plain chat, a reasoning request and a tool call.
+6. Smoke-test one tier per engine on the target hardware in full GPU with `dotc dev workload` (remote hardware follows `dev/AGENTS.md`; pass `--full-gpu` to `launch`).
+   * Set no context per request and no total context; ninfer needs a context per request, so give it the profile's default. Check a plain chat, a reasoning request and a tool call, and note the context the engine started with.
+   * A launch that fails because the engine refuses the free memory is a busy pool: free the hardware and relaunch, don't work around it.
    * A finished launch leaves its handle file behind; give each further launch a fresh handle path.
    * Stop and ask the user if the template, parser or load fails; do not improvise workarounds.
 
-7. Record in the change description the chosen sources and why, tiers left out, and each smoke test with its hardware. Say the model is not sized, and offer the `model-sizing` skill as the optional next task.
+7. Record in the change description the chosen sources and why, tiers left out, and each smoke test with its hardware and started context. Say the model is not sized, and offer the `model-sizing` skill as the optional next task.

@@ -16,7 +16,10 @@ Code: `backend/catalog/` (declarations, validation, sizing), `catalog/` (the mas
   Strata. You pick a profile, not an engine build.
 - Tell models you can discover or acquire from models you can deploy.
 - Set the same context parameters on every engine: context per request and parallel requests, with
-  engine defaults, and a total context that follows them unless you set it.
+  engine defaults, and a total context that follows them unless you set it. In full GPU the engine
+  sizes itself and the total context is its answer, not an input ([models](models.md#memory-modes)).
+- Deploy any configuration, sized or not. Sizing adds estimates, fit and by-context launches; it is
+  never needed to load or to run.
 - See catalog estimates per hardware class for a scenario you choose.
 - Compare models by the Dotcore Bench Intelligence Score, and see each model's and each app's
   upstream licence with a link to its terms.
@@ -108,9 +111,10 @@ option effects itself.
 - A configuration may exclude release parameters, never a shared engine parameter. Its profiles and
   sizing may name only the parameters it keeps. Exclusions apply before the other checks; engine
   adapters decide which exclusions an engine path requires.
-- A configuration whose engine requires sizing is rejected when a binding lacks a footprint
-  estimate for a supported hardware class, or a derivation for one of the configuration's engine
-  parameters that a profile omits and the engine release doesn't default.
+- A configuration loads without sizing on every engine. Each engine parameter a profile omits that
+  has no engine release default must be one the release lists as sized by the engine, which must be
+  a memory size without a default that no profile defaults. A binding sized on a hardware class must
+  derive each such parameter there.
 - Sizing equations must be linear in the total context for any values of the other parameters, so
   the largest fitting total context follows from the estimates.
 - Repository checks reject a non-empty literal bound to a credential-like variable name in the
@@ -184,6 +188,9 @@ one model.
     derived total.
 - Each context behavior answer is verified against the engine at the pinned version, or against
   the wrapper and adapter where upstream isn't public.
+- May list the parameters the engine sizes itself: memory sizes with no default that no profile
+  defaults. Sizing derives them when it exists; in full GPU they stay unset, and the engine picks
+  them. Each list entry is verified like a context behavior answer.
 - May mark an integer parameter in bytes, MiB or GiB with the sizing estimate it feeds, accelerator
   or host (its memory pool). The mark lets clients show it as a memory size; placement doesn't rely
   on it. Where a configuration gives it, a memory parameter's declared estimate never decreases as
@@ -198,8 +205,10 @@ one model.
 
 ### Sizing
 
-- Declared per configuration, hardware class and binding. Resolution derives the engine parameter
-  values the caller omitted, and advisory estimates for GPU and host memory.
+- Optional. Declared per configuration, hardware class and binding. Resolution derives the engine
+  parameter values the caller omitted, and advisory estimates for GPU and host memory.
+- A binding with no sizing is not sized. Its configuration still deploys, and the model is never
+  recommended ([recommendations](recommendations.md)). Sizing is added later as evidence arrives.
 - Sizing produces estimates only. The capacity component turns them into demands and verdicts
   ([machines](machines.md)).
 

@@ -164,10 +164,13 @@ Each backend realizes workloads for one kind of target:
 - Native runs each workload as a host process on the host platform, darwin/arm64 included, held by a
   launcher process per workload.
 - Simulated runs workloads on the node's declared machine. Each model workload uses its resolved
-  estimate of that machine's memory, and each running app unit a fixed synthetic share of its host
-  memory and CPU time, so observations, capacity and fit move as on the real machine. Its targets
-  name the declared GPUs and pass the same checks as real targets. It never downloads engine
-  artifacts.
+  estimate of that machine's memory, except a not-sized deployment by context and every full GPU
+  deployment. Their claim is the whole pool, so they use the class's declared memory minimum, at
+  most the claim, or half the claim without one, and observations stay within the machine's total.
+  Each model reports a started context: in full GPU its claim at a fixed size per token, by context
+  the resolved total. Each running app unit uses a fixed synthetic share of its host memory and CPU
+  time, so observations, capacity and fit move as on the real machine. Its targets name the declared
+  GPUs and pass the same checks as real targets. It never downloads engine artifacts.
 
 #### Responsibilities
 
@@ -218,8 +221,9 @@ Typed engine adapters, one per engine kind.
 
 #### Responsibilities
 
-- Translate launches per engine kind, materialize them as runtime workloads, run readiness probes,
-  and create inference bindings.
+- Translate launches per engine kind, leaving the size to the engine in full GPU, report the context
+  the engine started with, materialize them as runtime workloads, run readiness probes, and create
+  inference bindings.
 - Give engine adapters a way to turn a backend's opaque service bindings into
   readiness and invocation capabilities.
 
