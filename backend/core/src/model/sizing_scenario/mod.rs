@@ -48,6 +48,7 @@ use crate::{
     },
     model::{
         engine::{EngineContext, unsigned_parameter_range, unsigned_parameter_value},
+        memory_mode::MemoryMode,
         resolution::{
             ModelLaunchResolutionError, ResolvedLocalModelValues, apply_profile_defaults,
             resolve_local_values_each_class, resolve_local_values_for_target,
@@ -266,10 +267,14 @@ pub(crate) fn size_profile(
         },
         None => defaults,
     };
-
     let model_id = CatalogModelId(model.model_id.clone());
+    // A profile is sized from its context values, which only by context uses.
+    let by_context = LocalModelDeploymentConfiguration {
+        memory_mode: Some(MemoryMode::ByContext.to_proto()),
+        ..configuration.clone()
+    };
     let classes =
-        resolve_local_values_each_class(catalog, &model_id, &profile.profile_id, &configuration)
+        resolve_local_values_each_class(catalog, &model_id, &profile.profile_id, &by_context)
             .inspect_err(|error| log_sizing_failure(model, profile, None, error))
             .unwrap_or_default();
     // Only classes whose sizing produced a result count toward an unsupported profile.

@@ -1,14 +1,18 @@
-//! Bounded readiness probing for a ninfer service on its loopback endpoint.
+//! Bounded readiness probing and started context reading for a ninfer service on its loopback
+//! endpoint.
 //!
 //! ninfer is ready when `/health` answers 200 with `{"status":"ok"}` and `/v1/models` lists the
 //! exact served model id. While the weights load, ninfer accepts connections but sends no HTTP
 //! response, so each request has its own deadline and a timeout counts as still loading rather
 //! than failure. A `/health` 503 after an engine-wide failure counts as not ready; a failed start
 //! exits the process and surfaces as a workload exit instead.
+//! Once ready, the device context pool ninfer reports in its metrics gives the total context it
+//! holds, and its per-request context limit, when reported, gives the context per request.
 
 use std::time::Duration;
 
 use dotcore_domain::real_time;
+use dotcore_proto::dotcore::model::v1::ResolvedLocalModelDeploymentSnapshot;
 use dotcore_runtime::LoopbackEndpoint;
 use serde_json::Value;
 use tokio::{
@@ -20,7 +24,7 @@ use tokio::{
 use crate::{
     inference::{
         EngineProbeError, EngineReadiness, EngineReadinessProbe, InferenceCancellation,
-        InferenceFuture,
+        InferenceFuture, ReportedContext, StartedContextReadError,
     },
     model::engine::probe,
 };
@@ -31,6 +35,9 @@ const MAX_HTTP_RESPONSE_BYTES: usize = 1024 * 1024;
 /// bound is how long a pass waits on each loading deployment; a slow answer from a ready engine
 /// only defers readiness to a later pass.
 const READINESS_IO_TIMEOUT: Duration = Duration::from_millis(500);
+/// Bound on reading a ready ninfer's metrics, a real loopback read that holds the deployment from
+/// becoming ready while it runs.
+const STARTED_CONTEXT_IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Probes one ninfer service on its loopback endpoint for readiness under its served model id.
 pub(super) struct NinferReadinessProbe {
@@ -58,6 +65,68 @@ impl EngineReadinessProbe for NinferReadinessProbe {
             is_ready(&self.endpoint, &self.served_model_id),
         )
     }
+}
+
+/// Reads the total context a ready ninfer holds from the device context pool its metrics report,
+/// and the context per request from the per-request limit they report.
+pub(super) async fn started_context(
+    endpoint: LoopbackEndpoint,
+    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+) -> Result<ReportedContext, StartedContextReadError> {
+    let unavailable = StartedContextReadError::Unavailable;
+    let metrics = get_loopback_until(
+        endpoint.host_port,
+        "/metrics",
+        Instant::now() + STARTED_CONTEXT_IO_TIMEOUT,
+    )
+    .await
+    .map_err(|error| {
+        unavailable(anyhow::Error::new(error).context("ninfer /metrics could not be read"))
+    })?;
+    if metrics.status != 200 {
+        return Err(unavailable(anyhow::anyhow!(
+            "ninfer /metrics answered {}",
+            metrics.status
+        )));
+    }
+    let metrics = String::from_utf8_lossy(&metrics.body);
+    let capacity = device_pool_capacity_bytes(&metrics).ok_or_else(|| {
+        unavailable(anyhow::anyhow!(
+            "ninfer reports no device context pool capacity"
+        ))
+    })?;
+    let total_context_tokens = super::plan::pool_total_context(snapshot, capacity)
+        .map_err(|error| unavailable(error.into()))?
+        .ok_or_else(|| {
+            unavailable(anyhow::anyhow!(
+                "ninfer's device context pool of {capacity} bytes holds no request's state"
+            ))
+        })?;
+    Ok(ReportedContext {
+        total_context_tokens: Some(total_context_tokens),
+        context_tokens_per_request: max_context_tokens(&metrics),
+    })
+}
+
+/// The per-request context limit in tokens a ninfer metrics page reports.
+fn max_context_tokens(metrics: &str) -> Option<u64> {
+    metrics
+        .lines()
+        .find_map(|line| line.strip_prefix("ninfer_max_context_tokens "))
+        .and_then(|value| value.trim().parse().ok())
+}
+
+/// The device context pool capacity in bytes a ninfer metrics page reports.
+pub(crate) fn device_pool_capacity_bytes(metrics: &str) -> Option<u64> {
+    metrics
+        .lines()
+        .find(|line| {
+            line.starts_with("ninfer_context_pool_bytes{")
+                && line.contains("domain=\"device\"")
+                && line.contains("kind=\"capacity\"")
+        })
+        .and_then(|line| line.rsplit(' ').next())
+        .and_then(|value| value.parse().ok())
 }
 
 /// Evaluates ninfer health and exact served-model discovery from an assigned runtime endpoint.
@@ -277,6 +346,7 @@ fn parse_http_headers(headers: &[u8]) -> Result<(u16, Option<usize>), anyhow::Er
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::loopback_endpoint;
 
     const MODELS: &str = r#"{"object":"list","data":[{"id":"qwen3-8-27b","object":"model","owned_by":"ninfer","max_model_len":250000}]}"#;
 
@@ -285,14 +355,14 @@ mod tests {
         let port = serve([(200, r#"{"status":"ok"}"#), (200, MODELS)]).await;
 
         assert!(
-            is_ready(&endpoint(port), "qwen3-8-27b")
+            is_ready(&loopback_endpoint(port), "qwen3-8-27b")
                 .await
                 .expect("probe")
         );
 
         let port = serve([(200, r#"{"status":"ok"}"#), (200, MODELS)]).await;
         assert!(
-            !is_ready(&endpoint(port), "qwen3-8-27")
+            !is_ready(&loopback_endpoint(port), "qwen3-8-27")
                 .await
                 .expect("probe")
         );
@@ -303,7 +373,7 @@ mod tests {
         let port = serve([(503, r#"{"status":"unavailable"}"#)]).await;
 
         assert!(
-            !is_ready(&endpoint(port), "qwen3-8-27b")
+            !is_ready(&loopback_endpoint(port), "qwen3-8-27b")
                 .await
                 .expect("probe")
         );
@@ -323,7 +393,7 @@ mod tests {
         });
 
         let started = std::time::Instant::now();
-        let ready = is_ready(&endpoint(port), "qwen3-8-27b").await;
+        let ready = is_ready(&loopback_endpoint(port), "qwen3-8-27b").await;
         let elapsed = started.elapsed();
         server.abort();
 
@@ -340,7 +410,7 @@ mod tests {
         let port = reserved.port();
 
         assert!(
-            !is_ready(&endpoint(port), "qwen3-8-27b")
+            !is_ready(&loopback_endpoint(port), "qwen3-8-27b")
                 .await
                 .expect("probe")
         );
@@ -350,7 +420,7 @@ mod tests {
     async fn invalid_health_json_is_retried() {
         let port = serve([(200, "{")]).await;
 
-        let error = is_ready(&endpoint(port), "qwen3-8-27b")
+        let error = is_ready(&loopback_endpoint(port), "qwen3-8-27b")
             .await
             .expect_err("invalid JSON");
 
@@ -360,10 +430,91 @@ mod tests {
         );
     }
 
-    fn endpoint(port: u16) -> LoopbackEndpoint {
-        LoopbackEndpoint {
-            port_name: "http".to_owned(),
-            host_port: port,
+    #[tokio::test]
+    async fn started_context_is_the_total_its_device_pool_holds() {
+        // The fixture profile's pool for a 32,768-token total, which whole pages round up.
+        let port = serve([(200, METRICS)]).await;
+
+        assert_eq!(
+            started_context(loopback_endpoint(port), &snapshot())
+                .await
+                .expect("started context"),
+            ReportedContext {
+                total_context_tokens: Some(36_352),
+                context_tokens_per_request: None,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn started_context_per_request_is_the_limit_ninfer_reports() {
+        let port = serve([(200, METRICS_WITH_LIMIT)]).await;
+
+        assert_eq!(
+            started_context(loopback_endpoint(port), &snapshot())
+                .await
+                .expect("started context"),
+            ReportedContext {
+                total_context_tokens: Some(36_352),
+                context_tokens_per_request: Some(8_192),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn metrics_without_a_device_pool_capacity_leave_the_started_context_unread() {
+        let port = serve([(
+            200,
+            "ninfer_context_pool_bytes{domain=\"host\",kind=\"capacity\"} 2771177472\n",
+        )])
+        .await;
+
+        let error = started_context(loopback_endpoint(port), &snapshot())
+            .await
+            .expect_err("no device pool");
+
+        assert!(matches!(error, StartedContextReadError::Unavailable(_)));
+        assert_eq!(
+            dotcore_domain::diagnostic::diagnostic_chain(&error),
+            "engine started context is unavailable: ninfer reports no device context pool capacity"
+        );
+    }
+
+    #[test]
+    fn the_device_pool_capacity_is_the_device_capacity_sample() {
+        assert_eq!(device_pool_capacity_bytes(METRICS), Some(2_771_177_472));
+        assert_eq!(
+            device_pool_capacity_bytes(
+                "ninfer_context_pool_bytes{domain=\"device\",kind=\"capacity\"} lots\n"
+            ),
+            None
+        );
+    }
+
+    /// A metrics page with the device pool between its host pool and its device use.
+    const METRICS: &str = "\
+# TYPE ninfer_context_pool_bytes gauge
+ninfer_context_pool_bytes{domain=\"host\",kind=\"capacity\"} 21474836480
+ninfer_context_pool_bytes{domain=\"device\",kind=\"used\"} 153954304
+ninfer_context_pool_bytes{domain=\"device\",kind=\"capacity\"} 2771177472
+";
+
+    /// The same metrics page with the per-request context limit ninfer reports beside its pools.
+    const METRICS_WITH_LIMIT: &str = "\
+# TYPE ninfer_max_context_tokens gauge
+ninfer_max_context_tokens 8192
+# TYPE ninfer_context_pool_bytes gauge
+ninfer_context_pool_bytes{domain=\"host\",kind=\"capacity\"} 21474836480
+ninfer_context_pool_bytes{domain=\"device\",kind=\"used\"} 153954304
+ninfer_context_pool_bytes{domain=\"device\",kind=\"capacity\"} 2771177472
+";
+
+    fn snapshot() -> ResolvedLocalModelDeploymentSnapshot {
+        match crate::test_support::ninfer::local_model_snapshot("qwen3-8-27b").source {
+            Some(dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(
+                local,
+            )) => local,
+            _ => panic!("local ninfer snapshot"),
         }
     }
 

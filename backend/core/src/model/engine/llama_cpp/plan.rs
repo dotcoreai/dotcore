@@ -33,7 +33,10 @@ use dotcore_proto::{
     google::protobuf::Empty,
 };
 
-use crate::model::engine::speculative_draft::{self, SpeculativeDraft};
+use crate::model::{
+    engine::speculative_draft::{self, SpeculativeDraft},
+    memory_mode::MemoryMode,
+};
 
 /// Version of the symbolic plan; plans retained in an older format must be recreated.
 pub(super) const PLAN_FORMAT_VERSION: u32 = 4;
@@ -52,6 +55,7 @@ pub(super) const KV_CACHE_PRECISIONS: [&str; 2] = [DEFAULT_KV_CACHE_PRECISION, "
 /// llama.cpp's own KV cache precision, launched without cache-type arguments so that plans
 /// translated before the option existed stay canonical.
 pub(super) const DEFAULT_KV_CACHE_PRECISION: &str = "f16";
+const BYTES_PER_MIB: u64 = 1024 * 1024;
 
 /// Produces the single portable desired plan for an accepted llama.cpp selection.
 pub(crate) fn translate(
@@ -65,7 +69,13 @@ pub(crate) fn translate(
     if let Some(sampling) = fixed.sampling.as_ref() {
         super::declaration::validate_sampling_settings(sampling)?;
     }
-    let total_context = total_context(snapshot)?;
+    let full_gpu = MemoryMode::of_snapshot(snapshot)? == MemoryMode::FullGpu;
+    // In full GPU, llama.cpp's fit picks the total context from the memory it finds free.
+    let total_context = if full_gpu {
+        None
+    } else {
+        Some(total_context(snapshot)?)
+    };
     let parallel_requests = parallel_requests(snapshot)?;
     let kv_cache = kv_cache_precision(snapshot, state, fixed)?;
     let model = snapshot
@@ -80,22 +90,33 @@ pub(crate) fn translate(
     arguments.push(token(ArgumentValue::ServiceHost(SERVICE_NAME.to_owned())));
     arguments.push(literal("--port"));
     arguments.push(token(ArgumentValue::ServicePort(SERVICE_NAME.to_owned())));
-    arguments.extend(literals([
-        "--ctx-size",
-        &total_context.to_string(),
-        "--n-gpu-layers",
-        &fixed.gpu_layers.to_string(),
-    ]));
+    match total_context {
+        Some(total_context) => arguments.extend(literals([
+            "--ctx-size",
+            &total_context.to_string(),
+            "--n-gpu-layers",
+            &fixed.gpu_layers.to_string(),
+        ])),
+        None => {
+            arguments.extend(literals([
+                "--n-gpu-layers",
+                &fixed.gpu_layers.to_string(),
+                "--fit",
+                "on",
+            ]));
+            arguments.extend(fit_arguments(snapshot)?);
+        }
+    }
     // llama.cpp clamps the batch to the micro-batch for decision models, so the micro-batch is the
-    // effective bound on the prompt; both are set to keep the launch explicit.
+    // effective bound on the prompt; both are set to keep the launch explicit. Without a total
+    // context at launch they span the maximum context, which bounds every request.
     if fixed.single_micro_batch {
-        let total_context = total_context.to_string();
-        arguments.extend(literals([
-            "--batch-size",
-            &total_context,
-            "--ubatch-size",
-            &total_context,
-        ]));
+        let batch = match total_context {
+            Some(total_context) => total_context,
+            None => maximum_context(snapshot)?,
+        }
+        .to_string();
+        arguments.extend(literals(["--batch-size", &batch, "--ubatch-size", &batch]));
     }
     if fixed.flash_attention {
         arguments.extend(literals(["--flash-attn", "on"]));
@@ -132,10 +153,13 @@ pub(crate) fn translate(
         "--kv-unified",
     ]));
     // The per-slot cap reserves nothing, and at the total context it caps nothing, so the default
-    // launch keeps llama.cpp's own behavior.
-    if let Some(cap) = unsigned_parameter(snapshot, CONTEXT_PER_REQUEST_PARAMETER_ID)
-        .filter(|cap| *cap < total_context)
-    {
+    // launch keeps llama.cpp's own behavior. Without a total context, llama.cpp would size the pool
+    // to the parallel requests times the cap and leave fit no context to pick, so full GPU sends
+    // none and the context per request is only the smallest total fit may pick.
+    if let Some(cap) = total_context.and_then(|total_context| {
+        unsigned_parameter(snapshot, CONTEXT_PER_REQUEST_PARAMETER_ID)
+            .filter(|cap| *cap < total_context)
+    }) {
         arguments.extend(literals(["--kv-unified-per-slot", &cap.to_string()]));
     }
     if let Some(precision) = kv_cache.filter(|precision| *precision != DEFAULT_KV_CACHE_PRECISION) {
@@ -186,7 +210,7 @@ pub(crate) fn translate(
         let maximum = speculative.draft_maximum.to_string();
         arguments.extend(literals(["--spec-draft-n-max", &maximum]));
     }
-    validate_custom_argument_tokens(snapshot, kv_cache.is_some(), fixed)?;
+    validate_custom_argument_tokens(snapshot, kv_cache.is_some(), fixed, full_gpu)?;
     arguments.extend(literals_from(&snapshot.custom_argument_tokens));
     Ok(PortableModelLaunchPlan {
         arguments,
@@ -384,11 +408,13 @@ pub(super) fn speculative_type(method: i32) -> Option<&'static str> {
 
 /// Rejects custom tokens that override what the plan owns. The prompt cache bound and the KV cache
 /// types are owned only when the release declares the bound and the configuration declares a KV
-/// cache precision option, so other deployments may still set them through custom arguments.
+/// cache precision option, and fit only in full GPU, so other deployments may still set them
+/// through custom arguments.
 fn validate_custom_argument_tokens(
     snapshot: &ResolvedLocalModelDeploymentSnapshot,
     owns_kv_cache_precision: bool,
     fixed: &LlamaCppFixedModelSettings,
+    owns_fit: bool,
 ) -> Result<(), LlamaCppPlanError> {
     let owns_prompt_cache = declares_parameter(snapshot, PROMPT_CACHE_MEMORY_PARAMETER_ID);
     for token in &snapshot.custom_argument_tokens {
@@ -396,6 +422,7 @@ fn validate_custom_argument_tokens(
             || (owns_prompt_cache && conflicts_with_prompt_cache_memory(token))
             || (owns_kv_cache_precision && conflicts_with_kv_cache_precision(token))
             || (fixed.single_micro_batch && conflicts_with_batch_sizes(token))
+            || (owns_fit && conflicts_with_fit(token))
         {
             return Err(LlamaCppPlanError::ConflictingCustomArgument(token.clone()));
         }
@@ -417,6 +444,41 @@ fn parallel_requests(
     unsigned_parameter(snapshot, PARALLEL_REQUESTS_PARAMETER_ID)
         .filter(|value| *value > 0)
         .ok_or(LlamaCppPlanError::ParallelRequestsNotConfigured)
+}
+
+/// Fit arguments of a full GPU launch: a context per request is the smallest total fit may pick,
+/// since the slots share one pool, and on unified memory the engine margin is the memory fit
+/// leaves free.
+fn fit_arguments(
+    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+) -> Result<Vec<PortableModelLaunchArgumentToken>, LlamaCppPlanError> {
+    let mut arguments = Vec::new();
+    if let Some(context_per_request) =
+        unsigned_parameter(snapshot, CONTEXT_PER_REQUEST_PARAMETER_ID)
+    {
+        arguments.extend(literals(["--fit-ctx", &context_per_request.to_string()]));
+    }
+    if uses_unified_memory(snapshot)?
+        && let Some(margin) = snapshot
+            .sizing
+            .as_ref()
+            .and_then(|sizing| sizing.engine_margin_bytes)
+    {
+        // The target is in whole MiB; rounding up never leaves less than the margin free.
+        arguments.extend(literals([
+            "--fit-target",
+            &margin.div_ceil(BYTES_PER_MIB).to_string(),
+        ]));
+    }
+    Ok(arguments)
+}
+
+fn maximum_context(
+    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+) -> Result<u64, LlamaCppPlanError> {
+    Some(snapshot.maximum_context_tokens)
+        .filter(|value| *value > 0)
+        .ok_or(LlamaCppPlanError::MaximumContextNotRetained)
 }
 
 fn unsigned_parameter(
@@ -511,6 +573,14 @@ fn declares_parameter(snapshot: &ResolvedLocalModelDeploymentSnapshot, parameter
 fn conflicts_with_prompt_cache_memory(token: &str) -> bool {
     let flag = token.split_once('=').map_or(token, |(flag, _)| flag);
     matches!(flag, "-cram" | "--cache-ram")
+}
+
+fn conflicts_with_fit(token: &str) -> bool {
+    let flag = token.split_once('=').map_or(token, |(flag, _)| flag);
+    matches!(
+        flag,
+        "-fit" | "--fit" | "-fitt" | "--fit-target" | "-fitc" | "--fit-ctx"
+    )
 }
 
 fn conflicts_with_kv_cache_precision(token: &str) -> bool {
@@ -611,6 +681,9 @@ pub(crate) enum LlamaCppPlanError {
     #[error("llama.cpp launch plan has no valid parallel requests")]
     ParallelRequestsNotConfigured,
 
+    #[error("llama.cpp launch plan has no maximum context to bound a decision model's batch")]
+    MaximumContextNotRetained,
+
     #[error("llama.cpp launch plan has no selected target memory architecture")]
     NoMemoryArchitecture,
 
@@ -625,6 +698,8 @@ pub(crate) enum LlamaCppPlanError {
 
     #[error("llama.cpp custom argument {:?} conflicts with resolved settings", crate::model::engine::custom_argument_flag(.0))]
     ConflictingCustomArgument(String),
+    #[error(transparent)]
+    MemoryMode(#[from] crate::model::memory_mode::NoMemoryMode),
 }
 
 #[cfg(test)]
@@ -1188,6 +1263,151 @@ mod tests {
     }
 
     #[test]
+    fn full_gpu_on_a_dedicated_gpu_leaves_the_total_context_to_fit() {
+        for (context_per_request, fit) in [
+            (None, vec![]),
+            (
+                Some(8192),
+                vec![
+                    ArgumentValue::Literal("--fit-ctx".to_owned()),
+                    ArgumentValue::Literal("8192".to_owned()),
+                ],
+            ),
+        ] {
+            // A dedicated GPU is told no margin, so even a retained one leaves fit's own default.
+            let local = full_gpu_snapshot(false, context_per_request, Some(2 * 1024 * 1024 * 1024));
+
+            let mut expected = full_gpu_leading_arguments();
+            expected.extend(fit);
+            expected.extend([
+                ArgumentValue::Literal("--cache-ram".to_owned()),
+                ArgumentValue::Literal("0".to_owned()),
+                ArgumentValue::Literal("-np".to_owned()),
+                ArgumentValue::Literal("4".to_owned()),
+                ArgumentValue::Literal("--kv-unified".to_owned()),
+            ]);
+            assert_eq!(
+                argument_values(&translate(&local).expect("portable plan")),
+                expected,
+                "context per request {context_per_request:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn full_gpu_on_unified_memory_leaves_the_engine_margin_free_in_whole_mib() {
+        for (context_per_request, fit) in [
+            (
+                None,
+                vec![
+                    ArgumentValue::Literal("--fit-target".to_owned()),
+                    ArgumentValue::Literal("4097".to_owned()),
+                ],
+            ),
+            (
+                Some(65_536),
+                vec![
+                    ArgumentValue::Literal("--fit-ctx".to_owned()),
+                    ArgumentValue::Literal("65536".to_owned()),
+                    ArgumentValue::Literal("--fit-target".to_owned()),
+                    ArgumentValue::Literal("4097".to_owned()),
+                ],
+            ),
+        ] {
+            // A margin a byte above 4 GiB rounds up to the next MiB.
+            let local =
+                full_gpu_snapshot(true, context_per_request, Some(4 * 1024 * 1024 * 1024 + 1));
+
+            let mut expected = full_gpu_leading_arguments();
+            expected.extend(fit);
+            expected.extend([
+                ArgumentValue::Literal("--load-mode".to_owned()),
+                ArgumentValue::Literal("none".to_owned()),
+                ArgumentValue::Literal("--cache-ram".to_owned()),
+                ArgumentValue::Literal("0".to_owned()),
+                ArgumentValue::Literal("-np".to_owned()),
+                ArgumentValue::Literal("4".to_owned()),
+                ArgumentValue::Literal("--kv-unified".to_owned()),
+            ]);
+            assert_eq!(
+                argument_values(&translate(&local).expect("portable plan")),
+                expected,
+                "context per request {context_per_request:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn full_gpu_sets_a_decision_models_batches_to_the_maximum_context() {
+        let mut local = single_micro_batch_snapshot();
+        into_full_gpu(&mut local, None, None);
+        local.maximum_context_tokens = 16_384;
+
+        let mut expected = full_gpu_leading_arguments();
+        expected.extend([
+            ArgumentValue::Literal("--batch-size".to_owned()),
+            ArgumentValue::Literal("16384".to_owned()),
+            ArgumentValue::Literal("--ubatch-size".to_owned()),
+            ArgumentValue::Literal("16384".to_owned()),
+            ArgumentValue::Literal("--cache-ram".to_owned()),
+            ArgumentValue::Literal("0".to_owned()),
+            ArgumentValue::Literal("-np".to_owned()),
+            ArgumentValue::Literal("4".to_owned()),
+            ArgumentValue::Literal("--kv-unified".to_owned()),
+        ]);
+        assert_eq!(
+            argument_values(&translate(&local).expect("portable plan")),
+            expected
+        );
+
+        local.maximum_context_tokens = 0;
+        assert_eq!(
+            translate(&local)
+                .expect_err("no maximum context")
+                .to_string(),
+            "llama.cpp launch plan has no maximum context to bound a decision model's batch"
+        );
+    }
+
+    #[test]
+    fn custom_fit_arguments_are_reserved_only_in_full_gpu() {
+        for token in [
+            "-fit",
+            "--fit=off",
+            "-fitt",
+            "--fit-target",
+            "-fitc",
+            "--fit-ctx=4096",
+        ] {
+            let mut local = full_gpu_snapshot(false, None, None);
+            local.custom_argument_tokens = vec![token.to_owned()];
+            assert_eq!(
+                translate(&local)
+                    .expect_err("full GPU owns fit")
+                    .to_string(),
+                format!(
+                    "llama.cpp custom argument {:?} conflicts with resolved settings",
+                    crate::model::engine::custom_argument_flag(token)
+                )
+            );
+
+            let mut snapshot = crate::test_support::local_model_snapshot("fixture-model");
+            let Some(dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(
+                local,
+            )) = snapshot.source.as_mut()
+            else {
+                panic!("local snapshot");
+            };
+            local.custom_argument_tokens = vec![token.to_owned()];
+            assert_eq!(
+                argument_values(&translate(local).expect("by context leaves fit to the operator"))
+                    .last(),
+                Some(&ArgumentValue::Literal(token.to_owned()))
+            );
+        }
+    }
+
+    #[test]
     fn custom_slot_and_unified_kv_arguments_are_always_reserved() {
         let mut snapshot = crate::test_support::local_model_snapshot("fixture-model");
         let local = match snapshot.source.as_mut().expect("snapshot source") {
@@ -1682,6 +1902,71 @@ mod tests {
             values: Some(values),
         }];
         local
+    }
+
+    /// Builds the fixture snapshot in full GPU on a dedicated or unified target, with an optional
+    /// context per request and engine margin.
+    fn full_gpu_snapshot(
+        unified: bool,
+        context_per_request: Option<u64>,
+        engine_margin_bytes: Option<u64>,
+    ) -> ResolvedLocalModelDeploymentSnapshot {
+        let snapshot = crate::test_support::local_model_snapshot("fixture-model");
+        let Some(dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(
+            mut local,
+        )) = snapshot.source
+        else {
+            panic!("local snapshot");
+        };
+        if unified {
+            local
+                .selected_target
+                .as_mut()
+                .expect("selected target")
+                .accelerator_memory_architecture = AcceleratorMemoryArchitecture::Unified as i32;
+        }
+        into_full_gpu(&mut local, context_per_request, engine_margin_bytes);
+        local
+    }
+
+    /// Turns a snapshot into one resolved in full GPU: no total context, the given context per
+    /// request, and the engine margin in its sizing.
+    fn into_full_gpu(
+        local: &mut ResolvedLocalModelDeploymentSnapshot,
+        context_per_request: Option<u64>,
+        engine_margin_bytes: Option<u64>,
+    ) {
+        local.memory_mode = Some(MemoryMode::FullGpu.to_proto());
+        local.sizing = Some(dotcore_proto::dotcore::model::v1::ResolvedSizing {
+            engine_margin_bytes,
+            whole_pool_claim: true,
+            claim_while_running: true,
+            ..Default::default()
+        });
+        local
+            .engine_parameter_values
+            .as_mut()
+            .expect("engine parameter values")
+            .values
+            .retain(|value| {
+                value.parameter_id != TOTAL_CONTEXT_PARAMETER_ID
+                    && value.parameter_id != CONTEXT_PER_REQUEST_PARAMETER_ID
+            });
+        if let Some(context_per_request) = context_per_request {
+            set_unsigned(local, CONTEXT_PER_REQUEST_PARAMETER_ID, context_per_request);
+        }
+    }
+
+    /// Arguments of a full GPU fixture snapshot that precede its fit arguments.
+    fn full_gpu_leading_arguments() -> Vec<ArgumentValue> {
+        let mut arguments = leading_arguments();
+        // No total context: the GPU layers follow the port, then fit.
+        arguments.drain(9..11);
+        arguments.extend([
+            ArgumentValue::Literal("--fit".to_owned()),
+            ArgumentValue::Literal("on".to_owned()),
+        ]);
+        arguments
     }
 
     /// Builds the fixture snapshot with the single micro-batch fixed setting on.

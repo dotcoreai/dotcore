@@ -102,13 +102,6 @@ impl CompiledSizing {
             .any(|parameter| parameter.parameter_id == parameter_id)
     }
 
-    /// Whether this binding declares the named estimate.
-    pub(super) fn declares_estimate(&self, resource: &str) -> bool {
-        self.estimates
-            .iter()
-            .any(|estimate| estimate.resource == resource)
-    }
-
     /// Evaluates available results in deterministic resource-name order.
     pub(super) fn evaluate(
         &self,
@@ -988,6 +981,7 @@ mod tests {
             }],
             parameter_groups: Vec::new(),
             context_behavior: Some(dotcore_domain::test_support::model::shared_context_behavior()),
+            engine_sized_parameter_ids: Vec::new(),
         }
     }
 

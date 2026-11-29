@@ -3,11 +3,12 @@
 //!
 //! Every controller path resolves the same exact site execution target retained in
 //! the deployment placement, so launch cannot silently move between targets. The launch
-//! carries the memory the deployment's resolved estimate expects, for runtimes that simulate it.
+//! carries the memory the deployment is expected to use, for runtimes that simulate it.
 
 use dotcore_artifact::PreparedModelArtifacts;
 use dotcore_domain::SiteNodeId;
 use dotcore_proto::dotcore::{
+    catalog::v1::HardwareRequirements,
     model::v1::{ModelDeploymentDeclaration, ResolvedSizing},
     site::v1::ExecutionTarget as SiteExecutionTarget,
 };
@@ -31,6 +32,11 @@ pub(super) fn workload_launch(
         .map_err(|error| ModelLifecycleError::EngineIntegration(error.into()))?;
     spec.expected_memory = expected_memory(
         resolved.snapshot.sizing.as_ref(),
+        resolved
+            .snapshot
+            .hardware_support
+            .as_ref()
+            .and_then(|support| support.hardware_requirements.as_ref()),
         &target.accelerator_device_ids,
     );
     Ok(WorkloadLaunch::new(
@@ -95,14 +101,28 @@ pub(super) fn execution_target(
 
 /// Returns the memory a resolved estimate expects a workload on `devices` to use: the
 /// accelerator estimate split evenly across the devices, the first one taking any remainder, and
-/// the host estimate. Without an estimate, or without a device for its accelerator part, that part
-/// expects nothing.
-fn expected_memory(sizing: Option<&ResolvedSizing>, devices: &[String]) -> WorkloadExpectedMemory {
+/// the host estimate. A whole-pool claim isn't what the engine uses, and using all of it beside
+/// anything else would read past the pool's total: the workload expects the hardware class's
+/// per-device minimum on each device instead, at most the claim, or half the claim without one.
+/// Without an estimate, or without a device for its accelerator part, that part expects nothing.
+fn expected_memory(
+    sizing: Option<&ResolvedSizing>,
+    minimums: Option<&HardwareRequirements>,
+    devices: &[String],
+) -> WorkloadExpectedMemory {
     let Some(sizing) = sizing else {
         return WorkloadExpectedMemory::default();
     };
-    let accelerator_bytes = sizing.accelerator_memory_bytes.unwrap_or_default();
     let device_count = devices.len() as u64;
+    let estimate = sizing.accelerator_memory_bytes.unwrap_or_default();
+    let minimum_per_device =
+        minimums.map_or(0, |minimums| minimums.minimum_memory_bytes_per_device);
+    let accelerator_bytes = match (sizing.whole_pool_claim, minimum_per_device) {
+        (false, _) => estimate,
+        (true, 0) => estimate / 2,
+        // On a busy device the claim is what is left, which a minimum may exceed.
+        (true, minimum) => minimum.saturating_mul(device_count).min(estimate),
+    };
     let device_bytes = if accelerator_bytes == 0 || device_count == 0 {
         Default::default()
     } else {
@@ -135,18 +155,21 @@ mod tests {
             accelerator_memory_bytes: Some(10),
             derived_engine_parameter_ids: Vec::new(),
             host_memory_bytes: Some(7),
+            claim_while_running: false,
+            engine_margin_bytes: None,
+            whole_pool_claim: false,
         };
         let devices = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
 
         assert_eq!(
-            expected_memory(Some(&sizing), &devices(&["gpu-a"])),
+            expected_memory(Some(&sizing), None, &devices(&["gpu-a"])),
             WorkloadExpectedMemory {
                 device_bytes: BTreeMap::from([("gpu-a".to_owned(), 10)]),
                 host_bytes: 7,
             }
         );
         assert_eq!(
-            expected_memory(Some(&sizing), &devices(&["gpu-a", "gpu-b", "gpu-c"])),
+            expected_memory(Some(&sizing), None, &devices(&["gpu-a", "gpu-b", "gpu-c"])),
             WorkloadExpectedMemory {
                 device_bytes: BTreeMap::from([
                     ("gpu-a".to_owned(), 4),
@@ -157,15 +180,55 @@ mod tests {
             }
         );
         assert_eq!(
-            expected_memory(Some(&sizing), &[]),
+            expected_memory(Some(&sizing), None, &[]),
             WorkloadExpectedMemory {
                 device_bytes: BTreeMap::new(),
                 host_bytes: 7,
             }
         );
         assert_eq!(
-            expected_memory(None, &devices(&["gpu-a"])),
+            expected_memory(None, None, &devices(&["gpu-a"])),
             WorkloadExpectedMemory::default()
+        );
+    }
+
+    #[test]
+    fn a_whole_pool_claim_expects_the_per_device_minimum_up_to_the_claim_or_half_the_claim() {
+        let claim = ResolvedSizing {
+            accelerator_memory_bytes: Some(20),
+            derived_engine_parameter_ids: Vec::new(),
+            host_memory_bytes: Some(3),
+            claim_while_running: true,
+            engine_margin_bytes: None,
+            whole_pool_claim: true,
+        };
+        let devices = ["gpu-a".to_owned(), "gpu-b".to_owned()];
+        let minimums = |per_device| HardwareRequirements {
+            minimum_memory_bytes_per_device: per_device,
+            minimum_system_memory_bytes: 1,
+        };
+
+        assert_eq!(
+            expected_memory(Some(&claim), Some(&minimums(4)), &devices),
+            WorkloadExpectedMemory {
+                device_bytes: BTreeMap::from([("gpu-a".to_owned(), 4), ("gpu-b".to_owned(), 4)]),
+                host_bytes: 3,
+            }
+        );
+        assert_eq!(
+            expected_memory(Some(&claim), Some(&minimums(0)), &devices),
+            WorkloadExpectedMemory {
+                device_bytes: BTreeMap::from([("gpu-a".to_owned(), 5), ("gpu-b".to_owned(), 5)]),
+                host_bytes: 3,
+            }
+        );
+        // A claim on busy devices below the minimum caps it.
+        assert_eq!(
+            expected_memory(Some(&claim), Some(&minimums(15)), &devices),
+            WorkloadExpectedMemory {
+                device_bytes: BTreeMap::from([("gpu-a".to_owned(), 10), ("gpu-b".to_owned(), 10)]),
+                host_bytes: 3,
+            }
         );
     }
 }

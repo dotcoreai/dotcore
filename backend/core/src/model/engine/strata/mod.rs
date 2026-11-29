@@ -19,6 +19,7 @@ mod workload;
 use std::sync::Arc;
 
 use dotcore_artifact::PreparedModelArtifacts;
+use dotcore_catalog::shared_parameters::CONTEXT_PER_REQUEST_PARAMETER_ID;
 use dotcore_domain::WorkloadArtifactKind;
 use dotcore_proto::dotcore::{
     catalog::v1::{
@@ -38,11 +39,16 @@ use dotcore_proto::dotcore::{
 use dotcore_runtime::{ExecutionTarget, LoopbackEndpoint, WorkloadSpec};
 
 use super::{
-    definition::{CustomArgumentConflict, EngineDefinition},
+    EngineSettings,
+    definition::{CustomArgumentConflict, EngineDefinition, unsigned_parameter_value},
     realization::ResolvedEngineSelection,
+    started_context::StartupOutput,
 };
 use crate::{
-    inference::{EngineReadinessProbe, EngineTransportFactory},
+    inference::{
+        EngineReadinessProbe, EngineTransportFactory, InferenceFuture, ReportedContext,
+        StartedContextReadError,
+    },
     model::resolved::ResolvedModelLaunch,
 };
 #[cfg(test)]
@@ -99,10 +105,9 @@ impl EngineDefinition for Strata {
         declaration::validate_hardware_support(configuration, hardware_classes)
     }
 
-    /// The main engine's expert accelerator memory cap comes from sizing, and the Inkling engine
-    /// takes whatever accelerator memory it finds, so every launch needs an estimate of its use.
-    fn launch_requires_sizing(&self) -> bool {
-        true
+    /// The Inkling engine takes more memory as its context grows after it is ready.
+    fn grows_after_ready(&self, settings: EngineSettings<'_>) -> bool {
+        declaration::runs_inkling_engine(settings)
     }
 
     fn realize_model(
@@ -159,13 +164,33 @@ impl EngineDefinition for Strata {
         endpoint: LoopbackEndpoint,
         served_model_id: String,
         _resolved_engine_state: &ResolvedEngineModelState,
-        context_per_request: Option<u64>,
     ) -> Arc<dyn EngineReadinessProbe> {
         Arc::new(readiness::StrataReadinessProbe::new(
             endpoint,
             served_model_id,
-            context_per_request,
         ))
+    }
+
+    /// Strata reports the context per request it fit in free memory, which it needs to serve. A
+    /// deployment that leaves the Inkling engine to choose the context keeps a safe share of it.
+    fn started_context<'a>(
+        &'a self,
+        endpoint: LoopbackEndpoint,
+        snapshot: &'a ResolvedLocalModelDeploymentSnapshot,
+        _output: &'a dyn StartupOutput,
+    ) -> InferenceFuture<'a, Result<ReportedContext, StartedContextReadError>> {
+        let inkling_chose = snapshot
+            .resolved_engine_state
+            .as_ref()
+            .is_some_and(|state| declaration::runs_inkling_engine(EngineSettings::Resolved(state)))
+            && snapshot
+                .engine_parameter_values
+                .as_ref()
+                .and_then(|values| {
+                    unsigned_parameter_value(values, CONTEXT_PER_REQUEST_PARAMETER_ID)
+                })
+                .is_none();
+        Box::pin(readiness::started_context(endpoint, inkling_chose))
     }
 
     fn transport_factory(&self) -> Arc<dyn EngineTransportFactory> {

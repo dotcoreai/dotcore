@@ -41,7 +41,7 @@ use crate::{
     },
     model::{
         advisory::local_deployment_advisories,
-        engine::{EngineIntegrationRegistry, engine_artifact_kinds, grows_after_ready},
+        engine::{EngineIntegrationRegistry, engine_artifact_kinds},
         resolution::{
             ModelLaunchResolutionError, apply_profile_defaults,
             resolve_local_launch_on_selected_target, select_profile_configuration,
@@ -303,8 +303,8 @@ pub(crate) fn evaluate_profile(
 /// the accelerator memory its node attributes to it. Deployments queued, preparing, downloading,
 /// loading or warming up are starting and claim their estimate, an unknown size without a
 /// resolved estimate, and so do ready ones whose memory no reading has measured yet; other ready
-/// ones count their measured use, or the larger of it and their estimate when their engine path
-/// grows after ready, and the others only what is attributed to them.
+/// ones count their measured use, or the larger of it and their estimate when their snapshot
+/// claims it while running, and the others only what is attributed to them.
 pub(crate) fn node_workloads(
     deployments: &[ModelDeployment],
     inventory: Option<&TargetCapabilityInventory>,
@@ -374,12 +374,9 @@ pub(crate) fn node_workloads(
                     })
                     .unwrap_or_default(),
                 claim_while_running: local
-                    .engine_artifact
+                    .sizing
                     .as_ref()
-                    .zip(local.resolved_engine_state.as_ref())
-                    .is_some_and(|(artifact, state)| {
-                        grows_after_ready(artifact.engine_kind, state)
-                    }),
+                    .is_some_and(|sizing| sizing.claim_while_running),
                 attributed,
             });
     }
@@ -554,6 +551,11 @@ fn profile_failure(
             required_accelerator_device_count: *required,
             ..reason(ModelCompatibilityReasonCode::AcceleratorDeviceCountMismatch)
         }),
+        // Full GPU claims the memory the pool has free, which its reading doesn't give yet.
+        ModelLaunchResolutionError::FreeMemoryUnknown => (
+            ModelCompatibilityStatus::Unknown,
+            reason(ModelCompatibilityReasonCode::AcceleratorMemoryUnknown),
+        ),
         error => {
             if matches!(
                 error,
@@ -810,36 +812,26 @@ mod tests {
     }
 
     #[test]
-    fn an_omlx_deployment_is_claimed_while_running() {
-        use dotcore_proto::dotcore::{
-            engine::v1::EngineKind,
-            model::v1::{ModelDeploymentStatus, model_deployment_snapshot},
-        };
+    fn a_deployment_resolved_as_claimed_while_running_is_claimed_while_running() {
+        use dotcore_proto::dotcore::model::v1::{ModelDeploymentStatus, model_deployment_snapshot};
 
         let (target, inventory) =
             crate::test_support::execution_target_capabilities(ExecutionPlatform::linux_amd64());
-        let deployment = |engine_kind: EngineKind| {
+        let deployment = |id: &str, claim_while_running: bool| {
             let mut deployment = sized_deployment(&target, ModelDeploymentStatus::Ready, None);
             if let Some(model_deployment_snapshot::Source::Local(local)) = deployment
                 .snapshot
                 .as_mut()
                 .and_then(|snapshot| snapshot.source.as_mut())
             {
-                local
-                    .engine_artifact
-                    .as_mut()
-                    .expect("engine artifact")
-                    .engine_kind = engine_kind as i32;
+                local.sizing.as_mut().expect("sizing").claim_while_running = claim_while_running;
             }
-            deployment.model_deployment_id = engine_kind.as_str_name().to_owned();
+            deployment.model_deployment_id = id.to_owned();
             deployment
         };
 
         let workloads = node_workloads(
-            &[
-                deployment(EngineKind::Omlx),
-                deployment(EngineKind::LlamaCpp),
-            ],
+            &[deployment("growing", true), deployment("holding", false)],
             Some(&inventory),
         );
 
@@ -850,11 +842,11 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 (
-                    crate::hardware::capacity::WorkloadKey::inference("ENGINE_KIND_OMLX"),
+                    crate::hardware::capacity::WorkloadKey::inference("growing"),
                     true
                 ),
                 (
-                    crate::hardware::capacity::WorkloadKey::inference("ENGINE_KIND_LLAMA_CPP"),
+                    crate::hardware::capacity::WorkloadKey::inference("holding"),
                     false
                 ),
             ]
@@ -914,7 +906,7 @@ mod tests {
                 .expect("device pool")
                 .occupancy
                 .clone();
-            (pool.claimed_bytes, pool.workloads)
+            (pool.claimed_bytes(), pool.workloads)
         };
         let segment = |source, bytes| {
             vec![Segment {
@@ -1064,10 +1056,15 @@ mod tests {
             nvidia(&gpu0, "580.173.02", now),
             now,
         );
+        // The second GPU reports its memory too, which full GPU claims.
         inventory.extend(observed(
             &gpu1,
             ExecutionPlatform::linux_amd64(),
-            nvidia(&gpu1, "580.173.02", now),
+            nvidia(&gpu1, "580.173.02", now).with_device_memory(
+                "GPU-1",
+                Some(34_000_000_000),
+                None,
+            ),
             now,
         ));
 
@@ -1638,6 +1635,48 @@ mod tests {
                     "",
                 ),
             ]
+        );
+    }
+
+    #[test]
+    fn a_full_gpu_profile_on_unified_memory_of_unknown_free_memory_reads_unknown() {
+        // The fixture class declares no sizing, so its profile runs in full GPU.
+        let catalog = catalog(|model| model);
+        let now = SystemTime::now();
+        let target = docker_target("unified", "node-a", ExecutionPlatform::linux_amd64(), 1);
+        let inventory = observed(
+            &target,
+            ExecutionPlatform::linux_amd64(),
+            NodeAcceleratorObservation::available_at(
+                &target.site_node_id,
+                NodeAcceleratorFacts::nvidia("580.173.02"),
+                now,
+            )
+            .with_memory_architecture(Some(dotcore_domain::MemoryArchitecture::Unified)),
+            now,
+        );
+
+        let response = evaluate_profile_compatibility(
+            &catalog,
+            &catalog.list_model_releases(),
+            std::slice::from_ref(&target),
+            None,
+            Some(&inventory),
+            &Default::default(),
+        );
+
+        assert_eq!(
+            response
+                .entries
+                .iter()
+                .map(|entry| (entry.status, entry.reason.clone()))
+                .collect::<Vec<_>>(),
+            [(
+                ModelCompatibilityStatus::Unknown as i32,
+                Some(reason(
+                    ModelCompatibilityReasonCode::AcceleratorMemoryUnknown
+                ))
+            )]
         );
     }
 

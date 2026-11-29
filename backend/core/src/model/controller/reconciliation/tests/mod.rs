@@ -958,16 +958,55 @@ impl dotcore_artifact::OciImagePreparer for GatedOciPreparer {
     }
 }
 
-/// Binds simulated services whose readiness probe fails, counting its probes. The failure is an
-/// unexpected probe error when `unexpected`, else one that can never be retried into readiness.
+/// Binds simulated services whose readiness probe fails with an unexpected error, counting its
+/// probes.
 struct FailingReadinessProvider {
     probes: Arc<AtomicUsize>,
-    unexpected: bool,
 }
 
 struct FailingReadinessProbe {
     probes: Arc<AtomicUsize>,
-    unexpected: bool,
+}
+
+/// Binds simulated services whose engine reports the started context `reported` holds for its
+/// model, or a required report that can't be read when it holds none, recording the model of each
+/// read.
+struct StartedContextProvider {
+    reads: Arc<Mutex<Vec<String>>>,
+    reported: BTreeMap<String, Option<crate::inference::ReportedContext>>,
+}
+
+impl crate::inference::NativeInferenceProvider for StartedContextProvider {
+    fn bind(
+        &self,
+        identity: crate::inference::EngineBindingIdentity,
+        expected_model_id: String,
+    ) -> Result<crate::inference::EngineBinding, crate::inference::EngineBindingError> {
+        crate::inference::simulated::SimulatedNativeProvider::new(
+            Timing::test().simulated,
+            Arc::new(SystemClock),
+        )
+        .bind(identity, expected_model_id)
+    }
+
+    fn started_context(
+        &self,
+        snapshot: &dotcore_proto::dotcore::model::v1::ResolvedLocalModelDeploymentSnapshot,
+    ) -> Result<crate::inference::ReportedContext, crate::inference::StartedContextReadError> {
+        self.reads
+            .lock()
+            .expect("started context reads")
+            .push(snapshot.model_id.clone());
+        self.reported
+            .get(&snapshot.model_id)
+            .copied()
+            .flatten()
+            .ok_or_else(|| {
+                crate::inference::StartedContextReadError::Required(anyhow!(
+                    "the engine health answer has no context"
+                ))
+            })
+    }
 }
 
 impl crate::inference::NativeInferenceProvider for FailingReadinessProvider {
@@ -985,7 +1024,6 @@ impl crate::inference::NativeInferenceProvider for FailingReadinessProvider {
             identity,
             Arc::new(FailingReadinessProbe {
                 probes: self.probes.clone(),
-                unexpected: self.unexpected,
             }),
             Arc::clone(base.invoker()),
         ))
@@ -1001,13 +1039,9 @@ impl crate::inference::EngineReadinessProbe for FailingReadinessProbe {
         Result<crate::inference::EngineReadiness, crate::inference::EngineProbeError>,
     > {
         self.probes.fetch_add(1, Ordering::SeqCst);
-        Box::pin(ready(Err(if self.unexpected {
-            crate::inference::EngineProbeError::Unexpected(anyhow!("truncated readiness body"))
-        } else {
-            crate::inference::EngineProbeError::ContextBelowDeployment(anyhow!(
-                "the engine started with less context than the deployment resolved"
-            ))
-        })))
+        Box::pin(ready(Err(crate::inference::EngineProbeError::Unexpected(
+            anyhow!("truncated readiness body"),
+        ))))
     }
 }
 
@@ -1584,7 +1618,7 @@ fn paused_binding(
     let resolved = resolved_launch(&deployment).expect("resolved paused model");
     engine_integrations
         .bind_workload(
-            &resolved,
+            &resolved.snapshot,
             &deployment.model_deployment_id,
             identity.services.first().expect("paused service binding"),
         )
@@ -4713,7 +4747,7 @@ async fn paused_retained_docker_deployment() -> PausedRetainedDockerDeployment {
     let engine_integrations = crate::model::controller::test_support::test_engine_integrations();
     engine_integrations
         .bind_workload(
-            &resolved,
+            &resolved.snapshot,
             &deployment.model_deployment_id,
             &stopped_identity.services[0],
         )
@@ -4921,7 +4955,11 @@ async fn omitted_docker_workload_recreation_rebinds_healthy_replacement() {
         crate::model::controller::serving_targets::ServingTargetsPublisher::new();
     let engine_integrations = crate::model::controller::test_support::test_engine_integrations();
     engine_integrations
-        .bind_workload(&resolved, &deployment.model_deployment_id, &stale_service)
+        .bind_workload(
+            &resolved.snapshot,
+            &deployment.model_deployment_id,
+            &stale_service,
+        )
         .expect("removed realization binding");
     let inner = InferenceControllerInner {
         workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
@@ -5522,7 +5560,11 @@ async fn repaired_docker_artifact_recreates_a_stopped_workload_before_ready() {
         },
     );
     let stale_binding = engine_integrations
-        .bind_workload(&resolved, &deployment.model_deployment_id, &stale_service)
+        .bind_workload(
+            &resolved.snapshot,
+            &deployment.model_deployment_id,
+            &stale_service,
+        )
         .expect("stale engine binding");
     let inner = InferenceControllerInner {
         workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
@@ -6149,41 +6191,33 @@ async fn replacement_session_rejects_suspended_create_and_start_completions() {
 }
 
 #[tokio::test]
-async fn context_below_deployment_records_failed_and_stops_retrying() {
+async fn a_set_context_per_request_above_the_started_one_fails_before_ready_and_stops_retrying() {
     let mut site = test_site();
     let desired_deployment =
         test_desired_deployment("fixture-model", ModelDeploymentDesiredState::Present);
     site.model_deployments.push(desired_deployment.clone());
-    let probes = Arc::new(AtomicUsize::new(0));
-    let engine_integrations = Arc::new(
-        crate::model::engine::EngineIntegrationRegistry::with_native_provider_and_transports(
-            Arc::new(FailingReadinessProvider {
-                probes: probes.clone(),
-                unexpected: false,
-            }),
-            crate::model::engine::EngineTransportFactories::local_engines(),
-        ),
-    );
-    let (controller, _authority, current) = leased_controller_for_runtime(
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    // Filled across a shared pool, the started total gives each request 16,384 tokens, below the
+    // deployment's 32,768.
+    let (controller, current) = started_context_controller(
         site,
-        InMemoryRuntimeBackend::new(dotcore_domain::ExecutionPlatform::linux_amd64()),
-        engine_integrations,
+        reads.clone(),
+        [(
+            "fixture-model",
+            Some(crate::inference::ReportedContext {
+                total_context_tokens: Some(16_384),
+                context_tokens_per_request: None,
+            }),
+        )],
     );
 
     controller
         .inner
         .reconcile()
         .await
-        .expect("a readiness failure fails the deployment, not the pass");
+        .expect("a started context below the deployment fails the deployment, not the pass");
 
-    let failed = current
-        .snapshot()
-        .expect("current state")
-        .model_deployments
-        .into_iter()
-        .find(|record| record.model_deployment_id == desired_deployment.model_deployment_id)
-        .and_then(|record| record.state)
-        .expect("deployment state");
+    let failed = deployment_state(&current, &desired_deployment.model_deployment_id);
     assert_eq!(
         failed.status,
         ModelDeploymentStatus::Failed as i32,
@@ -6194,21 +6228,211 @@ async fn context_below_deployment_records_failed_and_stops_retrying() {
     assert_eq!(failure.code, "engine_readiness_failed");
     assert_eq!(
         failure.message,
-        "The engine cannot serve this deployment: the engine started with less context than the deployment resolved; pause and resume the deployment once that is fixed, or tear it down"
+        "The engine cannot serve this deployment: the engine started with a context per request of \
+         16384 tokens, below the deployment's 32768 tokens; lower the context per request or free \
+         accelerator memory; pause and resume the deployment once that is fixed, or tear it down"
     );
+    assert_eq!(reads_of(&reads).len(), 1);
 
-    let probed = probes.load(Ordering::SeqCst);
     controller
         .inner
         .reconcile()
         .await
         .expect("reconciliation after the failure");
     assert_eq!(
-        probes.load(Ordering::SeqCst),
-        probed,
-        "a failed deployment is not probed again"
+        reads_of(&reads).len(),
+        1,
+        "a failed deployment's started context is not read again"
     );
     assert!(controller.serving_targets().snapshot().targets.is_empty());
+}
+
+#[tokio::test]
+async fn a_ready_engine_serves_with_its_started_context_read_once_per_realization() {
+    let mut site = test_site();
+    let desired_deployment =
+        test_desired_deployment("fixture-model", ModelDeploymentDesiredState::Present);
+    site.model_deployments.push(desired_deployment.clone());
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    let (controller, current) = started_context_controller(
+        site,
+        reads.clone(),
+        [(
+            "fixture-model",
+            Some(crate::inference::ReportedContext {
+                total_context_tokens: Some(65_536),
+                context_tokens_per_request: None,
+            }),
+        )],
+    );
+
+    for _ in 0..3 {
+        controller.inner.reconcile().await.expect("reconciliation");
+    }
+
+    assert_eq!(
+        deployment_state(&current, &desired_deployment.model_deployment_id).status,
+        ModelDeploymentStatus::Ready as i32
+    );
+    assert_eq!(
+        reads_of(&reads).len(),
+        1,
+        "the started context is read once, before the deployment is first ready"
+    );
+    // Each request takes all of the shared pool, up to the model's maximum context.
+    assert_eq!(
+        controller
+            .inner
+            .serving_targets_source
+            .snapshot()
+            .targets
+            .iter()
+            .map(|target| target.started_context)
+            .collect::<Vec<_>>(),
+        [Some(dotcore_proto::dotcore::model::v1::StartedContext {
+            total_context_tokens: Some(65_536),
+            context_tokens_per_request: Some(32_768),
+        })]
+    );
+}
+
+#[tokio::test]
+async fn a_full_gpu_deployment_without_a_context_per_request_serves_what_the_engine_started_with() {
+    use dotcore_catalog::shared_parameters::{
+        CONTEXT_PER_REQUEST_PARAMETER_ID, TOTAL_CONTEXT_PARAMETER_ID,
+    };
+
+    let mut site = test_site();
+    let mut desired_deployment =
+        test_desired_deployment("fixture-model", ModelDeploymentDesiredState::Present);
+    let Some(ModelDeploymentSnapshotSource::Local(local)) = desired_deployment
+        .snapshot
+        .as_mut()
+        .and_then(|snapshot| snapshot.source.as_mut())
+    else {
+        panic!("local snapshot");
+    };
+    local.memory_mode = Some(crate::model::memory_mode::MemoryMode::FullGpu.to_proto());
+    local
+        .engine_parameter_values
+        .as_mut()
+        .expect("engine parameter values")
+        .values
+        .retain(|value| {
+            value.parameter_id != TOTAL_CONTEXT_PARAMETER_ID
+                && value.parameter_id != CONTEXT_PER_REQUEST_PARAMETER_ID
+        });
+    local.desired_launch_plan = Some(
+        crate::model::controller::test_support::test_engine_integrations()
+            .translate(local)
+            .expect("full GPU launch plan"),
+    );
+    site.model_deployments.push(desired_deployment.clone());
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    // Below the 32,768 tokens a by-context deployment of the fixture asks for each request.
+    let (controller, current) = started_context_controller(
+        site,
+        reads.clone(),
+        [(
+            "fixture-model",
+            Some(crate::inference::ReportedContext {
+                total_context_tokens: Some(16_384),
+                context_tokens_per_request: None,
+            }),
+        )],
+    );
+
+    controller.inner.reconcile().await.expect("reconciliation");
+
+    let state = deployment_state(&current, &desired_deployment.model_deployment_id);
+    assert_eq!(
+        state.status,
+        ModelDeploymentStatus::Ready as i32,
+        "{state:?}"
+    );
+    assert!(state.failure.is_none(), "{state:?}");
+    assert_eq!(reads_of(&reads).len(), 1);
+    assert_eq!(
+        controller
+            .inner
+            .serving_targets_source
+            .snapshot()
+            .targets
+            .iter()
+            .map(|target| target.started_context)
+            .collect::<Vec<_>>(),
+        [Some(dotcore_proto::dotcore::model::v1::StartedContext {
+            total_context_tokens: Some(16_384),
+            context_tokens_per_request: Some(16_384),
+        })]
+    );
+}
+
+#[tokio::test]
+async fn a_required_started_context_that_cannot_be_read_keeps_its_deployment_loading_while_others_progress()
+ {
+    let mut site = test_site();
+    let mut unread = test_desired_deployment("unread-model", ModelDeploymentDesiredState::Present);
+    unread.model_deployment_id = "deployment-a".to_owned();
+    let mut ready = test_desired_deployment("ready-model", ModelDeploymentDesiredState::Present);
+    ready.model_deployment_id = "deployment-b".to_owned();
+    site.model_deployments
+        .extend([unread.clone(), ready.clone()]);
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    let (controller, current) = started_context_controller(
+        site,
+        reads.clone(),
+        [
+            ("unread-model", None),
+            (
+                "ready-model",
+                Some(crate::inference::ReportedContext {
+                    total_context_tokens: Some(65_536),
+                    context_tokens_per_request: None,
+                }),
+            ),
+        ],
+    );
+
+    controller
+        .inner
+        .reconcile()
+        .await
+        .expect("an unreadable started context keeps its deployment loading, not the pass");
+    assert_eq!(reads_of(&reads), ["unread-model", "ready-model"]);
+    controller
+        .inner
+        .reconcile()
+        .await
+        .expect("the next pass reads again");
+
+    // Only the unread deployment is read again.
+    let again = reads_of(&reads).split_off(2);
+    assert!(
+        !again.is_empty() && again.iter().all(|model| model == "unread-model"),
+        "{again:?}"
+    );
+    let unread_state = deployment_state(&current, &unread.model_deployment_id);
+    assert_eq!(
+        unread_state.status,
+        ModelDeploymentStatus::Loading as i32,
+        "{unread_state:?}"
+    );
+    assert!(unread_state.failure.is_none(), "{unread_state:?}");
+    assert_eq!(
+        deployment_state(&current, &ready.model_deployment_id).status,
+        ModelDeploymentStatus::Ready as i32
+    );
+    assert_eq!(
+        controller
+            .serving_targets()
+            .snapshot()
+            .targets
+            .iter()
+            .map(|target| target.deployment_id.0.as_str())
+            .collect::<Vec<_>>(),
+        ["deployment-b"]
+    );
 }
 
 #[tokio::test]
@@ -6222,7 +6446,6 @@ async fn unexpected_readiness_error_leaves_the_deployment_starting_and_probed_ag
         crate::model::engine::EngineIntegrationRegistry::with_native_provider_and_transports(
             Arc::new(FailingReadinessProvider {
                 probes: probes.clone(),
-                unexpected: true,
             }),
             crate::model::engine::EngineTransportFactories::local_engines(),
         ),
@@ -6404,6 +6627,51 @@ async fn replacement_session_rejects_suspended_status_without_retiring_replaceme
     );
 }
 
+/// A controller over an in-memory runtime whose engines report their started context through a
+/// [`StartedContextProvider`], with what each model's engine reports.
+fn started_context_controller<'a>(
+    site: dotcore_proto::dotcore::site::v1::Site,
+    reads: Arc<Mutex<Vec<String>>>,
+    reported: impl IntoIterator<Item = (&'a str, Option<crate::inference::ReportedContext>)>,
+) -> (super::super::test_support::TestRealizer, TestCurrent) {
+    let reported = reported
+        .into_iter()
+        .map(|(model_id, reported)| (model_id.to_owned(), reported))
+        .collect();
+    let engine_integrations = Arc::new(
+        crate::model::engine::EngineIntegrationRegistry::with_native_provider_and_transports(
+            Arc::new(StartedContextProvider { reads, reported }),
+            crate::model::engine::EngineTransportFactories::local_engines(),
+        ),
+    );
+    let (controller, _authority, current) = leased_controller_for_runtime(
+        site,
+        InMemoryRuntimeBackend::new(dotcore_domain::ExecutionPlatform::linux_amd64()),
+        engine_integrations,
+    );
+    (controller, current)
+}
+
+/// The models whose started context was read, in read order.
+fn reads_of(reads: &Mutex<Vec<String>>) -> Vec<String> {
+    reads.lock().expect("started context reads").clone()
+}
+
+/// The recorded state of one deployment.
+fn deployment_state(
+    current: &TestCurrent,
+    deployment_id: &str,
+) -> dotcore_proto::dotcore::model::v1::ModelDeploymentState {
+    current
+        .snapshot()
+        .expect("current state")
+        .model_deployments
+        .into_iter()
+        .find(|record| record.model_deployment_id == deployment_id)
+        .and_then(|record| record.state)
+        .expect("deployment state")
+}
+
 fn leased_controller_for_runtime<R>(
     site: dotcore_proto::dotcore::site::v1::Site,
     runtime: R,
@@ -6575,6 +6843,7 @@ async fn an_input_change_wakes_a_settled_observer_without_waiting_for_the_safety
             &crate::test_support::local_model_configuration(),
             &ModelDeploymentExposureIntent::Hidden,
             None,
+            &crate::hardware::capacity::NodeWorkloads::new(),
         )
         .expect("Load");
     desired.listener().notify_one();

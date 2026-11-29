@@ -504,7 +504,8 @@ impl MachineDescription {
 
     /// Renders the hardware snapshot this machine reports at `observed_at` while `workloads` run
     /// on it. Each workload's bytes count as used on its GPUs, or on host memory for unified GPUs
-    /// and host bytes; usage is never capped, so an overcommitted machine shows no free memory.
+    /// and host bytes. As real hardware, an overcommitted pool reads full: no free memory, and
+    /// never more used than its total.
     pub fn render(
         &self,
         workloads: &[MachineWorkload],
@@ -709,7 +710,11 @@ impl GpuDescription {
                 AcceleratorMemoryArchitecture::Dedicated,
                 Some(total_bytes),
                 // Driver-reserved memory counts as used, as the vendor reports it.
-                Some(reserved_bytes.saturating_add(workload_bytes.unwrap_or_default())),
+                Some(
+                    reserved_bytes
+                        .saturating_add(workload_bytes.unwrap_or_default())
+                        .min(total_bytes),
+                ),
             ),
             // Unified GPUs report no memory of their own; host facts describe the pool.
             GpuMemory::Unified => (AcceleratorMemoryArchitecture::Unified, None, None),
@@ -1247,6 +1252,27 @@ mod tests {
         assert_eq!(
             host(&render("mac-64g", &[workload])).available_memory_bytes,
             0
+        );
+    }
+
+    #[test]
+    fn an_overcommitted_dedicated_gpu_reads_full_never_past_its_total() {
+        let workload = MachineWorkload {
+            gpu_bytes: BTreeMap::from([(
+                "GPU-00000000-0000-0000-0000-000000005090".to_owned(),
+                40 * GIB,
+            )]),
+            host_bytes: 0,
+        };
+
+        assert_eq!(
+            dedicated_memory(&render("rtx-5090", &[workload])),
+            [(
+                "GPU-00000000-0000-0000-0000-000000005090",
+                0,
+                32_607 * MIB,
+                32_607 * MIB
+            )]
         );
     }
 

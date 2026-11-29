@@ -294,6 +294,7 @@ fn profile_defaults(catalog: &Catalog) -> anyhow::Result<LocalModelDeploymentCon
         engine_parameter_values: profile.engine_parameter_defaults.clone(),
         custom_argument_tokens: Vec::new(),
         option_overrides: Vec::new(),
+        memory_mode: None,
     })
 }
 
@@ -650,17 +651,8 @@ async fn assert_device_pool_capacity(container: &Container) -> anyhow::Result<()
         "ninfer /metrics failed: {}",
         metrics.chars().take(1_024).collect::<String>()
     );
-    let reported = metrics
-        .lines()
-        .find(|line| {
-            line.starts_with("ninfer_context_pool_bytes{")
-                && line.contains("domain=\"device\"")
-                && line.contains("kind=\"capacity\"")
-        })
-        .and_then(|line| line.rsplit(' ').next())
-        .context("ninfer reports no device context pool capacity")?
-        .parse::<u64>()
-        .context("ninfer device context pool capacity is not a byte count")?;
+    let reported = dotcore::testing::ninfer_device_pool_capacity_bytes(&metrics)
+        .context("ninfer reports no device context pool capacity")?;
     eprintln!(
         "[ninfer-nvidia] context_capacity_bytes={sized} device_pool_capacity_bytes={reported}"
     );

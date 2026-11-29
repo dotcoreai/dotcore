@@ -514,6 +514,21 @@ pub fn write_sizing_engine(root: &std::path::Path) {
     );
 }
 
+/// Makes the sizing engine release list its prompt cache among the parameters the engine sizes
+/// itself, so sizing may derive it where a profile leaves it out.
+pub fn size_sizing_engine_cache_itself(root: &std::path::Path) {
+    let path = root.join("engines/fixture.yaml");
+    let release = fs::read_to_string(&path).expect("sizing engine fixture");
+    fs::write(
+        &path,
+        release.replace(
+            "  schemaId: \"fixture-shared\"\n",
+            "  schemaId: \"fixture-shared\"\n  engineSizedParameterIds: [\"prompt-cache-memory-mib\"]\n",
+        ),
+    )
+    .expect("sizing engine fixture sizing its cache");
+}
+
 /// Writes the sizing engine release with the given parameter schema body (two-space indent), and
 /// the hardware classes it runs on.
 fn write_sizing_engine_with(root: &std::path::Path, parameter_schema: &str) {

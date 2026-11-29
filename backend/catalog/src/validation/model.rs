@@ -1138,16 +1138,20 @@ fn validate_profile_option_defaults(
 
 /// Validates engine parameter values against the engine schema: every parameter has a valid
 /// value, except that secrets may be missing, since their values exist only once a deployment is
-/// created.
+/// created, and so may the `may_leave_to_engine` parameters, which the engine sets itself.
 pub fn validate_parameter_values(
     values: &ParameterValues,
     engine: &EngineRelease,
     profile_id: &str,
+    may_leave_to_engine: &[&str],
     errors: &mut Vec<anyhow::Error>,
 ) {
     let missing = missing_parameter_ids(values, engine)
         .into_iter()
-        .filter(|parameter_id| !is_secret_parameter(engine, parameter_id))
+        .filter(|parameter_id| {
+            !is_secret_parameter(engine, parameter_id)
+                && !may_leave_to_engine.contains(&parameter_id.as_str())
+        })
         .collect::<Vec<_>>();
     if !missing.is_empty() {
         errors.push(anyhow::anyhow!(
@@ -1463,6 +1467,7 @@ mod tests {
                 context_behavior: Some(
                     dotcore_domain::test_support::model::shared_context_behavior(),
                 ),
+                engine_sized_parameter_ids: Vec::new(),
             }),
             ..Default::default()
         };

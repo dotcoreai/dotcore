@@ -84,11 +84,6 @@ impl EngineDefinition for Omlx {
         declaration::validate_hardware_support(configuration, hardware_classes)
     }
 
-    /// oMLX's memory ceiling comes from the deployment's estimate, so every launch needs one.
-    fn launch_requires_sizing(&self) -> bool {
-        true
-    }
-
     /// oMLX allocates its KV cache and prompt cache as requests arrive, so a ready deployment holds
     /// only its weights until load fills the rest of its estimate.
     fn grows_after_ready(&self, _settings: EngineSettings<'_>) -> bool {
@@ -142,12 +137,10 @@ impl EngineDefinition for Omlx {
         endpoint: LoopbackEndpoint,
         served_model_id: String,
         _resolved_engine_state: &ResolvedEngineModelState,
-        context_per_request: Option<u64>,
     ) -> Arc<dyn EngineReadinessProbe> {
         Arc::new(readiness::OmlxReadinessProbe::new(
             endpoint,
             served_model_id,
-            context_per_request,
         ))
     }
 

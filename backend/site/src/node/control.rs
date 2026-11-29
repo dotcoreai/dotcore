@@ -15,7 +15,7 @@ use dotcore_proto::{
     dotcore::{
         application::v1::ApplicationServiceAcceleratorMemory,
         deployment::v1::AcceleratorMemoryObservation,
-        model::private::v1::ModelDeploymentStatus,
+        model::{private::v1::ModelDeploymentStatus, v1::StartedContext},
         site::private::v1::{
             DesiredViewRejectionCode, NodeControllerStatus, NodeControllerStatusAcceptance,
             NodeDesiredView, NodeObservation, NodeObservationAcceptance, NodeObservationSnapshot,
@@ -601,7 +601,7 @@ impl ManagerNodeControlCoordinator {
 
     /// Classifies the public status evidence of node-hosted model deployments in one
     /// coordinator pass, returning one result per requested deployment in request order, with the
-    /// accelerator memory a Current status reports.
+    /// accelerator memory and started context a Current status reports.
     ///
     /// The lock is released before this returns. Callers pass owned snapshots and hold neither
     /// the site nor the current-state guard.
@@ -617,13 +617,22 @@ impl ManagerNodeControlCoordinator {
                     reported.model_deployment_id == deployment.deployment_id
                         && reported.lifecycle_generation == deployment.lifecycle_generation
                 })
-                .map(|reported| reported.accelerator_memory.clone()),
+                .map(|reported| {
+                    (
+                        reported.accelerator_memory.clone(),
+                        reported.started_context,
+                    )
+                }),
             controller_status_section::Payload::Application(_) => None,
         })
         .into_iter()
-        .map(|(evidence, accelerator_memory)| ModelStatusEvidence {
-            evidence,
-            accelerator_memory: accelerator_memory.flatten(),
+        .map(|(evidence, reported)| {
+            let (accelerator_memory, started_context) = reported.unwrap_or_default();
+            ModelStatusEvidence {
+                evidence,
+                accelerator_memory,
+                started_context,
+            }
         })
         .collect()
     }
@@ -822,12 +831,13 @@ pub struct NodeDeploymentReference<'a> {
     pub lifecycle_generation: u64,
 }
 
-/// Status evidence of one node-hosted model deployment and the accelerator memory its hosting
-/// node reports; memory is present only with Current evidence.
+/// Status evidence of one node-hosted model deployment, with the accelerator memory and the
+/// started context its hosting node reports; both are present only with Current evidence.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelStatusEvidence {
     pub evidence: DeploymentStatusEvidence,
     pub accelerator_memory: Option<AcceleratorMemoryObservation>,
+    pub started_context: Option<StartedContext>,
 }
 
 /// Status evidence of one node-hosted application deployment and the per-unit accelerator
@@ -1724,14 +1734,21 @@ mod tests {
                 reference("worker-two", "model-one", 7),
             ]),
             [
-                (DeploymentStatusEvidence::Current, Some(reported_memory())),
-                (DeploymentStatusEvidence::AcknowledgementPending, None),
-                (DeploymentStatusEvidence::AcknowledgementPending, None),
-                (DeploymentStatusEvidence::Unavailable, None),
+                (
+                    DeploymentStatusEvidence::Current,
+                    Some(reported_memory()),
+                    Some(reported_context())
+                ),
+                (DeploymentStatusEvidence::AcknowledgementPending, None, None),
+                (DeploymentStatusEvidence::AcknowledgementPending, None, None),
+                (DeploymentStatusEvidence::Unavailable, None, None),
             ]
-            .map(|(evidence, accelerator_memory)| ModelStatusEvidence {
-                evidence,
-                accelerator_memory,
+            .map(|(evidence, accelerator_memory, started_context)| {
+                ModelStatusEvidence {
+                    evidence,
+                    accelerator_memory,
+                    started_context,
+                }
             })
         );
     }
@@ -2866,6 +2883,7 @@ mod tests {
                             binding_readiness: ModelBindingReadiness::Ready as i32,
                             state_revision: 1,
                             accelerator_memory: Some(reported_memory()),
+                            started_context: Some(reported_context()),
                             ..Default::default()
                         }],
                         cleanup_evidence: Vec::new(),
@@ -2883,6 +2901,13 @@ mod tests {
                 ),
             ),
             ..Default::default()
+        }
+    }
+
+    fn reported_context() -> StartedContext {
+        StartedContext {
+            total_context_tokens: Some(65_536),
+            context_tokens_per_request: Some(16_384),
         }
     }
 

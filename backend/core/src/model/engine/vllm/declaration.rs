@@ -507,8 +507,9 @@ mod tests {
             VllmMtpOptionRealization, VllmOptionRealization, vllm_mtp_draft_source::Source,
         },
         model::v1::{
-            LocalModelDeploymentConfiguration, ResolvedLocalModelDeploymentSnapshot,
-            ResolvedSizing, portable_model_launch_argument_token::Value as ArgumentValue,
+            DeploymentMemoryMode, LocalModelDeploymentConfiguration,
+            ResolvedLocalModelDeploymentSnapshot, ResolvedSizing,
+            portable_model_launch_argument_token::Value as ArgumentValue,
         },
     };
     use dotcore_site::node::target_inventory::{
@@ -551,6 +552,7 @@ mod tests {
                 context_behavior: Some(
                     dotcore_domain::test_support::model::shared_context_behavior(),
                 ),
+                engine_sized_parameter_ids: Vec::new(),
             }),
             ..Default::default()
         }
@@ -909,6 +911,64 @@ mod tests {
     }
 
     #[test]
+    fn by_context_without_sizing_is_rejected_for_the_kv_cache_size_full_gpu_leaves_to_vllm() {
+        let start = CATALOG_MODEL.find("    sizing:\n").expect("sizing block");
+        let end = CATALOG_MODEL
+            .find("    hardwareSupport:\n")
+            .expect("hardware support");
+        let not_sized = format!("{}{}", &CATALOG_MODEL[..start], &CATALOG_MODEL[end..])
+            .replace("        bindingSizing: [{ bindingId: \"snapshot\" }]\n", "");
+        let catalog = catalog_with_model(&not_sized);
+        let mode = |mode: crate::model::memory_mode::MemoryMode| Some(mode.to_proto());
+
+        assert_eq!(
+            launch_in(
+                &catalog,
+                "text",
+                &[],
+                mode(crate::model::memory_mode::MemoryMode::ByContext)
+            )
+            .err()
+            .map(|error| error.to_string()),
+            Some(
+                "Catalog sizing is unavailable for binding \"snapshot\" with options mtp.token-count=0: engine parameter \"kv-cache-memory-bytes\" comes from sizing in by-context mode; deploy in full GPU mode, where the engine sizes it itself"
+                    .to_owned()
+            )
+        );
+        // Full GPU resolves without the size, and vLLM sizes its cache from the whole GPU and
+        // picks the longest context per request that fits.
+        let launch = launch_in(
+            &catalog,
+            "text",
+            &[],
+            mode(crate::model::memory_mode::MemoryMode::FullGpu),
+        )
+        .expect("full GPU launch");
+        let argv = launch_argv(&launch);
+        let start = argv
+            .iter()
+            .position(|argument| *argument == "--max-model-len")
+            .expect("maximum model length");
+        assert_eq!(
+            argv[start..],
+            [
+                "--max-model-len",
+                "auto",
+                "--max-num-seqs",
+                "4",
+                "--max-num-batched-tokens",
+                "4096",
+                "--max-cudagraph-capture-size",
+                "32",
+                "--kv-cache-dtype",
+                "fp8",
+                "--block-size",
+                "64",
+            ]
+        );
+    }
+
+    #[test]
     fn engine_defaults_launch_one_total_context_shared_by_four_requests() {
         let catalog = profile_shaped_catalog();
 
@@ -966,6 +1026,9 @@ mod tests {
                     TOTAL_CONTEXT_PARAMETER_ID.to_owned(),
                 ],
                 host_memory_bytes: None,
+                claim_while_running: false,
+                engine_margin_bytes: None,
+                whole_pool_claim: false,
             })
         );
     }
@@ -1195,6 +1258,7 @@ engineKind: "ENGINE_KIND_VLLM"
 version: "1"
 parameterSchema:
   schemaId: "fixture-vllm-v2"
+  engineSizedParameterIds: ["kv-cache-memory-bytes"]
   contextBehavior:
     shared:
       aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_KEEPS_PREFIXES"
@@ -1315,23 +1379,15 @@ profiles:
 
     /// Loads the profile-shaped engine and model with the shared hardware classes.
     fn profile_shaped_catalog() -> dotcore_catalog::Catalog {
-        let root = tempfile::tempdir().expect("catalog root");
-        for (path, content) in [
-            ("engines/vllm.yaml", CATALOG_ENGINE),
-            ("models/vllm-model.yaml", CATALOG_MODEL),
-        ] {
-            let path = root.path().join(path);
-            std::fs::create_dir_all(path.parent().expect("directory")).expect("directory");
-            std::fs::write(path, content).expect("declaration");
-        }
-        dotcore_catalog::test_support::write_hardware_classes(root.path());
+        catalog_with_model(CATALOG_MODEL)
+    }
 
-        dotcore_catalog::Catalog::load_with_policy(
-            root.path(),
-            dotcore_catalog::OciArtifactPolicy::Development,
-            crate::model::engine::declaration_validator(),
-        )
-        .expect("vLLM catalog")
+    /// Loads the profile-shaped engine and the given model with the shared hardware classes.
+    fn catalog_with_model(model: &str) -> dotcore_catalog::Catalog {
+        crate::test_support::catalog_with_files(&[
+            ("engines/vllm.yaml", CATALOG_ENGINE),
+            ("models/vllm-model.yaml", model),
+        ])
     }
 
     /// Resolves the profile on a 34190917632-byte NVIDIA target with the supplied engine
@@ -1342,6 +1398,16 @@ profiles:
         profile_id: &str,
         values: &[(&str, u64)],
     ) -> Result<ResolvedLocalModelDeploymentSnapshot, ModelLaunchResolutionError> {
+        launch_in(catalog, profile_id, values, None)
+    }
+
+    /// Resolves like [`launch`], in the memory mode the request names.
+    fn launch_in(
+        catalog: &dotcore_catalog::Catalog,
+        profile_id: &str,
+        values: &[(&str, u64)],
+        memory_mode: Option<DeploymentMemoryMode>,
+    ) -> Result<ResolvedLocalModelDeploymentSnapshot, ModelLaunchResolutionError> {
         let model_id = CatalogModelId("fixture-vllm-model".to_owned());
         let configuration = apply_profile_defaults(
             catalog,
@@ -1350,6 +1416,7 @@ profiles:
             &LocalModelDeploymentConfiguration {
                 model_artifact_binding_id: "snapshot".to_owned(),
                 engine_parameter_values: Some(unsigned_parameter_values(values.iter().copied())),
+                memory_mode,
                 ..Default::default()
             },
         )?;

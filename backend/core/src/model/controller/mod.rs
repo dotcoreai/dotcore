@@ -165,6 +165,11 @@ pub(crate) trait DesiredDeploymentRepository: ModelRealizationInput {
         read: &mut DeclaredDeploymentIds<'_>,
     ) -> Result<(), ModelLifecycleError>;
 
+    /// Accepts a local deployment, resolved beside what `workloads` hold of each node's memory.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a creation names the selection, its placement, exposure and name, and the memory in use"
+    )]
     fn load_model(
         &self,
         model_id: &str,
@@ -173,11 +178,15 @@ pub(crate) trait DesiredDeploymentRepository: ModelRealizationInput {
         configuration: &dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration,
         exposure: &ModelDeploymentExposureIntent,
         name: Option<&str>,
+        workloads: &crate::hardware::capacity::NodeWorkloads,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError>;
 
+    /// Resolves a local deployment beside what `workloads` hold of each node's memory, without
+    /// accepting it.
     fn preview_local_model(
         &self,
         _request: &CreateLocalModelDeploymentRequest,
+        _workloads: &crate::hardware::capacity::NodeWorkloads,
     ) -> Result<ResolvedLocalModelDeploymentSnapshot, ModelDeclarationRepositoryError> {
         Err(ModelDeclarationRepositoryError::InvalidState(
             "local deployment preview is unavailable",
@@ -428,6 +437,7 @@ impl DesiredDeploymentRepository for crate::model::repository::ModelDeclarationR
         configuration: &dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration,
         exposure: &ModelDeploymentExposureIntent,
         name: Option<&str>,
+        workloads: &crate::hardware::capacity::NodeWorkloads,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
         self.load_model(
             model_id,
@@ -436,12 +446,14 @@ impl DesiredDeploymentRepository for crate::model::repository::ModelDeclarationR
             configuration,
             exposure,
             name,
+            workloads,
         )
     }
 
     fn preview_local_model(
         &self,
         request: &CreateLocalModelDeploymentRequest,
+        workloads: &crate::hardware::capacity::NodeWorkloads,
     ) -> Result<ResolvedLocalModelDeploymentSnapshot, ModelDeclarationRepositoryError> {
         let configuration =
             request
@@ -460,6 +472,7 @@ impl DesiredDeploymentRepository for crate::model::repository::ModelDeclarationR
                     "local deployment preview has no exact placement",
                 ))?,
             configuration,
+            workloads,
         )
     }
 
@@ -790,8 +803,8 @@ pub enum ModelLifecycleError {
     #[error("Engine integration failed: {0}")]
     EngineIntegration(#[source] anyhow::Error),
 
-    /// The engine started but can never serve the deployment, such as with less context than it
-    /// resolved.
+    /// The engine started but can never serve the deployment, such as with less context per request
+    /// than the deployment sets.
     #[error("Engine readiness failed: {0}")]
     EngineReadiness(#[source] anyhow::Error),
 

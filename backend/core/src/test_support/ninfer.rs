@@ -205,6 +205,7 @@ pub(crate) fn release() -> EngineRelease {
                     "host-context-mib",
                 ),
             ),
+            engine_sized_parameter_ids: Vec::new(),
         }),
         artifacts: vec![dotcore_domain::test_support::oci::engine_artifact(
             "linux-amd64-cuda",

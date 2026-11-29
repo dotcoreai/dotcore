@@ -5,11 +5,12 @@ use std::{
     sync::{Arc, Weak},
 };
 
+use dotcore_catalog::shared_parameters::TOTAL_CONTEXT_PARAMETER_ID;
 use dotcore_proto::dotcore::{
     deployment::v1::AcceleratorMemoryObservation,
     model::v1::{
         ListModelDeploymentsResponse, ModelDeployment, ModelDeploymentDeclaration,
-        ModelDeploymentIntent, ModelDeploymentState, ModelDeploymentStatus,
+        ModelDeploymentIntent, ModelDeploymentState, ModelDeploymentStatus, StartedContextAdvisory,
         model_deployment_snapshot::Source as ModelDeploymentSource,
     },
     site::v1::ExecutionTarget,
@@ -28,7 +29,9 @@ use super::{
     accelerator_memory::node_hosted_projection,
     state::{configuration, current_error, desired_error, desired_state},
 };
-use crate::model::state::retain_start_steps;
+use crate::model::{
+    engine::unsigned_parameter_value, memory_mode::MemoryMode, state::retain_start_steps,
+};
 
 /// Reads an inference controller's projected deployments as the list read does, without waiting
 /// for a lifecycle operation and without keeping the controller alive, so a source the controller
@@ -92,13 +95,15 @@ where
         let site = self.desired.declaration_snapshot().map_err(desired_error)?;
         let remote_status = self.remote_status();
         let evidence = node_status_evidence(std::slice::from_ref(desired), remote_status.as_ref());
+        let node = evidence.get(desired.model_deployment_id.as_str());
         let mut deployment = desired_deployment(desired, state.clone())?;
         deployment.accelerator_memory = accelerator_memory(
             desired,
             &state,
             placed_target(&site.execution_targets, desired),
-            evidence.get(desired.model_deployment_id.as_str()),
+            node,
         );
+        project_started_context(&mut deployment, desired, node);
         Ok(deployment)
     }
 
@@ -176,6 +181,7 @@ fn project_snapshot(
                 placed_target(&desired_snapshot.execution_targets, desired),
                 node,
             );
+            project_started_context(&mut deployment, desired, node);
             Ok::<_, ModelLifecycleError>(deployment)
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -195,6 +201,47 @@ fn accelerator_memory(
         target,
         node.and_then(|node| node.accelerator_memory.clone()),
     ))
+}
+
+/// Projects the context the hosting node reports its engine started with, and the advisory of a
+/// by-context deployment whose engine holds less total context than it resolved.
+fn project_started_context(
+    deployment: &mut ModelDeployment,
+    desired: &ModelDeploymentDeclaration,
+    node: Option<&ModelStatusEvidence>,
+) {
+    deployment.started_context = node.and_then(|node| node.started_context);
+    deployment.started_context_advisory = started_context_advisory(
+        desired,
+        deployment
+            .started_context
+            .and_then(|started| started.total_context_tokens),
+    );
+}
+
+/// The advisory of a by-context deployment whose engine started with `started_total` tokens, below
+/// the total context it resolved; none in other modes or without both totals.
+fn started_context_advisory(
+    desired: &ModelDeploymentDeclaration,
+    started_total: Option<u64>,
+) -> Option<StartedContextAdvisory> {
+    let Some(ModelDeploymentSource::Local(snapshot)) = desired
+        .snapshot
+        .as_ref()
+        .and_then(|snapshot| snapshot.source.as_ref())
+    else {
+        return None;
+    };
+    if MemoryMode::of_snapshot(snapshot) != Ok(MemoryMode::ByContext) {
+        return None;
+    }
+    let resolved_total = snapshot
+        .engine_parameter_values
+        .as_ref()
+        .and_then(|values| unsigned_parameter_value(values, TOTAL_CONTEXT_PARAMETER_ID))?;
+    (started_total? < resolved_total).then_some(StartedContextAdvisory {
+        resolved_total_context_tokens: resolved_total,
+    })
 }
 
 fn placed_target<'a>(
@@ -233,6 +280,7 @@ fn node_status_evidence<'a>(
             ModelStatusEvidence {
                 evidence: DeploymentStatusEvidence::Unavailable,
                 accelerator_memory: None,
+                started_context: None,
             };
             hosted.len()
         ],
@@ -270,6 +318,8 @@ pub(super) fn desired_deployment(
         }),
         accelerator_memory: None,
         node_resolved_launch_identities: desired.node_resolved_launch_identities.clone(),
+        started_context: None,
+        started_context_advisory: None,
     })
 }
 
@@ -308,6 +358,7 @@ mod tests {
 
     use dotcore_domain::{clock::SystemClock, timing::Timing};
     use dotcore_proto::dotcore::{
+        catalog::v1::parameter_value,
         deployment::v1::{AcceleratorMemoryObservation, NodeResolvedLaunchIdentity},
         model::{
             private::v1::{
@@ -315,7 +366,9 @@ mod tests {
             },
             v1::{
                 CurrentModelDeployment, ModelDeploymentDeclaration, ModelDeploymentDesiredState,
-                ModelDeploymentStatus, UpstreamModelDesiredConfiguration,
+                ModelDeploymentStatus, ResolvedLocalModelDeploymentSnapshot, StartedContext,
+                UpstreamModelDesiredConfiguration,
+                model_deployment_snapshot::Source as ModelDeploymentSource,
             },
         },
         site::{
@@ -689,6 +742,77 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_list_read_projects_the_started_context_and_advises_a_by_context_total_left_unheld() {
+        use dotcore_proto::dotcore::model::v1::StartedContextAdvisory;
+
+        let with_snapshot = |id: &str, edit: fn(&mut ResolvedLocalModelDeploymentSnapshot)| {
+            let mut deployment = node_deployment(id, 1, ModelDeploymentDesiredState::Present);
+            match deployment
+                .snapshot
+                .as_mut()
+                .and_then(|snapshot| snapshot.source.as_mut())
+            {
+                Some(ModelDeploymentSource::Local(local)) => edit(local),
+                _ => panic!("fixture snapshot is local"),
+            }
+            deployment
+        };
+        let snapshot = node_snapshot(vec![
+            with_snapshot("by-context", |_| {}),
+            with_snapshot("full-gpu", |local| {
+                local.memory_mode = Some(crate::model::memory_mode::MemoryMode::FullGpu.to_proto());
+            }),
+            with_snapshot("holds-its-total", |local| {
+                for value in &mut local
+                    .engine_parameter_values
+                    .as_mut()
+                    .expect("values")
+                    .values
+                {
+                    if value.parameter_id == "total-context" {
+                        value.value = Some(parameter_value::Value::UnsignedInteger(16_384));
+                    }
+                }
+            }),
+        ]);
+        let ids = ["by-context", "full-gpu", "holds-its-total"];
+        let records = ids
+            .iter()
+            .map(|id| node_record(id, ModelDeploymentStatus::Ready, Some(1)))
+            .collect::<Vec<_>>();
+        let projected = |coordinator: Option<&ManagerNodeControlCoordinator>| {
+            super::project_snapshot(&snapshot, records.clone(), coordinator)
+                .expect("list projection")
+                .deployments
+                .into_iter()
+                .map(|deployment| {
+                    (
+                        deployment.started_context,
+                        deployment.started_context_advisory,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+
+        // The node's engines all started with a 16,384-token total; the by-context deployment
+        // resolved 32,768.
+        assert_eq!(
+            projected(Some(&node_coordinator(Some(&ids.map(|id| (id, 1)))))),
+            [
+                (
+                    Some(reported_started_context()),
+                    Some(StartedContextAdvisory {
+                        resolved_total_context_tokens: 32_768,
+                    })
+                ),
+                (Some(reported_started_context()), None),
+                (Some(reported_started_context()), None),
+            ]
+        );
+        assert_eq!(projected(None), [(None, None), (None, None), (None, None)]);
+    }
+
     fn node_deployment(
         id: &str,
         lifecycle_generation: u64,
@@ -786,6 +910,7 @@ mod tests {
                     model_deployment_id: (*id).to_owned(),
                     lifecycle_generation: *lifecycle_generation,
                     accelerator_memory: Some(reported_memory()),
+                    started_context: Some(reported_started_context()),
                     ..Default::default()
                 })
                 .collect();
@@ -865,6 +990,14 @@ mod tests {
                     }],
                 },
             )),
+        }
+    }
+
+    /// Context every status of `node_coordinator` reports its engine started with.
+    fn reported_started_context() -> StartedContext {
+        StartedContext {
+            total_context_tokens: Some(16_384),
+            context_tokens_per_request: Some(16_384),
         }
     }
 

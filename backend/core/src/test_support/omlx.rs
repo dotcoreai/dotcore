@@ -224,6 +224,7 @@ pub(crate) fn release() -> EngineRelease {
                     RequestShareContextPool {},
                 )),
             }),
+            engine_sized_parameter_ids: Vec::new(),
         }),
         artifacts: vec![EngineArtifact {
             artifact_id: "darwin-arm64".to_owned(),

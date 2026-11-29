@@ -34,6 +34,8 @@ use dotcore_proto::dotcore::{
     telemetry::v1::WorkloadResourceInputs,
 };
 
+use crate::model::memory_mode::MemoryMode;
+
 /// Fully resolved immutable values required to materialize one runtime launch.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedModelLaunch {
@@ -219,6 +221,7 @@ impl ResolvedModelLaunch {
             custom_argument_tokens: crate::management_logs::mask_sensitive_arguments(
                 &snapshot.custom_argument_tokens,
             ),
+            memory_mode: snapshot.memory_mode,
         }
     }
 }
@@ -571,6 +574,8 @@ pub(crate) fn validate_resolved_local_snapshot(
         .engine_parameter_values
         .as_ref()
         .ok_or_else(|| invalid("local deployment snapshot has no engine parameter values"))?;
+    let memory_mode = MemoryMode::of_snapshot(local)
+        .map_err(|error| CatalogError::Invalid(anyhow::Error::new(error)))?;
     let mut parameter_errors = Vec::new();
     let engine_release = EngineRelease {
         parameter_schema: Some(schema.clone()),
@@ -580,6 +585,7 @@ pub(crate) fn validate_resolved_local_snapshot(
         values,
         &engine_release,
         &local.profile_id,
+        &memory_mode.may_leave_to_engine(schema),
         &mut parameter_errors,
     );
     if parameter_errors.into_iter().next().is_some() {
@@ -1172,6 +1178,28 @@ mod tests {
     }
 
     #[test]
+    fn a_snapshot_always_holds_a_memory_mode() {
+        let mut snapshot = local_model_snapshot("fixture-model");
+        let Some(Source::Local(local)) = snapshot.source.as_mut() else {
+            panic!("local fixture snapshot");
+        };
+        super::validate_local_snapshot(local).expect("by-context snapshot");
+
+        for memory_mode in [
+            None,
+            Some(dotcore_proto::dotcore::model::v1::DeploymentMemoryMode::default()),
+        ] {
+            local.memory_mode = memory_mode;
+            assert_eq!(
+                super::validate_local_snapshot(local).map_err(|error| format!("{error:#}")),
+                Err("Invalid catalog: local deployment snapshot has no memory mode".to_owned()),
+                "{:?}",
+                local.memory_mode
+            );
+        }
+    }
+
+    #[test]
     fn retained_snapshot_requires_a_classified_selected_target_memory_architecture() {
         let rejection = |mutate: fn(
             &mut dotcore_proto::dotcore::model::v1::ResolvedLocalModelDeploymentSnapshot,
@@ -1408,6 +1436,16 @@ mod tests {
             inputs.custom_argument_tokens,
             ["--seed", "7", "--api-key", "<redacted>", "--verbose"]
         );
+    }
+
+    #[test]
+    fn telemetry_records_the_memory_mode_the_launch_resolved() {
+        let snapshot = local_model_snapshot("fixture-model");
+        let mut launch = ResolvedModelLaunch::from_snapshot(&snapshot).expect("retained snapshot");
+        let full_gpu = crate::model::memory_mode::MemoryMode::FullGpu.to_proto();
+        launch.snapshot.memory_mode = Some(full_gpu);
+
+        assert_eq!(launch.telemetry_inputs().memory_mode, Some(full_gpu));
     }
 
     #[test]

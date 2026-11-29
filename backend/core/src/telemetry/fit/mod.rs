@@ -15,6 +15,11 @@
 //! series it read, which realizable series it left out, and how many records each holds. A record
 //! launched before its configuration declared an option is evaluated at the configuration's
 //! default for that option, and the report names it.
+//!
+//! Which records a fit admits follows each record's memory mode and its engine path, never whether
+//! the configuration is already sized. A by-context record counts at the total context it resolved;
+//! a full GPU record counts at the total context its engine started with, unless the engine path
+//! takes more memory after it is ready. A record left out is named in the report with the reason.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -26,7 +31,11 @@ use dotcore_catalog::{
     shared_parameters::TOTAL_CONTEXT_PARAMETER_ID,
 };
 use dotcore_proto::dotcore::{
-    catalog::v1::{ModelEngineConfiguration, ModelOptionValues, ParameterValues, parameter_value},
+    catalog::v1::{
+        ModelEngineConfiguration, ModelOptionValues, ParameterValue, ParameterValues,
+        parameter_value,
+    },
+    model::v1::deployment_memory_mode::Mode,
     telemetry::v1::{
         VllmStartupFacts, WorkloadResourceObservationKind, WorkloadResourceRecord,
         workload_resource_observation::EngineFacts,
@@ -34,7 +43,7 @@ use dotcore_proto::dotcore::{
 };
 use serde::Serialize;
 
-use crate::model::engine::selectable_auxiliary_artifact_sets;
+use crate::model::engine::{EngineContext, selectable_auxiliary_artifact_sets};
 
 mod check;
 mod groups;
@@ -551,6 +560,9 @@ pub fn fit(
 struct Selection<'a> {
     target: SizingFitTarget,
     matching: Vec<&'a WorkloadResourceRecord>,
+
+    /// Whether the configuration's engine path takes more memory after it is ready.
+    grows_after_ready: bool,
     series: SeriesReport,
     custom_argument_records: Vec<CustomArgumentRecord>,
 }
@@ -638,6 +650,10 @@ fn select<'a>(
         });
     }
     Ok(Selection {
+        grows_after_ready: EngineContext::configuration_grows_after_ready(
+            target.engine_kind,
+            &target.configuration,
+        ),
         target,
         matching,
         series: SeriesReport {
@@ -684,12 +700,14 @@ fn evaluate_records<'a>(
     let mut evaluated = Vec::new();
     let mut skipped = Vec::new();
     for record in selection.matching.iter().copied() {
-        match evaluate(
-            &selection.target.model,
-            &selection.target.configuration,
-            observed,
-            record,
-        ) {
+        match admit(record, selection.grows_after_ready).and_then(|()| {
+            evaluate(
+                &selection.target.model,
+                &selection.target.configuration,
+                observed,
+                record,
+            )
+        }) {
             Ok(point) => evaluated.push((record, point)),
             Err(reason) => skipped.push(SkippedRecord {
                 record_id: record.record_id.clone(),
@@ -927,13 +945,32 @@ fn predict(
         .map_err(|error| format!("{:#}", anyhow::Error::new(error)))
 }
 
+/// Admits a record whose memory relates to the total context it holds: by context always, full
+/// GPU when its engine reported the total it started with and its engine path does not take more
+/// memory after it is ready. A refusal is the reason the report names.
+fn admit(record: &WorkloadResourceRecord, grows_after_ready: bool) -> Result<(), String> {
+    if !is_full_gpu(record) {
+        return Ok(());
+    }
+    if grows_after_ready {
+        return Err(
+            "full GPU record of an engine path that takes more memory after it is ready, so its memory at ready is not what its context needs"
+                .to_owned(),
+        );
+    }
+    started_total_context(record)
+        .map(|_| ())
+        .ok_or_else(|| "full GPU record has no total context its engine started with".to_owned())
+}
+
 /// A record's engine parameter values and option values, completed with the configuration's
-/// defaults for the options the record carries no value for.
+/// defaults for the options the record carries no value for. A full GPU record's total context is
+/// the one its engine started with.
 fn record_inputs(
     configuration: &ModelEngineConfiguration,
     record: &WorkloadResourceRecord,
 ) -> (ParameterValues, Vec<ModelOptionValues>) {
-    let (engine_values, mut option_values) = record
+    let (mut engine_values, mut option_values) = record
         .inputs
         .as_ref()
         .map(|inputs| {
@@ -943,6 +980,17 @@ fn record_inputs(
             )
         })
         .unwrap_or_default();
+    if is_full_gpu(record)
+        && let Some(started) = started_total_context(record)
+    {
+        engine_values
+            .values
+            .retain(|value| value.parameter_id != TOTAL_CONTEXT_PARAMETER_ID);
+        engine_values.values.push(ParameterValue {
+            parameter_id: TOTAL_CONTEXT_PARAMETER_ID.to_owned(),
+            value: Some(parameter_value::Value::UnsignedInteger(started)),
+        });
+    }
     let defaulted = defaulted_option_ids(configuration, record);
     option_values.extend(
         configuration
@@ -1100,8 +1148,12 @@ fn point_identity(record: &WorkloadResourceRecord) -> PointIdentity {
     }
 }
 
-/// The record's total context engine value, when it carries one.
+/// The total context a record's memory holds: the one its engine started with in full GPU, else
+/// its total context engine value, when it carries one.
 fn total_context(record: &WorkloadResourceRecord) -> Option<u64> {
+    if is_full_gpu(record) {
+        return started_total_context(record);
+    }
     record
         .inputs
         .as_ref()?
@@ -1114,6 +1166,26 @@ fn total_context(record: &WorkloadResourceRecord) -> Option<u64> {
             Some(parameter_value::Value::UnsignedInteger(value)) => Some(value),
             _ => None,
         })
+}
+
+/// Whether the record's launch left its memory to the engine; a record without a mode was sized
+/// by context.
+fn is_full_gpu(record: &WorkloadResourceRecord) -> bool {
+    record
+        .inputs
+        .as_ref()
+        .and_then(|inputs| inputs.memory_mode.as_ref())
+        .is_some_and(|mode| matches!(mode.mode, Some(Mode::FullGpu(_))))
+}
+
+/// The total context the record's engine reported it started with.
+fn started_total_context(record: &WorkloadResourceRecord) -> Option<u64> {
+    record
+        .observation
+        .as_ref()?
+        .started_context
+        .as_ref()?
+        .total_context_tokens
 }
 
 /// `left - right`, saturated to the signed range.

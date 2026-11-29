@@ -2,8 +2,7 @@
 //!
 //! An engine supplies only its readiness check; this module ends the check early when the probe
 //! is cancelled, turns a ready or not-ready answer into readiness evidence, and classifies
-//! socket failures. Every failure is retried as the engine may still be starting; only an engine
-//! that reports it can never serve the deployment fails it.
+//! socket failures. Every failure is retried as the engine may still be starting.
 
 use std::future::Future;
 

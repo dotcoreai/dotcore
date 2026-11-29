@@ -5,7 +5,7 @@
 //! manual and virtual clocks a composed backend reads, its timing policy, the view of a site
 //! manager's node liveness, the relaxed file flush, a fake host-name resolver, simulated
 //! inference holds, the host memory reserve, the profile compatibility read, the resource
-//! estimate on a target, and the preparation output a node retains.
+//! estimate on a target, the ninfer context pool read, and the preparation output a node retains.
 //! Each item stays defined beside the code it controls.
 
 pub use dotcore_domain::{
@@ -75,6 +75,12 @@ pub fn estimate_on_target(
         inventory,
         &Default::default(),
     )?)
+}
+
+/// Device context pool capacity in bytes that a ninfer metrics page reports, as the started
+/// context read parses it.
+pub fn ninfer_device_pool_capacity_bytes(metrics: &str) -> Option<u64> {
+    crate::model::engine::ninfer::device_pool_capacity_bytes(metrics)
 }
 
 /// Declarations of the metrics each writer exports, in the order node hardware, forwarder, router,

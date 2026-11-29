@@ -959,6 +959,7 @@ fn configuration_at(
         engine_parameter_values: Some(values),
         custom_argument_tokens: Vec::new(),
         option_overrides: Vec::new(),
+        memory_mode: None,
     })
 }
 

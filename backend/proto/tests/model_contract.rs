@@ -268,6 +268,7 @@ fn generated_bindings_preserve_exact_ordered_custom_argument_tokens_in_preview_a
                         " value with spaces ".to_owned(),
                     ],
                     option_overrides: Vec::new(),
+                    memory_mode: None,
                 },
             ),
         }),
@@ -370,6 +371,7 @@ fn generated_bindings_preserve_exact_ordered_custom_argument_tokens_in_preview_a
                     }),
                 })),
             }),
+            engine_sized_parameter_ids: Vec::new(),
         }),
         profile_engine_parameter_defaults: None,
         profile_engine_parameter_visibility_overrides: Vec::new(),
@@ -391,6 +393,9 @@ fn generated_bindings_preserve_exact_ordered_custom_argument_tokens_in_preview_a
             accelerator_memory_bytes: Some(3_634_770_000),
             derived_engine_parameter_ids: vec!["kv-cache-memory-bytes".to_owned()],
             host_memory_bytes: Some(1_073_741_824),
+            claim_while_running: false,
+            engine_margin_bytes: None,
+            whole_pool_claim: false,
         }),
         desired_launch_plan: Some(PortableModelLaunchPlan {
             arguments: vec![
@@ -410,6 +415,14 @@ fn generated_bindings_preserve_exact_ordered_custom_argument_tokens_in_preview_a
             ],
         }),
         request_kinds: Vec::new(),
+        memory_mode: Some(dotcore_proto::dotcore::model::v1::DeploymentMemoryMode {
+            mode: Some(
+                dotcore_proto::dotcore::model::v1::deployment_memory_mode::Mode::ByContext(
+                    dotcore_proto::dotcore::model::v1::ByContextMemoryMode {},
+                ),
+            ),
+        }),
+        maximum_context_tokens: 32_768,
     };
     let response = PreviewLocalModelDeploymentResponse {
         resolved_snapshot: Some(resolved.clone()),
@@ -456,6 +469,7 @@ fn generated_bindings_preserve_minimal_generic_resource_estimates() {
         }),
         custom_argument_tokens: Vec::new(),
         option_overrides: Vec::new(),
+        memory_mode: None,
     };
     let request = EstimateLocalModelResourcesRequest {
         model_id: "gemma-4-e2b".to_owned(),
@@ -614,6 +628,7 @@ fn generated_bindings_round_trip_model_configurations_and_typed_context_schema()
         ],
         parameter_groups: Vec::new(),
         context_behavior: None,
+        engine_sized_parameter_ids: Vec::new(),
     };
     assert_eq!(
         EngineParameterSchema::decode(schema.encode_to_vec().as_slice())
@@ -1138,6 +1153,7 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("parameters", 2, ".dotcore.catalog.v1.ParameterDefinition"),
             ("parameter_groups", 3, ".dotcore.catalog.v1.ParameterGroup"),
             ("context_behavior", 4, ".dotcore.catalog.v1.ContextBehavior"),
+            ("engine_sized_parameter_ids", 5, "TYPE_STRING"),
         ]
     );
     assert_eq!(
@@ -1455,6 +1471,7 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("engine_parameter_values", 2),
             ("custom_argument_tokens", 3),
             ("option_overrides", 4),
+            ("memory_mode", 5),
         ]
     );
     assert_eq!(
@@ -1680,6 +1697,7 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("LAUNCH_REJECTION_REASON_ABOVE_TOTAL_CONTEXT", 2),
             ("LAUNCH_REJECTION_REASON_ABOVE_DERIVED_TOTAL", 3),
             ("LAUNCH_REJECTION_REASON_NOT_STEP_MULTIPLE", 4),
+            ("LAUNCH_REJECTION_REASON_REQUIRED", 5),
         ]
     );
     assert_eq!(
@@ -1886,6 +1904,7 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("execution_capabilities", 11),
             ("input_capabilities", 12),
             ("request_kinds", 22),
+            ("maximum_context_tokens", 26),
             ("engine_parameter_values", 13),
             ("engine_parameter_schema_id", 14),
             ("engine_parameter_schema", 15),
@@ -1895,6 +1914,7 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("custom_argument_tokens", 17),
             ("resolved_options", 18),
             ("selected_target", 19),
+            ("memory_mode", 25),
             ("sizing", 20),
         ]
     );
@@ -1919,7 +1939,14 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("accelerator_memory_bytes", 1),
             ("derived_engine_parameter_ids", 2),
             ("host_memory_bytes", 3),
+            ("claim_while_running", 4),
+            ("engine_margin_bytes", 5),
+            ("whole_pool_claim", 6),
         ]
+    );
+    assert_eq!(
+        field_numbers(deployment, "DeploymentMemoryMode"),
+        [("by_context", 1), ("full_gpu", 2)]
     );
     assert_eq!(
         field_layout(deployment, "ResolvedEngineArtifact"),
@@ -2272,6 +2299,8 @@ fn model_descriptors_preserve_existing_status_values_and_define_pause_api() {
             ("model_deployment_name", 7),
             ("accelerator_memory", 8),
             ("node_resolved_launch_identities", 9),
+            ("started_context", 10),
+            ("started_context_advisory", 11),
         ]
     );
     assert_eq!(

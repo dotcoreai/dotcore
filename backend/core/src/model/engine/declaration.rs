@@ -57,10 +57,6 @@ impl EngineDeclarationValidator for EngineFacade {
             )],
         }
     }
-
-    fn launch_requires_sizing(&self, engine: &EngineRelease) -> bool {
-        definition(engine.engine_kind).is_some_and(|definition| definition.launch_requires_sizing())
-    }
 }
 
 /// Returns an error when the configuration declares a request kind outside `allowed`, the kinds
@@ -291,29 +287,6 @@ mod tests {
                 .to_string(),
             "configuration \"local\" declares a request kind vLLM does not serve"
         );
-    }
-
-    #[test]
-    fn only_vllm_strata_and_omlx_launches_require_sizing() {
-        for (engine_kind, expected) in [
-            (EngineKind::Vllm, true),
-            (EngineKind::LlamaCpp, false),
-            (EngineKind::Ninfer, false),
-            (EngineKind::Strata, true),
-            (EngineKind::Omlx, true),
-            (EngineKind::Unspecified, false),
-        ] {
-            let release = EngineRelease {
-                engine_kind: engine_kind as i32,
-                ..Default::default()
-            };
-
-            assert_eq!(
-                EngineFacade.launch_requires_sizing(&release),
-                expected,
-                "{engine_kind:?}"
-            );
-        }
     }
 
     #[test]

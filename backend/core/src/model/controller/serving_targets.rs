@@ -20,7 +20,7 @@ use dotcore_proto::dotcore::{
         InferenceRequestKind, ModelInputModality, UpstreamModelBoundary, UpstreamWireProtocol,
     },
     model::v1::{
-        ModelDeploymentDeclaration, UpstreamModelDeploymentSnapshot,
+        ModelDeploymentDeclaration, StartedContext, UpstreamModelDeploymentSnapshot,
         UpstreamModelDesiredConfiguration, model_deployment_snapshot::Source,
     },
     site::v1::ExecutionTarget,
@@ -210,6 +210,9 @@ pub(crate) struct LocalServingTarget {
 
     /// Request kinds the deployment serves, from its immutable deployment snapshot.
     pub(crate) request_kinds: BTreeSet<InferenceRequestKind>,
+
+    /// Context the engine reported once it started; none when it reported none.
+    pub(crate) started_context: Option<StartedContext>,
 }
 
 impl LocalServingTarget {
@@ -252,6 +255,7 @@ impl fmt::Debug for LocalServingTarget {
             .field("binding_identity", &self.binding_identity)
             .field("image_capacity", &self.image_capacity)
             .field("request_kinds", &self.request_kinds)
+            .field("started_context", &self.started_context)
             .finish()
     }
 }
@@ -266,6 +270,7 @@ impl PartialEq for LocalServingTarget {
             && self.binding_identity == other.binding_identity
             && self.image_capacity == other.image_capacity
             && self.request_kinds == other.request_kinds
+            && self.started_context == other.started_context
     }
 }
 
@@ -294,6 +299,10 @@ pub(crate) struct NodeServingTarget {
 
     /// Request kinds the deployment serves, from its immutable deployment snapshot.
     pub(crate) request_kinds: BTreeSet<InferenceRequestKind>,
+
+    /// Context the engine reported once it started, from the hosting node's status; none when
+    /// it reported none.
+    pub(crate) started_context: Option<StartedContext>,
     dispatch: NodeDispatch,
 }
 
@@ -314,8 +323,15 @@ impl NodeServingTarget {
             model_id,
             image_capacity,
             request_kinds,
+            started_context: None,
             dispatch,
         }
+    }
+
+    /// Sets the context the engine reported once it started.
+    pub(crate) fn with_started_context(mut self, started_context: Option<StartedContext>) -> Self {
+        self.started_context = started_context;
+        self
     }
 
     /// Returns the dispatch view to the router adapter after target selection.
@@ -344,6 +360,7 @@ impl fmt::Debug for NodeServingTarget {
             .field("model_id", &self.model_id)
             .field("image_capacity", &self.image_capacity)
             .field("request_kinds", &self.request_kinds)
+            .field("started_context", &self.started_context)
             .finish_non_exhaustive()
     }
 }
@@ -718,6 +735,7 @@ pub(crate) fn local_target_for_test(
         binding,
         image_capacity,
         request_kinds: BTreeSet::from([InferenceRequestKind::Chat]),
+        started_context: None,
     }
 }
 
@@ -823,9 +841,10 @@ pub(super) fn serving_targets<'a>(
             reconcile_generation: target.workload.correlation.reconcile_generation,
             engine_kind: resolved.engine.kind,
             binding_identity,
-            binding: target.binding,
             image_capacity: resolved.input_capabilities.image.clone(),
             request_kinds: declared_request_kinds(target.deployment),
+            started_context: target.binding.started_context().flatten(),
+            binding: target.binding,
         });
     }
     Ok(targets)

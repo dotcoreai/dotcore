@@ -152,6 +152,7 @@ pub fn local_model_configuration(
         }),
         custom_argument_tokens: Vec::new(),
         option_overrides: Vec::new(),
+        memory_mode: None,
     }
 }
 
@@ -1227,6 +1228,52 @@ pub async fn chat_status(
         .await
         .expect("inference response")
         .status()
+}
+
+/// Waits until the router lists exactly the expected models, since it serves a ready deployment
+/// only once its serving target is published, after the deployment reports ready.
+pub async fn wait_for_served_models(address: SocketAddr, expected: &serde_json::Value) {
+    let mut listed = serde_json::Value::Null;
+    tokio::time::timeout(CONVERGENCE_DEADLINE, async {
+        loop {
+            listed = served_models(address).await;
+            if &listed == expected {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("served models {expected}; last listed: {listed}"));
+}
+
+/// Reads the router's model list.
+pub async fn served_models(address: SocketAddr) -> serde_json::Value {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let mut stream = tokio::net::TcpStream::connect(address)
+        .await
+        .expect("Inference router connection");
+    stream
+        .write_all(
+            format!(
+                "GET /v1/models HTTP/1.1\r\nHost: {address}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await
+        .expect("Inference router request");
+    let mut response = Vec::new();
+    stream
+        .read_to_end(&mut response)
+        .await
+        .expect("Inference router response");
+    let response = String::from_utf8(response).expect("Inference response UTF-8");
+    let body = response
+        .split_once("\r\n\r\n")
+        .map(|(_, body)| body)
+        .expect("Inference response body");
+    serde_json::from_str(body).expect("Inference model list JSON")
 }
 
 /// Waits until a process has written its retained current state, which a worker does once its

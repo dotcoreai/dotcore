@@ -315,7 +315,7 @@ async fn model_pause_resume_preserves_composed_records_and_serving_publication()
         ModelDeploymentStatus::Ready as i32
     );
     assert_eq!(
-        served_models(backend.inference_address()).await,
+        support::served_models(backend.inference_address()).await,
         serde_json::json!({"object": "list", "data": []})
     );
 
@@ -337,7 +337,7 @@ async fn model_pause_resume_preserves_composed_records_and_serving_publication()
         ModelDeploymentStatus::Pausing as i32
     );
     assert_eq!(
-        served_models(backend.inference_address()).await,
+        support::served_models(backend.inference_address()).await,
         serde_json::json!({
             "object": "list",
             "data": []
@@ -391,7 +391,7 @@ async fn model_pause_resume_preserves_composed_records_and_serving_publication()
         ModelDeploymentStatus::Loading as i32
     );
     assert_eq!(
-        served_models(backend.inference_address()).await,
+        support::served_models(backend.inference_address()).await,
         serde_json::json!({
             "object": "list",
             "data": []
@@ -416,7 +416,7 @@ async fn model_pause_resume_preserves_composed_records_and_serving_publication()
         ModelDeploymentStatus::Ready as i32
     );
     assert_eq!(
-        served_models(backend.inference_address()).await,
+        support::served_models(backend.inference_address()).await,
         serde_json::json!({"object": "list", "data": []})
     );
 
@@ -536,7 +536,7 @@ async fn simulated_model_withdrawal_preserves_unrelated_model_discovery_and_infe
     )
     .await;
 
-    wait_for_served_models(
+    support::wait_for_served_models(
         backend.inference_address(),
         &serde_json::json!({
             "object": "list",
@@ -580,7 +580,7 @@ async fn simulated_model_withdrawal_preserves_unrelated_model_discovery_and_infe
     assert_eq!(runtime.call_counts().failed_stops, 1);
 
     assert_eq!(
-        served_models(backend.inference_address()).await,
+        support::served_models(backend.inference_address()).await,
         serde_json::json!({
             "object": "list",
             "data": [{"id": "fixture-model-b", "object": "model", "created": 0, "owned_by": "dotcore", "context_length": 32768}]
@@ -1403,7 +1403,7 @@ async fn paused_model_restart_retains_exact_records_and_recovers_after_catalog_r
         paused_site
     );
     assert_eq!(
-        served_models(restarted.inference_address()).await,
+        support::served_models(restarted.inference_address()).await,
         serde_json::json!({
             "object": "list",
             "data": []
@@ -1432,7 +1432,7 @@ async fn paused_model_restart_retains_exact_records_and_recovers_after_catalog_r
     assert_eq!(ready.snapshot, loaded.snapshot);
     assert_eq!(ready.intent, loaded.intent);
     assert_eq!(
-        served_models(restarted.inference_address()).await,
+        support::served_models(restarted.inference_address()).await,
         serde_json::json!({"object": "list", "data": []})
     );
     restarted_client
@@ -1774,7 +1774,7 @@ async fn simulated_stop_failure_keeps_pause_durable_and_retries_without_recreati
     );
     assert_model_declaration(&root, &loaded, ModelDeploymentDesiredState::Paused);
     assert_eq!(
-        served_models(backend.inference_address()).await,
+        support::served_models(backend.inference_address()).await,
         serde_json::json!({
             "object": "list",
             "data": []
@@ -1905,7 +1905,7 @@ async fn paused_model_stale_current_state_fails_closed_until_resume() {
     )
     .await;
     assert_eq!(
-        served_models(restarted.inference_address()).await,
+        support::served_models(restarted.inference_address()).await,
         serde_json::json!({
             "object": "list",
             "data": []
@@ -2012,7 +2012,7 @@ async fn concurrent_pause_resume_and_unload_leave_teardown_as_the_only_durable_o
     assert!(site.model_deployments.is_empty());
     assert!(state.model_deployments.is_empty());
     assert_eq!(
-        served_models(backend.inference_address()).await,
+        support::served_models(backend.inference_address()).await,
         serde_json::json!({
             "object": "list",
             "data": []
@@ -3008,49 +3008,6 @@ fn local_snapshot_model_id(
     snapshot: &dotcore_proto::dotcore::model::v1::ModelDeploymentSnapshot,
 ) -> &str {
     &local_snapshot(snapshot).model_id
-}
-
-/// Waits until the router lists exactly the expected models, since it serves a ready deployment
-/// only once its serving target is published, after the deployment reports ready.
-async fn wait_for_served_models(address: SocketAddr, expected: &serde_json::Value) {
-    let mut listed = serde_json::Value::Null;
-    tokio::time::timeout(support::CONVERGENCE_DEADLINE, async {
-        loop {
-            listed = served_models(address).await;
-            if &listed == expected {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("served models {expected}; last listed: {listed}"));
-}
-
-async fn served_models(address: SocketAddr) -> serde_json::Value {
-    let mut stream = tokio::net::TcpStream::connect(address)
-        .await
-        .expect("Inference router connection");
-    stream
-        .write_all(
-            format!(
-                "GET /v1/models HTTP/1.1\r\nHost: {address}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
-            )
-            .as_bytes(),
-        )
-        .await
-        .expect("Inference router request");
-    let mut response = Vec::new();
-    stream
-        .read_to_end(&mut response)
-        .await
-        .expect("Inference router response");
-    let response = String::from_utf8(response).expect("Inference response UTF-8");
-    let body = response
-        .split_once("\r\n\r\n")
-        .map(|(_, body)| body)
-        .expect("Inference response body");
-    serde_json::from_str(body).expect("Inference model list JSON")
 }
 
 async fn served_chat(address: SocketAddr, model_id: &str) -> serde_json::Value {

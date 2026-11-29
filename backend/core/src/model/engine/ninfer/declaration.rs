@@ -791,6 +791,23 @@ mod tests {
     }
 
     #[test]
+    fn catalog_loads_a_ninfer_declaration_without_sizing() {
+        let start = CATALOG_MODEL.find("    sizing:\n").expect("sizing block");
+        let end = CATALOG_MODEL
+            .find("    hardwareSupport:\n")
+            .expect("hardware support");
+        let not_sized = format!("{}{}", &CATALOG_MODEL[..start], &CATALOG_MODEL[end..]).replace(
+            "        bindingSizing:\n          - bindingId: \"fixture-ninfer-artifact\"\n",
+            "",
+        );
+        assert!(!not_sized.contains("sizing"), "{not_sized}");
+
+        let catalog = catalog_with_model(&not_sized);
+
+        assert_eq!(catalog.list_model_releases().len(), 1);
+    }
+
+    #[test]
     fn catalog_loads_a_profile_shaped_ninfer_declaration() {
         let catalog = profile_shaped_catalog();
 
@@ -861,6 +878,9 @@ mod tests {
                     TOTAL_CONTEXT_PARAMETER_ID.to_owned(),
                 ],
                 host_memory_bytes: Some(20_480 * 1_048_576),
+                claim_while_running: false,
+                engine_margin_bytes: None,
+                whole_pool_claim: false,
             })
         );
     }
@@ -1119,23 +1139,15 @@ profiles:
 
     /// Loads the profile-shaped engine and model with the shared hardware classes.
     fn profile_shaped_catalog() -> dotcore_catalog::Catalog {
-        let root = tempfile::tempdir().expect("Catalog root");
-        for (path, content) in [
-            ("engines/ninfer.yaml", CATALOG_ENGINE),
-            ("models/ninfer-model.yaml", CATALOG_MODEL),
-        ] {
-            let path = root.path().join(path);
-            std::fs::create_dir_all(path.parent().expect("directory")).expect("directory");
-            std::fs::write(path, content).expect("declaration");
-        }
-        dotcore_catalog::test_support::write_hardware_classes(root.path());
+        catalog_with_model(CATALOG_MODEL)
+    }
 
-        dotcore_catalog::Catalog::load_with_policy(
-            root.path(),
-            dotcore_catalog::OciArtifactPolicy::Development,
-            crate::model::engine::declaration_validator(),
-        )
-        .expect("ninfer catalog")
+    /// Loads the profile-shaped engine and the given model with the shared hardware classes.
+    fn catalog_with_model(model: &str) -> dotcore_catalog::Catalog {
+        crate::test_support::catalog_with_files(&[
+            ("engines/ninfer.yaml", CATALOG_ENGINE),
+            ("models/ninfer-model.yaml", model),
+        ])
     }
 
     /// Resolves the profile on an NVIDIA target with the supplied engine parameter values after

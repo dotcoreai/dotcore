@@ -14,7 +14,7 @@ use std::{
 
 use dotcore_proto::dotcore::catalog::v1::{
     Application, EngineRelease, HardwareClass, HardwareClassRecommendations, Model,
-    ModelEngineConfiguration, ParameterValues, ParameterVisibility, UpstreamModelTemplate,
+    ModelEngineConfiguration, ParameterValues, UpstreamModelTemplate,
 };
 
 use super::{
@@ -62,12 +62,6 @@ pub trait EngineDeclarationValidator: Send + Sync {
         hardware_classes: &[&HardwareClass],
         engine: &EngineRelease,
     ) -> Vec<anyhow::Error>;
-
-    /// Whether the engine's launch consumes catalog sizing, so every binding must declare an
-    /// accelerator memory footprint estimate.
-    fn launch_requires_sizing(&self, _engine: &EngineRelease) -> bool {
-        false
-    }
 }
 
 pub(super) fn validate_catalog(
@@ -152,7 +146,6 @@ pub(super) fn validate_catalog(
         &engine_index,
         &sizing,
         &engine_defaults,
-        engine_validator,
         diagnostics,
     );
     let duplicate_recommendations = report_duplicates(
@@ -357,17 +350,16 @@ fn compile_sizing(
     compiled
 }
 
-/// Checks that sizing covers what configurations rely on: engines requiring sizing get an
-/// accelerator memory estimate for every binding on every supported hardware class, no parameter
-/// both has an engine default and is derived, and every engine parameter a profile omits without an
-/// engine default, other than the filled context per request, is derived by every binding of the
-/// profile's configuration on every supported class.
+/// Checks that every launch resolves: no parameter both has an engine default and is derived, no
+/// profile defaults a parameter the engine sizes itself, and every engine parameter a profile omits
+/// without an engine default, other than the context values and secrets, is one the engine release
+/// sizes itself. Such a parameter stays unset where the engine sizes its own memory, and every
+/// binding sized on a hardware class derives it there.
 fn validate_sizing_coverage(
     models: &BTreeMap<String, Model>,
     engines: &BTreeMap<String, EngineRelease>,
     sizing: &BTreeMap<SizingKey, CompiledSizing>,
     engine_defaults: &ConfigurationEngineDefaults,
-    engine_validator: &dyn EngineDeclarationValidator,
     diagnostics: &mut Vec<CatalogDiagnostic>,
 ) {
     for model in models.values() {
@@ -377,6 +369,11 @@ fn validate_sizing_coverage(
                 continue;
             };
             let engine = &*engine;
+            let engine_sized = engine
+                .parameter_schema
+                .iter()
+                .flat_map(|schema| &schema.engine_sized_parameter_ids)
+                .collect::<BTreeSet<_>>();
             let binding_sizing = |hardware_class_id: &str, binding_id: &str| {
                 sizing.get(&SizingKey {
                     model_id: model.model_id.clone(),
@@ -393,24 +390,6 @@ fn validate_sizing_coverage(
                         .map(move |binding| (support.hardware_class_id.as_str(), binding))
                 })
             };
-
-            if engine_validator.launch_requires_sizing(engine) {
-                for (hardware_class_id, binding) in class_bindings() {
-                    if !binding_sizing(hardware_class_id, &binding.binding_id).is_some_and(
-                        |sizing| sizing.declares_estimate(sizing::ACCELERATOR_MEMORY_RESOURCE),
-                    ) {
-                        diagnostics.push(CatalogDiagnostic::new(
-                            &location,
-                            anyhow::anyhow!(
-                                "configuration {:?} hardware class {hardware_class_id:?} binding {:?} requires a {:?} sizing estimate for its engine",
-                                configuration.configuration_id,
-                                binding.binding_id,
-                                sizing::ACCELERATOR_MEMORY_RESOURCE
-                            ),
-                        ));
-                    }
-                }
-            }
 
             let engine_defaults = engine_defaults
                 .get(&(
@@ -443,9 +422,23 @@ fn validate_sizing_coverage(
                 let Some(values) = profile.engine_parameter_defaults.as_ref() else {
                     continue;
                 };
+                for value in values
+                    .values
+                    .iter()
+                    .filter(|value| engine_sized.contains(&value.parameter_id))
+                {
+                    diagnostics.push(CatalogDiagnostic::new(
+                        &location,
+                        anyhow::anyhow!(
+                            "profile {:?} defaults engine parameter {:?}, which its engine release sizes itself",
+                            profile.profile_id,
+                            value.parameter_id
+                        ),
+                    ));
+                }
                 let defaulted = model::overlay_parameter_defaults(values, &engine_defaults);
                 // Resolution derives both context values and deployment creation generates
-                // secrets, so no sizing needs to derive them.
+                // secrets, so neither needs a default.
                 for parameter_id in model::missing_parameter_ids(&defaulted, engine)
                     .into_iter()
                     .filter(|parameter_id| {
@@ -454,37 +447,24 @@ fn validate_sizing_coverage(
                             && !model::is_secret_parameter(engine, parameter_id)
                     })
                 {
-                    let hidden = profile.engine_parameter_visibility_overrides.iter().any(
-                        |visibility_override| {
-                            visibility_override.parameter_id == parameter_id
-                                && visibility_override.visibility() == ParameterVisibility::Hidden
-                        },
-                    );
-                    // A hidden parameter is one the operator can never set, so it needs a value
-                    // on every binding and class.
-                    if hidden
-                        && class_bindings().any(|(hardware_class_id, binding)| {
-                            !binding_sizing(hardware_class_id, &binding.binding_id)
-                                .is_some_and(|sizing| sizing.derives(&parameter_id))
-                        })
-                    {
+                    if !engine_sized.contains(&parameter_id) {
                         diagnostics.push(CatalogDiagnostic::new(
                             &location,
                             anyhow::anyhow!(
-                                "profile {:?} hides engine parameter {parameter_id:?}, which has no default and which sizing does not derive on every binding and hardware class",
+                                "profile {:?} omits engine parameter {parameter_id:?}, which has no default and which its engine release doesn't size itself",
                                 profile.profile_id
                             ),
                         ));
                         continue;
                     }
                     for (hardware_class_id, binding) in class_bindings() {
-                        if !binding_sizing(hardware_class_id, &binding.binding_id)
-                            .is_some_and(|sizing| sizing.derives(&parameter_id))
+                        if binding_sizing(hardware_class_id, &binding.binding_id)
+                            .is_some_and(|sizing| !sizing.derives(&parameter_id))
                         {
                             diagnostics.push(CatalogDiagnostic::new(
                                 &location,
                                 anyhow::anyhow!(
-                                    "profile {:?} omits engine parameter {parameter_id:?}, which binding {:?} does not derive on hardware class {hardware_class_id:?}",
+                                    "profile {:?} omits engine parameter {parameter_id:?}, which binding {:?} is sized on hardware class {hardware_class_id:?} but does not derive",
                                     profile.profile_id,
                                     binding.binding_id
                                 ),
@@ -541,7 +521,8 @@ pub(super) fn configuration_engine_release<'a>(
 }
 
 /// Returns `release` with only the engine parameters `configuration` keeps: its parameter schema
-/// without the parameters the configuration excludes, nor the groups left with no member. Borrows
+/// without the parameters the configuration excludes, wherever the schema lists them, nor the
+/// groups left with no member. Borrows
 /// the release when it excludes none.
 pub(crate) fn release_for_configuration<'a>(
     release: &'a EngineRelease,
@@ -553,11 +534,13 @@ pub(crate) fn release_for_configuration<'a>(
 
     let mut narrowed = release.clone();
     if let Some(schema) = narrowed.parameter_schema.as_mut() {
-        schema.parameters.retain(|parameter| {
-            !configuration
-                .excluded_engine_parameter_ids
-                .contains(&parameter.parameter_id)
-        });
+        let excluded = &configuration.excluded_engine_parameter_ids;
+        schema
+            .parameters
+            .retain(|parameter| !excluded.contains(&parameter.parameter_id));
+        schema
+            .engine_sized_parameter_ids
+            .retain(|parameter_id| !excluded.contains(parameter_id));
         let parameters = &schema.parameters;
         schema.parameter_groups.retain(|group| {
             parameters

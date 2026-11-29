@@ -14,7 +14,7 @@ use dotcore_site::repository::SiteRepositoryError;
 
 use super::ModelLifecycleError;
 use crate::{
-    inference::{EngineBinding, EngineProbeError, EngineReadiness},
+    inference::{EngineBinding, EngineReadiness},
     model::{
         engine::{EngineIntegrationRegistry, startup_refusal::StartupRefusal},
         state::CurrentStateError,
@@ -39,13 +39,10 @@ pub(super) fn register_observation_status(
         WorkloadObservation::Running(workload) => {
             let resolved = crate::model::resolved::ResolvedModelLaunch::from_declaration(desired)
                 .map_err(catalog_configuration)?;
-            let service = workload
-                .services
-                .iter()
-                .find(|service| service.reference.service_name == "http")
+            let service = crate::model::engine::http_service(workload)
                 .ok_or_else(|| configuration("Runtime returned no http service binding"))?;
             let binding = engine_integrations
-                .bind_workload(&resolved, &desired.model_deployment_id, service)
+                .bind_workload(&resolved.snapshot, &desired.model_deployment_id, service)
                 .map_err(|error| ModelLifecycleError::EngineIntegration(error.into()))?;
             return Ok(RegisteredObservationStatus::Bound {
                 binding,
@@ -81,14 +78,7 @@ pub(super) async fn resolve_observation_status(
         .probe()
         .probe(cancellation)
         .await
-        .map_err(|error| match error {
-            EngineProbeError::ContextBelowDeployment(source) => {
-                ModelLifecycleError::EngineReadiness(source)
-            }
-            error @ (EngineProbeError::Transient | EngineProbeError::Unexpected(_)) => {
-                ModelLifecycleError::EngineIntegration(error.into())
-            }
-        })?;
+        .map_err(|error| ModelLifecycleError::EngineIntegration(error.into()))?;
     Ok(match readiness {
         EngineReadiness::Loading => (ModelDeploymentStatus::Loading, None),
         EngineReadiness::Ready { served_model_id } if served_model_id == expected_model_id => {
@@ -713,6 +703,27 @@ pub(super) fn engine_startup_failed_state(
                 "The engine needs {required} or newer and the node runs {found}; update the \
                  node's operating system or deploy the model with another engine"
             ),
+        ),
+        Some(StartupRefusal::InsufficientKvCacheMemory {
+            context_tokens,
+            needed_bytes,
+            available_bytes,
+            ..
+        }) => (
+            "engine_insufficient_memory",
+            format!(
+                "Not enough free memory for the context per request: one request of \
+                 {context_tokens} tokens needs {:.2} GiB of KV cache and {:.2} GiB is free for it; \
+                 lower the context per request or stop other workloads, then deploy the model again",
+                gib(*needed_bytes),
+                gib(*available_bytes),
+            ),
+        ),
+        Some(StartupRefusal::NoRoomForKvCache { .. }) => (
+            "engine_insufficient_memory",
+            "Not enough free memory for the KV cache: none was left once the model loaded; stop \
+             other workloads or use a device with more memory, then deploy the model again"
+                .to_owned(),
         ),
     };
     state.failure = Some(ModelDeploymentFailure {
@@ -1395,6 +1406,52 @@ mod tests {
                     "Stage: engine startup".to_owned(),
                     format!("Engine refusal: {LINE}"),
                 ],
+            })
+        );
+    }
+
+    #[test]
+    fn a_kv_cache_too_small_for_one_request_names_the_needed_and_free_memory() {
+        let refusal = StartupRefusal::InsufficientKvCacheMemory {
+            context_tokens: 262_144,
+            needed_bytes: 34_359_738_368,
+            available_bytes: 6_002_216_878,
+            line: "ValueError: To serve at least one request".to_owned(),
+        };
+
+        let failed = engine_startup_failed_state(&loading_state(), Some(&refusal), Vec::new());
+
+        assert_eq!(
+            failed.failure,
+            Some(ModelDeploymentFailure {
+                code: "engine_insufficient_memory".to_owned(),
+                message: "Not enough free memory for the context per request: one request of \
+                          262144 tokens needs 32.00 GiB of KV cache and 5.59 GiB is free for it; \
+                          lower the context per request or stop other workloads, then deploy the \
+                          model again"
+                    .to_owned(),
+                diagnostics: Vec::new(),
+            })
+        );
+    }
+
+    #[test]
+    fn no_memory_left_for_the_kv_cache_is_an_insufficient_memory_failure() {
+        let refusal = StartupRefusal::NoRoomForKvCache {
+            line: "ValueError: No available memory for the cache blocks.".to_owned(),
+        };
+
+        let failed = engine_startup_failed_state(&loading_state(), Some(&refusal), Vec::new());
+
+        assert_eq!(
+            failed.failure,
+            Some(ModelDeploymentFailure {
+                code: "engine_insufficient_memory".to_owned(),
+                message: "Not enough free memory for the KV cache: none was left once the model \
+                          loaded; stop other workloads or use a device with more memory, then \
+                          deploy the model again"
+                    .to_owned(),
+                diagnostics: Vec::new(),
             })
         );
     }

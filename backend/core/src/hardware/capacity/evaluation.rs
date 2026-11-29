@@ -10,7 +10,7 @@
 use dotcore_catalog::context_behavior::{ContextBehavior, ContextValues, FullPool};
 use dotcore_proto::dotcore::{catalog::v1::HardwareRequirements, deployment::v1::MemoryFit};
 
-use super::{Pool, PoolKind, PoolView, TargetCapacity};
+use super::{Pool, PoolKind, PoolView, TargetCapacity, WorkloadKey};
 
 /// Share of a device pool's total, in percent, left out of its free memory before anything is
 /// judged to fit there, so normal variation in use doesn't tip a pool filled to the line over
@@ -56,6 +56,16 @@ impl Policy {
             Basis::Total => total,
         };
         Some(basis.saturating_sub(self.headroom_bytes(pool.kind, total)))
+    }
+
+    /// Bytes a whole-pool claim may take from the pool: what is free beside the claims of known
+    /// size, less the headroom; absent when the total or the measured use is unknown.
+    fn claimable_bytes(self, pool: &Pool) -> Option<u64> {
+        let total = pool.total_bytes?;
+        Some(
+            pool.free_bytes_beside_unknown_claims()?
+                .saturating_sub(self.headroom_bytes(pool.kind, total)),
+        )
     }
 
     /// The pool's use at or below which a demand fits: its total less the headroom, absent when
@@ -107,6 +117,62 @@ impl Estimate {
         match part {
             EstimatePart::Accelerator => self.accelerator_bytes,
             EstimatePart::Host => self.host_bytes,
+        }
+    }
+}
+
+/// What a deployment that takes a target's whole memory pool claims: all the memory the pool can
+/// give it, and the room the engine leaves free there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WholePoolClaim {
+    /// Accelerator memory the deployment claims.
+    pub(crate) bytes: u64,
+
+    /// Memory the engine is told to leave free in its pool: the host reserve on unified memory,
+    /// absent on dedicated memory.
+    pub(crate) margin_bytes: Option<u64>,
+
+    /// The first workload with a claim of unknown size in the pool, which the claimed bytes leave
+    /// out; absent when every claim there is known.
+    pub(crate) unknown_claim: Option<WorkloadKey>,
+}
+
+/// The whole-pool claim of a deployment on the target: on either memory architecture, what is
+/// free now less the headroom the largest fit leaves. On dedicated memory that is the smallest
+/// device's room on each of its devices, since an estimate splits evenly across them; when a
+/// device's use isn't read, the smallest device's total stands for its free memory. On unified
+/// memory it is the host memory free now less the host reserve. A claim of unknown size there is
+/// left out and named. Absent when the reading doesn't give the pool's total or, on unified
+/// memory, its use.
+pub(crate) fn whole_pool_claim(target: &TargetCapacity) -> Option<WholePoolClaim> {
+    let unknown_claim = target
+        .accelerator_pools()
+        .find_map(|pool| pool.occupancy.unknown_claims.first().cloned());
+    match target.accelerator_pool_kind() {
+        PoolKind::Device => {
+            let devices = target.accelerator_pools().count() as u64;
+            let free = target
+                .accelerator_pools()
+                .map(|pool| Policy::FREE_NOW.claimable_bytes(pool))
+                .collect::<Option<Vec<_>>>()
+                .and_then(|claimable| claimable.into_iter().min());
+            let per_device = match free {
+                Some(bytes) => bytes,
+                None => target.accelerator_total_bytes()?,
+            };
+            Some(WholePoolClaim {
+                bytes: per_device.saturating_mul(devices),
+                margin_bytes: None,
+                unknown_claim,
+            })
+        }
+        PoolKind::Host => {
+            let host = target.accelerator_pools().next()?;
+            Some(WholePoolClaim {
+                bytes: Policy::FREE_NOW.claimable_bytes(host)?,
+                margin_bytes: Some(host_reserve_bytes(host.total_bytes?)),
+                unknown_claim,
+            })
         }
     }
 }

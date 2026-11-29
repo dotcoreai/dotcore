@@ -347,6 +347,7 @@ fn descriptors_keep_engine_payloads_out_of_catalog_and_deployment_contracts() {
             ("execution_capabilities", 11),
             ("input_capabilities", 12),
             ("request_kinds", 22),
+            ("maximum_context_tokens", 26),
             ("engine_parameter_values", 13),
             ("engine_parameter_schema_id", 14),
             ("engine_parameter_schema", 15),
@@ -356,6 +357,7 @@ fn descriptors_keep_engine_payloads_out_of_catalog_and_deployment_contracts() {
             ("custom_argument_tokens", 17),
             ("resolved_options", 18),
             ("selected_target", 19),
+            ("memory_mode", 25),
             ("sizing", 20),
         ]
     );

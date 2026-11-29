@@ -1102,6 +1102,7 @@ pub(crate) mod test_support {
                 ),
                 image_capacity: None,
                 request_kinds: std::collections::BTreeSet::from([InferenceRequestKind::Chat]),
+                started_context: None,
             }
         }
 

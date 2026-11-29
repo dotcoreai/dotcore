@@ -204,8 +204,8 @@ impl InferenceRouter {
     }
 
     /// Lists enabled route names that have at least one eligible text target open to requests, or
-    /// a member a request wakes, with each route's context per request when its members declare
-    /// one.
+    /// a member a request wakes, with each route's context per request: the smallest one its
+    /// eligible targets started with, else the one its members declare.
     pub(crate) fn available_models(&self) -> AvailableModels {
         let span = debug_span!(
             "inference_list_models",
@@ -238,8 +238,7 @@ impl InferenceRouter {
                     })
                     .map(|route| AvailableModel {
                         model_id: route.name.clone(),
-                        context_per_request: snapshot
-                            .context_per_request(&route.inference_route_id),
+                        context_per_request: route_context_per_request(&snapshot, route, &targets),
                     })
                     .collect()
             });
@@ -534,6 +533,9 @@ struct RouterTarget {
     lease_target: ServingTarget,
     image_admission: ImageAdmission,
     request_kinds: BTreeSet<InferenceRequestKind>,
+
+    /// Context per request the engine reported once it started; none for upstream targets.
+    started_context_per_request: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -554,6 +556,9 @@ fn router_target(target: ServingTarget) -> RouterTarget {
             reconcile_generation: target.lifecycle_generation,
             image_admission: ImageAdmission::Resolved(target.image_capacity.clone()),
             request_kinds,
+            started_context_per_request: target
+                .started_context
+                .and_then(|context| context.context_tokens_per_request),
             lease_target: ServingTarget::Node(target.clone()),
             target: SelectedInferenceTarget::Peer(target),
         },
@@ -564,6 +569,7 @@ fn router_target(target: ServingTarget) -> RouterTarget {
                 supports_image: target.supports_image,
             },
             request_kinds,
+            started_context_per_request: None,
             lease_target: ServingTarget::Upstream(target.clone()),
             target: SelectedInferenceTarget::Upstream(target),
         },
@@ -571,12 +577,38 @@ fn router_target(target: ServingTarget) -> RouterTarget {
 }
 
 fn route_has_eligible_text_target(route: &InferenceRoute, targets: &[RouterTarget]) -> bool {
-    route.fallback_groups.iter().any(|group| {
-        group.model_deployment_ids.iter().any(|deployment_id| {
-            unique_ready_target(targets, deployment_id)
-                .is_some_and(|target| target.reconcile_generation > 0)
+    eligible_route_targets(route, targets).next().is_some()
+}
+
+/// Returns the route's context per request: the smallest of its eligible targets' own, each the
+/// context it started with, since each engine applies its own limit, else the one its deployment
+/// declares. Without one from an eligible target, the smallest its members declare, ready or not.
+fn route_context_per_request(
+    snapshot: &CompiledRouteSnapshot,
+    route: &InferenceRoute,
+    targets: &[RouterTarget],
+) -> Option<u64> {
+    eligible_route_targets(route, targets)
+        .filter_map(|target| {
+            target
+                .started_context_per_request
+                .or_else(|| snapshot.member_context_per_request(&target.deployment_id))
         })
-    })
+        .min()
+        .or_else(|| snapshot.context_per_request(&route.inference_route_id))
+}
+
+/// Returns the route's eligible member targets across every fallback group.
+fn eligible_route_targets<'a>(
+    route: &'a InferenceRoute,
+    targets: &'a [RouterTarget],
+) -> impl Iterator<Item = &'a RouterTarget> {
+    route
+        .fallback_groups
+        .iter()
+        .flat_map(|group| &group.model_deployment_ids)
+        .filter_map(|deployment_id| unique_ready_target(targets, deployment_id))
+        .filter(|target| target.reconcile_generation > 0)
 }
 
 /// Whether a wake could bring back a member of `route` that declares chat, the kind discovery
@@ -787,6 +819,113 @@ mod tests {
                     && fields.get("route_name") == Some(&"route".to_owned())
                     && fields.get("error_kind") == Some(&"\"target_unavailable\"".to_owned())
         )));
+    }
+
+    #[test]
+    fn a_route_lists_the_smallest_context_each_eligible_target_started_with_else_declares() {
+        use dotcore_proto::dotcore::model::v1::{ModelDeploymentDeclaration, StartedContext};
+
+        let started = |deployment_id: &str, context: Option<u64>| {
+            node_target_for_test(deployment_id, &"b".repeat(64)).with_started_context(Some(
+                StartedContext {
+                    total_context_tokens: context.map(|context| context * 4),
+                    context_tokens_per_request: context,
+                },
+            ))
+        };
+        let mut not_eligible = started("not-eligible", Some(2_048));
+        not_eligible.lifecycle_generation = 0;
+        let targets = [
+            started("above", Some(65_536)),
+            started("large", Some(16_384)),
+            started("small", Some(8_192)),
+            not_eligible,
+            started("outside", Some(4_096)),
+            started("unreported", None),
+            started("declared-ready", None),
+        ]
+        .into_iter()
+        .map(|target| router_target(ServingTarget::Node(target)))
+        .chain([router_target(ServingTarget::Upstream(
+            upstream_target_for_test("upstream"),
+        ))])
+        .collect::<Vec<_>>();
+        let routes = [
+            route(
+                "started",
+                vec![
+                    group(FallbackGroupSelection::Single, &["large", "not-eligible"]),
+                    group(FallbackGroupSelection::Single, &["small", "upstream"]),
+                ],
+            ),
+            route(
+                "declared",
+                vec![group(
+                    FallbackGroupSelection::Single,
+                    &["declared", "above"],
+                )],
+            ),
+            route(
+                "declared-unreported",
+                vec![group(
+                    FallbackGroupSelection::Single,
+                    &["declared", "unreported"],
+                )],
+            ),
+            route(
+                "unreported",
+                vec![group(
+                    FallbackGroupSelection::Single,
+                    &["unreported", "upstream"],
+                )],
+            ),
+            route(
+                "mixed",
+                vec![group(
+                    FallbackGroupSelection::Single,
+                    &["above", "declared-ready"],
+                )],
+            ),
+        ];
+        // Each declares 32,768 tokens per request.
+        let declared = |deployment_id: &str| ModelDeploymentDeclaration {
+            model_deployment_id: deployment_id.to_owned(),
+            snapshot: Some(dotcore_domain::test_support::model::local_model_snapshot(
+                "model",
+            )),
+            ..Default::default()
+        };
+        let snapshot = CompiledRouteSnapshot::new(
+            routes.to_vec(),
+            &[
+                declared("declared"),
+                declared("above"),
+                declared("declared-ready"),
+            ],
+        );
+
+        let contexts = routes
+            .iter()
+            .map(|route| {
+                (
+                    route.name.as_str(),
+                    route_context_per_request(&snapshot, route, &targets),
+                )
+            })
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            contexts,
+            vec![
+                ("started", Some(8_192)),
+                // A target's started value wins over its smaller declared one.
+                ("declared", Some(65_536)),
+                ("declared-unreported", Some(32_768)),
+                ("unreported", None),
+                // A target that started with nothing to report counts its declared value.
+                ("mixed", Some(32_768)),
+            ]
+        );
     }
 
     #[tokio::test]

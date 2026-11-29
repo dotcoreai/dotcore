@@ -442,11 +442,12 @@ where
         .observe()
         .await
         .map_err(ModelLifecycleError::configuration_source)?;
-    inner.desired.replace_target_capabilities(inventory);
+    inner.desired.replace_target_capabilities(inventory.clone());
     let _operation = inner.operation.lock().await;
+    let workloads = site_workloads(inner, &inventory)?;
     inner
         .desired
-        .preview_local_model(request)
+        .preview_local_model(request, &workloads)
         .map_err(ModelLifecycleError::from_model_repository)
 }
 
@@ -477,14 +478,7 @@ where
         .observe()
         .await
         .map_err(ModelLifecycleError::configuration_source)?;
-    let site_workloads = inner
-        .site_workloads
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone();
-    let workloads = estimate_workloads(site_workloads.as_deref(), &inventory, || {
-        Ok(inner.public_projection()?.deployments)
-    })?;
+    let workloads = site_workloads(inner, &inventory)?;
     inner
         .desired
         .estimate_local_model_resources(
@@ -500,10 +494,30 @@ where
         .map_err(ModelLifecycleError::from_model_repository)
 }
 
-/// What each node's deployments hold of its memory for an estimate: every lane's, from the site's
-/// workload source once composition installs it, else this controller's own `deployments`, with
-/// the memory of other lanes left as other use. Either way the verdicts are the same; the source
-/// only names more of the measured use.
+/// What each node's deployments hold of its memory, read from the controller's site workload
+/// source, or its own deployments without one, as [`estimate_workloads`] does.
+fn site_workloads<D, S>(
+    inner: &ManagerInferenceControllerInner<D, S>,
+    inventory: &TargetCapabilityInventory,
+) -> Result<crate::hardware::capacity::NodeWorkloads, ModelLifecycleError>
+where
+    D: super::DesiredDeploymentRepository,
+    S: CurrentStateRepository,
+{
+    let source = inner
+        .site_workloads
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    estimate_workloads(source.as_deref(), inventory, || {
+        Ok(inner.public_projection()?.deployments)
+    })
+}
+
+/// What each node's deployments hold of its memory for an estimate or a creation: every lane's,
+/// from the site's workload source once composition installs it, else this controller's own
+/// `deployments`, with the memory of other lanes left as other use. Either way the verdicts are
+/// the same; the source only names more of the measured use.
 fn estimate_workloads(
     site_workloads: Option<&dyn crate::hardware::workloads::SiteWorkloadSource>,
     inventory: &TargetCapabilityInventory,
@@ -608,8 +622,11 @@ where
         .observe()
         .await
         .map_err(ModelLifecycleError::configuration_source)?;
-    inner.desired.replace_target_capabilities(inventory);
+    inner.desired.replace_target_capabilities(inventory.clone());
     let _operation = inner.operation.lock().await;
+    // A claim resolved here takes only what deployments created before this one leave, even
+    // those still starting.
+    let workloads = site_workloads(inner, &inventory)?;
     let desired = match inner.desired.load_model(
         model_id,
         profile_id,
@@ -617,6 +634,7 @@ where
         configuration,
         exposure,
         name,
+        &workloads,
     ) {
         Ok(desired) => desired,
         Err(error) => {

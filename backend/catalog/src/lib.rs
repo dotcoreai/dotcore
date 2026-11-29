@@ -323,6 +323,24 @@ impl Catalog {
         }
     }
 
+    /// Whether a local selection is sized on one hardware class: its binding declares sizing
+    /// there.
+    pub fn is_sized(
+        &self,
+        model_id: &str,
+        configuration_id: &str,
+        hardware_class_id: &str,
+        binding_id: &str,
+    ) -> bool {
+        let key = SizingKey {
+            model_id: model_id.to_owned(),
+            configuration_id: configuration_id.to_owned(),
+            hardware_class_id: hardware_class_id.to_owned(),
+            binding_id: binding_id.to_owned(),
+        };
+        self.sizing.contains_key(&key)
+    }
+
     /// Evaluates private sizing from a concrete local selection on one hardware class and its
     /// normalized values.
     #[allow(clippy::too_many_arguments)]
@@ -1844,52 +1862,86 @@ artifacts:
     }
 
     #[test]
-    fn profile_omission_requires_every_binding_to_derive_the_parameter() {
-        let profile_defaults = "      values: []\n";
-        let root = temporary_catalog_root();
-        let unsized_root = root.join("unsized");
-        create_empty_catalog_source(&unsized_root);
-        write_sizing_engine(&unsized_root);
-        write_sizing_model_with(&unsized_root, "", "", profile_defaults);
-
-        let error = Catalog::load_with_policy(
-            &unsized_root,
-            OciArtifactPolicy::Development,
-            &ACCEPT_ENGINE_DECLARATIONS,
-        )
-        .expect_err("a binding without the derivation must reject the omission")
-        .to_string();
-        for binding_id in ["sized", "second"] {
-            assert!(
-                error.contains(&format!(
-                    "profile \"balanced\" omits engine parameter \"prompt-cache-memory-mib\", which binding \"{binding_id}\" does not derive on hardware class \"nvidia\""
-                )),
-                "{error}"
-            );
-        }
-
-        let complete = root.join("complete");
-        create_empty_catalog_source(&complete);
-        write_sizing_engine(&complete);
-        write_sizing_model_with(
-            &complete,
-            r#"    sizing:
+    fn a_profile_omits_only_parameters_its_engine_release_sizes_itself() {
+        let load = |case: &str, engine_sized: bool, sizing: &str, profile_defaults: &str| {
+            let root = temporary_catalog_root().join(case);
+            create_empty_catalog_source(&root);
+            write_sizing_engine(&root);
+            if engine_sized {
+                super::test_support::size_sizing_engine_cache_itself(&root);
+            }
+            let support_sizing = if sizing.is_empty() {
+                ""
+            } else {
+                super::test_support::UNPARAMETERIZED_BINDING_SIZING
+            };
+            write_sizing_model_with(&root, sizing, support_sizing, profile_defaults);
+            Catalog::load_with_policy(
+                &root,
+                OciArtifactPolicy::Development,
+                &ACCEPT_ENGINE_DECLARATIONS,
+            )
+        };
+        let omitted = "      values: []\n";
+        let sized_without_derivation = r#"    sizing:
+      estimates:
+        acceleratorMemory:
+          unit: bytes
+          equation: "${total-context}"
+"#;
+        let sized_with_derivation = r#"    sizing:
       derivedParameters:
         prompt-cache-memory-mib: "4096"
       estimates:
         acceleratorMemory:
           unit: bytes
           equation: "${prompt-cache-memory-mib}"
-"#,
-            super::test_support::UNPARAMETERIZED_BINDING_SIZING,
-            profile_defaults,
-        );
-        let catalog = Catalog::load_with_policy(
-            &complete,
-            OciArtifactPolicy::Development,
-            &ACCEPT_ENGINE_DECLARATIONS,
+"#;
+
+        // A parameter with no default that the engine doesn't size has no value to launch with,
+        // sized or not, hidden as the fixture's is.
+        for (case, sizing) in [
+            ("not-engine-sized", ""),
+            ("not-engine-sized-derived", sized_with_derivation),
+        ] {
+            let error = load(case, false, sizing, omitted)
+                .expect_err("an omission the engine doesn't size must reject")
+                .to_string();
+            assert!(
+                error.contains(
+                    "profile \"balanced\" omits engine parameter \"prompt-cache-memory-mib\", which has no default and which its engine release doesn't size itself"
+                ),
+                "{case}: {error}"
+            );
+        }
+
+        // Without sizing, the engine sizes the omitted parameter itself.
+        load("not-sized", true, "", omitted).expect("the engine sizes the omitted parameter");
+
+        // A sized binding derives it for its estimate.
+        let error = load(
+            "sized-without-derivation",
+            true,
+            sized_without_derivation,
+            omitted,
         )
-        .expect("every binding derives the omitted parameter");
+        .expect_err("a sized binding without the derivation must reject the omission")
+        .to_string();
+        for binding_id in ["sized", "second"] {
+            assert!(
+                error.contains(&format!(
+                    "profile \"balanced\" omits engine parameter \"prompt-cache-memory-mib\", which binding \"{binding_id}\" is sized on hardware class \"nvidia\" but does not derive"
+                )),
+                "{binding_id}: {error}"
+            );
+        }
+        let catalog = load(
+            "sized-with-derivation",
+            true,
+            sized_with_derivation,
+            omitted,
+        )
+        .expect("every sized binding derives the omitted parameter");
         assert_eq!(
             catalog
                 .derive_local_parameters(
@@ -1902,6 +1954,22 @@ artifacts:
                 )
                 .expect("derivation evaluates"),
             vec![("prompt-cache-memory-mib".to_owned(), 4096)]
+        );
+
+        // A profile can't set what the engine sizes itself, since those launches leave it unset.
+        let error = load(
+            "engine-sized-defaulted",
+            true,
+            "",
+            &format!("      values:\n{SIZING_ENGINE_CACHE_DEFAULT}"),
+        )
+        .expect_err("a profile default for an engine-sized parameter must reject")
+        .to_string();
+        assert!(
+            error.contains(
+                "profile \"balanced\" defaults engine parameter \"prompt-cache-memory-mib\", which its engine release sizes itself"
+            ),
+            "{error}"
         );
     }
 
@@ -2086,57 +2154,6 @@ artifacts:
             "{error}"
         );
         assert!(!error.contains("host-memory integer"), "{error}");
-    }
-
-    #[test]
-    fn a_profile_hides_only_parameters_with_a_default_or_a_derivation_on_every_binding() {
-        let hidden = r#"    engineParameterVisibilityOverrides:
-      - { parameterId: "prompt-cache-memory-mib", visibility: "PARAMETER_VISIBILITY_HIDDEN" }
-"#;
-        let load = |case: &str, sizing: &str, binding_sizing: &str, values: &str| {
-            let root = temporary_catalog_root().join(case);
-            create_empty_catalog_source(&root);
-            write_sizing_engine(&root);
-            write_sizing_model_with(&root, sizing, binding_sizing, &format!("{values}{hidden}"));
-            Catalog::load_with_policy(
-                &root,
-                OciArtifactPolicy::Development,
-                &ACCEPT_ENGINE_DECLARATIONS,
-            )
-        };
-
-        let error = load("unset", "", "", "      values: []\n")
-            .expect_err("a hidden parameter without a value must reject")
-            .to_string();
-        assert!(
-            error.contains(
-                "profile \"balanced\" hides engine parameter \"prompt-cache-memory-mib\", which has no default and which sizing does not derive on every binding and hardware class"
-            ),
-            "{error}"
-        );
-        assert!(!error.contains("omits engine parameter"), "{error}");
-
-        load(
-            "defaulted",
-            "",
-            "",
-            &format!("      values:\n{}", SIZING_ENGINE_CACHE_DEFAULT),
-        )
-        .expect("a profile default gives the hidden parameter its value");
-        load(
-            "derived",
-            r#"    sizing:
-      derivedParameters:
-        prompt-cache-memory-mib: "4096"
-      estimates:
-        acceleratorMemory:
-          unit: bytes
-          equation: "${prompt-cache-memory-mib}"
-"#,
-            UNPARAMETERIZED_BINDING_SIZING,
-            "      values: []\n",
-        )
-        .expect("sizing gives the hidden parameter its value on every binding");
     }
 
     #[test]
@@ -2517,81 +2534,6 @@ artifacts:
             [unresolved("second"), unresolved("sized")]
         );
     }
-
-    #[test]
-    fn engines_requiring_sizing_reject_bindings_without_a_footprint_estimate() {
-        let root = temporary_catalog_root();
-        create_empty_catalog_source(&root);
-        write_sizing_engine(&root);
-        write_sizing_model(
-            &root,
-            r#"    sizing:
-      estimates:
-        hostMemory:
-          unit: bytes
-          equation: "${total-context}"
-"#,
-        );
-
-        let error = Catalog::load_with_policy(
-            &root,
-            OciArtifactPolicy::Development,
-            &REQUIRE_SIZING_ENGINE_VALIDATOR,
-        )
-        .expect_err("missing footprint estimates must reject")
-        .to_string();
-        for binding_id in ["sized", "second"] {
-            assert!(
-                error.contains(&format!(
-                    "configuration \"local\" hardware class \"nvidia\" binding \"{binding_id}\" requires a \"acceleratorMemory\" sizing estimate for its engine"
-                )),
-                "{binding_id}: {error}"
-            );
-        }
-
-        Catalog::load_with_policy(
-            &root,
-            OciArtifactPolicy::Development,
-            &ACCEPT_ENGINE_DECLARATIONS,
-        )
-        .expect("engines not requiring sizing accept bindings without a footprint estimate");
-    }
-
-    struct RequireSizingEngineValidator;
-
-    impl EngineDeclarationValidator for RequireSizingEngineValidator {
-        fn validate_engine_release(
-            &self,
-            engine: &dotcore_proto::dotcore::catalog::v1::EngineRelease,
-        ) -> Vec<anyhow::Error> {
-            ACCEPT_ENGINE_DECLARATIONS.validate_engine_release(engine)
-        }
-
-        fn validate_model_configuration(
-            &self,
-            model: &dotcore_proto::dotcore::catalog::v1::Model,
-            configuration: &dotcore_proto::dotcore::catalog::v1::ModelEngineConfiguration,
-            hardware_classes: &[&dotcore_proto::dotcore::catalog::v1::HardwareClass],
-            engine: &dotcore_proto::dotcore::catalog::v1::EngineRelease,
-        ) -> Vec<anyhow::Error> {
-            ACCEPT_ENGINE_DECLARATIONS.validate_model_configuration(
-                model,
-                configuration,
-                hardware_classes,
-                engine,
-            )
-        }
-
-        fn launch_requires_sizing(
-            &self,
-            _engine: &dotcore_proto::dotcore::catalog::v1::EngineRelease,
-        ) -> bool {
-            true
-        }
-    }
-
-    static REQUIRE_SIZING_ENGINE_VALIDATOR: RequireSizingEngineValidator =
-        RequireSizingEngineValidator;
 
     const NVIDIA_RECOMMENDATIONS: &str = r#"hardwareClassId: "nvidia"
 useCases:

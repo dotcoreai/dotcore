@@ -42,8 +42,8 @@ use dotcore_proto::dotcore::{
     },
     engine::v1::EngineKind,
     model::v1::{
-        LocalModelDeploymentConfiguration, PortableModelLaunchPlan,
-        ResolvedLocalModelDeploymentSnapshot, ResolvedModelOption,
+        DeploymentMemoryMode, LocalModelDeploymentConfiguration, PortableModelLaunchPlan,
+        ResolvedLocalModelDeploymentSnapshot, ResolvedModelOption, StartedContext,
     },
     site::v1::{
         ExecutionTarget as SiteExecutionTarget, ModelRuntimeBinding,
@@ -67,8 +67,9 @@ use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use crate::SecretGenerator;
+use crate::inference::EngineReadiness;
 use crate::model::{
-    engine::{self, EngineIntegrationRegistry},
+    engine::{self, EngineIntegrationRegistry, started_context::StartedContextRead},
     resolution::{
         apply_profile_defaults, resolve_local_launch, resolve_local_values_on_target,
         select_engine_artifact, select_local_model_on_target,
@@ -297,7 +298,10 @@ impl DirectWorkloadFacade {
             let accelerator = NodeAcceleratorObservation::nvidia(
                 target.managed_node_id.to_string(),
                 driver.major().to_string(),
-            );
+            )
+            .with_memory_architecture(Some(dotcore_domain::MemoryArchitecture::Dedicated))
+            .with_device_memory("0", Some(34_190_917_632), None)
+            .with_host_memory(68_719_476_736, 68_719_476_736);
             return Ok(direct_target_capabilities(
                 target,
                 self.runtime_adapter(),
@@ -413,6 +417,7 @@ impl DirectWorkloadFacade {
             &target_inventory,
             engine_identity.as_ref(),
         )
+        .and_then(|resolution| resolution.require_free_memory())
         .and_then(|resolution| resolution.generate_missing_secrets(self.secret_generator.as_ref()))
         .and_then(|resolution| resolution.into_snapshot())
         .map_err(DirectWorkloadLaunchError::resolution)?;
@@ -480,6 +485,7 @@ impl DirectWorkloadFacade {
                 launch.correlation.reconcile_generation,
                 launch.exact_intent_fingerprint(),
                 launch_inputs,
+                Some(handle::started_context_snapshot(&resolved.snapshot)),
             ),
         )?;
         progress.mark_ownership_established();
@@ -807,6 +813,89 @@ impl DirectWorkloadFacade {
         drop(transaction);
         drop(scope);
         Ok(facts.map(|read| read.extracted.facts))
+    }
+
+    /// Reads the context the engine of the running workload started with and applies the
+    /// deployment failure rule to it, next to the launch's memory mode and accelerator memory
+    /// claim. An engine that isn't ready yet, or hasn't given a context it needs to serve, reads as
+    /// pending. A failure is reported in the result so the caller can still show the mode and
+    /// claim.
+    pub async fn read_started_context(
+        &self,
+        handle_path: &Path,
+    ) -> Result<DevelopmentStartedContext, DirectWorkloadTeardownError> {
+        let (scope, transaction, observation) = self.prove_inspection_custody(handle_path).await?;
+        let Some((WorkloadObservation::Running(workload), _)) = observation else {
+            return Err(DirectWorkloadTeardownError::Dirty(
+                "ownership handle has no live running runtime workload".to_owned(),
+            ));
+        };
+        let snapshot = transaction
+            .handle()
+            .launch_snapshot
+            .clone()
+            .ok_or_else(|| {
+                DirectWorkloadTeardownError::Dirty(
+                    "ownership handle records no resolved launch".to_owned(),
+                )
+            })?;
+        let service = engine::http_service(&workload).ok_or_else(|| {
+            DirectWorkloadTeardownError::Dirty(
+                "runtime reports no http service for the workload".to_owned(),
+            )
+        })?;
+        let registry = EngineIntegrationRegistry::local_engines();
+        let binding = registry
+            .bind_workload(&snapshot, &transaction.handle().owner_id, service)
+            .map_err(|error| {
+                DirectWorkloadTeardownError::Dirty(format!(
+                    "the workload's engine can't be bound: {error}"
+                ))
+            })?;
+        let (_, cancellation) = crate::inference::inference_cancellation();
+        // A probe that can't tell yet is retried by the controller, so it reads as loading here.
+        let ready = matches!(
+            binding.probe().probe(cancellation).await,
+            Ok(EngineReadiness::Ready { served_model_id }) if served_model_id == snapshot.model_id
+        );
+        let read = if ready {
+            let output = DevelopmentWorkloadOutput {
+                runtime: self.runtime.as_ref(),
+                workload_id: &workload.workload_id,
+            };
+            Some(
+                engine::started_context::read_started_context(
+                    &registry,
+                    &snapshot,
+                    &service.access,
+                    &output,
+                )
+                .await,
+            )
+        } else {
+            None
+        };
+        drop(transaction);
+        drop(scope);
+        let (pending, started, failure) = match read {
+            None | Some(Ok(StartedContextRead::Pending(_))) => (true, None, None),
+            Some(Ok(StartedContextRead::Started(started))) => (false, started, None),
+            Some(Err(below)) => (
+                false,
+                None,
+                Some(format!("{:#}", anyhow::Error::new(below))),
+            ),
+        };
+        let sizing = snapshot.sizing.as_ref();
+        Ok(DevelopmentStartedContext {
+            memory_mode: snapshot.memory_mode,
+            accelerator_memory_claim_bytes: sizing
+                .and_then(|sizing| sizing.accelerator_memory_bytes),
+            whole_pool_claim: sizing.is_some_and(|sizing| sizing.whole_pool_claim),
+            pending,
+            started,
+            failure,
+        })
     }
 
     /// Opens a cancellable diagnostic stream only after reproving exact runtime custody.
@@ -1286,6 +1375,28 @@ pub struct DevelopmentWorkloadInspection {
     pub workload_id: Option<WorkloadId>,
     pub runtime_process_id: Option<String>,
     pub process_id: Option<u32>,
+}
+
+/// What a running development workload's engine started with, next to how its launch sized memory.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DevelopmentStartedContext {
+    pub memory_mode: Option<DeploymentMemoryMode>,
+
+    /// Accelerator memory the launch claimed, from sizing or the whole pool.
+    pub accelerator_memory_claim_bytes: Option<u64>,
+
+    /// Whether the claim is the whole memory pool rather than an estimate from sizing.
+    pub whole_pool_claim: bool,
+
+    /// Whether the engine isn't ready yet, or hasn't given a context it needs to serve, so nothing
+    /// was read yet.
+    pub pending: bool,
+
+    /// What the engine started with; none when it reports nothing or the read is pending.
+    pub started: Option<StartedContext>,
+
+    /// Why the engine can't serve the launch: it started below the launch's context per request.
+    pub failure: Option<String>,
 }
 
 /// Exact live workload and process identity held under development custody.
@@ -1819,5 +1930,32 @@ impl DirectWorkloadLaunchError {
 
     fn materialization(error: impl std::error::Error + Send + Sync + 'static) -> Self {
         Self::Materialization(anyhow::Error::new(error))
+    }
+}
+
+/// The log output of one development workload, read through its runtime.
+struct DevelopmentWorkloadOutput<'a> {
+    runtime: &'a dyn DevelopmentRuntime,
+    workload_id: &'a WorkloadId,
+}
+
+impl engine::started_context::StartupOutput for DevelopmentWorkloadOutput<'_> {
+    fn read_page<'a>(
+        &'a self,
+        query: RuntimeLogQuery,
+    ) -> crate::inference::InferenceFuture<'a, anyhow::Result<RuntimeLogHistory>> {
+        Box::pin(async move {
+            let query = RuntimeWorkloadLogQuery::new(
+                RuntimeLogSource {
+                    name: "workload".to_owned(),
+                    label: "workload".to_owned(),
+                },
+                query,
+            );
+            Ok(self
+                .runtime
+                .read_workload_logs(self.workload_id, &query)
+                .await?)
+        })
     }
 }

@@ -36,7 +36,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::hardware::selection::{select_target_capabilities, selector_matches};
-use crate::model::{resolution::resolve_local_launch, resolved::ResolvedModelLaunch};
+use crate::model::{
+    memory_mode::MemoryMode, resolution::resolve_local_launch, resolved::ResolvedModelLaunch,
+};
 
 #[tokio::test]
 async fn facade_launches_exact_materialized_workload_and_reports_private_facts() {
@@ -212,6 +214,44 @@ async fn facade_launches_exact_materialized_workload_and_reports_private_facts()
     std::fs::remove_dir_all(cache_root).expect("cache cleanup");
 }
 
+#[test]
+fn launch_defaults_leave_both_context_values_and_the_memory_mode_to_resolution() {
+    let catalog = development_catalog();
+    let artifacts = ArtifactManager::new(
+        temporary_cache_root(),
+        Some(Arc::new(RecordingOciPreparer::default())),
+    )
+    .expect("Artifact manager");
+    let facade = DirectWorkloadFacade::new(
+        catalog,
+        artifacts,
+        Arc::new(RecordingDevelopmentRuntime::default()),
+        DevelopmentRuntimeNamespace::derive("experiment-one")
+            .expect("development runtime namespace"),
+    );
+
+    let defaults = facade
+        .local_launch_defaults(
+            &CatalogModelId(FIXTURE_MODEL_ID.to_owned()),
+            FIXTURE_PROFILE_ID,
+        )
+        .expect("launch defaults");
+
+    // Resolution applies the context per request's default only by context, so a full GPU
+    // launch keeps it empty.
+    let parameter_ids = defaults
+        .engine_parameter_values
+        .iter()
+        .flat_map(|values| &values.values)
+        .map(|value| value.parameter_id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        parameter_ids,
+        ["prompt-cache-memory-mib", "parallel-requests"]
+    );
+    assert_eq!(defaults.memory_mode, None);
+}
+
 #[tokio::test]
 async fn a_context_per_request_override_derives_the_launched_total_context() {
     let catalog = development_catalog();
@@ -291,6 +331,175 @@ async fn a_context_per_request_override_derives_the_launched_total_context() {
         "{:?}",
         facts.materialized_argv
     );
+}
+
+#[tokio::test]
+async fn a_full_gpu_launch_without_a_context_per_request_reaches_the_engine_with_none() {
+    let runtime = Arc::new(RecordingDevelopmentRuntime::default());
+    let (facade, mut request, root, handle_path) = direct_fixture(runtime, "full-gpu-launch", true);
+    request.configuration.memory_mode = Some(MemoryMode::FullGpu.to_proto());
+
+    let facts = facade
+        .launch(
+            request,
+            CancellationToken::new(),
+            DevelopmentLaunchProgress::default(),
+        )
+        .await
+        .expect("full GPU development launch");
+
+    let context_values = facts
+        .engine_parameter_values
+        .values
+        .iter()
+        .filter(|value| {
+            ["context-per-request", "total-context"].contains(&value.parameter_id.as_str())
+        })
+        .count();
+    assert_eq!(context_values, 0, "{:?}", facts.engine_parameter_values);
+    assert!(
+        !facts.materialized_argv.contains(&"--ctx-size".to_owned()),
+        "{:?}",
+        facts.materialized_argv
+    );
+    assert!(
+        facts
+            .materialized_argv
+            .windows(2)
+            .any(|pair| pair == ["--fit", "on"]),
+        "{:?}",
+        facts.materialized_argv
+    );
+    let inspection = facade.inspect_handle(&handle_path).await.expect("inspect");
+    let snapshot = inspection
+        .handle
+        .launch_snapshot
+        .expect("the handle keeps the resolved launch");
+    assert_eq!(snapshot.memory_mode, Some(MemoryMode::FullGpu.to_proto()));
+    assert!(snapshot.sizing.expect("sizing").whole_pool_claim);
+    std::fs::remove_dir_all(root).expect("cleanup");
+}
+
+#[tokio::test]
+async fn the_started_context_read_reports_the_mode_the_claim_and_what_the_engine_picked() {
+    let (port, server) = engine_server(true, 90_112).await;
+    let runtime = Arc::new(RecordingDevelopmentRuntime::listening_on(port));
+    let (facade, mut request, root, handle_path) = direct_fixture(runtime, "started-read", true);
+    request.configuration.memory_mode = Some(MemoryMode::FullGpu.to_proto());
+    facade
+        .launch(
+            request,
+            CancellationToken::new(),
+            DevelopmentLaunchProgress::default(),
+        )
+        .await
+        .expect("full GPU development launch");
+
+    let read = facade
+        .read_started_context(&handle_path)
+        .await
+        .expect("started context read");
+    server.abort();
+
+    assert_eq!(
+        read,
+        DevelopmentStartedContext {
+            memory_mode: Some(MemoryMode::FullGpu.to_proto()),
+            accelerator_memory_claim_bytes: Some(34_190_917_632),
+            whole_pool_claim: true,
+            pending: false,
+            started: Some(StartedContext {
+                total_context_tokens: Some(90_112),
+                context_tokens_per_request: Some(90_112),
+            }),
+            failure: None,
+        }
+    );
+    std::fs::remove_dir_all(root).expect("cleanup");
+}
+
+#[tokio::test]
+async fn the_started_context_read_fails_an_engine_that_started_below_the_context_per_request() {
+    let (port, server) = engine_server(true, 90_112).await;
+    let runtime = Arc::new(RecordingDevelopmentRuntime::listening_on(port));
+    let (facade, mut request, root, handle_path) = direct_fixture(runtime, "started-below", true);
+    request.configuration.memory_mode = Some(MemoryMode::FullGpu.to_proto());
+    request
+        .configuration
+        .engine_parameter_values
+        .get_or_insert_default()
+        .values
+        .push(ParameterValue {
+            parameter_id: "context-per-request".to_owned(),
+            value: Some(EngineParameterValueKind::UnsignedInteger(100_000)),
+        });
+    facade
+        .launch(
+            request,
+            CancellationToken::new(),
+            DevelopmentLaunchProgress::default(),
+        )
+        .await
+        .expect("full GPU development launch");
+
+    let read = facade
+        .read_started_context(&handle_path)
+        .await
+        .expect("started context read");
+    server.abort();
+
+    assert_eq!(
+        (read.memory_mode, read.started, read.failure),
+        (
+            Some(MemoryMode::FullGpu.to_proto()),
+            None,
+            Some(
+                "the engine started with a context per request of 90112 tokens, below the \
+                 deployment's 100000 tokens; lower the context per request or free accelerator \
+                 memory"
+                    .to_owned()
+            ),
+        )
+    );
+    std::fs::remove_dir_all(root).expect("cleanup");
+}
+
+#[tokio::test]
+async fn the_started_context_read_of_a_loading_engine_is_pending_rather_than_failed() {
+    // The loading engine already answers a context below the launch's context per request.
+    let (port, server) = engine_server(false, 90_112).await;
+    let runtime = Arc::new(RecordingDevelopmentRuntime::listening_on(port));
+    let (facade, mut request, root, handle_path) = direct_fixture(runtime, "started-loading", true);
+    request.configuration.memory_mode = Some(MemoryMode::FullGpu.to_proto());
+    request
+        .configuration
+        .engine_parameter_values
+        .get_or_insert_default()
+        .values
+        .push(ParameterValue {
+            parameter_id: "context-per-request".to_owned(),
+            value: Some(EngineParameterValueKind::UnsignedInteger(100_000)),
+        });
+    facade
+        .launch(
+            request,
+            CancellationToken::new(),
+            DevelopmentLaunchProgress::default(),
+        )
+        .await
+        .expect("full GPU development launch");
+
+    let read = facade
+        .read_started_context(&handle_path)
+        .await
+        .expect("started context read");
+    server.abort();
+
+    assert_eq!(
+        (read.pending, read.started, read.failure),
+        (true, None, None)
+    );
+    std::fs::remove_dir_all(root).expect("cleanup");
 }
 
 #[tokio::test]
@@ -1356,7 +1565,7 @@ async fn duplicate_replaced_and_altered_evidence_never_mutates_runtime() {
                     .additional_observations
                     .lock()
                     .expect("additional observations")
-                    .push(WorkloadObservation::Running(observed_workload(&launch)));
+                    .push(WorkloadObservation::Running(runtime.observed(&launch)));
             }
             "replaced" | "altered" => {
                 let mut transaction = OwnershipHandleFile::open(&handle_path).expect("handle");
@@ -1930,6 +2139,8 @@ fn selected_configuration(catalog: &Catalog) -> LocalModelDeploymentConfiguratio
         engine_parameter_values: Some(parameters),
         custom_argument_tokens: vec!["--seed".to_owned(), "7".to_owned()],
         option_overrides: Vec::new(),
+        // The fixture target reports no memory, so there is no pool for full GPU to claim.
+        memory_mode: Some(crate::model::memory_mode::MemoryMode::ByContext.to_proto()),
     }
 }
 
@@ -1965,6 +2176,53 @@ fn seed_selected_artifacts(
         std::fs::write(path, b"development artifact").expect("cached artifact");
     }
     expected
+}
+
+/// Serves a llama.cpp loopback service, still loading or ready, whose properties give each slot
+/// `slot_context` tokens, until the returned task is aborted.
+async fn engine_server(ready: bool, slot_context: u64) -> (u16, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("loopback listener");
+    let port = listener.local_addr().expect("listener address").port();
+    let server = tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.expect("engine request");
+            let mut request = [0_u8; 1024];
+            let read = stream.read(&mut request).await.unwrap_or_default();
+            let request = String::from_utf8_lossy(&request[..read]);
+            let path = request.split_whitespace().nth(1).unwrap_or_default();
+            let (status, body) = match path {
+                "/health" if ready => ("200 OK", r#"{"status":"ok"}"#.to_owned()),
+                "/health" => (
+                    "503 Service Unavailable",
+                    r#"{"error":{"message":"Loading model"}}"#.to_owned(),
+                ),
+                "/v1/models" => (
+                    "200 OK",
+                    format!(r#"{{"object":"list","data":[{{"id":"{FIXTURE_MODEL_ID}"}}]}}"#),
+                ),
+                // llama.cpp answers its properties before the model is loaded.
+                _ => (
+                    "200 OK",
+                    format!(
+                        r#"{{"default_generation_settings":{{"n_ctx":{slot_context}}},"total_slots":4}}"#
+                    ),
+                ),
+            };
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream
+                .write_all(response.as_bytes())
+                .await
+                .expect("engine response");
+        }
+    });
+    (port, server)
 }
 
 fn temporary_cache_root() -> PathBuf {
@@ -2042,9 +2300,26 @@ struct RecordingDevelopmentRuntime {
     /// Whether creating also starts the workload and reports its command, as a native runtime
     /// does.
     starts_on_create: bool,
+    loopback_port: Option<u16>,
 }
 
 impl RecordingDevelopmentRuntime {
+    /// The runtime's reports of the workload name this loopback port instead of the default one.
+    fn listening_on(port: u16) -> Self {
+        Self {
+            loopback_port: Some(port),
+            ..Self::default()
+        }
+    }
+
+    fn port(&self) -> u16 {
+        self.loopback_port.unwrap_or(49152)
+    }
+
+    fn observed(&self, workload: &WorkloadLaunch) -> ObservedWorkload {
+        observed_workload(workload, self.port())
+    }
+
     fn launches(&self) -> Vec<WorkloadLaunch> {
         self.launches.lock().expect("Runtime launches").clone()
     }
@@ -2126,7 +2401,7 @@ impl RuntimeBackend for RecordingDevelopmentRuntime {
             .lock()
             .expect("Runtime launches")
             .last()
-            .map(observed_workload)
+            .map(|launch| self.observed(launch))
             .map(|observed| {
                 if running {
                     WorkloadObservation::Running(observed)
@@ -2156,7 +2431,7 @@ impl RuntimeBackend for RecordingDevelopmentRuntime {
             .lock()
             .expect("Runtime launches")
             .push(workload.clone());
-        let observed = observed_workload(workload);
+        let observed = self.observed(workload);
         Box::pin(ready(Ok(WorkloadObservation::Running(observed))))
     }
 
@@ -2176,9 +2451,9 @@ impl RuntimeBackend for RecordingDevelopmentRuntime {
             .last()
             .cloned()
             .expect("created launch");
-        Box::pin(ready(Ok(WorkloadObservation::Running(observed_workload(
-            &launch,
-        )))))
+        Box::pin(ready(Ok(WorkloadObservation::Running(
+            self.observed(&launch),
+        ))))
     }
 
     fn inspect_workload<'a>(
@@ -2193,7 +2468,7 @@ impl RuntimeBackend for RecordingDevelopmentRuntime {
             .last()
             .cloned()
             .expect("created launch");
-        let observed = observed_workload(&launch);
+        let observed = self.observed(&launch);
         Box::pin(ready(Ok(if running {
             WorkloadObservation::Running(observed)
         } else {
@@ -2257,9 +2532,9 @@ impl DevelopmentRuntime for RecordingDevelopmentRuntime {
                 return Err(error);
             }
             Ok(if self.starts_on_create {
-                WorkloadObservation::Running(observed_workload(workload))
+                WorkloadObservation::Running(self.observed(workload))
             } else {
-                WorkloadObservation::stopped(observed_workload(workload))
+                WorkloadObservation::stopped(self.observed(workload))
             })
         })
     }
@@ -2304,7 +2579,7 @@ impl DevelopmentRuntime for RecordingDevelopmentRuntime {
                 vec![DevelopmentLoopbackEndpoint {
                     port_name: "http".to_owned(),
                     host: "127.0.0.1".to_owned(),
-                    host_port: 49152,
+                    host_port: self.port(),
                 }]
             } else {
                 Vec::new()
@@ -2313,14 +2588,14 @@ impl DevelopmentRuntime for RecordingDevelopmentRuntime {
     }
 }
 
-fn observed_workload(workload: &WorkloadLaunch) -> ObservedWorkload {
+fn observed_workload(workload: &WorkloadLaunch, port: u16) -> ObservedWorkload {
     ObservedWorkload {
         workload_id: workload.correlation_workload_id(),
         correlation: workload.correlation.clone(),
         backend_id: RuntimeBackendId("runtime/docker".to_owned()),
         loopback_endpoints: vec![dotcore_runtime::LoopbackEndpoint {
             port_name: "http".to_owned(),
-            host_port: 49152,
+            host_port: port,
         }],
         services: vec![dotcore_runtime::WorkloadServiceBinding::loopback(
             workload.correlation_workload_id().0,
@@ -2328,7 +2603,7 @@ fn observed_workload(workload: &WorkloadLaunch) -> ObservedWorkload {
             workload.correlation.reconcile_generation,
             dotcore_runtime::LoopbackEndpoint {
                 port_name: "http".to_owned(),
-                host_port: 49152,
+                host_port: port,
             },
         )],
         host_process: None,

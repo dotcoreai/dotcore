@@ -337,6 +337,10 @@ pub(crate) fn release() -> EngineRelease {
                     ),
                 ),
             }),
+            engine_sized_parameter_ids: vec![
+                "expert-vram-mib".to_owned(),
+                "expert-host-memory-mib".to_owned(),
+            ],
         }),
         storage_bindings: vec![StorageBinding {
             binding_name: "data".to_owned(),
@@ -813,6 +817,7 @@ engineKind: "ENGINE_KIND_STRATA"
 version: "1"
 parameterSchema:
   schemaId: "fixture-strata-v1"
+  engineSizedParameterIds: ["expert-vram-mib", "expert-host-memory-mib"]
   contextBehavior:
     requestShares: {}
   parameters:

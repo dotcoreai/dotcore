@@ -64,10 +64,7 @@ pub fn derived_context_values(
             .any(|definition| definition.parameter_id == parameter_id)
     };
     let maximum = u64::from(maximum_context_tokens);
-    let parallel_requests = unsigned_value(values, PARALLEL_REQUESTS_PARAMETER_ID)
-        .or_else(|| engine_default(schema, PARALLEL_REQUESTS_PARAMETER_ID))
-        .unwrap_or(1)
-        .max(1);
+    let parallel_requests = parallel_requests(schema, values);
     let supplied_per_request = unsigned_value(values, CONTEXT_PER_REQUEST_PARAMETER_ID);
     let supplied_total = unsigned_value(values, TOTAL_CONTEXT_PARAMETER_ID);
 
@@ -106,6 +103,37 @@ pub fn derived_context_values(
         }
     }
     derived
+}
+
+/// Context values resolution derives for values that leave them out in full GPU, where the engine
+/// sizes its own memory, by the engine release's context `behavior`. No default applies, so a
+/// context per request left out stays out for the engine to decide. The total context follows a
+/// supplied context per request only where the behavior makes it that arithmetic; elsewhere the
+/// engine sizes it.
+pub fn full_gpu_context_values(
+    schema: &EngineParameterSchema,
+    values: &ParameterValues,
+    maximum_context_tokens: u32,
+    behavior: &ContextBehavior,
+) -> Vec<ParameterValue> {
+    let declares_total = schema
+        .parameters
+        .iter()
+        .any(|definition| definition.parameter_id == TOTAL_CONTEXT_PARAMETER_ID);
+    let Some(context_per_request) = unsigned_value(values, CONTEXT_PER_REQUEST_PARAMETER_ID)
+        .filter(|_| behavior.total_follows_requests() && declares_total)
+        .filter(|_| unsigned_value(values, TOTAL_CONTEXT_PARAMETER_ID).is_none())
+    else {
+        return Vec::new();
+    };
+    vec![unsigned_parameter(
+        TOTAL_CONTEXT_PARAMETER_ID,
+        behavior.derived_total(
+            context_per_request,
+            parallel_requests(schema, values),
+            u64::from(maximum_context_tokens),
+        ),
+    )]
 }
 
 /// Whether resolution applies the parameter's engine default rather than the default merge. The
@@ -279,6 +307,14 @@ fn unsigned_value(values: &ParameterValues, parameter_id: &str) -> Option<u64> {
         })
 }
 
+/// Parallel requests of the values, or their engine default, at least 1.
+fn parallel_requests(schema: &EngineParameterSchema, values: &ParameterValues) -> u64 {
+    unsigned_value(values, PARALLEL_REQUESTS_PARAMETER_ID)
+        .or_else(|| engine_default(schema, PARALLEL_REQUESTS_PARAMETER_ID))
+        .unwrap_or(1)
+        .max(1)
+}
+
 /// Returns the unsigned engine default the schema declares for the parameter.
 fn engine_default(schema: &EngineParameterSchema, parameter_id: &str) -> Option<u64> {
     schema
@@ -424,6 +460,7 @@ mod tests {
             parameters: vec![definition("memory-bytes", "Memory", "bytes", 1, None)],
             parameter_groups: Vec::new(),
             context_behavior: None,
+            engine_sized_parameter_ids: Vec::new(),
         };
 
         assert_eq!(
@@ -614,6 +651,7 @@ mod tests {
             parameters: vec![definition("memory-bytes", "Memory", "bytes", 1, None)],
             parameter_groups: Vec::new(),
             context_behavior: None,
+            engine_sized_parameter_ids: Vec::new(),
         };
 
         assert_eq!(
@@ -645,6 +683,38 @@ mod tests {
                 &shared_behavior(),
             ),
             []
+        );
+    }
+
+    #[test]
+    fn where_the_engine_sizes_itself_only_a_request_share_total_follows_the_context_per_request() {
+        let schema = shared_schema();
+        let derived = |supplied: &[(&str, u64)], behavior: &ContextBehavior| {
+            full_gpu_context_values(&schema, &values(supplied), 262_144, behavior)
+        };
+        let per_request = [
+            (CONTEXT_PER_REQUEST_PARAMETER_ID, 16_384),
+            (PARALLEL_REQUESTS_PARAMETER_ID, 3),
+        ];
+
+        // No default applies: an empty context per request stays empty for the engine.
+        assert_eq!(
+            derived(&[(PARALLEL_REQUESTS_PARAMETER_ID, 3)], &shared_behavior()),
+            []
+        );
+        assert_eq!(
+            derived(
+                &[(PARALLEL_REQUESTS_PARAMETER_ID, 3)],
+                &ContextBehavior::request_shares()
+            ),
+            []
+        );
+        // A shared pool's total is the engine's to size.
+        assert_eq!(derived(&per_request, &shared_behavior()), []);
+        // One fixed share per request keeps the total their product.
+        assert_eq!(
+            derived(&per_request, &ContextBehavior::request_shares()),
+            [unsigned_parameter(TOTAL_CONTEXT_PARAMETER_ID, 49_152)]
         );
     }
 
@@ -715,6 +785,7 @@ mod tests {
             ],
             parameter_groups: Vec::new(),
             context_behavior: None,
+            engine_sized_parameter_ids: Vec::new(),
         }
     }
 

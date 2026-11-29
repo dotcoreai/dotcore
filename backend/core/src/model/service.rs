@@ -1564,6 +1564,7 @@ mod tests {
                         engine_parameter_values: Some(Default::default()),
                         custom_argument_tokens: Vec::new(),
                         option_overrides: Vec::new(),
+                        memory_mode: None,
                     },
                 ),
                 placement: None,

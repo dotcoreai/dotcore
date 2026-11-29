@@ -207,6 +207,12 @@ fn source_specific_deployment_contract_keeps_resolved_local_snapshot_and_upstrea
                 9,
                 ".dotcore.deployment.v1.NodeResolvedLaunchIdentity",
             ),
+            ("started_context", 10, ".dotcore.model.v1.StartedContext"),
+            (
+                "started_context_advisory",
+                11,
+                ".dotcore.model.v1.StartedContextAdvisory",
+            ),
         ]
     );
     assert_service_methods(

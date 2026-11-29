@@ -456,20 +456,26 @@ fn repository_largest_fits_fill_free_memory_on_every_simulated_choice() {
 /// hold to what launch does: the starting values and every answered bound launch, the largest fits
 /// are whole 1024-token steps unless at their floor, overcommitted holds exactly when the total is
 /// below the derived total, a context per request above its hard bound is rejected, and so is one
-/// above a total the operator set.
+/// above a total the operator set. Every profile also launches in full GPU, leaving the context
+/// values it isn't given to the engine, except a ninfer context per request, and rejects a total
+/// context there.
 #[test]
 fn repository_context_answers_launch_and_round_on_every_simulated_choice() {
     use dotcore::testing::{estimate_on_target, profile_compatibility};
     use dotcore_node_hardware::MachineDescription;
     use dotcore_proto::dotcore::model::v1::{
-        ContextBoundReason, EstimateLocalModelResourcesResponse, LocalModelDeploymentConfiguration,
-        ModelCompatibilityStatus,
+        ByContextMemoryMode, ContextBoundReason, DeploymentMemoryMode,
+        EstimateLocalModelResourcesResponse, FullGpuMemoryMode, LaunchRejection,
+        LaunchRejectionReason, LocalModelDeploymentConfiguration, ModelCompatibilityStatus,
+        deployment_memory_mode::Mode,
     };
 
     const STEP_TOKENS: u64 = 1024;
     let catalog = repository_catalog();
     let mut checked = 0;
     let mut overcommitted = 0;
+    let mut full_gpu = 0;
+    let mut ninfer_full_gpu = 0;
 
     for (machine, gpu) in MachineDescription::simulated_choices()
         .into_iter()
@@ -493,21 +499,26 @@ fn repository_context_answers_launch_and_round_on_every_simulated_choice() {
                     models[0].model_id, entry.profile_id
                 );
                 let (floor, _) = lowest_total_context(&catalog, &models[0], &entry.profile_id);
-                let estimate =
-                    |values: &[(&str, u64)]| -> Option<EstimateLocalModelResourcesResponse> {
-                        estimate_on_target(
-                            &catalog,
-                            &models[0].model_id,
-                            &entry.profile_id,
-                            &LocalModelDeploymentConfiguration {
-                                engine_parameter_values: Some(unsigned_values(values)),
-                                ..Default::default()
-                            },
-                            &target,
-                            &inventory,
-                        )
-                        .ok()
-                    };
+                let estimate_in = |mode: Mode,
+                                   values: &[(&str, u64)]|
+                 -> Option<EstimateLocalModelResourcesResponse> {
+                    estimate_on_target(
+                        &catalog,
+                        &models[0].model_id,
+                        &entry.profile_id,
+                        &LocalModelDeploymentConfiguration {
+                            engine_parameter_values: Some(unsigned_values(values)),
+                            memory_mode: Some(DeploymentMemoryMode { mode: Some(mode) }),
+                            ..Default::default()
+                        },
+                        &target,
+                        &inventory,
+                    )
+                    .ok()
+                };
+                let estimate = |values: &[(&str, u64)]| {
+                    estimate_in(Mode::ByContext(ByContextMemoryMode {}), values)
+                };
                 let launches = |values: &[(&str, u64)], what: &str| {
                     let response = estimate(values)
                         .unwrap_or_else(|| panic!("{label}: {what} {values:?} doesn't resolve"));
@@ -538,6 +549,89 @@ fn repository_context_answers_launch_and_round_on_every_simulated_choice() {
                         "{label}: fit of {fit} tokens"
                     );
                 }
+
+                // Full GPU launches the defaults with no context value derived and keeps a
+                // supplied context per request, from which only an engine splitting its total into
+                // request shares derives that total; it rejects a total context.
+                let full_gpu_values = |values: &[(&str, u64)]| {
+                    let response = estimate_in(Mode::FullGpu(FullGpuMemoryMode {}), values)
+                        .unwrap_or_else(|| panic!("{label}: full GPU {values:?} doesn't resolve"));
+                    let estimate = &response.hardware_class_estimates[0];
+                    assert_eq!(
+                        estimate.launch_rejection, None,
+                        "{label}: full GPU {values:?}"
+                    );
+                    let derived = estimate
+                        .derived_engine_parameter_values
+                        .clone()
+                        .unwrap_or_default()
+                        .values
+                        .into_iter()
+                        .filter_map(|value| match (value.parameter_id.as_str(), value.value) {
+                            (
+                                "total-context" | "context-per-request",
+                                Some(dotcore_proto::dotcore::catalog::v1::parameter_value::Value::UnsignedInteger(tokens)),
+                            ) => Some((value.parameter_id, tokens)),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>();
+                    (derived, response.derived_total_context_tokens)
+                };
+                // ninfer can't pick each request's context itself, so its full GPU launch needs
+                // one; every other engine launches the defaults with none.
+                let on_ninfer = models[0]
+                    .profiles
+                    .iter()
+                    .filter(|profile| profile.profile_id == entry.profile_id)
+                    .flat_map(|profile| &profile.configuration_ids)
+                    .filter_map(|id| {
+                        models[0]
+                            .configurations
+                            .iter()
+                            .find(|configuration| &configuration.configuration_id == id)
+                    })
+                    .any(|configuration| {
+                        configuration
+                            .engine_configuration
+                            .as_ref()
+                            .is_some_and(|engine| engine.engine_kind == EngineKind::Ninfer as i32)
+                    });
+                if on_ninfer {
+                    let rejection = estimate_in(Mode::FullGpu(FullGpuMemoryMode {}), &[])
+                        .unwrap_or_else(|| panic!("{label}: full GPU preview doesn't resolve"))
+                        .hardware_class_estimates[0]
+                        .launch_rejection
+                        .clone();
+                    assert_eq!(
+                        rejection,
+                        Some(LaunchRejection {
+                            parameter_id: "context-per-request".to_owned(),
+                            reason: LaunchRejectionReason::Required as i32,
+                            value: 0,
+                            limit: 0,
+                        }),
+                        "{label}: full GPU without a context per request"
+                    );
+                    ninfer_full_gpu += 1;
+                } else {
+                    assert_eq!(full_gpu_values(&[]).0, [], "{label}: full GPU");
+                }
+                let (derived, derived_total) = full_gpu_values(&[("context-per-request", floor)]);
+                assert!(
+                    derived.is_empty()
+                        || derived_total
+                            .is_some_and(|total| derived == [("total-context".to_owned(), total)]),
+                    "{label}: full GPU with a context per request derives {derived:?}"
+                );
+                assert!(
+                    estimate_in(
+                        Mode::FullGpu(FullGpuMemoryMode {}),
+                        &[("total-context", floor)]
+                    )
+                    .is_none(),
+                    "{label}: full GPU takes a total context"
+                );
+                full_gpu += 1;
 
                 // The starting values launch, and are overcommitted exactly when the total is
                 // below their derived total. A start keeps the defaults' context per request
@@ -630,9 +724,20 @@ fn repository_context_answers_launch_and_round_on_every_simulated_choice() {
         }
     }
 
-    println!("checked {checked} profile and machine pairs, {overcommitted} starting overcommitted");
+    println!(
+        "checked {checked} profile and machine pairs, {overcommitted} starting overcommitted, \
+         {full_gpu} in full GPU"
+    );
     assert!(checked > 0, "no repository profile has context answers");
+    assert!(
+        full_gpu >= checked,
+        "a profile with context answers skipped full GPU"
+    );
     assert!(overcommitted > 0, "no repository start is overcommitted");
+    assert!(
+        ninfer_full_gpu > 0,
+        "no ninfer profile ran full GPU without a context per request"
+    );
 }
 
 /// Every recommendation entry of the repository catalog runs on an idle machine of its list's

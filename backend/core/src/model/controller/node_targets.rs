@@ -329,7 +329,8 @@ fn node_target(
         resolved.input_capabilities.image,
         declared_request_kinds(declaration),
         dispatch,
-    ))
+    )
+    .with_started_context(reported.started_context))
 }
 
 fn declared_present_on(
@@ -441,6 +442,49 @@ mod tests {
         );
         manager.projector.project();
         assert_eq!(manager.targets().len(), 1);
+    }
+
+    #[test]
+    fn a_node_target_carries_the_context_its_engine_started_with() {
+        use dotcore_proto::dotcore::model::v1::StartedContext;
+
+        let started = StartedContext {
+            total_context_tokens: Some(65_536),
+            context_tokens_per_request: Some(16_384),
+        };
+        let manager = Manager::new(vec![
+            declaration("model-one", "worker-one", 1),
+            declaration("model-two", "worker-one", 1),
+        ]);
+        manager.register("worker-one", '1', 1, Some(47_123));
+        let mut reported = ready("model-one", "worker-one", 1, 'b');
+        reported.started_context = Some(started);
+        manager.report(
+            "worker-one",
+            '1',
+            1,
+            vec![reported, ready("model-two", "worker-one", 1, 'c')],
+        );
+
+        manager.projector.project();
+
+        let started_contexts = manager
+            .targets()
+            .into_iter()
+            .map(|target| {
+                let ServingTarget::Node(target) = target else {
+                    panic!("expected node targets only");
+                };
+                (target.deployment_id.0, target.started_context)
+            })
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(
+            started_contexts,
+            BTreeMap::from([
+                ("model-one".to_owned(), Some(started)),
+                ("model-two".to_owned(), None),
+            ])
+        );
     }
 
     #[test]
@@ -1296,6 +1340,7 @@ mod tests {
             binding_token: token.to_string().repeat(64),
             resolved_launch_identities: Vec::new(),
             accelerator_memory: None,
+            started_context: None,
         }
     }
 

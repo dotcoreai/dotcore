@@ -21,6 +21,17 @@ pub(crate) enum StartupRefusal {
         found: String,
         line: String,
     },
+
+    /// The memory left for the KV cache can't hold one request at the context per request.
+    InsufficientKvCacheMemory {
+        context_tokens: u64,
+        needed_bytes: u64,
+        available_bytes: u64,
+        line: String,
+    },
+
+    /// No memory was left for the KV cache once the model and its working memory were loaded.
+    NoRoomForKvCache { line: String },
 }
 
 impl StartupRefusal {
@@ -28,7 +39,9 @@ impl StartupRefusal {
     pub(crate) fn line(&self) -> &str {
         match self {
             Self::InsufficientFreeMemory { line, .. }
-            | Self::UnsupportedOperatingSystem { line, .. } => line,
+            | Self::UnsupportedOperatingSystem { line, .. }
+            | Self::InsufficientKvCacheMemory { line, .. }
+            | Self::NoRoomForKvCache { line } => line,
         }
     }
 }

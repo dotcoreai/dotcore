@@ -21,7 +21,9 @@ use crate::{
     context_behavior::ContextBehavior,
     parameter_groups::validate_parameter_groups,
     shared_parameters::{is_shared_parameter, validate_shared_parameters},
-    typed_parameters::validate_parameter_definition as validate_typed_definition,
+    typed_parameters::{
+        is_memory_unit, validate_parameter_definition as validate_typed_definition,
+    },
 };
 
 pub fn validate_engine_release_with_policy(
@@ -240,6 +242,7 @@ fn validate_parameter_schema(
     ));
     validate_engine_parameter_groups(schema, errors);
     validate_context_behavior(schema, errors);
+    validate_engine_sized_parameters(schema, errors);
 }
 
 /// Checks that the schema declares a complete context behavior whose host cache, when it names
@@ -275,6 +278,44 @@ fn validate_context_behavior(schema: &EngineParameterSchema, errors: &mut Vec<an
     }
 }
 
+/// Checks that every parameter the schema lists as sized by the engine is one of its integer
+/// parameters in a memory unit without a default, listed once, so launches where the engine sizes
+/// itself can leave it unset.
+fn validate_engine_sized_parameters(
+    schema: &EngineParameterSchema,
+    errors: &mut Vec<anyhow::Error>,
+) {
+    let mut listed = BTreeSet::new();
+    for parameter_id in &schema.engine_sized_parameter_ids {
+        if !listed.insert(parameter_id) {
+            errors.push(anyhow::anyhow!(
+                "engine parameter schema {:?} lists engine-sized parameter {parameter_id:?} more than once",
+                schema.schema_id
+            ));
+            continue;
+        }
+        let range = schema
+            .parameters
+            .iter()
+            .find(|definition| &definition.parameter_id == parameter_id)
+            .and_then(|definition| match definition.parameter_type.as_ref() {
+                Some(ParameterType::UnsignedInteger(range)) => Some(range),
+                _ => None,
+            });
+        match range.filter(|range| is_memory_unit(&range.unit)) {
+            None => errors.push(anyhow::anyhow!(
+                "engine parameter schema {:?} lists engine-sized parameter {parameter_id:?}, which must be one of its integer parameters in bytes, MiB or GiB",
+                schema.schema_id
+            )),
+            Some(range) if range.default_value.is_some() => errors.push(anyhow::anyhow!(
+                "engine parameter schema {:?} lists engine-sized parameter {parameter_id:?}, which must have no default",
+                schema.schema_id
+            )),
+            Some(_) => {}
+        }
+    }
+}
+
 /// Validates the engine owner rules on groups and conditions: plain groups only, no enabling
 /// parameters, and no group for a shared parameter, which the console places itself.
 fn validate_engine_parameter_groups(
@@ -303,9 +344,6 @@ fn validate_engine_parameter_groups(
         }
     }
 }
-
-/// Units a parameter may use when it declares a memory pool.
-const MEMORY_UNITS: [&str; 3] = ["bytes", "MiB", "GiB"];
 
 /// Validates one engine parameter definition: the shared definition rules, a unique id, and the
 /// engine owner rule that parameters are booleans, unsigned integers with a unit, or secrets.
@@ -336,7 +374,7 @@ fn validate_parameter_definition(
             ));
         }
         Some(ParameterType::UnsignedInteger(schema))
-            if schema.memory_pool.is_some() && !MEMORY_UNITS.contains(&schema.unit.as_str()) =>
+            if schema.memory_pool.is_some() && !is_memory_unit(&schema.unit) =>
         {
             errors.push(anyhow::anyhow!(
                 "engine parameter {id:?} declares a memory pool, so its unit must be bytes, MiB or GiB"
@@ -528,6 +566,7 @@ mod tests {
             ],
             parameter_groups: Vec::new(),
             context_behavior: Some(dotcore_domain::test_support::model::shared_context_behavior()),
+            engine_sized_parameter_ids: Vec::new(),
         };
         let mut errors = Vec::new();
 
@@ -709,6 +748,7 @@ mod tests {
                 context_behavior: Some(
                     dotcore_domain::test_support::model::shared_context_behavior(),
                 ),
+                engine_sized_parameter_ids: Vec::new(),
             };
         let plain = ParameterGroup {
             summary: "Summary.".into(),
@@ -865,6 +905,7 @@ mod tests {
                 parameters,
                 parameter_groups: Vec::new(),
                 context_behavior: behavior,
+                engine_sized_parameter_ids: Vec::new(),
             }
         };
         let shared = |above: ContextAboveDerivedTotal, host_cache: Option<&str>| {
@@ -925,6 +966,70 @@ mod tests {
                 Vec::new()
             )),
             [not_host_memory]
+        );
+    }
+
+    #[test]
+    fn engine_sized_parameters_are_memory_sizes_without_a_default_listed_once() {
+        let unsigned =
+            |parameter_id: &str, unit: &str, memory_pool: Option<MemoryPool>, default_value| {
+                ParameterDefinition {
+                    parameter_id: parameter_id.to_owned(),
+                    parameter_type: Some(ParameterType::UnsignedInteger(
+                        dotcore_proto::dotcore::catalog::v1::UnsignedIntegerParameterSchema {
+                            unit: unit.to_owned(),
+                            memory_pool: memory_pool.map(|pool| pool as i32),
+                            default_value,
+                            ..Default::default()
+                        },
+                    )),
+                    ..Default::default()
+                }
+            };
+        let errors = |listed: &[&str]| {
+            let schema = EngineParameterSchema {
+                schema_id: "fixture".to_owned(),
+                parameters: vec![
+                    unsigned("cache-bytes", "bytes", None, None),
+                    unsigned("host-mib", "MiB", Some(MemoryPool::Host), None),
+                    unsigned(
+                        "defaulted-bytes",
+                        "bytes",
+                        Some(MemoryPool::Accelerator),
+                        Some(1),
+                    ),
+                    unsigned("slots", "slots", None, None),
+                ],
+                engine_sized_parameter_ids: listed.iter().map(|id| (*id).to_owned()).collect(),
+                ..Default::default()
+            };
+            let mut errors = Vec::new();
+            validate_engine_sized_parameters(&schema, &mut errors);
+            errors
+                .iter()
+                .map(|error| format!("{error:#}"))
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(errors(&["cache-bytes", "host-mib"]), Vec::<String>::new());
+        assert_eq!(
+            errors(&["cache-bytes", "cache-bytes"]),
+            [
+                "engine parameter schema \"fixture\" lists engine-sized parameter \"cache-bytes\" more than once"
+            ]
+        );
+        assert_eq!(
+            errors(&["slots", "undeclared-bytes"]),
+            [
+                "engine parameter schema \"fixture\" lists engine-sized parameter \"slots\", which must be one of its integer parameters in bytes, MiB or GiB",
+                "engine parameter schema \"fixture\" lists engine-sized parameter \"undeclared-bytes\", which must be one of its integer parameters in bytes, MiB or GiB",
+            ]
+        );
+        assert_eq!(
+            errors(&["defaulted-bytes"]),
+            [
+                "engine parameter schema \"fixture\" lists engine-sized parameter \"defaulted-bytes\", which must have no default"
+            ]
         );
     }
 }

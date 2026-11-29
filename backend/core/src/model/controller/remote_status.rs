@@ -2012,6 +2012,7 @@ applicationDeployments: []
             binding_token: "b".repeat(64),
             resolved_launch_identities: Vec::new(),
             accelerator_memory: None,
+            started_context: None,
         }
     }
 

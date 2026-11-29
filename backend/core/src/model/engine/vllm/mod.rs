@@ -2,8 +2,8 @@
 //! materialization, loopback readiness probing, loopback inference binding, startup memory
 //! facts, and startup memory refusals.
 //!
-//! vLLM launches require catalog sizing, and readiness follows the configuration's declared
-//! readiness policy. Callers reach the engine only through its engine definition.
+//! Readiness follows the configuration's declared readiness policy. Callers reach the engine only
+//! through its engine definition.
 
 mod binding;
 mod declaration;
@@ -31,11 +31,15 @@ use dotcore_runtime::{ExecutionTarget, LoopbackEndpoint, WorkloadSpec};
 use super::{
     definition::{CustomArgumentConflict, EngineDefinition},
     realization::ResolvedEngineSelection,
+    started_context::StartupOutput,
     startup_facts::StartupFactExtractor,
     startup_refusal::StartupRefusal,
 };
 use crate::{
-    inference::{EngineBindingError, EngineReadinessProbe, EngineTransportFactory},
+    inference::{
+        EngineBindingError, EngineReadinessProbe, EngineTransportFactory, InferenceFuture,
+        ReportedContext, StartedContextReadError,
+    },
     model::resolved::ResolvedModelLaunch,
 };
 
@@ -77,10 +81,6 @@ impl EngineDefinition for Vllm {
         hardware_classes: &[&HardwareClass],
     ) -> Vec<anyhow::Error> {
         declaration::validate_hardware_support(configuration, hardware_classes)
-    }
-
-    fn launch_requires_sizing(&self) -> bool {
-        true
     }
 
     fn realize_model(
@@ -137,7 +137,6 @@ impl EngineDefinition for Vllm {
         endpoint: LoopbackEndpoint,
         served_model_id: String,
         resolved_engine_state: &ResolvedEngineModelState,
-        _context_per_request: Option<u64>,
     ) -> Arc<dyn EngineReadinessProbe> {
         Arc::new(readiness::VllmReadinessProbe::new(
             endpoint,
@@ -160,6 +159,20 @@ impl EngineDefinition for Vllm {
 
     fn transport_factory(&self) -> Arc<dyn EngineTransportFactory> {
         Arc::new(binding::VllmTransportFactory)
+    }
+
+    /// vLLM reports the tokens its KV cache holds and the context per request it serves.
+    fn started_context<'a>(
+        &'a self,
+        endpoint: LoopbackEndpoint,
+        snapshot: &'a ResolvedLocalModelDeploymentSnapshot,
+        output: &'a dyn StartupOutput,
+    ) -> InferenceFuture<'a, Result<ReportedContext, StartedContextReadError>> {
+        Box::pin(readiness::started_context(
+            endpoint,
+            &snapshot.model_id,
+            output,
+        ))
     }
 
     fn startup_fact_extractor(&self) -> Option<&dyn StartupFactExtractor> {

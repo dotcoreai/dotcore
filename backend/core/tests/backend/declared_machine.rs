@@ -5,8 +5,12 @@
 //! counts once in the fits, starting values, placement previews and memory parameter fits of the
 //! next one, and a node memory watch follows a deployment's claim, then its measured use, then its
 //! removal, never drawing a deployment's memory twice when its measured use arrives, nor dropping
-//! the estimate of a model that turns ready before a reading measures it. A simulated app's
-//! services record the CPU and memory they take on the machine as metric history.
+//! the estimate of a model that turns ready before a reading measures it. A full GPU deployment
+//! claims the GPU's whole pool while it runs yet keeps the node's readings within its total, and
+//! serves the context its engine started with, failing when that is below its context per
+//! request and listing it when above; one is refused when other deployments hold all of the GPU.
+//! A simulated app's services record the CPU and memory they take on the machine as metric
+//! history.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -33,6 +37,7 @@ use dotcore_proto::dotcore::{
         MemoryPool, MemoryPoolKind, MemoryPoolPreview, MemorySegment, MemorySegmentSource,
         NodeMemoryState, PlacementPreview, memory_segment,
     },
+    catalog::v1::{ParameterValue, ParameterValues, parameter_value},
     deployment::v1::{MemoryFit, accelerator_memory_observation},
     metrics::v1::{
         ListMetricDescriptorsRequest, MetricAggregate, MetricDescriptor, MetricDimension,
@@ -41,11 +46,14 @@ use dotcore_proto::dotcore::{
         metrics_service_client::MetricsServiceClient,
     },
     model::v1::{
-        CreateLocalModelDeploymentRequest, CreateModelDeploymentRequest,
-        EstimateLocalModelResourcesRequest, ListModelDeploymentsRequest,
-        ListModelProfileCompatibilityRequest, LocalModelDeploymentConfiguration,
-        MemoryParameterFit, ModelProfileCompatibility, RemoveModelDeploymentRequest,
-        SizingScenario, StartingTotalContextSource, create_model_deployment_request,
+        CreateLocalModelDeploymentRequest, CreateModelDeploymentRequest, DeploymentMemoryMode,
+        DirectRouteExposure, EstimateLocalModelResourcesRequest, FullGpuMemoryMode,
+        ListModelDeploymentsRequest, ListModelProfileCompatibilityRequest,
+        LocalModelDeploymentConfiguration, MemoryParameterFit, ModelDeployment,
+        ModelDeploymentExposure, ModelDeploymentStatus, ModelProfileCompatibility,
+        RemoveModelDeploymentRequest, ResolvedSizing, SizingScenario, StartedContext,
+        StartingTotalContextSource, create_model_deployment_request,
+        deployment_memory_mode::Mode as MemoryMode, model_deployment_exposure,
         model_deployment_snapshot,
     },
     observation::v1::{
@@ -75,6 +83,16 @@ const PROBE_HOST_BYTES: u64 = 256 * 1024 * 1024;
 const PROBE_BYTES_PER_TOKEN: u64 = 8192;
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
+/// Memory of the RTX 5090.
+const RTX_5090_BYTES: u64 = 32_607 * MIB;
+/// Memory the driver reserves on each declared NVIDIA GPU at idle.
+const DRIVER_RESERVED_BYTES: u64 = 497 * MIB;
+/// What a full GPU deployment claims on an idle RTX 5090: its free memory less the 1% device
+/// headroom.
+const FULL_GPU_CLAIM_BYTES: u64 = RTX_5090_BYTES - DRIVER_RESERVED_BYTES - RTX_5090_BYTES / 100;
+/// Total context a simulated engine starts with on that claim: 64 KiB per token, in whole steps
+/// of 1,024 tokens.
+const FULL_GPU_STARTED_TOKENS: u64 = 507_904;
 /// Events a node emits only when it evaluates, builds or publishes a Nix engine artifact.
 const NIX_EVENTS: [&str; 3] = [
     "nix_engine_artifact_evaluating",
@@ -519,9 +537,336 @@ async fn two_deployments_that_fit_a_dedicated_gpu_never_read_past_its_total() {
     measured_use_counts_once("rtx-5090", &[5_530 * MIB, 26_200 * MIB]).await;
 }
 
+/// A deployment estimated above its GPU's total, which fit only warns about, fills the declared GPU
+/// without reading past its total, so the manager keeps accepting the node's readings and measures
+/// the deployment.
+#[tokio::test]
+async fn a_deployment_estimated_above_its_gpu_fills_it_and_the_node_keeps_reporting() {
+    let root = support::temporary_fast_fixture();
+    support::declare_fixture_machine(&root, &["rtx-5090"]);
+    fs::write(
+        root.join("catalog/models/probe-model.yaml"),
+        sized_probe_model("probe-model", 40 * GIB),
+    )
+    .expect("sized probe model");
+    let backend = support::RunningBackend::start_with_snapshot_collector(
+        support::configuration(&root),
+        BackendTestSupport {
+            simulated_runtime: Some(
+                SimulatedRuntimeTestSupport::with_stop_failures(0)
+                    .with_lifecycle_delays(Duration::ZERO, Duration::ZERO),
+            ),
+            timing: watched_reading_timing(),
+            ..BackendTestSupport::test()
+        },
+        RealHardware::new().0,
+    )
+    .await;
+    let mut watch = watch_node_memory(&backend).await;
+
+    let deployment_id = deploy_probe(&backend, "probe-model").await;
+    support::wait_for_ready(backend.management_address(), &deployment_id).await;
+
+    // Readings the manager accepts measure the deployment filling the whole GPU, the driver's
+    // reserve included, since it is the GPU's only workload.
+    let mut last = None;
+    tokio::time::timeout(support::CONVERGENCE_DEADLINE, async {
+        loop {
+            let response = watch
+                .message()
+                .await
+                .expect("resource watch")
+                .expect("open resource watch");
+            let Some(watch_resources_response::Event::Resource(KeyedResource {
+                payload: Some(Payload::NodeMemory(memory)),
+                ..
+            })) = response.event
+            else {
+                continue;
+            };
+            let Some(gpu) = memory
+                .nodes
+                .into_iter()
+                .filter(|node| {
+                    node.site_node_id == "fixture-node"
+                        && node.state() == NodeMemoryState::Available
+                })
+                .flat_map(|node| node.pools)
+                .filter_map(|pool| pool.pool)
+                .find(|pool| pool.kind() == MemoryPoolKind::Device)
+            else {
+                continue;
+            };
+            let filled = gpu.segments.iter().any(|segment| {
+                segment.source() == MemorySegmentSource::Measured
+                    && segment.bytes == RTX_5090_BYTES
+                    && segment.owner
+                        == Some(memory_segment::Owner::ModelDeploymentId(
+                            deployment_id.clone(),
+                        ))
+            });
+            if filled && gpu.over_total_bytes == 0 {
+                return;
+            }
+            last = Some(gpu);
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the deployment never fills the GPU; last GPU pool {last:#?}"));
+
+    drop(watch);
+    backend.stop().await;
+}
+
 #[tokio::test]
 async fn two_models_ready_before_their_first_reading_keep_their_estimates_until_measured() {
     ready_models_keep_their_estimates("rtx-5090", &[5_530 * MIB, 8_192 * MIB]).await;
+}
+
+#[tokio::test]
+async fn a_full_gpu_deployment_without_a_minimum_occupies_half_its_claim() {
+    full_gpu_serves_its_started_context(None).await;
+}
+
+#[tokio::test]
+async fn a_full_gpu_deployment_occupies_its_declared_minimum() {
+    full_gpu_serves_its_started_context(Some(8 * GIB)).await;
+}
+
+#[tokio::test]
+async fn a_full_gpu_deployment_whose_context_per_request_is_above_its_started_context_fails() {
+    let root = support::temporary_fast_fixture();
+    let machine = support::declare_fixture_machine(&root, &["rtx-5090"]);
+    fs::write(
+        root.join("catalog/models/unsized-model.yaml"),
+        unsized_probe_model(None),
+    )
+    .expect("unsized probe model");
+    let backend = support::RunningBackend::start_with_snapshot_collector(
+        support::configuration(&root),
+        fast_simulation(),
+        RealHardware::new().0,
+    )
+    .await;
+    support::wait_for_listed_hardware(
+        backend.management_address(),
+        "fixture-node",
+        render(&machine, &[]),
+    )
+    .await;
+
+    // One token above the 507,904 the engine starts with on the idle GPU's claim.
+    let deployment_id = deploy_unsized(
+        &backend,
+        Some(MemoryMode::FullGpu(FullGpuMemoryMode {})),
+        Some(FULL_GPU_STARTED_TOKENS + 1),
+        support::hidden_model_exposure(),
+    )
+    .await;
+    let failed = wait_for_deployment(&backend, &deployment_id, |deployment| {
+        deployment
+            .state
+            .as_ref()
+            .is_some_and(|state| state.status == ModelDeploymentStatus::Failed as i32)
+    })
+    .await;
+
+    let failure = failed
+        .state
+        .and_then(|state| state.failure)
+        .expect("the failure");
+    assert_eq!(failure.code, "engine_readiness_failed");
+    assert_eq!(
+        failure.message,
+        "The engine cannot serve this deployment: the engine started with a context per request \
+         of 507904 tokens, below the deployment's 507905 tokens; lower the context per request or \
+         free accelerator memory; pause and resume the deployment once that is fixed, or tear it \
+         down"
+    );
+    assert_eq!(failed.started_context, None);
+    backend.stop().await;
+}
+
+#[tokio::test]
+async fn a_full_gpu_deployment_lists_the_context_its_engine_started_with_above_its_own() {
+    let root = support::temporary_fast_fixture();
+    let machine = support::declare_fixture_machine(&root, &["rtx-5090"]);
+    fs::write(
+        root.join("catalog/models/unsized-model.yaml"),
+        unsized_probe_model(None),
+    )
+    .expect("unsized probe model");
+    let backend = support::RunningBackend::start_with_snapshot_collector(
+        support::configuration(&root),
+        fast_simulation(),
+        RealHardware::new().0,
+    )
+    .await;
+    support::wait_for_listed_hardware(
+        backend.management_address(),
+        "fixture-node",
+        render(&machine, &[]),
+    )
+    .await;
+
+    let deployment_id = deploy_unsized(
+        &backend,
+        Some(MemoryMode::FullGpu(FullGpuMemoryMode {})),
+        Some(65_536),
+        ModelDeploymentExposure {
+            kind: Some(model_deployment_exposure::Kind::Direct(
+                DirectRouteExposure {
+                    route_name: "unsized-model".to_owned(),
+                },
+            )),
+        },
+    )
+    .await;
+    support::wait_for_ready(backend.management_address(), &deployment_id).await;
+
+    // The engine applies its own limit, so the model list follows it past the 65,536 set.
+    support::wait_for_served_models(
+        backend.inference_address(),
+        &serde_json::json!({
+            "object": "list",
+            "data": [{
+                "id": "unsized-model",
+                "object": "model",
+                "created": 0,
+                "owned_by": "dotcore",
+                "context_length": FULL_GPU_STARTED_TOKENS,
+            }],
+        }),
+    )
+    .await;
+    backend.stop().await;
+}
+
+#[tokio::test]
+async fn a_full_gpu_deployment_created_while_another_starts_claims_only_what_it_leaves() {
+    let root = support::temporary_fast_fixture();
+    let machine = support::declare_fixture_machine(&root, &["rtx-5090"]);
+    fs::write(
+        root.join("catalog/models/probe-model.yaml"),
+        probe_model(false),
+    )
+    .expect("probe model");
+    fs::write(
+        root.join("catalog/models/unsized-model.yaml"),
+        unsized_probe_model(None),
+    )
+    .expect("unsized probe model");
+    let simulation = support::simulated_model_transition_test_support();
+    let backend = support::RunningBackend::start_with_snapshot_collector(
+        support::configuration(&root),
+        BackendTestSupport {
+            simulated_runtime: Some(simulation.clone()),
+            timing: support::instant_startup_timing(),
+            ..BackendTestSupport::test()
+        },
+        RealHardware::new().0,
+    )
+    .await;
+    support::wait_for_listed_hardware(
+        backend.management_address(),
+        "fixture-node",
+        render(&machine, &[]),
+    )
+    .await;
+
+    // The sized probe is held before loading, so only its claim holds its 2 GiB.
+    deploy_probe(&backend, "probe-model").await;
+    tokio::time::timeout(
+        support::CONVERGENCE_DEADLINE,
+        simulation.wait_for_preparation_gate(),
+    )
+    .await
+    .expect("the probe reaches preparation");
+    let deployment_id =
+        deploy_unsized(&backend, None, None, support::hidden_model_exposure()).await;
+
+    let deployment = wait_for_deployment(&backend, &deployment_id, |_| true).await;
+    let Some(model_deployment_snapshot::Source::Local(snapshot)) =
+        deployment.snapshot.and_then(|snapshot| snapshot.source)
+    else {
+        panic!("a local snapshot");
+    };
+    assert_eq!(
+        snapshot
+            .sizing
+            .and_then(|sizing| sizing.accelerator_memory_bytes),
+        Some(FULL_GPU_CLAIM_BYTES - PROBE_DEPLOYED_ACCELERATOR_BYTES)
+    );
+    backend.stop().await;
+}
+
+#[tokio::test]
+async fn a_full_gpu_deployment_on_a_gpu_other_deployments_fill_is_refused_and_creates_nothing() {
+    let root = support::temporary_fast_fixture();
+    let machine = support::declare_fixture_machine(&root, &["rtx-5090"]);
+    fs::write(
+        root.join("catalog/models/full-probe.yaml"),
+        sized_probe_model("full-probe", 32 * GIB),
+    )
+    .expect("probe model");
+    fs::write(
+        root.join("catalog/models/unsized-model.yaml"),
+        unsized_probe_model(None),
+    )
+    .expect("unsized probe model");
+    let simulation = support::simulated_model_transition_test_support();
+    let backend = support::RunningBackend::start_with_snapshot_collector(
+        support::configuration(&root),
+        BackendTestSupport {
+            simulated_runtime: Some(simulation.clone()),
+            timing: support::instant_startup_timing(),
+            ..BackendTestSupport::test()
+        },
+        RealHardware::new().0,
+    )
+    .await;
+    support::wait_for_listed_hardware(
+        backend.management_address(),
+        "fixture-node",
+        render(&machine, &[]),
+    )
+    .await;
+
+    // The sized probe is held before loading, so its claim of 32 GiB holds the whole GPU.
+    let probe_id = deploy_probe(&backend, "full-probe").await;
+    tokio::time::timeout(
+        support::CONVERGENCE_DEADLINE,
+        simulation.wait_for_preparation_gate(),
+    )
+    .await
+    .expect("the probe reaches preparation");
+    let refusal = create_unsized(
+        &backend,
+        Some(MemoryMode::FullGpu(FullGpuMemoryMode {})),
+        None,
+        support::hidden_model_exposure(),
+    )
+    .await
+    .expect_err("no free GPU memory");
+
+    assert_eq!(refusal.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(
+        refusal.message(),
+        "no free GPU memory: full GPU mode claims the memory the target has free, and other \
+         workloads hold all of it"
+    );
+    let deployments = backend
+        .model_client()
+        .list_model_deployments(ListModelDeploymentsRequest {})
+        .await
+        .expect("model deployment list")
+        .into_inner()
+        .deployments
+        .into_iter()
+        .map(|deployment| deployment.model_deployment_id)
+        .collect::<Vec<_>>();
+    assert_eq!(deployments, [probe_id]);
+    backend.stop().await;
 }
 
 #[tokio::test]
@@ -847,6 +1192,167 @@ async fn measured_use_counts_once(machine: &str, accelerator_bytes: &[u64]) {
     backend.stop().await;
 }
 
+/// Deploys the unsized probe on the declared RTX 5090, its hardware support declaring the
+/// per-device `minimum`, with no mode and no context values, so it resolves to full GPU. The
+/// deployment claims the GPU's free memory less its headroom while it runs, while the simulated
+/// engine occupies the minimum, or half the claim without one, so the node's readings stay within
+/// the GPU's total and the manager keeps accepting them. The deployment read shows the mode and the context the engine
+/// started with, and the model list serves that context.
+async fn full_gpu_serves_its_started_context(minimum: Option<u64>) {
+    let root = support::temporary_fast_fixture();
+    let machine = support::declare_fixture_machine(&root, &["rtx-5090"]);
+    fs::write(
+        root.join("catalog/models/unsized-model.yaml"),
+        unsized_probe_model(minimum),
+    )
+    .expect("unsized probe model");
+    let backend = support::RunningBackend::start_with_snapshot_collector(
+        support::configuration(&root),
+        BackendTestSupport {
+            timing: watched_reading_timing(),
+            ..fast_simulation()
+        },
+        RealHardware::new().0,
+    )
+    .await;
+    let gpu = machine.gpu_ids().next().expect("a GPU").to_owned();
+    let mut watch = watch_node_memory(&backend).await;
+    // The claim reads the GPU's free memory, so the node first reports it.
+    support::wait_for_listed_hardware(
+        backend.management_address(),
+        "fixture-node",
+        render(&machine, &[]),
+    )
+    .await;
+
+    let deployment_id = deploy_unsized(
+        &backend,
+        None,
+        None,
+        ModelDeploymentExposure {
+            kind: Some(model_deployment_exposure::Kind::Direct(
+                DirectRouteExposure {
+                    route_name: "unsized-model".to_owned(),
+                },
+            )),
+        },
+    )
+    .await;
+    support::wait_for_ready(backend.management_address(), &deployment_id).await;
+
+    // The engine occupies the minimum, or half the claim, and the node's reading of it is accepted.
+    let occupied = minimum.unwrap_or(FULL_GPU_CLAIM_BYTES / 2);
+    support::wait_for_listed_hardware(
+        backend.management_address(),
+        "fixture-node",
+        render(
+            &machine,
+            &[MachineWorkload {
+                gpu_bytes: BTreeMap::from([(gpu.clone(), occupied)]),
+                host_bytes: 0,
+            }],
+        ),
+    )
+    .await;
+
+    // Running, it claims what was free beside what it measurably uses, so the pool keeps its
+    // headroom and never reads past its total.
+    let owned = |source: MemorySegmentSource, bytes| MemorySegment {
+        source: source as i32,
+        owner: Some(memory_segment::Owner::ModelDeploymentId(
+            deployment_id.clone(),
+        )),
+        bytes,
+    };
+    let other = |bytes| MemorySegment {
+        source: MemorySegmentSource::Other as i32,
+        owner: None,
+        bytes,
+    };
+    wait_for_node_memory(
+        &mut watch,
+        &[
+            MemoryPool {
+                kind: MemoryPoolKind::Device as i32,
+                device_id: gpu.clone(),
+                device_name: "NVIDIA GeForce RTX 5090".to_owned(),
+                device_index: Some(0),
+                total_bytes: Some(RTX_5090_BYTES),
+                segments: vec![
+                    owned(MemorySegmentSource::Measured, occupied),
+                    owned(
+                        MemorySegmentSource::Claimed,
+                        FULL_GPU_CLAIM_BYTES - occupied,
+                    ),
+                    other(DRIVER_RESERVED_BYTES),
+                ],
+                over_total_bytes: 0,
+            },
+            MemoryPool {
+                kind: MemoryPoolKind::Host as i32,
+                total_bytes: Some(64 * GIB),
+                segments: vec![other(4 * GIB)],
+                ..MemoryPool::default()
+            },
+        ],
+        "ready",
+    )
+    .await;
+
+    // The deployment read shows full GPU, picked for a configuration without sizing, its claim, and
+    // the context the engine started with, which each request can fill.
+    let deployment = wait_for_deployment(&backend, &deployment_id, |_| true).await;
+    let Some(model_deployment_snapshot::Source::Local(snapshot)) =
+        deployment.snapshot.and_then(|snapshot| snapshot.source)
+    else {
+        panic!("a local snapshot");
+    };
+    assert_eq!(
+        snapshot.memory_mode,
+        Some(DeploymentMemoryMode {
+            mode: Some(MemoryMode::FullGpu(FullGpuMemoryMode {})),
+        })
+    );
+    assert_eq!(
+        snapshot.sizing,
+        Some(ResolvedSizing {
+            accelerator_memory_bytes: Some(FULL_GPU_CLAIM_BYTES),
+            derived_engine_parameter_ids: Vec::new(),
+            host_memory_bytes: Some(0),
+            claim_while_running: true,
+            engine_margin_bytes: None,
+            whole_pool_claim: true,
+        })
+    );
+    assert_eq!(
+        deployment.started_context,
+        Some(StartedContext {
+            total_context_tokens: Some(FULL_GPU_STARTED_TOKENS),
+            context_tokens_per_request: Some(FULL_GPU_STARTED_TOKENS),
+        })
+    );
+    assert_eq!(deployment.started_context_advisory, None);
+
+    // The model list serves the started context, since the deployment sets none.
+    support::wait_for_served_models(
+        backend.inference_address(),
+        &serde_json::json!({
+            "object": "list",
+            "data": [{
+                "id": "unsized-model",
+                "object": "model",
+                "created": 0,
+                "owned_by": "dotcore",
+                "context_length": FULL_GPU_STARTED_TOKENS,
+            }],
+        }),
+    )
+    .await;
+
+    drop(watch);
+    backend.stop().await;
+}
+
 /// Deploys one probe model per entry of `accelerator_bytes` on the dedicated GPU of the declared
 /// `machine`, one after the other, each right after a hardware reading, so it turns ready a whole
 /// reading interval before the next reading can show its memory. In every distinct state the node
@@ -1012,6 +1518,90 @@ async fn deploy_probe(backend: &support::RunningBackend, model_id: &str) -> Stri
         .deployment
         .expect("accepted deployment")
         .model_deployment_id
+}
+
+/// Deploys the unsized probe on the fixture target in `mode`, with only a context per request
+/// when given one, and returns the deployment's ID.
+async fn deploy_unsized(
+    backend: &support::RunningBackend,
+    mode: Option<MemoryMode>,
+    context_per_request: Option<u64>,
+    exposure: ModelDeploymentExposure,
+) -> String {
+    create_unsized(backend, mode, context_per_request, exposure)
+        .await
+        .expect("the unsized deployment")
+}
+
+/// Asks to create the unsized probe on the fixture target as [`deploy_unsized`] does, and returns
+/// the accepted deployment's ID or the refusal.
+async fn create_unsized(
+    backend: &support::RunningBackend,
+    mode: Option<MemoryMode>,
+    context_per_request: Option<u64>,
+    exposure: ModelDeploymentExposure,
+) -> Result<String, tonic::Status> {
+    let values = context_per_request.map(|tokens| ParameterValue {
+        parameter_id: "context-per-request".to_owned(),
+        value: Some(parameter_value::Value::UnsignedInteger(tokens)),
+    });
+    let response = backend
+        .model_client()
+        .create_model_deployment(CreateModelDeploymentRequest {
+            source: Some(create_model_deployment_request::Source::Local(
+                CreateLocalModelDeploymentRequest {
+                    model_id: "unsized-model".to_owned(),
+                    profile_id: "probe-profile".to_owned(),
+                    placement: Some(support::exact_placement("fixture-node", "fixture-target")),
+                    configuration: Some(LocalModelDeploymentConfiguration {
+                        model_artifact_binding_id: "probe-artifact".to_owned(),
+                        engine_parameter_values: Some(ParameterValues {
+                            values: values.into_iter().collect(),
+                        }),
+                        memory_mode: mode.map(|mode| DeploymentMemoryMode { mode: Some(mode) }),
+                        ..LocalModelDeploymentConfiguration::default()
+                    }),
+                },
+            )),
+            exposure: Some(exposure),
+            model_deployment_name: None,
+        })
+        .await?;
+    Ok(response
+        .into_inner()
+        .deployment
+        .expect("accepted deployment")
+        .model_deployment_id)
+}
+
+/// Waits until the listed deployment satisfies `reached` and returns it, reporting the last one
+/// listed otherwise.
+async fn wait_for_deployment(
+    backend: &support::RunningBackend,
+    deployment_id: &str,
+    reached: impl Fn(&ModelDeployment) -> bool,
+) -> ModelDeployment {
+    let mut models = backend.model_client();
+    let mut last = None;
+    let reached = tokio::time::timeout(support::CONVERGENCE_DEADLINE, async {
+        loop {
+            let deployment = models
+                .list_model_deployments(ListModelDeploymentsRequest {})
+                .await
+                .expect("model deployment list")
+                .into_inner()
+                .deployments
+                .into_iter()
+                .find(|deployment| deployment.model_deployment_id == deployment_id);
+            match deployment {
+                Some(deployment) if reached(&deployment) => return deployment,
+                deployment => last = deployment,
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    reached.unwrap_or_else(|_| panic!("deployment {deployment_id} never reached; last {last:#?}"))
 }
 
 /// Follows the node memory watch until the fixture node's fresh reading and pools satisfy
@@ -1719,6 +2309,56 @@ profiles:
     displayName: "Host probe profile"
     description: "Sizes linearly in the total context in host memory."
     configurationIds: ["host-probe-configuration"]
+    defaultModelArtifactBindingId: "probe-artifact"
+    engineParameterDefaults:
+      values:
+        - {{ parameterId: "prompt-cache-memory-mib", unsignedInteger: "0" }}
+"#
+    )
+}
+
+/// The probe model without sizing, named `unsized-model`, whose hardware support declares the
+/// per-device `minimum` when given one. Its maximum context is above what the RTX 5090's whole
+/// pool holds, so the context the engine starts with bounds each request.
+fn unsized_probe_model(minimum: Option<u64>) -> String {
+    let requirements = match minimum {
+        Some(bytes) => {
+            format!("minimumSystemMemoryBytes: \"1\", minimumMemoryBytesPerDevice: \"{bytes}\"")
+        }
+        None => "minimumSystemMemoryBytes: \"1\"".to_owned(),
+    };
+    format!(
+        r#"modelId: "unsized-model"
+displayName: "unsized model"
+version: "1"
+maximumContextTokens: 1048576
+artifacts:
+  - artifactId: "probe-artifact"
+    weightQuantization: "Q8_0"
+    source:
+      repository: "dotcore/fixture"
+      revision: "0123456789abcdef0123456789abcdef01234567"
+      file:
+        path: "fixture-Q8_0.gguf"
+        provenanceDigest: "0000000000000000000000000000000000000000000000000000000000000000"
+configurations:
+  - configurationId: "probe-configuration"
+    engineArtifacts: [{{ engineReleaseId: "fixture-engine", engineArtifactId: "fixture-linux" }}]
+    artifactBindings: [{{ bindingId: "probe-artifact", modelArtifactId: "probe-artifact" }}]
+    hardwareSupport:
+      - hardwareClassId: "fixture-nvidia"
+        hardwareRequirements: {{ {requirements} }}
+    engineConfiguration:
+      engineKind: "ENGINE_KIND_LLAMA_CPP"
+      llamaCpp: {{ fixedSettings: {{ gpuLayers: 0 }} }}
+    executionCapabilities: {{ supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"] }}
+    requestKinds: ['INFERENCE_REQUEST_KIND_CHAT']
+    inputCapabilities: {{ supportedModalities: ["MODEL_INPUT_MODALITY_TEXT"] }}
+profiles:
+  - profileId: "probe-profile"
+    displayName: "Probe profile"
+    description: "Leaves its memory to the engine."
+    configurationIds: ["probe-configuration"]
     defaultModelArtifactBindingId: "probe-artifact"
     engineParameterDefaults:
       values:

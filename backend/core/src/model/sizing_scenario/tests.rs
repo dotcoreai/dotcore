@@ -903,7 +903,7 @@ fn a_single_micro_batch_profile_sizes_and_fits_within_its_configuration_maximum(
 }
 
 #[test]
-fn profiles_without_an_estimate_have_unknown_fit_and_profiles_that_cant_run_have_none() {
+fn not_sized_profiles_claim_the_free_device_memory_and_profiles_that_cant_run_have_no_fit() {
     let catalog = scenario_catalog();
     let now = SystemTime::now();
     let target = target("dedicated", "node-a");
@@ -919,9 +919,9 @@ fn profiles_without_an_estimate_have_unknown_fit_and_profiles_that_cant_run_have
         now,
     ));
 
-    // Without a largest fit, a deployment starts from the derived total of the engine's 8192
-    // tokens per request at the 4 parallel requests, or from the scenario's own total, which is
-    // below its derived total and so overcommitted.
+    // Not sized, a deployment starts from the derived total of the engine's 8192 tokens per
+    // request at the 4 parallel requests, or from the scenario's own total, which is below its
+    // derived total and so overcommitted.
     for (scenario, starting_total, source, overcommit) in [
         (None, 32_768, StartingTotalContextSource::DerivedTotal, None),
         (
@@ -951,12 +951,15 @@ fn profiles_without_an_estimate_have_unknown_fit_and_profiles_that_cant_run_have
                     advisories: Vec::new(),
                     configuration_id: "llama".to_owned(),
                     hardware_class_id: "dedicated".to_owned(),
-                    memory_fit: MemoryFit::Unknown as i32,
-                    free_memory_fit: MemoryFit::Unknown as i32,
+                    // The whole-pool claim is the device's free memory less its headroom, so it
+                    // fits both the hardware and what is free. Flat, it fits up to the engine's
+                    // maximum total context.
+                    memory_fit: MemoryFit::Fits as i32,
+                    free_memory_fit: MemoryFit::Fits as i32,
                     unsupported_reason: SizingScenarioUnsupportedReason::Unspecified as i32,
-                    all_at_once_context_tokens_per_request: None,
+                    all_at_once_context_tokens_per_request: Some(262_144),
                     starting_context_tokens_per_request: None,
-                    largest_total_context_tokens: None,
+                    largest_total_context_tokens: Some(16_777_216),
                     starting_total_context_tokens: Some(starting_total),
                     starting_total_context_source: source as i32,
                     starting_overcommit: overcommit,
@@ -2049,6 +2052,7 @@ engineKind: "ENGINE_KIND_VLLM"
 version: "1"
 parameterSchema:
   schemaId: "vllm-v2"
+  engineSizedParameterIds: ["kv-cache-memory-bytes"]
   contextBehavior:
     shared:
       aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_KEEPS_PREFIXES"
