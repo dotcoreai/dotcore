@@ -13,7 +13,7 @@ Each engine's `engines/<engine>/AGENTS.md` owns its pin, release id convention a
 
 2. Audit upstream's changes against the flags the adapter emits (`backend/core/src/model/engine/<engine>/plan.rs`). Change a flag only when upstream forces it.
 
-   * Re-read the upstream source behind each field of the release's `contextBehavior` block at the new pin, from the source comment it cites. When the behavior changed, update the field, the tests that drive it and the catalog's total context and host cache descriptions; when only the lines moved, update the comment.
+   * Re-read the upstream source behind each field of the release's `contextBehavior` block at the new pin and check each answer still holds. When the behavior changed, update the field, its comment, the tests that drive it and the catalog's total context and host cache descriptions.
 
 3. Bump each engine per its `AGENTS.md`. A new pin is a new release id, and it replaces the old release.
 
@@ -26,6 +26,6 @@ Each engine's `engines/<engine>/AGENTS.md` owns its pin, release id convention a
    * Run remote hosts one at a time, with one remote command per row: an ssh agent that prompts for approval rejects concurrent signing.
    * Check a host's free disk before each new model download. The model cache is shared with other workspaces, so report a nearly full disk to the user instead of pruning it.
 
-6. Re-check every declared parameter bound in the bumped engine's `catalog/engines/*.yaml` against the new pin, per `catalog/AGENTS.md`: update a changed bound or its source comment, and add or drop a maximum when the pin's limits change. The `contextBehavior` source comments follow the same rule (step 2).
+6. Re-check every declared parameter bound in the bumped engine's `catalog/engines/*.yaml` against the new pin, per `catalog/AGENTS.md`: update a changed bound or its comment, and add or drop a maximum when the pin's limits change. The `contextBehavior` answers follow the same rule (step 2).
 
 7. Fix any `AGENTS.md` step that proved wrong.

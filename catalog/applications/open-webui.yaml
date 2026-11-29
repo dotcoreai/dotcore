@@ -40,7 +40,7 @@ graph:
       description: "The initial password for logging in to Open WebUI as its admin. Leave it empty to generate a random one, which you can read in the deployment's sidebar. If you change the password inside Open WebUI, the one shown here is no longer valid."
       summary: "Leave empty to generate one; shown in the sidebar."
       # The least minimum a secret accepts; Open WebUI 0.11.4 hashes with bcrypt and refuses more than
-      # 72 bytes (`PASSWORD_BCRYPT_MAX_BYTES`, `open_webui/utils/auth.py:53`).
+      # 72 bytes.
       secret:
         generatedLength: 32
         minimumLength: 1

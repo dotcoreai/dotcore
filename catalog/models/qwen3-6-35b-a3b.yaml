@@ -140,7 +140,7 @@ configurations:
         # Recurrent state per request slot, from config.json. baseAccelBytes excludes it.
         slotStateBytes: 65863680
         # With MTP, llama.cpp keeps one state per slot and replays the pending tokens, the draft tokens
-        # plus one (`src/llama-memory-recurrent.cpp`, b12774): per pending token, 30 linear-attention
+        # plus one: per pending token, 30 linear-attention
         # layers x (conv 8192 + key 2048 + value 4096 + gate and beta 2 x 32) f32 values.
         replayBytesPerPendingToken: 1728000
         visionBytes: 930807808

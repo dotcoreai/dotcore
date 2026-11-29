@@ -11,15 +11,13 @@ parameterSchema:
   # How vLLM uses the total context, at v0.34.0.
   contextBehavior:
     shared:
-      # Freed blocks stay cached by their prefix hash until evicted (`BlockPool`,
-      # `vllm/v1/core/block_pool.py:107-114`), so room above the requests' need keeps prefixes.
+      # Freed blocks stay cached by their prefix hash until evicted, so room above the requests'
+      # need keeps prefixes.
       aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_KEEPS_PREFIXES"
-      # When a request can't get blocks, the newest running one is preempted
-      # (`vllm/v1/core/sched/scheduler.py:946-953`) and computed again from its prompt
-      # (`_preempt_request`, `scheduler.py:1853-1876`).
+      # When a request can't get blocks, the newest running one is preempted and computed again
+      # from its prompt.
       whenFull: "CONTEXT_POOL_FULL_REQUESTS_RECOMPUTE"
-      # With KV offloading on, a preempted request reloads its offloaded blocks instead
-      # (`vllm/distributed/kv_transfer/kv_connector/v1/offloading/scheduler.py:1400-1407, 1975-1990`).
+      # With KV offloading on, a preempted request reloads its offloaded blocks instead.
       hostCache:
         parameterId: "kv-offloading-size-gib"
         whenFull: "CONTEXT_POOL_FULL_REQUESTS_SWAP_TO_HOST"
@@ -45,8 +43,8 @@ parameterSchema:
       visibility: "PARAMETER_VISIBILITY_BASIC"
       description: "Largest context one request may use. It reserves nothing: requests draw from the total context as they grow. Lower it to stop one long request from filling the total context."
       summary: "Longest conversation one request can hold."
-      # At least Dotcore's context floor; `--max-model-len` has no upper limit (`max_model_len`,
-      # `vllm/config/model.py`), and the model's maximum context bounds it.
+      # At least Dotcore's context floor; `--max-model-len` has no upper limit, and the model's
+      # maximum context bounds it.
       unsignedInteger:
         minimum: "512"
         unit: "tokens"
@@ -56,7 +54,7 @@ parameterSchema:
       visibility: "PARAMETER_VISIBILITY_BASIC"
       description: "Requests generated at once; more wait in a queue. The total context grows with them unless you set it, and each one also holds model state of its own, so every added request uses more memory; raise it when several callers use the model together."
       summary: "How many requests run at the same time."
-      # `--max-num-seqs` is `ge=1` with no upper limit (`max_num_seqs`, `vllm/config/scheduler.py`).
+      # `--max-num-seqs` must be at least 1 and has no upper limit.
       unsignedInteger:
         minimum: "1"
         unit: "requests"
@@ -66,8 +64,7 @@ parameterSchema:
       visibility: "PARAMETER_VISIBILITY_HIDDEN"
       description: "Most tokens processed in one step across all requests. Higher values read long prompts faster but use more memory; lower them if the model runs out of memory while reading prompts."
       summary: "Higher reads long prompts faster, uses more memory."
-      # `--max-num-batched-tokens` is `ge=1` with no upper limit (`max_num_batched_tokens`,
-      # `vllm/config/scheduler.py`).
+      # `--max-num-batched-tokens` must be at least 1 and has no upper limit.
       unsignedInteger:
         minimum: "1"
         unit: "tokens"
@@ -76,9 +73,8 @@ parameterSchema:
       visibility: "PARAMETER_VISIBILITY_HIDDEN"
       description: "Largest group of requests whose GPU work is recorded ahead of time for faster generation. Lower it to save a little memory and start-up time if you never run that many requests at once."
       summary: "Most requests at once that get faster generation; lower saves a little memory."
-      # With CUDA graphs on, as the adapter launches, vLLM asserts at least 1 and sets no upper limit
-      # (`max_cudagraph_capture_size`, `vllm/config/vllm.py`); 512 or 1024 is only its default cap
-      # (`vllm/config/compilation.py`).
+      # With CUDA graphs on, as the adapter launches, vLLM requires at least 1 and sets no upper
+      # limit; 512 or 1024 is only its default cap.
       unsignedInteger:
         minimum: "1"
         unit: "sequences"
@@ -87,9 +83,8 @@ parameterSchema:
       visibility: "PARAMETER_VISIBILITY_HIDDEN"
       description: "Accelerator memory set aside for the total context. The model's sizing sets it from the total context, so change it only to override that estimate."
       summary: "Accelerator memory for context; set from the total context unless you override it."
-      # No upper limit (`kv_cache_memory_bytes`, `vllm/config/cache.py`), and 0 reads as unset, so
-      # vLLM sizes the cache from GPU memory utilization instead (`vllm/v1/worker/gpu_worker.py`):
-      # an explicit size is at least 1.
+      # No upper limit, and 0 reads as unset, so vLLM sizes the cache from GPU memory utilization
+      # instead: an explicit size is at least 1.
       unsignedInteger:
         minimum: "1"
         unit: "bytes"
@@ -99,8 +94,7 @@ parameterSchema:
       groupId: "host-memory"
       description: "Host memory that keeps context evicted from the total context, so a later request with the same prompt start reuses it, and a request paused when the total context fills reloads from it, instead of processing it again. Raise it for long prompts that repeat; 0 turns it off."
       summary: "Host memory to reuse prompts and resume paused requests; 0 turns it off."
-      # vLLM validates no range (`kv_offloading_size`, `vllm/config/cache.py`); the adapter leaves 0
-      # out, which turns offloading off.
+      # vLLM validates no range; the adapter leaves 0 out, which turns offloading off.
       unsignedInteger:
         minimum: "0"
         unit: "GiB"

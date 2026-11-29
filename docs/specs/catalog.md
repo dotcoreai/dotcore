@@ -182,8 +182,8 @@ one model.
     changes what a full pool does while it's above 0;
   - one fixed share of context per request for each parallel request, so the total is always the
     derived total.
-- Each context behavior answer names its upstream source at the pinned version, or the wrapper and
-  adapter it was observed in where upstream isn't public.
+- Each context behavior answer is verified against the engine at the pinned version, or against
+  the wrapper and adapter where upstream isn't public.
 - May mark an integer parameter in bytes, MiB or GiB with the sizing estimate it feeds, accelerator
   or host (its memory pool). The mark lets clients show it as a memory size; placement doesn't rely
   on it. Where a configuration gives it, a memory parameter's declared estimate never decreases as
@@ -255,7 +255,7 @@ The artifact manager also owns artifact bytes ([storage](storage.md)).
 - Scores and licences never affect admission, placement or fit. Recommendations follow the same
   rule ([recommendations](recommendations.md#invariants)).
 - Each parameter restriction (length bounds, ranges, accepted values) of an app, an engine release
-  or a model comes from what that app, engine or model requires, and the catalog names its source.
+  or a model comes from what that app, engine or model requires, verified at the pinned version.
   A limit the engine doesn't have is not declared, and nothing substitutes a cap for it.
 - The one product floor is Dotcore's context floor of 512 tokens: no engine serves a useful
   request below it, so every engine release's total context and context per request start at it

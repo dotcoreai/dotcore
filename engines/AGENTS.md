@@ -28,8 +28,8 @@ run.
   receives.
 - Don't copy flags, defaults or limits into docs or comments: point to the adapter or the YAML.
 - Before claiming how an engine shares, evicts or queues its KV cache, read its upstream source at
-  the pinned version, and declare it in the release's `contextBehavior` with that source
-  ([`catalog/AGENTS.md`](../catalog/AGENTS.md)). Memory estimates assume requests share no prompt
+  the pinned version, and declare it in the release's `contextBehavior`
+  ([`catalog/AGENTS.md`](../catalog/AGENTS.md) says how its comments read). Memory estimates assume requests share no prompt
   prefix.
 - Before an engine bump, list the `CHECK` comments for that engine (root
   [`AGENTS.md`](../AGENTS.md), "Code"): if the new upstream release meets one's condition, do its
