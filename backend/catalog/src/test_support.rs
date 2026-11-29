@@ -18,9 +18,11 @@ use dotcore_proto::dotcore::catalog::v1::{
 
 use crate::{
     ACCELERATOR_MEMORY_RESOURCE, Catalog, CatalogModelId, EngineDeclarationValidator,
-    HOST_MEMORY_RESOURCE, options,
+    HOST_MEMORY_RESOURCE,
+    context_behavior::ContextBehavior,
+    options,
     shared_parameters::{
-        CONTEXT_PER_REQUEST_PARAMETER_ID, PARALLEL_REQUESTS_PARAMETER_ID, SharedContextRule,
+        CONTEXT_PER_REQUEST_PARAMETER_ID, PARALLEL_REQUESTS_PARAMETER_ID,
         TOTAL_CONTEXT_PARAMETER_ID, derived_context_values, maximum_context_tokens,
     },
     validation,
@@ -80,6 +82,9 @@ pub fn sizing_not_linear_in_total_context(catalog: &Catalog) -> Vec<String> {
         let Some(schema) = engine.parameter_schema.as_ref() else {
             continue;
         };
+        let Ok(behavior) = ContextBehavior::from_schema(schema) else {
+            continue;
+        };
         let maximum = maximum_context_tokens(model, configuration);
         let middle = u64::from(maximum).max(2048);
         let totals = [1024, middle, 2 * middle];
@@ -134,8 +139,7 @@ pub fn sizing_not_linear_in_total_context(catalog: &Catalog) -> Vec<String> {
                         values
                             .values
                             .push(unsigned_value(TOTAL_CONTEXT_PARAMETER_ID, total));
-                        let derived =
-                            derived_context_values(schema, &values, maximum, &SharedContextRule);
+                        let derived = derived_context_values(schema, &values, maximum, &behavior);
                         values.values.extend(derived);
                         let derived = sizing.derive(&values, &options)?;
                         values.values.extend(
@@ -237,6 +241,9 @@ pub fn memory_estimates_decreasing(catalog: &Catalog) -> Vec<String> {
         let Some(schema) = engine.parameter_schema.as_ref() else {
             continue;
         };
+        let Ok(behavior) = ContextBehavior::from_schema(schema) else {
+            continue;
+        };
         let maximum_context = maximum_context_tokens(model, configuration);
         let memory_parameters = schema.parameters.iter().filter_map(|parameter| {
             let Some(parameter_definition::ParameterType::UnsignedInteger(range)) =
@@ -287,12 +294,8 @@ pub fn memory_estimates_decreasing(catalog: &Catalog) -> Vec<String> {
                             .values
                             .retain(|value| value.parameter_id != parameter_id);
                         values.values.push(unsigned_value(parameter_id, value));
-                        let derived = derived_context_values(
-                            schema,
-                            &values,
-                            maximum_context,
-                            &SharedContextRule,
-                        );
+                        let derived =
+                            derived_context_values(schema, &values, maximum_context, &behavior);
                         values.values.extend(derived);
                         let derived = sizing.derive(&values, &options).ok()?;
                         values.values.extend(
@@ -470,6 +473,7 @@ pub fn write_sizing_engine(root: &std::path::Path) {
         minimum: "512"
         maximum: "16777216"
         unit: "tokens"
+      summary: "Summary."
     - parameterId: "context-per-request"
       displayName: "Context per request"
       visibility: "PARAMETER_VISIBILITY_BASIC"
@@ -478,6 +482,7 @@ pub fn write_sizing_engine(root: &std::path::Path) {
         maximum: "16777216"
         unit: "tokens"
         defaultValue: "8192"
+      summary: "Summary."
     - parameterId: "parallel-requests"
       displayName: "Parallel requests"
       visibility: "PARAMETER_VISIBILITY_BASIC"
@@ -486,6 +491,7 @@ pub fn write_sizing_engine(root: &std::path::Path) {
         maximum: "64"
         unit: "requests"
         defaultValue: "4"
+      summary: "Summary."
     - parameterId: "prompt-cache-memory-mib"
       displayName: "Prompt cache memory"
       visibility: "PARAMETER_VISIBILITY_HIDDEN"
@@ -494,10 +500,16 @@ pub fn write_sizing_engine(root: &std::path::Path) {
         minimum: "0"
         maximum: "65536"
         unit: "MiB"
+      summary: "Summary."
   parameterGroups:
     - groupId: "prompt-cache"
       displayName: "Prompt cache"
       description: "Memory that keeps recent prompts for reuse."
+      summary: "Summary."
+  contextBehavior:
+    shared:
+      aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_UNUSED"
+      whenFull: "CONTEXT_POOL_FULL_ACTIVE_REQUESTS_FAIL"
 "#,
     );
 }

@@ -277,8 +277,12 @@ pub(crate) fn translate(
         "--gpu-memory-utilization",
         &memory_utilization(snapshot)?,
     ]));
-    let kv_offloading_size =
-        unsigned_integer_parameter(snapshot, &fixed.kv_offloading_size_gib_parameter_id)?;
+    // KV offloading is the host cache the release's context behavior names; without one, vLLM
+    // keeps the KV cache on the accelerator.
+    let kv_offloading_size = match host_cache_parameter_id(snapshot)? {
+        Some(parameter_id) => unsigned_integer_parameter(snapshot, &parameter_id)?,
+        None => 0,
+    };
     match VllmKvOffloadingBackend::try_from(fixed.kv_offloading_backend) {
         Ok(VllmKvOffloadingBackend::Native) => {
             if kv_offloading_size > 0 {
@@ -304,16 +308,15 @@ pub(crate) fn translate(
     })
 }
 
-/// Reports whether the resolved snapshot offloads KV cache blocks to host memory.
-/// A zero offloading size disables offload.
-pub(crate) fn enables_host_kv_offload(
+/// The host cache parameter the snapshot's retained context behavior names; none when it names
+/// none.
+fn host_cache_parameter_id(
     snapshot: &ResolvedLocalModelDeploymentSnapshot,
-) -> Result<bool, VllmPlanError> {
-    let fixed = resolved_state(snapshot)?
-        .fixed_settings
-        .as_ref()
-        .ok_or(VllmPlanError::NoFixedSettings)?;
-    Ok(unsigned_integer_parameter(snapshot, &fixed.kv_offloading_size_gib_parameter_id)? > 0)
+) -> Result<Option<String>, VllmPlanError> {
+    Ok(crate::model::engine::snapshot_context_behavior(snapshot)
+        .map_err(VllmPlanError::ContextBehavior)?
+        .host_cache_parameter_id()
+        .map(str::to_owned))
 }
 
 /// Validates that a retained plan is canonical for its versioned resolved state.
@@ -654,6 +657,9 @@ pub(crate) enum VllmPlanError {
     #[error("vLLM launch plan has no fixed settings")]
     NoFixedSettings,
 
+    #[error("vLLM launch plan's context behavior can't be read: {0}")]
+    ContextBehavior(#[source] dotcore_catalog::context_behavior::ContextBehaviorError),
+
     #[error("vLLM launch plan has no model artifact")]
     NoModelArtifact,
 
@@ -720,7 +726,6 @@ mod tests {
             kv_cache_memory_bytes_parameter_id: "bytes".to_owned(),
             maximum_batched_tokens_parameter_id: "batch".to_owned(),
             maximum_cuda_graph_capture_size_parameter_id: "graphs".to_owned(),
-            kv_offloading_size_gib_parameter_id: "offload".to_owned(),
             kv_offloading_backend: VllmKvOffloadingBackend::Native as i32,
             container_port: 15123,
             readiness_policy: Some(VllmReadinessPolicy {
@@ -769,41 +774,16 @@ mod tests {
                 derived_engine_parameter_ids: vec!["bytes".to_owned()],
                 host_memory_bytes: None,
             }),
+            engine_parameter_schema: Some(
+                dotcore_proto::dotcore::catalog::v1::EngineParameterSchema {
+                    context_behavior: Some(
+                        dotcore_domain::test_support::model::host_cache_context_behavior("offload"),
+                    ),
+                    ..Default::default()
+                },
+            ),
             ..Default::default()
         }
-    }
-
-    #[test]
-    fn host_kv_offload_follows_the_offloading_size_parameter() {
-        let mut local = snapshot();
-        assert!(enables_host_kv_offload(&local).expect("positive offload size"));
-
-        let values = &mut local
-            .engine_parameter_values
-            .as_mut()
-            .expect("parameter values")
-            .values;
-        values
-            .iter_mut()
-            .find(|value| value.parameter_id == "offload")
-            .expect("offload parameter")
-            .value = Some(Value::UnsignedInteger(0));
-        assert!(!enables_host_kv_offload(&local).expect("zero offload size"));
-
-        local
-            .engine_parameter_values
-            .as_mut()
-            .expect("parameter values")
-            .values
-            .retain(|value| value.parameter_id != "offload");
-        assert_eq!(
-            enables_host_kv_offload(&local)
-                .expect_err("missing offload size")
-                .to_string(),
-            translate(&local)
-                .expect_err("missing offload size cannot launch")
-                .to_string()
-        );
     }
 
     #[test]

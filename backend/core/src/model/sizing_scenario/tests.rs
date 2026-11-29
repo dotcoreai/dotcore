@@ -1,6 +1,9 @@
 use std::time::{Duration, SystemTime};
 
-use dotcore_catalog::{Catalog, CatalogLocalModelDeclarations, CatalogModelId, OciArtifactPolicy};
+use dotcore_catalog::{
+    Catalog, CatalogLocalModelDeclarations, CatalogModelId, OciArtifactPolicy,
+    context_behavior::FullPool,
+};
 use dotcore_domain::{ExecutionPlatform, MemoryArchitecture, timing::Timing};
 use dotcore_proto::dotcore::{
     catalog::v1::Model,
@@ -18,7 +21,10 @@ use dotcore_site::node::target_inventory::{
     TargetCapabilityInventory, TargetCapabilityReconciler,
 };
 
-use super::{InvalidSizingScenario, SizingScenario, with_scenario_values};
+use super::{
+    InvalidSizingScenario, SizingDeclarations, SizingScenario, overcommit_message,
+    with_scenario_values,
+};
 use crate::{
     model::compatibility::evaluate_profile_compatibility, test_support::unsigned_parameter_values,
 };
@@ -216,9 +222,6 @@ fn unsupported_scenarios_report_the_first_reason_on_profiles_and_running_targets
         // supplied or filled.
         (NINFER_MODEL, 300_000, Some(300_000), ParameterOutOfRange),
         (NINFER_MODEL, 300_000, None, ParameterOutOfRange),
-        // Above 8 × 4096 tokens, and above the profile's 4 parallel requests × 4096.
-        (NINFER_MODEL, 40_960, Some(4096), ParameterOutOfRange),
-        (NINFER_MODEL, 20_480, Some(4096), ParameterOutOfRange),
         // The derived KV cache memory is above its 64 GiB maximum on every class.
         (
             VLLM_MODEL,
@@ -450,26 +453,27 @@ fn memory_fit_compares_the_class_estimate_with_the_target_total_memory() {
 }
 
 #[test]
-fn a_largest_fit_below_ninfer_s_default_chunk_steps_down_to_a_total_it_accepts() {
+fn a_largest_fit_below_ninfer_s_default_chunk_rounds_down_to_a_total_it_accepts() {
     let catalog = scenario_catalog();
     let now = SystemTime::now();
     let target = target("dedicated", "node-a");
     // 40404 bytes leave 40000 usable after the 1% headroom: room for 3175 tokens with MTP
     // (1900 + 12 × T) and 3860 without (1400 + 10 × T). Below its default chunk ninfer takes only
-    // multiples of 128 as the context per request, which floats with the total here.
+    // multiples of 128 as the context per request, which floats with the total here; both fits
+    // round down to whole 1024-token steps, which that alignment divides.
     let inventory = observed(&target, MemoryArchitecture::Dedicated, Some(40_404), now);
 
     for scenario in [None, Some(scenario(16_384, None))] {
         let response = evaluate(&catalog, NINFER_MODEL, scenario, &[&target], &inventory);
 
-        assert_eq!(largest(&response), [Some(3072), Some(3840)]);
+        assert_eq!(largest(&response), [Some(3072), Some(3072)]);
         assert_eq!(
             response
                 .entries
                 .iter()
                 .map(|entry| entry.starting_total_context_tokens)
                 .collect::<Vec<_>>(),
-            [Some(3072), Some(3840)]
+            [Some(3072), Some(3072)]
         );
     }
     // A scenario at either starting value is one the engine accepts, one token more is not.
@@ -510,16 +514,16 @@ fn the_largest_fitting_total_context_matches_the_largest_total_whose_read_fits()
     // 20000000000, 40000000000 or 300000 bytes, or 20 GiB + 300000 for ninfer on unified memory.
     // A device pool's headroom is 1% of its total and a unified pool's is an eighth of it, below 64 GiB.
     let cases: [(&str, MemoryArchitecture, u64, &[u64]); 6] = [
-        (LLAMA_MODEL, Dedicated, 2_020_202_020, &[800_000]),
-        (LLAMA_MODEL, Unified, 3_428_571_428, &[726_258]),
-        (VLLM_MODEL, Dedicated, 20_202_020_202, &[236_511]),
-        (VLLM_MODEL, Unified, 45_714_285_714, &[270_843]),
-        (NINFER_MODEL, Dedicated, 303_030, &[24_841, 29_860]),
+        (LLAMA_MODEL, Dedicated, 2_020_202_020, &[799_744]),
+        (LLAMA_MODEL, Unified, 3_428_571_428, &[726_016]),
+        (VLLM_MODEL, Dedicated, 20_202_020_202, &[235_520]),
+        (VLLM_MODEL, Unified, 45_714_285_714, &[270_336]),
+        (NINFER_MODEL, Dedicated, 303_030, &[24_576, 29_696]),
         (
             NINFER_UNIFIED_MODEL,
             Unified,
             24_543_013_119,
-            &[24_841, 29_860],
+            &[24_576, 29_696],
         ),
     ];
 
@@ -573,10 +577,11 @@ fn the_largest_fitting_total_context_is_clamped_to_engine_and_derived_bounds() {
         (LLAMA_MODEL, &unbounded, None, 16_777_216),
         (LLAMA_MODEL, &unbounded, Some(8192), 16_777_216),
         // vLLM's KV cache memory bound: 500000000 + 65536 × T ≤ 68719476736.
-        (VLLM_MODEL, &unbounded, None, 1_040_946),
-        // ninfer's 4 parallel requests hold at most 4 × 4096 tokens; a floating context per
-        // request stays within its 262144-token range.
-        (NINFER_MODEL, &unbounded, Some(4096), 16_384),
+        (VLLM_MODEL, &unbounded, None, 1_040_384),
+        // ninfer's 2097152-token total context maximum, which a set context per request no longer
+        // caps since ninfer keeps prompt prefixes above it; a floating context per request stays
+        // within its 262144-token range.
+        (NINFER_MODEL, &unbounded, Some(4096), 2_097_152),
         (NINFER_MODEL, &unbounded, None, 262_144),
     ];
     for (model_id, inventory, context_per_request, expected) in cases {
@@ -652,7 +657,7 @@ fn without_an_engine_maximum_a_flat_estimate_has_no_largest_fit_and_starts_from_
             MemoryFit::Fits,
             None,
             Some(32_768),
-            StartingTotalContextSource::PerRequestTimesParallel
+            StartingTotalContextSource::DerivedTotal
         )]
     );
 }
@@ -708,7 +713,9 @@ fn the_largest_fitting_total_context_uses_free_memory_less_a_headroom() {
     let free = 32_102 * MIB;
     let headroom = total / 100;
     // vLLM: 4500000000 + 65536 × T bytes.
-    let fit_for = |bytes: u64| (bytes - 4_500_000_000) / 65_536;
+    let exact_fit = |bytes: u64| (bytes - 4_500_000_000) / 65_536;
+    // Largest fits round down to whole 1024-token steps.
+    let fit_for = |bytes: u64| exact_fit(bytes) / 1024 * 1024;
     let read = |free, scenario| {
         let inventory = observed_with_free(
             &target,
@@ -738,7 +745,7 @@ fn the_largest_fitting_total_context_uses_free_memory_less_a_headroom() {
     assert_eq!(read(Some(4_500_000_000), None).1, [None]);
 
     // The memory fit keeps comparing with the total: a scenario above the largest fit still fits.
-    let on_total = fit_for(total);
+    let on_total = exact_fit(total);
     assert!(on_total > expected);
     assert_eq!(
         read(Some(free), Some(scenario(on_total, None))).0,
@@ -781,13 +788,15 @@ fn the_free_memory_fit_judges_the_same_estimate_against_the_largest_fit_line() {
     };
     let largest = read(Some(free), None)[0].2.expect("largest fit");
 
-    // The largest fit is the last total that fits free memory; one more fits only the total.
+    // The largest fit is the last whole step that fits free memory; one step more fits only the
+    // total.
+    assert_eq!(largest % 1024, 0);
     assert_eq!(
         read(Some(free), Some(scenario(largest, None))),
         [(MemoryFit::Fits, MemoryFit::Fits, Some(largest))]
     );
     assert_eq!(
-        read(Some(free), Some(scenario(largest + 1, None))),
+        read(Some(free), Some(scenario(largest + 1024, None))),
         [(MemoryFit::Fits, MemoryFit::Exceeds, Some(largest))]
     );
 
@@ -862,13 +871,15 @@ fn a_single_micro_batch_profile_sizes_and_fits_within_its_configuration_maximum(
         .iter()
         .map(ModelProfileSizing::unsupported_reason)
         .collect::<Vec<_>>(),
-        [SizingScenarioUnsupportedReason::ParameterOutOfRange]
+        // Above the maximum the engine can't use more, but the excess only costs memory.
+        [SizingScenarioUnsupportedReason::Unspecified]
     );
 
-    // Unbounded memory fits up to the maximum, and 1200000000 + 1000 × T bytes fit 8192 tokens
-    // in the idle 1220395959-byte pool, which leaves 1208192000 bytes after its 1% headroom.
+    // Unbounded memory fits up to the release's maximum, since a total the engine can't use still
+    // launches, and 1200000000 + 1000 × T bytes fit 8192 tokens in the idle 1220395959-byte pool,
+    // which leaves 1208192000 bytes after its 1% headroom.
     let target = target("dedicated", "node-a");
-    for (pool, expected) in [(1 << 50, 16_384), (1_220_395_959, 8192)] {
+    for (pool, expected) in [(1 << 50, 16_777_216), (1_220_395_959, 8192)] {
         let inventory = observed(&target, MemoryArchitecture::Dedicated, Some(pool), now);
         for scenario in [None, Some(scenario(4096, None))] {
             assert_eq!(
@@ -908,18 +919,16 @@ fn profiles_without_an_estimate_have_unknown_fit_and_profiles_that_cant_run_have
         now,
     ));
 
-    // Without a largest fit, a deployment starts from the engine's 8192 tokens per request times
-    // the 4 parallel requests, or from the scenario's own total.
-    for (scenario, starting_total, source) in [
-        (
-            None,
-            32_768,
-            StartingTotalContextSource::PerRequestTimesParallel,
-        ),
+    // Without a largest fit, a deployment starts from the derived total of the engine's 8192
+    // tokens per request at the 4 parallel requests, or from the scenario's own total, which is
+    // below its derived total and so overcommitted.
+    for (scenario, starting_total, source, overcommit) in [
+        (None, 32_768, StartingTotalContextSource::DerivedTotal, None),
         (
             Some(scenario(4096, None)),
             4096,
             StartingTotalContextSource::ScenarioTotal,
+            Some(overcommit_message(FullPool::ActiveRequestsFail)),
         ),
     ] {
         let response = evaluate(
@@ -945,11 +954,12 @@ fn profiles_without_an_estimate_have_unknown_fit_and_profiles_that_cant_run_have
                     memory_fit: MemoryFit::Unknown as i32,
                     free_memory_fit: MemoryFit::Unknown as i32,
                     unsupported_reason: SizingScenarioUnsupportedReason::Unspecified as i32,
-                    largest_context_tokens_per_request: None,
+                    all_at_once_context_tokens_per_request: None,
                     starting_context_tokens_per_request: None,
                     largest_total_context_tokens: None,
                     starting_total_context_tokens: Some(starting_total),
                     starting_total_context_source: source as i32,
+                    starting_overcommit: overcommit,
                 },
                 ModelProfileCompatibility {
                     model_id: UNSIZED_MODEL.to_owned(),
@@ -969,11 +979,12 @@ fn profiles_without_an_estimate_have_unknown_fit_and_profiles_that_cant_run_have
                     memory_fit: MemoryFit::Unspecified as i32,
                     free_memory_fit: MemoryFit::Unspecified as i32,
                     unsupported_reason: SizingScenarioUnsupportedReason::Unspecified as i32,
-                    largest_context_tokens_per_request: None,
+                    all_at_once_context_tokens_per_request: None,
                     starting_context_tokens_per_request: None,
                     largest_total_context_tokens: None,
                     starting_total_context_tokens: None,
                     starting_total_context_source: StartingTotalContextSource::Unspecified as i32,
+                    starting_overcommit: None,
                 },
             ],
             "{scenario:?}"
@@ -1132,14 +1143,15 @@ fn memory_fit_judges_target_freshness_at_the_evaluation_time() {
 fn starting_values_follow_the_context_per_request_and_parallel_requests_capped_by_the_largest_fit()
 {
     use MemoryArchitecture::Dedicated;
-    use StartingTotalContextSource::{LargestFit, PerRequestTimesParallel};
+    use StartingTotalContextSource::{DerivedTotal, LargestFit};
     let catalog = scenario_catalog();
     let now = SystemTime::now();
     let target = target("dedicated", "node-a");
     // Pools whose free memory less the 1% headroom holds a known largest total context at 4
     // parallel requests: 800000 tokens for llama.cpp (1200000000 + 1000 × T bytes), 300000 on the
     // smaller pool, 236511 for vLLM, and 24841 or 29860 for the two ninfer profiles; ninfer holds a
-    // little less memory per request at one parallel request.
+    // little less memory per request at one parallel request. Each largest fit rounds down to
+    // whole 1024-token steps, and so does the context per request every request reaches at once.
     let cases: [(&str, u64, u64, &[StartingCase]); 6] = [
         (
             LLAMA_MODEL,
@@ -1149,17 +1161,11 @@ fn starting_values_follow_the_context_per_request_and_parallel_requests_capped_b
                 // The product fits; the largest context per request is the largest total over 4.
                 (
                     Some(8192),
-                    (
-                        Some(800_000),
-                        200_000,
-                        None,
-                        32_768,
-                        PerRequestTimesParallel,
-                    ),
+                    (Some(799_744), 199_680, None, 32_768, DerivedTotal),
                 ),
                 (
                     Some(262_144),
-                    (Some(800_000), 200_000, None, 800_000, LargestFit),
+                    (Some(799_744), 199_680, None, 799_744, LargestFit),
                 ),
             ],
         ),
@@ -1170,19 +1176,10 @@ fn starting_values_follow_the_context_per_request_and_parallel_requests_capped_b
             &[
                 // Two requests at the default fit; one request of 400000 tokens doesn't, so it
                 // starts at the largest total.
-                (
-                    None,
-                    (
-                        Some(300_000),
-                        150_000,
-                        None,
-                        16_384,
-                        PerRequestTimesParallel,
-                    ),
-                ),
+                (None, (Some(299_008), 149_504, None, 16_384, DerivedTotal)),
                 (
                     Some(400_000),
-                    (None, 150_000, Some(300_000), 300_000, LargestFit),
+                    (None, 149_504, Some(299_008), 299_008, LargestFit),
                 ),
             ],
         ),
@@ -1191,13 +1188,10 @@ fn starting_values_follow_the_context_per_request_and_parallel_requests_capped_b
             20_202_020_202,
             4,
             &[
-                (
-                    None,
-                    (Some(236_511), 59_127, None, 32_768, PerRequestTimesParallel),
-                ),
+                (None, (Some(235_520), 58_368, None, 32_768, DerivedTotal)),
                 (
                     Some(131_072),
-                    (Some(236_511), 59_127, None, 236_511, LargestFit),
+                    (Some(235_520), 58_368, None, 235_520, LargestFit),
                 ),
             ],
         ),
@@ -1205,7 +1199,7 @@ fn starting_values_follow_the_context_per_request_and_parallel_requests_capped_b
             NINFER_MODEL,
             303_030,
             4,
-            &[(None, (Some(24_841), 6210, None, 24_841, LargestFit))],
+            &[(None, (Some(24_576), 6144, None, 24_576, LargestFit))],
         ),
         // One request of the asked context per request doesn't fit either: it starts lower.
         (
@@ -1214,13 +1208,7 @@ fn starting_values_follow_the_context_per_request_and_parallel_requests_capped_b
             1,
             &[(
                 Some(262_144),
-                (
-                    None,
-                    236_511,
-                    Some(236_511),
-                    236_511,
-                    PerRequestTimesParallel,
-                ),
+                (None, 235_520, Some(235_520), 235_520, DerivedTotal),
             )],
         ),
         (
@@ -1229,7 +1217,7 @@ fn starting_values_follow_the_context_per_request_and_parallel_requests_capped_b
             1,
             &[(
                 Some(65_536),
-                (None, 24_866, Some(24_866), 24_866, PerRequestTimesParallel),
+                (None, 24_576, Some(24_576), 24_576, DerivedTotal),
             )],
         ),
     ];
@@ -1259,7 +1247,7 @@ fn starting_values_follow_the_context_per_request_and_parallel_requests_capped_b
 #[test]
 fn strata_starts_with_exactly_the_context_per_request_for_each_parallel_request() {
     use crate::test_support::strata::{CATALOG_ENGINE, CATALOG_MODEL, load_catalog};
-    use StartingTotalContextSource::PerRequestTimesParallel;
+    use StartingTotalContextSource::DerivedTotal;
 
     let catalog = load_catalog(CATALOG_ENGINE, CATALOG_MODEL).expect("Strata catalog");
     let now = SystemTime::now();
@@ -1287,25 +1275,13 @@ fn strata_starts_with_exactly_the_context_per_request_for_each_parallel_request(
     // Four requests at the engine default fit, and the total is exactly their product.
     assert_eq!(
         read(None),
-        [(
-            Some(1_000_000),
-            250_000,
-            None,
-            131_072,
-            PerRequestTimesParallel
-        )]
+        [(Some(999_424), 249_856, None, 131_072, DerivedTotal)]
     );
     // Four of the model's maximum don't: Strata lowers the context per request to the largest
     // total split among them instead of capping the total.
     assert_eq!(
         read(Some(262_144)),
-        [(
-            None,
-            250_000,
-            Some(250_000),
-            1_000_000,
-            PerRequestTimesParallel
-        )]
+        [(None, 249_856, Some(249_856), 999_424, DerivedTotal)]
     );
 }
 
@@ -1338,17 +1314,17 @@ fn a_total_context_the_scenario_sets_stays_put_within_the_largest_fit() {
     // Only a total: the context per request fills from it, and the total stands.
     assert_eq!(
         read(100_000, None, None),
-        [(Some(800_000), 200_000, None, 100_000, ScenarioTotal)]
+        [(Some(799_744), 199_680, None, 100_000, ScenarioTotal)]
     );
     // A total beside a context per request and parallel requests stands too, below their product.
     assert_eq!(
         read(20_000, Some(16_384), Some(2)),
-        [(Some(900_000), 450_000, None, 20_000, ScenarioTotal)]
+        [(Some(899_072), 449_536, None, 20_000, ScenarioTotal)]
     );
     // A total that doesn't fit starts at the largest fit.
     assert_eq!(
         read(1_000_000, Some(16_384), Some(2)),
-        [(Some(900_000), 450_000, None, 900_000, LargestFit)]
+        [(Some(899_072), 449_536, None, 899_072, LargestFit)]
     );
 }
 
@@ -1393,7 +1369,7 @@ fn a_scenario_fits_where_a_deployment_would_start_at_its_context_per_request() {
             &llama,
             scenario(None, Some(262_144), Some(4))
         ),
-        [(Fits, Fits, Some(800_000))]
+        [(Fits, Fits, Some(799_744))]
     );
     // A total the scenario sets is judged as set, beyond free memory and the total too.
     assert_eq!(
@@ -1403,7 +1379,7 @@ fn a_scenario_fits_where_a_deployment_would_start_at_its_context_per_request() {
             &llama,
             scenario(Some(1_000_000), Some(16_384), Some(4))
         ),
-        [(Exceeds, Exceeds, Some(800_000))]
+        [(Exceeds, Exceeds, Some(799_744))]
     );
 
     // Strata fits 1000000 tokens of total context at 4 parallel requests, so 4 requests of 250000
@@ -1424,7 +1400,7 @@ fn a_scenario_fits_where_a_deployment_would_start_at_its_context_per_request() {
             &gpu,
             scenario(None, Some(250_000), Some(4))
         ),
-        [(Fits, Fits, Some(1_000_000))]
+        [(Fits, Fits, Some(999_424))]
     );
     assert_eq!(
         verdicts(
@@ -1433,7 +1409,7 @@ fn a_scenario_fits_where_a_deployment_would_start_at_its_context_per_request() {
             &gpu,
             scenario(None, Some(262_144), Some(4))
         ),
-        [(Fits, Exceeds, Some(1_000_000))]
+        [(Fits, Exceeds, Some(999_424))]
     );
 }
 
@@ -1471,8 +1447,10 @@ fn scenarios_without_a_shared_context_definition_leave_the_profile_unsized() {
         ("context-per-request", scenario(8192, Some(4096))),
     ] {
         let declarations = without(parameter_id);
+        let configuration = defaults(&declarations);
+        let declarations = SizingDeclarations::new(declarations).expect("sizing declarations");
         assert_eq!(
-            with_scenario_values(&declarations, defaults(&declarations), &scenario),
+            with_scenario_values(&declarations, configuration, &scenario),
             None,
             "{parameter_id}"
         );
@@ -1481,8 +1459,10 @@ fn scenarios_without_a_shared_context_definition_leave_the_profile_unsized() {
     // The unchanged declarations take it, leaving the context per request for resolution to
     // fill.
     let llama = declarations(LLAMA_MODEL, "chat", "weights");
+    let configuration = defaults(&llama);
+    let llama = SizingDeclarations::new(llama).expect("sizing declarations");
     assert_eq!(
-        with_scenario_values(&llama, defaults(&llama), &scenario(8192, None))
+        with_scenario_values(&llama, configuration, &scenario(8192, None))
             .and_then(Result::ok)
             .and_then(|configuration| configuration.engine_parameter_values),
         Some(unsigned_parameter_values([
@@ -1514,7 +1494,7 @@ fn starting(response: &ListModelProfileCompatibilityResponse) -> Vec<StartingAns
             (
                 entry.largest_total_context_tokens,
                 entry
-                    .largest_context_tokens_per_request
+                    .all_at_once_context_tokens_per_request
                     .expect("a largest context per request"),
                 entry.starting_context_tokens_per_request,
                 entry
@@ -1663,7 +1643,8 @@ fn brute_force_largest(
                     exceeding = middle;
                 }
             }
-            Some(fitting)
+            // Largest fits round down to whole 1024-token steps.
+            Some((fitting - fitting % 1024).max(lowest))
         })
         .collect()
 }
@@ -1954,11 +1935,15 @@ engineKind: "ENGINE_KIND_LLAMA_CPP"
 version: "1"
 parameterSchema:
   schemaId: "llama-v2"
+  contextBehavior:
+    shared:
+      aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_UNUSED"
+      whenFull: "CONTEXT_POOL_FULL_ACTIVE_REQUESTS_FAIL"
   parameters:
-    - { parameterId: "total-context", displayName: "Total context", visibility: "PARAMETER_VISIBILITY_BASIC", unsignedInteger: { minimum: "512", maximum: "16777216", unit: "tokens" } }
-    - { parameterId: "context-per-request", displayName: "Context per request", visibility: "PARAMETER_VISIBILITY_BASIC", unsignedInteger: { minimum: "512", maximum: "16777216", unit: "tokens", defaultValue: "8192" } }
-    - { parameterId: "parallel-requests", displayName: "Parallel requests", visibility: "PARAMETER_VISIBILITY_BASIC", unsignedInteger: { minimum: "1", maximum: "64", unit: "requests", defaultValue: "4" } }
-    - { parameterId: "prompt-cache-memory-mib", displayName: "Prompt cache memory", visibility: "PARAMETER_VISIBILITY_HIDDEN", unsignedInteger: { minimum: "0", maximum: "65536", unit: "MiB" } }
+    - { parameterId: "total-context", displayName: "Total context", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_BASIC", unsignedInteger: { minimum: "512", maximum: "16777216", unit: "tokens" } }
+    - { parameterId: "context-per-request", displayName: "Context per request", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_BASIC", unsignedInteger: { minimum: "512", maximum: "16777216", unit: "tokens", defaultValue: "8192" } }
+    - { parameterId: "parallel-requests", displayName: "Parallel requests", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_BASIC", unsignedInteger: { minimum: "1", maximum: "64", unit: "requests", defaultValue: "4" } }
+    - { parameterId: "prompt-cache-memory-mib", displayName: "Prompt cache memory", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_HIDDEN", unsignedInteger: { minimum: "0", maximum: "65536", unit: "MiB" } }
 artifacts:
   - artifactId: "linux"
     oci:
@@ -2064,14 +2049,18 @@ engineKind: "ENGINE_KIND_VLLM"
 version: "1"
 parameterSchema:
   schemaId: "vllm-v2"
+  contextBehavior:
+    shared:
+      aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_KEEPS_PREFIXES"
+      whenFull: "CONTEXT_POOL_FULL_REQUESTS_RECOMPUTE"
   parameters:
-    - { parameterId: "total-context", displayName: "Total context", visibility: "PARAMETER_VISIBILITY_BASIC", unsignedInteger: { minimum: "512", unit: "tokens" } }
-    - { parameterId: "context-per-request", displayName: "Context per request", visibility: "PARAMETER_VISIBILITY_BASIC", unsignedInteger: { minimum: "512", unit: "tokens", defaultValue: "8192" } }
-    - { parameterId: "parallel-requests", displayName: "Parallel requests", visibility: "PARAMETER_VISIBILITY_BASIC", unsignedInteger: { minimum: "1", unit: "requests", defaultValue: "4" } }
-    - { parameterId: "maximum-batched-tokens", displayName: "Maximum batched tokens", visibility: "PARAMETER_VISIBILITY_HIDDEN", unsignedInteger: { minimum: "1", maximum: "1048576", unit: "tokens" } }
-    - { parameterId: "maximum-cudagraph-capture-size", displayName: "Maximum CUDA graph capture size", visibility: "PARAMETER_VISIBILITY_HIDDEN", unsignedInteger: { minimum: "1", maximum: "1024", unit: "sequences" } }
-    - { parameterId: "kv-cache-memory-bytes", displayName: "KV cache memory", visibility: "PARAMETER_VISIBILITY_HIDDEN", unsignedInteger: { minimum: "1", maximum: "68719476736", unit: "bytes" } }
-    - { parameterId: "kv-offloading-size-gib", displayName: "KV offloading size", visibility: "PARAMETER_VISIBILITY_HIDDEN", unsignedInteger: { minimum: "0", maximum: "1024", unit: "GiB" } }
+    - { parameterId: "total-context", displayName: "Total context", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_BASIC", unsignedInteger: { minimum: "512", unit: "tokens" } }
+    - { parameterId: "context-per-request", displayName: "Context per request", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_BASIC", unsignedInteger: { minimum: "512", unit: "tokens", defaultValue: "8192" } }
+    - { parameterId: "parallel-requests", displayName: "Parallel requests", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_BASIC", unsignedInteger: { minimum: "1", unit: "requests", defaultValue: "4" } }
+    - { parameterId: "maximum-batched-tokens", displayName: "Maximum batched tokens", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_HIDDEN", unsignedInteger: { minimum: "1", maximum: "1048576", unit: "tokens" } }
+    - { parameterId: "maximum-cudagraph-capture-size", displayName: "Maximum CUDA graph capture size", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_HIDDEN", unsignedInteger: { minimum: "1", maximum: "1024", unit: "sequences" } }
+    - { parameterId: "kv-cache-memory-bytes", displayName: "KV cache memory", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_HIDDEN", unsignedInteger: { minimum: "1", maximum: "68719476736", unit: "bytes" } }
+    - { parameterId: "kv-offloading-size-gib", displayName: "KV offloading size", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_HIDDEN", unsignedInteger: { minimum: "0", maximum: "1024", unit: "GiB" } }
 artifacts:
   - artifactId: "linux"
     oci:
@@ -2133,7 +2122,6 @@ configurations:
           kvCacheMemoryBytesParameterId: "kv-cache-memory-bytes"
           maximumBatchedTokensParameterId: "maximum-batched-tokens"
           maximumCudaGraphCaptureSizeParameterId: "maximum-cudagraph-capture-size"
-          kvOffloadingSizeGibParameterId: "kv-offloading-size-gib"
           kvOffloadingBackend: "VLLM_KV_OFFLOADING_BACKEND_NATIVE"
           containerPort: 15000
           readinessPolicy: { mode: "VLLM_READINESS_MODE_MODELS" }
@@ -2158,11 +2146,16 @@ engineKind: "ENGINE_KIND_NINFER"
 version: "1"
 parameterSchema:
   schemaId: "ninfer-v2"
+  contextBehavior:
+    shared:
+      aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_KEEPS_PREFIXES"
+      whenFull: "CONTEXT_POOL_FULL_REQUESTS_RECOMPUTE"
+      hostCache: { parameterId: "host-context-mib", whenFull: "CONTEXT_POOL_FULL_REQUESTS_SWAP_TO_HOST" }
   parameters:
-    - { parameterId: "total-context", displayName: "Total context", visibility: "PARAMETER_VISIBILITY_BASIC", unsignedInteger: { minimum: "1024", maximum: "2097152", unit: "tokens" } }
-    - { parameterId: "context-per-request", displayName: "Context per request", visibility: "PARAMETER_VISIBILITY_BASIC", unsignedInteger: { minimum: "1024", maximum: "262144", unit: "tokens", defaultValue: "8192" } }
-    - { parameterId: "parallel-requests", displayName: "Parallel requests", visibility: "PARAMETER_VISIBILITY_BASIC", unsignedInteger: { minimum: "1", maximum: "8", unit: "requests", defaultValue: "4" } }
-    - { parameterId: "host-context-mib", displayName: "Host context memory", visibility: "PARAMETER_VISIBILITY_HIDDEN", unsignedInteger: { minimum: "0", maximum: "1048576", unit: "MiB" } }
+    - { parameterId: "total-context", displayName: "Total context", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_BASIC", unsignedInteger: { minimum: "1024", maximum: "2097152", unit: "tokens" } }
+    - { parameterId: "context-per-request", displayName: "Context per request", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_BASIC", unsignedInteger: { minimum: "1024", maximum: "262144", unit: "tokens", defaultValue: "8192" } }
+    - { parameterId: "parallel-requests", displayName: "Parallel requests", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_BASIC", unsignedInteger: { minimum: "1", maximum: "8", unit: "requests", defaultValue: "4" } }
+    - { parameterId: "host-context-mib", displayName: "Host context memory", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_HIDDEN", unsignedInteger: { minimum: "0", maximum: "1048576", unit: "MiB", memoryPool: "MEMORY_POOL_HOST" } }
 artifacts:
   - artifactId: "linux"
     oci:
@@ -2182,7 +2175,7 @@ displayName: "ninfer model"
 version: "1"
 maximumContextTokens: 524288
 options:
-  - { optionId: "mtp", displayName: "MTP", description: "Fixture option.", visibility: "PARAMETER_VISIBILITY_ADVANCED", speculativeDecoding: { method: "SPECULATIVE_DECODING_METHOD_MTP" } }
+  - { optionId: "mtp", displayName: "MTP", summary: "Summary.", description: "Fixture option.", visibility: "PARAMETER_VISIBILITY_ADVANCED", speculativeDecoding: { method: "SPECULATIVE_DECODING_METHOD_MTP" } }
 artifacts:
   - artifactId: "weights"
     weightQuantization: "NVFP4"
@@ -2218,7 +2211,6 @@ configurations:
           kvCacheDataType: "NINFER_KV_CACHE_DATA_TYPE_FP8"
           pendingTimeoutMilliseconds: 120000
           preserveThinking: true
-          hostContextMibParameterId: "host-context-mib"
           stateImageBytes: "153954304"
           kvBytesPerToken: "33024"
           draftKvBytesPerToken: "2064"

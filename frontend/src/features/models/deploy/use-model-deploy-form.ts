@@ -75,7 +75,7 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
   const nameRef = useRef<HTMLInputElement>(null);
   const routeNameRef = useRef<HTMLInputElement>(null);
   const profileRef = useRef<HTMLInputElement>(null);
-  const executionTargetRef = useRef<HTMLInputElement>(null);
+  const executionTargetRef = useRef<HTMLElement>(null);
   const setFieldError = (field: string, nextError: string | undefined) =>
     setFieldErrors((errors) => withFieldError(errors, field, nextError));
 
@@ -143,15 +143,28 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
     engineParameterInputs,
     engineParameterInputsRef: parameters.engineParameterInputsRef,
     estimate: memory.estimate,
+    exposedParameters: machine.exposedParameters,
     fieldErrors,
     placement,
     profileId,
-    selectedExecutionTarget: machine.selectedExecutionTarget,
     setContext,
     setFieldError,
     setFieldErrors,
-    targetVerdict: machine.targetVerdict,
   });
+  // A launch rejection stops the step whose field fixes it, or the review step when no field does.
+  const rejection = contextStep.launchRejection;
+  const rejectionStep: ModelDeployStep | undefined = !rejection
+    ? undefined
+    : !rejection.parameter
+      ? "Review & deploy"
+      : parameters.advancedParameters.includes(rejection.parameter)
+        ? "Performance & memory"
+        : "Context";
+  const rejectionError = (step: ModelDeployStep): [string, string | undefined] => [
+    launchRejectionField,
+    // Held while the next estimate loads: leaving a field restarts it, so Next would pass.
+    rejectionStep === step ? rejection?.message.text : undefined,
+  ];
 
   const following = exposureValues.routeName === undefined;
   const routeBlocking = routeBlockingMessage({
@@ -198,16 +211,16 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
         return toFieldErrors([
           ...parameters.parameterErrors(parameters.contextParameters),
           ...parameters.parameterErrors(parameters.basicParameters),
-          // Held while the next estimate loads: leaving a field restarts it, so Next would pass.
-          [launchRejectionField, contextStep.launchRejectionMessage],
+          rejectionError("Context"),
         ]);
       case "Performance & memory":
         return toFieldErrors([
           ...parameters.parameterErrors(parameters.advancedParameters),
           ...modelOptions.errorsAt(ParameterVisibility.ADVANCED),
+          rejectionError("Performance & memory"),
         ]);
       // A rejected command blocks the deploy, not the way through the steps.
-      case "Engine":
+      case "Command":
         return new Map();
       case "Review & deploy": {
         const nameError = validateDeploymentName(name);
@@ -216,6 +229,7 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
         return toFieldErrors([
           ["name", nameError],
           ["routeName", routeError],
+          rejectionError("Review & deploy"),
         ]);
       }
     }
@@ -228,10 +242,8 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
       ...modelOptions.fieldControls(),
       [
         launchRejectionField,
-        contextStep.launchRejectionParameter
-          ? (parameters.engineParameterRefs.current.get(
-              contextStep.launchRejectionParameter.parameterId,
-            ) ?? null)
+        rejection?.parameter
+          ? (parameters.engineParameterRefs.current.get(rejection.parameter.parameterId) ?? null)
           : null,
       ],
       ["name", nameRef.current],
@@ -249,7 +261,7 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
           return (
             parameters.advancedParameters.length > 0 || modelOptions.advancedControls.length > 0
           );
-        case "Engine":
+        case "Command":
           return Boolean(configuration);
         default:
           return true;
@@ -271,27 +283,27 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
     order: MODEL_DEPLOY_STEPS,
     setFieldErrors,
   });
-  // The first step before the Engine step with errors, which holds back the command.
-  const commandBlockedBy = MODEL_DEPLOY_STEPS.slice(0, MODEL_DEPLOY_STEPS.indexOf("Engine")).find(
+  // The first step before the Command step with errors, which holds back the command.
+  const commandBlockedBy = MODEL_DEPLOY_STEPS.slice(0, MODEL_DEPLOY_STEPS.indexOf("Command")).find(
     (step) => wizard.steps.includes(step) && stepErrors(step).size > 0,
   );
   const commandPreview = useLiveCommandPreview({
-    active: open && wizard.step === "Engine",
+    active: open && wizard.step === "Command",
     blocked: commandBlockedBy !== undefined,
     onPreview,
     request: launch(placement),
   });
 
-  // The Engine step only exists in advanced mode, so going there turns Advanced on.
+  // The Command step only exists in advanced mode, so going there turns Advanced on.
   const revealEngine = () => {
     if (!wizard.advanced) wizard.toggleAdvanced(true);
-    wizard.goTo("Engine");
+    wizard.goTo("Command");
   };
 
   const submit = async () => {
     machine.setIneligibleTarget(undefined);
     if (wizard.revealFirstError()) return;
-    // The latest command preview for these values was rejected, which the Engine step shows.
+    // The latest command preview for these values was rejected, which the Command step shows.
     if (commandPreview.rejection) {
       revealEngine();
       return;

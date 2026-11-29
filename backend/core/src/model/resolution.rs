@@ -7,8 +7,10 @@ use dotcore_artifact::{ArtifactManager, LocalImageIdentityResolutionError};
 use dotcore_catalog::{
     ACCELERATOR_MEMORY_RESOURCE, Catalog, CatalogError, CatalogLocalModelDeclarations,
     CatalogModelId, HOST_MEMORY_RESOURCE, ScalarResourceEstimate, SupportedHardwareClass,
+    context_behavior::ContextBehaviorError,
+    launch_rejection::{LaunchRejection, LaunchRejectionKind},
     options::resolve_model_option_values,
-    overlay_parameter_defaults, shared_parameters,
+    overlay_parameter_defaults,
     typed_parameters::{unsigned_range_contains, unsigned_range_text},
     validate_parameter_values, validate_supplied_parameter_values,
 };
@@ -24,7 +26,8 @@ use dotcore_proto::dotcore::{
     },
     deployment::v1::ArtifactPreparationPolicy,
     model::v1::{
-        HardwareClassResourceEstimate, LocalModelDeploymentConfiguration, ModelDeploymentSnapshot,
+        HardwareClassResourceEstimate, LaunchRejection as ProtoLaunchRejection,
+        LaunchRejectionReason, LocalModelDeploymentConfiguration, ModelDeploymentSnapshot,
         ResolvedEngineArtifact, ResolvedHardwareSupport, ResolvedLocalModelDeploymentSnapshot,
         ResolvedModelOption, ResolvedSelectedTarget, ResolvedSizing,
         ScalarResourceEstimate as ProtoScalarResourceEstimate, UpstreamModelDeploymentSnapshot,
@@ -44,8 +47,8 @@ use crate::{
     },
     model::{
         engine::{
-            CustomArgumentConflict, EngineIntegrationError, EngineIntegrationRegistry,
-            engine_artifact_kinds,
+            CustomArgumentConflict, EngineContext, EngineIntegrationError,
+            EngineIntegrationRegistry, engine_artifact_kinds,
         },
         resolved::ResolvedHardwareRequirementsValue,
         selection::{
@@ -68,14 +71,14 @@ pub(crate) struct ResolvedLocalModelValues {
     pub(crate) engine_parameter_schema_id: String,
     pub(crate) option_values: Vec<ModelOptionValues>,
     pub(crate) estimates: Vec<ScalarResourceEstimate>,
-    pub(crate) launch_rejection: Option<ModelLaunchResolutionError>,
+    pub(crate) launch_rejection: Option<LaunchRejection>,
 }
 
 impl ResolvedLocalModelValues {
     /// These values, or the reason a launch rejects them.
     fn into_launchable(mut self) -> Result<Self, ModelLaunchResolutionError> {
         match self.launch_rejection.take() {
-            Some(rejection) => Err(rejection),
+            Some(rejection) => Err(ModelLaunchResolutionError::LaunchRejected(rejection)),
             None => Ok(self),
         }
     }
@@ -138,10 +141,7 @@ impl ResolvedLocalModelValues {
                 Vec::new()
             },
             derived_engine_parameter_values: Some(self.derived_engine_parameter_values),
-            launch_rejection: self
-                .launch_rejection
-                .as_ref()
-                .map(ModelLaunchResolutionError::operator_reason),
+            launch_rejection: self.launch_rejection.as_ref().map(launch_rejection_message),
         }
     }
 }
@@ -153,7 +153,7 @@ pub(crate) struct EvaluatedValues {
     pub(crate) engine_parameter_schema: EngineParameterSchema,
     pub(crate) option_values: Vec<ModelOptionValues>,
     pub(crate) estimates: Vec<ScalarResourceEstimate>,
-    pub(crate) launch_rejection: Option<ModelLaunchResolutionError>,
+    pub(crate) launch_rejection: Option<LaunchRejection>,
 }
 
 impl EvaluatedValues {
@@ -179,6 +179,8 @@ pub(crate) struct LocalModelSelection {
     /// Supported hardware class whose sizing and requirements apply.
     pub(crate) hardware_support: SupportedHardwareClass,
     pub(crate) model_artifact: ModelArtifact,
+    /// Context behavior of the configuration on the engine release.
+    pub(crate) context: EngineContext,
 }
 
 /// Resolves one local catalog selection up to its engine parameter values, the first step of its
@@ -758,7 +760,7 @@ pub(crate) fn estimate_local_values_on_target(
 /// resolution. An empty binding ID takes the profile's default binding. Engine parameter values
 /// merge per parameter, for an absent or supplied set alike: a supplied value wins, then the
 /// profile default, then the engine default. The context values and parameters with no default
-/// stay out for resolution to derive, from the context rule or from sizing.
+/// stay out for resolution to derive, from the engine release's context behavior or from sizing.
 pub(crate) fn apply_profile_defaults(
     catalog: &Catalog,
     model_id: &CatalogModelId,
@@ -889,13 +891,9 @@ pub(crate) fn evaluate_values(
         .hardware_class_id
         .clone();
     // The derived context values count as derived, and sizing may read them.
-    let derived_context_values = crate::model::engine::derived_context_values(
-        selection.engine_release.engine_kind,
-        &selection.model,
-        &selection.configuration,
-        &schema,
-        engine_parameter_values,
-    );
+    let derived_context_values = selection
+        .context
+        .derived_context_values(engine_parameter_values);
     let mut sizing_inputs = engine_parameter_values.clone();
     sizing_inputs
         .values
@@ -937,7 +935,7 @@ pub(crate) fn evaluate_values(
     if let Some(error) = parameter_errors.into_iter().next() {
         return Err(ModelLaunchResolutionError::InvalidParameterValues(error));
     }
-    let launch_rejection = validate_launch_values(selection, &complete_values).err();
+    let launch_rejection = selection.context.check_launch(&complete_values).err();
 
     let estimates = catalog
         .evaluate_local_sizing_inputs(
@@ -968,7 +966,9 @@ pub(crate) fn evaluate_values(
     // Values a launch rejects may have no sizing at all; their rejection says more.
     let (estimates, launch_rejection) = match (estimates, launch_rejection) {
         (Ok(estimates), launch_rejection) => (estimates, launch_rejection),
-        (Err(_), Some(rejection)) => return Err(rejection),
+        (Err(_), Some(rejection)) => {
+            return Err(ModelLaunchResolutionError::LaunchRejected(rejection));
+        }
         (Err(error), None) => return Err(error),
     };
     Ok(EvaluatedValues {
@@ -1011,6 +1011,11 @@ fn select_local_model(
         ))?
         .engine_release;
 
+    let context = engine_context(
+        &engine_release,
+        &declarations.model,
+        &declarations.configuration,
+    )?;
     Ok(LocalModelSelection {
         model: declarations.model,
         profile: declarations.profile,
@@ -1021,6 +1026,7 @@ fn select_local_model(
         engine_target: Some(engine_target),
         hardware_support,
         model_artifact: declarations.model_artifact,
+        context,
     })
 }
 
@@ -1152,6 +1158,11 @@ fn select_local_model_per_class(
             .ok_or(ModelLaunchResolutionError::InvalidConfiguration(
                 "selected engine configuration has no approved engine artifacts",
             ))?;
+        let context = engine_context(
+            &first.engine_release,
+            &declarations.model,
+            &declarations.configuration,
+        )?;
         selections.extend(
             declarations
                 .hardware_support
@@ -1166,10 +1177,26 @@ fn select_local_model_per_class(
                     engine_target: None,
                     hardware_support,
                     model_artifact: declarations.model_artifact.clone(),
+                    context: context.clone(),
                 }),
         );
     }
     Ok(selections)
+}
+
+/// Reads the context behavior of a model's configuration on an engine release.
+fn engine_context(
+    engine_release: &EngineRelease,
+    model: &Model,
+    configuration: &ModelEngineConfiguration,
+) -> Result<EngineContext, ModelLaunchResolutionError> {
+    let schema = engine_release.parameter_schema.as_ref().ok_or(
+        ModelLaunchResolutionError::InvalidConfiguration(
+            "selected engine release has no parameter schema",
+        ),
+    )?;
+    EngineContext::for_configuration(engine_release.engine_kind, model, configuration, schema)
+        .map_err(ModelLaunchResolutionError::ContextBehavior)
 }
 
 /// Captures one upstream template in an immutable controller-owned deployment snapshot.
@@ -1308,72 +1335,29 @@ pub enum ModelLaunchResolutionError {
         range: String,
     },
 
-    #[error(
-        "engine parameter values give each request {context_tokens} tokens of context, above the maximum context of {maximum_context_tokens} tokens of configuration {configuration_id:?} of catalog model {model_id:?}; reduce the context per request"
-    )]
-    ContextAboveMaximum {
-        model_id: String,
-        configuration_id: String,
-        context_tokens: u64,
-        maximum_context_tokens: u32,
-    },
+    /// A launch can't start the configuration's engine parameter values together; the operator
+    /// fixes it by changing the value the rejection names.
+    #[error("engine parameter values can't launch: {0}")]
+    LaunchRejected(#[source] LaunchRejection),
+
+    #[error("the engine release's context behavior can't be read: {0}")]
+    ContextBehavior(#[source] ContextBehaviorError),
 }
 
-impl ModelLaunchResolutionError {
-    /// Why a launch rejects the values, in terms of the values an operator can change.
-    fn operator_reason(&self) -> String {
-        match self {
-            Self::InvalidParameterValues(source) => source.to_string(),
-            Self::ContextAboveMaximum {
-                context_tokens,
-                maximum_context_tokens,
-                ..
-            } => format!(
-                "context per request of {context_tokens} tokens is above the model's maximum context of {maximum_context_tokens} tokens; lower the context per request"
-            ),
-            error => error.to_string(),
-        }
-    }
-}
-
-/// Rejects complete engine parameter values, each in range, that a launch can't start together.
-fn validate_launch_values(
-    selection: &LocalModelSelection,
-    values: &ParameterValues,
-) -> Result<(), ModelLaunchResolutionError> {
-    validate_context_per_request(selection, values)?;
-    crate::model::engine::validate_parameter_values(
-        selection.engine_release.engine_kind,
-        &selection.model,
-        &selection.configuration,
-        values,
-    )
-    .map_err(ModelLaunchResolutionError::InvalidParameterValues)
-}
-
-/// Rejects engine parameter values whose context per request is above the configuration's
-/// maximum context: the model's maximum context, or the configuration's lower maximum.
-fn validate_context_per_request(
-    selection: &LocalModelSelection,
-    values: &ParameterValues,
-) -> Result<(), ModelLaunchResolutionError> {
-    let Some(context_tokens) = crate::model::engine::unsigned_parameter_value(
-        values,
-        shared_parameters::CONTEXT_PER_REQUEST_PARAMETER_ID,
-    ) else {
-        return Ok(());
+/// The transport form of a launch rejection: the parameter, the reason and the values involved.
+fn launch_rejection_message(rejection: &LaunchRejection) -> ProtoLaunchRejection {
+    let reason = match &rejection.kind {
+        LaunchRejectionKind::AboveModelMaximum { .. } => LaunchRejectionReason::AboveModelMaximum,
+        LaunchRejectionKind::AboveTotalContext { .. } => LaunchRejectionReason::AboveTotalContext,
+        LaunchRejectionKind::AboveDerivedTotal { .. } => LaunchRejectionReason::AboveDerivedTotal,
+        LaunchRejectionKind::NotStepMultiple { .. } => LaunchRejectionReason::NotStepMultiple,
     };
-    let maximum_context_tokens =
-        shared_parameters::maximum_context_tokens(&selection.model, &selection.configuration);
-    if context_tokens <= u64::from(maximum_context_tokens) {
-        return Ok(());
+    ProtoLaunchRejection {
+        parameter_id: rejection.parameter_id.clone(),
+        reason: reason as i32,
+        value: rejection.kind.value(),
+        limit: rejection.kind.limit(),
     }
-    Err(ModelLaunchResolutionError::ContextAboveMaximum {
-        model_id: selection.model.model_id.clone(),
-        configuration_id: selection.configuration.configuration_id.clone(),
-        context_tokens,
-        maximum_context_tokens,
-    })
 }
 
 /// Rejects derived values outside their unsigned schema range with the offending value.
@@ -2585,8 +2569,8 @@ mod tests {
     }
 
     #[test]
-    fn single_micro_batch_total_context_is_derived_within_and_capped_by_the_configuration_maximum()
-    {
+    fn single_micro_batch_total_context_is_derived_within_the_configuration_maximum_and_may_be_set_above_it()
+     {
         let resolved = |catalog: &Catalog| {
             let defaults = apply_profile_defaults(
                 catalog,
@@ -2629,11 +2613,11 @@ mod tests {
             resolve_total_context(&catalog, 16_384).expect("the maximum"),
             16_384
         );
+        // Above the maximum the engine can't use more, but the excess only costs memory, so it
+        // launches; the capacity component answers it as the total context's bound.
         assert_eq!(
-            resolve_total_context(&catalog, 16_385)
-                .expect_err("above the maximum")
-                .to_string(),
-            "invalid engine parameter values: total context of 16385 tokens is above the maximum context of 16384 tokens of configuration \"local\", which processes prompts in a single llama.cpp micro-batch; lower the total context"
+            resolve_total_context(&catalog, 16_385).expect("above the maximum"),
+            16_385
         );
     }
 

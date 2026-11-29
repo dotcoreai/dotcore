@@ -157,14 +157,15 @@ impl EngineIntegrationRegistry {
             .startup_refusal(output)
     }
 
-    pub(crate) fn enables_host_kv_offload(
+    /// Whether the snapshot's custom arguments keep active requests' context in host memory.
+    pub(crate) fn custom_arguments_hold_context_in_host(
         &self,
         snapshot: &ResolvedLocalModelDeploymentSnapshot,
     ) -> Result<bool, EngineIntegrationError> {
-        self.snapshot_integration(snapshot)?
+        Ok(self
+            .snapshot_integration(snapshot)?
             .definition
-            .enables_host_kv_offload(snapshot)
-            .map_err(EngineIntegrationError::Operation)
+            .custom_arguments_hold_context_in_host(snapshot))
     }
 
     fn snapshot_integration(

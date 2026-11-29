@@ -26,6 +26,7 @@ use dotcore_proto::dotcore::catalog::v1::{
 use super::common::{lower_hex, validate_license};
 use super::same_parameter_schema;
 use crate::{
+    context_behavior::ContextBehavior,
     options::{
         KV_CACHE_PRECISION_PARAMETER_ID, SPECULATIVE_ENABLED_PARAMETER_ID,
         SPECULATIVE_TOKEN_COUNT_PARAMETER_ID, reject_multiple_active_speculative_options,
@@ -37,8 +38,8 @@ use crate::{
         profile_visibility_problem, resolution_applies_default,
     },
     typed_parameters::{
-        check_value, default_value, is_declared_visibility, is_secret, unsigned_range_contains,
-        unsigned_range_text,
+        check_value, default_value, is_declared_visibility, is_secret, summary_problem,
+        unsigned_range_contains, unsigned_range_text,
     },
     validation::{
         EngineDeclarationValidator, configuration_engine_release, release_for_configuration,
@@ -163,6 +164,12 @@ fn validate_model_options(model: &Model, errors: &mut Vec<anyhow::Error>) {
         if option.description.trim().is_empty() {
             errors.push(anyhow::anyhow!(
                 "model option {:?} requires a description",
+                option.option_id
+            ));
+        }
+        if let Some(problem) = summary_problem(&option.summary) {
+            errors.push(anyhow::anyhow!(
+                "model option {:?} {problem}",
                 option.option_id
             ));
         }
@@ -423,7 +430,8 @@ fn validate_approved_engine_releases<'a>(
 }
 
 /// Checks that a configuration excludes each engine parameter at most once, only parameters its
-/// release declares, and never a shared engine parameter, which every configuration keeps.
+/// release declares, and never a shared engine parameter, which every configuration keeps, nor the
+/// host cache its release's context behavior reads.
 fn validate_excluded_engine_parameters(
     configuration: &ModelEngineConfiguration,
     engine: &EngineRelease,
@@ -435,6 +443,13 @@ fn validate_excluded_engine_parameters(
         .flat_map(|schema| &schema.parameters)
         .map(|parameter| parameter.parameter_id.as_str())
         .collect::<BTreeSet<_>>();
+    let behavior = engine
+        .parameter_schema
+        .as_ref()
+        .and_then(|schema| ContextBehavior::from_schema(schema).ok());
+    let host_cache = behavior
+        .as_ref()
+        .and_then(ContextBehavior::host_cache_parameter_id);
     let mut excluded = BTreeSet::new();
     for parameter_id in &configuration.excluded_engine_parameter_ids {
         let problem = if !excluded.insert(parameter_id.as_str()) {
@@ -443,6 +458,8 @@ fn validate_excluded_engine_parameters(
             "which its engine release doesn't declare"
         } else if is_shared_parameter(parameter_id) {
             "which every configuration keeps"
+        } else if host_cache == Some(parameter_id.as_str()) {
+            "which its engine release's context behavior names as its host cache"
         } else {
             continue;
         };
@@ -1443,6 +1460,9 @@ mod tests {
                     definition("mlock", boolean(None)),
                 ],
                 parameter_groups: Vec::new(),
+                context_behavior: Some(
+                    dotcore_domain::test_support::model::shared_context_behavior(),
+                ),
             }),
             ..Default::default()
         };
@@ -1623,6 +1643,32 @@ mod tests {
                 "{description:?}"
             );
         }
+    }
+
+    #[test]
+    fn option_summary_must_be_one_non_blank_line_within_the_limit() {
+        for (summary, expected) in [
+            (String::new(), "model option \"mtp\" requires a summary"),
+            ("  ".to_owned(), "model option \"mtp\" requires a summary"),
+            (
+                "First.\nSecond.".to_owned(),
+                "model option \"mtp\" summary must be one line of at most 100 characters",
+            ),
+            (
+                "x".repeat(101),
+                "model option \"mtp\" summary must be one line of at most 100 characters",
+            ),
+        ] {
+            let mut model = speculative_model();
+            model.options[0].summary = summary.clone();
+
+            assert_eq!(option_errors(&model), vec![expected], "{summary:?}");
+        }
+
+        let mut model = speculative_model();
+        model.options[0].summary = "x".repeat(100);
+
+        assert_eq!(option_errors(&model), Vec::<String>::new());
     }
 
     #[test]
@@ -2224,6 +2270,7 @@ mod tests {
             options: option_ids
                 .into_iter()
                 .map(|option_id| ModelOption {
+                    summary: "Summary.".into(),
                     option_id: option_id.to_owned(),
                     display_name: option_id.to_uppercase(),
                     description: "Drafts tokens ahead.".to_owned(),
@@ -2271,6 +2318,7 @@ mod tests {
     fn kv_cache_model() -> Model {
         let mut model = speculative_model();
         model.options = vec![ModelOption {
+            summary: "Summary.".into(),
             option_id: "kv-cache".to_owned(),
             display_name: "KV cache precision".to_owned(),
             description: "Stores the cache at lower precision.".to_owned(),

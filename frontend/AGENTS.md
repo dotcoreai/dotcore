@@ -131,6 +131,8 @@ frontend/src/
 - Set sizes and spacing with Tailwind classes at the call site; the scale takes fractional steps,
   so most pixel values fit. Use an arbitrary value such as `text-[12.5px]` only when the scale
   can't express it, typically type size or line height.
+- An input's width follows the length of the value it holds: numbers, sizes and counts get a
+  compact box (`Input`'s `length="short"`) with their unit beside it; only long values fill the row.
 - Keep a rule in `src/index.css` outside the Tailwind layers only when no utility can express it
   (a sibling combinator, scrollbar styling), with a comment saying why. Never add one to override a
   primitive's own utility: change the primitive.
@@ -152,6 +154,11 @@ frontend/src/
   open panel that needs it, clear the timer on unmount and dependency change, and pause while the
   page is hidden. Never use an always-on `setInterval` or a poll that outlives what displays its
   data.
+- A change of state (an error, a warning, a value the console adjusted, a check in progress) never
+  shifts the layout: elements around it keep their size and position, so the view never moves
+  under the operator's pointer or eyes. A state may add something, such as a tag, an icon or a
+  border, only in space that is already there; never push content by inserting a line, box or
+  banner above or below an element.
 
 ## UI copy
 
@@ -163,6 +170,10 @@ frontend/src/
 
 Parameter ranges, defaults and accepted values come from the catalog declaration, never from
 console constants.
+
+The console holds no context rule. Context bounds, the derived total, overcommitted and its
+consequence come from the server's capacity answers; never read an engine release's
+`contextBehavior` or branch on the engine kind in context code.
 
 Forms that validate before submit follow this timing, so tabbing through a field never flags it:
 

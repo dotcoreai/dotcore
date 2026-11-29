@@ -13,6 +13,7 @@ mod workload;
 use std::sync::Arc;
 
 use dotcore_artifact::PreparedModelArtifacts;
+use dotcore_catalog::launch_rejection::LaunchRejection;
 use dotcore_domain::WorkloadArtifactKind;
 use dotcore_proto::dotcore::{
     catalog::v1::{
@@ -77,12 +78,7 @@ impl EngineDefinition for Ninfer {
         declaration::validate_hardware_support(configuration, hardware_classes)
     }
 
-    fn validate_parameter_values(
-        &self,
-        _model: &Model,
-        _configuration: &ModelEngineConfiguration,
-        values: &ParameterValues,
-    ) -> anyhow::Result<()> {
+    fn validate_parameter_values(&self, values: &ParameterValues) -> Result<(), LaunchRejection> {
         declaration::validate_parameter_values(values)
     }
 
@@ -113,13 +109,6 @@ impl EngineDefinition for Ninfer {
             }
             error => error.into(),
         })
-    }
-
-    fn enables_host_kv_offload(
-        &self,
-        snapshot: &ResolvedLocalModelDeploymentSnapshot,
-    ) -> anyhow::Result<bool> {
-        Ok(plan::enables_host_kv_offload(snapshot)?)
     }
 
     fn artifact_kinds(&self) -> &'static [WorkloadArtifactKind] {

@@ -48,7 +48,8 @@ use crate::{
         },
         selection::{EngineArtifactSelectionError, engine_artifact_kind},
         sizing_scenario::{
-            ProfileSizing, SizingScenario, TargetMemoryFit, size_profile, target_memory_fit,
+            ProfileSizing, SizingScenario, TargetMemoryFit, overcommit_message, size_profile,
+            target_memory_fit,
         },
     },
 };
@@ -457,7 +458,8 @@ fn profile_compatibility(
             entry.set_free_memory_fit(fit.free_memory_fit);
             entry.set_unsupported_reason(fit.unsupported_reason);
             entry.largest_total_context_tokens = fit.largest_total_context_tokens;
-            entry.largest_context_tokens_per_request = fit.largest_context_tokens_per_request;
+            entry.all_at_once_context_tokens_per_request =
+                fit.all_at_once_context_tokens_per_request;
             if let Some(starting) = fit.starting_context {
                 entry.starting_context_tokens_per_request = starting
                     .lowered
@@ -465,11 +467,12 @@ fn profile_compatibility(
                 entry.starting_total_context_tokens = Some(starting.total_context.tokens());
                 entry.set_starting_total_context_source(match starting.total_context {
                     StartingTotalContext::LargestFit(_) => StartingTotalContextSource::LargestFit,
-                    StartingTotalContext::PerRequestTimesParallel(_) => {
-                        StartingTotalContextSource::PerRequestTimesParallel
+                    StartingTotalContext::DerivedTotal(_) => {
+                        StartingTotalContextSource::DerivedTotal
                     }
                     StartingTotalContext::Requested(_) => StartingTotalContextSource::ScenarioTotal,
                 });
+                entry.starting_overcommit = starting.overcommit.map(overcommit_message);
             }
         }
         ProfileEvaluation::Fails((status, reason)) => {
@@ -953,14 +956,13 @@ mod tests {
                 memory_fit: MemoryFit::Exceeds as i32,
                 free_memory_fit: MemoryFit::Exceeds as i32,
                 unsupported_reason: SizingScenarioUnsupportedReason::Unspecified as i32,
-                largest_context_tokens_per_request: None,
+                all_at_once_context_tokens_per_request: None,
                 starting_context_tokens_per_request: None,
                 largest_total_context_tokens: None,
-                // Without a largest fit, a deployment starts from the context per request times the
-                // parallel requests.
+                // Without a largest fit, a deployment starts from the derived total.
                 starting_total_context_tokens: Some(32_768),
-                starting_total_context_source: StartingTotalContextSource::PerRequestTimesParallel
-                    as i32,
+                starting_total_context_source: StartingTotalContextSource::DerivedTotal as i32,
+                starting_overcommit: None,
             }
         };
         let below_minimum =
@@ -1251,11 +1253,12 @@ mod tests {
                     memory_fit: MemoryFit::Unspecified as i32,
                     free_memory_fit: MemoryFit::Unspecified as i32,
                     unsupported_reason: SizingScenarioUnsupportedReason::Unspecified as i32,
-                    largest_context_tokens_per_request: None,
+                    all_at_once_context_tokens_per_request: None,
                     starting_context_tokens_per_request: None,
                     largest_total_context_tokens: None,
                     starting_total_context_tokens: None,
                     starting_total_context_source: StartingTotalContextSource::Unspecified as i32,
+                    starting_overcommit: None,
                 }
             };
         let linux_nvidia = |architecture: &str| Selector {

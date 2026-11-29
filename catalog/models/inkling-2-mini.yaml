@@ -17,21 +17,25 @@ options:
     vision: {}
     visibility: "PARAMETER_VISIBILITY_BASIC"
     description: "Lets requests include images. Loads the vision projector next to the model, which uses more memory."
+    summary: "Accept images in requests."
   - optionId: "dspark"
     displayName: "DSpark"
     speculativeDecoding: { method: "SPECULATIVE_DECODING_METHOD_DSPARK" }
     visibility: "PARAMETER_VISIBILITY_ADVANCED"
     description: "Drafts a block of tokens ahead and has the model check them together, which makes code generation much faster; prose gains little or slows a bit. Loads the drafter next to the model, which uses more memory and holds less context."
+    summary: "Speeds up code generation by drafting tokens ahead, using more memory."
   - optionId: "dflash"
     displayName: "DFlash 2"
     speculativeDecoding: { method: "SPECULATIVE_DECODING_METHOD_DFLASH" }
     visibility: "PARAMETER_VISIBILITY_ADVANCED"
     description: "Drafts a block of tokens ahead with a small separate model and has the model check them together, which makes generation faster. Loads the drafter next to the model, which uses more memory."
+    summary: "Speeds up generation with a small drafter model, using more memory."
   - optionId: "kv-cache"
     displayName: "KV cache precision"
     kvCachePrecision: {}
     visibility: "PARAMETER_VISIBILITY_ADVANCED"
     description: "Precision of the stored request tokens. A lower precision shrinks the memory each token takes, so more context fits, at a small cost in answer quality."
+    summary: "Lower precision fits more context, at a small quality cost."
 artifacts:
   - artifactId: "nvfp4"
     weightQuantization: "NVFP4"
@@ -178,8 +182,7 @@ configurations:
         # points on an RTX 5090; the GB10 logs the same capacities.
         kvDsparkBytesPerToken: 4096
         kvDsparkRequestBytes: 46137344
-        # With BF16 KV: vLLM's own planner (`get_kv_cache_groups` and
-        # `_max_memory_usage_bytes_from_groups`) run on CPU in the pinned image over the checkpoint's layer
+        # With BF16 KV: vLLM's own planner run on CPU in the pinned image over the checkpoint's layer
         # layout, as for the FP8 constants. Pages double to 256 KiB, so a block is 2 MiB and the short-convolution
         # block shrinks to 16 tokens; the full-attention caches take 8 x 8 KV heads x 128 x (K + V) x 2 bytes per
         # token.
@@ -273,7 +276,6 @@ configurations:
           kvCacheMemoryBytesParameterId: "kv-cache-memory-bytes"
           maximumBatchedTokensParameterId: "maximum-batched-tokens"
           maximumCudaGraphCaptureSizeParameterId: "maximum-cudagraph-capture-size"
-          kvOffloadingSizeGibParameterId: "kv-offloading-size-gib"
           kvOffloadingBackend: "VLLM_KV_OFFLOADING_BACKEND_NATIVE"
           containerPort: 15000
           readinessPolicy:
@@ -290,8 +292,7 @@ configurations:
             vision:
               enabledParameterId: "enabled"
           - optionId: "dspark"
-            # The engine accepts only the checkpoint's block size minus one (`mtp_config.block_size` 8,
-            # checked in `vllm/models/inkling2/nvidia/dspark.py`).
+            # The engine accepts only the checkpoint's block size (8) minus one.
             dspark: { speculativeTokenCount: 7, drafterPath: "mtp.safetensors" }
           - optionId: "kv-cache"
             kvCachePrecision: {}
@@ -301,7 +302,7 @@ configurations:
     inputCapabilities:
       supportedModalities: ["MODEL_INPUT_MODALITY_TEXT", "MODEL_INPUT_MODALITY_IMAGE"]
       # The engine has no image-count or size cap and never resizes: an image costs 1 + ceil(h / 40) x
-      # ceil(w / 40) tokens (`vllm/models/inkling2/processing.py`). The model card advises 40-4,096 px per
+      # ceil(w / 40) tokens. The model card advises 40-4,096 px per
       # side. These limits are a policy within that: the 2,048 px side the engine profiles at startup, with
       # its 2,705 tokens per image, and 32 images per request. Memory does not follow the count: the encoder holds
       # one picture at a time, and each image's tokens count against the context per request. Byte limits are 4
@@ -344,8 +345,7 @@ configurations:
         parameters:
           - parameterId: "precision"
             displayName: "Precision"
-            # The KV dtypes the pinned engine takes for Inkling (`supported` in
-            # `vllm/models/inkling2/nvidia/attention.py`): bfloat16 everywhere, fp8 on SM12x GPUs. Its float16 is
+            # The KV dtypes the pinned engine takes for Inkling: bfloat16 everywhere, fp8 on SM12x GPUs. Its float16 is
             # refused while drafting, which is on by default, so it is not offered.
             stringEnum: { values: ["bfloat16", "fp8"] }
         defaultValues:
@@ -398,8 +398,7 @@ configurations:
         requestStateFp8Bytes: 243695676
         # The engine reads pictures on the GPU on cards of 23.5 GiB or more, holding one picture at a time
         # whatever the image count: the reader's weights (the 0.64 GB vision file) and the buffers of a
-        # 1,024-token picture, 1.1 GB (`INKLING_READER_GB` in upstream's `terminal/strata_control/vision_reader.py`;
-        # the engine sets that room aside in `ink_cuda_backend.cu`). On an RTX 5090 with SQ-20, a conversation
+        # 1,024-token picture, 1.1 GB. On an RTX 5090 with SQ-20, a conversation
         # growing to 32 images of 1,024 px after a full-context prompt added 0.67 GB once loaded and 0.94 GB at
         # its peak.
         visionBytes: 1100000000
@@ -410,8 +409,8 @@ configurations:
         # with the FP16 KV slope, 36,864 bytes per token, which every pack launch matched.
         requestContextBytesPerToken: 4096
         # The DFlash 2 drafter while the `dflash` option is on, from the GB10's log of one request ("GPU memory
-        # taken 1,164 MiB": weights 943 MiB plus scratch 15 MiB) and upstream's reserve in `ink_cuda_backend.cu`
-        # (`df2_total_mib`: 112 MiB of other weights, 636 MiB of BF16 block weights on cards of 24 GiB and more,
+        # taken 1,164 MiB": weights 943 MiB plus scratch 15 MiB) and upstream's reserve
+        # (112 MiB of other weights, 636 MiB of BF16 block weights on cards of 24 GiB and more,
         # 42 MiB of rings per slot up to 8, 120 MiB of scratch and margin). The base is the 1,164 MiB less one
         # slot's rings, the slot term upstream's. On an RTX 5090 at one request, SQ-20 with the drafter on and off
         # differs by 1.21 GB at the full context (the engine logs 1,054 MiB taken), as this estimates.
@@ -477,7 +476,7 @@ configurations:
       # (the RTX 5090, the GB10's shared memory) and holds one picture at a time: 32 images per request, each of up
       # to 1,024 px per side, whose tokens count against the context per request. Upstream advises about 442 tokens
       # at this side. The visual token count is the model processor's formula at the cap, 1 + ceil(h / 40) x
-      # ceil(w / 40) (`vllm/models/inkling2/processing.py`), an upper bound. Byte limits are 4 bytes per pixel.
+      # ceil(w / 40), an upper bound. Byte limits are 4 bytes per pixel.
       imageInputCapacity:
         maximumImageCount: 32
         supportedMediaTypes: ["MODEL_IMAGE_MEDIA_TYPE_JPEG", "MODEL_IMAGE_MEDIA_TYPE_PNG"]
@@ -569,7 +568,7 @@ configurations:
         requestContextBytesPerToken: 4096
         # The DFlash 2 drafter while the `dflash` option is on: the engine's log of one request on a GB10 reads
         # "GPU memory taken 1,164 MiB" (weights 943 MiB plus scratch 15 MiB), and upstream's reserve adds 42 MiB
-        # of rings per further slot, up to 8 (`df2_total_mib` in `ink_cuda_backend.cu`'s headers). The base is the
+        # of rings per further slot, up to 8. The base is the
         # 1,164 MiB less one slot's rings. At 3 and 8 requests the engine logs 1,762 and 2,091 MiB for the
         # drafter and its batched drafting, above this term; the one-request chunk the weights hold covers it.
         dflashBaseBytes: 1176502272
@@ -629,7 +628,7 @@ configurations:
       # (the RTX 5090, the GB10's shared memory) and holds one picture at a time: 32 images per request, each of up
       # to 1,024 px per side, whose tokens count against the context per request. Upstream advises about 442 tokens
       # at this side. The visual token count is the model processor's formula at the cap, 1 + ceil(h / 40) x
-      # ceil(w / 40) (`vllm/models/inkling2/processing.py`), an upper bound. Byte limits are 4 bytes per pixel.
+      # ceil(w / 40), an upper bound. Byte limits are 4 bytes per pixel.
       imageInputCapacity:
         maximumImageCount: 32
         supportedMediaTypes: ["MODEL_IMAGE_MEDIA_TYPE_JPEG", "MODEL_IMAGE_MEDIA_TYPE_PNG"]

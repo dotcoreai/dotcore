@@ -7,7 +7,7 @@
 //! total exceeds it whatever the estimate, since it describes the hardware. A missing estimate or
 //! pool fact reads as unknown rather than a guess.
 
-use dotcore_catalog::shared_parameters::ContextRule;
+use dotcore_catalog::context_behavior::{ContextBehavior, ContextValues, FullPool};
 use dotcore_proto::dotcore::{catalog::v1::HardwareRequirements, deployment::v1::MemoryFit};
 
 use super::{Pool, PoolKind, PoolView, TargetCapacity};
@@ -250,7 +250,7 @@ pub(crate) enum LargestTotalContext {
 /// Past the plateau, the smallest value beyond which neither estimate changes, more of the value
 /// changes nothing, so the fit stops there, though never below the value sizing picks. The
 /// plateau is probed first, since demand may step down there; below it, demand grows with the
-/// value. The fit stays within the parameter's range and is its minimum when nothing fits. Absent
+/// value. The fit stays within the parameter's range. Absent when nothing fits, even the minimum,
 /// when the target has no pools, a pool fact is unknown, the estimate can't be evaluated at the
 /// minimum, or it never changes with the value.
 pub(crate) fn largest_fitting_value(
@@ -376,9 +376,8 @@ pub(crate) fn largest_fitting_value(
     samples.sort_by_key(|sample| sample.value);
     // The top is one of them, so one exceeds.
     let exceeds = samples.iter().position(|sample| !sample.fits)?;
-    let Some(fitting) = exceeds.checked_sub(1) else {
-        return Some(range.minimum);
-    };
+    // Not even the minimum fits, so no value of this parameter bounds the configuration.
+    let fitting = exceeds.checked_sub(1)?;
     let (mut fitting, mut exceeding) = (samples[fitting].value, samples[exceeds].value);
     while exceeding - fitting > 1 {
         let middle = sample(fitting + (exceeding - fitting) / 2);
@@ -437,24 +436,26 @@ enum Growth {
 }
 
 /// Returns the context values a deployment starts from: the requested context per request and the
-/// requested total context, or else the one the engine's `rule` derives for them, capped by the
-/// largest total context that fits. When even one request at the requested size can't fit, the context per
-/// request drops to what the rule fills from the largest total. Without a largest fit, the
-/// requested values stand.
+/// requested total context, or else the derived total of the engine's context `behavior`, capped
+/// by the largest total context that fits. When even one request at the requested size can't fit,
+/// the context per request drops to what the behavior fills from the largest total. Without a
+/// largest fit, the requested values stand. A start capped below its derived total is
+/// overcommitted, with what the engine then does.
 pub(crate) fn starting_context(
     requested: StartingContextRequest,
     largest_total_context: Option<u64>,
-    rule: &dyn ContextRule,
+    behavior: &ContextBehavior,
 ) -> StartingContext {
     let StartingContextRequest {
         context_tokens_per_request,
         parallel_requests,
         total_context_tokens,
         maximum_context_tokens,
+        host_cache_active,
     } = requested;
     let starting_per_request =
         largest_total_context.map_or(context_tokens_per_request, |largest| {
-            context_tokens_per_request.min(rule.filled_context_per_request(
+            context_tokens_per_request.min(behavior.filled_context_per_request(
                 largest,
                 parallel_requests,
                 maximum_context_tokens,
@@ -463,7 +464,7 @@ pub(crate) fn starting_context(
     // A requested total stays as asked, within what fits.
     let asked = match total_context_tokens {
         Some(total_context) => StartingTotalContext::Requested(total_context),
-        None => StartingTotalContext::PerRequestTimesParallel(rule.derived_total_context(
+        None => StartingTotalContext::DerivedTotal(behavior.derived_total(
             starting_per_request,
             parallel_requests,
             maximum_context_tokens,
@@ -473,10 +474,20 @@ pub(crate) fn starting_context(
         Some(largest) if largest < asked.tokens() => StartingTotalContext::LargestFit(largest),
         _ => asked,
     };
+    let overcommit = behavior.overcommit(
+        &ContextValues {
+            context_per_request: Some(starting_per_request),
+            parallel_requests,
+            total_context: Some(total_context.tokens()),
+        },
+        maximum_context_tokens,
+        host_cache_active,
+    );
     StartingContext {
         context_tokens_per_request: starting_per_request,
         lowered: starting_per_request < context_tokens_per_request,
         total_context,
+        overcommit,
     }
 }
 
@@ -486,11 +497,14 @@ pub(crate) struct StartingContextRequest {
     pub(crate) context_tokens_per_request: u64,
     pub(crate) parallel_requests: u64,
 
-    /// Total context asked for; none follows the context per request by the engine's rule.
+    /// Total context asked for; none takes the derived total.
     pub(crate) total_context_tokens: Option<u64>,
 
     /// Largest context one request may use on the configuration.
     pub(crate) maximum_context_tokens: u64,
+
+    /// Whether the configuration sets its engine release's host cache above 0.
+    pub(crate) host_cache_active: bool,
 }
 
 /// The context values a deployment starts from on one target.
@@ -503,6 +517,10 @@ pub(crate) struct StartingContext {
     pub(crate) lowered: bool,
 
     pub(crate) total_context: StartingTotalContext,
+
+    /// What the engine does when active requests fill the pool, when the start is overcommitted;
+    /// none when it isn't.
+    pub(crate) overcommit: Option<FullPool>,
 }
 
 /// The total context in tokens a deployment starts from, by where it comes from.
@@ -511,8 +529,8 @@ pub(crate) enum StartingTotalContext {
     /// The largest total context that fits, below what the context per request derives.
     LargestFit(u64),
 
-    /// What the engine's rule derives from the context per request and the parallel requests.
-    PerRequestTimesParallel(u64),
+    /// The derived total of the context per request and the parallel requests.
+    DerivedTotal(u64),
 
     /// The total context asked for.
     Requested(u64),
@@ -522,9 +540,9 @@ impl StartingTotalContext {
     /// The total context in tokens, whatever its source.
     pub(crate) fn tokens(self) -> u64 {
         match self {
-            Self::LargestFit(tokens)
-            | Self::PerRequestTimesParallel(tokens)
-            | Self::Requested(tokens) => tokens,
+            Self::LargestFit(tokens) | Self::DerivedTotal(tokens) | Self::Requested(tokens) => {
+                tokens
+            }
         }
     }
 }

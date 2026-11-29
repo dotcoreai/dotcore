@@ -18,6 +18,7 @@ use super::nix::{AcceptedProvides, nix_systems, validate_nix_artifact};
 use super::storage::{StorageOwner, validate_storage_bindings};
 use crate::{
     OciArtifactPolicy,
+    context_behavior::ContextBehavior,
     parameter_groups::validate_parameter_groups,
     shared_parameters::{is_shared_parameter, validate_shared_parameters},
     typed_parameters::validate_parameter_definition as validate_typed_definition,
@@ -238,6 +239,40 @@ fn validate_parameter_schema(
         &schema.parameter_groups,
     ));
     validate_engine_parameter_groups(schema, errors);
+    validate_context_behavior(schema, errors);
+}
+
+/// Checks that the schema declares a complete context behavior whose host cache, when it names
+/// one, is one of the schema's host-memory integer parameters.
+fn validate_context_behavior(schema: &EngineParameterSchema, errors: &mut Vec<anyhow::Error>) {
+    let behavior = match ContextBehavior::from_schema(schema) {
+        Ok(behavior) => behavior,
+        Err(error) => {
+            errors.push(anyhow::Error::new(error).context(format!(
+                "engine parameter schema {:?} has an invalid context behavior",
+                schema.schema_id
+            )));
+            return;
+        }
+    };
+    let Some(parameter_id) = behavior.host_cache_parameter_id() else {
+        return;
+    };
+    let host_memory_integer = schema
+        .parameters
+        .iter()
+        .find(|definition| definition.parameter_id == parameter_id)
+        .and_then(|definition| match definition.parameter_type.as_ref() {
+            Some(ParameterType::UnsignedInteger(range)) => range.memory_pool,
+            _ => None,
+        })
+        == Some(MemoryPool::Host as i32);
+    if !host_memory_integer {
+        errors.push(anyhow::anyhow!(
+            "context behavior of engine parameter schema {:?} names host cache {parameter_id:?}, which must be one of its host-memory integer parameters",
+            schema.schema_id
+        ));
+    }
 }
 
 /// Validates the engine owner rules on groups and conditions: plain groups only, no enabling
@@ -462,6 +497,7 @@ mod tests {
     fn parameter_schemas_reject_an_out_of_range_default_and_a_missing_shared_parameter() {
         let unsigned = |parameter_id: &str, display_name: &str, unit: &str, default_value| {
             ParameterDefinition {
+                summary: "Summary.".into(),
                 parameter_id: parameter_id.to_owned(),
                 display_name: display_name.to_owned(),
                 parameter_type: Some(ParameterType::UnsignedInteger(
@@ -491,6 +527,7 @@ mod tests {
                 ),
             ],
             parameter_groups: Vec::new(),
+            context_behavior: Some(dotcore_domain::test_support::model::shared_context_behavior()),
         };
         let mut errors = Vec::new();
 
@@ -508,6 +545,7 @@ mod tests {
     #[test]
     fn engine_parameters_are_booleans_unsigned_integers_with_a_unit_or_secrets() {
         let definition = |parameter_type| ParameterDefinition {
+            summary: "Summary.".into(),
             parameter_id: "feature".to_owned(),
             display_name: "Feature".to_owned(),
             description: String::new(),
@@ -607,6 +645,7 @@ mod tests {
     fn engine_schemas_take_plain_groups_only_and_no_group_for_shared_parameters() {
         let unsigned =
             |parameter_id: &str, unit: &str, default_value: Option<u64>| ParameterDefinition {
+                summary: "Summary.".into(),
                 parameter_id: parameter_id.to_owned(),
                 display_name: parameter_id.to_owned(),
                 description: String::new(),
@@ -667,8 +706,12 @@ mod tests {
                 ]
                 .concat(),
                 parameter_groups: vec![group],
+                context_behavior: Some(
+                    dotcore_domain::test_support::model::shared_context_behavior(),
+                ),
             };
         let plain = ParameterGroup {
+            summary: "Summary.".into(),
             group_id: "host-memory".to_owned(),
             display_name: "Host memory".to_owned(),
             description: "Memory the engine takes from the host.".to_owned(),
@@ -705,6 +748,7 @@ mod tests {
             ..unsigned("offload", "MiB", None)
         };
         let switched = ParameterGroup {
+            summary: String::new(),
             display_name: String::new(),
             description: String::new(),
             switch_parameter_id: Some("offload".to_owned()),
@@ -793,5 +837,94 @@ mod tests {
             provides: Some(Provides::Executable("llama-server".to_owned())),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_schema_requires_a_complete_context_behavior_with_a_host_memory_cache() {
+        use dotcore_proto::dotcore::catalog::v1::{
+            ContextAboveDerivedTotal, ContextBehavior as ContextBehaviorDeclaration,
+            ContextHostCache, ContextPoolFull, SharedContextPool, UnsignedIntegerParameterSchema,
+            context_behavior::Pool,
+        };
+
+        let cache = |memory_pool: Option<MemoryPool>| ParameterDefinition {
+            parameter_id: "cache-mib".to_owned(),
+            parameter_type: Some(ParameterType::UnsignedInteger(
+                UnsignedIntegerParameterSchema {
+                    unit: "MiB".to_owned(),
+                    memory_pool: memory_pool.map(|pool| pool as i32),
+                    ..Default::default()
+                },
+            )),
+            ..Default::default()
+        };
+        let schema = |behavior: Option<ContextBehaviorDeclaration>,
+                      parameters: Vec<ParameterDefinition>| {
+            EngineParameterSchema {
+                schema_id: "fixture".to_owned(),
+                parameters,
+                parameter_groups: Vec::new(),
+                context_behavior: behavior,
+            }
+        };
+        let shared = |above: ContextAboveDerivedTotal, host_cache: Option<&str>| {
+            Some(ContextBehaviorDeclaration {
+                pool: Some(Pool::Shared(SharedContextPool {
+                    above_derived_total: above as i32,
+                    when_full: ContextPoolFull::ActiveRequestsFail as i32,
+                    host_cache: host_cache.map(|parameter_id| ContextHostCache {
+                        parameter_id: parameter_id.to_owned(),
+                        when_full: None,
+                    }),
+                })),
+            })
+        };
+        let errors = |schema: &EngineParameterSchema| {
+            let mut errors = Vec::new();
+            validate_context_behavior(schema, &mut errors);
+            errors
+                .iter()
+                .map(|error| format!("{error:#}"))
+                .collect::<Vec<_>>()
+        };
+        let host_cache = |memory_pool| {
+            schema(
+                shared(ContextAboveDerivedTotal::Unused, Some("cache-mib")),
+                vec![cache(memory_pool)],
+            )
+        };
+
+        assert_eq!(
+            errors(&host_cache(Some(MemoryPool::Host))),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            errors(&schema(None, Vec::new())),
+            [
+                "engine parameter schema \"fixture\" has an invalid context behavior: the parameter schema declares no context behavior"
+            ]
+        );
+        assert_eq!(
+            errors(&schema(
+                shared(ContextAboveDerivedTotal::Unspecified, None),
+                Vec::new()
+            )),
+            [
+                "engine parameter schema \"fixture\" has an invalid context behavior: the context behavior leaves aboveDerivedTotal unanswered"
+            ]
+        );
+        let not_host_memory = "context behavior of engine parameter schema \"fixture\" names host cache \"cache-mib\", which must be one of its host-memory integer parameters";
+        assert_eq!(
+            errors(&host_cache(Some(MemoryPool::Accelerator))),
+            [not_host_memory]
+        );
+        assert_eq!(errors(&host_cache(None)), [not_host_memory]);
+        assert_eq!(
+            errors(&schema(
+                shared(ContextAboveDerivedTotal::Unused, Some("cache-mib")),
+                Vec::new()
+            )),
+            [not_host_memory]
+        );
     }
 }

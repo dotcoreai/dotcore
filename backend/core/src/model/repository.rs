@@ -130,8 +130,8 @@ impl ModelDeclarationRepository {
             supplied,
         )
         .map_err(launch_resolution_error)?;
-        let estimates_apply = completed.custom_argument_tokens.is_empty();
         let Some(target) = target else {
+            let estimates_apply = completed.custom_argument_tokens.is_empty();
             let resolved = crate::model::resolution::estimate_local_values_per_class(
                 &self.catalog,
                 &catalog_model_id,
@@ -139,6 +139,13 @@ impl ModelDeclarationRepository {
                 &completed,
             )
             .map_err(launch_resolution_error)?;
+            // Context values and their bounds don't depend on the hardware class.
+            let answers = resolved
+                .first()
+                .map(|resolved| {
+                    crate::model::sizing_scenario::context_answers(resolved, &Default::default())
+                })
+                .unwrap_or_default();
             return Ok(EstimateLocalModelResourcesResponse {
                 hardware_class_estimates: resolved
                     .into_iter()
@@ -146,71 +153,25 @@ impl ModelDeclarationRepository {
                     .collect(),
                 placement_preview: None,
                 memory_parameter_fits: Vec::new(),
-                largest_total_context_tokens: None,
-                largest_context_tokens_per_request: None,
+                total_context_bound: answers.total_context_bound,
+                context_per_request_bound: answers.context_per_request_bound,
+                derived_total_context_tokens: answers.derived_total_context_tokens,
+                overcommit: answers.overcommit,
             });
         };
 
         let site = self.site.model_snapshot()?;
         let execution_target = placement_target(&site, target.placement)?;
-        let mut selected = crate::hardware::selection::select_target_capabilities(
-            execution_target,
-            target.inventory,
-        )
-        .map_err(|error| ModelDeclarationRepositoryError::TargetCapability(Box::new(error)))?;
-        if let Some(workloads) = target.workloads.get(&execution_target.site_node_id) {
-            selected.capacity = std::mem::take(&mut selected.capacity).with_workloads(workloads);
-        }
-        let resolved = crate::model::resolution::estimate_local_values_on_target(
+        estimate_on_execution_target(
             &self.catalog,
             &catalog_model_id,
             profile_id,
+            supplied,
             &completed,
-            &selected,
+            execution_target,
+            target.inventory,
+            target.workloads,
         )
-        .map_err(launch_resolution_error)?;
-        let observed_at = target
-            .inventory
-            .for_target(&execution_target.execution_target_id)
-            .and_then(|capabilities| capabilities.accelerator_observed_at);
-        let placement_preview = crate::model::placement_preview::placement_preview(
-            &resolved,
-            &selected,
-            estimates_apply,
-            observed_at,
-        );
-        let (memory_parameter_fits, largest) = if estimates_apply {
-            let fits = crate::model::memory_parameter_fit::memory_parameter_fits(
-                &self.catalog,
-                profile_id,
-                supplied,
-                &completed,
-                &resolved,
-                &selected,
-            );
-            let largest = crate::model::sizing_scenario::configuration_largest_contexts(
-                &self.catalog,
-                &catalog_model_id,
-                profile_id,
-                &completed,
-                &selected,
-                resolved
-                    .selection
-                    .hardware_support
-                    .hardware_requirements
-                    .as_ref(),
-            );
-            (fits, largest)
-        } else {
-            (Vec::new(), Default::default())
-        };
-        Ok(EstimateLocalModelResourcesResponse {
-            hardware_class_estimates: vec![resolved.into_hardware_class_estimate(estimates_apply)],
-            placement_preview: Some(placement_preview),
-            memory_parameter_fits,
-            largest_total_context_tokens: largest.total_context_tokens,
-            largest_context_tokens_per_request: largest.context_tokens_per_request,
-        })
     }
 
     pub(crate) fn load_model(
@@ -729,6 +690,80 @@ pub(crate) struct EstimateTarget<'a> {
     pub(crate) workloads: &'a crate::hardware::capacity::NodeWorkloads,
 }
 
+/// Estimates a configuration, `completed` with its profile defaults from the operator's
+/// `supplied` one, on one execution target as `inventory` observes it, beside what `workloads`
+/// hold there: the class estimate, the placement preview, the largest fits and the context answers
+/// of the resource estimate. Custom arguments hide estimates and fits, which they may change.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one estimate reads the selection, both configurations and the target's observations"
+)]
+pub(crate) fn estimate_on_execution_target(
+    catalog: &Catalog,
+    catalog_model_id: &CatalogModelId,
+    profile_id: &str,
+    supplied: &LocalModelDeploymentConfiguration,
+    completed: &LocalModelDeploymentConfiguration,
+    execution_target: &dotcore_proto::dotcore::site::v1::ExecutionTarget,
+    inventory: &TargetCapabilityInventory,
+    workloads: &crate::hardware::capacity::NodeWorkloads,
+) -> Result<EstimateLocalModelResourcesResponse, ModelDeclarationRepositoryError> {
+    let estimates_apply = completed.custom_argument_tokens.is_empty();
+    let mut selected =
+        crate::hardware::selection::select_target_capabilities(execution_target, inventory)
+            .map_err(|error| ModelDeclarationRepositoryError::TargetCapability(Box::new(error)))?;
+    if let Some(workloads) = workloads.get(&execution_target.site_node_id) {
+        selected.capacity = std::mem::take(&mut selected.capacity).with_workloads(workloads);
+    }
+    let resolved = crate::model::resolution::estimate_local_values_on_target(
+        catalog,
+        catalog_model_id,
+        profile_id,
+        completed,
+        &selected,
+    )
+    .map_err(launch_resolution_error)?;
+    let observed_at = inventory
+        .for_target(&execution_target.execution_target_id)
+        .and_then(|capabilities| capabilities.accelerator_observed_at);
+    let placement_preview = crate::model::placement_preview::placement_preview(
+        &resolved,
+        &selected,
+        estimates_apply,
+        observed_at,
+    );
+    let (memory_parameter_fits, largest) = if estimates_apply {
+        let fits = crate::model::memory_parameter_fit::memory_parameter_fits(
+            catalog, profile_id, supplied, completed, &resolved, &selected,
+        );
+        let largest = crate::model::sizing_scenario::configuration_largest_contexts(
+            catalog,
+            catalog_model_id,
+            profile_id,
+            completed,
+            &selected,
+            resolved
+                .selection
+                .hardware_support
+                .hardware_requirements
+                .as_ref(),
+        );
+        (fits, largest)
+    } else {
+        (Vec::new(), Default::default())
+    };
+    let answers = crate::model::sizing_scenario::context_answers(&resolved, &largest);
+    Ok(EstimateLocalModelResourcesResponse {
+        hardware_class_estimates: vec![resolved.into_hardware_class_estimate(estimates_apply)],
+        placement_preview: Some(placement_preview),
+        memory_parameter_fits,
+        total_context_bound: answers.total_context_bound,
+        context_per_request_bound: answers.context_per_request_bound,
+        derived_total_context_tokens: answers.derived_total_context_tokens,
+        overcommit: answers.overcommit,
+    })
+}
+
 /// Returns the execution target named by an exact placement when its SiteNode owns it.
 fn placement_target<'a>(
     site: &'a ModelSiteSnapshot,
@@ -782,6 +817,9 @@ fn recommendations_response(
                                 starting_total_context_tokens: target.starting_total_context_tokens,
                                 starting_context_tokens_per_request: target
                                     .starting_context_tokens_per_request,
+                                starting_overcommit: target
+                                    .starting_overcommit
+                                    .map(crate::model::sizing_scenario::overcommit_message),
                             })
                             .collect(),
                     })
@@ -864,7 +902,7 @@ pub(crate) fn launch_resolution_error(
         | crate::model::resolution::ModelLaunchResolutionError::InvalidParameterValues(_)
         | crate::model::resolution::ModelLaunchResolutionError::InvalidOptionValues(_)
         | crate::model::resolution::ModelLaunchResolutionError::ConflictingCustomArgument(_)
-        | crate::model::resolution::ModelLaunchResolutionError::ContextAboveMaximum { .. }
+        | crate::model::resolution::ModelLaunchResolutionError::LaunchRejected(_)
         | crate::model::resolution::ModelLaunchResolutionError::DerivedParameterOutOfRange {
             ..
         }) => ModelDeclarationRepositoryError::ConfigurationRejected(Box::new(error)),
@@ -881,9 +919,12 @@ pub(crate) fn launch_resolution_error(
             ..
         }
 ) => ModelDeclarationRepositoryError::EngineLaunchIdentity(Box::new(error)),
-        error @ crate::model::resolution::ModelLaunchResolutionError::SizingUnavailable {
+        error @ (crate::model::resolution::ModelLaunchResolutionError::SizingUnavailable {
             ..
-        } => ModelDeclarationRepositoryError::Sizing(Box::new(error)),
+        }
+        | crate::model::resolution::ModelLaunchResolutionError::ContextBehavior(_)) => {
+            ModelDeclarationRepositoryError::Sizing(Box::new(error))
+        }
         error @ crate::model::resolution::ModelLaunchResolutionError::SecretGeneration {
             ..
         } => ModelDeclarationRepositoryError::SecretGeneration(Box::new(error)),
@@ -2731,6 +2772,164 @@ mod tests {
     }
 
     #[test]
+    fn estimates_answer_each_context_bound_with_its_reason_the_derived_total_and_overcommit() {
+        use dotcore_proto::dotcore::model::v1::{
+            ContextBound, ContextBoundReason, ContextOvercommitConsequence,
+        };
+
+        let directory = test_directory();
+        let fixture_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/simulated-site");
+        let site_path = directory.path().join("site.yaml");
+        fs::copy(fixture_root.join("site.yaml"), &site_path).expect("simulated site fixture");
+        let site = SiteRepository::load(&site_path, crate::test_support::site_declaration_rules())
+            .expect("validated simulated site");
+        let catalog_root = write_sizing_catalog(directory.path(), &fixture_root);
+        let repository = |catalog_root: &Path| {
+            ModelDeclarationRepository::new(
+                site.clone(),
+                Arc::new(
+                    Catalog::load_with_policy(
+                        catalog_root,
+                        OciArtifactPolicy::Development,
+                        crate::model::engine::declaration_validator(),
+                    )
+                    .expect("sizing catalog"),
+                ),
+                fixture_target_capabilities(),
+                crate::test_support::test_secret_generator(),
+            )
+        };
+        let estimate = |repository: &ModelDeclarationRepository, values: &[(&str, u64)]| {
+            let mut configuration = crate::test_support::local_model_configuration();
+            configuration.engine_parameter_values = Some(unsigned_values(values));
+            repository
+                .estimate_local_model_resources(
+                    "fixture-model",
+                    "fixture-profile",
+                    &configuration,
+                    None,
+                )
+                .expect("resource estimates")
+        };
+        let bound = |tokens, reason: ContextBoundReason| {
+            Some(ContextBound {
+                tokens,
+                reason: reason as i32,
+            })
+        };
+        let consequence = |response: &EstimateLocalModelResourcesResponse| {
+            response
+                .overcommit
+                .as_ref()
+                .map(|overcommit| overcommit.consequence())
+        };
+
+        // The fixture's pool leaves a total above the derived total unused and fails active
+        // requests when full. With the total following, it is the derived total.
+        let shared = repository(&catalog_root);
+        let following = estimate(
+            &shared,
+            &[
+                ("context-per-request", 8192),
+                ("parallel-requests", 4),
+                ("prompt-cache-memory-mib", 0),
+            ],
+        );
+        assert_eq!(
+            (
+                following.total_context_bound,
+                following.context_per_request_bound,
+                following.derived_total_context_tokens,
+                consequence(&following),
+            ),
+            (
+                bound(32_768, ContextBoundReason::EngineCannotUseMore),
+                bound(262_144, ContextBoundReason::ModelMaximum),
+                Some(32_768),
+                None,
+            )
+        );
+        // A total the operator sets doesn't bound the context per request, since a larger one
+        // raises it, and below the derived total it is overcommitted.
+        let set = estimate(
+            &shared,
+            &[
+                ("total-context", 16_384),
+                ("context-per-request", 8192),
+                ("parallel-requests", 4),
+                ("prompt-cache-memory-mib", 0),
+            ],
+        );
+        assert_eq!(
+            (
+                set.context_per_request_bound,
+                set.derived_total_context_tokens,
+                consequence(&set),
+                set.hardware_class_estimates[0].launch_rejection.clone(),
+            ),
+            (
+                bound(262_144, ContextBoundReason::ModelMaximum),
+                Some(32_768),
+                Some(ContextOvercommitConsequence::ActiveRequestsFail),
+                None,
+            )
+        );
+
+        // A canary behavior no llama.cpp engine declares: a pool that keeps prefixes above the
+        // derived total and whose host cache swaps requests to host memory while it is above 0.
+        let engine = catalog_root.join("engines/fixture.yaml");
+        let canary = fs::read_to_string(&engine)
+            .expect("engine fixture")
+            .replace(
+                "      aboveDerivedTotal: \"CONTEXT_ABOVE_DERIVED_TOTAL_UNUSED\"\n      whenFull: \"CONTEXT_POOL_FULL_ACTIVE_REQUESTS_FAIL\"\n",
+                "      aboveDerivedTotal: \"CONTEXT_ABOVE_DERIVED_TOTAL_KEEPS_PREFIXES\"\n      whenFull: \"CONTEXT_POOL_FULL_REQUESTS_RECOMPUTE\"\n      hostCache:\n        parameterId: \"prompt-cache-memory-mib\"\n        whenFull: \"CONTEXT_POOL_FULL_REQUESTS_SWAP_TO_HOST\"\n",
+            );
+        fs::write(&engine, canary).expect("canary engine");
+        let canary = repository(&catalog_root);
+        let overcommitted = |cache_mib| {
+            consequence(&estimate(
+                &canary,
+                &[
+                    ("total-context", 16_384),
+                    ("context-per-request", 8192),
+                    ("parallel-requests", 4),
+                    ("prompt-cache-memory-mib", cache_mib),
+                ],
+            ))
+        };
+        assert_eq!(
+            overcommitted(0),
+            Some(ContextOvercommitConsequence::RequestsRecomputed)
+        );
+        assert_eq!(
+            overcommitted(1024),
+            Some(ContextOvercommitConsequence::RequestsSwapToHost)
+        );
+        let above = estimate(
+            &canary,
+            &[
+                ("total-context", 40_000),
+                ("context-per-request", 8192),
+                ("parallel-requests", 4),
+                ("prompt-cache-memory-mib", 0),
+            ],
+        );
+        // Above the derived total the pool keeps prefixes, so only the engine's maximum bounds it.
+        assert_eq!(
+            (
+                above.total_context_bound,
+                consequence(&above),
+                above.hardware_class_estimates[0].launch_rejection.clone(),
+            ),
+            (
+                bound(16_777_216, ContextBoundReason::EngineMaximum),
+                None,
+                None
+            )
+        );
+    }
+
+    #[test]
     fn resource_estimation_is_pure_and_omits_missing_or_custom_argument_sizing() {
         let directory = test_directory();
         let fixture_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/simulated-site");
@@ -2808,18 +3007,26 @@ mod tests {
         };
         let above_total = rejected(4096, 8192);
         assert_eq!(
-            above_total.launch_rejection.as_deref(),
-            Some(
-                "context per request of 8192 tokens is above the total context of 4096 tokens; lower the context per request or raise the total context"
-            )
+            above_total.launch_rejection,
+            Some(dotcore_proto::dotcore::model::v1::LaunchRejection {
+                parameter_id: "context-per-request".to_owned(),
+                reason: dotcore_proto::dotcore::model::v1::LaunchRejectionReason::AboveTotalContext
+                    as i32,
+                value: 8192,
+                limit: 4096,
+            })
         );
         assert_eq!(above_total.estimates[0].value, 12_388);
         let above_maximum = rejected(300_000, 300_000);
         assert_eq!(
-            above_maximum.launch_rejection.as_deref(),
-            Some(
-                "context per request of 300000 tokens is above the model's maximum context of 262144 tokens; lower the context per request"
-            )
+            above_maximum.launch_rejection,
+            Some(dotcore_proto::dotcore::model::v1::LaunchRejection {
+                parameter_id: "context-per-request".to_owned(),
+                reason: dotcore_proto::dotcore::model::v1::LaunchRejectionReason::AboveModelMaximum
+                    as i32,
+                value: 300_000,
+                limit: 262_144,
+            })
         );
         assert_eq!(above_maximum.estimates[0].resource, "acceleratorMemory");
 
@@ -3212,6 +3419,17 @@ mod tests {
             memory_parameter_fits(Dedicated, host_cache, &custom),
             Vec::new()
         );
+
+        // No fit when the rest of the configuration exceeds the GPU, even with no prompt cache.
+        let over_gpu = r#"      parameters: { base: 1099511627776, host: 50 }
+      estimates:
+        acceleratorMemory: { unit: "bytes", equation: "${base}" }
+        hostMemory: { unit: "bytes", equation: "${host} + ${prompt-cache-memory-mib} * MiB" }
+"#;
+        assert_eq!(
+            memory_parameter_fits(Dedicated, over_gpu, &configuration),
+            Vec::new()
+        );
     }
 
     #[test]
@@ -3229,30 +3447,40 @@ mod tests {
         hostMemory: { unit: "bytes", equation: "${host}" }
 "#;
         let target = sized_fixture_target(Dedicated, sizing);
+        // Requests at the model's maximum context that derive the engine's maximum total, so only
+        // memory bounds the total context below it.
         let with_cache = |prompt_cache_mib| {
             let mut configuration = crate::test_support::local_model_configuration();
             configuration.engine_parameter_values = Some(unsigned_values(&[
-                ("total-context", 8192),
+                ("context-per-request", 262_144),
                 ("prompt-cache-memory-mib", prompt_cache_mib),
-                ("parallel-requests", 4),
+                ("parallel-requests", 64),
             ]));
             configuration
         };
+        // The estimate's largest fit, when it is what bounds the total context.
+        let largest_fit = |configuration: &LocalModelDeploymentConfiguration| {
+            target
+                .estimate(configuration)
+                .total_context_bound
+                .filter(|bound| {
+                    bound.reason()
+                        == dotcore_proto::dotcore::model::v1::ContextBoundReason::LargestFit
+                })
+                .map(|bound| bound.tokens)
+        };
 
-        // At the profile's values, the estimate's fit is the compatibility read's. The largest total
-        // split among the 4 parallel requests is above the model's 262144-token maximum context,
-        // which bounds the largest context per request. The profile's 8192 tokens per request for 4
-        // requests fit, so a deployment starts from them.
-        let estimate = target.estimate(&with_cache(0));
-        let at_defaults = estimate
-            .largest_total_context_tokens
-            .expect("a fit at the profile's values");
-        assert_eq!(estimate.largest_context_tokens_per_request, Some(262_144));
+        // The estimate's fit is the compatibility read's at the profile's values, since sizing
+        // reads only the total context. The largest total split among the 4 parallel requests is
+        // above the model's 262144-token maximum context, which bounds the largest context per
+        // request. The profile's 8192 tokens per request for 4 requests fit, so a deployment
+        // starts from them.
+        let at_defaults = largest_fit(&with_cache(0)).expect("a fit bounding the total");
         let compatibility = target.compatibility();
         assert_eq!(
             (
                 compatibility.largest_total_context_tokens,
-                compatibility.largest_context_tokens_per_request,
+                compatibility.all_at_once_context_tokens_per_request,
                 compatibility.starting_context_tokens_per_request,
                 compatibility.starting_total_context_tokens,
             ),
@@ -3261,9 +3489,7 @@ mod tests {
 
         // A larger prompt cache takes its bytes from the context: 1 GiB is 262144 tokens.
         assert_eq!(
-            target
-                .estimate(&with_cache(1024))
-                .largest_total_context_tokens,
+            largest_fit(&with_cache(1024)),
             Some(at_defaults - 1024 * MIB / 4096)
         );
 
@@ -3271,8 +3497,21 @@ mod tests {
         // total that fits.
         let mut custom = with_cache(0);
         custom.custom_argument_tokens = vec!["--override".to_owned()];
-        assert_eq!(target.estimate(&custom).largest_total_context_tokens, None);
+        assert_eq!(largest_fit(&custom), None);
         let mut too_long = with_cache(0);
+        too_long
+            .engine_parameter_values
+            .get_or_insert_default()
+            .values
+            .retain(|value| value.parameter_id != "context-per-request");
+        too_long
+            .engine_parameter_values
+            .get_or_insert_default()
+            .values
+            .push(ParameterValue {
+                parameter_id: "total-context".to_owned(),
+                value: Some(EngineParameterValueKind::UnsignedInteger(16_777_216)),
+            });
         too_long
             .engine_parameter_values
             .get_or_insert_default()
@@ -3281,10 +3520,7 @@ mod tests {
                 parameter_id: "context-per-request".to_owned(),
                 value: Some(EngineParameterValueKind::UnsignedInteger(16_777_216)),
             });
-        assert_eq!(
-            target.estimate(&too_long).largest_total_context_tokens,
-            None
-        );
+        assert_eq!(largest_fit(&too_long), None);
     }
 
     #[test]

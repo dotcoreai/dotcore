@@ -1,7 +1,12 @@
+import type {
+  ContextFieldBound,
+  ParameterLaunchRejection,
+} from "@/features/models/runtime/context-answers";
 import { type LocalDeploymentConfigurationValues } from "@/features/models/runtime/local-deployment-configuration";
 import type { MemoryParameterSizes } from "@/features/models/runtime/memory-parameter-sizes";
 import { type PlacementPreview } from "@/gen/dotcore/capacity/v1/placement_preview_pb";
 import { type ExactPlacement } from "@/gen/dotcore/deployment/v1/placement_pb";
+import type { ContextOvercommitConsequence } from "@/gen/dotcore/model/v1/service_pb";
 import { useKeyedRead } from "@/hooks/use-keyed-read";
 
 /**
@@ -30,18 +35,20 @@ export function useResourceEstimate(
   );
 
   return {
+    contextPerRequestBound: read.value?.estimate.contextPerRequestBound,
+    derivedTotalContext: read.value?.estimate.derivedTotalContext,
     error: read.error,
     filledContextPerRequest: read.value?.estimate.filledContextPerRequest,
-    largestContextPerRequest: read.value?.estimate.largestContextPerRequest,
-    largestTotalContext: read.value?.estimate.largestTotalContext,
     launchRejection: read.value?.estimate.launchRejection,
     loadingVisible: read.loadingVisible,
     memoryParameterSizes: read.value?.estimate.memoryParameterSizes,
+    overcommit: read.value?.estimate.overcommit,
     pending: read.pending,
     placement: read.value?.placement,
     placementPreview: read.value?.estimate.placementPreview,
     profileId: read.value?.profileId,
     stale: read.refreshFailed,
+    totalContextBound: read.value?.estimate.totalContextBound,
   };
 }
 
@@ -51,25 +58,30 @@ export type ResourceEstimateLoader = (
 ) => Promise<LocalResourceEstimate>;
 
 /** What the model service estimated for one configuration. */
-export interface LocalResourceEstimate {
+export interface LocalResourceEstimate extends ContextAnswers {
   /** The context per request resolution fills when the configuration leaves it out. */
   filledContextPerRequest?: number;
-  /**
-   * The largest context per request that fits the placement at the configuration's parallel
-   * requests; absent when no largest total context is known.
-   */
-  largestContextPerRequest?: number;
-  /**
-   * The largest total context that fits the placement with the configuration's other values;
-   * absent without a placement, with custom arguments, or when none fits.
-   */
-  largestTotalContext?: number;
-  /** Why a deploy with this configuration would be rejected, for the operator. */
-  launchRejection?: string;
   /** The memory parameters' largest fits on the placement and the values sizing picks. */
   memoryParameterSizes?: MemoryParameterSizes;
   /** The placement's target memory with the configuration added; absent without a placement. */
   placementPreview?: PlacementPreview;
+}
+
+/**
+ * What capacity answers about one configuration's context: each context field's bound, the
+ * derived total, whether the values are overcommitted, and why a launch would reject them.
+ */
+export interface ContextAnswers {
+  /** The context per request's upper bound with the other values, and what sets it. */
+  contextPerRequestBound?: ContextFieldBound;
+  /** The total context the engine derives from the context per request and parallel requests. */
+  derivedTotalContext?: number;
+  /** Why a launch would reject the values; absent when it wouldn't. */
+  launchRejection?: ParameterLaunchRejection;
+  /** What the engine does when requests fill the pool; present only while overcommitted. */
+  overcommit?: ContextOvercommitConsequence;
+  /** The total context's upper bound with the other values, and what sets it. */
+  totalContextBound?: ContextFieldBound;
 }
 
 /** One configuration to estimate, with a key that changes whenever its values do. */
@@ -93,15 +105,10 @@ export interface LocalResourceEstimateValues {
  * previous configuration's last successful estimate, if any, and `placement` names where it was
  * read for.
  */
-export interface ResourceEstimate {
+export interface ResourceEstimate extends ContextAnswers {
   error?: string;
   /** The context per request resolution fills when the configuration leaves it out. */
   filledContextPerRequest?: number;
-  /** The largest context per request that fits the placement at the parallel requests. */
-  largestContextPerRequest?: number;
-  /** The largest total context that fits the placement with the configuration's other values. */
-  largestTotalContext?: number;
-  launchRejection?: string;
   /** Whether pending feedback should show, after the reveal delay and for its minimum time. */
   loadingVisible: boolean;
   memoryParameterSizes?: MemoryParameterSizes;

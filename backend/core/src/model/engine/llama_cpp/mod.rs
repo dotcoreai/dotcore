@@ -14,12 +14,11 @@ mod workload;
 use std::sync::Arc;
 
 use dotcore_artifact::PreparedModelArtifacts;
-use dotcore_catalog::shared_parameters::ContextRule;
 use dotcore_domain::WorkloadArtifactKind;
 use dotcore_proto::dotcore::{
     catalog::v1::{
         EngineRelease, HardwareClass, InferenceRequestKind, Model, ModelArtifactBinding,
-        ModelEngineConfiguration, ModelOptionValues, ParameterValues,
+        ModelEngineConfiguration, ModelOptionValues,
     },
     engine::v1::{EngineKind, ResolvedEngineModelState},
     model::v1::{PortableModelLaunchPlan, ResolvedLocalModelDeploymentSnapshot},
@@ -27,6 +26,7 @@ use dotcore_proto::dotcore::{
 use dotcore_runtime::{ExecutionTarget, LoopbackEndpoint, WorkloadSpec};
 
 use super::{
+    EngineSettings,
     definition::{CustomArgumentConflict, EngineDefinition},
     realization::ResolvedEngineSelection,
 };
@@ -76,17 +76,10 @@ impl EngineDefinition for LlamaCpp {
         declaration::validate_hardware_support(configuration, hardware_classes)
     }
 
-    fn context_rule(&self, configuration: &ModelEngineConfiguration) -> &'static dyn ContextRule {
-        declaration::context_rule(configuration)
-    }
-
-    fn validate_parameter_values(
-        &self,
-        model: &Model,
-        configuration: &ModelEngineConfiguration,
-        values: &ParameterValues,
-    ) -> anyhow::Result<()> {
-        declaration::validate_parameter_values(model, configuration, values)
+    /// A single micro-batch spans the total context while no request can use more than the
+    /// maximum context.
+    fn derived_total_capped_at_maximum_context(&self, settings: EngineSettings<'_>) -> bool {
+        declaration::uses_single_micro_batch(settings)
     }
 
     fn realize_model(
@@ -125,11 +118,11 @@ impl EngineDefinition for LlamaCpp {
         })
     }
 
-    fn enables_host_kv_offload(
+    fn custom_arguments_hold_context_in_host(
         &self,
         snapshot: &ResolvedLocalModelDeploymentSnapshot,
-    ) -> anyhow::Result<bool> {
-        Ok(plan::enables_host_kv_offload(snapshot))
+    ) -> bool {
+        plan::custom_arguments_keep_kv_in_host(snapshot)
     }
 
     fn artifact_kinds(&self) -> &'static [WorkloadArtifactKind] {

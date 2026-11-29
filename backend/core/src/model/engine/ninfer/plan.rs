@@ -144,7 +144,7 @@ pub(crate) fn translate(
         "--host-cache-capacity",
         &format!(
             "{}MiB",
-            parameter(snapshot, &fixed.host_context_mib_parameter_id)?
+            parameter(snapshot, &host_cache_parameter_id(snapshot)?)?
         ),
         // ninfer holds a startup headroom out of the memory it plans against, even for an explicit
         // context pool. Dotcore's sizing estimate and fit already keep the memory margin, so a
@@ -181,15 +181,15 @@ pub(crate) fn translate(
     })
 }
 
-/// Reports whether the resolved snapshot pins host memory for context storage. A zero budget disables it.
-pub(crate) fn enables_host_kv_offload(
+/// The host cache parameter the snapshot's retained context behavior names.
+fn host_cache_parameter_id(
     snapshot: &ResolvedLocalModelDeploymentSnapshot,
-) -> Result<bool, NinferPlanError> {
-    let fixed = resolved_state(snapshot)?
-        .fixed_settings
-        .as_ref()
-        .ok_or(NinferPlanError::NoFixedSettings)?;
-    Ok(parameter(snapshot, &fixed.host_context_mib_parameter_id)? > 0)
+) -> Result<String, NinferPlanError> {
+    crate::model::engine::snapshot_context_behavior(snapshot)
+        .map_err(NinferPlanError::ContextBehavior)?
+        .host_cache_parameter_id()
+        .map(str::to_owned)
+        .ok_or(NinferPlanError::NoHostCache)
 }
 
 /// Validates that a retained plan is canonical for its versioned resolved state.
@@ -425,6 +425,12 @@ pub(crate) enum NinferPlanError {
     #[error("ninfer launch plan has no fixed settings")]
     NoFixedSettings,
 
+    #[error("ninfer launch plan's context behavior can't be read: {0}")]
+    ContextBehavior(#[source] dotcore_catalog::context_behavior::ContextBehaviorError),
+
+    #[error("ninfer launch plan's context behavior names no host cache")]
+    NoHostCache,
+
     #[error("ninfer launch plan has no model artifact")]
     NoModelArtifact,
 
@@ -642,7 +648,6 @@ mod tests {
                 "  spaced $(value)  ",
             ]
         );
-        assert!(!enables_host_kv_offload(&local).expect("zero host context"));
         validate_snapshot(&local).expect("canonical overridden plan");
     }
 
@@ -686,13 +691,6 @@ mod tests {
             context_capacity_bytes(&fixed, 32_768, 4, false),
             Err(NinferPlanError::InvalidResolvedState)
         ));
-    }
-
-    #[test]
-    fn host_kv_offload_follows_the_host_context_parameter() {
-        let local = local("qwen3-8-27b", local_model_snapshot("qwen3-8-27b"));
-
-        assert!(enables_host_kv_offload(&local).expect("default host context"));
     }
 
     #[test]

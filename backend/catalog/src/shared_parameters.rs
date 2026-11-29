@@ -4,7 +4,7 @@
 //! The catalog owns their ids and their fixed shape and visibility, so controllers, adapters and
 //! the console name and place them the same way on every engine, while each release sets its own
 //! ranges, default values and descriptions. It also derives the context values a deployment
-//! leaves out, by each engine's rule for how they relate.
+//! leaves out, by the engine release's context behavior.
 
 use dotcore_proto::dotcore::catalog::v1::{
     EngineParameterSchema, Model, ModelEngineConfiguration, ParameterDefinition, ParameterValue,
@@ -12,9 +12,9 @@ use dotcore_proto::dotcore::catalog::v1::{
     parameter_value::Value,
 };
 
-use crate::typed_parameters::is_declared_visibility;
+use crate::{context_behavior::ContextBehavior, typed_parameters::is_declared_visibility};
 
-/// Id of the total context: the KV pool an engine holds at start, shared by active requests.
+/// Id of the total context: the context pool an engine holds at start for its requests.
 pub const TOTAL_CONTEXT_PARAMETER_ID: &str = "total-context";
 
 /// Id of the context per request: the largest context one request may use.
@@ -46,17 +46,16 @@ pub fn maximum_context_tokens(model: &Model, configuration: &ModelEngineConfigur
         })
 }
 
-/// Context values resolution derives for values that leave them out, by the engine's `rule`, in
-/// shared parameter order. With neither context value, the context per request starts at its
-/// engine default capped by the maximum context. A total context left out follows the context per
-/// request and the parallel requests; a context per request left out beside a total context is
-/// filled from it. Nothing is derived for a context value the schema doesn't declare or the values
-/// already supply.
+/// Context values resolution derives for values that leave them out, by the engine release's
+/// context `behavior`, in shared parameter order. With neither context value, the context per
+/// request starts at its engine default capped by the maximum context. A total context left out is
+/// the derived total; a context per request left out beside a total context is filled from it.
+/// Nothing is derived for a context value the schema doesn't declare or the values already supply.
 pub fn derived_context_values(
     schema: &EngineParameterSchema,
     values: &ParameterValues,
     maximum_context_tokens: u32,
-    rule: &dyn ContextRule,
+    behavior: &ContextBehavior,
 ) -> Vec<ParameterValue> {
     let declared = |parameter_id: &str| {
         schema
@@ -79,7 +78,7 @@ pub fn derived_context_values(
             if declared(CONTEXT_PER_REQUEST_PARAMETER_ID) {
                 derived.push(unsigned_parameter(
                     CONTEXT_PER_REQUEST_PARAMETER_ID,
-                    rule.filled_context_per_request(total_context, parallel_requests, maximum),
+                    behavior.filled_context_per_request(total_context, parallel_requests, maximum),
                 ));
             }
         }
@@ -101,45 +100,13 @@ pub fn derived_context_values(
             if declared(TOTAL_CONTEXT_PARAMETER_ID) {
                 derived.push(unsigned_parameter(
                     TOTAL_CONTEXT_PARAMETER_ID,
-                    rule.derived_total_context(context_per_request, parallel_requests, maximum),
+                    behavior.derived_total(context_per_request, parallel_requests, maximum),
                 ));
             }
         }
     }
     derived
 }
-
-/// How one engine relates its total context to its context per request and parallel requests.
-/// The provided methods are the shared rule, for engines whose requests share one total context;
-/// an engine overrides the part its launch relates differently.
-pub trait ContextRule: Sync {
-    /// Context per request filled from a supplied total context: the smaller of the total context
-    /// and the maximum context.
-    fn filled_context_per_request(
-        &self,
-        total_context: u64,
-        _parallel_requests: u64,
-        maximum_context_tokens: u64,
-    ) -> u64 {
-        total_context.min(maximum_context_tokens)
-    }
-
-    /// Total context derived from a context per request: room for every parallel request to use
-    /// that context at once.
-    fn derived_total_context(
-        &self,
-        context_per_request: u64,
-        parallel_requests: u64,
-        _maximum_context_tokens: u64,
-    ) -> u64 {
-        context_per_request.saturating_mul(parallel_requests)
-    }
-}
-
-/// The shared context rule, for engines whose requests share one total context.
-pub struct SharedContextRule;
-
-impl ContextRule for SharedContextRule {}
 
 /// Whether resolution applies the parameter's engine default rather than the default merge. The
 /// context per request's applies only when neither context value is given, so it never takes the
@@ -456,6 +423,7 @@ mod tests {
             schema_id: "fixture-other".to_owned(),
             parameters: vec![definition("memory-bytes", "Memory", "bytes", 1, None)],
             parameter_groups: Vec::new(),
+            context_behavior: None,
         };
 
         assert_eq!(
@@ -534,7 +502,7 @@ mod tests {
                 &schema,
                 &values(&[(TOTAL_CONTEXT_PARAMETER_ID, total_context)]),
                 maximum,
-                &SharedContextRule,
+                &shared_behavior(),
             )
         };
 
@@ -563,7 +531,7 @@ mod tests {
                     (PARALLEL_REQUESTS_PARAMETER_ID, 3),
                 ]),
                 262_144,
-                &SharedContextRule,
+                &shared_behavior(),
             ),
             [unsigned_parameter(TOTAL_CONTEXT_PARAMETER_ID, 49_152)]
         );
@@ -573,7 +541,7 @@ mod tests {
                 &schema,
                 &values(&[(CONTEXT_PER_REQUEST_PARAMETER_ID, 16_384)]),
                 262_144,
-                &SharedContextRule,
+                &shared_behavior(),
             ),
             [unsigned_parameter(TOTAL_CONTEXT_PARAMETER_ID, 65_536)]
         );
@@ -588,7 +556,7 @@ mod tests {
                 &schema,
                 &values(&[(PARALLEL_REQUESTS_PARAMETER_ID, 2)]),
                 maximum,
-                &SharedContextRule,
+                &shared_behavior(),
             )
         };
 
@@ -609,17 +577,7 @@ mod tests {
     }
 
     #[test]
-    fn an_engine_rule_takes_the_place_of_the_shared_fill_and_total() {
-        struct Split;
-        impl ContextRule for Split {
-            fn filled_context_per_request(&self, total: u64, parallel: u64, maximum: u64) -> u64 {
-                (total / parallel).min(maximum)
-            }
-
-            fn derived_total_context(&self, per_request: u64, parallel: u64, maximum: u64) -> u64 {
-                per_request.saturating_mul(parallel).min(maximum)
-            }
-        }
+    fn the_context_behavior_takes_the_place_of_the_shared_fill_and_total() {
         let schema = shared_schema();
 
         assert_eq!(
@@ -630,7 +588,7 @@ mod tests {
                     (PARALLEL_REQUESTS_PARAMETER_ID, 4),
                 ]),
                 262_144,
-                &Split,
+                &ContextBehavior::request_shares(),
             ),
             [unsigned_parameter(CONTEXT_PER_REQUEST_PARAMETER_ID, 16_384)]
         );
@@ -639,7 +597,7 @@ mod tests {
                 &schema,
                 &values(&[(PARALLEL_REQUESTS_PARAMETER_ID, 4)]),
                 65_536,
-                &Split,
+                &shared_behavior().with_derived_total_capped_at_maximum(),
             ),
             [
                 unsigned_parameter(CONTEXT_PER_REQUEST_PARAMETER_ID, 32_768),
@@ -655,6 +613,7 @@ mod tests {
             schema_id: "fixture-other".to_owned(),
             parameters: vec![definition("memory-bytes", "Memory", "bytes", 1, None)],
             parameter_groups: Vec::new(),
+            context_behavior: None,
         };
 
         assert_eq!(
@@ -665,7 +624,7 @@ mod tests {
                     (CONTEXT_PER_REQUEST_PARAMETER_ID, 8192),
                 ]),
                 262_144,
-                &SharedContextRule,
+                &shared_behavior(),
             ),
             []
         );
@@ -674,7 +633,7 @@ mod tests {
                 &undeclared,
                 &values(&[(TOTAL_CONTEXT_PARAMETER_ID, 32_768)]),
                 262_144,
-                &SharedContextRule,
+                &shared_behavior(),
             ),
             []
         );
@@ -683,7 +642,7 @@ mod tests {
                 &undeclared,
                 &ParameterValues::default(),
                 262_144,
-                &SharedContextRule,
+                &shared_behavior(),
             ),
             []
         );
@@ -716,6 +675,10 @@ mod tests {
 
     /// Edits one shared parameter definition away from its fixed shape.
     type ShapeChange = fn(&mut ParameterDefinition);
+
+    fn shared_behavior() -> ContextBehavior {
+        ContextBehavior::shared_unused()
+    }
 
     fn messages(schema: &EngineParameterSchema) -> Vec<String> {
         validate_shared_parameters(schema)
@@ -751,6 +714,7 @@ mod tests {
                 ),
             ],
             parameter_groups: Vec::new(),
+            context_behavior: None,
         }
     }
 
@@ -762,6 +726,7 @@ mod tests {
         default_value: Option<u64>,
     ) -> ParameterDefinition {
         ParameterDefinition {
+            summary: "Summary.".into(),
             parameter_id: parameter_id.to_owned(),
             display_name: display_name.to_owned(),
             parameter_type: Some(ParameterType::UnsignedInteger(

@@ -78,13 +78,13 @@ fn declared_machines_get_exact_ranked_recommendations_per_use_case_and_occupancy
             machines: &["s8"],
             occupancy: Occupancy::Idle,
             use_case: Coding,
-            rows: vec![("small/q4", 32_768, vec![("s8", FitsNow, None, 59_671)])],
+            rows: vec![("small/q4", 32_768, vec![("s8", FitsNow, None, 59_392)])],
         },
         Case {
             machines: &["s8"],
             occupancy: Occupancy::Idle,
             use_case: ChatAssistant,
-            rows: vec![("small/q4", 32_768, vec![("s8", FitsNow, None, 59_671)])],
+            rows: vec![("small/q4", 32_768, vec![("s8", FitsNow, None, 59_392)])],
         },
         // 32 GiB GPU of the model the GPU-model class names: its only configuration comes first.
         Case {
@@ -108,20 +108,20 @@ fn declared_machines_get_exact_ranked_recommendations_per_use_case_and_occupancy
             ],
         },
         // The running model is deployed and a second one needs its memory freed; it starts from
-        // the context per request times the parallel requests without room for a largest fit.
+        // the derived total without room for a largest fit.
         Case {
             machines: &["x32"],
             occupancy: Occupancy::Running("big", "q4"),
             use_case: Coding,
             rows: vec![
-                ("x-only/x", 32_768, vec![("x32", FitsNow, None, 102_024)]),
+                ("x-only/x", 32_768, vec![("x32", FitsNow, None, 101_376)]),
                 (
                     "big/q4",
                     32_768,
                     vec![("x32", NeedsMemoryFreed, Some("big-q4"), 131_072)],
                 ),
-                ("mid/q4", 32_768, vec![("x32", FitsNow, None, 82_024)]),
-                ("small/q4", 32_768, vec![("x32", FitsNow, None, 122_024)]),
+                ("mid/q4", 32_768, vec![("x32", FitsNow, None, 81_920)]),
+                ("small/q4", 32_768, vec![("x32", FitsNow, None, 121_856)]),
             ],
         },
         Case {
@@ -129,8 +129,8 @@ fn declared_machines_get_exact_ranked_recommendations_per_use_case_and_occupancy
             occupancy: Occupancy::Running("big", "q4"),
             use_case: ChatAssistant,
             rows: vec![
-                ("mid/q4", 32_768, vec![("x32", FitsNow, None, 82_024)]),
-                ("small/q4", 32_768, vec![("x32", FitsNow, None, 122_024)]),
+                ("mid/q4", 32_768, vec![("x32", FitsNow, None, 81_920)]),
+                ("small/q4", 32_768, vec![("x32", FitsNow, None, 121_856)]),
             ],
         },
         // Macs: entry minimums on system memory separate 16, 32 and 64 GiB.
@@ -138,13 +138,13 @@ fn declared_machines_get_exact_ranked_recommendations_per_use_case_and_occupancy
             machines: &["mac16"],
             occupancy: Occupancy::Idle,
             use_case: Coding,
-            rows: vec![("small/q4", 32_768, vec![("mac16", FitsNow, None, 87_374)])],
+            rows: vec![("small/q4", 32_768, vec![("mac16", FitsNow, None, 87_040)])],
         },
         Case {
             machines: &["mac16"],
             occupancy: Occupancy::Idle,
             use_case: ChatAssistant,
-            rows: vec![("small/q4", 32_768, vec![("mac16", FitsNow, None, 87_374)])],
+            rows: vec![("small/q4", 32_768, vec![("mac16", FitsNow, None, 87_040)])],
         },
         Case {
             machines: &["mac32"],
@@ -297,8 +297,7 @@ fn declared_machines_get_exact_ranked_recommendations_per_use_case_and_occupancy
             rows: vec![],
         },
         // A machine that stopped reporting keeps the rows its last reported hardware holds, each
-        // unreachable and starting from the context per request times the parallel requests, since
-        // what is free there is unknown.
+        // unreachable and starting from the derived total, since what is free there is unknown.
         Case {
             machines: &["x32"],
             occupancy: Occupancy::Stale,
@@ -430,12 +429,12 @@ fn every_use_case_asked_gets_its_own_list_in_the_order_asked() {
             owned(vec![(
                 "small/q4",
                 32_768,
-                vec![("s8", FitsNow, None, 59_671)]
+                vec![("s8", FitsNow, None, 59_392)]
             )]),
             owned(vec![(
                 "small/q4",
                 32_768,
-                vec![("s8", FitsNow, None, 59_671)]
+                vec![("s8", FitsNow, None, 59_392)]
             )]),
         ]
     );
@@ -502,7 +501,7 @@ useCases:
             owned(vec![(
                 "mid/q4",
                 131_072,
-                vec![("x32", FitsNow, None, 274_792)]
+                vec![("x32", FitsNow, None, 274_432)]
             )]),
             owned(vec![(
                 "mid/q4",
@@ -522,13 +521,13 @@ useCases:
                 (
                     "mid/q4",
                     131_072,
-                    vec![("x32", NeedsMemoryFreed, None, 82_024)]
+                    vec![("x32", NeedsMemoryFreed, None, 81_920)]
                 ),
             ]),
             owned(vec![(
                 "mid/q4",
                 32_768,
-                vec![("x32", FitsNow, None, 82_024)]
+                vec![("x32", FitsNow, None, 81_920)]
             )]),
         ]
     );
@@ -570,7 +569,7 @@ fn can_start_now_keeps_deployed_and_fitting_targets_with_deployed_rows_first() {
                     32_768,
                     vec![
                         ("mac64", FitsNow, None, 131_072),
-                        ("x32", FitsNow, None, 82_024),
+                        ("x32", FitsNow, None, 81_920),
                     ],
                 ),
                 (
@@ -702,7 +701,7 @@ useCases:
             owned(vec![(
                 "mid/q4",
                 262_144,
-                vec![("x32", FitsNow, None, 274_792)]
+                vec![("x32", FitsNow, None, 274_432)]
             )]),
             owned(vec![(
                 "mid/q4",
@@ -719,7 +718,7 @@ useCases:
         owned(vec![(
             "mid/q4",
             262_144,
-            vec![("x32", NeedsMemoryFreed, Some("mid-q4"), 182_024)],
+            vec![("x32", NeedsMemoryFreed, Some("mid-q4"), 181_248)],
         )]),
         owned(vec![(
             "mid/q4",
@@ -746,7 +745,7 @@ useCases:
         .flat_map(|row| &row.targets)
         .map(|target| target.starting_context_tokens_per_request)
         .collect::<Vec<_>>(),
-        [Some(182_024), None]
+        [Some(181_248), None]
     );
 }
 
@@ -1276,11 +1275,15 @@ engineKind: "ENGINE_KIND_LLAMA_CPP"
 version: "1"
 parameterSchema:
   schemaId: "llama-v2"
+  contextBehavior:
+    shared:
+      aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_UNUSED"
+      whenFull: "CONTEXT_POOL_FULL_ACTIVE_REQUESTS_FAIL"
   parameters:
-    - { parameterId: "total-context", displayName: "Total context", visibility: "PARAMETER_VISIBILITY_BASIC", unsignedInteger: { minimum: "512", maximum: "16777216", unit: "tokens" } }
-    - { parameterId: "context-per-request", displayName: "Context per request", visibility: "PARAMETER_VISIBILITY_BASIC", unsignedInteger: { minimum: "512", maximum: "16777216", unit: "tokens", defaultValue: "32768" } }
-    - { parameterId: "parallel-requests", displayName: "Parallel requests", visibility: "PARAMETER_VISIBILITY_BASIC", unsignedInteger: { minimum: "1", maximum: "64", unit: "requests", defaultValue: "4" } }
-    - { parameterId: "prompt-cache-memory-mib", displayName: "Prompt cache memory", visibility: "PARAMETER_VISIBILITY_HIDDEN", unsignedInteger: { minimum: "0", maximum: "65536", unit: "MiB" } }
+    - { parameterId: "total-context", displayName: "Total context", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_BASIC", unsignedInteger: { minimum: "512", maximum: "16777216", unit: "tokens" } }
+    - { parameterId: "context-per-request", displayName: "Context per request", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_BASIC", unsignedInteger: { minimum: "512", maximum: "16777216", unit: "tokens", defaultValue: "32768" } }
+    - { parameterId: "parallel-requests", displayName: "Parallel requests", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_BASIC", unsignedInteger: { minimum: "1", maximum: "64", unit: "requests", defaultValue: "4" } }
+    - { parameterId: "prompt-cache-memory-mib", displayName: "Prompt cache memory", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_HIDDEN", unsignedInteger: { minimum: "0", maximum: "65536", unit: "MiB" } }
 artifacts:
   - artifactId: "linux-amd64"
     oci:

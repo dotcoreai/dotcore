@@ -11,16 +11,19 @@ options:
     vision: {}
     visibility: "PARAMETER_VISIBILITY_BASIC"
     description: "Lets requests include images. Loads the vision projector next to the model, which uses more memory."
+    summary: "Accept images in requests."
   - optionId: "mtp"
     displayName: "MTP"
     speculativeDecoding: { method: "SPECULATIVE_DECODING_METHOD_MTP" }
     visibility: "PARAMETER_VISIBILITY_ADVANCED"
     description: "Drafts several tokens ahead and has the model check them together, which makes generation faster. Loads the extra prediction layers, which use more memory."
+    summary: "Generates faster by drafting tokens ahead, using more memory."
   - optionId: "kv-cache"
     displayName: "KV cache precision"
     kvCachePrecision: {}
     visibility: "PARAMETER_VISIBILITY_ADVANCED"
     description: "Precision of the stored request tokens. A lower precision shrinks the memory each token takes, so more context fits, at a small cost in answer quality."
+    summary: "Lower precision fits more context, at a small quality cost."
 artifacts:
   - artifactId: "q3-xl"
     weightQuantization: "Q3_K_XL"
@@ -129,7 +132,7 @@ configurations:
         # baseAccelBytes values exclude it: each is the 4-slot measurement minus 4 x slotStateBytes.
         slotStateBytes: 156893184
         # With MTP, llama.cpp keeps one state per slot and replays the pending tokens, the draft tokens
-        # plus one (`src/llama-memory-recurrent.cpp`, b12774): per pending token, 48 linear-attention
+        # plus one: per pending token, 48 linear-attention
         # layers x (conv 10240 + key 2048 + value 6144 + gate and beta 2 x 48) f32 values.
         replayBytesPerPendingToken: 3557376
       estimates:
@@ -367,7 +370,6 @@ configurations:
           kvCacheMemoryBytesParameterId: "kv-cache-memory-bytes"
           maximumBatchedTokensParameterId: "maximum-batched-tokens"
           maximumCudaGraphCaptureSizeParameterId: "maximum-cudagraph-capture-size"
-          kvOffloadingSizeGibParameterId: "kv-offloading-size-gib"
           kvOffloadingBackend: "VLLM_KV_OFFLOADING_BACKEND_NATIVE"
           containerPort: 15000
           readinessPolicy:
@@ -478,7 +480,6 @@ configurations:
           kvCacheDataType: "NINFER_KV_CACHE_DATA_TYPE_FP8"
           pendingTimeoutMilliseconds: 120000
           preserveThinking: true
-          hostContextMibParameterId: "host-context-mib"
           # Device context pool record sizes, read from the engine's startup log at this
           # configuration: one request state (also the pool's block size), and one token of
           # history in the KV cache and in the MTP draft cache.

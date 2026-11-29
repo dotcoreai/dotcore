@@ -32,6 +32,8 @@ import type { ParameterValue } from "@/gen/dotcore/catalog/v1/parameter_pb";
 import { MemoryFit } from "@/gen/dotcore/deployment/v1/memory_fit_pb";
 import { ExactPlacementSchema } from "@/gen/dotcore/deployment/v1/placement_pb";
 import {
+  ContextBoundReason,
+  LaunchRejectionReason,
   ListModelProfileCompatibilityResponseSchema,
   ModelProfileSizingSchema,
 } from "@/gen/dotcore/model/v1/service_pb";
@@ -43,7 +45,7 @@ import {
 } from "@/gen/dotcore/site/v1/service_pb";
 import { productionTiming, setTiming } from "@/lib/timing";
 import { useFakeTimersWithWaits } from "@/test/fake-timers";
-import { readFieldHelpFacts } from "@/test/field-help";
+import { fieldError } from "@/test/field-message";
 import { setupUser } from "@/test/user";
 
 import { ModelDeployDialog } from "./model-deploy-dialog";
@@ -115,22 +117,30 @@ describe("ModelDeployDialog scenario prefill", () => {
     },
   );
 
-  it("shows why a deploy would be rejected, keeps the estimate and blocks until fixed", async () => {
+  it("shows why a deploy would be rejected on the field that fixes it, keeps the estimate and blocks until fixed", async () => {
     const user = setupUser();
     const onSubmit = vi.fn<ComponentProps<typeof ModelDeployDialog>["onSubmit"]>();
-    const reason = "total context is above what 4 parallel requests use";
     const placementPreview = dedicatedPreview({ accelerator: 8n * gib });
-    const onEstimate = vi.fn<ResourceEstimateLoader>(({ configuration }) =>
-      Promise.resolve({
+    // The rejection names the total context, though the context per request changed.
+    const onEstimate = vi.fn<ResourceEstimateLoader>(({ configuration }) => {
+      const values = configuration.engineParameterValues?.values ?? [];
+      const total = values.find(({ parameterId }) => parameterId === "total-context")?.value;
+      const rejected = values.some(
+        ({ parameterId, value }) => parameterId === "context-per-request" && value.value === 32768n,
+      );
+      return Promise.resolve({
         placementPreview,
-        launchRejection: configuration.engineParameterValues?.values.some(
-          ({ parameterId, value }) =>
-            parameterId === "context-per-request" && value.value === 32768n,
-        )
-          ? reason
-          : undefined,
-      }),
-    );
+        launchRejection:
+          rejected && total?.case === "unsignedInteger"
+            ? {
+                limit: 98304,
+                parameterId: "total-context",
+                reason: LaunchRejectionReason.ABOVE_DERIVED_TOTAL,
+                value: Number(total.value),
+              }
+            : undefined,
+      });
+    });
     renderDialog({
       initialProfileId: "ninfer-nvfp4",
       listProfileCompatibility: scenarioLoader({}, [
@@ -146,20 +156,66 @@ describe("ModelDeployDialog scenario prefill", () => {
     const perRequest = screen.getByRole("textbox", { name: /Context per request/ });
     await user.clear(perRequest);
     await user.type(perRequest, "32768");
-    const message = "Total context is above what 4 parallel requests use.";
-    expect(await screen.findByText(message)).toBeVisible();
+    const message =
+      /^Total context \(.+\) is above 96k, the most the engine accepts with these values\. Lower it to 96k or less\.$/;
+    const totalField = screen
+      .getByRole("textbox", { name: /Total context/ })
+      .closest("[data-slot=field]");
+    await waitFor(() =>
+      expect(within(totalField as HTMLElement).getByRole("alert")).toHaveTextContent(message),
+    );
+    expect(
+      within(totalField as HTMLElement).getByRole("button", { name: /^Too large: / }),
+    ).toBeVisible();
     expect(screen.queryByText(/Estimate unavailable/)).not.toBeInTheDocument();
 
+    // Next stays enabled, stays on the step and focuses the field the rejection names.
     await user.click(screen.getByRole("button", { name: "Next" }));
     expect(screen.getByText("Step 2 of 3 — Context")).toBeVisible();
-    expect(screen.getByRole("textbox", { name: /Context per request/ })).toHaveFocus();
+    await waitFor(() =>
+      expect(screen.getByRole("textbox", { name: /Total context/ })).toHaveFocus(),
+    );
+    expect(await screen.findByRole("dialog", { name: /^Too large: / })).toHaveTextContent(message);
 
     await user.clear(perRequest);
     await user.type(perRequest, "65536");
-    await waitFor(() => expect(screen.queryByText(message)).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
     await user.click(screen.getByRole("button", { name: "Next" }));
     await user.click(await screen.findByRole("button", { name: "Deploy" }));
     await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+  });
+
+  it("shows a rejection no shown field fixes at the top of the review step, and blocks Deploy", async () => {
+    const user = setupUser();
+    const onSubmit = vi.fn<ComponentProps<typeof ModelDeployDialog>["onSubmit"]>();
+    renderDialog({
+      initialProfileId: "ninfer-nvfp4",
+      listProfileCompatibility: scenarioLoader({}, [
+        targetCompatibility(poolPlacement, { "ninfer-nvfp4": {} }),
+      ]),
+      onEstimate: () =>
+        Promise.resolve({
+          launchRejection: {
+            limit: 128,
+            parameterId: "hidden-step",
+            reason: LaunchRejectionReason.NOT_STEP_MULTIPLE,
+            value: 1000,
+          },
+        }),
+      onSubmit,
+      scenario,
+    });
+
+    await screen.findByRole("radio", { name: /NVFP4 ninfer/ });
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    expect(screen.getByText("Step 3 of 3 — Review & deploy")).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "hidden-step (1,000) must be a multiple of 128 at this size. Use 896 or 1,024.",
+    );
+    await user.click(screen.getByRole("button", { name: "Deploy" }));
+    expect(screen.getByText("Step 3 of 3 — Review & deploy")).toBeVisible();
+    expect(onSubmit).not.toHaveBeenCalled();
   });
 
   it("starts the Runs on chip at the catalog's machine", async () => {
@@ -401,6 +457,12 @@ describe("ModelDeployDialog scenario prefill", () => {
     expect(profileRows()).toEqual(["NVFP4 text"]);
     const memory = screen.getByRole("radiogroup", { name: "Memory" });
     expect(within(memory).getByRole("radio", { name: "Free now" })).toBeChecked();
+    // The switch sits in the profile table's toolbar.
+    expect(
+      within(screen.getByRole("region", { name: "Profile" })).getByRole("radiogroup", {
+        name: "Memory",
+      }),
+    ).toBe(memory);
 
     await user.click(within(memory).getByRole("radio", { name: "Total" }));
     await waitFor(() => expect(profilesFooter()).toBe("2 of 4 profiles"));
@@ -594,16 +656,12 @@ describe("ModelDeployDialog largest fitting total context", () => {
     await pickTarget(user, /^node \/ NVIDIA GeForce RTX 5090/);
     await user.click(screen.getByRole("button", { name: "Next" }));
     expect(screen.getByText("Step 2 of 5 — Context")).toBeVisible();
-    const hint = "Up to 124k on node / NVIDIA GeForce RTX 5090";
-    expect(await readFieldHelpFacts("Total context")).toContain(hint);
+    expect(limitChip("Total context")).toBe("124k");
 
     await user.click(screen.getByRole("button", { name: /Model & machine/ }));
     await pickTarget(user, /^Worker \/ NVIDIA GB10/);
     await user.click(screen.getByRole("button", { name: "Next" }));
-    expect(await readFieldHelpFacts("Total context")).toContain(
-      "Up to 400k on Worker / NVIDIA GB10",
-    );
-    expect(await readFieldHelpFacts("Total context")).not.toContain(hint);
+    expect(limitChip("Total context")).toBe("400k");
   });
 });
 
@@ -619,7 +677,7 @@ describe("ModelDeployDialog largest fit under a new scenario", () => {
                 requested?.contextTokensPerRequest === 16384
                   ? { largestTotalContextTokens: 98304, startingTotalContextTokens: 98304 }
                   : {
-                      largestContextTokensPerRequest: 32768,
+                      allAtOnceContextTokensPerRequest: 32768,
                       largestTotalContextTokens: 126976,
                       startingTotalContextTokens: 126976,
                     },
@@ -635,7 +693,7 @@ describe("ModelDeployDialog largest fit under a new scenario", () => {
     // The opening scenario's read fits 32k per request at its 8 parallel requests.
     await waitFor(() => expect(fitsCell("NVFP4 ninfer")).toBe("32k8 parallel requests"));
     await user.click(screen.getByRole("button", { name: "Next" }));
-    expect((await readFieldHelpFacts("Total context")).join("\n")).toMatch(/^Up to 124k on /m);
+    expect(limitChip("Total context")).toBe("124k");
 
     const perRequest = screen.getByRole("textbox", { name: "Context per request" });
     await user.clear(perRequest);
@@ -647,9 +705,7 @@ describe("ModelDeployDialog largest fit under a new scenario", () => {
         totalContextTokens: 524288,
       }),
     );
-    await waitFor(async () =>
-      expect((await readFieldHelpFacts("Total context")).join("\n")).toMatch(/^Up to 96k on /m),
-    );
+    await waitFor(() => expect(limitChip("Total context")).toBe("96k"));
 
     // The table answers the opening scenario, so the edit leaves its column alone.
     await user.click(screen.getByRole("button", { name: "Back" }));
@@ -692,53 +748,45 @@ describe("ModelDeployDialog shared context", () => {
   it.each([
     {
       case: "a fit above parallel requests × the maximum",
-      chip: "1.9M",
-      hint: "Up to 1.9M on node / NVIDIA GeForce RTX 5090",
+      chips: ["8k", "32k", "64k", "128k", "256k", "1M", "1.9M"],
       largest: 1_999_872,
       starting: 1_999_872,
       total: 1999872n,
     },
     {
       case: "no fit",
-      chip: undefined,
-      hint: undefined,
+      chips: ["8k", "32k", "64k", "128k", "256k"],
       largest: undefined,
       starting: 131072,
       total: 131072n,
     },
-  ])(
-    "starts total context at $total with $case",
-    async ({ chip, hint, largest, starting, total }) => {
-      const user = setupUser();
-      const onSubmit = vi.fn<ComponentProps<typeof ModelDeployDialog>["onSubmit"]>();
-      renderDialog({
-        initialProfileId: "q4-xl",
-        listProfileCompatibility: scenarioLoader({}, [
-          targetCompatibility(poolPlacement, {
-            "q4-xl": {
-              largestTotalContextTokens: largest,
-              startingTotalContextTokens: starting,
-            },
-          }),
-        ]),
-        onSubmit,
-      });
+  ])("starts total context at $total with $case", async ({ chips, largest, starting, total }) => {
+    const user = setupUser();
+    const onSubmit = vi.fn<ComponentProps<typeof ModelDeployDialog>["onSubmit"]>();
+    renderDialog({
+      initialProfileId: "q4-xl",
+      listProfileCompatibility: scenarioLoader({}, [
+        targetCompatibility(poolPlacement, {
+          "q4-xl": {
+            largestTotalContextTokens: largest,
+            startingTotalContextTokens: starting,
+          },
+        }),
+      ]),
+      onSubmit,
+    });
 
-      await screen.findByRole("button", { name: "Runs on filter: this site" });
-      await user.click(screen.getByRole("button", { name: "Next" }));
-      // Only a largest fit is hinted and offered as the last chip.
-      expect(
-        (await readFieldHelpFacts("Total context")).find((fact) => /^Up to .* on /.test(fact)),
-      ).toBe(hint);
-      expect(screen.queryByRole("button", { name: /, largest fit$/ })?.textContent).toBe(chip);
-      await user.click(screen.getByRole("button", { name: "Next" }));
-      await user.click(screen.getByRole("button", { name: "Deploy" }));
+    await screen.findByRole("button", { name: "Runs on filter: this site" });
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    // Only a largest fit bounds the total.
+    expect(chipLabels("Total context")).toEqual(chips);
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    await user.click(screen.getByRole("button", { name: "Deploy" }));
 
-      await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
-      const submitted = pairs(onSubmit.mock.calls[0][0].configuration.engineParameterValues.values);
-      expect(submitted.find(([id]) => id === "total-context")).toEqual(["total-context", total]);
-    },
-  );
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+    const submitted = pairs(onSubmit.mock.calls[0][0].configuration.engineParameterValues.values);
+    expect(submitted.find(([id]) => id === "total-context")).toEqual(["total-context", total]);
+  });
 
   it("starts total context at the engine default per request times the parallel requests when the read fails", async () => {
     const user = setupUser();
@@ -766,7 +814,7 @@ describe("ModelDeployDialog shared context", () => {
             [
               targetCompatibility(poolPlacement, {
                 "q4-xl": {
-                  largestContextTokensPerRequest: 24576,
+                  allAtOnceContextTokensPerRequest: 24576,
                   largestTotalContextTokens: 98304,
                   startingContextTokensPerRequest: 98304,
                   startingTotalContextTokens: 98304,
@@ -796,8 +844,7 @@ describe("ModelDeployDialog shared context", () => {
       expect(screen.getByRole("textbox", { name: "Context per request" })).toHaveValue("96k"),
     );
     expect(screen.getByRole("textbox", { name: "Total context" })).toHaveValue("96k");
-    expect(largestFitChip("24k")).toBeVisible();
-    expect(largestFitChip("96k")).toBeVisible();
+    expect(limitChip("Total context")).toBe("96k");
     await user.click(screen.getByRole("button", { name: "Next" }));
     await user.click(screen.getByRole("button", { name: "Deploy" }));
 
@@ -809,6 +856,48 @@ describe("ModelDeployDialog shared context", () => {
       ["total-context", 98304n],
     ]);
   });
+
+  it.each([
+    { case: "above the last largest fit", largest: 196608, shown: "192k" },
+    { case: "below the last largest fit", largest: 1048576, shown: "256k" },
+  ])(
+    "keeps a following total at the same value while its read is pending and after, $case",
+    async ({ largest, shown }) => {
+      const user = setupUser();
+      const rule = ruleLoader(largest);
+      const release: (() => void)[] = [];
+      // The read of the 64k context per request waits until released.
+      const listProfileCompatibility = vi.fn((modelId: string, requested?: SizingScenario) => {
+        const response = rule(modelId, requested);
+        return requested?.contextTokensPerRequest === 65536
+          ? response.then(
+              (value) => new Promise<typeof value>((resolve) => release.push(() => resolve(value))),
+            )
+          : response;
+      });
+      renderDialog({ initialProfileId: "q4-xl", listProfileCompatibility });
+
+      await screen.findByRole("button", { name: "Runs on filter: this site" });
+      await user.click(screen.getByRole("button", { name: "Next" }));
+      const total = screen.getByRole("textbox", { name: "Total context" });
+      await waitFor(() => expect(total).toHaveValue("128k"));
+
+      await user.click(
+        within(screen.getByRole("group", { name: "Context per request presets" })).getByRole(
+          "button",
+          { name: "64k" },
+        ),
+      );
+      await waitFor(() => expect(release).toHaveLength(1));
+      expect(total).toHaveValue(shown);
+
+      await act(() => {
+        release[0]();
+        return Promise.resolve();
+      });
+      expect(total).toHaveValue(shown);
+    },
+  );
 
   it("follows the context per request and parallel requests with the read's starting total until edited, and relinks it", async () => {
     const user = setupUser();
@@ -849,7 +938,7 @@ describe("ModelDeployDialog shared context", () => {
       }),
     );
     await waitFor(() => expect(total).toHaveValue("128k"));
-    expect(screen.queryByRole("button", { name: /^Follow/ })).not.toBeInTheDocument();
+    expect(followToggle()).toHaveAttribute("aria-pressed", "true");
 
     // An edited total stays put while the others change, until the link relinks it.
     await user.click(
@@ -868,7 +957,8 @@ describe("ModelDeployDialog shared context", () => {
       }),
     );
     expect(total).toHaveValue("64k");
-    await user.click(screen.getByRole("button", { name: "Follow per request × parallel" }));
+    expect(followToggle()).toHaveAttribute("aria-pressed", "false");
+    await user.click(followToggle());
     await waitFor(() =>
       expect(listProfileCompatibility).toHaveBeenLastCalledWith(modelId, {
         contextTokensPerRequest: 65536,
@@ -876,7 +966,7 @@ describe("ModelDeployDialog shared context", () => {
       }),
     );
     await waitFor(() => expect(total).toHaveValue("64k"));
-    expect(screen.queryByRole("button", { name: /^Follow/ })).not.toBeInTheDocument();
+    expect(followToggle()).toHaveAttribute("aria-pressed", "true");
 
     await user.click(screen.getByRole("button", { name: "Next" }));
     expect(summaryContext()).toBe("64k per request · 1 parallel · 64k total");
@@ -890,7 +980,7 @@ describe("ModelDeployDialog shared context", () => {
     ]);
   });
 
-  it("offers the estimate's largest fits for the dialog's parallel requests", async () => {
+  it("redraws each context field's bound from the estimate for the dialog's parallel requests", async () => {
     const user = setupUser();
     // The backend's fits grow once fewer parallel requests leave more memory to each request.
     const estimateFit = sharedContextEstimate(runtimeSchemaModel);
@@ -898,10 +988,11 @@ describe("ModelDeployDialog shared context", () => {
       const parallel = values.configuration.engineParameterValues.values.find(
         (value) => value.parameterId === "parallel-requests",
       )?.value.value;
+      const fit = (tokens: number) => ({ reason: ContextBoundReason.LARGEST_FIT, tokens });
       return {
         ...(await estimateFit(values)),
-        largestContextPerRequest: parallel === 1n ? 262_144 : 229_376,
-        largestTotalContext: parallel === 1n ? 1_048_576 : 910_336,
+        contextPerRequestBound: fit(parallel === 1n ? 196_608 : 229_376),
+        totalContextBound: fit(parallel === 1n ? 1_048_576 : 910_336),
       };
     });
     renderDialog({
@@ -912,25 +1003,48 @@ describe("ModelDeployDialog shared context", () => {
 
     await screen.findByRole("button", { name: "Runs on filter: this site" });
     await user.click(screen.getByRole("button", { name: "Next" }));
-    await waitFor(() => expect(largestFitChip("889k")).toBeVisible());
-    expect(largestFitChip("224k")).toBeVisible();
-    expect(await readFieldHelpFacts("Context per request")).toContain(
-      "Up to 224k with 4 parallel requests on node / NVIDIA GeForce RTX 5090",
-    );
+    await waitFor(() => expect(limitChip("Total context")).toBe("889k"));
+    expect(limitChip("Context per request")).toBe("224k");
 
     const parallel = screen.getByRole("textbox", { name: "Parallel requests" });
     await user.clear(parallel);
     await user.type(parallel, "1");
     await user.tab();
 
-    await waitFor(() => expect(largestFitChip("1M")).toBeVisible());
-    expect(largestFitChip("256k")).toBeVisible();
-    expect(await readFieldHelpFacts("Total context")).toContain(
-      "Up to 1M on node / NVIDIA GeForce RTX 5090",
-    );
-    expect(await readFieldHelpFacts("Context per request")).toContain(
-      "Up to 256k with 1 parallel request on node / NVIDIA GeForce RTX 5090",
-    );
+    await waitFor(() => expect(limitChip("Total context")).toBe("1M"));
+    expect(limitChip("Context per request")).toBe("192k");
+  });
+
+  it("sizes the context at once when parallel requests is stepped with a button", async () => {
+    const user = setupUser();
+    const estimateFit = sharedContextEstimate(runtimeSchemaModel);
+    const onEstimate = vi.fn<ResourceEstimateLoader>(async (values) => {
+      const parallel = values.configuration.engineParameterValues.values.find(
+        (value) => value.parameterId === "parallel-requests",
+      )?.value.value;
+      return {
+        ...(await estimateFit(values)),
+        contextPerRequestBound: {
+          reason: ContextBoundReason.LARGEST_FIT,
+          tokens: parallel === 3n ? 196_608 : 229_376,
+        },
+      };
+    });
+    renderDialog({
+      initialProfileId: "q4-xl",
+      listProfileCompatibility: ruleLoader(910336),
+      onEstimate,
+    });
+
+    await screen.findByRole("button", { name: "Runs on filter: this site" });
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    await waitFor(() => expect(limitChip("Context per request")).toBe("224k"));
+
+    // The step settles without the box being left.
+    await user.click(screen.getByRole("button", { name: "Decrease Parallel requests" }));
+
+    expect(screen.getByRole("textbox", { name: "Parallel requests" })).toHaveValue("3");
+    await waitFor(() => expect(limitChip("Context per request")).toBe("192k"));
   });
 
   it("offers no largest fit once the estimate on the target has none", async () => {
@@ -953,11 +1067,11 @@ describe("ModelDeployDialog shared context", () => {
     await waitFor(() =>
       expect(screen.getByRole("textbox", { name: "Total context" })).toHaveValue("889k"),
     );
-    expect(screen.queryByRole("button", { name: /, largest fit$/ })).not.toBeInTheDocument();
-    expect((await readFieldHelpFacts("Total context")).join("\n")).not.toMatch(/Up to /);
+    // Round sizes only: without an answered bound, no chip offers the slider's end.
+    expect(chipLabels("Total context")).toEqual(["8k", "32k", "64k", "128k", "256k"]);
   });
 
-  it("offers the largest fit as the last chip, and returns an edited total to it", async () => {
+  it("ends the total's slider at the largest fit, with round sizes below it, and returns an edited total to it", async () => {
     const user = setupUser();
     renderDialog({
       initialProfileId: "q4-xl",
@@ -972,43 +1086,18 @@ describe("ModelDeployDialog shared context", () => {
     await user.click(screen.getByRole("button", { name: "Next" }));
     const total = screen.getByRole("textbox", { name: "Total context" });
     const presets = within(screen.getByRole("group", { name: "Total context presets" }));
-    // The total starts at the fit, whose chip is pressed only once clicked. The sizes stop below
-    // the fit, and the fit comes last.
     await waitFor(() => expect(total).toHaveValue("889k"));
-    expect(largestFitChip("889k")).toHaveAttribute("aria-pressed", "false");
-    expect(presets.getAllByRole("button").map((chip) => chip.textContent)).toEqual([
-      "8k",
-      "32k",
-      "64k",
-      "128k",
-      "256k",
-      "889k",
-    ]);
+    expect(chipLabels("Total context")).toEqual(["8k", "32k", "64k", "128k", "256k", "889k"]);
 
     await user.click(presets.getByRole("button", { name: "64k" }));
     expect(total).toHaveValue("64k");
-    expect(largestFitChip("889k")).toHaveAttribute("aria-pressed", "false");
-    await user.click(screen.getByRole("button", { name: "Back" }));
-    expect(
-      screen.getByRole("button", {
-        name: "Runs on filter: this site",
-      }),
-    ).toBeVisible();
+    await user.click(presets.getByRole("button", { name: "889k" }));
+    expect(total).toHaveValue("889k");
+    expect(presets.getByRole("button", { name: "889k" })).toHaveAttribute("aria-pressed", "true");
 
-    await user.click(screen.getByRole("button", { name: "Next" }));
-    await user.click(largestFitChip("889k"));
-    expect(screen.getByRole("textbox", { name: "Total context" })).toHaveValue("889k");
-    expect(largestFitChip("889k")).toHaveAttribute("aria-pressed", "true");
-    expect(await readFieldHelpFacts("Total context")).toContain(
-      "Up to 889k on node / NVIDIA GeForce RTX 5090",
-    );
-    // The chip sets its value as a chosen total, which "Sized for" then names.
-    await user.click(screen.getByRole("button", { name: "Back" }));
-    expect(
-      screen.getByRole("button", {
-        name: "Runs on filter: this site",
-      }),
-    ).toBeVisible();
+    await user.click(presets.getByRole("button", { name: "64k" }));
+    slideToEnd("Total context");
+    expect(total).toHaveValue("889k");
   });
 
   it.each([
@@ -1027,7 +1116,7 @@ describe("ModelDeployDialog shared context", () => {
       fit: 1_999_872,
     },
   ])(
-    "offers sizes below the largest fit, then the fit, with $case",
+    "offers round sizes below the largest fit, then the fit, with $case",
     async ({ box, chips, fit }) => {
       const user = setupUser();
       renderDialog({
@@ -1041,22 +1130,12 @@ describe("ModelDeployDialog shared context", () => {
 
       await screen.findByRole("button", { name: "Runs on filter: this site" });
       await user.click(screen.getByRole("button", { name: "Next" }));
-      await screen.findByRole("button", { name: /, largest fit$/ });
-
-      expect(
-        within(screen.getByRole("group", { name: "Total context presets" }))
-          .getAllByRole("button")
-          .map((chip) => chip.textContent),
-      ).toEqual(chips);
-      expect(screen.getByRole("button", { name: /, largest fit$/ })).toHaveAttribute(
-        "aria-pressed",
-        "false",
-      );
+      await waitFor(() => expect(chipLabels("Total context")).toEqual(chips));
       expect(screen.getByRole("textbox", { name: "Total context" })).toHaveValue(box);
     },
   );
 
-  it("keeps the thumb at the slider's end for a largest fit above it", async () => {
+  it("ends the slider at a largest fit above every round size", async () => {
     const user = setupUser();
     renderDialog({
       initialProfileId: "q4-xl",
@@ -1069,9 +1148,9 @@ describe("ModelDeployDialog shared context", () => {
 
     await screen.findByRole("button", { name: "Runs on filter: this site" });
     await user.click(screen.getByRole("button", { name: "Next" }));
-    await screen.findByRole("button", { name: /, largest fit$/ });
+    await waitFor(() => expect(limitChip("Total context")).toBe("1.9M"));
 
-    // The slider ends at 1M, 4 parallel requests at the 256k model maximum, below the fit.
+    // The slider ends at the fit, so the starting value sits at its end.
     expect(screen.getByRole("textbox", { name: "Total context" })).toHaveValue("1953k");
     const slider = screen.getByRole("slider", { name: "Total context" });
     expect(slider).toHaveValue("1000");
@@ -1081,42 +1160,7 @@ describe("ModelDeployDialog shared context", () => {
     );
   });
 
-  it("presses the largest fit chip after a click, and releases it on typing the same value", async () => {
-    const user = setupUser();
-    renderDialog({
-      initialProfileId: "q4-xl",
-      listProfileCompatibility: scenarioLoader({}, [
-        targetCompatibility(poolPlacement, {
-          "q4-xl": { largestTotalContextTokens: 910336, startingTotalContextTokens: 910336 },
-        }),
-      ]),
-    });
-
-    await screen.findByRole("button", { name: "Runs on filter: this site" });
-    await user.click(screen.getByRole("button", { name: "Next" }));
-    const total = screen.getByRole("textbox", { name: "Total context" });
-    const perRequest = screen.getByRole("textbox", { name: "Context per request" });
-    await waitFor(() => expect(total).toHaveValue("889k"));
-    expect(largestFitChip("889k")).toHaveAttribute("aria-pressed", "false");
-
-    // Clicking the chip at its own value presses it and changes nothing, the chosen per request
-    // value included.
-    await user.clear(perRequest);
-    await user.type(perRequest, "16k");
-    await user.tab();
-    await user.click(largestFitChip("889k"));
-    expect(largestFitChip("889k")).toHaveAttribute("aria-pressed", "true");
-    expect(total).toHaveValue("889k");
-    expect(perRequest).toHaveValue("16k");
-
-    await user.clear(total);
-    await user.type(total, "889k");
-    await user.tab();
-    expect(total).toHaveValue("889k");
-    expect(largestFitChip("889k")).toHaveAttribute("aria-pressed", "false");
-  });
-
-  it("keeps the operator's parallel requests and their error when using the largest fit", async () => {
+  it("keeps the operator's parallel requests and their error when sliding to the largest fit", async () => {
     const user = setupUser();
     renderDialog({ initialProfileId: "q4-xl", listProfileCompatibility: ruleLoader(910336) });
 
@@ -1127,13 +1171,14 @@ describe("ModelDeployDialog shared context", () => {
     await user.type(parallel, "0");
     await user.tab();
     const parallelError = "Parallel requests must be an integer from 1 to 256 requests.";
-    expect(await screen.findByText(parallelError)).toBeVisible();
+    await waitFor(() => expect(fieldError(parallelError)).toBeInTheDocument());
 
-    await user.click(largestFitChip("889k"));
+    await waitFor(() => expect(limitChip("Total context")).toBe("889k"));
+    slideToEnd("Total context");
     expect(screen.getByRole("textbox", { name: "Total context" })).toHaveValue("889k");
     expect(parallel).toHaveValue("0");
     await user.click(screen.getByRole("button", { name: "Next" }));
-    expect(await screen.findByText(parallelError)).toBeVisible();
+    expect(fieldError(parallelError)).toBeInTheDocument();
     expect(screen.getByText("Step 2 of 3 — Context")).toBeVisible();
   });
 
@@ -1162,9 +1207,7 @@ describe("ModelDeployDialog shared context", () => {
     await pickTarget(user, /^node/);
     await user.click(screen.getByRole("button", { name: "Next" }));
     expect(screen.getByText("Step 2 of 3 — Context")).toBeVisible();
-    expect(await readFieldHelpFacts("Total context")).toContain(
-      "Up to 889k on node / NVIDIA GeForce RTX 5090",
-    );
+    expect(limitChip("Total context")).toBe("889k");
     const total = screen.getByRole("textbox", { name: "Total context" });
     await user.clear(total);
     await user.type(total, "65536");
@@ -1173,9 +1216,7 @@ describe("ModelDeployDialog shared context", () => {
     await user.click(screen.getByRole("button", { name: "Back" }));
     await pickTarget(user, /^Worker/);
     await user.click(screen.getByRole("button", { name: "Next" }));
-    expect(await readFieldHelpFacts("Total context")).toContain(
-      "Up to 400k on Worker / NVIDIA GB10",
-    );
+    expect(limitChip("Total context")).toBe("400k");
     expect(screen.getByRole("textbox", { name: "Total context" })).toHaveValue("64k");
 
     await user.click(screen.getByRole("button", { name: /Model & machine/ }));
@@ -1213,8 +1254,8 @@ describe("ModelDeployDialog shared context", () => {
     await user.click(screen.getByRole("button", { name: "Next" }));
     expect(screen.getByRole("textbox", { name: "Context per request" })).toHaveValue("16k");
     expect(screen.getByRole("textbox", { name: "Total context" })).toHaveValue("128k");
-    // The scenario's total stays put, with the link that makes it follow.
-    expect(screen.getByRole("button", { name: "Follow per request × parallel" })).toBeVisible();
+    // The scenario's total stays put, unlinked from the other two.
+    expect(followToggle()).toHaveAttribute("aria-pressed", "false");
     await user.click(screen.getByRole("button", { name: "Next" }));
     await user.click(screen.getByRole("button", { name: "Deploy" }));
 
@@ -1358,22 +1399,19 @@ describe("ModelDeployDialog scenario polling", () => {
     renderDialog({ initialProfileId: "ninfer-nvfp4", listProfileCompatibility });
     await advance();
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
-    const expectFit = async (fit: string) => {
+    const expectFit = (fit: string) => {
       expect(screen.getByRole("textbox", { name: "Total context" })).toHaveValue("124k");
-      expect((await readFieldHelpFacts("Total context")).join("\n")).toMatch(
-        new RegExp(`^Up to ${fit} on `, "m"),
-      );
-      expect(largestFitChip(fit)).toBeVisible();
+      expect(limitChip("Total context")).toBe(fit);
     };
-    await expectFit("124k");
+    expectFit("124k");
 
     await advance(productionTiming.profileCompatibilityRefreshMs);
 
     expect(listProfileCompatibility).toHaveBeenCalledTimes(2);
-    await expectFit("96k");
+    expectFit("96k");
   });
 
-  it("sets the total context to the largest fit chip's live value, which keeps following reads", async () => {
+  it("slides the total context to the live largest fit, whose bound keeps following reads", async () => {
     setTiming(productionTiming);
     useFakeTimersWithWaits();
     // What every read reports from now on, as free memory changes.
@@ -1393,26 +1431,23 @@ describe("ModelDeployDialog scenario polling", () => {
     const total = () => screen.getByRole("textbox", { name: "Total context" });
     expect(total()).toHaveValue("124k");
 
-    // A later read lowers the fit; the unedited default stays frozen, and the chip follows.
+    // A later read lowers the fit; the unedited default stays frozen, and the bound follows.
     live = 98304;
     const reads = listProfileCompatibility.mock.calls.length;
     await advance(productionTiming.profileCompatibilityRefreshMs);
     expect(listProfileCompatibility.mock.calls.length).toBeGreaterThan(reads);
     expect(total()).toHaveValue("124k");
-    expect(largestFitChip("96k")).toHaveAttribute("aria-pressed", "false");
+    expect(limitChip("Total context")).toBe("96k");
 
-    fireEvent.click(largestFitChip("96k"));
+    slideToEnd("Total context");
     await advance();
     expect(total()).toHaveValue("96k");
-    expect((await readFieldHelpFacts("Total context")).join("\n")).toMatch(/^Up to 96k on /m);
-    expect(largestFitChip("96k")).toHaveAttribute("aria-pressed", "true");
 
-    // The chosen total stays; the chip moves on with the next read and lets go.
+    // The chosen total stays; the bound moves on with the next read.
     live = 65536;
     await advance(productionTiming.profileCompatibilityRefreshMs);
     expect(total()).toHaveValue("96k");
-    expect((await readFieldHelpFacts("Total context")).join("\n")).toMatch(/^Up to 64k on /m);
-    expect(largestFitChip("64k")).toHaveAttribute("aria-pressed", "false");
+    expect(limitChip("Total context")).toBe("64k");
   });
 
   it("keeps the first read's starting total when it has no fit, and offers a later read's fit", async () => {
@@ -1443,8 +1478,7 @@ describe("ModelDeployDialog scenario polling", () => {
 
     expect(listProfileCompatibility).toHaveBeenCalledTimes(2);
     expect(screen.getByRole("textbox", { name: "Total context" })).toHaveValue("128k");
-    expect((await readFieldHelpFacts("Total context")).join("\n")).toMatch(/^Up to 124k on /m);
-    expect(largestFitChip("124k")).toHaveAttribute("aria-pressed", "false");
+    expect(limitChip("Total context")).toBe("124k");
   });
 
   it("keeps the operator's Runs on chip, place and selection across a refresh", async () => {
@@ -1532,14 +1566,14 @@ describe("ModelDeployDialog scenario polling", () => {
 const twoTargetContexts = [
   targetCompatibility(poolPlacement, {
     "ninfer-nvfp4": {
-      largestContextTokensPerRequest: 24576,
+      allAtOnceContextTokensPerRequest: 24576,
       largestTotalContextTokens: 98304,
       startingTotalContextTokens: 98304,
     },
   }),
   targetCompatibility(workerPlacement, {
     "ninfer-nvfp4": {
-      largestContextTokensPerRequest: 16384,
+      allAtOnceContextTokensPerRequest: 16384,
       largestTotalContextTokens: 65536,
       startingTotalContextTokens: 65536,
     },
@@ -1609,7 +1643,7 @@ function scenarioResponse(
 
 /** Picks the target the pattern names on the Model & machine step. */
 async function pickTarget(user: UserEvent, name: RegExp) {
-  await user.click(screen.getByRole("combobox", { name: "Execution target" }));
+  await user.click(screen.getByRole("combobox", { name: "Machine" }));
   await user.click(screen.getByRole("option", { name }));
 }
 
@@ -1620,8 +1654,28 @@ async function advance(ms = 0) {
   });
 }
 
-function largestFitChip(size: string) {
-  return screen.getByRole("button", { name: `${size}, largest fit` });
+/** A size field's chip labels, in order; empty without chips. */
+function chipLabels(label: string): string[] {
+  const group = screen.queryByRole("group", { name: `${label} presets` });
+  return group
+    ? within(group)
+        .getAllByRole("button")
+        .map((chip) => chip.textContent ?? "")
+    : [];
+}
+
+/** A bounded size field's last chip, its bound; undefined while nothing bounds the field. */
+function limitChip(label: string): string | undefined {
+  return chipLabels(label).at(-1);
+}
+
+function followToggle() {
+  return screen.getByRole("button", { name: "Follow the other context fields" });
+}
+
+/** Sets a context field to the end of its slider, its bound. */
+function slideToEnd(label: string) {
+  fireEvent.change(screen.getByRole("slider", { name: label }), { target: { value: "1000" } });
 }
 
 function renderDialog(props: Partial<ComponentProps<typeof ModelDeployDialog>> = {}) {

@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Detail, DetailList } from "@/components/ui/detail-list";
+import { FieldMessageTag } from "@/components/ui/field-message";
 import { Notice } from "@/components/ui/notice";
 import { ResourceMarker } from "@/components/ui/resource-marker";
 import {
@@ -25,6 +26,7 @@ import {
 import { placementMachine, placementMachineName } from "@/domain/placement";
 import { profileConfiguration } from "@/domain/profile-configuration";
 import { engineKindKey, engineKindLabel } from "@/features/models/profiles/model-row";
+import { startingOvercommitMessage } from "@/features/models/runtime/context-answers";
 import type { Model } from "@/gen/dotcore/catalog/v1/model_pb";
 import {
   type ModelDeployment,
@@ -154,6 +156,10 @@ function ModelItem({
 }) {
   const [showChoices, setShowChoices] = useState(false);
   const names = modelNames(models, picked);
+  const overcommit =
+    picked.startingOvercommit === undefined
+      ? undefined
+      : startingOvercommitMessage(picked.startingOvercommit);
   const memoryText = (model: ModelProposal) => {
     const bytes = memory.get(proposalMemoryKey(model));
     return bytes === undefined ? "—" : formatBytes(bytes);
@@ -199,7 +205,14 @@ function ModelItem({
         <Detail label="Memory" value={memoryText(picked)} />
         <Detail
           label="Context per request"
-          value={formatCompactCount(Number(picked.contextTokensPerRequest))}
+          value={
+            <span className="inline-flex min-w-0 flex-wrap items-center justify-end gap-x-2">
+              {formatCompactCount(Number(picked.contextTokensPerRequest))}
+              {overcommit ? (
+                <FieldMessageTag id={`${markerKey(picked)}-overcommit`} message={overcommit} />
+              ) : null}
+            </span>
+          }
         />
       </DetailList>
       {choices.length > 1 ? (

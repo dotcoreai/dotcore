@@ -464,7 +464,7 @@ fn complete_model_snapshot() -> ModelDeploymentSnapshot {
                 engine_parameter_schema_id: "schema-one".to_owned(),
                 engine_parameter_schema: Some(EngineParameterSchema {
                     schema_id: "schema-one".to_owned(),
-                    parameters: vec![ParameterDefinition {
+                    parameters: vec![ParameterDefinition { summary: "Summary.".into(),
                         parameter_id: "total-context".to_owned(),
                         display_name: "Total context".to_owned(),
                         parameter_type: Some(
@@ -480,7 +480,7 @@ fn complete_model_snapshot() -> ModelDeploymentSnapshot {
                         ),
                         visibility: ParameterVisibility::Basic as i32,
                         description: "Maximum prompt and generation context.".to_owned(),enabled_by_parameter_id: None,group_id: None,
-                    }],parameter_groups: Vec::new(),
+                    }],parameter_groups: Vec::new(),context_behavior: None,
                 }),
                 profile_engine_parameter_defaults: None,
                 profile_engine_parameter_visibility_overrides: Vec::new(),

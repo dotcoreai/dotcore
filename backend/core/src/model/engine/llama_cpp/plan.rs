@@ -196,7 +196,9 @@ pub(crate) fn translate(
 }
 
 /// Reports whether custom arguments keep the KV cache in host memory instead of on the accelerator.
-pub(crate) fn enables_host_kv_offload(snapshot: &ResolvedLocalModelDeploymentSnapshot) -> bool {
+pub(crate) fn custom_arguments_keep_kv_in_host(
+    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+) -> bool {
     snapshot
         .custom_argument_tokens
         .iter()
@@ -955,6 +957,7 @@ mod tests {
             .expect("engine parameter schema")
             .parameters
             .push(ParameterDefinition {
+                summary: "Summary.".into(),
                 parameter_id: PROMPT_CACHE_MEMORY_PARAMETER_ID.to_owned(),
                 display_name: "Prompt cache memory".to_owned(),
                 parameter_type: None,

@@ -313,7 +313,6 @@ export const runtimeSchemaModel = create(ModelSchema, {
               kvCacheMemoryBytesParameterId: "kv-cache-memory-bytes",
               maximumBatchedTokensParameterId: "maximum-batched-tokens",
               maximumCudaGraphCaptureSizeParameterId: "maximum-cudagraph-capture-size",
-              kvOffloadingSizeGibParameterId: "kv-offloading-size-gib",
             },
           },
         },
@@ -330,9 +329,7 @@ export const runtimeSchemaModel = create(ModelSchema, {
         configuration: {
           case: "ninfer",
           value: {
-            fixedSettings: {
-              hostContextMibParameterId: "host-context-mib",
-            },
+            fixedSettings: {},
           },
         },
       },
@@ -402,6 +399,7 @@ export function modelWithKvCachePrecision(profileDefault?: string) {
       optionId: "kv-cache",
       displayName: "KV cache precision",
       description: "Lower precision fits more context.",
+      summary: "Trades cache precision for context.",
       visibility: ParameterVisibility.ADVANCED,
       kind: { case: "kvCachePrecision", value: {} },
     }),
@@ -440,6 +438,7 @@ export function modelWithVision(visibility = ParameterVisibility.BASIC) {
       optionId: "vision",
       displayName: "Vision",
       description: "Lets requests include images.",
+      summary: "Accepts images in requests.",
       visibility,
       kind: { case: "vision", value: {} },
     }),

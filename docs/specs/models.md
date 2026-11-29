@@ -85,10 +85,18 @@ keeps the result as the deployment's snapshot.
 - A secret engine parameter has no catalog default, and sizing never reads it. Only creation
   generates a missing one, after sizing. Previews, estimates and placement need no secret value,
   so a preview carries none.
-- An omitted total context is enough for every parallel request to use its full context per
-  request at once. An omitted context per request becomes the engine release's default, or, with a
-  total context given, the smaller of the maximum context and the total context. Both are kept as
-  derived values.
+- An omitted total context becomes the derived total, from the engine release's context behavior:
+  room for every parallel request to use its full context per request at once, unless the engine
+  adapter caps it where the engine can't use more. An omitted context per request becomes the
+  engine release's default, or, with a total context given, the most one request can take from it
+  under that behavior, at most the maximum context. Both are kept as derived values.
+- Launch checks take the release's context behavior as input and need no target. They accept a
+  context per request from the context floor up to the smallest of the maximum context, the
+  engine's maximum and the total context. A total context above the derived total is accepted
+  unless the behavior rejects it. Engine adapters may add their engine's own launch limits.
+- A launch rejection names the parameter, the reason and the values, so every client formats and
+  places it the same way. Fit and overcommitted are advice and never reject a launch
+  ([machines](machines.md#invariants)).
 - It evaluates the declared sizing for the configuration, the selected hardware class and the
   binding, deriving the values the caller omitted and advisory estimates. Supplied values win.
 - Engines that need sizing deploy only when the catalog declares it. Derived values aren't verified
@@ -182,12 +190,13 @@ flowchart LR
   context) and report estimates per configuration and hardware class and the capacity component's
   two fits per target: on free memory and on total memory. Declared memory minimums always compare
   with the total.
-- For each running target, it reports the capacity component's largest fitting total context, its
-  largest fitting context per request for the scenario's parallel requests, and the starting context
-  values. Narrowing by scenario uses the fit.
+- For each running target, it reports the capacity component's largest fitting total context, the
+  context per request every one of the scenario's parallel requests can use at once, and the
+  starting context values with whether they're overcommitted. Narrowing by scenario uses the fit.
 - Resource estimates for a launch configuration carry the capacity component's placement preview for
-  the selected target, the largest fit of each engine memory parameter there, and the largest
-  fitting total context and context per request. These fits use the configuration's values as
+  the selected target, the largest fit of each engine memory parameter there, and each context
+  field's bound with its reason, the derived total and whether the values are overcommitted
+  ([machines](machines.md#capacity-component)). These fits use the configuration's values as
   given, so they follow the values an operator picks; the per-target read above stays on the
   profile's defaults, to compare profiles and to start the context values. With custom arguments,
   the preview carries no demand and the estimate no fits.
@@ -218,8 +227,10 @@ never redefine it.
   overrides, so clients read every value and its origin from the deployment alone.
 - The definitions of the configuration's engine parameters, under the release's schema identity:
   possibly a subset of that schema. Its parameter groups travel with it.
-- The selected target's memory architecture. Engine adapters derive launch settings and non-blocking
-  advisories from it.
+- The selected target's memory architecture. Engine adapters derive launch settings from it.
+  Non-blocking advisories, such as a host cache that adds no room on a unified target, come from it
+  and the retained declarations. The one engine-specific input is adapter glue for what no
+  declaration covers: llama.cpp's check for custom arguments that keep the KV cache in host memory.
 - The selected target's device memory total, or its host memory total on unified targets. Engine
   adapters derive launch settings from it, never treat it as reserved capacity, and engines that
   need it reject targets without one.

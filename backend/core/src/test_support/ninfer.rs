@@ -16,16 +16,16 @@ use dotcore_proto::dotcore::{
     catalog::v1::{
         BooleanModelOptionParameterSchema, EngineParameterSchema, EngineRelease,
         HardwareRequirements, HardwareSupport, HuggingFaceArtifactSource, HuggingFaceFileArtifact,
-        InferenceRequestKind, Model, ModelArtifact, ModelArtifactBinding, ModelConfigurationOption,
-        ModelEngineConfiguration, ModelExecutionCapabilities, ModelImageDetail,
-        ModelImageInputCapacity, ModelImageMediaType, ModelInputCapabilities, ModelInputModality,
-        ModelOption, ModelOptionParameterDefinition, ModelOptionParameterValue, ModelOptionValues,
-        ModelParallelShape, ParameterDefinition, ParameterValue, ParameterValues,
-        ParameterVisibility, SpeculativeDecodingMethod, SpeculativeDecodingModelOption,
-        UnsignedIntegerModelOptionParameterSchema, UnsignedIntegerParameterSchema,
-        VisionModelOption, hugging_face_artifact_source, model_option,
-        model_option_parameter_definition, model_option_parameter_value, parameter_definition,
-        parameter_value,
+        InferenceRequestKind, MemoryPool, Model, ModelArtifact, ModelArtifactBinding,
+        ModelConfigurationOption, ModelEngineConfiguration, ModelExecutionCapabilities,
+        ModelImageDetail, ModelImageInputCapacity, ModelImageMediaType, ModelInputCapabilities,
+        ModelInputModality, ModelOption, ModelOptionParameterDefinition, ModelOptionParameterValue,
+        ModelOptionValues, ModelParallelShape, ParameterDefinition, ParameterValue,
+        ParameterValues, ParameterVisibility, SpeculativeDecodingMethod,
+        SpeculativeDecodingModelOption, UnsignedIntegerModelOptionParameterSchema,
+        UnsignedIntegerParameterSchema, VisionModelOption, hugging_face_artifact_source,
+        model_option, model_option_parameter_definition, model_option_parameter_value,
+        parameter_definition, parameter_value,
     },
     engine::{
         ninfer::v1::{
@@ -173,6 +173,7 @@ pub(crate) fn release() -> EngineRelease {
             .map(
                 |(parameter_id, display_name, minimum, maximum, unit, default_value)| {
                     ParameterDefinition {
+                        summary: "Summary.".into(),
                         parameter_id: parameter_id.to_owned(),
                         display_name: display_name.to_owned(),
                         parameter_type: Some(parameter_definition::ParameterType::UnsignedInteger(
@@ -181,7 +182,8 @@ pub(crate) fn release() -> EngineRelease {
                                 maximum,
                                 unit: unit.to_owned(),
                                 default_value,
-                                memory_pool: None,
+                                memory_pool: (parameter_id == "host-context-mib")
+                                    .then_some(MemoryPool::Host as i32),
                             },
                         )),
                         visibility: match parameter_id {
@@ -198,6 +200,11 @@ pub(crate) fn release() -> EngineRelease {
             )
             .collect(),
             parameter_groups: Vec::new(),
+            context_behavior: Some(
+                dotcore_domain::test_support::model::host_cache_context_behavior(
+                    "host-context-mib",
+                ),
+            ),
         }),
         artifacts: vec![dotcore_domain::test_support::oci::engine_artifact(
             "linux-amd64-cuda",
@@ -218,6 +225,7 @@ pub(crate) fn model() -> Model {
         model_id: "fixture-ninfer-model".to_owned(),
         options: vec![
             ModelOption {
+                summary: "Summary.".into(),
                 option_id: "vision".to_owned(),
                 display_name: "Vision".to_owned(),
                 description: "Fixture option.".to_owned(),
@@ -226,6 +234,7 @@ pub(crate) fn model() -> Model {
                 kind: Some(model_option::Kind::Vision(VisionModelOption {})),
             },
             ModelOption {
+                summary: "Summary.".into(),
                 option_id: "mtp".to_owned(),
                 display_name: "MTP".to_owned(),
                 description: "Fixture option.".to_owned(),
@@ -281,7 +290,6 @@ pub(crate) fn configuration() -> ModelEngineConfiguration {
                     kv_cache_data_type: NinferKvCacheDataType::Fp8 as i32,
                     pending_timeout_milliseconds: 120_000,
                     preserve_thinking: true,
-                    host_context_mib_parameter_id: "host-context-mib".to_owned(),
                     state_image_bytes: 153_954_304,
                     kv_bytes_per_token: 33_024,
                     draft_kv_bytes_per_token: 2_064,

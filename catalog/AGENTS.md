@@ -22,14 +22,23 @@ skill to bump an engine. [`engines/AGENTS.md`](../engines/AGENTS.md) says where 
 
 ## Parameters
 
-- Every parameter bound (length bounds, ranges, accepted values; test fixtures carry no source
-  comments) comes from the app, engine or model it describes and names its source in a short YAML
-  comment: a constant or argument parser at the pinned version, its docs, or the model's own
-  limits. Never pick a cap: an engine with no limit declares no maximum. The one exception is
-  Dotcore's context floor, the smallest context minimum, which an engine YAML names as its source
-  ([catalog spec](../docs/specs/catalog.md#invariants)).
+- Every parameter bound (length bounds, ranges, accepted values) comes from the app, engine or
+  model it describes, verified there at the pinned version. Never pick a cap: an engine with no
+  limit declares no maximum. A short YAML comment states the fact in plain words (what the engine
+  does, or that it sets no maximum). It names no upstream file, line, function or constant; links
+  to public docs or model cards are fine. Test fixtures carry no such comments. The one exception
+  is Dotcore's context floor, the smallest context minimum, which an engine YAML names as its
+  source ([catalog spec](../docs/specs/catalog.md#invariants)).
+- The same rule covers every field of an engine release's `contextBehavior`: verify it against the
+  engine at the pin, and where upstream isn't public, against our wrapper or adapter, marking the
+  field observed. The comment states the behavior in plain words. The total context and host cache
+  descriptions say what the block declares, in the operator's words.
 - Group parameters that belong together under `parameterGroups`, and set each member's `groupId`;
   members are contiguous. A plain group has a display name and a description.
+- Every engine parameter (hidden ones too, since a profile may unhide them), app parameter, plain
+  group and model option has a `summary`: one line that tells a newcomer what the field does for
+  the operator, without restating the label, at most 100 characters. The description keeps the
+  detail. A switched group has no summary; its switch parameter's is shown.
 - Only apps declare conditions. For an optional set of parameters, make a switched group whose
   `switchParameterId` is its boolean first member: that parameter titles the group and enables the
   others. For one dependent parameter, set `enabledByParameterId`. A disabled parameter keeps no

@@ -23,6 +23,8 @@ use dotcore_proto::dotcore::catalog::v1::{
 #[cfg(test)]
 use dotcore_proto::dotcore::model::v1::ResolvedLocalModelDeploymentSnapshot;
 
+pub mod context_behavior;
+pub mod launch_rejection;
 pub mod options;
 pub mod parameter_groups;
 mod selector;
@@ -1122,23 +1124,31 @@ engineKind: "{kind}"
 version: "fixture"
 parameterSchema:
   schemaId: "fixture-shared"
+  contextBehavior:
+    shared:
+      aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_UNUSED"
+      whenFull: "CONTEXT_POOL_FULL_ACTIVE_REQUESTS_FAIL"
   parameters:
     - parameterId: "total-context"
       displayName: "Total context"
       visibility: "PARAMETER_VISIBILITY_BASIC"
       unsignedInteger: {{ minimum: "512", maximum: "131072", unit: "tokens" }}
+      summary: "Summary."
     - parameterId: "context-per-request"
       displayName: "Context per request"
       visibility: "PARAMETER_VISIBILITY_BASIC"
       unsignedInteger: {{ minimum: "512", maximum: "131072", unit: "tokens", defaultValue: "8192" }}
+      summary: "Summary."
     - parameterId: "parallel-requests"
       displayName: "Parallel requests"
       visibility: "PARAMETER_VISIBILITY_BASIC"
       unsignedInteger: {{ minimum: "1", maximum: "64", unit: "requests", defaultValue: "4" }}
+      summary: "Summary."
     - parameterId: "cache-mib"
       displayName: "Cache"
       visibility: "PARAMETER_VISIBILITY_HIDDEN"
       unsignedInteger: {{ minimum: "0", maximum: "{cache_maximum}", unit: "MiB" }}
+      summary: "Summary."
 artifacts:
   - artifactId: "linux-amd64"
     oci:
@@ -1180,7 +1190,7 @@ artifacts:
         assert_eq!(
             error,
             "Catalog diagnostics: engine release \"second\": engine releases \"first\" and \"second\" \
-             share parameter schema \"fixture-shared\" but define different parameters or groups"
+             share parameter schema \"fixture-shared\" but define different parameters, groups or context behavior"
         );
 
         let mut missing = release("second", "ENGINE_KIND_LLAMA_CPP", "65536");
@@ -1189,10 +1199,22 @@ artifacts:
         schema_mut(&mut reordered).parameters.swap(2, 3);
         let mut grouped = release("second", "ENGINE_KIND_LLAMA_CPP", "65536");
         group_cache(&mut grouped);
+        let mut sharing_prefixes = release("second", "ENGINE_KIND_LLAMA_CPP", "65536");
+        if let Some(dotcore_proto::dotcore::catalog::v1::context_behavior::Pool::Shared(pool)) =
+            schema_mut(&mut sharing_prefixes)
+                .context_behavior
+                .as_mut()
+                .and_then(|behavior| behavior.pool.as_mut())
+        {
+            pool.set_above_derived_total(
+                dotcore_proto::dotcore::catalog::v1::ContextAboveDerivedTotal::KeepsPrefixes,
+            );
+        }
         for (label, second) in [
             ("missing definition", missing),
             ("differing order", reordered),
             ("differing groups", grouped),
+            ("differing context behavior", sharing_prefixes),
         ] {
             assert_eq!(
                 build(second).expect_err(label).to_string(),
@@ -1259,7 +1281,7 @@ artifacts:
         group_cache(&mut grouped);
         let different_schemas = "model.yaml: configuration \"local\" approves engine releases \"linux\" and \"second\" with different parameter schemas";
         let shared_and_different_schemas = format!(
-            "engine release \"second\": engine releases \"linux\" and \"second\" share parameter schema \"fixture-shared\" but define different parameters or groups\n{different_schemas}"
+            "engine release \"second\": engine releases \"linux\" and \"second\" share parameter schema \"fixture-shared\" but define different parameters, groups or context behavior\n{different_schemas}"
         );
 
         for (label, second, expected) in [
@@ -2027,6 +2049,46 @@ artifacts:
     }
 
     #[test]
+    fn a_configuration_keeps_the_host_cache_its_context_behavior_reads() {
+        let root = temporary_catalog_root();
+        create_empty_catalog_source(&root);
+        write_sizing_engine(&root);
+        let engine = root.join("engines/fixture.yaml");
+        let declaration = std::fs::read_to_string(&engine)
+            .expect("sizing engine")
+            .replace(
+                "        maximum: \"65536\"\n        unit: \"MiB\"\n",
+                "        maximum: \"65536\"\n        unit: \"MiB\"\n        memoryPool: \"MEMORY_POOL_HOST\"\n",
+            )
+            .replace(
+                "      whenFull: \"CONTEXT_POOL_FULL_ACTIVE_REQUESTS_FAIL\"\n",
+                "      whenFull: \"CONTEXT_POOL_FULL_ACTIVE_REQUESTS_FAIL\"\n      hostCache: { parameterId: \"prompt-cache-memory-mib\" }\n",
+            );
+        std::fs::write(&engine, declaration).expect("host cache engine");
+        write_sizing_model_with(
+            &root,
+            "    excludedEngineParameterIds: [\"prompt-cache-memory-mib\"]\n",
+            "",
+            "      values: []\n",
+        );
+
+        let error = Catalog::load_with_policy(
+            &root,
+            OciArtifactPolicy::Development,
+            &ACCEPT_ENGINE_DECLARATIONS,
+        )
+        .expect_err("excluding the host cache must reject")
+        .to_string();
+        assert!(
+            error.contains(
+                "configuration \"local\" excludes engine parameter \"prompt-cache-memory-mib\" which its engine release's context behavior names as its host cache"
+            ),
+            "{error}"
+        );
+        assert!(!error.contains("host-memory integer"), "{error}");
+    }
+
+    #[test]
     fn a_profile_hides_only_parameters_with_a_default_or_a_derivation_on_every_binding() {
         let hidden = r#"    engineParameterVisibilityOverrides:
       - { parameterId: "prompt-cache-memory-mib", visibility: "PARAMETER_VISIBILITY_HIDDEN" }
@@ -2192,7 +2254,7 @@ artifacts:
                 &engine_path,
                 engine.replace(
                     "  parameterGroups:\n",
-                    "    - parameterId: \"api-key\"\n      displayName: \"API key\"\n      visibility: \"PARAMETER_VISIBILITY_ADVANCED\"\n      secret: { generatedLength: 32, minimumLength: 16 }\n  parameterGroups:\n",
+                    "    - parameterId: \"api-key\"\n      displayName: \"API key\"\n      summary: \"Summary.\"\n      visibility: \"PARAMETER_VISIBILITY_ADVANCED\"\n      secret: { generatedLength: 32, minimumLength: 16 }\n  parameterGroups:\n",
                 ),
             )
             .expect("sizing engine with a secret");
@@ -2379,7 +2441,7 @@ artifacts:
                 .expect("sizing model fixture")
                 .replace(
                     "maximumContextTokens: 262144\n",
-                    "maximumContextTokens: 262144\noptions:\n  - { optionId: \"kv-cache\", displayName: \"KV cache precision\", description: \"Stores the cache at lower precision.\", visibility: PARAMETER_VISIBILITY_ADVANCED, kvCachePrecision: {} }\n",
+                    "maximumContextTokens: 262144\noptions:\n  - { optionId: \"kv-cache\", displayName: \"KV cache precision\", summary: \"Summary.\", description: \"Stores the cache at lower precision.\", visibility: PARAMETER_VISIBILITY_ADVANCED, kvCachePrecision: {} }\n",
                 )
                 .replace(
                     "      supportedModalities: [\"MODEL_INPUT_MODALITY_TEXT\"]\n",
@@ -3476,23 +3538,31 @@ engineKind: "{kind}"
 version: "{id}-version"
 parameterSchema:
   schemaId: "{schema_id}"
+  contextBehavior:
+    shared:
+      aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_UNUSED"
+      whenFull: "CONTEXT_POOL_FULL_ACTIVE_REQUESTS_FAIL"
   parameters:
     - parameterId: "total-context"
       displayName: "Total context"
       visibility: "PARAMETER_VISIBILITY_BASIC"
       unsignedInteger: {{ minimum: "512", maximum: "131072", unit: "tokens" }}
+      summary: "Summary."
     - parameterId: "context-per-request"
       displayName: "Context per request"
       visibility: "PARAMETER_VISIBILITY_BASIC"
       unsignedInteger: {{ minimum: "512", maximum: "131072", unit: "tokens", defaultValue: "8192" }}
+      summary: "Summary."
     - parameterId: "parallel-requests"
       displayName: "Parallel requests"
       visibility: "PARAMETER_VISIBILITY_BASIC"
       unsignedInteger: {{ minimum: "1", maximum: "64", unit: "requests", defaultValue: "4" }}
+      summary: "Summary."
     - parameterId: "cache-mib"
       displayName: "Cache"
       visibility: "PARAMETER_VISIBILITY_HIDDEN"
       unsignedInteger: {{ minimum: "0", maximum: "{cache_maximum}", unit: "MiB" }}
+      summary: "Summary."
 artifacts:
   - artifactId: "{id}-artifact"
     oci:
@@ -3526,6 +3596,7 @@ artifacts:
             .expect("cache parameter")
             .group_id = Some("cache".to_owned());
         schema.parameter_groups.push(ParameterGroup {
+            summary: "Summary.".into(),
             group_id: "cache".to_owned(),
             display_name: "Cache".to_owned(),
             description: "Memory the cache uses.".to_owned(),

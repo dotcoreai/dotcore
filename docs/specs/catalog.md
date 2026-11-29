@@ -2,7 +2,9 @@
 
 The catalog holds the immutable declarations Dotcore can deploy: models, apps, engine releases,
 hardware classes, upstream model templates and model recommendations. The artifact manager owns the
-declarations and their lifecycle. Engine adapters own what engine-specific payloads mean.
+declarations and their lifecycle. Each engine release declares its context behavior, which the
+artifact manager validates and resolution, launch checks and the capacity component read. Engine
+adapters own what engine-specific payloads mean.
 
 Code: `backend/catalog/` (declarations, validation, sizing), `catalog/` (the master catalog).
 
@@ -43,8 +45,10 @@ flowchart TB
 
 - The artifact manager owns the immutable catalog declarations of the master, site and development
   catalogs ([storage](storage.md)).
-- Engine adapters validate each engine's payloads. The artifact manager never interprets them
-  ([runtime](runtime.md)).
+- Engine adapters validate each engine's payloads and map parameters onto engine flags. The
+  artifact manager never interprets them ([runtime](runtime.md)).
+- Resolution, launch checks and the capacity component read each engine release's context behavior
+  instead of holding engine rules of their own ([models](models.md), [machines](machines.md)).
 - Model deployment resolution builds a deployment's configuration from the declarations and sends
   sizing estimates to the capacity component ([models](models.md), [machines](machines.md)).
 - Apps take their service graphs from the declarations ([apps](apps.md)).
@@ -62,8 +66,8 @@ flowchart LR
 ```
 
 - A model has one model-local engine configuration per engine it runs on: its launch recipe there.
-- An engine release declares one version of an engine and the parameters it exposes. Engine
-  artifacts are its runnable builds.
+- An engine release declares one version of an engine, the parameters it exposes and its context
+  behavior. Engine artifacts are its runnable builds.
 - A hardware class names a kind of hardware. Hardware support holds a configuration's memory
   minimums and sizing constants for one class.
 - An app declares a graph of services and requirements.
@@ -96,7 +100,9 @@ option effects itself.
   carries a default. The profile's default binding exists in every one, and a binding they share
   names the same artifacts.
 - Engine releases that share a parameter schema identity must declare identical parameter
-  definitions.
+  definitions and context behavior.
+- Every engine release declares its context behavior. A host cache it names must be one of its
+  host-memory integer parameters, and a configuration may not exclude that parameter.
 - A configuration may not approve artifacts from releases of different engines or different
   parameter schemas.
 - A configuration may exclude release parameters, never a shared engine parameter. Its profiles and
@@ -124,8 +130,8 @@ option effects itself.
 - Declares a maximum context, a property of its weights. A model-local engine configuration may
   declare a lower one when its engine can't serve the model's. Resolution enforces the lower of the
   two at deploy time. Engine limits stay separate, as engine parameter bounds.
-- Declares its options, each with a description and the same basic, advanced or hidden visibility
-  as engine parameters.
+- Declares its options, each with a one-line summary for newcomers, a description with the detail
+  and the same basic, advanced or hidden visibility as engine parameters.
 - May carry an intelligence score and the upstream licence with a link to its terms. Both are display
   metadata, outside the model's release identity and deployment snapshots. The licence is not a
   compliance assessment.
@@ -164,8 +170,20 @@ one model.
   stays undeclared, so a parameter may have no maximum.
 - May declare parameter defaults within their bounds. A default on a parameter that sizing derives
   is rejected.
+- Gives every engine parameter, app parameter and plain parameter group a one-line summary for
+  newcomers; the description holds the detail. A switched group takes its switch parameter's.
 - Defines every engine parameter and its shape. A configuration only narrows that set, never adds
   or redefines a parameter; a profile presets values and visibility.
+- Declares its context behavior, under its parameter schema identity, so deployment snapshots keep
+  it. The pool is either:
+  - shared by requests: it says what a total context above the derived total does (keeps prompt
+    prefixes or goes unused), what a full pool does (active requests fail, requests are
+    recomputed, or requests swap to host memory), and optionally the host cache parameter that
+    changes what a full pool does while it's above 0;
+  - one fixed share of context per request for each parallel request, so the total is always the
+    derived total.
+- Each context behavior answer is verified against the engine at the pinned version, or against
+  the wrapper and adapter where upstream isn't public.
 - May mark an integer parameter in bytes, MiB or GiB with the sizing estimate it feeds, accelerator
   or host (its memory pool). The mark lets clients show it as a memory size; placement doesn't rely
   on it. Where a configuration gives it, a memory parameter's declared estimate never decreases as
@@ -224,7 +242,7 @@ The artifact manager also owns artifact bytes ([storage](storage.md)).
 - Own the parameter groups of that definition, which present related parameters together. Apps and
   engines declare groups. Only apps declare conditions: a parameter enabled by a boolean parameter
   or by its group's switch.
-- Validate catalogs as described above.
+- Validate catalogs as described above, context behavior included.
 
 #### Boundaries
 
@@ -237,11 +255,15 @@ The artifact manager also owns artifact bytes ([storage](storage.md)).
 - Scores and licences never affect admission, placement or fit. Recommendations follow the same
   rule ([recommendations](recommendations.md#invariants)).
 - Each parameter restriction (length bounds, ranges, accepted values) of an app, an engine release
-  or a model comes from what that app, engine or model requires, and the catalog names its source.
+  or a model comes from what that app, engine or model requires, verified at the pinned version.
   A limit the engine doesn't have is not declared, and nothing substitutes a cap for it.
 - The one product floor is Dotcore's context floor of 512 tokens: no engine serves a useful
   request below it, so every engine release's total context and context per request start at it
   or at the engine's own higher minimum.
+- How an engine uses total context comes only from its release's context behavior. Resolution,
+  launch checks and the capacity component read it and hold no engine rule of their own; engine
+  adapters keep only their engine's glue, such as flag mapping, pool sizing in bytes and launch
+  limits no shared answer covers.
 
 ## Future direction
 

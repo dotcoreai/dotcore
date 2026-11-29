@@ -232,7 +232,7 @@ export const kvOffloadModel = create(ModelSchema, {
         engineKind: EngineKind.VLLM,
         configuration: {
           case: "vllm",
-          value: { fixedSettings: { kvOffloadingSizeGibParameterId: "kv-offloading-size-gib" } },
+          value: { fixedSettings: {} },
         },
       },
     },

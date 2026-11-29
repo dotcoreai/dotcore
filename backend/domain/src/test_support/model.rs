@@ -3,12 +3,13 @@
 
 use dotcore_proto::dotcore::{
     catalog::v1::{
+        ContextAboveDerivedTotal, ContextBehavior, ContextHostCache, ContextPoolFull,
         EngineArtifact, EngineParameterSchema, HardwareRequirements, HuggingFaceArtifactSource,
         HuggingFaceFileArtifact, InferenceRequestKind, ModelArtifact, ModelExecutionCapabilities,
         ModelInputCapabilities, ModelInputModality, ModelParallelShape, OciPlatform,
         ParameterDefinition, ParameterValue, ParameterValues, ParameterVisibility, Selector,
-        UnsignedIntegerParameterSchema, hugging_face_artifact_source, parameter_definition,
-        parameter_value,
+        SharedContextPool, UnsignedIntegerParameterSchema, context_behavior,
+        hugging_face_artifact_source, parameter_definition, parameter_value,
     },
     deployment::v1::ArtifactPreparationPolicy,
     engine::{
@@ -158,6 +159,7 @@ pub fn local_model_snapshot(model_id: &str) -> ModelDeploymentSnapshot {
                             "MiB",
                         ),
                     ],parameter_groups: Vec::new(),
+                    context_behavior: Some(shared_context_behavior()),
                 }),
                 profile_engine_parameter_defaults: None,
                 profile_engine_parameter_visibility_overrides: Vec::new(),
@@ -219,6 +221,34 @@ pub fn local_model_configuration() -> LocalModelDeploymentConfiguration {
     }
 }
 
+/// A shared context pool declaration, as llama.cpp's: a total above the derived total goes unused
+/// and a full pool fails active requests. It names no host cache.
+pub fn shared_context_behavior() -> ContextBehavior {
+    ContextBehavior {
+        pool: Some(context_behavior::Pool::Shared(SharedContextPool {
+            above_derived_total: ContextAboveDerivedTotal::Unused as i32,
+            when_full: ContextPoolFull::ActiveRequestsFail as i32,
+            host_cache: None,
+        })),
+    }
+}
+
+/// A shared context pool declaration, as vLLM's and ninfer's: a total above the derived total keeps
+/// prompt prefixes, a full pool recomputes requests, and the host cache `parameter_id` swaps them
+/// to host memory while it is above 0.
+pub fn host_cache_context_behavior(parameter_id: &str) -> ContextBehavior {
+    ContextBehavior {
+        pool: Some(context_behavior::Pool::Shared(SharedContextPool {
+            above_derived_total: ContextAboveDerivedTotal::KeepsPrefixes as i32,
+            when_full: ContextPoolFull::RequestsRecompute as i32,
+            host_cache: Some(ContextHostCache {
+                parameter_id: parameter_id.to_owned(),
+                when_full: Some(ContextPoolFull::RequestsSwapToHost as i32),
+            }),
+        })),
+    }
+}
+
 fn unsigned_values(values: &[(&str, u64)]) -> ParameterValues {
     ParameterValues {
         values: values
@@ -259,6 +289,7 @@ fn unsigned_parameter(
     unit: &str,
 ) -> ParameterDefinition {
     ParameterDefinition {
+        summary: "Summary.".into(),
         parameter_id: parameter_id.to_owned(),
         display_name: display_name.to_owned(),
         parameter_type: Some(parameter_definition::ParameterType::UnsignedInteger(

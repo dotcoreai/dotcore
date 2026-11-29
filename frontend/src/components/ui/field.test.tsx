@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import { Field } from "@/components/ui/field";
+import { Field, FieldMessagesInLabelRow } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { setTiming, timing } from "@/lib/timing";
 import { setupUser } from "@/test/user";
@@ -11,13 +11,7 @@ const help = "Requests generated at once; more wait in a queue.";
 function ParallelRequestsField({ error }: { error?: string }) {
   return (
     <>
-      <Field
-        actions={<button type="button">Use largest fit</button>}
-        controlId="parallel"
-        error={error}
-        help={help}
-        label="Parallel requests"
-      >
+      <Field controlId="parallel" error={error} help={help} label="Parallel requests">
         {(control) => <Input {...control} />}
       </Field>
       <button type="button">Elsewhere</button>
@@ -42,7 +36,6 @@ describe("Field", () => {
     expect(input).toHaveAccessibleDescription(help);
     expect(input).not.toHaveAttribute("aria-invalid");
     expect(screen.getByText(help)).not.toBeVisible();
-    expect(screen.getByRole("button", { name: "Use largest fit" })).toBeVisible();
   });
 
   it("describes an invalid control with its help, then its error", () => {
@@ -150,5 +143,66 @@ describe("Field", () => {
       target: screen.getByRole("button", { name: "Elsewhere" }),
     });
     await waitFor(() => expect(helpPopover()).toBeNull());
+  });
+
+  describe("in the label row", () => {
+    const overcommitted = {
+      tag: "Requests may fail",
+      text: "Total context is below what all requests need.",
+      tone: "warning" as const,
+    };
+
+    function LabelRowField({ error }: { error?: string }) {
+      return (
+        <FieldMessagesInLabelRow>
+          <Field
+            controlId="total"
+            error={error}
+            help={help}
+            label="Total context"
+            message={overcommitted}
+            summary="Context memory shared by all requests."
+          >
+            {(control) => <Input {...control} />}
+          </Field>
+          <button type="button">Elsewhere</button>
+        </FieldMessagesInLabelRow>
+      );
+    }
+
+    it("shows a warning as a tag in the label row, with its sentence as the description", () => {
+      const { container } = render(<LabelRowField />);
+
+      const tag = screen.getByRole("button", {
+        name: "Requests may fail: Total context is below what all requests need.",
+      });
+      const labelRow = screen.getByText("Total context", { selector: "label" }).parentElement;
+      expect(labelRow).toContainElement(tag);
+      expect(tag).toHaveTextContent("Requests may fail");
+      expect(screen.getByRole("textbox", { name: "Total context" })).toHaveAccessibleDescription(
+        `Context memory shared by all requests. ${help} Total context is below what all requests need.`,
+      );
+      expect(screen.queryByRole("alert")).toBeNull();
+      // Nothing is added under the control: the field holds its label block and control only.
+      expect(container.querySelector("[data-slot=field]")?.children).toHaveLength(2);
+    });
+
+    it("shows an error in place of the warning, opening its sentence while the control has focus", async () => {
+      const user = setupUser();
+      render(<LabelRowField error="Total context is required." />);
+
+      const input = screen.getByRole("textbox", { name: "Total context" });
+      expect(input).toHaveAttribute("aria-invalid", "true");
+      expect(screen.getByRole("button", { name: /^Required: / })).toHaveTextContent("Required");
+      expect(screen.queryByRole("button", { name: /^Requests may fail/ })).toBeNull();
+      expect(screen.getByRole("alert")).toHaveTextContent("Total context is required.");
+      expect(screen.queryByRole("dialog")).toBeNull();
+
+      await user.click(input);
+      expect(await screen.findByRole("dialog")).toHaveTextContent("Total context is required.");
+
+      await user.click(screen.getByRole("button", { name: "Elsewhere" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    });
   });
 });

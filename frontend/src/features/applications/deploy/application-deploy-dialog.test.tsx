@@ -38,6 +38,7 @@ import {
   NodeObservationState,
 } from "@/gen/dotcore/site/v1/service_pb";
 import type { FakeResourceWatch } from "@/test/fake-resource-watch";
+import { fieldError } from "@/test/field-message";
 import { expectResourceMarker, inspectorTitle } from "@/test/resource-marker";
 import { setupUser } from "@/test/user";
 
@@ -265,7 +266,7 @@ describe("Application deployment dialog", () => {
       ["idle — Unavailable (No eligible text member)", false],
     ]);
     expect(screen.queryByLabelText("Execution target")).not.toBeInTheDocument();
-    expect(stepLabels()).toEqual(["1. Inference route", "2. Target", "3. Deploy"]);
+    expect(stepLabels()).toEqual(["1. Route", "2. Target", "3. Deploy"]);
 
     await user.click(screen.getByRole("button", { name: "Next" }));
     expect(screen.getByLabelText("Execution target")).toHaveValue("machine-a");
@@ -838,7 +839,7 @@ describe("Application deployment dialog", () => {
 
     const dialog = screen.getByRole("dialog", { name: "OpenWebUI — Deploy application" });
     await openAdvanced(user, within(dialog));
-    expect(stepLabels()).toEqual(["1. Inference route", "2. Target", "3. Deploy"]);
+    expect(stepLabels()).toEqual(["1. Route", "2. Target", "3. Deploy"]);
     expect(within(dialog).getByText("Step 2 of 3 — Target")).toBeVisible();
     expect(within(dialog).getByLabelText("Execution target")).toBeVisible();
     expect(
@@ -1010,7 +1011,7 @@ describe("Application deployment dialog", () => {
     );
     const view = render(dialog([machine, applicationTarget("spare")]));
 
-    expect(stepLabels()).toEqual(["1. Inference route", "2. Target", "3. Deploy"]);
+    expect(stepLabels()).toEqual(["1. Route", "2. Target", "3. Deploy"]);
     await user.click(screen.getByRole("button", { name: "Next" }));
     expect(screen.getByLabelText("Execution target")).toHaveValue("local");
     await user.click(screen.getByRole("button", { name: "Next" }));
@@ -1021,14 +1022,14 @@ describe("Application deployment dialog", () => {
     ).toHaveTextContent(
       "The selected execution target is no longer eligible. Return to Target and select an eligible execution target.",
     );
-    expect(stepLabels()).toEqual(["1. Inference route", "2. Target", "3. Deploy"]);
+    expect(stepLabels()).toEqual(["1. Route", "2. Target", "3. Deploy"]);
     await user.click(screen.getByRole("button", { name: "Deploy" }));
     expect(screen.getByText("Step 2 of 3 — Target")).toBeVisible();
     expect(screen.getByRole("checkbox", { name: "Advanced" })).not.toBeChecked();
     expect(onSubmit).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole("button", { name: "Back" }));
-    expect(stepLabels()).toEqual(["1. Inference route", "2. Deploy"]);
+    expect(stepLabels()).toEqual(["1. Route", "2. Deploy"]);
   });
 
   it("summarizes resolved values and keeps advanced values when Back returns to the first step", async () => {
@@ -1108,7 +1109,7 @@ describe("Application deployment dialog", () => {
     await user.click(within(progress).getByRole("button", { name: "1. Inference route" }));
     expect(screen.getByText("Step 1 of 3 — Inference route")).toBeVisible();
     await user.click(screen.getByRole("checkbox", { name: "Advanced" }));
-    expect(stepLabels()).toEqual(["1. Inference route", "2. Target", "3. Deploy"]);
+    expect(stepLabels()).toEqual(["1. Route", "2. Target", "3. Deploy"]);
     await user.click(screen.getByRole("button", { name: "Next" }));
     expect(screen.getByLabelText("Execution target")).toHaveValue("remote");
   });
@@ -1539,7 +1540,7 @@ describe("Application deployment dialog parameters", () => {
     const cacheSize = screen.getByRole("textbox", { name: "Cache size" });
     await waitFor(() => expect(cacheSize).toHaveFocus());
     expect(cacheSize).toHaveAttribute("aria-invalid", "true");
-    expect(screen.getByText("Cache size must be an integer from 1 to 64 GiB.")).toBeVisible();
+    expect(fieldError("Cache size must be an integer from 1 to 64 GiB.")).toBeInTheDocument();
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
@@ -1554,7 +1555,7 @@ describe("Application deployment dialog parameters", () => {
     await user.type(workers, "9");
     await user.click(screen.getByRole("button", { name: "Next" }));
 
-    expect(screen.getByText("Workers must be an integer from 1 to 8.")).toBeVisible();
+    expect(fieldError("Workers must be an integer from 1 to 8.")).toBeInTheDocument();
     expect(workers).toHaveFocus();
     expect(workers).toHaveAttribute("aria-invalid", "true");
     expect(screen.getByText("Step 1 of 2 — Settings")).toBeVisible();
@@ -1636,8 +1637,8 @@ describe("Application deployment dialog parameters", () => {
       await user.type(screen.getByRole("textbox", { name: "Password" }), "short");
       await user.type(screen.getByRole("textbox", { name: "Username" }), "-way-too-long");
       await user.click(screen.getByRole("button", { name: "Next" }));
-      expect(screen.getByText("Username must be 1 to 8 bytes.")).toBeVisible();
-      expect(screen.getByText("Password must be 12 to 72 bytes.")).toBeVisible();
+      expect(fieldError("Username must be 1 to 8 bytes.")).toBeInTheDocument();
+      expect(fieldError("Password must be 12 to 72 bytes.")).toBeInTheDocument();
     });
 
     it.each(["p".repeat(73), "é".repeat(72)])("refuses a password over 72 bytes", async (typed) => {
@@ -1647,7 +1648,7 @@ describe("Application deployment dialog parameters", () => {
       await user.click(screen.getByRole("textbox", { name: "Password" }));
       await user.paste(typed);
       await user.click(screen.getByRole("button", { name: "Next" }));
-      expect(screen.getByText("Password must be 12 to 72 bytes.")).toBeVisible();
+      expect(fieldError("Password must be 12 to 72 bytes.")).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Deploy" })).not.toBeInTheDocument();
     });
   });
@@ -1749,7 +1750,7 @@ describe("Application deployment dialog parameters", () => {
       const password = screen.getByRole("textbox", { name: "Admin password" });
       expect(password).toHaveValue("short");
       await user.click(screen.getByRole("button", { name: "Next" }));
-      expect(screen.getByText("Admin password must be 12 to 72 bytes.")).toBeVisible();
+      expect(fieldError("Admin password must be 12 to 72 bytes.")).toBeInTheDocument();
       expect(password).toHaveFocus();
 
       await user.clear(password);

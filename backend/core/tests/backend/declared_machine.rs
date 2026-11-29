@@ -302,10 +302,11 @@ async fn a_starting_deployment_counts_once_on_a_dedicated_gpu() {
     // less the driver's 497 MiB, then less the 2 GiB the deployment takes. The host probe: 8192
     // bytes per token of the host's free memory less the 8 GiB host reserve, 64 GiB less 4 GiB at idle,
     // less the deployment's 256 MiB of host memory while it starts, and twice that while it
-    // loads, since its host estimate stays claimed beside the host memory it already uses.
+    // loads, since its host estimate stays claimed beside the host memory it already uses. Each
+    // largest fit rounds down to whole 1024-token steps.
     claims_count_a_starting_deployment_once(
         "rtx-5090",
-        [4_068_343, 3_806_199, 3_806_199, 3_806_199],
+        [4_067_328, 3_805_184, 3_805_184, 3_805_184],
         [6_815_744, 6_782_976, 6_750_208, 6_782_976],
     )
     .await;
@@ -316,8 +317,9 @@ async fn a_starting_deployment_counts_once_on_gb10_unified_memory() {
     // 8192 bytes per token of the host's free memory less the 10 GiB host reserve and the probe's 256 MiB
     // of host memory: 130596048896 bytes less 7938146304 bytes at idle, then less the deployment's
     // 2 GiB and 256 MiB, and 256 MiB more while it loads, since its host estimate stays claimed
-    // beside the host memory it already uses. Both probes draw on the one host pool.
-    let largest_fits = [13_629_400, 13_334_488, 13_301_720, 13_334_488];
+    // beside the host memory it already uses. Both probes draw on the one host pool. Each largest
+    // fit rounds down to whole 1024-token steps.
+    let largest_fits = [13_628_416, 13_333_504, 13_300_736, 13_333_504];
     claims_count_a_starting_deployment_once("gb10", largest_fits, largest_fits).await;
 }
 
@@ -1248,7 +1250,8 @@ async fn claims_count_a_starting_deployment_once(
 }
 
 /// Reads the largest fits of the probe and of the host probe on the fixture target, checking that
-/// each starts from its context per request times its parallel requests, which fit, and previews
+/// each starts from the derived total of its context per request and parallel requests, which fit,
+/// and previews
 /// its largest fit as [`check_previews`] expects at `step`.
 async fn read_largest_fits(
     backend: &support::RunningBackend,
@@ -1286,10 +1289,7 @@ async fn read_largest_fits(
                 entry.starting_total_context_tokens,
                 entry.starting_total_context_source(),
             ),
-            (
-                Some(32_768),
-                StartingTotalContextSource::PerRequestTimesParallel
-            ),
+            (Some(32_768), StartingTotalContextSource::DerivedTotal),
             "{machine} {}",
             entry.profile_id
         );
@@ -1311,9 +1311,10 @@ async fn check_previews(
     largest: u64,
     step: Option<(usize, &str)>,
 ) {
+    // The largest fit rounds down to whole 1024-token steps, so one step more exceeds the line.
     for (total_context, expected_fit) in [
         (largest, MemoryFit::Fits),
-        (largest + 1, MemoryFit::Exceeds),
+        (largest + 1024, MemoryFit::Exceeds),
     ] {
         let label = format!("{machine} {} at {total_context}", entry.profile_id);
         let estimate = backend
@@ -1364,28 +1365,34 @@ async fn check_previews(
         );
         assert_eq!(
             estimate.memory_parameter_fits,
-            vec![MemoryParameterFit {
-                parameter_id: "prompt-cache-memory-mib".to_owned(),
-                largest_fit: prompt_cache_fit(&expected),
-            }],
+            prompt_cache_fit(&expected)
+                .map(|largest_fit| MemoryParameterFit {
+                    parameter_id: "prompt-cache-memory-mib".to_owned(),
+                    largest_fit,
+                })
+                .into_iter()
+                .collect::<Vec<_>>(),
             "{label}: prompt cache"
         );
-        // The estimate varies the total context itself, so it reports the compatibility read's
-        // largest fit at the profile's other values, whatever total it was asked about.
-        assert_eq!(
-            estimate.largest_total_context_tokens,
-            Some(largest),
-            "{label}: total context"
-        );
+        // The estimate varies the total context itself, so its total context's bound never passes
+        // the compatibility read's largest fit at the profile's other values, whatever total it was
+        // asked about, and is that fit when memory is what bounds it.
+        let bound = estimate
+            .total_context_bound
+            .unwrap_or_else(|| panic!("{label}: no total context bound"));
+        assert!(bound.tokens <= largest, "{label}: total context bound");
+        if bound.reason() == dotcore_proto::dotcore::model::v1::ContextBoundReason::LargestFit {
+            assert_eq!(bound.tokens, largest, "{label}: total context fit");
+        }
     }
 }
 
 /// The largest prompt cache in MiB that fits beside the configuration `expected` previews: the
 /// room its host pool leaves under the fit line, within the fixture engine's maximum of 64 GiB,
-/// when everything fits, and the minimum of 0 otherwise.
-fn prompt_cache_fit(expected: &PlacementPreview) -> u64 {
+/// when everything fits, and none otherwise.
+fn prompt_cache_fit(expected: &PlacementPreview) -> Option<u64> {
     if expected.free_memory_fit() != MemoryFit::Fits {
-        return 0;
+        return None;
     }
     let host = expected.pools.last().expect("a host pool");
     let drawn = host
@@ -1397,7 +1404,7 @@ fn prompt_cache_fit(expected: &PlacementPreview) -> u64 {
         .map(|segment| segment.bytes)
         .sum::<u64>();
     let line = host.fit_line_bytes.expect("a fit line");
-    ((line - drawn) / MIB).min(65_536)
+    Some(((line - drawn) / MIB).min(65_536))
 }
 
 /// The placement preview the probe profile `profile_id` at `total_context` gets on the target of

@@ -1,10 +1,11 @@
 import { CircleQuestionMark } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
-import { flushSync } from "react-dom";
+import { type ReactNode, useState } from "react";
 
 import { FieldError } from "@/components/ui/field-error";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { timing } from "@/lib/timing";
+import { FieldMessageTag } from "@/components/ui/field-message";
+import { LabelRowMessages, useFieldMessagesInLabelRow } from "@/components/ui/field-message-layout";
+import { errorMessage, type FieldMessage } from "@/components/ui/field-message-model";
+import { HintPopover } from "@/components/ui/hint-popover";
 import { cn } from "@/lib/utils";
 
 /** Props a field hands its control, so the label, help and error all point at it. */
@@ -15,8 +16,6 @@ interface FieldControlProps {
 }
 
 interface FieldProps {
-  /** Buttons that change the value for the operator, shown under the control. */
-  actions?: ReactNode;
   /** Renders the control from the props it must carry. */
   children: (control: FieldControlProps) => ReactNode;
   className?: string;
@@ -24,23 +23,37 @@ interface FieldProps {
   controlId: string;
   /** IDs of other elements describing the control, read after the help and before the error. */
   describedBy?: string;
-  error?: string;
+  /** A validation error, as its sentence or a full message; it takes the place of `message`. */
+  error?: FieldMessage | string;
   /** Facts about the value, such as its range and unit, shown only in the popover. */
   facts?: ReactNode;
+  /** One line telling a newcomer what the field does, shown under the label. */
+  summary?: string;
   /** What the field does and the facts that bound it, shown in the help popover. */
   help?: ReactNode;
   label: string;
-  /** `inline` puts a compact control, such as a switch, on the label's row. */
+  /** Small controls and facts after the label and its help, such as a link toggle. */
+  labelAddons?: ReactNode;
+  /** `inline` puts a compact control, such as a switch, before the label. */
   layout?: "inline" | "stacked";
+  /** A warning or note about the value, shown as a tag in the label row. */
+  message?: FieldMessage;
 }
 
 /**
- * One form field: its label with an optional help popover, the control, a validation error and
- * buttons acting on the value. Help stays out of the layout; the control keeps it as its
- * accessible description whether or not the popover is open.
+ * Puts every field message inside it, errors included, as a tag in its field's label row, so a
+ * message never moves the layout. Outside it, an error shows under its control.
+ */
+function FieldMessagesInLabelRow({ children }: { children: ReactNode }) {
+  return <LabelRowMessages.Provider value={true}>{children}</LabelRowMessages.Provider>;
+}
+
+/**
+ * One form field: its label with an optional help popover, the control, and a message about its
+ * value. Help stays out of the layout; the control keeps it as its accessible description whether
+ * or not the popover is open. While its control has focus, an error tag opens its sentence.
  */
 function Field({
-  actions,
   children,
   className,
   controlId,
@@ -49,44 +62,85 @@ function Field({
   facts,
   help,
   label,
+  labelAddons,
   layout = "stacked",
+  message,
+  summary,
 }: FieldProps) {
+  const labelRowMessages = useFieldMessagesInLabelRow();
+  const [controlFocused, setControlFocused] = useState(false);
   const descriptionId = `${controlId}-description`;
+  const summaryId = `${controlId}-summary`;
   const errorId = `${controlId}-error`;
+  const errorShown = typeof error === "string" ? (error ? errorMessage(error) : undefined) : error;
+  // TODO: drop the error under the control once field messages roll out console-wide; until then
+  // only the deploy dialogs put errors in the label row.
+  const shownMessage = errorShown && !labelRowMessages ? undefined : (errorShown ?? message);
+  const messageId = shownMessage || errorShown ? errorId : "";
   const control = children({
     "aria-describedby":
-      [help ? descriptionId : "", describedBy ?? "", error ? errorId : ""]
+      [summary ? summaryId : "", help ? descriptionId : "", describedBy ?? "", messageId]
         .filter(Boolean)
         .join(" ") || undefined,
-    "aria-invalid": error ? "true" : undefined,
+    "aria-invalid": errorShown ? "true" : undefined,
     id: controlId,
   });
-  const labelRow = (
-    <div className="flex min-w-0 items-center gap-1.5">
-      <label htmlFor={controlId}>{label}</label>
-      {help || facts ? (
-        <FieldHelp descriptionId={descriptionId} facts={facts} label={label}>
-          {help}
-        </FieldHelp>
+  const heading = (
+    <div className="grid min-w-0 gap-0.5">
+      {/* The label row never wraps, so a tag appearing at its end moves nothing. */}
+      <div className="flex min-w-0 items-center gap-1.5">
+        <label className="truncate" htmlFor={controlId}>
+          {label}
+        </label>
+        {help || facts ? (
+          <FieldHelp descriptionId={descriptionId} facts={facts} label={label}>
+            {help}
+          </FieldHelp>
+        ) : null}
+        {labelAddons}
+        {shownMessage ? (
+          <span className="ml-auto flex min-w-0 shrink justify-end pl-1">
+            <FieldMessageTag
+              id={errorId}
+              message={shownMessage}
+              open={controlFocused && shownMessage.tone === "error"}
+            />
+          </span>
+        ) : null}
+      </div>
+      {summary ? (
+        <p className="text-xs text-muted-foreground" id={summaryId}>
+          {summary}
+        </p>
       ) : null}
+    </div>
+  );
+  const focusedControl = (
+    <div
+      className="contents"
+      onBlur={() => setControlFocused(false)}
+      onFocus={() => setControlFocused(true)}
+    >
+      {control}
     </div>
   );
 
   return (
-    <div className={cn("grid gap-1", className)} data-slot="field">
+    <div className={cn("@container/field grid gap-1", className)} data-slot="field">
       {layout === "inline" ? (
-        <div className="flex items-center justify-between gap-3">
-          {labelRow}
-          {control}
+        <div className="flex items-start gap-3">
+          {focusedControl}
+          {heading}
         </div>
       ) : (
         <>
-          {labelRow}
-          {control}
+          {heading}
+          {focusedControl}
         </>
       )}
-      {error ? <FieldError id={errorId}>{error}</FieldError> : null}
-      {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
+      {errorShown && !labelRowMessages ? (
+        <FieldError id={errorId}>{errorShown.text}</FieldError>
+      ) : null}
     </div>
   );
 }
@@ -108,78 +162,16 @@ function FieldHelp({
   facts?: ReactNode;
   label: string;
 }) {
-  const [open, setOpen] = useState(false);
-  // The popover opens on hover, on keyboard focus of the trigger, and on click or tap. Focus
-  // opens are tracked so that a press on a trigger that focus already opened keeps the help open,
-  // and so that blurring the trigger closes only what focus opened.
-  const openedByFocus = useRef(false);
-  const pointerDown = useRef(false);
-
-  const setOpenAndForgetFocus = (nextOpen: boolean) => {
-    openedByFocus.current = false;
-    setOpen(nextOpen);
-  };
-
   return (
     <>
-      <Popover
-        onOpenChange={(nextOpen, details) => {
-          // A press on a trigger that keyboard focus opened keeps the help open instead of
-          // toggling it shut.
-          if (!nextOpen && openedByFocus.current && details.reason === "trigger-press") {
-            openedByFocus.current = false;
-            return;
-          }
-          setOpenAndForgetFocus(nextOpen);
-        }}
-        open={open}
+      <HintPopover
+        ariaLabel={`About ${label}`}
+        trigger={<CircleQuestionMark aria-hidden="true" className="size-3.5" />}
+        triggerClassName="text-muted-foreground hover:text-foreground data-popup-open:text-foreground"
       >
-        <PopoverTrigger
-          aria-label={`About ${label}`}
-          className="relative inline-flex touch-target items-center justify-center rounded-full text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 data-popup-open:text-foreground"
-          delay={timing().tooltipOpenMs}
-          onBlur={() => {
-            pointerDown.current = false;
-            if (openedByFocus.current) setOpenAndForgetFocus(false);
-          }}
-          onKeyDown={(event) => {
-            // Closing before focus moves removes the popup and its focus guards, so Tab reaches the
-            // field's control instead of landing in a popup that the blur then unmounts.
-            if (event.key === "Tab" && open) flushSync(() => setOpenAndForgetFocus(false));
-          }}
-          onFocus={() => {
-            // A pointer press focuses the button too; its click opens the help instead.
-            if (pointerDown.current || open) return;
-            openedByFocus.current = true;
-            setOpen(true);
-          }}
-          onPointerDown={() => {
-            pointerDown.current = true;
-          }}
-          onPointerUp={() => {
-            pointerDown.current = false;
-          }}
-          onPointerCancel={() => {
-            pointerDown.current = false;
-          }}
-          openOnHover
-          type="button"
-        >
-          <CircleQuestionMark aria-hidden="true" className="size-3.5" />
-        </PopoverTrigger>
-        <PopoverContent
-          align="start"
-          aria-label={`About ${label}`}
-          className="w-auto max-w-xs gap-1.5 text-xs"
-          collisionPadding={16}
-          finalFocus={false}
-          initialFocus={false}
-          side="top"
-        >
-          {children}
-          {facts ? <div className="text-muted-foreground">{facts}</div> : null}
-        </PopoverContent>
-      </Popover>
+        {children}
+        {facts ? <div className="text-muted-foreground">{facts}</div> : null}
+      </HintPopover>
       {children ? (
         <div hidden id={descriptionId}>
           {children}
@@ -189,5 +181,5 @@ function FieldHelp({
   );
 }
 
-export { Field, FieldHelp };
+export { Field, FieldHelp, FieldMessagesInLabelRow };
 export type { FieldControlProps, FieldProps };

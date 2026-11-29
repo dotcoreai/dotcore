@@ -247,6 +247,19 @@ export function UpstreamDeployDialog({
           name={deploymentName}
           nameError={fieldErrors.get("name")}
           nameInputId="upstream-deployment-name"
+          nameLink={{
+            following: nameFollowsModelId,
+            onCustomize: () => {
+              setNameFollowsModelId(false);
+              nameRef.current?.focus();
+            },
+            onFollow: () => {
+              setNameFollowsModelId(true);
+              setValues({ ...values, name: deriveUpstreamDeploymentName(values.upstreamModelId) });
+              setFieldError("name", undefined);
+            },
+            source: "the model ID",
+          }}
           nameRef={nameRef}
           onNameBlur={() => validateFieldOnBlur("name")}
           onNameChange={(name) => updateValues({ ...values, name })}

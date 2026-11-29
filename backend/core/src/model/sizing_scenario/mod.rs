@@ -6,16 +6,18 @@
 //! derives the context values left out and evaluates sizing, so estimates match what a launch with
 //! those values would get. Each estimate is judged against the target's total memory and against
 //! its free memory less a headroom, and each running target also gets the largest total context
-//! and context per request that fit that same free-memory line, and the context values a
-//! deployment starts from there. A scenario a profile can't serve reads as unsupported with a
-//! reason instead of failing, and nothing here admits, reserves, or places a deployment.
+//! and the context per request every parallel request can use at once within that same
+//! free-memory line, each rounded down to whole steps, and the context values a deployment starts
+//! from there. A scenario a profile can't serve reads as unsupported with a reason instead of
+//! failing, and nothing here admits, reserves, or places a deployment.
 
 use dotcore_catalog::{
     ACCELERATOR_MEMORY_RESOURCE, Catalog, CatalogLocalModelDeclarations, CatalogModelId,
     HOST_MEMORY_RESOURCE,
+    context_behavior::round_fit,
     shared_parameters::{
         CONTEXT_PER_REQUEST_PARAMETER_ID, PARALLEL_REQUESTS_PARAMETER_ID,
-        TOTAL_CONTEXT_PARAMETER_ID, is_shared_parameter, maximum_context_tokens,
+        TOTAL_CONTEXT_PARAMETER_ID, is_shared_parameter,
     },
     typed_parameters::unsigned_range_contains,
 };
@@ -32,6 +34,10 @@ use dotcore_proto::dotcore::{
 };
 use tracing::debug;
 
+mod context_bounds;
+
+pub(crate) use context_bounds::{context_answers, overcommit_message};
+
 use crate::{
     hardware::{
         capacity::{
@@ -41,7 +47,7 @@ use crate::{
         selection::SelectedTargetCapabilities,
     },
     model::{
-        engine::{unsigned_parameter_range, unsigned_parameter_value},
+        engine::{EngineContext, unsigned_parameter_range, unsigned_parameter_value},
         resolution::{
             ModelLaunchResolutionError, ResolvedLocalModelValues, apply_profile_defaults,
             resolve_local_values_each_class, resolve_local_values_for_target,
@@ -49,6 +55,10 @@ use crate::{
         },
     },
 };
+
+/// Step, in tokens, the largest fits of total context and context per request round down to, so
+/// operators see round values; every engine's own token step divides it.
+const CONTEXT_FIT_STEP_TOKENS: u64 = 1024;
 
 /// A validated sizing scenario: a context per request, the requests generated at once, and a total
 /// context they share, each optional. Resolution derives the context values left out, and parallel
@@ -151,7 +161,7 @@ pub(crate) struct ProfileSizing {
 
     /// Declarations of each profile configuration holding the configuration's binding; present
     /// with the configuration.
-    declarations: Vec<CatalogLocalModelDeclarations>,
+    declarations: Vec<SizingDeclarations>,
 }
 
 impl ProfileSizing {
@@ -159,9 +169,9 @@ impl ProfileSizing {
     fn declarations_for(
         &self,
         snapshot: &ResolvedLocalModelDeploymentSnapshot,
-    ) -> Option<&CatalogLocalModelDeclarations> {
+    ) -> Option<&SizingDeclarations> {
         self.declarations.iter().find(|declarations| {
-            declarations.configuration.configuration_id == snapshot.configuration_id
+            declarations.catalog.configuration.configuration_id == snapshot.configuration_id
         })
     }
 }
@@ -184,9 +194,9 @@ pub(crate) struct TargetMemoryFit {
     /// tokens; none when free memory or the estimate is unknown, or nothing fits.
     pub(crate) largest_total_context_tokens: Option<u64>,
 
-    /// Largest context per request at the scenario's parallel requests whose total, by the
-    /// engine's rule, fits the same line, in tokens; none under the same conditions.
-    pub(crate) largest_context_tokens_per_request: Option<u64>,
+    /// Largest context per request every one of the scenario's parallel requests can use at once,
+    /// its derived total fitting the same line, in tokens; none under the same conditions.
+    pub(crate) all_at_once_context_tokens_per_request: Option<u64>,
 
     /// Context values a deployment of the scenario starts from there; none when the scenario is
     /// unsupported or the profile isn't sized.
@@ -319,10 +329,10 @@ pub(crate) fn default_context_per_request(
 }
 
 /// Smallest total context at which one request of `context_tokens_per_request` can start under the
-/// profile's defaults: the smallest total the engine's rule fills that context per request from at
-/// the profile's parallel requests. A deployment starts at the parallel requests times the context
-/// per request capped at the largest fit, so its context per request stands exactly when this
-/// total fits. Returns none when the defaults don't resolve or no such total exists.
+/// profile's defaults: the smallest total the engine's context behavior fills that context per
+/// request from at the profile's parallel requests. A deployment starts at the derived total capped
+/// at the largest fit, so its context per request stands exactly when this total fits. Returns none
+/// when the defaults don't resolve or no such total exists.
 pub(crate) fn smallest_total_serving(
     catalog: &Catalog,
     model: &Model,
@@ -338,27 +348,23 @@ pub(crate) fn smallest_total_serving(
 }
 
 /// Smallest total context at which one request of `context_tokens_per_request` can start at the
-/// values' parallel requests, by the engine's rule; none when no total serves it.
+/// values' parallel requests, by the engine's context behavior, at most the derived total; none
+/// when no total serves it.
 fn smallest_serving_total(
-    declarations: &CatalogLocalModelDeclarations,
+    declarations: &SizingDeclarations,
     values: &ParameterValues,
     context_tokens_per_request: u64,
 ) -> Option<u64> {
-    let schema = engine_parameter_schema(declarations)?;
-    let rule =
-        crate::model::engine::context_rule(declarations.engine_kind, &declarations.configuration);
-    let parallel_requests = parallel_requests(schema, values);
-    let maximum = u64::from(maximum_context_tokens(
-        &declarations.model,
-        &declarations.configuration,
-    ));
+    let behavior = declarations.context.behavior();
+    let parallel_requests = declarations.context.values(values).parallel_requests;
+    let maximum = declarations.context.maximum_context_tokens();
     let serves = |total_context| {
-        rule.filled_context_per_request(total_context, parallel_requests, maximum)
+        behavior.filled_context_per_request(total_context, parallel_requests, maximum)
             >= context_tokens_per_request
     };
     let (mut rejected, mut accepted) = (
         context_tokens_per_request.saturating_sub(1),
-        context_tokens_per_request.saturating_mul(parallel_requests),
+        behavior.derived_total(context_tokens_per_request, parallel_requests, maximum),
     );
     if !serves(accepted) {
         return None;
@@ -430,7 +436,7 @@ pub(crate) fn target_memory_fit(
         free_memory_fit: fits.on_free,
         unsupported_reason,
         largest_total_context_tokens: largest.total_context_tokens,
-        largest_context_tokens_per_request: largest.context_tokens_per_request,
+        all_at_once_context_tokens_per_request: largest.all_at_once_context_tokens_per_request,
         starting_context,
     }
 }
@@ -520,7 +526,7 @@ fn scenario_memory_fit(
 /// total context one request of it starts from at its parallel requests. Returns none when the
 /// configuration resolves no context per request or no total serves it.
 fn one_request_configuration(
-    declarations: &CatalogLocalModelDeclarations,
+    declarations: &SizingDeclarations,
     configuration: &LocalModelDeploymentConfiguration,
 ) -> Option<LocalModelDeploymentConfiguration> {
     let values = with_derived_context_values(
@@ -561,11 +567,13 @@ pub(crate) fn configuration_largest_contexts(
         &configuration.model_artifact_binding_id,
         selected_target,
     )
+    .map_err(anyhow::Error::new)
+    .and_then(SizingDeclarations::new)
     .map_err(|error| {
         debug!(
             model_id = %model_id.0,
             profile_id,
-            error = %format!("{:#}", anyhow::Error::new(error)),
+            error = %format!("{error:#}"),
             "configuration declarations don't resolve for the context's largest fit"
         );
     })
@@ -591,9 +599,9 @@ pub(crate) struct LargestContexts {
     /// Largest total context at the configuration's context per request, in tokens.
     pub(crate) total_context_tokens: Option<u64>,
 
-    /// Largest context per request at the configuration's parallel requests whose total, by the
-    /// engine's rule, fits, in tokens.
-    pub(crate) context_tokens_per_request: Option<u64>,
+    /// Largest context per request every one of the configuration's parallel requests can use at
+    /// once, its derived total fitting, in tokens.
+    pub(crate) all_at_once_context_tokens_per_request: Option<u64>,
 
     /// Largest total context with the context per request following it, the cap a starting
     /// deployment takes; the same as `total_context_tokens` when the configuration leaves the
@@ -601,9 +609,9 @@ pub(crate) struct LargestContexts {
     floating_total_context_tokens: Option<u64>,
 }
 
-/// Finds the base's largest context values. The largest context per request comes from the
-/// largest total with the context per request following it, by the engine's rule: the largest
-/// value whose derived total stays within it, stepped down to one the engine accepts, then
+/// Finds the base's largest context values. The all-at-once context per request comes from the
+/// largest total with the context per request following it: the largest value whose derived total
+/// stays within it, rounded down to whole steps and stepped down to one the engine accepts, then
 /// confirmed by its own estimate. Sizing reads the context per request only through the total
 /// context it derives, so the search needs no estimate of its own.
 fn largest_contexts(
@@ -630,27 +638,28 @@ fn largest_contexts(
         }
         None => total_context_tokens,
     };
-    let context_tokens_per_request = floating_total_context_tokens.and_then(|largest_total| {
-        largest_context_per_request(
-            catalog,
-            &floating_base,
-            selected_target,
-            minimums,
-            largest_total,
-        )
-    });
+    let all_at_once_context_tokens_per_request =
+        floating_total_context_tokens.and_then(|largest_total| {
+            all_at_once_context_per_request(
+                catalog,
+                &floating_base,
+                selected_target,
+                minimums,
+                largest_total,
+            )
+        });
     LargestContexts {
         total_context_tokens,
-        context_tokens_per_request,
+        all_at_once_context_tokens_per_request,
         floating_total_context_tokens,
     }
 }
 
-/// Returns the largest context per request whose total, by the engine's rule at the base's
-/// parallel requests, stays within `largest_total` and that the engine accepts, once its own
+/// Returns the largest context per request whose derived total at the base's parallel requests
+/// stays within `largest_total`, rounded down to whole steps, that the engine accepts, once its own
 /// estimate is confirmed to fit. Returns none when even the smallest accepted context per request
 /// derives more, or the confirmation doesn't fit.
-fn largest_context_per_request(
+fn all_at_once_context_per_request(
     catalog: &Catalog,
     base: &ContextFitBase<'_>,
     selected_target: &SelectedTargetCapabilities,
@@ -660,20 +669,16 @@ fn largest_context_per_request(
     let declarations = base.declarations;
     let schema = engine_parameter_schema(declarations)?;
     let range = unsigned_parameter_range(schema, CONTEXT_PER_REQUEST_PARAMETER_ID)?;
-    let rule =
-        crate::model::engine::context_rule(declarations.engine_kind, &declarations.configuration);
-    let maximum = u64::from(maximum_context_tokens(
-        &declarations.model,
-        &declarations.configuration,
-    ));
+    let behavior = declarations.context.behavior();
+    let maximum = declarations.context.maximum_context_tokens();
     let values = base
         .configuration
         .engine_parameter_values
         .clone()
         .unwrap_or_default();
-    let parallel_requests = parallel_requests(schema, &values);
+    let parallel_requests = declarations.context.values(&values).parallel_requests;
     let within = |context_tokens| {
-        rule.derived_total_context(context_tokens, parallel_requests, maximum) <= largest_total
+        behavior.derived_total(context_tokens, parallel_requests, maximum) <= largest_total
     };
 
     let lowest = range.minimum.max(1);
@@ -701,8 +706,16 @@ fn largest_context_per_request(
         );
         configuration
     };
-    // An engine may refuse some contexts per request below the bound, as it may refuse totals.
-    let largest = (lowest..=accepted).rev().find(|context_tokens| {
+    // An engine may refuse some contexts per request below the bound, as it may refuse totals, so
+    // the fit steps down whole steps until it accepts one.
+    let largest = std::iter::successors(
+        round_fit(accepted, CONTEXT_FIT_STEP_TOKENS, lowest),
+        |context_tokens| {
+            round_fit(context_tokens - 1, CONTEXT_FIT_STEP_TOKENS, lowest)
+                .filter(|next| next < context_tokens)
+        },
+    )
+    .find(|context_tokens| {
         let values = with_context(*context_tokens)
             .engine_parameter_values
             .unwrap_or_default();
@@ -747,14 +760,14 @@ fn largest_context_per_request(
 /// per request, as resolution derives it, at its parallel requests, and its total context when it
 /// sets one and `total_follows` doesn't ask for the derived one, capped by
 /// `floating_total_context`, the largest total that fits with the context per request following
-/// it. Returns none when the base resolves no context per request.
+/// it, with whether that start is overcommitted. Returns none when the base resolves no context
+/// per request.
 fn starting_context_on_target(
     base: &ContextFitBase<'_>,
     floating_total_context: Option<u64>,
     total_follows: bool,
 ) -> Option<StartingContext> {
     let declarations = base.declarations;
-    let schema = engine_parameter_schema(declarations)?;
     let values = with_derived_context_values(
         declarations,
         base.configuration
@@ -762,27 +775,26 @@ fn starting_context_on_target(
             .clone()
             .unwrap_or_default(),
     );
+    let behavior = declarations.context.behavior();
     let requested = StartingContextRequest {
         context_tokens_per_request: unsigned_parameter_value(
             &values,
             CONTEXT_PER_REQUEST_PARAMETER_ID,
         )?,
-        parallel_requests: parallel_requests(schema, &values),
+        parallel_requests: declarations.context.values(&values).parallel_requests,
         total_context_tokens: base
             .configuration
             .engine_parameter_values
             .as_ref()
             .and_then(|values| unsigned_parameter_value(values, TOTAL_CONTEXT_PARAMETER_ID))
             .filter(|_| !total_follows),
-        maximum_context_tokens: u64::from(maximum_context_tokens(
-            &declarations.model,
-            &declarations.configuration,
-        )),
+        maximum_context_tokens: declarations.context.maximum_context_tokens(),
+        host_cache_active: behavior.host_cache_active(&values),
     };
     Some(starting_context(
         requested,
         floating_total_context,
-        crate::model::engine::context_rule(declarations.engine_kind, &declarations.configuration),
+        behavior,
     ))
 }
 
@@ -791,8 +803,9 @@ fn starting_context_on_target(
 /// context as the total context grows, and the base's other values. The capacity component finds
 /// the memory bound from the estimates at the two smallest valid totals, which is exact because
 /// sizing is linear in the total context for any values of the other parameters. The result is
-/// clamped to the totals the engine accepts and that keep derived values in range, then stepped
-/// down to the nearest total the engine accepts with the other values. Returns none when the
+/// clamped to the totals the engine accepts and that keep derived values in range, rounded down to
+/// whole steps by the engine's context behavior, then stepped down to the nearest total the engine
+/// accepts with the other values. Returns none when the
 /// target's free memory is unknown, the target is below one of the declared `minimums`, nothing
 /// fits, or nothing bounds it: memory never binds and neither the engine nor a derived value
 /// declares a maximum.
@@ -932,14 +945,52 @@ fn largest_fitting_total_context(
             largest = Some(largest.map_or(bound, |largest| largest.min(bound)));
         }
     }
-    // An engine may refuse some totals below the memory bound, so the largest fit steps down to
-    // the nearest total it accepts, and a deployment starting from it always resolves.
+    // An engine may refuse some totals below the memory bound, so the largest fit steps down
+    // whole steps to the nearest total it accepts, and a deployment starting from it always
+    // resolves.
+    let behavior = declarations.context.behavior();
+    let parallel_requests = declarations
+        .context
+        .values(
+            &configuration
+                .engine_parameter_values
+                .clone()
+                .unwrap_or_default(),
+        )
+        .parallel_requests;
+    let round =
+        |total| behavior.round_total_fit(total, parallel_requests, CONTEXT_FIT_STEP_TOKENS, lowest);
     largest.map(|largest| {
-        (lowest..=largest)
-            .rev()
-            .find(|total| accepts(*total))
-            .unwrap_or(lowest)
+        std::iter::successors(round(largest), |total| {
+            round(total - 1).filter(|next| next < total)
+        })
+        .find(|total| accepts(*total))
+        .unwrap_or(lowest)
     })
+}
+
+/// A local selection's catalog declarations, with its configuration's context behavior read once.
+pub(crate) struct SizingDeclarations {
+    catalog: CatalogLocalModelDeclarations,
+    context: EngineContext,
+}
+
+impl SizingDeclarations {
+    /// Reads the context behavior of the declarations' configuration on their engine release.
+    pub(crate) fn new(catalog: CatalogLocalModelDeclarations) -> anyhow::Result<Self> {
+        let schema = catalog
+            .approved_engine_artifacts
+            .first()
+            .and_then(|approved| approved.engine_release.parameter_schema.as_ref())
+            .ok_or_else(|| anyhow::anyhow!("the configuration's engine release has no schema"))?;
+        let context = EngineContext::for_configuration(
+            catalog.engine_kind,
+            &catalog.model,
+            &catalog.configuration,
+            schema,
+        )?;
+        Ok(Self { catalog, context })
+    }
 }
 
 /// The complete configuration a context's largest fit varies the total context of, and the
@@ -949,7 +1000,7 @@ struct ContextFitBase<'a> {
     model_id: &'a CatalogModelId,
     profile_id: &'a str,
     configuration: &'a LocalModelDeploymentConfiguration,
-    declarations: &'a CatalogLocalModelDeclarations,
+    declarations: &'a SizingDeclarations,
 }
 
 /// Completes the profile's default configuration with its profile and engine defaults, and reads
@@ -960,10 +1011,7 @@ fn profile_defaults(
     catalog: &Catalog,
     model: &Model,
     profile: &ModelProfile,
-) -> Option<(
-    LocalModelDeploymentConfiguration,
-    Vec<CatalogLocalModelDeclarations>,
-)> {
+) -> Option<(LocalModelDeploymentConfiguration, Vec<SizingDeclarations>)> {
     let model_id = CatalogModelId(model.model_id.clone());
     let log = |error: anyhow::Error| {
         debug!(
@@ -987,26 +1035,27 @@ fn profile_defaults(
             &profile.profile_id,
             &defaults.model_artifact_binding_id,
         )
-        .map_err(|error| log(anyhow::Error::new(error)))
+        .map_err(anyhow::Error::new)
+        .and_then(|variants| variants.into_iter().map(SizingDeclarations::new).collect())
+        .map_err(log)
         .ok()?;
     Some((defaults, declarations))
 }
 
 /// Sets the scenario's context values and parallel requests it holds over the configuration, after
 /// checking the context per request against the maximum context, then every value the scenario
-/// sets or fills against its parameter range and the engine's rules for values used together.
+/// sets or fills against its parameter range and the launch checks for values used together.
 /// Returns none when a shared context parameter the scenario sets has no unsigned definition to
 /// check it against.
 fn with_scenario_values(
-    declarations: &CatalogLocalModelDeclarations,
+    declarations: &SizingDeclarations,
     mut configuration: LocalModelDeploymentConfiguration,
     scenario: &SizingScenario,
 ) -> Option<Result<LocalModelDeploymentConfiguration, SizingScenarioUnsupportedReason>> {
-    let maximum_context_tokens =
-        maximum_context_tokens(&declarations.model, &declarations.configuration);
+    let maximum_context_tokens = declarations.context.maximum_context_tokens();
     if scenario
         .context_tokens_per_request()
-        .is_some_and(|context_tokens| context_tokens > u64::from(maximum_context_tokens))
+        .is_some_and(|context_tokens| context_tokens > maximum_context_tokens)
     {
         return Some(Err(SizingScenarioUnsupportedReason::ContextAboveMaximum));
     }
@@ -1034,19 +1083,11 @@ fn with_scenario_values(
 /// Adds the context values resolution derives when the values leave them out, so the reported
 /// values are the ones a launch would resolve before sizing derivations.
 fn with_derived_context_values(
-    declarations: &CatalogLocalModelDeclarations,
+    declarations: &SizingDeclarations,
     mut values: ParameterValues,
 ) -> ParameterValues {
-    if let Some(schema) = engine_parameter_schema(declarations) {
-        let derived = crate::model::engine::derived_context_values(
-            declarations.engine_kind,
-            &declarations.model,
-            &declarations.configuration,
-            schema,
-            &values,
-        );
-        values.values.extend(derived);
-    }
+    let derived = declarations.context.derived_context_values(&values);
+    values.values.extend(derived);
     values
 }
 
@@ -1054,7 +1095,7 @@ fn with_derived_context_values(
 /// their ranges that the engine accepts together with the other values. Returns none when one is
 /// set without an unsigned definition to check it against.
 fn accepts_context_values(
-    declarations: &CatalogLocalModelDeclarations,
+    declarations: &SizingDeclarations,
     schema: &EngineParameterSchema,
     complete: &ParameterValues,
 ) -> Option<bool> {
@@ -1076,16 +1117,7 @@ fn accepts_context_values(
         };
         in_range &= unsigned_range_contains(unsigned_parameter_range(schema, parameter_id)?, value);
     }
-    Some(
-        in_range
-            && crate::model::engine::validate_parameter_values(
-                declarations.engine_kind,
-                &declarations.model,
-                &declarations.configuration,
-                complete,
-            )
-            .is_ok(),
-    )
+    Some(in_range && declarations.context.check_launch(complete).is_ok())
 }
 
 /// Returns the largest total between `lowest`, which `accepts` holds for, and `highest` that it
@@ -1113,10 +1145,9 @@ fn highest_accepted(
 }
 
 /// Parameter schema of the selection's engine, which every approved release shares.
-fn engine_parameter_schema(
-    declarations: &CatalogLocalModelDeclarations,
-) -> Option<&EngineParameterSchema> {
+fn engine_parameter_schema(declarations: &SizingDeclarations) -> Option<&EngineParameterSchema> {
     declarations
+        .catalog
         .approved_engine_artifacts
         .first()?
         .engine_release
@@ -1139,10 +1170,10 @@ fn without_context_values(
     configuration
 }
 
-/// Total context the engine's rule derives for its smallest context per request at the
-/// configuration's parallel requests.
+/// Derived total of the engine's smallest context per request at the configuration's parallel
+/// requests.
 fn smallest_floating_total(
-    declarations: &CatalogLocalModelDeclarations,
+    declarations: &SizingDeclarations,
     schema: &EngineParameterSchema,
     configuration: &LocalModelDeploymentConfiguration,
 ) -> Option<u64> {
@@ -1151,28 +1182,11 @@ fn smallest_floating_total(
         .engine_parameter_values
         .clone()
         .unwrap_or_default();
-    Some(
-        crate::model::engine::context_rule(declarations.engine_kind, &declarations.configuration)
-            .derived_total_context(
-                minimum,
-                parallel_requests(schema, &values),
-                u64::from(maximum_context_tokens(
-                    &declarations.model,
-                    &declarations.configuration,
-                )),
-            ),
-    )
-}
-
-/// The values' parallel requests, or the engine default without one, and at least one.
-fn parallel_requests(schema: &EngineParameterSchema, values: &ParameterValues) -> u64 {
-    unsigned_parameter_value(values, PARALLEL_REQUESTS_PARAMETER_ID)
-        .or_else(|| {
-            unsigned_parameter_range(schema, PARALLEL_REQUESTS_PARAMETER_ID)
-                .and_then(|range| range.default_value)
-        })
-        .unwrap_or(1)
-        .max(1)
+    Some(declarations.context.behavior().derived_total(
+        minimum,
+        declarations.context.values(&values).parallel_requests,
+        declarations.context.maximum_context_tokens(),
+    ))
 }
 
 /// Replaces the value of one parameter, or adds it when the values leave it out.

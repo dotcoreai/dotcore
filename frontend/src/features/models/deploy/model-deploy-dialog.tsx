@@ -17,7 +17,7 @@ import { profileCompatibilityStatus } from "@/features/models/profiles/profile-c
 import { ModelDeployContextStep } from "./model-deploy-context-step";
 import { ModelDeployEngineStep } from "./model-deploy-engine-step";
 import type { ModelDeployFormOptions } from "./model-deploy-form-options";
-import { exactPlacement } from "./model-deploy-launch";
+import { exactPlacement, MODEL_DEPLOY_STEP_LABELS } from "./model-deploy-launch";
 import { ModelDeployMachineStep } from "./model-deploy-machine-step";
 import { ModelDeployOptionFields } from "./model-deploy-option-fields";
 import { ModelDeployPerformanceStep } from "./model-deploy-performance-step";
@@ -85,20 +85,27 @@ export function ModelDeployDialog(props: ModelDeployDialogProps) {
 
   return (
     <DeploymentWizardShell
-      {...deployWizardShellProps(wizard, { labels, pending })}
+      {...deployWizardShellProps(wizard, {
+        labels,
+        pending,
+        stepLabels: MODEL_DEPLOY_STEP_LABELS,
+      })}
       onOpenChange={onOpenChange}
       open={open}
       openerRef={openerRef}
       pending={pending}
       persistentContent={
         memory.predictedMemory ? (
-          <ModelDeployMemoryStrip memory={memory.predictedMemory} />
+          <ModelDeployMemoryStrip
+            memory={memory.predictedMemory}
+            warnings={memory.memoryWarnings}
+          />
         ) : undefined
       }
       primaryDisabled={step === "Review & deploy" && form.deployDisabled}
       resourceColorKey={model.modelId}
       resourceName={model.displayName}
-      submitError={step === "Review & deploy" || step === "Engine" ? error : undefined}
+      submitError={step === "Review & deploy" || step === "Command" ? error : undefined}
       title={labels.title}
     >
       {step === "Model & machine" ? (
@@ -206,16 +213,17 @@ export function ModelDeployDialog(props: ModelDeployDialogProps) {
       {step === "Context" ? (
         <ModelDeployContextStep
           configuration={machine.configuration}
-          contextFits={context.contextFits}
-          contextHints={context.contextHints}
+          contextFields={context.fields}
+          derivedTotalContext={context.derivedTotalContext}
           disabled={disabled}
           engineParameterRefs={parameters.engineParameterRefs}
           exposedParameters={parameters.contextParameters}
-          fieldErrors={context.contextFieldErrors}
+          fieldErrors={fieldErrors}
           filledContextPerRequest={memory.estimate.filledContextPerRequest}
           inputs={parameters.engineParameterInputs}
           memoryParameterSizes={memory.estimate.memoryParameterSizes}
           model={model}
+          onCustomizeTotal={context.customizeTotal}
           onFollowTotal={context.followTotal}
           onParameterBlur={context.blurContext}
           onParameterChange={context.changeContext}
@@ -223,7 +231,6 @@ export function ModelDeployDialog(props: ModelDeployDialogProps) {
             onBlur: parameters.blurParameter,
             groups: machine.engineRelease?.parameterSchema?.parameterGroups ?? [],
             onChange: parameters.changeParameter,
-            revealedErrors: wizard.revealedErrors,
             shown: parameters.basicParameters,
           }}
           totalFollows={context.totalFollows}
@@ -234,7 +241,6 @@ export function ModelDeployDialog(props: ModelDeployDialogProps) {
           engineParameterRefs={parameters.engineParameterRefs}
           exposedParameters={parameters.advancedParameters}
           fieldErrors={fieldErrors}
-          hostKvOffloadSharesMemory={memory.hostKvOffloadSharesMemory}
           inputs={parameters.engineParameterInputs}
           memoryParameterSizes={memory.estimate.memoryParameterSizes}
           onParameterBlur={parameters.blurParameter}
@@ -248,10 +254,9 @@ export function ModelDeployDialog(props: ModelDeployDialogProps) {
             />
           }
           parameterGroups={machine.engineRelease?.parameterSchema?.parameterGroups ?? []}
-          revealedErrors={wizard.revealedErrors}
         />
       ) : null}
-      {step === "Engine" ? (
+      {step === "Command" ? (
         <ModelDeployEngineStep
           blockedBy={form.commandBlockedBy}
           customArgumentTokens={customArguments.tokens}
@@ -298,7 +303,6 @@ export function ModelDeployDialog(props: ModelDeployDialogProps) {
           filledContextPerRequest={memory.estimate.filledContextPerRequest}
           inputs={parameters.engineParameterInputs}
           launchValuesLoadingVisible={machine.launchValuesLoadingVisible}
-          memoryPreview={memory.memoryPreview}
           name={form.name}
           nameError={fieldErrors.get("name")}
           nameRef={form.nameRef}
@@ -313,11 +317,13 @@ export function ModelDeployDialog(props: ModelDeployDialogProps) {
             if (form.following && fieldErrors.has("routeName"))
               setFieldError("routeName", form.validateRoute(form.exposureValues, nextName));
           }}
-          poolBelowDeviceMinimum={memory.poolBelowDeviceMinimum}
-          predictedMemory={memory.predictedMemory}
           profileName={machine.profile?.displayName || machine.profileId}
+          rejection={
+            context.launchRejection?.parameter ? undefined : context.launchRejection?.message
+          }
           siteNotice={siteNotice}
           target={machine.selectedExecutionTarget}
+          warnings={[...context.standingWarnings, ...memory.memoryWarnings]}
           weights={selectedProfileRow?.quantization}
         />
       ) : null}

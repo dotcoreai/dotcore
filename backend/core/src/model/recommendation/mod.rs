@@ -10,13 +10,15 @@
 //! request exceeds its total memory that way are left out there, and the rest merge across targets
 //! by their best declared position and context per request. Each target names the model's running
 //! or starting deployment of the same profile there, whatever its context, and the context values
-//! a deployment starts from there. Asked for what can start now, it keeps only reachable targets
-//! that are deployed or fit free memory, deployed rows first. The answer is advisory: it never
-//! admits, reserves, or places a deployment.
+//! a deployment starts from there, with whether that start is overcommitted. Asked for what can
+//! start now, it keeps only reachable targets that are deployed or fit free memory, deployed rows
+//! first. The answer is advisory: it never admits, reserves, or places a deployment.
 
 use std::{cmp::Ordering, collections::BTreeMap};
 
-use dotcore_catalog::{Catalog, CatalogModelId, SupportedHardwareClass};
+use dotcore_catalog::{
+    Catalog, CatalogModelId, SupportedHardwareClass, context_behavior::FullPool,
+};
 use dotcore_proto::dotcore::{
     catalog::v1::{
         HardwareClass, HardwareClassRecommendations, Model, ModelProfile, ModelRecommendation,
@@ -91,14 +93,18 @@ pub struct TargetRecommendation {
     /// whatever its context per request.
     pub model_deployment_id: Option<String>,
 
-    /// Total context in tokens a deployment of the profile starts from there: the starting context
-    /// per request times the parallel requests, capped at the largest fit; absent when the profile
-    /// can't be sized there.
+    /// Total context in tokens a deployment of the profile starts from there: the derived total of
+    /// the starting context per request and the parallel requests, capped at the largest fit;
+    /// absent when the profile can't be sized there.
     pub starting_total_context_tokens: Option<u64>,
 
     /// Context per request in tokens a deployment starts from there, when one request at the row's
     /// doesn't fit; absent otherwise.
     pub starting_context_tokens_per_request: Option<u64>,
+
+    /// What the engine does when its active requests fill the pool, when the start is
+    /// overcommitted; absent when it isn't.
+    pub starting_overcommit: Option<FullPool>,
 }
 
 /// A recommended profile's memory fit on a target whose total memory can hold it.
@@ -243,6 +249,7 @@ impl Recommender<'_> {
                     starting_context_tokens_per_request: starting
                         .filter(|starting| starting.lowered)
                         .map(|starting| starting.context_tokens_per_request),
+                    starting_overcommit: starting.and_then(|starting| starting.overcommit),
                 });
             }
         }

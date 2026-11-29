@@ -62,6 +62,8 @@ export function launchedProposal(
     contextTokensPerRequest: perRequest ?? proposal.contextTokensPerRequest,
     parallelRequests: parallel,
     profileId: launch.profileId,
+    // The customized values come from the deploy dialog, which showed their own warnings.
+    startingOvercommit: undefined,
     target: launch.placement,
     totalContextTokens: total,
   };

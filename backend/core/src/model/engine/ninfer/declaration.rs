@@ -4,12 +4,12 @@
 //! the one platform ninfer builds for. A configuration must bind single pre-converted `.ninfer`
 //! weight files, run on exactly one NVIDIA accelerator, reference every other release parameter,
 //! and realize every model option exactly once, with MTP speculative-token counts ninfer accepts.
-//! Launch values must also give ninfer a total context its parallel requests can fill, and a
-//! context per request it can split prompts into chunks for.
+//! Launch values must also give ninfer a context per request it can split prompts into chunks for.
 
 use std::collections::BTreeSet;
 
 use dotcore_catalog::{
+    launch_rejection::{LaunchRejection, LaunchRejectionKind},
     options::SPECULATIVE_TOKEN_COUNT_PARAMETER_ID,
     shared_parameters::{
         CONTEXT_PER_REQUEST_PARAMETER_ID, PARALLEL_REQUESTS_PARAMETER_ID,
@@ -39,6 +39,7 @@ use super::MAXIMUM_MTP_TOKEN_COUNT;
 use crate::model::engine::{
     declaration::{classes_outside_vendors, kv_cache_precision_option_ids},
     definition::unsigned_parameter_value,
+    release_host_cache_parameter_id,
 };
 
 const MODEL_FILE_EXTENSION: &str = ".ninfer";
@@ -50,35 +51,13 @@ const DEFAULT_PREFILL_CHUNK_TOKENS: u64 = 4096;
 /// Tokens a prompt chunk ninfer runs must be a whole number of.
 const PREFILL_CHUNK_ALIGNMENT_TOKENS: u64 = 128;
 
-/// Rejects launch values ninfer can't start with: a context per request whose prompt chunks ninfer
-/// can't align, or a total context above what the parallel requests use at their full context per
-/// request. ninfer takes no total context, only the pool it sizes, so the excess would hold memory
-/// no request could ever use.
-pub(crate) fn validate_parameter_values(values: &ParameterValues) -> anyhow::Result<()> {
-    if let Some(context_per_request) =
+/// Rejects a context per request whose prompt chunks ninfer can't align.
+pub(crate) fn validate_parameter_values(values: &ParameterValues) -> Result<(), LaunchRejection> {
+    let Some(context_per_request) =
         unsigned_parameter_value(values, CONTEXT_PER_REQUEST_PARAMETER_ID)
-    {
-        validate_context_per_request(context_per_request)?;
-    }
-
-    let (Some(total_context), Some(context_per_request), Some(parallel_requests)) = (
-        unsigned_parameter_value(values, TOTAL_CONTEXT_PARAMETER_ID),
-        unsigned_parameter_value(values, CONTEXT_PER_REQUEST_PARAMETER_ID),
-        unsigned_parameter_value(values, PARALLEL_REQUESTS_PARAMETER_ID),
-    ) else {
+    else {
         return Ok(());
     };
-    let maximum = parallel_requests.saturating_mul(context_per_request);
-    if total_context > maximum {
-        anyhow::bail!(
-            "total context of {total_context} tokens is above the {maximum} tokens that {parallel_requests} parallel requests can use at this context per request; lower the total context, or raise the parallel requests or the context per request"
-        );
-    }
-    Ok(())
-}
-
-/// Rejects a context per request that would cut prompts into chunks ninfer refuses.
-fn validate_context_per_request(context_per_request: u64) -> anyhow::Result<()> {
     // The adapter leaves `--prefill-chunk` unset, so ninfer chunks prompts by
     // `min(default chunk, max_context)` and refuses one that isn't a multiple of 128
     // (`validate_target_options`, `src/models/qwen3_5/program/planning/startup.cpp`). The default is
@@ -89,12 +68,13 @@ fn validate_context_per_request(context_per_request: u64) -> anyhow::Result<()> 
     {
         return Ok(());
     }
-    let lower =
-        context_per_request / PREFILL_CHUNK_ALIGNMENT_TOKENS * PREFILL_CHUNK_ALIGNMENT_TOKENS;
-    anyhow::bail!(
-        "context per request of {context_per_request} tokens must be a multiple of {PREFILL_CHUNK_ALIGNMENT_TOKENS} tokens when below {DEFAULT_PREFILL_CHUNK_TOKENS}, so ninfer can split prompts into whole chunks; use {lower} or {} tokens",
-        lower + PREFILL_CHUNK_ALIGNMENT_TOKENS
-    )
+    Err(LaunchRejection::new(
+        CONTEXT_PER_REQUEST_PARAMETER_ID,
+        LaunchRejectionKind::NotStepMultiple {
+            value: context_per_request,
+            step: PREFILL_CHUNK_ALIGNMENT_TOKENS,
+        },
+    ))
 }
 
 /// Accepts a release of non-empty unsigned-integer parameters that ships only linux/amd64
@@ -213,7 +193,7 @@ fn validate_payload(
         ));
     }
 
-    validate_parameters(configuration, engine, fixed, errors);
+    validate_parameters(configuration, engine, errors);
     validate_artifacts(model, configuration, errors);
     validate_execution_shape(configuration, errors);
     validate_realizations(model, configuration, payload, errors);
@@ -222,7 +202,6 @@ fn validate_payload(
 fn validate_parameters(
     configuration: &ModelEngineConfiguration,
     engine: &EngineRelease,
-    fixed: &NinferFixedModelSettings,
     errors: &mut Vec<anyhow::Error>,
 ) {
     let declared = engine
@@ -236,7 +215,9 @@ fn validate_parameters(
                 .collect::<BTreeSet<_>>()
         })
         .unwrap_or_default();
-    let referenced = [fixed.host_context_mib_parameter_id.as_str()];
+    // The host context budget is the host cache the release's context behavior names.
+    let host_cache = release_host_cache_parameter_id(engine).unwrap_or_default();
+    let referenced = [host_cache.as_str()];
     let valid = referenced
         .iter()
         .all(|id| declared.contains(id) && !is_shared_parameter(id));
@@ -522,16 +503,21 @@ mod tests {
     }
 
     #[test]
-    fn rejects_extra_parameter_references_that_are_missing_or_shared() {
+    fn rejects_a_host_cache_that_is_missing_or_shared() {
         for reference in ["missing", TOTAL_CONTEXT_PARAMETER_ID] {
-            let mut configuration = configuration();
-            fixed_settings(&mut configuration).host_context_mib_parameter_id = reference.to_owned();
+            let mut release = release();
+            release
+                .parameter_schema
+                .as_mut()
+                .expect("schema")
+                .context_behavior =
+                Some(dotcore_domain::test_support::model::host_cache_context_behavior(reference));
 
             assert_eq!(
                 messages(validate_model_configuration(
                     &model(),
-                    &configuration,
-                    &release()
+                    &configuration(),
+                    &release
                 )),
                 [
                     "configuration \"ninfer-nvidia\" has invalid ninfer engine parameter references",
@@ -729,6 +715,7 @@ mod tests {
         model
             .options
             .push(dotcore_proto::dotcore::catalog::v1::ModelOption {
+                summary: "Summary.".into(),
                 option_id: "kv-cache".to_owned(),
                 display_name: "KV cache precision".to_owned(),
                 description: "Fixture option.".to_owned(),
@@ -919,34 +906,31 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_total_context_above_parallel_requests_at_the_context_per_request() {
+    fn a_total_context_above_parallel_requests_at_the_context_per_request_launches() {
         let catalog = profile_shaped_catalog();
 
-        assert_eq!(
-            launch(
-                &catalog,
-                &[
-                    (TOTAL_CONTEXT_PARAMETER_ID, 524_289),
-                    (CONTEXT_PER_REQUEST_PARAMETER_ID, 131_072),
-                ],
-            )
-            .expect_err("total context above every request at full context")
-            .to_string(),
-            "invalid engine parameter values: total context of 524289 tokens is above the 524288 tokens that 4 parallel requests can use at this context per request; lower the total context, or raise the parallel requests or the context per request"
-        );
-        assert_eq!(
-            launch(
-                &catalog,
-                &[
-                    (TOTAL_CONTEXT_PARAMETER_ID, 65_536),
-                    (PARALLEL_REQUESTS_PARAMETER_ID, 1),
-                    (CONTEXT_PER_REQUEST_PARAMETER_ID, 32_768),
-                ],
-            )
-            .expect_err("total context above one request")
-            .to_string(),
-            "invalid engine parameter values: total context of 65536 tokens is above the 32768 tokens that 1 parallel requests can use at this context per request; lower the total context, or raise the parallel requests or the context per request"
-        );
+        // ninfer keeps prompt prefixes in the room above what the requests use.
+        for values in [
+            [
+                (TOTAL_CONTEXT_PARAMETER_ID, 524_289),
+                (CONTEXT_PER_REQUEST_PARAMETER_ID, 131_072),
+                (PARALLEL_REQUESTS_PARAMETER_ID, 4),
+            ],
+            [
+                (TOTAL_CONTEXT_PARAMETER_ID, 65_536),
+                (CONTEXT_PER_REQUEST_PARAMETER_ID, 32_768),
+                (PARALLEL_REQUESTS_PARAMETER_ID, 1),
+            ],
+        ] {
+            let snapshot = launch(&catalog, &values).expect("total context above the requests");
+            assert_eq!(
+                unsigned_parameter_value(
+                    snapshot.engine_parameter_values.as_ref().expect("values"),
+                    TOTAL_CONTEXT_PARAMETER_ID
+                ),
+                Some(values[0].1)
+            );
+        }
     }
 
     #[test]
@@ -963,7 +947,7 @@ mod tests {
             )
             .expect_err("context per request above the total context")
             .to_string(),
-            "invalid engine parameter values: context per request of 32769 tokens is above the total context of 32768 tokens; lower the context per request or raise the total context"
+            "engine parameter values can't launch: context per request of 32769 tokens is above the 32768 tokens one request can use of the total context; lower the context per request or raise the total context"
         );
     }
 
@@ -1006,11 +990,11 @@ mod tests {
 
         assert_eq!(
             refused(1000),
-            "invalid engine parameter values: context per request of 1000 tokens must be a multiple of 128 tokens when below 4096, so ninfer can split prompts into whole chunks; use 896 or 1024 tokens"
+            "engine parameter values can't launch: context per request of 1000 must be a multiple of 128"
         );
         assert_eq!(
             refused(4095),
-            "invalid engine parameter values: context per request of 4095 tokens must be a multiple of 128 tokens when below 4096, so ninfer can split prompts into whole chunks; use 3968 or 4096 tokens"
+            "engine parameter values can't launch: context per request of 4095 must be a multiple of 128"
         );
     }
 
@@ -1020,11 +1004,16 @@ engineKind: "ENGINE_KIND_NINFER"
 version: "1"
 parameterSchema:
   schemaId: "fixture-ninfer-v2"
+  contextBehavior:
+    shared:
+      aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_KEEPS_PREFIXES"
+      whenFull: "CONTEXT_POOL_FULL_REQUESTS_RECOMPUTE"
+      hostCache: { parameterId: "host-context-mib", whenFull: "CONTEXT_POOL_FULL_REQUESTS_SWAP_TO_HOST" }
   parameters:
-    - { parameterId: "total-context", displayName: "Total context", visibility: "PARAMETER_VISIBILITY_BASIC", description: "total-context", unsignedInteger: { minimum: "512", unit: "tokens" } }
-    - { parameterId: "context-per-request", displayName: "Context per request", visibility: "PARAMETER_VISIBILITY_BASIC", description: "context-per-request", unsignedInteger: { minimum: "512", maximum: "4294967295", unit: "tokens", defaultValue: "8192" } }
-    - { parameterId: "parallel-requests", displayName: "Parallel requests", visibility: "PARAMETER_VISIBILITY_BASIC", description: "parallel-requests", unsignedInteger: { minimum: "1", maximum: "8", unit: "requests", defaultValue: "4" } }
-    - { parameterId: "host-context-mib", displayName: "Host context memory", visibility: "PARAMETER_VISIBILITY_ADVANCED", description: "host-context-mib", unsignedInteger: { minimum: "0", maximum: "17592186044415", unit: "MiB" } }
+    - { parameterId: "total-context", displayName: "Total context", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_BASIC", description: "total-context", unsignedInteger: { minimum: "512", unit: "tokens" } }
+    - { parameterId: "context-per-request", displayName: "Context per request", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_BASIC", description: "context-per-request", unsignedInteger: { minimum: "512", maximum: "4294967295", unit: "tokens", defaultValue: "8192" } }
+    - { parameterId: "parallel-requests", displayName: "Parallel requests", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_BASIC", description: "parallel-requests", unsignedInteger: { minimum: "1", maximum: "8", unit: "requests", defaultValue: "4" } }
+    - { parameterId: "host-context-mib", displayName: "Host context memory", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_ADVANCED", description: "host-context-mib", unsignedInteger: { minimum: "0", maximum: "17592186044415", unit: "MiB", memoryPool: "MEMORY_POOL_HOST" } }
 artifacts:
   - artifactId: "linux-amd64-cuda"
     oci:
@@ -1042,8 +1031,8 @@ displayName: "Fixture ninfer model"
 version: "1"
 maximumContextTokens: 262144
 options:
-  - { optionId: "vision", displayName: "Vision", description: "Fixture option.", visibility: "PARAMETER_VISIBILITY_ADVANCED", vision: {} }
-  - { optionId: "mtp", displayName: "MTP", description: "Fixture option.", visibility: "PARAMETER_VISIBILITY_ADVANCED", speculativeDecoding: { method: "SPECULATIVE_DECODING_METHOD_MTP" } }
+  - { optionId: "vision", displayName: "Vision", summary: "Summary.", description: "Fixture option.", visibility: "PARAMETER_VISIBILITY_ADVANCED", vision: {} }
+  - { optionId: "mtp", displayName: "MTP", summary: "Summary.", description: "Fixture option.", visibility: "PARAMETER_VISIBILITY_ADVANCED", speculativeDecoding: { method: "SPECULATIVE_DECODING_METHOD_MTP" } }
 artifacts:
   - artifactId: "fixture-ninfer-artifact"
     weightQuantization: "NVFP4"
@@ -1083,7 +1072,6 @@ configurations:
           kvCacheDataType: "NINFER_KV_CACHE_DATA_TYPE_FP8"
           pendingTimeoutMilliseconds: 120000
           preserveThinking: true
-          hostContextMibParameterId: "host-context-mib"
           stateImageBytes: "153954304"
           kvBytesPerToken: "33024"
           draftKvBytesPerToken: "2064"

@@ -215,6 +215,7 @@ async fn qualify_profile(
     let container = inspect_container(configuration, &deployment_id).await?;
     assert_docker_realization(&container, snapshot, &pin.launch_reference)?;
     assert_exact_alias(container.host_port).await?;
+    assert_device_pool_capacity(&container).await?;
 
     let address = backend.inference_address();
     wait_for_route(backend, address).await?;
@@ -622,6 +623,50 @@ async fn assert_exact_alias(port: u16) -> anyhow::Result<()> {
     anyhow::ensure!(
         ids == [MODEL_ID],
         "ninfer served the wrong alias: expected only {MODEL_ID:?}, found {ids:?}"
+    );
+    Ok(())
+}
+
+/// Checks that the device context pool ninfer reports holds exactly the bytes the adapter sized
+/// from the total context. ninfer's `KV ~N tokens` startup estimate reads below the total, since
+/// it counts a state block per context, so the pool's own capacity is compared instead.
+async fn assert_device_pool_capacity(container: &Container) -> anyhow::Result<()> {
+    let sized = container
+        .argv
+        .iter()
+        .position(|argument| argument == "--context-capacity")
+        .and_then(|position| container.argv.get(position + 1))
+        .context("ninfer launch has no --context-capacity")?
+        .parse::<u64>()
+        .context("ninfer --context-capacity is not a byte count")?;
+    let response = raw_request(
+        std::net::SocketAddr::from(([127, 0, 0, 1], container.host_port)),
+        b"GET /metrics HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",
+    )
+    .await?;
+    let metrics = String::from_utf8_lossy(&response);
+    anyhow::ensure!(
+        metrics.starts_with("HTTP/1.1 200"),
+        "ninfer /metrics failed: {}",
+        metrics.chars().take(1_024).collect::<String>()
+    );
+    let reported = metrics
+        .lines()
+        .find(|line| {
+            line.starts_with("ninfer_context_pool_bytes{")
+                && line.contains("domain=\"device\"")
+                && line.contains("kind=\"capacity\"")
+        })
+        .and_then(|line| line.rsplit(' ').next())
+        .context("ninfer reports no device context pool capacity")?
+        .parse::<u64>()
+        .context("ninfer device context pool capacity is not a byte count")?;
+    eprintln!(
+        "[ninfer-nvidia] context_capacity_bytes={sized} device_pool_capacity_bytes={reported}"
+    );
+    anyhow::ensure!(
+        reported == sized,
+        "ninfer holds a device context pool of {reported} bytes, not the {sized} the adapter sized"
     );
     Ok(())
 }

@@ -119,13 +119,6 @@ impl EngineDefinition for Vllm {
         })
     }
 
-    fn enables_host_kv_offload(
-        &self,
-        snapshot: &ResolvedLocalModelDeploymentSnapshot,
-    ) -> anyhow::Result<bool> {
-        Ok(plan::enables_host_kv_offload(snapshot)?)
-    }
-
     fn artifact_kinds(&self) -> &'static [WorkloadArtifactKind] {
         workload::ARTIFACT_KINDS
     }

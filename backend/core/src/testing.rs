@@ -4,8 +4,8 @@
 //! Integration and command-line tests reach every test-only control through this one module: the
 //! manual and virtual clocks a composed backend reads, its timing policy, the view of a site
 //! manager's node liveness, the relaxed file flush, a fake host-name resolver, simulated
-//! inference holds, the host memory reserve, the profile compatibility read, and the preparation
-//! output a node retains.
+//! inference holds, the host memory reserve, the profile compatibility read, the resource
+//! estimate on a target, and the preparation output a node retains.
 //! Each item stays defined beside the code it controls.
 
 pub use dotcore_domain::{
@@ -46,6 +46,35 @@ pub fn profile_compatibility(
         Some(inventory),
         &Default::default(),
     )
+}
+
+/// Estimates one profile's configuration on `target`, idle as `inventory` observes it, through the
+/// resource estimate the deploy dialogs read, context bounds and overcommit included.
+pub fn estimate_on_target(
+    catalog: &dotcore_catalog::Catalog,
+    model_id: &str,
+    profile_id: &str,
+    configuration: &dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration,
+    target: &dotcore_proto::dotcore::site::v1::ExecutionTarget,
+    inventory: &dotcore_site::node::target_inventory::TargetCapabilityInventory,
+) -> anyhow::Result<dotcore_proto::dotcore::model::v1::EstimateLocalModelResourcesResponse> {
+    let model_id = dotcore_catalog::CatalogModelId(model_id.to_owned());
+    let completed = crate::model::resolution::apply_profile_defaults(
+        catalog,
+        &model_id,
+        profile_id,
+        configuration,
+    )?;
+    Ok(crate::model::repository::estimate_on_execution_target(
+        catalog,
+        &model_id,
+        profile_id,
+        configuration,
+        &completed,
+        target,
+        inventory,
+        &Default::default(),
+    )?)
 }
 
 /// Declarations of the metrics each writer exports, in the order node hardware, forwarder, router,

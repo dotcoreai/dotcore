@@ -273,7 +273,7 @@ fn validate_shared_parameter_schemas(
             diagnostics.push(CatalogDiagnostic::new(
                 format!("engine release {:?}", engine.engine_release_id),
                 anyhow::anyhow!(
-                    "engine releases {:?} and {:?} share parameter schema {:?} but define different parameters or groups",
+                    "engine releases {:?} and {:?} share parameter schema {:?} but define different parameters, groups or context behavior",
                     first.engine_release_id,
                     engine.engine_release_id,
                     schema.schema_id
@@ -284,7 +284,7 @@ fn validate_shared_parameter_schemas(
 }
 
 /// Whether two engine releases define the same whole parameter schema: its id, its parameters in
-/// order and its groups.
+/// order, its groups and its context behavior.
 pub(super) fn same_parameter_schema(left: &EngineRelease, right: &EngineRelease) -> bool {
     left.parameter_schema == right.parameter_schema
 }

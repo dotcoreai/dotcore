@@ -63,6 +63,7 @@ import {
   ModelDeploymentSchema,
 } from "@/gen/dotcore/model/v1/deployment_pb";
 import {
+  ContextOvercommitConsequence,
   CreateLocalModelDeploymentRequestSchema,
   type CreateModelDeploymentResponse,
   CreateModelDeploymentResponseSchema,
@@ -130,14 +131,19 @@ interface Site {
 }
 
 /** A recommendation row: model, profile, context per request, machine and running deployment. */
-// The starting values a target gives the row: a lowered context per request, if any, and the total.
+// The starting values a target gives the row: a lowered context per request, if any, the total,
+// and what the engine does when requests fill it, when that start is overcommitted.
 type Row = [
   model: string,
   profile: string,
   context: number,
   machine: string,
   deployment?: string,
-  starting?: [perRequest: number | undefined, total: number],
+  starting?: [
+    perRequest: number | undefined,
+    total: number,
+    overcommit?: ContextOvercommitConsequence,
+  ],
 ];
 
 /** Each catalog profile's estimate at any context, in GiB. */
@@ -216,6 +222,46 @@ describe("GetStartedPage", () => {
         read.scenario?.totalContextTokens,
       ]),
     ).toEqual([["qwen-27b", 32768n, undefined]]);
+  });
+
+  it("shows an overcommitted start with what happens when its requests fill the context", async () => {
+    const user = setupUser();
+    await renderPage({
+      machines: [{ id: "gpu1", vramGib: 32 }],
+      rows: {
+        [CHAT_ASSISTANT]: [
+          [
+            "qwen-27b",
+            "q4",
+            65536,
+            "gpu1",
+            undefined,
+            [undefined, 98304, ContextOvercommitConsequence.ACTIVE_REQUESTS_FAIL],
+          ],
+          [
+            "qwen-27b",
+            "nvfp4",
+            65536,
+            "gpu1",
+            undefined,
+            [undefined, 98304, ContextOvercommitConsequence.REQUESTS_SWAP_TO_HOST],
+          ],
+        ],
+      },
+      targets: { "open-webui": [["gpu1", true]] },
+    });
+
+    const model = screen.getByRole("region", { name: "Model" });
+    const sentence =
+      "It starts with less total context than all its parallel requests need at their full context per request. If the requests fill it, every active request fails.";
+    expect(
+      within(model).getByRole("button", { name: `Requests may fail: ${sentence}` }),
+    ).toHaveTextContent("Requests may fail");
+
+    // An engine that moves requests to host memory needs no message.
+    await user.click(within(model).getByRole("button", { name: "Other choices (1)" }));
+    await user.click(within(model).getByRole("button", { name: /NVFP4 · ninfer/ }));
+    expect(within(model).queryByRole("button", { name: /^Requests may/ })).toBeNull();
   });
 
   it("switches the proposal to another choice", async () => {
@@ -512,13 +558,15 @@ describe("GetStartedPage", () => {
       await user.click(within(first.dialog).getByRole("button", { name: "Apply" }));
       await waitFor(() => expect(first.dialog).not.toBeInTheDocument());
 
-      // The applied total context stays as applied, with the link that makes it follow again.
+      // The applied total context stays as applied, unlinked from the other two.
       const second = await openSettings();
       expect(second.parallel).toHaveValue("2");
       expect(second.total).toHaveValue("64k");
       expect(
-        within(second.dialog).getByRole("button", { name: "Follow per request × parallel" }),
-      ).toBeVisible();
+        within(second.dialog).getByRole("button", {
+          name: "Follow the other context fields",
+        }),
+      ).toHaveAttribute("aria-pressed", "false");
       await user.click(within(second.dialog).getByRole("button", { name: "Next" }));
       expect(hostContext(second.dialog)).toHaveValue("1 GiB");
       await user.click(within(second.dialog).getByRole("button", { name: "Next" }));
@@ -1652,6 +1700,7 @@ function recommendedRow([modelId, profileId, context, machine, deploymentId, sta
         modelDeploymentId: deploymentId,
         startingContextTokensPerRequest:
           starting?.[0] === undefined ? undefined : BigInt(starting[0]),
+        startingOvercommit: starting?.[2] === undefined ? undefined : { consequence: starting[2] },
         startingTotalContextTokens: starting === undefined ? undefined : BigInt(starting[1]),
         target: { executionTargetId: "model", siteNodeId: machine },
       },

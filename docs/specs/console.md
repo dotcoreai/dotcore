@@ -72,15 +72,25 @@ flowchart LR
   metrics.
 - Offer one size control for the context and for engine memory parameters. The box holds the size
   with its unit, in the largest unit that shows it exactly, and accepts typed binary suffixes. Chips
-  offer round sizes and the largest fit; a chip shows as pressed only after a click, and an empty
-  box shows the sized value. Memory sliders end at the largest fit the server answers, and the
-  largest fits of total context and context per request follow the dialog's values the same way;
-  clicking one sets that value.
+  offer round sizes below the field's bound, then the bound itself as the last chip; an empty box
+  shows the sized value. Memory sliders end at the largest fit the server answers, and the context
+  sliders at the bounds it answers for the dialog's values; clicking a chip sets that value. Where
+  the server answers that values are overcommitted, or that the engine can't use more total
+  context, the control shows it.
 - Place every catalog-declared input by its catalog visibility, never showing a hidden one.
   Advanced inputs stay off the basic path.
-- Ask for context per request and parallel requests before total context. Total context starts at
+- Ask for total context, then parallel requests, then context per request. Total context starts at
   the server's starting value and follows the other two, capped at its largest fit, until you edit
-  it.
+  it. A context per request above a total you set raises the total to it, and the total stays
+  yours.
+- Place every message in both deploy dialogs by one rule. A message sits on the field that fixes
+  it. Next is never disabled. An error (a value invalid against catalog facts) stops the move on and
+  points at the field; warnings, including everything from estimates such as fit and
+  overcommitted, never stop it, and the review step lists every standing one. A message tied to no
+  field goes with the memory preview when it's about memory,
+  otherwise at the top of the review step. Launch rejections and advisories follow the same rule,
+  in the field's units.
+- Show an overcommitted start on Get started with its consequence.
 - Hide Get started for the whole site once a ready step shows or the operator dismisses it. The
   profile menu still opens the page without changing the choice. The choice is a site-wide console
   setting, read from and updated through the site manager ([sites](sites.md#site-manager)).
@@ -94,6 +104,8 @@ flowchart LR
   shares.
 - Holds no fit, headroom, sizing or starting-value rule ([machines](machines.md)). Each figure has
   one source, so two screens never disagree.
+- Holds no context rule: bounds, the derived total, overcommitted and its consequence come from the
+  server. It never reads an engine release's context behavior ([catalog](catalog.md#engine-release)).
 - Never shows representative or fixture data as infrastructure-backed.
 - The chat has no assistant tools, console actions, attachments or saved history
   ([README](README.md#non-goals)).

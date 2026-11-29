@@ -126,8 +126,11 @@ describe("separate catalog and model read contracts", () => {
       "EstimateLocalModelResourcesRequest",
       "EstimateLocalModelResourcesResponse",
       "HardwareClassResourceEstimate",
+      "LaunchRejection",
       "ScalarResourceEstimate",
       "MemoryParameterFit",
+      "ContextBound",
+      "ContextOvercommit",
       "ListModelProfileCompatibilityRequest",
       "SizingScenario",
       "ListModelProfileCompatibilityResponse",
@@ -162,6 +165,9 @@ describe("separate catalog and model read contracts", () => {
     ]);
     expect(file_dotcore_model_v1_service.enums.map(({ name }) => name)).toEqual([
       "LocalModelDeploymentAdvisory",
+      "LaunchRejectionReason",
+      "ContextBoundReason",
+      "ContextOvercommitConsequence",
       "ModelRecommendationFit",
       "ModelCompatibilityStatus",
       "ModelCompatibilityReasonCode",

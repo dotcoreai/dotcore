@@ -14,13 +14,15 @@ graph:
     - groupId: "dashboard-login"
       displayName: "Dashboard login"
       description: "The username and password for signing in to the Hermes dashboard."
+      summary: "Sign-in for the Hermes dashboard."
   parameters:
     - parameterId: "dashboard-username"
       displayName: "Dashboard username"
       visibility: "PARAMETER_VISIBILITY_BASIC"
       groupId: "dashboard-login"
       description: "The username for logging in to the Hermes dashboard."
-      # Hermes refuses an empty username and sets no maximum (`plugins/dashboard_auth/basic/__init__.py`).
+      summary: "Username for signing in to the dashboard."
+      # Hermes refuses an empty username and sets no maximum.
       text:
         minimumLength: 1
         defaultValue: "admin"
@@ -29,7 +31,8 @@ graph:
       visibility: "PARAMETER_VISIBILITY_BASIC"
       groupId: "dashboard-login"
       description: "The password for logging in to the Hermes dashboard. Leave it empty to generate a random one, which you can read in the deployment's sidebar."
-      # Hermes refuses an empty password and sets no maximum (`plugins/dashboard_auth/basic/__init__.py`).
+      summary: "Leave empty to generate one; shown in the sidebar."
+      # Hermes refuses an empty password and sets no maximum.
       secret:
         generatedLength: 32
         minimumLength: 1

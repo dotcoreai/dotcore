@@ -12,14 +12,26 @@ engineKind: "ENGINE_KIND_LLAMA_CPP"
 version: "b12359" # v1.0.0
 parameterSchema:
   schemaId: "llama-cpp-v2"
+  # How llama.cpp uses the total context, at b12359.
+  contextBehavior:
+    shared:
+      # Each slot is capped at the context per request and concurrent slots never share tokens, so
+      # the parallel requests never use more than their full contexts.
+      aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_UNUSED"
+      # A full pool first purges idle slots, then fails every active request.
+      whenFull: "CONTEXT_POOL_FULL_ACTIVE_REQUESTS_FAIL"
+      # The prompt cache keeps only idle slots, so a full pool
+      # still fails active requests while it is on.
+      hostCache: { parameterId: "prompt-cache-memory-mib" }
   parameters:
     # Shared parameters: the engine adapter in backend/core/src/model/engine/ maps them to flags.
     - parameterId: "total-context"
       displayName: "Total context"
       visibility: "PARAMETER_VISIBILITY_BASIC"
-      description: "Memory the model holds for all requests at once; each active request stores its tokens in it, even when prompts start the same. It follows the context per request times the parallel requests unless you set it. When it fills, idle requests give up their share first, kept in the prompt cache when it is on, then active ones fail."
-      # At least Dotcore's context floor. `--ctx-size` (`common/arg.cpp`) takes an int, so at most
-      # the int32 maximum; llama.cpp pads it to whole 256-token blocks (`src/llama-context.cpp`).
+      description: "Memory the model holds for all requests at once; each active request stores its tokens in it, even when prompts start the same. It follows the context per request times the parallel requests unless you set it, and more than that goes unused. When it fills, idle requests give up their share first, kept in the prompt cache when it is on, then active ones fail."
+      summary: "Context memory shared by all requests."
+      # At least Dotcore's context floor. `--ctx-size` takes an int, so at most the int32 maximum;
+      # llama.cpp pads it to whole 256-token blocks.
       unsignedInteger:
         minimum: "512"
         maximum: "2147483647"
@@ -28,7 +40,8 @@ parameterSchema:
       displayName: "Context per request"
       visibility: "PARAMETER_VISIBILITY_BASIC"
       description: "Largest context one request may use. It reserves nothing: requests draw from the total context as they grow. Lower it to stop one long request from filling the total context."
-      # At least Dotcore's context floor; `--kv-unified-per-slot` (`common/arg.cpp`) takes an int,
+      summary: "Longest conversation one request can hold."
+      # At least Dotcore's context floor; `--kv-unified-per-slot` takes an int,
       # so at most the int32 maximum.
       unsignedInteger:
         minimum: "512"
@@ -39,10 +52,10 @@ parameterSchema:
       displayName: "Parallel requests"
       visibility: "PARAMETER_VISIBILITY_BASIC"
       description: "Requests generated at once; more wait in a queue. The total context grows with them unless you set it, so each added request adds memory; raise it when several people or agents use the model together."
-      # The server's `-np` refuses 0 (`common/arg.cpp`), and at most `LLAMA_MAX_SEQ` sequences
-      # (`src/llama-cparams.h`); `src/llama-context.cpp` refuses more.
-      # A model with classifier-free guidance doubles its sequences (`common/common.cpp`), so it
-      # could run only half; no catalog model enables it.
+      summary: "How many requests run at the same time."
+      # The server's `-np` refuses 0, and llama.cpp refuses more than 256 sequences. A model with
+      # classifier-free guidance doubles its sequences, so it could run only half; no catalog model
+      # enables it.
       unsignedInteger:
         minimum: "1"
         maximum: "256"
@@ -51,8 +64,9 @@ parameterSchema:
     - parameterId: "prompt-cache-memory-mib"
       displayName: "Prompt cache memory"
       visibility: "PARAMETER_VISIBILITY_ADVANCED"
-      description: "Host memory used to reuse repeated prompts, such as agent system prompts, without processing them again. Raise it if the same long prompts come back often; on unified-memory machines it competes with the model, and 0 turns it off."
-      # `--cache-ram` (`common/arg.cpp`) takes an int in MiB, and 0 turns the cache off: 0 to the
+      description: "Host memory that keeps idle conversations and repeated prompts, such as agent system prompts, so they come back without processing them again; it never holds active requests. Raise it if the same long prompts come back often; on unified-memory machines it competes with the model, and 0 turns it off."
+      summary: "Host memory to reuse repeated prompts; 0 turns it off."
+      # `--cache-ram` takes an int in MiB, and 0 turns the cache off: 0 to the
       # int32 maximum. Its negative "no limit" has no unsigned form.
       unsignedInteger:
         minimum: "0"
