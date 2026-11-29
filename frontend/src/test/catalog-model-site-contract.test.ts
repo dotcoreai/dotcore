@@ -258,6 +258,9 @@ describe("separate catalog and model read contracts", () => {
       "MemoryFit",
     ]);
     expect(file_dotcore_model_v1_deployment.messages.map(({ name }) => name).sort()).toEqual([
+      "ByContextMemoryMode",
+      "DeploymentMemoryMode",
+      "FullGpuMemoryMode",
       "ModelDeployment",
       "ModelDeploymentDeclaration",
       "ModelDeploymentIntent",
@@ -272,6 +275,8 @@ describe("separate catalog and model read contracts", () => {
       "ResolvedModelOption",
       "ResolvedSelectedTarget",
       "ResolvedSizing",
+      "StartedContext",
+      "StartedContextAdvisory",
       "UpstreamModelDeploymentSnapshot",
       "UpstreamModelDesiredConfiguration",
       "UpstreamModelInputCapabilities",
@@ -329,6 +334,8 @@ describe("separate catalog and model read contracts", () => {
       "model_deployment_name",
       "accelerator_memory",
       "node_resolved_launch_identities",
+      "started_context",
+      "started_context_advisory",
     ]);
     expect(
       fieldNames(message(file_dotcore_model_v1_deployment, "ModelDeploymentSnapshot")),
