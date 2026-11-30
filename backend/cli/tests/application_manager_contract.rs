@@ -13,7 +13,10 @@ use ApplicationDeploymentDesiredState::{Paused, Present, Teardown};
 
 use support::{
     command::dotc_at,
-    simulated_manager::{APPLICATION_NAME, APPLICATION_TARGET_ID, NODE_NAME, SimulatedManager},
+    simulated_manager::{
+        APPLICATION_NAME, APPLICATION_TARGET_ID, NODE_NAME, SETTINGS_APPLICATION_ID,
+        SimulatedManager,
+    },
 };
 
 #[test]
@@ -116,6 +119,72 @@ fn application_commands_drive_a_simulated_deployment_through_pause_resume_and_te
     assert_eq!(
         text(&removed_again.stderr),
         format!("no application deployment matches \"{id}\"; see `dotc application list`\n")
+    );
+}
+
+#[test]
+fn app_deploy_from_flags_runs_the_deployment_with_its_settings() {
+    let manager = SimulatedManager::start();
+
+    let deployed = run(
+        &manager,
+        &[
+            "deploy",
+            SETTINGS_APPLICATION_ID,
+            "--yes",
+            "--name",
+            "Team chat",
+            "--set",
+            "require-login=true",
+            "--set",
+            "admin-password=s3cret-pass",
+            "--set",
+            "title=Team",
+        ],
+    );
+
+    assert_eq!(text(&deployed.stderr), "");
+    assert_eq!(deployed.status.code(), Some(0));
+    // The site's identity allocator makes the first deployment ID deterministic.
+    let id = "settings-fixture-ysw2p";
+    assert_eq!(
+        text(&deployed.stdout),
+        format!("✔ Deploying Team chat ({id})\n")
+    );
+    let endpoint = manager
+        .wait_for(id, "a current Ready state", is_ready)
+        .and_then(|deployment| deployment.state)
+        .and_then(|state| state.endpoint)
+        .expect("published endpoint")
+        .url;
+
+    let show = run(&manager, &["show", "Team chat"]);
+
+    assert_eq!(text(&show.stderr), "");
+    assert_eq!(show.status.code(), Some(0));
+    assert_eq!(
+        text(&show.stdout),
+        format!(
+            "Application deployment Team chat
+  name         Team chat
+  id           {id}
+  state        Ready
+  desired      Present
+  readiness    Ready
+  node         {NODE_NAME}
+  target       {APPLICATION_TARGET_ID}
+  target id    {APPLICATION_TARGET_ID}
+  application  Settings fixture
+  service web  Running
+  endpoint     {endpoint}
+
+Parameters
+  Require login   true
+  Admin email     admin@example.test
+  Admin password  ********
+  Title           Team
+"
+        )
     );
 }
 

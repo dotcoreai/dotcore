@@ -2,7 +2,8 @@
 //! application and model execution targets use the simulated runtime, so `dotc` contract tests can
 //! manage real deployments without Docker or a GPU.
 //!
-//! The site carries one synthetic catalog application and the simulated-site fixture model, run on
+//! The site carries two synthetic catalog applications, one with settings, and the simulated-site
+//! fixture model, run on
 //! the fixture's declared machine. A test creates deployments through the management API or `dotc`,
 //! runs `dotc` against the printed management address, and reads the manager's view back to check
 //! every transition. The server is stopped and the site removed when dropped.
@@ -40,6 +41,10 @@ pub const APPLICATION_TARGET_ID: &str = "cli-app-target";
 
 /// Display name of the synthetic catalog application.
 pub const APPLICATION_NAME: &str = "Round trip fixture";
+
+/// Catalog ID of the synthetic application with settings: a login switch enabling an email and a
+/// secret password, and a title.
+pub const SETTINGS_APPLICATION_ID: &str = "settings-fixture";
 
 /// Execution target that model deployments are placed on.
 pub const MODEL_TARGET_ID: &str = "cli-model-target";
@@ -297,6 +302,11 @@ fn initialize_site() -> PathBuf {
         APPLICATION_CATALOG,
     )
     .expect("Catalog application");
+    std::fs::write(
+        root.join("master-catalog/applications/settings-fixture.yaml"),
+        SETTINGS_APPLICATION_CATALOG,
+    )
+    .expect("Catalog application with settings");
     root
 }
 
@@ -329,3 +339,66 @@ graph:
 "#;
 
 static SITE_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+
+/// Synthetic application with settings: the round trip fixture's service, configured by a login
+/// switch, an email and a secret password it enables, and a title.
+const SETTINGS_APPLICATION_CATALOG: &str = r#"applicationId: "settings-fixture"
+displayName: "Settings fixture"
+version: "1"
+graph:
+  parameterGroups:
+    - groupId: "login"
+      switchParameterId: "require-login"
+  parameters:
+    - parameterId: "require-login"
+      summary: "Ask for a login."
+      displayName: "Require login"
+      visibility: "PARAMETER_VISIBILITY_BASIC"
+      groupId: "login"
+      boolean: { defaultValue: false }
+    - parameterId: "admin-email"
+      summary: "Email of the admin account."
+      displayName: "Admin email"
+      visibility: "PARAMETER_VISIBILITY_BASIC"
+      groupId: "login"
+      text: { minimumLength: 3, defaultValue: "admin@example.test" }
+    - parameterId: "admin-password"
+      summary: "Leave empty to generate one."
+      displayName: "Admin password"
+      visibility: "PARAMETER_VISIBILITY_BASIC"
+      groupId: "login"
+      secret: { generatedLength: 24, minimumLength: 1, maximumLength: 72 }
+    - parameterId: "title"
+      summary: "Title shown on the page."
+      displayName: "Title"
+      visibility: "PARAMETER_VISIBILITY_ADVANCED"
+      text: { minimumLength: 1, defaultValue: "Chat" }
+  services:
+    - serviceName: "web"
+      artifact:
+        oci:
+          repository:
+            registry: { host: "registry.dotcore.test" }
+            name: "settings-fixture"
+          digest:
+            algorithm: "sha256"
+            encoded: "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        supportedPlatforms:
+          - { operatingSystem: "linux", architecture: "amd64" }
+          - { operatingSystem: "linux", architecture: "arm64" }
+      ports: [{ portName: "http", portNumber: 8080 }]
+      configurationBindings:
+        - { bindingName: "auth", environmentVariable: "AUTH", parameterId: "require-login" }
+        - { bindingName: "email", environmentVariable: "EMAIL", parameterId: "admin-email" }
+        - { bindingName: "title", environmentVariable: "TITLE", parameterId: "title" }
+      secretBindings:
+        - bindingName: "password"
+          environmentVariable: "PASSWORD"
+          parameterId: "admin-password"
+          form: "APPLICATION_SECRET_FORM_PLAIN"
+      readiness: { httpGet: { portName: "http", path: "/health" } }
+  primaryEndpoint:
+    serviceName: "web"
+    portName: "http"
+    protocol: "APPLICATION_ENDPOINT_PROTOCOL_HTTP"
+"#;
