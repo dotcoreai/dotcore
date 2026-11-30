@@ -67,11 +67,7 @@ auxiliaryArtifacts:
         provenanceDigest: "6e1439c913ad7df4a966493ad70de7e7fc5a548d41bbe417c1571f766603629b"
 configurations:
   - configurationId: "vllm-nvidia-cuda"
-    engineArtifacts:
-      - engineReleaseId: "vllm-v0-34-0"
-        engineArtifactId: "linux-amd64-cuda"
-      - engineReleaseId: "vllm-v0-34-0"
-        engineArtifactId: "linux-arm64-cuda"
+    engineLineId: "vllm"
     artifactBindings:
       - bindingId: "nvfp4"
         modelArtifactId: "nvfp4"

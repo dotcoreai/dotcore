@@ -1,0 +1,4 @@
+# The ninfer releases models run. Configurations name this line and run its default.
+engineLineId: "ninfer"
+default: "ninfer-40dec5f"
+retired: ["ninfer-a754fcf"]

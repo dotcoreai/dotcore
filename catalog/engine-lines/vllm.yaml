@@ -1,0 +1,9 @@
+# The vLLM releases models run. Configurations name this line and run its default unless they pin
+# another release.
+engineLineId: "vllm"
+default: "vllm-v0-34-0"
+pinned:
+  # CHECK(https://github.com/vllm-project/vllm/pull/69028): in a stable vLLM release
+  #   -> unpin Inkling-2-Mini, re-qualify it and retire this release.
+  - "vllm-inkling-2-mini"
+retired: ["vllm-v0-32-0"]

@@ -118,11 +118,7 @@ configurations:
   # One llama.cpp configuration for every platform: placement picks the CUDA image on Linux NVIDIA
   # targets and the Metal binary on macOS native targets; the release holds both artifacts.
   - configurationId: "llama-cpp"
-    engineArtifacts:
-      - engineReleaseId: "llama-cpp-2026-11-26"
-        engineArtifactId: "cuda13"
-      - engineReleaseId: "llama-cpp-2026-11-26"
-        engineArtifactId: "metal"
+    engineLineId: "llama-cpp"
     artifactBindings:
       - bindingId: "q3-xl"
         modelArtifactId: "q3-xl"
@@ -331,11 +327,7 @@ configurations:
             - parameterId: "precision"
               string: "f16"
   - configurationId: "vllm-nvidia-cuda"
-    engineArtifacts:
-      - engineReleaseId: "vllm-v0-34-0"
-        engineArtifactId: "linux-amd64-cuda"
-      - engineReleaseId: "vllm-v0-34-0"
-        engineArtifactId: "linux-arm64-cuda"
+    engineLineId: "vllm"
     # Sizing equations are measured on one NVIDIA rig and reused unmeasured as estimates on
     # other NVIDIA rigs, dedicated or unified (POC shortcut).
     artifactBindings:

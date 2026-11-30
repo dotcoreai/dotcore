@@ -173,11 +173,7 @@ auxiliaryArtifacts:
         provenanceDigest: "1921a36a85aee56cd2abd27f46701802c9d85a33474792e600df6c3b282a135d"
 configurations:
   - configurationId: "vllm-nvidia-cuda-fp8"
-    engineArtifacts:
-      - engineReleaseId: "vllm-v0-34-0"
-        engineArtifactId: "linux-amd64-cuda"
-      - engineReleaseId: "vllm-v0-34-0"
-        engineArtifactId: "linux-arm64-cuda"
+    engineLineId: "vllm"
     artifactBindings:
       - bindingId: "fp8"
         modelArtifactId: "fp8"
@@ -307,11 +303,7 @@ configurations:
             - parameterId: "token-count"
               unsignedInteger: "2"
   - configurationId: "vllm-nvidia-cuda-nvfp4"
-    engineArtifacts:
-      - engineReleaseId: "vllm-v0-34-0"
-        engineArtifactId: "linux-amd64-cuda"
-      - engineReleaseId: "vllm-v0-34-0"
-        engineArtifactId: "linux-arm64-cuda"
+    engineLineId: "vllm"
     artifactBindings:
       - bindingId: "nvfp4"
         modelArtifactId: "nvfp4"
@@ -442,11 +434,7 @@ configurations:
   # One llama.cpp configuration for every platform: placement picks the CUDA image on Linux NVIDIA
   # targets and the Metal binary on macOS native targets; the release holds both artifacts.
   - configurationId: "llama-cpp"
-    engineArtifacts:
-      - engineReleaseId: "llama-cpp-2026-11-26"
-        engineArtifactId: "cuda13"
-      - engineReleaseId: "llama-cpp-2026-11-26"
-        engineArtifactId: "metal"
+    engineLineId: "llama-cpp"
     artifactBindings:
       - bindingId: "q4-k-m"
         modelArtifactId: "q4-k-m"

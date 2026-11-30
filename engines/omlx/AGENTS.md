@@ -44,8 +44,8 @@
   cache (1.07 / 0.95). Update the catalog sizing when the margin or the overshoot changes.
 * Re-check the memory guard's refusal forms (HTTP 400 and the in-stream error frame) and the
   adapter's error classification.
-* Releases are immutable: declare the new one in `catalog/engines/omlx.yaml` and move every model
-  approving the old one.
+* Releases are immutable: declare the new one in `catalog/engines/omlx.yaml` and make it the
+  default of the `omlx` engine line (`catalog/engine-lines/`).
 
 ## Validate
 

@@ -10,9 +10,8 @@
   (`ai.vllm.build.commit`), and the installed vLLM package version carries a short commit prefix.
 * Its prebuilt kernels cover datacenter and consumer Blackwell (`TORCH_CUDA_ARCH_LIST` in the image
   config), and a model whose kernels are missing for a card fails with `no kernel image is
-  available for execution on the device`; the models this release approves are the ones known to
+  available for execution on the device`; the models pinned to this release are the ones known to
   run on it.
-* Model configurations name the `linux-amd64-cuda` and `linux-arm64-cuda` artifact ids; keep both.
 * Nothing here is part of root `just build`, `test` or `check`.
 * Shared parameters: [`engines/AGENTS.md`](../../AGENTS.md) says where their flags and rules live.
 * The release is temporary. Its `CHECK` comments say which upstream release it waits for. Once a

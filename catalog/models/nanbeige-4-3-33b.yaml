@@ -59,9 +59,7 @@ artifacts:
         provenanceDigest: "4106cbb9ba85da731f88b7493a90343e0d8cd6c77974ed1af00a97c5262c22bc"
 configurations:
   - configurationId: "llama-cpp"
-    engineArtifacts:
-      - engineReleaseId: "llama-cpp-2026-11-26"
-        engineArtifactId: "cuda13"
+    engineLineId: "llama-cpp"
     artifactBindings:
       - bindingId: "q3-iq3-s"
         modelArtifactId: "q3-iq3-s"

@@ -1,7 +1,7 @@
 # Catalog agentic instructions
 
-`catalog/` holds the master catalog: one YAML file per app, engine release, model, hardware class
-and recommendation list. The [catalog spec](../docs/specs/catalog.md) says what each declaration
+`catalog/` holds the master catalog: one YAML file per app, engine release, engine line, model,
+hardware class and recommendation list. The [catalog spec](../docs/specs/catalog.md) says what each declaration
 is, and `backend/catalog/` loads and validates them.
 
 Use the `add-app` skill to add an app, the `add-model` skill to add a model and the `bump-engines`
@@ -28,7 +28,9 @@ skill to bump an engine. [`engines/AGENTS.md`](../engines/AGENTS.md) says where 
   class, `VALIDATED` only when it was checked at its engine release, `ROUGH` otherwise (copied
   from another class, derived, a single operating point, or unclear).
 - Name `engineReleaseId` only when the measuring build is or was a catalog release, the oldest when
-  terms come from several. Otherwise leave it out; never default it to the current release.
+  terms come from several; it must be a name of the configuration's engine line, so a past release
+  stays among the line's `retired` names. Otherwise leave it out; never default it to the current
+  release.
 - An engine bump never edits a mark: it records where the sizing was established, so a bump's
   search and replace of the old release id leaves marks alone.
 

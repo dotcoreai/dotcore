@@ -4,7 +4,6 @@ engineReleaseId: "vllm-v0-34-0"
 engineKind: "ENGINE_KIND_VLLM"
 version: "v0.34.0"
 parameterSchema:
-  schemaId: "vllm-v2"
   # How vLLM uses the total context, at v0.34.0.
   contextBehavior:
     shared:

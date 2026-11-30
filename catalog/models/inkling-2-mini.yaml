@@ -201,13 +201,10 @@ auxiliaryArtifacts:
         provenanceDigest: "53a9035f3255945704b5857657cfb00c1165090c0641c4f782a0cbf268cc16dc"
 configurations:
   - configurationId: "vllm-nvidia-cuda-nvfp4"
+    engineLineId: "vllm"
     # CHECK(https://github.com/vllm-project/vllm/pull/69028): in a stable vLLM release
-    #   -> approve the stable vLLM release instead and re-qualify on the RTX 5090 and GB10.
-    engineArtifacts:
-      - engineReleaseId: "vllm-inkling-2-mini"
-        engineArtifactId: "linux-amd64-cuda"
-      - engineReleaseId: "vllm-inkling-2-mini"
-        engineArtifactId: "linux-arm64-cuda"
+    #   -> unpin and re-qualify on the RTX 5090 and GB10.
+    pinnedEngineReleaseId: "vllm-inkling-2-mini"
     artifactBindings:
       - bindingId: "nvfp4"
         modelArtifactId: "nvfp4"
@@ -418,9 +415,7 @@ configurations:
   - configurationId: "strata-nvidia-cuda"
     # The Inkling engine places its experts itself and takes no expert budgets.
     excludedEngineParameterIds: ["expert-vram-mib", "expert-host-memory-mib"]
-    engineArtifacts:
-      - engineReleaseId: "strata-0-2-23"
-        engineArtifactId: "linux-amd64-cuda"
+    engineLineId: "strata"
     artifactBindings:
       - bindingId: "sq-10"
         modelArtifactId: "sq-10"
@@ -587,9 +582,7 @@ configurations:
   - configurationId: "strata-nvidia-gb10"
     # The Inkling engine places its experts itself and takes no expert budgets.
     excludedEngineParameterIds: ["expert-vram-mib", "expert-host-memory-mib"]
-    engineArtifacts:
-      - engineReleaseId: "strata-0-2-23"
-        engineArtifactId: "linux-arm64-cuda"
+    engineLineId: "strata"
     artifactBindings:
       - bindingId: "sq-10"
         modelArtifactId: "sq-10"
@@ -740,9 +733,7 @@ configurations:
   # oMLX on Apple Silicon Macs with macOS 26 or later, text only. oMLX allocates memory as requests
   # arrive, under a whole-process ceiling the adapter derives from this estimate.
   - configurationId: "omlx-apple"
-    engineArtifacts:
-      - engineReleaseId: "omlx-0-8-4"
-        engineArtifactId: "metal"
+    engineLineId: "omlx"
     artifactBindings:
       - bindingId: "mlx-4bit"
         modelArtifactId: "mlx-4bit"

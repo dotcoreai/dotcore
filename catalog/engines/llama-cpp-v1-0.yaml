@@ -13,7 +13,6 @@ engineReleaseId: "llama-cpp-2026-11-13"
 engineKind: "ENGINE_KIND_LLAMA_CPP"
 version: "b12359" # v1.0.0
 parameterSchema:
-  schemaId: "llama-cpp-v2"
   # How llama.cpp uses the total context, at b12359.
   contextBehavior:
     shared:

@@ -1,0 +1,4 @@
+# The Strata releases models run. Configurations name this line and run its default.
+engineLineId: "strata"
+default: "strata-0-2-23"
+retired: ["strata-0-2-21"]

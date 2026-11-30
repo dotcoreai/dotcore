@@ -26,14 +26,14 @@
    Also check the KV block layout at the new tag: model sizing counts the blocks each request
    holds, and upstream can change block sizes or per-request blocks without a flag change. A
    launch's logged KV capacity in tokens must match what the model's sizing equation predicts.
-5. Declare a new release `vllm-v<major>-<minor>-<patch>` with the new `version`, keep the parameter
-   schema id if its parameters are unchanged, and move every model approving the old release to it.
+5. Declare a new release `vllm-v<major>-<minor>-<patch>` with the new `version`, and make it the
+   default of the `vllm` engine line in `catalog/engine-lines/`.
 
 ## Validate
 
 1. On an NVIDIA host: `just image-load`, then from the root
    `just dev::workload-launch <model> <profile> --device nvidia.com/gpu=0` with a small model
-   approving the new release; the workload answers a request.
+   running the new release; the workload answers a request.
 2. From the root, run the gated suites of each platform the release declares. They deploy the
    engine from the workspace's development source through its loader, as a node does:
    * linux/amd64: `just backend::test-nvidia` (text, images and tool calls, including forced calls

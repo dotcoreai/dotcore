@@ -20,8 +20,9 @@
 * The macOS package `version` must equal its release's `version`; the catalog check fails
   otherwise.
 * Releases are immutable: declare new ones with the date convention of `llama-cpp.yaml`
-  (one release holds the CUDA and Metal artifacts), and move every model approving the old ones.
-  Models on the pinned [`v1-0/`](v1-0/AGENTS.md) releases move only once its `CHECK` condition holds.
+  (one release holds the CUDA and Metal artifacts), and make the new one the default of the
+  `llama-cpp` engine line (`catalog/engine-lines/`). Models pinned to the [`v1-0/`](v1-0/AGENTS.md)
+  release move only once their `CHECK` condition holds.
 
 ## Validate
 

@@ -165,11 +165,7 @@ configurations:
   # One llama.cpp configuration for every platform: placement picks the CUDA image on Linux NVIDIA
   # targets and the Metal binary on macOS native targets; the release holds both artifacts.
   - configurationId: "llama-cpp"
-    engineArtifacts:
-      - engineReleaseId: "llama-cpp-2026-11-26"
-        engineArtifactId: "cuda13"
-      - engineReleaseId: "llama-cpp-2026-11-26"
-        engineArtifactId: "metal"
+    engineLineId: "llama-cpp"
     artifactBindings:
       - bindingId: "q3-xl"
         modelArtifactId: "q3-xl"
@@ -366,11 +362,7 @@ configurations:
             - parameterId: "precision"
               string: "f16"
   - configurationId: "vllm-nvidia-cuda"
-    engineArtifacts:
-      - engineReleaseId: "vllm-v0-34-0"
-        engineArtifactId: "linux-amd64-cuda"
-      - engineReleaseId: "vllm-v0-34-0"
-        engineArtifactId: "linux-arm64-cuda"
+    engineLineId: "vllm"
     artifactBindings:
       - bindingId: "nvfp4"
         modelArtifactId: "nvfp4"
@@ -498,9 +490,7 @@ configurations:
             - parameterId: "token-count"
               unsignedInteger: "3"
   - configurationId: "ninfer-nvidia-gb202"
-    engineArtifacts:
-      - engineReleaseId: "ninfer-40dec5f"
-        engineArtifactId: "linux-amd64-cuda"
+    engineLineId: "ninfer"
     artifactBindings:
       - bindingId: "ninfer-nvfp4"
         modelArtifactId: "ninfer-nvfp4"
@@ -610,9 +600,7 @@ configurations:
   # oMLX on Apple Silicon Macs with macOS 26 or later, text only. oMLX allocates memory as requests
   # arrive, under a whole-process ceiling the adapter derives from this estimate.
   - configurationId: "omlx-apple"
-    engineArtifacts:
-      - engineReleaseId: "omlx-0-8-4"
-        engineArtifactId: "metal"
+    engineLineId: "omlx"
     artifactBindings:
       - bindingId: "mlx-4bit"
         modelArtifactId: "mlx-4bit"

@@ -5,7 +5,6 @@ engineReleaseId: "strata-0-2-23"
 engineKind: "ENGINE_KIND_STRATA"
 version: "0.2.23"
 parameterSchema:
-  schemaId: "strata-v2"
   # How Strata uses the total context, at 0.2.23; observed in Dotcore's wrapper and adapter, since
   # the engine's internals aren't public. The wrapper passes only a context per request and a
   # request count, and every request can grow to that much, so the total is always their product.
@@ -86,6 +85,8 @@ storageBindings:
     mountPath: "/data"
     kind: "STORAGE_KIND_CACHE"
     placements: ["STORAGE_PLACEMENT_DEPLOYMENT"]
+# Each build carries kernels for its own GPUs: the amd64 build for dedicated-memory cards, the
+# arm64 build for unified-memory GB10 hosts. The selectors' memory architecture says so.
 artifacts:
   - artifactId: "linux-amd64-cuda"
     nix:
@@ -96,6 +97,7 @@ artifacts:
     selectors:
       - platform: { operatingSystem: "linux", architecture: "amd64" }
         accelerators: ["nvidia"]
+        memoryArchitecture: "ACCELERATOR_MEMORY_ARCHITECTURE_DEDICATED"
         # The CUDA 13 image runs on the R580 driver branch.
         minimumNvidiaDriverMajorVersion: 580
   - artifactId: "linux-arm64-cuda"
@@ -107,5 +109,6 @@ artifacts:
     selectors:
       - platform: { operatingSystem: "linux", architecture: "arm64" }
         accelerators: ["nvidia"]
+        memoryArchitecture: "ACCELERATOR_MEMORY_ARCHITECTURE_UNIFIED"
         # The CUDA 13 engine package runs on the R580 driver branch.
         minimumNvidiaDriverMajorVersion: 580

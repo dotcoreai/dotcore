@@ -57,7 +57,8 @@
    [Dockerfile images](../../docs/development/images.md#dockerfile-images) for remote runs. A remote
    `just dev::remote::run` leaves its record in the remote workspace: copy its `linux/arm64` entry
    into the local file, then run `just dev::docker-images-check`.
-6. Declare a new engine release in the catalog and move the models approving the old one to it.
+6. Declare a new engine release in the catalog and make it the default of the `strata` engine line
+   (`catalog/engine-lines/`).
 
 ## Validate
 

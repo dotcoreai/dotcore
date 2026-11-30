@@ -158,11 +158,7 @@ auxiliaryArtifacts:
 configurations:
   # One configuration for every platform: CUDA on Linux NVIDIA, Metal on macOS.
   - configurationId: "llama-cpp"
-    engineArtifacts:
-      - engineReleaseId: "llama-cpp-2026-11-26"
-        engineArtifactId: "cuda13"
-      - engineReleaseId: "llama-cpp-2026-11-26"
-        engineArtifactId: "metal"
+    engineLineId: "llama-cpp"
     artifactBindings:
       - bindingId: "q3-xl"
         modelArtifactId: "q3-xl"
@@ -340,11 +336,7 @@ configurations:
             - parameterId: "token-count"
               unsignedInteger: "2"
   - configurationId: "vllm-nvidia-cuda"
-    engineArtifacts:
-      - engineReleaseId: "vllm-v0-34-0"
-        engineArtifactId: "linux-amd64-cuda"
-      - engineReleaseId: "vllm-v0-34-0"
-        engineArtifactId: "linux-arm64-cuda"
+    engineLineId: "vllm"
     artifactBindings:
       - bindingId: "nvfp4"
         modelArtifactId: "nvfp4"
@@ -464,15 +456,12 @@ configurations:
             - parameterId: "token-count"
               unsignedInteger: "2"
   # Strata reads the GGUF in place and drafts with its built-in MTP head on fully greedy requests
-  # only. It accepts only the Q4_K_XL, Q6_K_XL and Q8_0 files. Each engine build carries kernels for
-  # its own GPUs, so each Strata configuration pairs one build with one hardware class.
+  # only. It accepts only the Q4_K_XL, Q6_K_XL and Q8_0 files. One configuration per hardware class.
   - configurationId: "strata-nvidia-cuda"
     # A single GGUF runs on Strata's engine for that format, which copies every expert the GPU
     # doesn't hold into host memory and takes no budget for them.
     excludedEngineParameterIds: ["expert-host-memory-mib"]
-    engineArtifacts:
-      - engineReleaseId: "strata-0-2-23"
-        engineArtifactId: "linux-amd64-cuda"
+    engineLineId: "strata"
     artifactBindings:
       - bindingId: "q4-xl"
         modelArtifactId: "q4-xl"
@@ -557,9 +546,7 @@ configurations:
     # A single GGUF runs on Strata's engine for that format, which copies every expert the GPU
     # doesn't hold into host memory and takes no budget for them.
     excludedEngineParameterIds: ["expert-host-memory-mib"]
-    engineArtifacts:
-      - engineReleaseId: "strata-0-2-23"
-        engineArtifactId: "linux-arm64-cuda"
+    engineLineId: "strata"
     artifactBindings:
       - bindingId: "q4-xl"
         modelArtifactId: "q4-xl"
@@ -636,9 +623,7 @@ configurations:
   # oMLX on Apple Silicon Macs with macOS 26 or later, text only. oMLX allocates memory as requests
   # arrive, under a whole-process ceiling the adapter derives from this estimate.
   - configurationId: "omlx-apple"
-    engineArtifacts:
-      - engineReleaseId: "omlx-0-8-4"
-        engineArtifactId: "metal"
+    engineLineId: "omlx"
     artifactBindings:
       - bindingId: "mlx-4bit"
         modelArtifactId: "mlx-4bit"

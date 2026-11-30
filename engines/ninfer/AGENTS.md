@@ -32,8 +32,8 @@
    `hash` (`nix flake prefetch github:Neroued/ninfer/<sha>`).
 3. `just image-store` on an x86_64 Linux host: it updates the `linux/amd64` entry of
    `docker-image.stored.json`; commit it.
-4. Set the release id (`ninfer-<short-sha>`) and version in the catalog declaration, and the release
-   id in the models that approve it.
+4. Set the release id (`ninfer-<short-sha>`) and version in the catalog declaration, and make it the
+   default of the `ninfer` engine line (`catalog/engine-lines/`).
 
 ## Validate
 

@@ -99,12 +99,10 @@ auxiliaryArtifacts:
 #   budget itself.
 # - marginBytes covers 8 parallel requests' extra sessions, which measured 1.13 GB on IQ2_XS.
 configurations:
-  # Strata packs the split GGUF shards on first start and reads the experts from them. Each engine
-  # build carries kernels for its own GPUs, so each configuration pairs one build with one class.
+  # Strata packs the split GGUF shards on first start and reads the experts from them. One
+  # configuration per hardware class.
   - configurationId: "strata-nvidia-cuda"
-    engineArtifacts:
-      - engineReleaseId: "strata-0-2-23"
-        engineArtifactId: "linux-amd64-cuda"
+    engineLineId: "strata"
     artifactBindings:
       - bindingId: "iq3-s"
         modelArtifactId: "iq3-s"
@@ -186,9 +184,7 @@ configurations:
   - configurationId: "strata-nvidia-gb10"
     # The GPU's expert cache already holds the experts in host memory.
     excludedEngineParameterIds: ["expert-host-memory-mib"]
-    engineArtifacts:
-      - engineReleaseId: "strata-0-2-23"
-        engineArtifactId: "linux-arm64-cuda"
+    engineLineId: "strata"
     artifactBindings:
       - bindingId: "iq3-s"
         modelArtifactId: "iq3-s"
@@ -245,9 +241,7 @@ configurations:
   # The ready-made NVFP4 pack, used as shipped. It has its own configurations so its hardware
   # minimums keep it off the RTX 5090, which shares the RTX PRO 6000's class.
   - configurationId: "strata-nvfp4-nvidia-cuda"
-    engineArtifacts:
-      - engineReleaseId: "strata-0-2-23"
-        engineArtifactId: "linux-amd64-cuda"
+    engineLineId: "strata"
     artifactBindings:
       - bindingId: "nvfp4"
         modelArtifactId: "nvfp4"
@@ -319,9 +313,7 @@ configurations:
   - configurationId: "strata-nvfp4-nvidia-gb10"
     # The GPU's expert cache already holds the experts in host memory.
     excludedEngineParameterIds: ["expert-host-memory-mib"]
-    engineArtifacts:
-      - engineReleaseId: "strata-0-2-23"
-        engineArtifactId: "linux-arm64-cuda"
+    engineLineId: "strata"
     artifactBindings:
       - bindingId: "nvfp4"
         modelArtifactId: "nvfp4"
