@@ -54,6 +54,8 @@ pub(super) fn assemble(
     let super::ManagerBackendServices {
         catalog_service,
         route_service,
+        scheduling_rule_service,
+        scheduler_task,
         inference_router,
         site_service,
         diagnostic_service,
@@ -74,6 +76,7 @@ pub(super) fn assemble(
     let lifecycle = super::backend::BackendLifecycleHandles::Manager {
         _nodes: node_lifecycle,
         _node_targets: node_targets,
+        _scheduler: scheduler_task,
         _node: node,
     };
 
@@ -112,6 +115,7 @@ pub(super) fn assemble(
             route_service,
         ),
     )
+    .add_service(scheduling_rule_service.into_server())
     .add_service(
         dotcore_proto::dotcore::site::v1::site_service_server::SiteServiceServer::from_arc(site_service),
     )

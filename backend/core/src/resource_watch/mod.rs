@@ -257,9 +257,7 @@ fn subscriptions(request: WatchResourcesRequest) -> Result<Vec<(String, Resource
                     ResourceKind::ConsoleSettings
                 }
                 Some(resource_subscription::Kind::SchedulingRules(_)) => {
-                    return Err(Status::unimplemented(
-                        "Scheduling rules are not served by this manager",
-                    ));
+                    ResourceKind::SchedulingRules
                 }
                 None => {
                     return Err(Status::invalid_argument(
@@ -539,6 +537,9 @@ mod tests {
                     }
                     ResourceKind::Routes => {
                         resource_subscription::Kind::Routes(ListRoutesRequest {})
+                    }
+                    ResourceKind::SchedulingRules => {
+                        resource_subscription::Kind::SchedulingRules(Default::default())
                     }
                     ResourceKind::ExecutionTargets => {
                         resource_subscription::Kind::ExecutionTargets(Default::default())

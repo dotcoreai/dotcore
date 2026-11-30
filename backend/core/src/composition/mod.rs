@@ -66,6 +66,7 @@ use crate::{
         RouteAvailabilityTargetsSource, RouteDeclarationRepository, RouteManager, RouteService,
     },
     router::{InferenceRouter, activity::ActivityTracker},
+    scheduler::{ControllerLifecycle, ModelScheduler, SchedulerTask, SchedulingRuleService},
 };
 use backend::ObserverStarters;
 pub use backend::{Backend, BackendTestSupport};
@@ -109,6 +110,10 @@ struct BackendServices {
 struct ManagerBackendServices {
     catalog_service: SelectedCatalogService,
     route_service: SelectedRouteService,
+    scheduling_rule_service: SchedulingRuleService,
+
+    /// The model scheduler's decision task, stopped with this composition.
+    scheduler_task: SchedulerTask,
     inference_router: InferenceRouter,
     site_service: Arc<SiteService>,
     diagnostic_service: crate::diagnostic::SiteDiagnosticService,
@@ -481,6 +486,20 @@ where
                 manager_node.exact_target_admission(),
             ))
             .with_metrics(metric_store.recorder(), Arc::clone(&clock));
+        let scheduler = ModelScheduler::new(
+            inputs.site_repository.clone(),
+            &model_service.serving_targets(),
+            routing.activity,
+            Arc::new(ControllerLifecycle::new(
+                model_controller.clone(),
+                model_controller.deployment_projection(),
+            )),
+            Arc::clone(&clock),
+            timing.scheduling,
+        )
+        .map_err(|error| {
+            CompositionError::composition_with_source("Model scheduler composition", error)
+        })?;
         let resource_watch = crate::resource_watch::ResourceWatchHub::new(
             manager_node_control.manager_session().as_str().to_owned(),
             crate::resource_watch::owner_reads(
@@ -488,6 +507,7 @@ where
                 model_controller.clone(),
                 application_service.observer_controller(),
                 routing.route_manager.clone(),
+                scheduler.clone(),
                 Arc::clone(&node_memory),
             ),
             clock,
@@ -496,6 +516,8 @@ where
         let manager = ManagerBackendServices {
             catalog_service: CatalogService::new(Arc::clone(&inputs.catalog)),
             route_service: routing.route_service,
+            scheduling_rule_service: SchedulingRuleService::new(scheduler.clone()),
+            scheduler_task: scheduler.start(),
             inference_router,
             site_service,
             diagnostic_service,
@@ -541,6 +563,9 @@ struct ManagerRoutingComposition {
     route_manager: RouteManager,
     route_service: SelectedRouteService,
     inference_router: InferenceRouter,
+
+    /// Request activity the router records and the model scheduler reads.
+    activity: ActivityTracker,
 }
 
 fn complete_inputs(
@@ -666,12 +691,13 @@ fn routing_for(
     activity.follow_serving_targets(&serving_targets);
     let inference_router = InferenceRouter::new(serving_targets)
         .with_routes(route_manager.clone())
-        .with_activity(activity);
+        .with_activity(activity.clone());
     let route_service = RouteService::new(route_manager.clone());
     Ok(ManagerRoutingComposition {
         route_manager,
         route_service,
         inference_router,
+        activity,
     })
 }
 

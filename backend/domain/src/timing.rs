@@ -26,6 +26,7 @@ pub struct Timing {
     pub rescan: RescanTiming,
     pub private: PrivateTiming,
     pub terminal: TerminalTiming,
+    pub scheduling: SchedulingTiming,
 }
 
 impl Timing {
@@ -126,6 +127,9 @@ impl Timing {
                 form_settle: Duration::from_millis(500),
                 form_refresh: Duration::from_millis(50),
             },
+            scheduling: SchedulingTiming {
+                idle_recheck_interval: Duration::from_secs(15),
+            },
         }
     }
 
@@ -183,6 +187,9 @@ impl Timing {
             || rescan.watcher_grace >= rescan.invitation_lifetime
         {
             return Err(TimingError::RescanLifetime);
+        }
+        if self.scheduling.idle_recheck_interval.is_zero() {
+            return Err(TimingError::SchedulingRecheck);
         }
         Ok(())
     }
@@ -288,6 +295,10 @@ impl Timing {
                 form_settle: Duration::from_millis(20),
                 form_refresh: Duration::from_millis(5),
             },
+            // A busy deployment is checked again soon after its requests end.
+            scheduling: SchedulingTiming {
+                idle_recheck_interval: Duration::from_secs(1),
+            },
         }
     }
 
@@ -331,6 +342,11 @@ pub enum TimingError {
          nobody follows must give up before its invitation expires"
     )]
     RescanLifetime,
+
+    #[error(
+        "the model scheduler's idle recheck interval must be nonzero, or its sweep never rests"
+    )]
+    SchedulingRecheck,
 }
 
 /// Heartbeats a live node sends within the node silence, so missing all but one still keeps it
@@ -562,6 +578,15 @@ pub struct TerminalTiming {
     pub form_refresh: Duration,
 }
 
+/// Timing of the model scheduler's decisions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SchedulingTiming {
+    /// Longest the idle sweep waits between two decisions when no idle time ends sooner and
+    /// nothing changes. It bounds how late a deployment pauses once its last request in flight
+    /// ends, and how soon a refused or failed pause is tried again.
+    pub idle_recheck_interval: Duration,
+}
+
 /// Pauses before an attempt runs again while it fails or leaves work pending: the first pause,
 /// doubling after each such attempt up to the longest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -749,6 +774,14 @@ mod tests {
         timing.deployment.crash_window = Duration::ZERO;
 
         assert_eq!(timing.check(), Err(TimingError::CrashWindow));
+    }
+
+    #[test]
+    fn a_zero_idle_recheck_interval_is_rejected() {
+        let mut timing = Timing::test();
+        timing.scheduling.idle_recheck_interval = Duration::ZERO;
+
+        assert_eq!(timing.check(), Err(TimingError::SchedulingRecheck));
     }
 
     #[test]

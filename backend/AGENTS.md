@@ -12,6 +12,7 @@ backend/
 │   ├── src/hardware/       owner-neutral hardware selection, attribution and the site workload source
 │   │   └── capacity/       capacity component: memory pools, occupancy, demand, fit, largest fit, starting value, placement preview, node pools
 │   ├── src/route_manager/  inference routes
+│   ├── src/scheduler/      model scheduler: scheduling rules and automatic pauses
 │   ├── src/router/         inference request handling
 │   ├── src/dispatch/       controller runtime actions under site lifecycle fencing
 │   ├── src/inference/      engine-neutral inference contracts

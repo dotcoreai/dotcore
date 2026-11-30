@@ -43,13 +43,6 @@ pub(crate) struct DeploymentActivity {
 }
 
 /// Why a pause fence could not be set.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the model scheduler reads activity and sets fences"
-    )
-)]
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum PauseFenceRefusal {
     #[error("the model deployment has requests in flight")]
@@ -82,13 +75,6 @@ impl ActivityTracker {
 
     /// Returns what the tracker knows about `deployment_id`; an unknown deployment has nothing
     /// in flight and is not ready.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the model scheduler reads activity and sets fences"
-        )
-    )]
     pub(crate) fn activity(&self, deployment_id: &str) -> DeploymentActivity {
         self.deployments()
             .get(deployment_id)
@@ -101,13 +87,6 @@ impl ActivityTracker {
     ///
     /// The model scheduler sets it before pausing the deployment and releases it when the pause
     /// does not happen; a pause that withdraws the serving target clears it.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the model scheduler reads activity and sets fences"
-        )
-    )]
     pub(crate) fn try_fence(&self, deployment_id: &str) -> Result<(), PauseFenceRefusal> {
         let mut deployments = self.deployments();
         let activity = deployments
@@ -122,13 +101,6 @@ impl ActivityTracker {
     }
 
     /// Releases the pause fence of `deployment_id`, so requests are admitted to it again.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the model scheduler reads activity and sets fences"
-        )
-    )]
     pub(crate) fn release_fence(&self, deployment_id: &str) {
         if let Some(activity) = self.deployments().get_mut(deployment_id) {
             activity.fenced = false;
@@ -198,6 +170,12 @@ impl ActivityTracker {
             .deployments
             .lock()
             .unwrap_or_else(|value| value.into_inner())
+    }
+
+    /// Counts one request in flight on `deployment_id`, as admission does, until it drops.
+    #[cfg(test)]
+    pub(crate) fn claim_for_test(&self, deployment_id: &str) -> ActivityClaim {
+        self.admission().claim(deployment_id)
     }
 }
 

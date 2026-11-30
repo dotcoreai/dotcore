@@ -1,0 +1,125 @@
+//! The lifecycle requests the model scheduler makes, and the deployment state it reads, through
+//! the inference controller.
+//!
+//! The scheduler pauses and resumes deployments only through this interface, so every automatic
+//! change is an ordinary lifecycle change the controller accepts or refuses. A request the
+//! controller accepted in memory counts as accepted even when writing the site failed.
+
+use std::collections::BTreeMap;
+
+use dotcore_proto::dotcore::model::v1::ModelDeploymentDesiredState;
+use futures_util::future::BoxFuture;
+use tracing::warn;
+
+use crate::model::{
+    controller::{DeploymentProjection, ModelLifecycleController, ModelLifecycleError},
+    domain::ModelDeploymentId,
+};
+
+/// Pause, resume and state reads of model deployments, as the model scheduler needs them.
+pub(crate) trait DeploymentLifecycle: Send + Sync {
+    /// Reads the lifecycle state of every model deployment, by identity, without waiting for a
+    /// lifecycle operation in progress.
+    fn deployment_states(&self) -> Result<BTreeMap<String, DeploymentState>, LifecycleError>;
+
+    /// Asks the controller to pause one deployment.
+    fn pause<'a>(&'a self, deployment_id: &'a str) -> BoxFuture<'a, Result<(), LifecycleError>>;
+
+    /// Asks the controller to resume one paused deployment.
+    #[expect(dead_code, reason = "waking on request resumes sleeping deployments")]
+    fn resume<'a>(&'a self, deployment_id: &'a str) -> BoxFuture<'a, Result<(), LifecycleError>>;
+}
+
+/// What the scheduler reads of one deployment's lifecycle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DeploymentState {
+    /// Whether the deployment should run, stay paused or be torn down.
+    pub(crate) desired: ModelDeploymentDesiredState,
+}
+
+/// The controller refused or failed a lifecycle request or read.
+#[derive(Debug, thiserror::Error)]
+#[error("model deployment lifecycle request failed")]
+pub(crate) struct LifecycleError(#[source] pub(crate) ModelLifecycleError);
+
+/// [`DeploymentLifecycle`] over the inference controller. Generic because the controller
+/// interface returns `impl Future` and cannot be a trait object.
+pub(crate) struct ControllerLifecycle<M> {
+    controller: M,
+    projection: DeploymentProjection,
+}
+
+impl<M: ModelLifecycleController> ControllerLifecycle<M> {
+    /// Requests lifecycle changes from `controller` and reads states from its `projection`.
+    pub(crate) fn new(controller: M, projection: DeploymentProjection) -> Self {
+        Self {
+            controller,
+            projection,
+        }
+    }
+
+    /// Settles a refused or failed request: when the deployment already holds the requested
+    /// desired state in memory, only writing the site failed, so the request counts as accepted.
+    fn settle(
+        &self,
+        deployment_id: &str,
+        requested: ModelDeploymentDesiredState,
+        result: Result<(), ModelLifecycleError>,
+    ) -> Result<(), LifecycleError> {
+        let Err(error) = result else {
+            return Ok(());
+        };
+        let accepted = self
+            .deployment_states()
+            .ok()
+            .and_then(|states| states.get(deployment_id).copied())
+            .is_some_and(|state| state.desired == requested);
+        if !accepted {
+            return Err(LifecycleError(error));
+        }
+        warn!(
+            event_kind = "scheduler_lifecycle_persistence_failed",
+            deployment_id,
+            requested = requested.as_str_name(),
+            error = %dotcore_domain::diagnostic::diagnostic_chain(&error),
+            "model deployment lifecycle change accepted but the site was not written"
+        );
+        Ok(())
+    }
+}
+
+impl<M: ModelLifecycleController> DeploymentLifecycle for ControllerLifecycle<M> {
+    fn deployment_states(&self) -> Result<BTreeMap<String, DeploymentState>, LifecycleError> {
+        let deployments = self.projection.deployments().map_err(LifecycleError)?;
+        Ok(deployments
+            .into_iter()
+            .map(|deployment| {
+                let desired = ModelDeploymentDesiredState::try_from(deployment.desired_state)
+                    .unwrap_or(ModelDeploymentDesiredState::Unspecified);
+                (deployment.model_deployment_id, DeploymentState { desired })
+            })
+            .collect())
+    }
+
+    fn pause<'a>(&'a self, deployment_id: &'a str) -> BoxFuture<'a, Result<(), LifecycleError>> {
+        Box::pin(async move {
+            let result = self
+                .controller
+                .pause_model(ModelDeploymentId(deployment_id.to_owned()))
+                .await
+                .map(|_| ());
+            self.settle(deployment_id, ModelDeploymentDesiredState::Paused, result)
+        })
+    }
+
+    fn resume<'a>(&'a self, deployment_id: &'a str) -> BoxFuture<'a, Result<(), LifecycleError>> {
+        Box::pin(async move {
+            let result = self
+                .controller
+                .resume_model(ModelDeploymentId(deployment_id.to_owned()))
+                .await
+                .map(|_| ());
+            self.settle(deployment_id, ModelDeploymentDesiredState::Present, result)
+        })
+    }
+}
