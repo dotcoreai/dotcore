@@ -1,4 +1,5 @@
 import { create } from "@bufbuild/protobuf";
+import { Code, ConnectError } from "@connectrpc/connect";
 import { screen, waitFor, within } from "@testing-library/react";
 import { useRef } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
@@ -256,7 +257,7 @@ describe("machine removal", () => {
           outcome: { case: "wouldRemove", value: { displayName: "Machine one", nodeId: "one" } },
         }),
       )
-      .mockRejectedValueOnce(new Error("manager unreachable"))
+      .mockRejectedValueOnce(new ConnectError("Failed to fetch", Code.Unknown))
       .mockResolvedValueOnce(
         response({
           outcome: { case: "removed", value: { displayName: "Machine one", nodeId: "one" } },
@@ -267,9 +268,11 @@ describe("machine removal", () => {
     const dialog = await screen.findByRole("dialog", { name: "Remove Machine one?" });
     await user.click(within(dialog).getByRole("button", { name: "Remove" }));
 
-    expect(await within(dialog).findByRole("alert")).toHaveTextContent("manager unreachable");
+    const failure =
+      "Removal may not have completed: Failed to fetch. Check the machines list before retrying.";
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(failure);
     const remove = within(dialog).getByRole("button", { name: "Remove" });
-    expect(remove).toHaveAccessibleDescription("manager unreachable");
+    expect(remove).toHaveAccessibleDescription(failure);
     expect(remove).toBeEnabled();
     expect(dialog.querySelector('[data-slot="notice"]')).toBeNull();
 
@@ -279,15 +282,35 @@ describe("machine removal", () => {
     expect(membership.spies.removeMachine).toHaveBeenCalledTimes(3);
   });
 
-  it("shows the failure when the removal call fails", async () => {
+  it("shows a failed check in place of the content and tries it again", async () => {
     const user = setupUser();
     const { membership } = renderHost();
-    membership.spies.removeMachine.mockRejectedValueOnce(new Error("manager unreachable"));
+    membership.spies.removeMachine
+      .mockRejectedValueOnce(new ConnectError("Failed to fetch", Code.Unknown))
+      .mockResolvedValueOnce(
+        response({
+          outcome: { case: "wouldRemove", value: { displayName: "Machine one", nodeId: "one" } },
+        }),
+      );
 
     await user.click(await screen.findByRole("button", { name: "Remove…" }));
 
-    const dialog = await screen.findByRole("dialog", { name: "Can't remove machine" });
-    expect(dialog).toHaveTextContent("manager unreachable");
+    const dialog = await screen.findByRole("dialog", { name: "Remove machine?" });
+    const notice = await within(dialog).findByRole("alert");
+    expect(notice).toHaveTextContent(
+      "Couldn't check whether Machine one can be removed: Failed to fetch.",
+    );
+    expect(dialog).not.toHaveTextContent("[unknown]");
+
+    await user.click(within(dialog).getByRole("button", { name: "Try again" }));
+
+    expect(await screen.findByRole("dialog", { name: "Remove Machine one?" })).toBeVisible();
+    expect(membership.spies.removeMachine).toHaveBeenCalledTimes(2);
+    expect(membership.spies.removeMachine).toHaveBeenLastCalledWith({
+      forgetDeployments: false,
+      nodeId: "one",
+      validateOnly: true,
+    });
   });
 });
 

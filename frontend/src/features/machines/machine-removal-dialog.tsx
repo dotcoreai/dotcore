@@ -24,6 +24,7 @@ import {
   type RemoveMachineResponse,
 } from "@/gen/dotcore/site/v1/membership_pb";
 import { formatCount } from "@/lib/format";
+import { describeMutationError, sentence, serviceReason } from "@/lib/mutation-errors";
 import { PanelLink } from "@/panels/panel-navigation";
 import { appendPanelHref, type PanelEntry } from "@/panels/panel-stack";
 
@@ -73,7 +74,7 @@ type RemovalStep =
   | { kind: "loading" }
   | { forget: boolean; kind: "confirm"; plan: MachineRemovalPlan }
   | { kind: "blocked"; refusal: MachineRemovalRefusal }
-  | { kind: "failed"; message: string };
+  | { error: unknown; kind: "failed" };
 
 /** The dialog body. It mounts with the open dialog, so every opening previews afresh. */
 function RemovalFlow({
@@ -104,7 +105,7 @@ function RemovalFlow({
         if (request !== latestRequest.current) return;
         setRemoving(false);
         if (next === "removed") onRemoved();
-        else if (removal && next.kind === "failed") setRemoveError(next.message);
+        else if (removal && next.kind === "failed") setRemoveError(removalError(next.error));
         else setStep(next);
       });
     },
@@ -229,10 +230,17 @@ function RemovalFlow({
     return (
       <>
         <DialogHeader>
-          <DialogTitle>Can&apos;t remove machine</DialogTitle>
-          <DialogDescription>{step.message}</DialogDescription>
+          <DialogTitle>Remove machine?</DialogTitle>
         </DialogHeader>
-        <DialogFooter>{cancel}</DialogFooter>
+        <Notice role="alert" tone="destructive">
+          {`Couldn't check whether ${machineName} can be removed: ${sentence(serviceReason(step.error))}`}
+        </Notice>
+        <DialogFooter>
+          {cancel}
+          <Button onClick={() => start(false, true)} type="button">
+            Try again
+          </Button>
+        </DialogFooter>
       </>
     );
   }
@@ -332,6 +340,11 @@ function deploymentEntry(deployment: MachineRemovalDeployment): PanelEntry {
   };
 }
 
+/** Why a confirmed removal failed, worded for the button that retries it. */
+function removalError(error: unknown): string {
+  return describeMutationError("Removal", error, () => "Check the machines list before retrying.");
+}
+
 /** Runs one removal call and reduces its outcome to the dialog step it leads to. */
 async function callRemoval(
   client: SiteMembershipClient,
@@ -347,10 +360,7 @@ async function callRemoval(
       validateOnly,
     });
   } catch (error) {
-    return {
-      kind: "failed",
-      message: error instanceof Error ? error.message : "The removal request failed.",
-    };
+    return { error, kind: "failed" };
   }
 
   const outcome = response.outcome;

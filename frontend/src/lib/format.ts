@@ -113,9 +113,12 @@ export function parseSize(text: string, unit: SizeUnit): number | undefined {
 /**
  * Formats a size given in a byte unit in the largest unit that shows it exactly with at most two
  * decimals, such as "12 GiB" or "12.25 GiB", else as the number in its own unit, such as
- * "12595 MiB". Digits are never grouped, so `parseSize` reads the text back.
+ * "12595 MiB". Zero reads "0 GiB", like the console's other memory readings. Digits are never
+ * grouped, so `parseSize` reads the text back.
  */
 export function formatExactSize(value: number, unit: ByteUnit): string {
+  if (value === 0) return "0 GiB";
+
   const bytes = BigInt(value) * byteUnitSizes.get(unit)!;
   for (const candidate of [...byteUnits].reverse()) {
     if (candidate === unit) break;

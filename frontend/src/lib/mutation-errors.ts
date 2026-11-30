@@ -44,6 +44,12 @@ export function serviceReason(error: unknown): string {
   return `${statusWords[connectError.code] ?? "unknown error"} (no details from the service)`;
 }
 
+/** A service's reason as one sentence ending in one period, whatever punctuation it ends with. */
+export function sentence(text: string): string {
+  const trimmed = text.trim().replace(/[.\s]+$/, "");
+  return /[!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+}
+
 const statusWords: Partial<Record<Code, string>> = {
   [Code.Canceled]: "cancelled",
   [Code.Unknown]: "unknown error",
@@ -62,9 +68,3 @@ const statusWords: Partial<Record<Code, string>> = {
   [Code.DataLoss]: "data loss",
   [Code.Unauthenticated]: "not signed in",
 };
-
-// The service's reason as a sentence ending in one period, whatever punctuation it ends with.
-function sentence(text: string): string {
-  const trimmed = text.trim().replace(/[.\s]+$/, "");
-  return /[!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
-}

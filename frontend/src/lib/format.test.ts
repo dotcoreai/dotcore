@@ -165,11 +165,17 @@ describe("formatExactSize", () => {
     expect(formatExactSize(12595, "MiB")).toBe("12595 MiB");
     expect(formatExactSize(512, "MiB")).toBe("512 MiB");
     expect(formatExactSize(12, "GiB")).toBe("12 GiB");
-    expect(formatExactSize(0, "MiB")).toBe("0 MiB");
+  });
+
+  it("reads zero in GiB whatever its unit", () => {
+    expect(formatExactSize(0, "MiB")).toBe("0 GiB");
+    expect(formatExactSize(0, "bytes")).toBe("0 GiB");
+    expect(formatExactSize(0, "GiB")).toBe("0 GiB");
+    expect(formatExactSize(0, "TiB")).toBe("0 GiB");
   });
 
   it("reads back to the same size", () => {
-    for (const value of [12288, 12544, 12595, 1536])
+    for (const value of [0, 12288, 12544, 12595, 1536])
       expect(parseSize(formatExactSize(value, "MiB"), "MiB")).toBe(value);
   });
 });

@@ -169,8 +169,6 @@ frontend/src/
     failure.
   - Loading: `Status` where the content goes. Option that can't be picked: its `reason`. Value
     that follows another: `LinkToggle`.
-- Never disable Next, Deploy or Save to signal a problem: pressing it shows the error and
-  focuses the first field that fixes it.
 
 ## UI copy
 
@@ -194,5 +192,6 @@ Forms that validate before submit follow this timing, so tabbing through a field
   dirty until the form reopens or resets. A value derived from another field doesn't make it dirty.
 - On blur, validate a field only if it is dirty.
 - On change, re-validate a field only while it shows an error.
-- On Next, Deploy or Save, validate every field of the step or form, show all errors, and focus the
-  first invalid field with `focusFirstInvalidField` (`src/lib/form-validation.ts`).
+- Never disable Next, Deploy or Save to signal a problem. On press, validate every field of the
+  step or form, show all errors, and focus the first invalid field with `focusFirstInvalidField`
+  (`src/lib/form-validation.ts`).
