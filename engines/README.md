@@ -11,6 +11,9 @@ use, and you pick one when you deploy it.
 | [ninfer](ninfer/)       | RTX 5090, RTX PRO 6000 on x86_64 Linux   | Shares prompt prefixes; first deployment builds it |
 | [Strata](strata/)       | NVIDIA GPUs on x86_64 Linux              | Splits large models between GPU and host memory    |
 
+On Linux, every engine needs an NVIDIA GPU with driver 580 or newer. A machine downloads an engine
+the first time a model uses it, unless the engine's page says otherwise.
+
 ## Shared settings
 
 Every engine takes the same three settings, which you pick when you deploy a model:

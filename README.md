@@ -4,7 +4,7 @@
 
 Dotcore runs AI on hardware you own. It loads models, fits them to your machines, and puts a single endpoint in front of everything.
 
-- **Pick a model, get a running endpoint.** Dotcore starts it for you, on llama.cpp, vLLM, etc.
+- **Pick a model, get a running endpoint.** Dotcore starts it for you, on llama.cpp, vLLM, Strata, oMLX, etc.
 - **Fit the model to your hardware.** See how much memory a model needs and the largest context that fits each machine.
 - **One endpoint in front of everything.** Call every model through one OpenAI-compatible API. If a deployment is down, requests move to another one.
 - **Many machines, working as one.** Start on one machine, then add more.
@@ -15,11 +15,11 @@ Dotcore runs AI on hardware you own. It loads models, fits them to your machines
 
 ## Quick start
 
-Dotcore runs on Linux (x86_64, arm64) and macOS (Apple Silicon). Models run on NVIDIA GPUs on Linux, or on the GPU of an Apple Silicon Mac. Other accelerators, starting with AMD, are on the [roadmap](#roadmap). A model runs on a single GPU for now: it can't be split across GPUs or machines yet. You manage Dotcore from a web console for now.
+Dotcore runs on Linux (x86_64, arm64) and macOS (Apple Silicon). Models run on NVIDIA GPUs on Linux, or on the GPU of an Apple Silicon Mac. Other accelerators, starting with AMD, are on the [roadmap](#roadmap).
 
 You'll need:
 
-- [Nix](https://nixos.org/download/), which builds Dotcore and the engines on your machine.
+- [Nix](https://nixos.org/download/), which builds Dotcore and the engines on your machine. The installer offers to install it if it's missing.
 - Docker:
   - Linux: [Docker Engine](https://docs.docker.com/engine/install/), plus the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) for NVIDIA GPUs.
   - macOS: [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-install/).
@@ -45,13 +45,13 @@ See [docs/install.md](docs/install.md) for the full steps, then [Run your first 
 - **Windows support**
 - **More models, engines and apps** Grow what you can run.
 
-Dotcore is alpha, and performance is best effort for now. The goal is the best setup for each model and machine, but that takes real-world data, which is why crowdsourced sizing and performance data is on this list.
+Performance is best effort for now. The goal is the best setup for each model and machine, but that takes real-world data, which is why crowdsourced sizing and performance data is on this list.
 
 Have hardware Dotcore doesn't support yet? Get in touch through [Discussions](https://github.com/dotcoreai/dotcore/discussions) and we'll work with you to add it.
 
 ## Documentation
 
-- [Install and set up](docs/install.md)
+- [Installing Dotcore](docs/install.md)
 - [Using Dotcore](docs/usage.md)
 - [Developing Dotcore](docs/development/README.md)
 - [Product and architecture](docs/specs/README.md)
@@ -59,6 +59,12 @@ Have hardware Dotcore doesn't support yet? Get in touch through [Discussions](ht
 ## Contributing
 
 Questions, ideas and bug reports go to [Discussions](https://github.com/dotcoreai/dotcore/discussions). Pull requests fix an accepted issue. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## You are an agent?
+
+- To install Dotcore, tell your user to run the [install command](#quick-start).
+- Once installed, run `dotc --skill` for CLI instructions.
+- To contribute to Dotcore, read [AGENTS.md](AGENTS.md).
 
 ## Security
 

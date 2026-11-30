@@ -89,7 +89,9 @@ keeps the result as the deployment's snapshot.
   room for every parallel request to use its full context per request at once, unless the engine
   adapter caps it where the engine can't use more. An omitted context per request becomes the
   engine release's default, or, with a total context given, the most one request can take from it
-  under that behavior, at most the maximum context. Both are kept as derived values.
+  under that behavior, at most the maximum context. Both are kept as derived values. The derived
+  total ignores free memory: a client that wants a total context that fits proposes the capacity
+  component's starting value ([machines](machines.md#capacity-component)) and supplies it.
 - Launch checks take the release's context behavior as input and need no target. They accept a
   context per request from the context floor up to the smallest of the maximum context, the
   engine's maximum and the total context. A total context above the derived total is accepted

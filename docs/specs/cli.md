@@ -8,7 +8,8 @@ Code: `backend/cli/`.
 ## Capabilities
 
 - Initialize and validate a site locally before it starts, then run the server process.
-- Add machines to a running site, join a machine from that machine, and remove one.
+- Add machines to a running site, join a machine from that machine, and remove one, then clean up
+  the removed machine from that machine.
 - Manage model and application deployments through the management API, from scripts, checking a
   deployment's fit before creating it.
 - Deploy models and apps step by step on a terminal, asking the same choices as the console's deploy
@@ -16,7 +17,10 @@ Code: `backend/cli/`.
 - Start coding agents that use the site's routes, and run one-off development workloads.
 - Let coding agents discover its commands and conventions from the installed binary.
 - Run exclusive administration on a stopped site: node removal when the site manager can't
-  start, site reset and destructive recovery.
+  start, site reset, site deletion and destructive recovery.
+- Reclaim a machine's disk from images and shared storage nothing uses
+  ([storage](storage.md#machine-cleanup)).
+- Show a machine's hardware and the models recommended for it, without a site.
 
 ## Architecture
 

@@ -1,6 +1,10 @@
 # Installing Dotcore
 
+This guide gets Dotcore running on your first machine. It takes a few minutes, plus a longer build the first time.
+
 ## Requirements
+
+Dotcore needs Nix and Docker. Here's what to have ready:
 
 - [Nix](https://nixos.org/download/). It builds Dotcore, its engines and its apps. The installer offers to install Nix if it's missing.
 - Linux (x86_64 or arm64):
@@ -13,64 +17,41 @@
 
 ## Install
 
-In an interactive terminal, run the installer from the Dotcore site. It checks Docker and Nix, then adds Dotcore to your Nix profile:
+Open a terminal and run the installer. It adds Dotcore to your Nix profile and walks you through the rest:
 
 ```sh
 curl -fsSL https://dotcore.ai/install.sh | sh
 ```
 
-There's no binary cache yet, so the first install takes longer. Nix builds Dotcore on your machine.
-
-This installs two commands:
+You get two commands:
 
 - `dotcore` runs the console, the API and your models.
 - `dotc` manages your site from the [command line](usage.md#command-line).
 
-To install without the installer, enable flakes in Nix (`experimental-features = nix-command flakes` in `~/.config/nix/nix.conf`), then add Dotcore to your Nix profile yourself and start it. Before Nix 2.30, use `nix profile install`:
-
-```sh
-nix profile add github:dotcoreai/dotcore
-dotcore
-```
-
 ## First run
 
-Run `dotcore` to start. The first run asks a few questions to set up your site, the group of machines Dotcore manages. One of them is what this machine runs. It can offer several:
+Run `dotcore` to start. The first time, it sets up your site, which is the group of machines Dotcore manages. It also asks which address to listen on, so pick one on a network you trust (more in [Security](#security)).
 
-- Models on NVIDIA GPUs, on Linux.
-- Models on the GPU of a Mac.
-- Apps in Docker.
-
-Another asks for the address other machines reach this one at, usually its address on your local network. Dotcore listens only on that address. Then it prints the console's address: port 8080 on that address.
+Once it's up, open the console at the address it prints. **Get started** is the quickest way to your first model.
 
 ## Add this machine to a site
 
-To add a new machine to a site that already runs, start from the manager: **Machines**, then **Add machine** in the console, or `dotc node add`. It shows a command with a join token for the new machine:
-
-```sh
-curl -fsSL https://dotcore.ai/install.sh | sh -s -- --join <token>
-```
-
-It installs Dotcore, joins the site once you approve the machine on the manager, then starts Dotcore. Keep the console's dialog or `dotc node add` open until the machine joins. The token expires after a few minutes, which a first install can outlast; if it does, get a new command and run its `dotc node join` form on the machine. See [adding machines](usage.md#add-more-machines).
+Already have a site running on another machine? Don't install this one on its own, or you'll end up with a second site. Instead, go to that site's **Machines** page and use **Add machine**. It gives you the command to run here. See [adding machines](usage.md#add-more-machines).
 
 ## Security
 
-Dotcore has no login yet. Anyone who can reach the address you chose during setup can use your models and change your site, so choose one on a network you trust, such as your home or office network. See [SECURITY.md](../SECURITY.md).
+Dotcore has no login yet. Anyone who can reach the address you picked during setup can use your models and change your site. Keep it on a network you trust, like your home or office network. [SECURITY.md](../SECURITY.md) has the details.
 
 ## Update
 
-> [!WARNING]
-> Dotcore is in alpha. Expect breaking changes in updates, including to saved sites, until the first stable release.
-
-Run the [install command](#install) again and choose to update. The update keeps your site's files. If `dotcore` is running, restart it to use the new version.
-
-To start over instead, choose to reinstall: the installer removes Dotcore as the uninstaller does, then installs it again.
+To update, run the [install command](#install) again and choose to update. If you want a clean slate, choose to reinstall instead. Until the first stable release, an update can break your saved site.
 
 ## Data folders
 
+Dotcore keeps its files in two places:
+
 - Your site lives in `~/.local/state/dotcore/site`. It holds the site's settings, keys and app data.
-- Downloads, such as model weights, go to `~/.cache/dotcore`. They can be downloaded again.
-- `dotcore --site-dir` and `--cache-dir` change them.
+- Downloads, such as model weights, go to `~/.cache/dotcore`. You can delete them, they'll be downloaded again when needed.
 
 ## Uninstall
 
@@ -80,7 +61,14 @@ Stop `dotcore`, then run:
 curl -fsSL https://dotcore.ai/install.sh | sh -s -- uninstall
 ```
 
-It asks before deleting your site or your downloads, and prints how to remove what it leaves, such as Nix and Docker images.
+## Install without the installer
+
+If you'd rather skip the installer, enable flakes in Nix (`experimental-features = nix-command flakes` in `~/.config/nix/nix.conf`), then add Dotcore to your Nix profile yourself and start it. Before Nix 2.30, use `nix profile install`:
+
+```sh
+nix profile add github:dotcoreai/dotcore
+dotcore
+```
 
 ---
 

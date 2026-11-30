@@ -209,7 +209,9 @@ The description a node reports instead of its real hardware.
   carry no message.
 - Start a new deployment's total context at the derived total, capped at the largest fit, not at
   all free memory. Context per request is lowered only when one request at that size can't fit. A
-  start capped below the derived total is overcommitted and carries its consequence.
+  start capped below the derived total is overcommitted and carries its consequence. Clients
+  propose this starting value and supply it; a request that omits the total context gets the
+  uncapped derived total of [model resolution](models.md#resolving-a-deployment).
 - Produce the placement preview a view draws for a target: each pool's occupancy with the new
   demand and the fit line.
 - Produce the node memory projection that site memory views draw for each node: every pool with its
