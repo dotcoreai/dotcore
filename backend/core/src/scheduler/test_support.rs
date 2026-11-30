@@ -1,5 +1,5 @@
 //! A model scheduler over a real site store, a fake lifecycle and upstream serving targets that
-//! stand in for ready deployments, on a virtual clock.
+//! stand in for ready deployments, on a virtual clock, with the router's end of its wake channel.
 
 use std::{
     collections::BTreeMap,
@@ -9,7 +9,7 @@ use std::{
 
 use dotcore_domain::{
     clock::{Clock, VirtualClock},
-    timing::Timing,
+    timing::{SchedulingTiming, Timing},
 };
 use dotcore_proto::{
     dotcore::{
@@ -19,7 +19,7 @@ use dotcore_proto::{
         },
         model::v1::{
             ModelDeploymentDeclaration, ModelDeploymentDesiredState,
-            ModelDeploymentLifecycleTransition, ModelDeploymentSnapshot,
+            ModelDeploymentLifecycleTransition, ModelDeploymentSnapshot, ModelDeploymentStatus,
             OpenAiCompatibleEndpointConfiguration, UpstreamModelDeploymentSnapshot,
             UpstreamModelDesiredConfiguration, UpstreamModelInputCapabilities,
             model_deployment_snapshot::Source,
@@ -35,6 +35,7 @@ use tokio::{sync::watch, time::Instant};
 use super::{
     ModelScheduler,
     lifecycle::{DeploymentLifecycle, DeploymentState, LifecycleError},
+    wake::{WakeInbox, WakeSignals, wake_channel},
 };
 use crate::{
     model::controller::{
@@ -56,6 +57,11 @@ pub(crate) struct SchedulerFixture {
     pub(crate) activity: ActivityTracker,
     pub(crate) lifecycle: Arc<FakeLifecycle>,
     pub(crate) site: SiteRepository,
+
+    /// The router's end of the scheduler's wake channel.
+    pub(crate) signals: WakeSignals,
+    inbox: Mutex<Option<WakeInbox>>,
+    timing: SchedulingTiming,
     publisher: ServingTargetsPublisher,
     _directory: tempfile::TempDir,
 }
@@ -63,6 +69,11 @@ pub(crate) struct SchedulerFixture {
 impl SchedulerFixture {
     /// A fixture whose site declares `local` deployments, all running by intent and none ready.
     pub(crate) fn new(local: &[&str]) -> Self {
+        Self::with_timing(local, Timing::test().scheduling)
+    }
+
+    /// Like [`Self::new`], with the scheduler and its wake channel on `timing`.
+    pub(crate) fn with_timing(local: &[&str], timing: SchedulingTiming) -> Self {
         let clock = VirtualClock::starting_at(UNIX_EPOCH + Duration::from_secs(1_000));
         let mut declaration = crate::test_support::routed_site(local);
         declaration.model_deployments.push(upstream_deployment());
@@ -86,25 +97,36 @@ impl SchedulerFixture {
             local.iter().copied().chain([UPSTREAM_DEPLOYMENT]),
             ModelDeploymentDesiredState::Present,
         );
+        let (signals, inbox) = wake_channel(Arc::new(clock.clone()), timing);
         Self {
             clock,
             activity,
             lifecycle,
             site,
+            signals,
+            inbox: Mutex::new(Some(inbox)),
+            timing,
             publisher,
             _directory: directory,
         }
     }
 
-    /// A scheduler over this fixture on the test timing, starting now.
+    /// The scheduler over this fixture, starting now; a fixture builds one only.
     pub(crate) fn scheduler(&self) -> ModelScheduler {
+        let inbox = self
+            .inbox
+            .lock()
+            .expect("wake inbox")
+            .take()
+            .expect("one scheduler per fixture");
         ModelScheduler::new(
             self.site.clone(),
             &self.publisher.source(),
             self.activity.clone(),
+            inbox,
             Arc::clone(&self.lifecycle) as Arc<dyn DeploymentLifecycle>,
             Arc::new(self.clock.clone()),
-            Timing::test().scheduling,
+            self.timing,
         )
         .expect("model scheduler")
     }
@@ -154,7 +176,8 @@ pub(crate) fn idle_settings(pause_after: Option<Duration>, wake_on_request: bool
     }
 }
 
-/// Lifecycle that keeps desired states in memory and records each pause it is asked for.
+/// Lifecycle that keeps desired and observed states in memory and records each pause and resume
+/// it is asked for.
 pub(crate) struct FakeLifecycle {
     clock: VirtualClock,
     states: Mutex<BTreeMap<String, DeploymentState>>,
@@ -162,8 +185,17 @@ pub(crate) struct FakeLifecycle {
     /// Every pause request, refused or not, with the deployment and when it was asked.
     pauses: watch::Sender<Vec<(String, Instant)>>,
 
+    /// Every resume request, refused or not, with the deployment and when it was asked.
+    resumes: watch::Sender<Vec<(String, Instant)>>,
+
     /// Whether pause requests are refused.
     refuses: Mutex<bool>,
+
+    /// Whether resume requests are refused.
+    refuses_resumes: Mutex<bool>,
+
+    /// Whether pause requests settle; a held one waits until this opens.
+    pauses_settle: watch::Sender<bool>,
 }
 
 impl FakeLifecycle {
@@ -172,11 +204,15 @@ impl FakeLifecycle {
             clock,
             states: Mutex::new(BTreeMap::new()),
             pauses: watch::Sender::new(Vec::new()),
+            resumes: watch::Sender::new(Vec::new()),
             refuses: Mutex::new(false),
+            refuses_resumes: Mutex::new(false),
+            pauses_settle: watch::Sender::new(true),
         }
     }
 
-    /// Sets the desired state of every deployment in `deployment_ids`.
+    /// Sets the desired state of every deployment in `deployment_ids`, keeping its observed
+    /// status.
     pub(crate) fn set_all<'a>(
         &self,
         deployment_ids: impl IntoIterator<Item = &'a str>,
@@ -184,8 +220,30 @@ impl FakeLifecycle {
     ) {
         let mut states = self.states.lock().expect("states");
         for deployment_id in deployment_ids {
-            states.insert(deployment_id.to_owned(), DeploymentState { desired });
+            states
+                .entry(deployment_id.to_owned())
+                .and_modify(|state| state.desired = desired)
+                .or_insert(DeploymentState {
+                    desired,
+                    status: ModelDeploymentStatus::Unspecified,
+                });
         }
+    }
+
+    /// Sets the observed status of `deployment_id`.
+    pub(crate) fn set_status(&self, deployment_id: &str, status: ModelDeploymentStatus) {
+        if let Some(state) = self.states.lock().expect("states").get_mut(deployment_id) {
+            state.status = status;
+        }
+    }
+
+    /// The desired state of `deployment_id`.
+    pub(crate) fn desired(&self, deployment_id: &str) -> Option<ModelDeploymentDesiredState> {
+        self.states
+            .lock()
+            .expect("states")
+            .get(deployment_id)
+            .map(|state| state.desired)
     }
 
     /// Makes later pause requests be refused or accepted.
@@ -193,21 +251,34 @@ impl FakeLifecycle {
         *self.refuses.lock().expect("refusal") = refuses;
     }
 
+    /// Makes later resume requests be refused or accepted.
+    pub(crate) fn refuse_resumes(&self, refuses: bool) {
+        *self.refuses_resumes.lock().expect("refusal") = refuses;
+    }
+
+    /// Makes pause requests settle only once `settle` opens again; they are recorded at once.
+    pub(crate) fn settle_pauses(&self, settle: bool) {
+        self.pauses_settle.send_replace(settle);
+    }
+
     /// Every pause request so far.
     pub(crate) fn pauses(&self) -> Vec<(String, Instant)> {
         self.pauses.borrow().clone()
     }
 
+    /// Every resume request so far.
+    pub(crate) fn resumes(&self) -> Vec<(String, Instant)> {
+        self.resumes.borrow().clone()
+    }
+
     /// Waits until `count` pauses were requested and returns them.
     pub(crate) async fn until_pauses(&self, count: usize) -> Vec<(String, Instant)> {
-        let mut pauses = self.pauses.subscribe();
-        let reached = tokio::time::timeout(
-            PROGRESS_DEADLINE,
-            pauses.wait_for(|pauses| pauses.len() >= count),
-        )
-        .await
-        .map(|pauses| pauses.expect("pause record").clone());
-        reached.unwrap_or_else(|_| panic!("{count} pauses requested, saw {:?}", self.pauses()))
+        until(&self.pauses, count, "pauses").await
+    }
+
+    /// Waits until `count` resumes were requested and returns them.
+    pub(crate) async fn until_resumes(&self, count: usize) -> Vec<(String, Instant)> {
+        until(&self.resumes, count, "resumes").await
     }
 }
 
@@ -218,25 +289,51 @@ impl DeploymentLifecycle for FakeLifecycle {
 
     fn pause<'a>(&'a self, deployment_id: &'a str) -> BoxFuture<'a, Result<(), LifecycleError>> {
         Box::pin(async move {
-            let refused = *self.refuses.lock().expect("refusal");
-            if !refused {
-                self.set_all([deployment_id], ModelDeploymentDesiredState::Paused);
-            }
             self.pauses
                 .send_modify(|pauses| pauses.push((deployment_id.to_owned(), self.clock.now())));
-            if refused {
+            let mut settle = self.pauses_settle.subscribe();
+            settle
+                .wait_for(|settle| *settle)
+                .await
+                .expect("pause settlement retained");
+            if *self.refuses.lock().expect("refusal") {
                 return Err(LifecycleError(ModelLifecycleError::FailedPrecondition));
             }
+            self.set_all([deployment_id], ModelDeploymentDesiredState::Paused);
             Ok(())
         })
     }
 
     fn resume<'a>(&'a self, deployment_id: &'a str) -> BoxFuture<'a, Result<(), LifecycleError>> {
         Box::pin(async move {
-            self.set_all([deployment_id], ModelDeploymentDesiredState::Present);
+            let refused = *self.refuses_resumes.lock().expect("refusal");
+            if !refused {
+                self.set_all([deployment_id], ModelDeploymentDesiredState::Present);
+            }
+            self.resumes
+                .send_modify(|resumes| resumes.push((deployment_id.to_owned(), self.clock.now())));
+            if refused {
+                return Err(LifecycleError(ModelLifecycleError::FailedPrecondition));
+            }
             Ok(())
         })
     }
+}
+
+/// Waits until `record` holds `count` requests and returns them.
+async fn until(
+    record: &watch::Sender<Vec<(String, Instant)>>,
+    count: usize,
+    name: &str,
+) -> Vec<(String, Instant)> {
+    let mut requests = record.subscribe();
+    let reached = tokio::time::timeout(
+        PROGRESS_DEADLINE,
+        requests.wait_for(|requests| requests.len() >= count),
+    )
+    .await
+    .map(|requests| requests.expect("request record").clone());
+    reached.unwrap_or_else(|_| panic!("{count} {name} requested, saw {:?}", record.borrow()))
 }
 
 fn upstream_deployment() -> ModelDeploymentDeclaration {

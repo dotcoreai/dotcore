@@ -17,6 +17,7 @@ use tracing::{Instrument, error, field, info, info_span};
 use crate::router::InferenceRouter;
 pub(crate) use address::BoundTransports;
 pub use address::ServerAddresses;
+pub(crate) use inference::check_hold_bounds;
 
 pub struct Server {
     management: Pin<Box<dyn Future<Output = ServerResult<()>> + Send>>,

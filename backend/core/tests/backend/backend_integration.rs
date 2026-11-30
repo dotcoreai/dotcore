@@ -72,7 +72,10 @@ use support::{application_service_for, model_service_for};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tonic::Request;
 
-use crate::support;
+use crate::support::{
+    self,
+    sleeping_route::{SLEEPING_ROUTE, SleepingRoute, chat},
+};
 
 const FAST_TEST_SCENARIO: &str = support::FAST_RUNTIME_SCENARIO;
 
@@ -1536,6 +1539,91 @@ async fn paused_model_stop_retry_converges_from_pausing_to_paused() {
         .expect("unload paused model");
     wait_for_deployment_removal_client(&mut client).await;
     backend.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wake_during_pausing_resumes_the_deployment_and_answers_held_requests() {
+    let route = SleepingRoute::start(1, |_| {}, true).await;
+    let deployment_id = route.deployment_id(0).to_owned();
+    route.route(SLEEPING_ROUTE, &[&deployment_id]).await;
+    route.rule(&[&deployment_id], true).await;
+    let ready_generation = route.lifecycle_generation(&deployment_id);
+    route.pause(&deployment_id).await;
+    tokio::time::timeout(
+        support::DIAGNOSTIC_DEADLOCK_WATCHDOG,
+        route.runtime.wait_for_stop_gate(),
+    )
+    .await
+    .expect("workload stop gate deadlock watchdog");
+    route
+        .until_status(&deployment_id, ModelDeploymentStatus::Pausing)
+        .await;
+
+    let held = route.send(&chat(SLEEPING_ROUTE)).await;
+    route
+        .until_member(&deployment_id, |member| member.waiting_requests == 1)
+        .await;
+    route.runtime.release_stop_gate();
+    tokio::time::timeout(
+        support::DIAGNOSTIC_DEADLOCK_WATCHDOG,
+        route.runtime.wait_for_readiness_gate(),
+    )
+    .await
+    .expect("woken deployment loading");
+    SleepingRoute::assert_unanswered(&held);
+    route.runtime.release_readiness_gate();
+
+    let answer = SleepingRoute::answer(held).await;
+    assert_eq!(answer.status, 200, "{:?}", answer.body);
+    assert_eq!(
+        route.deployment(&deployment_id).await.desired_state,
+        ModelDeploymentDesiredState::Present as i32
+    );
+    assert_eq!(
+        route.lifecycle_generation(&deployment_id),
+        ready_generation + 2
+    );
+    route.backend.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deployment_torn_down_while_waking_ends_held_requests_before_the_wait_limit() {
+    // A wait limit no check reaches, so only the end of the wake can answer.
+    let route = SleepingRoute::start(
+        1,
+        |timing| timing.scheduling.wait_limit = Duration::from_secs(5 * 60),
+        false,
+    )
+    .await;
+    let deployment_id = route.deployment_id(0).to_owned();
+    route.route(SLEEPING_ROUTE, &[&deployment_id]).await;
+    route.rule(&[&deployment_id], true).await;
+    route.sleep(&deployment_id).await;
+    let held = route.send(&chat(SLEEPING_ROUTE)).await;
+    route
+        .until_member(&deployment_id, |member| member.waiting_requests == 1)
+        .await;
+    tokio::time::timeout(
+        support::DIAGNOSTIC_DEADLOCK_WATCHDOG,
+        route.runtime.wait_for_readiness_gate(),
+    )
+    .await
+    .expect("woken deployment loading");
+
+    route
+        .backend
+        .model_client()
+        .remove_model_deployment(RemoveModelDeploymentRequest {
+            model_deployment_id: deployment_id.clone(),
+        })
+        .await
+        .expect("tear down waking deployment");
+    let answer = SleepingRoute::answer(held).await;
+
+    assert_eq!(answer.status, 503);
+    assert_eq!(answer.body["error"]["code"], "model_not_ready");
+    assert_eq!(route.clock.offset(), Duration::ZERO);
+    route.backend.stop().await;
 }
 
 #[tokio::test]

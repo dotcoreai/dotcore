@@ -90,6 +90,7 @@ use tonic::transport::{Channel, ClientTlsConfig, Endpoint, Identity};
 pub mod node_control;
 pub mod node_liveness;
 pub mod process_protocol;
+pub mod sleeping_route;
 
 pub use process_protocol::ProcessCommand;
 use process_protocol::{CommandChannel, PROCESS_SETTINGS, ProcessSettings};
@@ -2974,6 +2975,16 @@ impl RunningBackend {
         tonic::transport::Channel,
     >{
         dotcore_proto::dotcore::model::v1::model_deployment_service_client::ModelDeploymentServiceClient::new(
+            self.channel.clone(),
+        )
+    }
+
+    pub fn scheduling_rule_client(
+        &self,
+    ) -> dotcore_proto::dotcore::scheduling::v1::scheduling_rule_service_client::SchedulingRuleServiceClient<
+        tonic::transport::Channel,
+    >{
+        dotcore_proto::dotcore::scheduling::v1::scheduling_rule_service_client::SchedulingRuleServiceClient::new(
             self.channel.clone(),
         )
     }

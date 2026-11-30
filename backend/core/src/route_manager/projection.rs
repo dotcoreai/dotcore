@@ -17,14 +17,19 @@ use dotcore_proto::dotcore::{
 };
 
 use crate::model::controller::serving_targets::{
-    ServingTarget, ServingTargetEligibility, ServingTargetsSource, declared_request_kinds,
+    ServingTarget, ServingTargetEligibility, ServingTargetsSource, declared_image_support,
+    declared_request_kinds,
 };
 
-/// One complete immutable set of compiled desired route declarations, with the request kinds
-/// and the context per request each route's members declare.
+/// One complete immutable set of compiled desired route declarations, with the request kinds,
+/// image support and context per request each route's members declare.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct CompiledRouteSnapshot {
     routes: Arc<[InferenceRoute]>,
+
+    /// What each route member declares it serves, keyed by deployment id, whether or not it is
+    /// ready.
+    members: Arc<BTreeMap<String, DeclaredMember>>,
 
     /// Request kinds any member of a route declares, keyed by route id, whether or not the
     /// member is ready.
@@ -58,8 +63,18 @@ impl CompiledRouteSnapshot {
         };
         let mut request_kinds = BTreeMap::new();
         let mut context_per_request = BTreeMap::new();
+        let mut declared = BTreeMap::new();
         for route in &routes {
             let members = members(route);
+            for deployment in &members {
+                declared.insert(
+                    deployment.model_deployment_id.clone(),
+                    DeclaredMember {
+                        request_kinds: declared_request_kinds(deployment),
+                        supports_image: declared_image_support(deployment),
+                    },
+                );
+            }
             let kinds = members
                 .iter()
                 .flat_map(|deployment| declared_request_kinds(deployment))
@@ -75,6 +90,7 @@ impl CompiledRouteSnapshot {
         }
         Self {
             routes: Arc::from(routes),
+            members: Arc::new(declared),
             request_kinds: Arc::new(request_kinds),
             context_per_request: Arc::new(context_per_request),
         }
@@ -101,12 +117,32 @@ impl CompiledRouteSnapshot {
             .unwrap_or_default()
     }
 
+    /// Whether route member `deployment_id` declares that it serves `kind`, with image input when
+    /// `requires_image`, ready or not; false for a deployment no route names.
+    pub(crate) fn member_declares(
+        &self,
+        deployment_id: &str,
+        kind: InferenceRequestKind,
+        requires_image: bool,
+    ) -> bool {
+        self.members.get(deployment_id).is_some_and(|member| {
+            member.request_kinds.contains(&kind) && (!requires_image || member.supports_image)
+        })
+    }
+
     /// Returns the largest context one request may use on the route, in tokens: the smallest
     /// context per request its members declare, ready or not. None when no member declares one
     /// or the route is unknown.
     pub(crate) fn context_per_request(&self, inference_route_id: &str) -> Option<u64> {
         self.context_per_request.get(inference_route_id).copied()
     }
+}
+
+/// What one route member's declaration says it serves.
+#[derive(Clone, Debug, PartialEq)]
+struct DeclaredMember {
+    request_kinds: BTreeSet<InferenceRequestKind>,
+    supports_image: bool,
 }
 
 /// Returns the context per request a local deployment's snapshot resolved, in tokens. Upstream

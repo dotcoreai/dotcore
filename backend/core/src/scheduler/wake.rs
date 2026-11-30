@@ -1,0 +1,349 @@
+//! Wake signals from the router, and the handles through which held requests follow a wake.
+//!
+//! The router signals a wake with the route members that could serve a request, in fallback
+//! order, and gets a handle back at once: it never waits on the model scheduler or the inference
+//! controller. The scheduler picks the member to wake and resumes it once however many signals
+//! name it; the handle ends when that member is ready, when the wake fails or is withdrawn, or
+//! when the wait limit passes. Held requests are bounded per deployment and in total, and a
+//! request over the bound is answered at once.
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, MutexGuard},
+};
+
+use dotcore_domain::{clock::Clock, timing::SchedulingTiming};
+use tokio::{
+    sync::{mpsc, oneshot, watch},
+    time::Instant,
+};
+use tracing::debug;
+
+/// Creates the wake channel: the router's end and the scheduler's end, which share what is
+/// waking and how many requests wait.
+pub(crate) fn wake_channel(
+    clock: Arc<dyn Clock>,
+    timing: SchedulingTiming,
+) -> (WakeSignals, WakeInbox) {
+    // Room for the signal of every request that may wait, and as many background ones.
+    let (sender, receiver) = mpsc::channel(timing.waiting_requests_total.saturating_mul(2));
+    let board = Arc::new(WakeBoard::default());
+    (
+        WakeSignals {
+            sender,
+            board: Arc::clone(&board),
+            clock,
+            timing,
+        },
+        WakeInbox { receiver, board },
+    )
+}
+
+/// The router's end of the wake channel; clones share it.
+#[derive(Clone)]
+pub(crate) struct WakeSignals {
+    sender: mpsc::Sender<WakeSignal>,
+    board: Arc<WakeBoard>,
+    clock: Arc<dyn Clock>,
+    timing: SchedulingTiming,
+}
+
+impl WakeSignals {
+    /// Signals a wake of the first wakeable deployment among `candidates`, in fallback order,
+    /// for a request that waits for it. Returns at once; the handle ends at once when too many
+    /// requests already wait.
+    pub(crate) fn wake(&self, candidates: Vec<String>) -> WakeHandle {
+        let deadline = self.clock.now() + self.timing.wait_limit;
+        let ended = |end| WakeHandle {
+            progress: Progress::Ended(end),
+            slot: None,
+            clock: Arc::clone(&self.clock),
+            deadline,
+            per_deployment: self.timing.waiting_requests_per_deployment,
+        };
+        let Some(slot) = WaitSlot::reserve(&self.board, self.timing.waiting_requests_total) else {
+            return ended(WakeEnd::WaitingFull);
+        };
+        let (reply, answer) = oneshot::channel();
+        let signal = WakeSignal {
+            candidates,
+            reply: Some(reply),
+        };
+        if self.sender.try_send(signal).is_err() {
+            return ended(WakeEnd::WaitingFull);
+        }
+        WakeHandle {
+            progress: Progress::Answer(answer),
+            slot: Some(slot),
+            ..ended(WakeEnd::WaitingFull)
+        }
+    }
+
+    /// Signals a wake of the first wakeable deployment among `candidates` that no request waits
+    /// for, such as a sleeping primary while a fallback serves. A signal that finds the channel
+    /// full is dropped; the next request signals again.
+    pub(crate) fn wake_in_background(&self, candidates: Vec<String>) {
+        if candidates.is_empty() {
+            return;
+        }
+        let signal = WakeSignal {
+            candidates,
+            reply: None,
+        };
+        if self.sender.try_send(signal).is_err() {
+            debug!(
+                event_kind = "scheduler_background_wake_dropped",
+                "background wake signal dropped while the scheduler is busy"
+            );
+        }
+    }
+}
+
+/// A held request's view of one wake; dropping it ends the request's wait, never the wake.
+pub(crate) struct WakeHandle {
+    progress: Progress,
+
+    /// The request's place among waiting requests, released when the handle drops.
+    slot: Option<WaitSlot>,
+    clock: Arc<dyn Clock>,
+
+    /// When the wait limit passes.
+    deadline: Instant,
+    per_deployment: usize,
+}
+
+/// How a wake ended for a request held on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WakeEnd {
+    /// The woken deployment is ready.
+    Ready,
+
+    /// No candidate is a paused deployment that a rule wakes on request.
+    NotWakeable,
+
+    /// Too many requests already wait.
+    WaitingFull,
+
+    /// The inference controller refused the resume.
+    Refused,
+
+    /// The deployment failed while it woke.
+    Failed,
+
+    /// The deployment was torn down or paused by hand while it woke.
+    Withdrawn,
+
+    /// The request waited as long as the wait limit allows.
+    WaitLimit,
+}
+
+impl WakeHandle {
+    /// Waits until the wake ends or the wait limit passes, and returns how. Safe to cancel and
+    /// call again; once ended it returns the same end at once.
+    pub(crate) async fn ended(&mut self) -> WakeEnd {
+        let wait_limit = self.clock.sleep_until(self.deadline);
+        let end = tokio::select! {
+            biased;
+            end = self.progress() => end,
+            () = wait_limit => WakeEnd::WaitLimit,
+        };
+        self.progress = Progress::Ended(end);
+        end
+    }
+
+    async fn progress(&mut self) -> WakeEnd {
+        loop {
+            self.progress = match &mut self.progress {
+                Progress::Ended(end) => return *end,
+                Progress::Answer(answer) => match answer.await {
+                    Ok(WakeAnswer::Waking {
+                        deployment_id,
+                        outcome,
+                    }) => {
+                        let assigned = self
+                            .slot
+                            .as_mut()
+                            .is_some_and(|slot| slot.assign(&deployment_id, self.per_deployment));
+                        if assigned {
+                            Progress::Waking(outcome)
+                        } else {
+                            // A request that doesn't wait leaves its place to others at once.
+                            self.slot = None;
+                            Progress::Ended(WakeEnd::WaitingFull)
+                        }
+                    }
+                    // A scheduler that stopped answers no wake.
+                    Ok(WakeAnswer::NotWakeable) | Err(_) => Progress::Ended(WakeEnd::NotWakeable),
+                },
+                Progress::Waking(outcome) => {
+                    let end = match outcome.wait_for(Option::is_some).await {
+                        Ok(end) => end.unwrap_or(WakeEnd::NotWakeable),
+                        Err(_) => WakeEnd::NotWakeable,
+                    };
+                    Progress::Ended(end)
+                }
+            };
+        }
+    }
+}
+
+impl WakeEnd {
+    /// The end as a stable log value.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::NotWakeable => "not_wakeable",
+            Self::WaitingFull => "waiting_full",
+            Self::Refused => "refused",
+            Self::Failed => "failed",
+            Self::Withdrawn => "withdrawn",
+            Self::WaitLimit => "wait_limit",
+        }
+    }
+}
+
+/// The scheduler's end of the wake channel.
+pub(crate) struct WakeInbox {
+    pub(super) receiver: mpsc::Receiver<WakeSignal>,
+    pub(super) board: Arc<WakeBoard>,
+}
+
+/// One wake signal from the router.
+pub(super) struct WakeSignal {
+    /// Route members that could serve the request, in fallback order.
+    pub(super) candidates: Vec<String>,
+
+    /// Where the scheduler answers a held request; none for a background wake.
+    pub(super) reply: Option<oneshot::Sender<WakeAnswer>>,
+}
+
+/// The scheduler's answer to one held request's wake signal.
+pub(super) enum WakeAnswer {
+    /// The named deployment wakes; its outcome ends the wait.
+    Waking {
+        deployment_id: String,
+        outcome: watch::Receiver<Option<WakeEnd>>,
+    },
+
+    NotWakeable,
+}
+
+/// What is waking and how many requests wait, shared by the router's handles, the scheduler's
+/// decision task and its reads.
+#[derive(Default)]
+pub(super) struct WakeBoard {
+    state: Mutex<BoardState>,
+}
+
+impl WakeBoard {
+    /// Starts a wake of `deployment_id` and returns its outcome; a wake already in progress
+    /// keeps its outcome.
+    pub(super) fn begin(&self, deployment_id: &str) -> watch::Receiver<Option<WakeEnd>> {
+        self.state()
+            .wakes
+            .entry(deployment_id.to_owned())
+            .or_insert_with(|| watch::Sender::new(None))
+            .subscribe()
+    }
+
+    /// Ends the wake of `deployment_id`, telling every request waiting on it.
+    pub(super) fn end(&self, deployment_id: &str, end: WakeEnd) {
+        if let Some(outcome) = self.state().wakes.remove(deployment_id) {
+            outcome.send_replace(Some(end));
+        }
+    }
+
+    /// Whether `deployment_id` is waking.
+    pub(super) fn is_waking(&self, deployment_id: &str) -> bool {
+        self.state().wakes.contains_key(deployment_id)
+    }
+
+    /// The deployments waking now.
+    pub(super) fn waking(&self) -> Vec<String> {
+        self.state().wakes.keys().cloned().collect()
+    }
+
+    /// How many requests wait for `deployment_id`.
+    pub(super) fn waiting(&self, deployment_id: &str) -> usize {
+        self.state()
+            .waiting
+            .get(deployment_id)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    fn state(&self) -> MutexGuard<'_, BoardState> {
+        self.state.lock().unwrap_or_else(|value| value.into_inner())
+    }
+}
+
+#[derive(Default)]
+struct BoardState {
+    /// Requests holding a wait slot, whether or not the scheduler answered them yet.
+    waiting_total: usize,
+
+    /// Requests waiting for each deployment the scheduler named.
+    waiting: HashMap<String, usize>,
+
+    /// Wakes in progress by deployment, each with the outcome its requests watch.
+    wakes: HashMap<String, watch::Sender<Option<WakeEnd>>>,
+}
+
+enum Progress {
+    /// Waiting for the scheduler to answer the signal.
+    Answer(oneshot::Receiver<WakeAnswer>),
+
+    /// Waiting for the named deployment's wake to end.
+    Waking(watch::Receiver<Option<WakeEnd>>),
+
+    Ended(WakeEnd),
+}
+
+/// One request's place among waiting requests, counted in total from the signal on and against
+/// a deployment once the scheduler names it.
+struct WaitSlot {
+    board: Arc<WakeBoard>,
+    deployment_id: Option<String>,
+}
+
+impl WaitSlot {
+    /// Takes a place when fewer than `total` requests wait.
+    fn reserve(board: &Arc<WakeBoard>, total: usize) -> Option<Self> {
+        let mut state = board.state();
+        if state.waiting_total >= total {
+            return None;
+        }
+        state.waiting_total += 1;
+        Some(Self {
+            board: Arc::clone(board),
+            deployment_id: None,
+        })
+    }
+
+    /// Counts the request against `deployment_id` when fewer than `per_deployment` wait for it.
+    fn assign(&mut self, deployment_id: &str, per_deployment: usize) -> bool {
+        let mut state = self.board.state();
+        let waiting = state.waiting.entry(deployment_id.to_owned()).or_default();
+        if *waiting >= per_deployment {
+            return false;
+        }
+        *waiting += 1;
+        self.deployment_id = Some(deployment_id.to_owned());
+        true
+    }
+}
+
+impl Drop for WaitSlot {
+    fn drop(&mut self) {
+        let mut state = self.board.state();
+        state.waiting_total = state.waiting_total.saturating_sub(1);
+        if let Some(deployment_id) = &self.deployment_id
+            && let Some(waiting) = state.waiting.get_mut(deployment_id)
+        {
+            *waiting = waiting.saturating_sub(1);
+            if *waiting == 0 {
+                state.waiting.remove(deployment_id);
+            }
+        }
+    }
+}

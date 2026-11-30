@@ -1,12 +1,13 @@
 //! The model scheduler's rule ownership, and its `SchedulingRuleService` management adapter.
 //!
 //! The scheduler keeps the site's rules in memory, synchronized with every accepted site change,
-//! and answers reads with each target's live status. Rule changes go through the site store and
-//! wake the scheduler's decision task, so a new idle time applies at once.
+//! and answers reads with each target's live status, including the wakes in progress and the
+//! requests waiting on them. Rule changes go through the site store and wake the scheduler's
+//! decision task, so a new idle time applies at once.
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, RwLock},
+    sync::{Arc, Mutex, RwLock},
     time::SystemTime,
 };
 
@@ -26,7 +27,10 @@ use dotcore_proto::dotcore::{
     },
 };
 use dotcore_site::repository::SiteRepository;
-use tokio::{sync::Notify, time::Instant};
+use tokio::{
+    sync::{Notify, mpsc},
+    time::Instant,
+};
 use tonic::{Request, Response, Status};
 use tracing::{error, info, warn};
 
@@ -35,12 +39,14 @@ use super::{
     idle::{idle_times, pause_deadline, wakes_on_request},
     lifecycle::{DeploymentLifecycle, DeploymentState},
     repository::{SchedulingRuleError, SchedulingRuleRepository},
+    wake::{WakeBoard, WakeInbox, WakeSignal},
 };
 use crate::{
     model::controller::serving_targets::ServingTargetsSource, router::activity::ActivityTracker,
 };
 
-/// The model scheduler: owner of scheduling rules and of every automatic pause decision.
+/// The model scheduler: owner of scheduling rules and of every automatic pause and wake
+/// decision.
 ///
 /// Clones share one state. Reads come from memory; changes go through the site store.
 #[derive(Clone)]
@@ -49,12 +55,14 @@ pub(crate) struct ModelScheduler {
 }
 
 impl ModelScheduler {
-    /// Builds the scheduler over the site's rules, following rule changes and the serving
-    /// targets' readiness. Idle time counts from now at the earliest.
+    /// Builds the scheduler over the site's rules, following rule and site changes, the serving
+    /// targets' readiness and the router's wake signals from `wakes`. Idle time counts from now
+    /// at the earliest.
     pub(crate) fn new(
         site: SiteRepository,
         serving_targets: &ServingTargetsSource,
         activity: ActivityTracker,
+        wakes: WakeInbox,
         lifecycle: Arc<dyn DeploymentLifecycle>,
         clock: Arc<dyn Clock>,
         timing: SchedulingTiming,
@@ -64,6 +72,8 @@ impl ModelScheduler {
             rules: RwLock::new(Arc::new(repository.rules()?)),
             repository,
             activity,
+            wakes: wakes.board,
+            signals: Mutex::new(Some(wakes.receiver)),
             lifecycle,
             started: clock.now(),
             clock,
@@ -75,6 +85,10 @@ impl ModelScheduler {
         shared.repository.observe_changes(move |site| {
             if let Some(shared) = observed.upgrade() {
                 shared.publish_rules(&site.scheduling_rules);
+                // A teardown or a pause by hand ends a wake in progress.
+                if !shared.wakes.waking().is_empty() {
+                    shared.changes.notify_one();
+                }
             }
         });
         let observed = Arc::downgrade(&shared);
@@ -86,10 +100,17 @@ impl ModelScheduler {
         Ok(Self { shared })
     }
 
-    /// Starts the decision task that pauses idle deployments; it stops when the returned task
-    /// drops.
+    /// Starts the decision task that pauses idle deployments and wakes sleeping ones; it stops
+    /// when the returned task drops. Only the first task started receives wake signals.
     pub(crate) fn start(&self) -> SchedulerTask {
-        SchedulerTask::start(Arc::clone(&self.shared))
+        let signals = self
+            .shared
+            .signals
+            .lock()
+            .unwrap_or_else(|value| value.into_inner())
+            .take()
+            .unwrap_or_else(|| mpsc::channel(1).1);
+        SchedulerTask::start(Arc::clone(&self.shared), signals)
     }
 
     /// Lists every rule with its members' live status, sorted by display name, then identity.
@@ -285,6 +306,13 @@ pub(super) struct SchedulerShared {
     rules: RwLock<Arc<Vec<SchedulingRule>>>,
 
     pub(super) activity: ActivityTracker,
+
+    /// What is waking and how many requests wait, shared with the router's wake handles.
+    pub(super) wakes: Arc<WakeBoard>,
+
+    /// Wake signals from the router, until the decision task takes them.
+    signals: Mutex<Option<mpsc::Receiver<WakeSignal>>>,
+
     pub(super) lifecycle: Arc<dyn DeploymentLifecycle>,
     pub(super) clock: Arc<dyn Clock>,
     pub(super) timing: SchedulingTiming,
@@ -292,8 +320,8 @@ pub(super) struct SchedulerShared {
     /// When the scheduler started; idle time never counts from before it.
     pub(super) started: Instant,
 
-    /// Signalled when the rules or the serving targets change, so the decision task decides
-    /// again.
+    /// Signalled when the rules or the serving targets change, or the site changes while a
+    /// deployment wakes, so the decision task decides again.
     pub(super) changes: Notify,
 }
 
@@ -360,8 +388,9 @@ impl MemberStatusReader<'_> {
             model_deployment_id: deployment_id.to_owned(),
             sleeping: desired == ModelDeploymentDesiredState::Paused
                 && wakes_on_request(self.rules, deployment_id),
-            waking: false,
-            waiting_requests: 0,
+            waking: self.shared.wakes.is_waking(deployment_id),
+            waiting_requests: u32::try_from(self.shared.wakes.waiting(deployment_id))
+                .unwrap_or(u32::MAX),
             pauses_at,
         }
     }

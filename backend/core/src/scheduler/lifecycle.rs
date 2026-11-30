@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use dotcore_proto::dotcore::model::v1::ModelDeploymentDesiredState;
+use dotcore_proto::dotcore::model::v1::{ModelDeploymentDesiredState, ModelDeploymentStatus};
 use futures_util::future::BoxFuture;
 use tracing::warn;
 
@@ -26,7 +26,6 @@ pub(crate) trait DeploymentLifecycle: Send + Sync {
     fn pause<'a>(&'a self, deployment_id: &'a str) -> BoxFuture<'a, Result<(), LifecycleError>>;
 
     /// Asks the controller to resume one paused deployment.
-    #[expect(dead_code, reason = "waking on request resumes sleeping deployments")]
     fn resume<'a>(&'a self, deployment_id: &'a str) -> BoxFuture<'a, Result<(), LifecycleError>>;
 }
 
@@ -35,6 +34,9 @@ pub(crate) trait DeploymentLifecycle: Send + Sync {
 pub(crate) struct DeploymentState {
     /// Whether the deployment should run, stay paused or be torn down.
     pub(crate) desired: ModelDeploymentDesiredState,
+
+    /// What the controller last observed of the deployment, such as loading or failed.
+    pub(crate) status: ModelDeploymentStatus,
 }
 
 /// The controller refused or failed a lifecycle request or read.
@@ -96,7 +98,14 @@ impl<M: ModelLifecycleController> DeploymentLifecycle for ControllerLifecycle<M>
             .map(|deployment| {
                 let desired = ModelDeploymentDesiredState::try_from(deployment.desired_state)
                     .unwrap_or(ModelDeploymentDesiredState::Unspecified);
-                (deployment.model_deployment_id, DeploymentState { desired })
+                let status = deployment
+                    .state
+                    .and_then(|state| ModelDeploymentStatus::try_from(state.status).ok())
+                    .unwrap_or(ModelDeploymentStatus::Unspecified);
+                (
+                    deployment.model_deployment_id,
+                    DeploymentState { desired, status },
+                )
             })
             .collect())
     }

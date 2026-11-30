@@ -1944,13 +1944,8 @@ impl MeteredRouter {
                 .acquire_owned()
                 .await
                 .expect("request permit");
-            super::handle_inference_connection(
-                server,
-                router,
-                permit,
-                tokio::time::Instant::now() + Duration::from_secs(3600),
-            )
-            .await
+            super::handle_inference_connection(server, router, permit, Duration::from_secs(3600))
+                .await
         });
         client
             .write_all(

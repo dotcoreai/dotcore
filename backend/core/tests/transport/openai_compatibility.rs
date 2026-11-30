@@ -18,7 +18,7 @@ use dotcore_proto::dotcore::{
     },
     model::v1::{
         CreateModelDeploymentRequest, CreateUpstreamModelDeploymentRequest, DirectRouteExposure,
-        ModelDeploymentExposure, OpenAiCompatibleEndpointConfiguration,
+        ModelDeploymentExposure, ModelDeploymentStatus, OpenAiCompatibleEndpointConfiguration,
         UpstreamModelDesiredConfiguration, UpstreamModelInputCapabilities,
         model_deployment_exposure,
         model_deployment_service_server::ModelDeploymentService as ModelServiceContract,
@@ -31,7 +31,10 @@ use tokio::{
 };
 use tracing_subscriber::{Layer, layer::SubscriberExt, util::SubscriberInitExt};
 
-use crate::support;
+use crate::support::{
+    self,
+    sleeping_route::{SLEEPING_ROUTE, SleepingRoute, chat},
+};
 
 const PRIVATE_FIELD_NAMES: &[&str] = &[
     "deployment_id",
@@ -1437,6 +1440,170 @@ async fn more_requests_than_the_old_limit_are_in_flight_at_once() {
     }
 
     engine.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn requests_to_a_sleeping_route_are_held_until_one_resume_makes_it_ready() {
+    let route = SleepingRoute::start(1, |_| {}, false).await;
+    let deployment_id = route.deployment_id(0).to_owned();
+    route.route(SLEEPING_ROUTE, &[&deployment_id]).await;
+    route.rule(&[&deployment_id], true).await;
+    route.sleep(&deployment_id).await;
+    let paused_generation = route.lifecycle_generation(&deployment_id);
+
+    let mut held = Vec::new();
+    for _ in 0..3 {
+        held.push(route.send(&chat(SLEEPING_ROUTE)).await);
+    }
+    route
+        .until_member(&deployment_id, |member| member.waiting_requests == 3)
+        .await;
+    tokio::time::timeout(
+        support::DIAGNOSTIC_DEADLOCK_WATCHDOG,
+        route.runtime.wait_for_readiness_gate(),
+    )
+    .await
+    .expect("woken deployment loading");
+    for stream in &held {
+        SleepingRoute::assert_unanswered(stream);
+    }
+
+    route.runtime.release_readiness_gate();
+    for stream in held {
+        let answer = SleepingRoute::answer(stream).await;
+        assert_eq!(answer.status, 200, "{:?}", answer.body);
+        assert_eq!(answer.body["model"], SLEEPING_ROUTE);
+    }
+    assert_eq!(
+        route.lifecycle_generation(&deployment_id),
+        paused_generation + 1
+    );
+    assert_eq!(
+        route
+            .until_member(&deployment_id, |member| !member.waking)
+            .await
+            .waiting_requests,
+        0
+    );
+    route.backend.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wait_past_the_limit_is_unavailable_and_a_cancelled_wait_leaves_the_wake_going() {
+    let route = SleepingRoute::start(1, |_| {}, false).await;
+    let deployment_id = route.deployment_id(0).to_owned();
+    route.route(SLEEPING_ROUTE, &[&deployment_id]).await;
+    route.rule(&[&deployment_id], true).await;
+    route.sleep(&deployment_id).await;
+    let held = route.send(&chat(SLEEPING_ROUTE)).await;
+    let cancelled = route.send(&chat(SLEEPING_ROUTE)).await;
+    route
+        .until_member(&deployment_id, |member| member.waiting_requests == 2)
+        .await;
+
+    drop(cancelled);
+    route
+        .until_member(&deployment_id, |member| member.waiting_requests == 1)
+        .await;
+    route.clock.advance(route.timing.scheduling.wait_limit);
+    let answer = SleepingRoute::answer(held).await;
+
+    assert_eq!(answer.status, 503);
+    assert_eq!(answer.body["error"]["code"], "model_not_ready");
+    let member = route
+        .until_member(&deployment_id, |member| member.waiting_requests == 0)
+        .await;
+    assert!(member.waking, "the wake goes on without waiting requests");
+    route.runtime.release_readiness_gate();
+    route
+        .until_status(&deployment_id, ModelDeploymentStatus::Ready)
+        .await;
+    route
+        .until_member(&deployment_id, |member| !member.waking)
+        .await;
+    assert_eq!(route.request(&chat(SLEEPING_ROUTE)).await.status, 200);
+    route.backend.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn requests_beyond_the_waiting_bound_are_unavailable_at_once_while_ready_routes_serve() {
+    let route = SleepingRoute::start(
+        2,
+        |timing| {
+            timing.scheduling.waiting_requests_per_deployment = 1;
+            timing.scheduling.waiting_requests_total = 1;
+        },
+        false,
+    )
+    .await;
+    let (sleeping, ready) = (route.deployment_id(0), route.deployment_id(1));
+    route.route(SLEEPING_ROUTE, &[sleeping]).await;
+    route.route("ready-route", &[ready]).await;
+    route.rule(&[sleeping], true).await;
+    route.sleep(sleeping).await;
+    let held = route.send(&chat(SLEEPING_ROUTE)).await;
+    route
+        .until_member(sleeping, |member| member.waiting_requests == 1)
+        .await;
+
+    let beyond = route.request(&chat(SLEEPING_ROUTE)).await;
+    let served = route.request(&chat("ready-route")).await;
+
+    assert_eq!(beyond.status, 503);
+    assert_eq!(beyond.body["error"]["code"], "model_not_ready");
+    assert_eq!(served.status, 200, "{:?}", served.body);
+    SleepingRoute::assert_unanswered(&held);
+    route.runtime.release_readiness_gate();
+    assert_eq!(SleepingRoute::answer(held).await.status, 200);
+    route.backend.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paused_member_without_a_wake_rule_is_unavailable_at_once() {
+    let route = SleepingRoute::start(1, |_| {}, false).await;
+    let deployment_id = route.deployment_id(0).to_owned();
+    route.route(SLEEPING_ROUTE, &[&deployment_id]).await;
+    route.rule(&[&deployment_id], false).await;
+    route.sleep(&deployment_id).await;
+    let paused_generation = route.lifecycle_generation(&deployment_id);
+
+    let answer = route.request(&chat(SLEEPING_ROUTE)).await;
+
+    assert_eq!(answer.status, 503);
+    assert_eq!(answer.body["error"]["code"], "model_not_ready");
+    let member = route.until_member(&deployment_id, |_| true).await;
+    assert!(!member.sleeping && !member.waking, "{member:?}");
+    assert_eq!(
+        route.lifecycle_generation(&deployment_id),
+        paused_generation
+    );
+    route.backend.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ready_fallback_serves_at_once_while_the_sleeping_primary_wakes() {
+    let route = SleepingRoute::start(2, |_| {}, false).await;
+    let (primary, fallback) = (route.deployment_id(0), route.deployment_id(1));
+    route.route(SLEEPING_ROUTE, &[primary, fallback]).await;
+    route.rule(&[primary], true).await;
+    route.sleep(primary).await;
+
+    let answer = route.request(&chat(SLEEPING_ROUTE)).await;
+
+    assert_eq!(answer.status, 200, "{:?}", answer.body);
+    let member = route.until_member(primary, |member| member.waking).await;
+    assert_eq!(member.waiting_requests, 0);
+    tokio::time::timeout(
+        support::DIAGNOSTIC_DEADLOCK_WATCHDOG,
+        route.runtime.wait_for_readiness_gate(),
+    )
+    .await
+    .expect("woken primary loading");
+    route.runtime.release_readiness_gate();
+    route
+        .until_status(primary, ModelDeploymentStatus::Ready)
+        .await;
+    route.backend.stop().await;
 }
 
 #[tokio::test]

@@ -26,6 +26,7 @@ use crate::{
     },
     model::resolved::ResolvedModelImageInputCapacity,
     route_manager::{CompiledRouteSnapshot, RouteManager},
+    scheduler::WakeSignals,
 };
 
 type RouteCounterKey = (String, u64, usize);
@@ -46,6 +47,18 @@ pub(crate) struct InferenceRouter {
     counters: Arc<Mutex<RouteCounters>>,
     metrics: Option<RouterMetrics>,
     activity: Option<ActivityTracker>,
+    wakes: Option<RouterWakes>,
+}
+
+/// The router's end of the wake channel, and the serving-target changes that held requests
+/// wait on.
+#[derive(Clone)]
+pub(super) struct RouterWakes {
+    pub(super) signals: WakeSignals,
+
+    /// Marked changed whenever the serving targets change; every held request watches a clone,
+    /// since one observer serves them all.
+    pub(super) target_changes: watch::Receiver<()>,
 }
 
 /// A selected private target for a later serving adapter invocation.
@@ -120,6 +133,7 @@ impl InferenceRouter {
             counters: Arc::new(Mutex::new(RouteCounters::default())),
             metrics: None,
             activity: None,
+            wakes: None,
         }
     }
 
@@ -132,6 +146,20 @@ impl InferenceRouter {
     /// Counts each admitted request in flight on `activity` and never admits a fenced deployment.
     pub(crate) fn with_activity(mut self, activity: ActivityTracker) -> Self {
         self.activity = Some(activity);
+        self
+    }
+
+    /// Lets the router signal the model scheduler to wake sleeping route members through
+    /// `signals`, and hold requests until one is ready. One serving-target observer serves every
+    /// held request, since observers are never removed.
+    pub(crate) fn with_wakes(mut self, signals: WakeSignals) -> Self {
+        let (changed, target_changes) = watch::channel(());
+        self.source
+            .register_change_observer(Arc::new(move || changed.send_replace(())));
+        self.wakes = Some(RouterWakes {
+            signals,
+            target_changes,
+        });
         self
     }
 
@@ -385,6 +413,53 @@ impl InferenceRouter {
             fallback_group_index,
             activity,
         })
+    }
+
+    /// The router's end of the wake channel, when it wakes sleeping members.
+    pub(super) fn wakes(&self) -> Option<&RouterWakes> {
+        self.wakes.as_ref()
+    }
+
+    /// Members of the first `group_count` fallback groups of a resolved route that declare they
+    /// serve `request` and can't be admitted now, in fallback order: the ones a wake could bring
+    /// back. The scheduler decides which of them, if any, wake.
+    pub(super) fn wake_candidates(
+        &self,
+        routes: &CompiledRouteSnapshot,
+        route: &InferenceRoute,
+        request: &InferenceRequest,
+        group_count: usize,
+    ) -> Vec<String> {
+        let ready = self
+            .source
+            .snapshot()
+            .targets
+            .iter()
+            .map(|target| target.deployment_id().0.clone())
+            .collect::<BTreeSet<_>>();
+        let admittable = |deployment_id: &str| {
+            ready.contains(deployment_id)
+                && self
+                    .activity
+                    .as_ref()
+                    .is_none_or(|activity| !activity.activity(deployment_id).fenced)
+        };
+        let requires_image = request_requires_image(request);
+        let mut candidates = Vec::new();
+        for deployment_id in route
+            .fallback_groups
+            .iter()
+            .take(group_count)
+            .flat_map(|group| &group.model_deployment_ids)
+        {
+            if routes.member_declares(deployment_id, request.kind(), requires_image)
+                && !admittable(deployment_id)
+                && !candidates.contains(deployment_id)
+            {
+                candidates.push(deployment_id.clone());
+            }
+        }
+        candidates
     }
 
     fn router_targets(&self) -> Vec<RouterTarget> {

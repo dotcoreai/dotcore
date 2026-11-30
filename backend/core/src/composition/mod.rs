@@ -27,7 +27,7 @@ use dotcore_domain::{
     SitePaths,
     clock::{Clock, SystemClock},
     hardware_observation::HardwareSnapshotSource,
-    timing::{ModelTiming, Timing},
+    timing::{ModelTiming, SchedulingTiming, Timing},
 };
 use dotcore_observability::{
     InMemoryMetricStore, InMemoryStoreConfig, InProcessBucketTransport, MetricBucketIngest,
@@ -66,7 +66,10 @@ use crate::{
         RouteAvailabilityTargetsSource, RouteDeclarationRepository, RouteManager, RouteService,
     },
     router::{InferenceRouter, activity::ActivityTracker},
-    scheduler::{ControllerLifecycle, ModelScheduler, SchedulerTask, SchedulingRuleService},
+    scheduler::{
+        ControllerLifecycle, ModelScheduler, SchedulerTask, SchedulingRuleService, WakeInbox,
+        wake_channel,
+    },
 };
 use backend::ObserverStarters;
 pub use backend::{Backend, BackendTestSupport};
@@ -371,7 +374,12 @@ where
             &dotcore_domain::SystemHostResolver,
         )
         .await?;
-        let routing = routing_for(&inputs.site_repository, &model_service, Arc::clone(&clock))?;
+        let routing = routing_for(
+            &inputs.site_repository,
+            &model_service,
+            Arc::clone(&clock),
+            timing.scheduling,
+        )?;
         let application_service = application_owner_for(
             &inputs,
             ApplicationControllerConfiguration {
@@ -490,6 +498,7 @@ where
             inputs.site_repository.clone(),
             &model_service.serving_targets(),
             routing.activity,
+            routing.wakes,
             Arc::new(ControllerLifecycle::new(
                 model_controller.clone(),
                 model_controller.deployment_projection(),
@@ -566,6 +575,9 @@ struct ManagerRoutingComposition {
 
     /// Request activity the router records and the model scheduler reads.
     activity: ActivityTracker,
+
+    /// The model scheduler's end of the wake channel whose other end the router signals.
+    wakes: WakeInbox,
 }
 
 fn complete_inputs(
@@ -608,10 +620,14 @@ fn metric_catalog(refresh_interval: Duration) -> Vec<MetricDescriptor> {
     descriptors
 }
 
-/// The backend's timing policy, once its relations hold, so a policy that would let a live node
-/// lapse fails composition instead of misbehaving at run time.
+/// The backend's timing policy, once its relations hold, including those with the inference
+/// listener's own bounds, so a policy that would let a live node lapse or held requests crowd out
+/// ready models fails composition instead of misbehaving at run time.
 fn checked_timing(test_support: &BackendTestSupport) -> CompositionResult<Timing> {
     test_support.timing.check().map_err(|error| {
+        CompositionError::composition_with_source("check the backend timing policy", error)
+    })?;
+    crate::server::check_hold_bounds(&test_support.timing.scheduling).map_err(|error| {
         CompositionError::composition_with_source("check the backend timing policy", error)
     })?;
     Ok(test_support.timing)
@@ -674,6 +690,7 @@ fn routing_for(
     site_repository: &SiteRepository,
     model_service: &SelectedModelService,
     clock: Arc<dyn Clock>,
+    timing: SchedulingTiming,
 ) -> CompositionResult<ManagerRoutingComposition> {
     let serving_targets = model_service.serving_targets();
     let route_manager = RouteManager::new(
@@ -687,17 +704,20 @@ fn routing_for(
     serving_targets.register_change_observer(Arc::new(move || {
         target_change_manager.observe_serving_target_change();
     }));
-    let activity = ActivityTracker::new(clock);
+    let activity = ActivityTracker::new(Arc::clone(&clock));
     activity.follow_serving_targets(&serving_targets);
+    let (wake_signals, wakes) = wake_channel(clock, timing);
     let inference_router = InferenceRouter::new(serving_targets)
         .with_routes(route_manager.clone())
-        .with_activity(activity.clone());
+        .with_activity(activity.clone())
+        .with_wakes(wake_signals);
     let route_service = RouteService::new(route_manager.clone());
     Ok(ManagerRoutingComposition {
         route_manager,
         route_service,
         inference_router,
         activity,
+        wakes,
     })
 }
 

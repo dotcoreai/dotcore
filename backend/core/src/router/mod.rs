@@ -4,6 +4,7 @@ pub(crate) mod activity;
 pub(crate) mod adapters;
 pub(crate) mod cancellation;
 pub(crate) mod decision_validation;
+pub(crate) mod hold;
 pub(crate) mod http;
 pub(crate) mod images;
 pub(crate) mod metrics;

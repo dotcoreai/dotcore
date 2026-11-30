@@ -740,6 +740,27 @@ pub(crate) fn declared_request_kinds(
     }
 }
 
+/// Returns whether a model deployment declares image input: its snapshot's image input capacity
+/// for a local deployment, and its configured input capabilities for an upstream one.
+pub(crate) fn declared_image_support(declaration: &ModelDeploymentDeclaration) -> bool {
+    match declaration
+        .snapshot
+        .as_ref()
+        .and_then(|snapshot| snapshot.source.as_ref())
+    {
+        Some(Source::Local(local)) => local
+            .input_capabilities
+            .as_ref()
+            .is_some_and(|capabilities| capabilities.image_input_capacity.is_some()),
+        Some(Source::Upstream(_)) => declaration
+            .upstream_desired_configuration
+            .as_ref()
+            .and_then(|configuration| configuration.input_capabilities.as_ref())
+            .is_some_and(|capabilities| capabilities.supports_image),
+        None => false,
+    }
+}
+
 /// Builds all READY routes before one atomic publication at reconciliation end.
 pub(super) fn serving_targets<'a>(
     ready: impl IntoIterator<Item = ReadyServingTarget<'a>>,

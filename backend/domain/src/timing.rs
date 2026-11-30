@@ -128,7 +128,10 @@ impl Timing {
                 form_refresh: Duration::from_millis(50),
             },
             scheduling: SchedulingTiming {
-                idle_recheck_interval: Duration::from_secs(15),
+                recheck_interval: Duration::from_secs(15),
+                wait_limit: Duration::from_secs(5 * 60),
+                waiting_requests_per_deployment: 16,
+                waiting_requests_total: 32,
             },
         }
     }
@@ -188,8 +191,17 @@ impl Timing {
         {
             return Err(TimingError::RescanLifetime);
         }
-        if self.scheduling.idle_recheck_interval.is_zero() {
+        let scheduling = &self.scheduling;
+        if scheduling.recheck_interval.is_zero() {
             return Err(TimingError::SchedulingRecheck);
+        }
+        if scheduling.wait_limit.is_zero() {
+            return Err(TimingError::SchedulingWaitLimit);
+        }
+        if scheduling.waiting_requests_per_deployment == 0
+            || scheduling.waiting_requests_per_deployment > scheduling.waiting_requests_total
+        {
+            return Err(TimingError::SchedulingWaitingRequests);
         }
         Ok(())
     }
@@ -295,9 +307,13 @@ impl Timing {
                 form_settle: Duration::from_millis(20),
                 form_refresh: Duration::from_millis(5),
             },
-            // A busy deployment is checked again soon after its requests end.
+            // A busy deployment is checked again soon after its requests end. A held request waits
+            // long enough for a simulated deployment to wake on a loaded host; tests that pass the
+            // wait limit advance their clock.
             scheduling: SchedulingTiming {
-                idle_recheck_interval: Duration::from_secs(1),
+                recheck_interval: Duration::from_secs(1),
+                wait_limit: Duration::from_secs(20),
+                ..production.scheduling
             },
         }
     }
@@ -343,10 +359,17 @@ pub enum TimingError {
     )]
     RescanLifetime,
 
-    #[error(
-        "the model scheduler's idle recheck interval must be nonzero, or its sweep never rests"
-    )]
+    #[error("the model scheduler's recheck interval must be nonzero, or its decisions never rest")]
     SchedulingRecheck,
+
+    #[error("the wait limit of requests held for a waking deployment must be nonzero")]
+    SchedulingWaitLimit,
+
+    #[error(
+        "at least one request must be able to wait for a waking deployment, and no more per \
+         deployment than in total"
+    )]
+    SchedulingWaitingRequests,
 }
 
 /// Heartbeats a live node sends within the node silence, so missing all but one still keeps it
@@ -578,13 +601,27 @@ pub struct TerminalTiming {
     pub form_refresh: Duration,
 }
 
-/// Timing of the model scheduler's decisions.
+/// Timing of the model scheduler's decisions, and the bounds on requests held while a sleeping
+/// deployment wakes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SchedulingTiming {
-    /// Longest the idle sweep waits between two decisions when no idle time ends sooner and
+    /// Longest the scheduler waits between two decisions when no idle time ends sooner and
     /// nothing changes. It bounds how late a deployment pauses once its last request in flight
-    /// ends, and how soon a refused or failed pause is tried again.
-    pub idle_recheck_interval: Duration,
+    /// ends, how soon a refused or failed pause is tried again, and how soon a deployment that
+    /// fails while waking ends its wake.
+    pub recheck_interval: Duration,
+
+    /// Longest a request is held for a sleeping deployment to wake before it is answered as not
+    /// ready.
+    pub wait_limit: Duration,
+
+    /// Most requests held at once for the same waking deployment; more are answered as not ready
+    /// at once.
+    pub waiting_requests_per_deployment: usize,
+
+    /// Most requests held at once for all waking deployments, so held requests never take every
+    /// connection the inference listener serves.
+    pub waiting_requests_total: usize,
 }
 
 /// Pauses before an attempt runs again while it fails or leaves work pending: the first pause,
@@ -777,11 +814,29 @@ mod tests {
     }
 
     #[test]
-    fn a_zero_idle_recheck_interval_is_rejected() {
-        let mut timing = Timing::test();
-        timing.scheduling.idle_recheck_interval = Duration::ZERO;
+    fn a_zero_recheck_interval_or_wait_limit_is_rejected() {
+        let mut recheck = Timing::test();
+        recheck.scheduling.recheck_interval = Duration::ZERO;
+        let mut wait_limit = Timing::test();
+        wait_limit.scheduling.wait_limit = Duration::ZERO;
 
-        assert_eq!(timing.check(), Err(TimingError::SchedulingRecheck));
+        assert_eq!(recheck.check(), Err(TimingError::SchedulingRecheck));
+        assert_eq!(wait_limit.check(), Err(TimingError::SchedulingWaitLimit));
+    }
+
+    #[test]
+    fn waiting_requests_need_room_and_no_more_per_deployment_than_in_total() {
+        let mut none = Timing::test();
+        none.scheduling.waiting_requests_per_deployment = 0;
+        let mut beyond_total = Timing::test();
+        beyond_total.scheduling.waiting_requests_per_deployment =
+            beyond_total.scheduling.waiting_requests_total + 1;
+
+        assert_eq!(none.check(), Err(TimingError::SchedulingWaitingRequests));
+        assert_eq!(
+            beyond_total.check(),
+            Err(TimingError::SchedulingWaitingRequests)
+        );
     }
 
     #[test]
