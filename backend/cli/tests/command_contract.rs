@@ -4329,11 +4329,14 @@ fn yaml_node_add_and_join_print_progress_on_stderr_and_one_document_on_stdout() 
         })]
     );
     assert_eq!(added.status.code(), Some(0), "{}", text(&added.stderr));
+    // The node connects from the source address the host picks toward the 127.0.0.2 listener:
+    // 127.0.0.1 on Linux, 127.0.0.2 on macOS.
     assert_eq!(
         text(&added.stderr),
         format!(
-            "Warning: the manager host 127.0.0.2 is a loopback address, which only this machine reaches; a remote node must join with --manager-host <address it reaches this machine at>, and the manager must listen on that address\nOn the new machine, run: dotc node join --token-file {}\nWaiting for the node...\nWarning: the node proposes host 127.0.0.3 but connected from 127.0.0.1; confirm that other nodes reach it at the proposed host\n",
-            token_file.display()
+            "Warning: the manager host 127.0.0.2 is a loopback address, which only this machine reaches; a remote node must join with --manager-host <address it reaches this machine at>, and the manager must listen on that address\nOn the new machine, run: dotc node join --token-file {}\nWaiting for the node...\nWarning: the node proposes host 127.0.0.3 but connected from {}; confirm that other nodes reach it at the proposed host\n",
+            token_file.display(),
+            loopback_peer_address_toward(std::net::Ipv4Addr::new(127, 0, 0, 2)),
         )
     );
     assert_eq!(
@@ -4563,11 +4566,15 @@ fn yaml_node_leave_prints_the_site_and_node_that_left() {
 
     let output = node_leave_command(&node_dir)
         .arg("--yaml")
+        .forward_test_docker_host(ABSENT_DOCKER_HOST)
         .output()
         .expect("run node leave");
 
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
-    assert_eq!(text(&output.stderr), "");
+    assert_eq!(
+        text(&output.stderr),
+        "Notice: skipped Docker runtime cleanup because it is unreachable; the site does not bind it, so only resources left by an earlier configuration could remain: connect to local Docker daemon for site cleanup: Docker Engine API request failed: Socket not found: /nonexistent/docker.sock: Socket not found: /nonexistent/docker.sock\n"
+    );
     assert_eq!(
         support::yaml_documents(&text(&output.stdout)),
         [serde_json::json!({
@@ -4646,8 +4653,6 @@ fn yaml_site_commands_print_one_document_each() {
                 "simulated",
                 "--applications",
                 "simulated",
-                "--applications",
-                "docker",
                 "--site-id",
                 "site-test",
                 "--node-id",
@@ -4664,7 +4669,7 @@ fn yaml_site_commands_print_one_document_each() {
             "nodeId": "node-test",
             "nodeHost": "127.0.0.1",
             "inference": ["simulated"],
-            "applications": ["simulated", "docker"],
+            "applications": ["simulated"],
         })
     };
 
