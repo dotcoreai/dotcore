@@ -8,7 +8,7 @@
 use dotcore_catalog::typed_parameters::{canonical_text, is_secret};
 use dotcore_proto::dotcore::{
     catalog::v1::{
-        Model, ModelOptionParameterDefinition, ParameterDefinition, ParameterVisibility,
+        Model, ModelOptionParameterDefinition, ParameterVisibility,
         model_option_parameter_definition, model_option_parameter_value, parameter_definition,
     },
     model::v1::{
@@ -16,8 +16,8 @@ use dotcore_proto::dotcore::{
     },
 };
 
-use super::payload::{engine_kind, option_kind};
-use crate::deploy::ValueKind;
+use super::payload::option_kind;
+use crate::deploy::{ValueKind, one_of, parameter_accepts, parameter_kind, with_unit};
 
 /// The engine parameter one request may use as context, in tokens.
 pub(super) const CONTEXT_PER_REQUEST: &str = "context-per-request";
@@ -140,8 +140,8 @@ fn engine_parameters(
                 key: id.to_owned(),
                 name: definition.display_name.clone(),
                 summary: definition.summary.clone(),
-                accepts: engine_accepts(definition),
-                kind: engine_kind(definition),
+                accepts: parameter_accepts(definition),
+                kind: parameter_kind(definition),
                 choices: match &definition.parameter_type {
                     Some(parameter_definition::ParameterType::StringEnum(schema)) => {
                         schema.values.clone()
@@ -219,25 +219,6 @@ fn option_parameters(
         .collect()
 }
 
-fn engine_accepts(definition: &ParameterDefinition) -> String {
-    use parameter_definition::ParameterType;
-
-    match &definition.parameter_type {
-        Some(ParameterType::Boolean(_)) => "true or false".to_owned(),
-        Some(ParameterType::UnsignedInteger(range)) => {
-            let bounds = match range.maximum {
-                Some(maximum) => format!("{}-{maximum}", range.minimum),
-                None => format!("{} or more", range.minimum),
-            };
-            with_unit(bounds, &range.unit)
-        }
-        Some(ParameterType::StringEnum(schema)) => one_of(&schema.values),
-        Some(ParameterType::Text(_)) => "text".to_owned(),
-        Some(ParameterType::Secret(_)) => "secret, generated when left out".to_owned(),
-        None => "any value".to_owned(),
-    }
-}
-
 fn option_accepts(definition: &ModelOptionParameterDefinition) -> String {
     use model_option_parameter_definition::ParameterType;
 
@@ -249,18 +230,6 @@ fn option_accepts(definition: &ModelOptionParameterDefinition) -> String {
         Some(ParameterType::StringEnum(schema)) => one_of(&schema.values),
         None => "any value".to_owned(),
     }
-}
-
-fn with_unit(bounds: String, unit: &str) -> String {
-    if unit.is_empty() {
-        bounds
-    } else {
-        format!("{bounds} {unit}")
-    }
-}
-
-fn one_of(values: &[String]) -> String {
-    format!("one of {}", values.join(" | "))
 }
 
 fn option_text(value: &model_option_parameter_value::Value) -> String {
@@ -282,6 +251,8 @@ mod tests {
         },
         model::v1::ResolvedModelOption,
     };
+
+    use dotcore_proto::dotcore::catalog::v1::ParameterDefinition;
 
     use super::*;
 

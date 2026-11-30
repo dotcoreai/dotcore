@@ -8,13 +8,14 @@
 
 use std::collections::BTreeMap;
 
-use crate::deploy::{PlainValue, Setting, TypedValue, ValueError, ValueKind};
+use crate::deploy::{
+    PlainValue, Setting, SettingError, TypedValue, ValueKind, known, parameter_value, typed,
+};
 use dotcore_proto::dotcore::{
     catalog::v1::{
         ModelConfigurationOption, ModelOptionParameterDefinition, ModelOptionParameterValue,
-        ModelOptionValues, ParameterDefinition, ParameterValue, ParameterValues,
-        model_option_parameter_definition, model_option_parameter_value, parameter_definition,
-        parameter_value,
+        ModelOptionValues, ParameterDefinition, ParameterValues, model_option_parameter_definition,
+        model_option_parameter_value,
     },
     model::v1::{
         DirectRouteExposure, HiddenDeploymentExposure, LocalModelDeploymentConfiguration,
@@ -90,7 +91,7 @@ impl ModelPayload {
         let values = self
             .parameters
             .iter()
-            .map(|(id, value)| engine_value(schema.parameters, id, value))
+            .map(|(id, value)| parameter_value(schema.parameters, id, value))
             .collect::<Result<Vec<_>, _>>()?;
         let option_overrides = self
             .options
@@ -146,10 +147,6 @@ pub(crate) enum PayloadError {
     #[error("option override {0:?} must be option.<option-id>.<parameter-id>")]
     OptionKey(String),
 
-    /// The profile has no engine parameter with this ID.
-    #[error("unknown parameter {id:?}; this profile's parameters are: {known}")]
-    UnknownParameter { id: String, known: String },
-
     /// The configuration has no option with this ID.
     #[error("unknown option {id:?}; this profile's options are: {known}")]
     UnknownOption { id: String, known: String },
@@ -162,36 +159,9 @@ pub(crate) enum PayloadError {
         known: String,
     },
 
-    /// A value doesn't have its parameter's type; the message says what the type expects.
-    #[error("parameter {id:?} {expected}")]
-    Mistyped { id: String, expected: ValueError },
-}
-
-fn engine_value(
-    definitions: &[ParameterDefinition],
-    id: &str,
-    value: &PlainValue,
-) -> Result<ParameterValue, PayloadError> {
-    let definition = definitions
-        .iter()
-        .find(|definition| definition.parameter_id == id)
-        .ok_or_else(|| PayloadError::UnknownParameter {
-            id: id.to_owned(),
-            known: known(
-                definitions
-                    .iter()
-                    .map(|definition| &definition.parameter_id),
-            ),
-        })?;
-    let typed = typed(id, value, engine_kind(definition))?;
-    Ok(ParameterValue {
-        parameter_id: id.to_owned(),
-        value: Some(match typed {
-            TypedValue::Boolean(value) => parameter_value::Value::Boolean(value),
-            TypedValue::UnsignedInteger(value) => parameter_value::Value::UnsignedInteger(value),
-            TypedValue::Text(value) => parameter_value::Value::String(value),
-        }),
-    })
+    /// An engine parameter override names no parameter, or an override's value is mistyped.
+    #[error(transparent)]
+    Setting(#[from] SettingError),
 }
 
 fn option_values(
@@ -252,30 +222,6 @@ fn option_value(
     })
 }
 
-fn typed(id: &str, value: &PlainValue, kind: ValueKind) -> Result<TypedValue, PayloadError> {
-    value
-        .typed(kind)
-        .map_err(|expected| PayloadError::Mistyped {
-            id: id.to_owned(),
-            expected,
-        })
-}
-
-/// The value type of an engine parameter; a definition without a type takes text, for the
-/// server to reject.
-pub(super) fn engine_kind(definition: &ParameterDefinition) -> ValueKind {
-    match definition.parameter_type {
-        Some(parameter_definition::ParameterType::Boolean(_)) => ValueKind::Boolean,
-        Some(parameter_definition::ParameterType::UnsignedInteger(_)) => ValueKind::UnsignedInteger,
-        Some(
-            parameter_definition::ParameterType::StringEnum(_)
-            | parameter_definition::ParameterType::Text(_)
-            | parameter_definition::ParameterType::Secret(_),
-        )
-        | None => ValueKind::Text,
-    }
-}
-
 /// The value type of an option parameter; a definition without a type takes text, for the
 /// server to reject.
 pub(super) fn option_kind(definition: &ModelOptionParameterDefinition) -> ValueKind {
@@ -290,15 +236,12 @@ pub(super) fn option_kind(definition: &ModelOptionParameterDefinition) -> ValueK
     }
 }
 
-fn known<'a>(ids: impl Iterator<Item = &'a String>) -> String {
-    ids.map(String::as_str).collect::<Vec<_>>().join(", ")
-}
-
 #[cfg(test)]
 mod tests {
     use dotcore_proto::dotcore::catalog::v1::{
-        BooleanParameterSchema, StringEnumModelOptionParameterSchema, StringEnumParameterSchema,
-        UnsignedIntegerModelOptionParameterSchema, UnsignedIntegerParameterSchema,
+        BooleanParameterSchema, ParameterValue, StringEnumModelOptionParameterSchema,
+        StringEnumParameterSchema, UnsignedIntegerModelOptionParameterSchema,
+        UnsignedIntegerParameterSchema, parameter_definition, parameter_value,
     };
 
     use super::*;
@@ -415,7 +358,7 @@ mod tests {
         let cases = [
             (
                 "total=1",
-                "unknown parameter \"total\"; this profile's parameters are: \
+                "unknown parameter \"total\"; the parameters are: \
                  context-per-request, flash-attention, cache-type",
             ),
             (

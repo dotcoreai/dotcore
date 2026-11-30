@@ -220,7 +220,7 @@ fn a_dry_run_with_an_unknown_override_fails_before_estimating() {
     assert_eq!(text(&output.stdout), "");
     assert_eq!(
         text(&output.stderr),
-        "unknown parameter \"batch\"; this profile's parameters are: context-per-request, \
+        "unknown parameter \"batch\"; the parameters are: context-per-request, \
          parallel-requests, total-context, flash-attention, api-key\n"
     );
     assert_eq!(manager.state().catalog.estimate_requests, []);

@@ -1062,7 +1062,7 @@ mod tests {
         for (setting, message) in [
             (
                 "total=1",
-                "unknown parameter \"total\"; this profile's parameters are: \
+                "unknown parameter \"total\"; the parameters are: \
                  context-per-request, flash-attention, parallel-requests",
             ),
             (

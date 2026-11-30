@@ -1,11 +1,17 @@
-//! Inputs every deploy command shares: `--set` overrides and the plain values they carry.
+//! Inputs every deploy command shares: `--set` overrides, the plain values they carry, and the
+//! catalog parameters they set.
 //!
 //! An override, or an answer given step by step, holds a value as written: a boolean, a number or
-//! text. It gets its parameter's type here, so a mistyped value fails naming the parameter before
-//! anything is sent. Ranges, choices and completeness stay with the server, which validates every
-//! deployment.
+//! text. It gets its catalog parameter's type here, so an unknown parameter or a mistyped value
+//! fails naming the parameter before anything is sent. Ranges, choices and completeness stay with
+//! the server, which validates every deployment; what a parameter accepts is described here only
+//! for display.
 
 use std::fmt;
+
+use dotcore_proto::dotcore::catalog::v1::{
+    ParameterDefinition, ParameterValue, parameter_definition, parameter_value,
+};
 
 /// A value as an override or an answer writes it, before it gets its parameter's type.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -123,8 +129,123 @@ impl Setting {
     }
 }
 
+/// The catalog parameter value an override sets: `value` typed as the parameter `id` of
+/// `definitions`.
+pub(crate) fn parameter_value(
+    definitions: &[ParameterDefinition],
+    id: &str,
+    value: &PlainValue,
+) -> Result<ParameterValue, SettingError> {
+    let definition = definitions
+        .iter()
+        .find(|definition| definition.parameter_id == id)
+        .ok_or_else(|| SettingError::UnknownParameter {
+            id: id.to_owned(),
+            known: known(
+                definitions
+                    .iter()
+                    .map(|definition| &definition.parameter_id),
+            ),
+        })?;
+    let typed = typed(id, value, parameter_kind(definition))?;
+    Ok(ParameterValue {
+        parameter_id: id.to_owned(),
+        value: Some(match typed {
+            TypedValue::Boolean(value) => parameter_value::Value::Boolean(value),
+            TypedValue::UnsignedInteger(value) => parameter_value::Value::UnsignedInteger(value),
+            TypedValue::Text(value) => parameter_value::Value::String(value),
+        }),
+    })
+}
+
+/// `value` with the type `kind`, failing with the parameter `id` it was given for.
+pub(crate) fn typed(
+    id: &str,
+    value: &PlainValue,
+    kind: ValueKind,
+) -> Result<TypedValue, SettingError> {
+    value
+        .typed(kind)
+        .map_err(|expected| SettingError::Mistyped {
+            id: id.to_owned(),
+            expected,
+        })
+}
+
+/// The value type of a catalog parameter; a definition without a type takes text, for the server
+/// to reject.
+pub(crate) fn parameter_kind(definition: &ParameterDefinition) -> ValueKind {
+    match definition.parameter_type {
+        Some(parameter_definition::ParameterType::Boolean(_)) => ValueKind::Boolean,
+        Some(parameter_definition::ParameterType::UnsignedInteger(_)) => ValueKind::UnsignedInteger,
+        Some(
+            parameter_definition::ParameterType::StringEnum(_)
+            | parameter_definition::ParameterType::Text(_)
+            | parameter_definition::ParameterType::Secret(_),
+        )
+        | None => ValueKind::Text,
+    }
+}
+
+/// What a catalog parameter accepts, as an operator reads it: its range and unit, its choices, or
+/// its kind.
+pub(crate) fn parameter_accepts(definition: &ParameterDefinition) -> String {
+    use parameter_definition::ParameterType;
+
+    match &definition.parameter_type {
+        Some(ParameterType::Boolean(_)) => "true or false".to_owned(),
+        Some(ParameterType::UnsignedInteger(range)) => {
+            let bounds = match range.maximum {
+                Some(maximum) => format!("{}-{maximum}", range.minimum),
+                None => format!("{} or more", range.minimum),
+            };
+            with_unit(bounds, &range.unit)
+        }
+        Some(ParameterType::StringEnum(schema)) => one_of(&schema.values),
+        Some(ParameterType::Text(_)) => "text".to_owned(),
+        Some(ParameterType::Secret(_)) => "secret, generated when left out".to_owned(),
+        None => "any value".to_owned(),
+    }
+}
+
+/// Bounds followed by their unit, when there is one.
+pub(crate) fn with_unit(bounds: String, unit: &str) -> String {
+    if unit.is_empty() {
+        bounds
+    } else {
+        format!("{bounds} {unit}")
+    }
+}
+
+/// A list of accepted values.
+pub(crate) fn one_of(values: &[String]) -> String {
+    format!("one of {}", values.join(" | "))
+}
+
+/// IDs joined for an error listing what is known.
+pub(crate) fn known<'a>(ids: impl Iterator<Item = &'a String>) -> String {
+    ids.map(String::as_str).collect::<Vec<_>>().join(", ")
+}
+
+/// Why an override can't set a catalog parameter.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SettingError {
+    /// No parameter has this ID.
+    #[error("unknown parameter {id:?}; the parameters are: {known}")]
+    UnknownParameter { id: String, known: String },
+
+    /// A value doesn't have its parameter's type; the message says what the type expects.
+    #[error("parameter {id:?} {expected}")]
+    Mistyped { id: String, expected: ValueError },
+}
+
 #[cfg(test)]
 mod tests {
+    use dotcore_proto::dotcore::catalog::v1::{
+        BooleanParameterSchema, SecretParameterSchema, StringEnumParameterSchema,
+        TextParameterSchema, UnsignedIntegerParameterSchema,
+    };
+
     use super::*;
 
     #[test]
@@ -222,5 +343,116 @@ mod tests {
             Setting::parse("total").expect_err("no value"),
             "expected <id>=<value>"
         );
+    }
+
+    #[test]
+    fn overrides_take_their_catalog_parameter_type() {
+        let definitions = app_parameters();
+        let cases = [
+            ("web-search", "true", parameter_value::Value::Boolean(true)),
+            ("workers", "4", parameter_value::Value::UnsignedInteger(4)),
+            (
+                "theme",
+                "dark",
+                parameter_value::Value::String("dark".into()),
+            ),
+            (
+                "title",
+                "My chat",
+                parameter_value::Value::String("My chat".into()),
+            ),
+            (
+                "admin-password",
+                "s3cret",
+                parameter_value::Value::String("s3cret".into()),
+            ),
+        ];
+        for (id, text, expected) in cases {
+            assert_eq!(
+                parameter_value(&definitions, id, &PlainValue::Text(text.into())).expect(id),
+                ParameterValue {
+                    parameter_id: id.into(),
+                    value: Some(expected),
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_or_mistyped_override_names_the_parameter() {
+        let definitions = app_parameters();
+
+        let unknown = parameter_value(&definitions, "port", &PlainValue::Text("1".into()))
+            .expect_err("unknown");
+        let mistyped = parameter_value(&definitions, "workers", &PlainValue::Text("many".into()))
+            .expect_err("mistyped");
+
+        assert_eq!(
+            unknown.to_string(),
+            "unknown parameter \"port\"; the parameters are: web-search, workers, theme, title, \
+             admin-password"
+        );
+        assert_eq!(
+            mistyped.to_string(),
+            "parameter \"workers\" expects a whole number"
+        );
+    }
+
+    #[test]
+    fn accepts_describes_each_parameter_kind() {
+        let accepts = app_parameters()
+            .iter()
+            .map(parameter_accepts)
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            accepts,
+            [
+                "true or false",
+                "1-16 workers",
+                "one of light | dark",
+                "text",
+                "secret, generated when left out",
+            ]
+        );
+    }
+
+    fn app_parameters() -> Vec<ParameterDefinition> {
+        use parameter_definition::ParameterType;
+
+        [
+            (
+                "web-search",
+                ParameterType::Boolean(BooleanParameterSchema::default()),
+            ),
+            (
+                "workers",
+                ParameterType::UnsignedInteger(UnsignedIntegerParameterSchema {
+                    minimum: 1,
+                    maximum: Some(16),
+                    unit: "workers".into(),
+                    ..UnsignedIntegerParameterSchema::default()
+                }),
+            ),
+            (
+                "theme",
+                ParameterType::StringEnum(StringEnumParameterSchema {
+                    values: vec!["light".into(), "dark".into()],
+                    ..StringEnumParameterSchema::default()
+                }),
+            ),
+            ("title", ParameterType::Text(TextParameterSchema::default())),
+            (
+                "admin-password",
+                ParameterType::Secret(SecretParameterSchema::default()),
+            ),
+        ]
+        .into_iter()
+        .map(|(id, parameter_type)| ParameterDefinition {
+            parameter_id: id.into(),
+            parameter_type: Some(parameter_type),
+            ..ParameterDefinition::default()
+        })
+        .collect()
     }
 }
