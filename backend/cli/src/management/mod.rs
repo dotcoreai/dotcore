@@ -15,6 +15,7 @@ use dotcore::composition::{DEFAULT_MANAGEMENT_ADDR, MANAGEMENT_ADDR_ENV};
 use dotcore_proto::dotcore::{
     application::v1::application_deployment_service_client::ApplicationDeploymentServiceClient,
     catalog::v1::catalog_service_client::CatalogServiceClient,
+    inference::v1::route_service_client::RouteServiceClient,
     model::v1::model_deployment_service_client::ModelDeploymentServiceClient,
     site::v1::{
         ConfiguredExecutionTarget, ListConfiguredExecutionTargetsRequest,
@@ -168,6 +169,11 @@ impl Manager {
         ApplicationDeploymentServiceClient::new(self.channel.clone())
     }
 
+    /// Returns a client of the inference route service, which lists the routes callers name.
+    pub(crate) fn routes(&self) -> RouteServiceClient<Channel> {
+        RouteServiceClient::new(self.channel.clone())
+    }
+
     /// Reads the node display names from the site's execution targets. Names only decorate the
     /// output, so a failed read is logged and leaves every node shown by its id.
     pub(crate) async fn node_names(&self) -> NodeNames {
@@ -219,7 +225,7 @@ impl NodeNames {
             .map(String::as_str)
     }
 
-    fn from_targets(configured: &[ConfiguredExecutionTarget]) -> Self {
+    pub(crate) fn from_targets(configured: &[ConfiguredExecutionTarget]) -> Self {
         let targets = configured
             .iter()
             .filter(|target| !target.display_name.is_empty())

@@ -1,0 +1,464 @@
+//! Process contract of `dotc application catalog` and `dotc application deploy` against a fake
+//! manager: the catalog listing, the exact create request a deploy from flags sends, the dry run,
+//! and the server's rejections.
+
+use std::process::Output;
+
+use dotcore_proto::dotcore::{
+    application::v1::{
+        ApplicationStorageChoice, ApplicationTargetOption, CreateApplicationDeploymentRequest,
+    },
+    catalog::v1::{
+        Application, ApplicationConfigurationBinding, ApplicationDeploymentInput, ApplicationGraph,
+        ApplicationInferenceRouteInput, ApplicationService, BooleanParameterSchema,
+        InferenceRequestKind, ParameterDefinition, ParameterGroup, ParameterValue,
+        ParameterVisibility, SecretParameterSchema, StorageBinding, StoragePlacement,
+        StringEnumParameterSchema, UnsignedIntegerParameterSchema, application_deployment_input,
+        parameter_definition, parameter_value,
+    },
+    deployment::v1::ExactPlacement,
+    inference::v1::{InferenceRoute, InferenceRouteAvailability, InferenceRouteView},
+};
+use serde_json::json;
+use tonic::Status;
+
+mod support;
+
+use support::{
+    command::dotc_at,
+    fake_manager::{APPLICATION_TARGET_ID, FakeManager, FakeState, NODE_ID, Rpc, Scripted},
+    yaml_documents,
+};
+
+#[test]
+fn catalog_lists_every_application_with_what_it_uses() {
+    let manager = FakeManager::start(app_site());
+
+    let output = run(&manager, &["catalog"]);
+
+    assert_eq!(text(&output.stderr), "");
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        text(&output.stdout),
+        "  APPLICATION  ID          VERSION  USES\n  \
+         Open WebUI   open-webui  1.2      inference route, persistent storage\n  \
+         Notebook     notebook    3        -\n"
+    );
+}
+
+#[test]
+fn catalog_of_one_application_shows_its_facts_and_an_unknown_one_lists_the_catalog() {
+    let manager = FakeManager::start(app_site());
+
+    let shown = run(&manager, &["catalog", "webui"]);
+    let unknown = run(&manager, &["catalog", "jupyter"]);
+
+    assert_eq!(text(&shown.stderr), "");
+    assert_eq!(
+        text(&shown.stdout),
+        "Open WebUI\nA chat interface for the site's models.\n  \
+         id        open-webui\n  version   1.2\n  services  web\n  \
+         uses      inference route, persistent storage\n"
+    );
+    assert_eq!(unknown.status.code(), Some(1));
+    assert_eq!(text(&unknown.stdout), "");
+    assert_eq!(
+        text(&unknown.stderr),
+        "no catalog application matches \"jupyter\"; known catalog applications: open-webui (Open WebUI), notebook \
+         (Notebook)\n"
+    );
+}
+
+#[test]
+fn deploy_with_yes_sends_only_the_application_and_its_placement() {
+    let manager = FakeManager::start(app_site());
+
+    let output = run(&manager, &["deploy", "webui", "--yes"]);
+
+    assert_eq!(text(&output.stderr), "");
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        text(&output.stdout),
+        "✔ Deploying Open WebUI (app-created-1)\n"
+    );
+    assert_eq!(
+        manager.state().catalog.application_create_requests,
+        [create_request(None, Vec::new(), Vec::new(), None)]
+    );
+}
+
+#[test]
+fn deploy_with_flags_sends_exactly_the_values_route_storage_and_name_they_name() {
+    let manager = FakeManager::start(app_site());
+
+    let output = run(
+        &manager,
+        &[
+            "deploy",
+            "open-webui",
+            "--yes",
+            "--name",
+            "Team chat",
+            "--route",
+            "qwen",
+            "--set",
+            "admin-password=s3cret",
+            "--set",
+            "workers=2",
+            "--set",
+            "search-engine=searxng",
+            "--set",
+            "storage.web.data=application",
+        ],
+    );
+
+    assert_eq!(text(&output.stderr), "");
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        text(&output.stdout),
+        "✔ Deploying Team chat (app-created-1)\n"
+    );
+    // The workers value equals its default and the search engine is off: both are sent as given,
+    // for the server to accept or reject.
+    assert_eq!(
+        manager.state().catalog.application_create_requests,
+        [create_request(
+            Some("Team chat"),
+            vec![
+                value(
+                    "admin-password",
+                    parameter_value::Value::String("s3cret".into())
+                ),
+                value("workers", parameter_value::Value::UnsignedInteger(2)),
+                value(
+                    "search-engine",
+                    parameter_value::Value::String("searxng".into())
+                ),
+            ],
+            vec![ApplicationStorageChoice {
+                service_name: "web".into(),
+                binding_name: "data".into(),
+                placement: StoragePlacement::Application as i32,
+            }],
+            Some(("route-qwen", 3)),
+        )]
+    );
+}
+
+#[test]
+fn an_unknown_route_or_override_fails_before_creating() {
+    let manager = FakeManager::start(app_site());
+
+    let route = run(&manager, &["deploy", "webui", "--yes", "--route", "embed"]);
+    let setting = run(&manager, &["deploy", "webui", "--yes", "--set", "port=1"]);
+
+    assert_eq!(route.status.code(), Some(1));
+    assert_eq!(
+        text(&route.stderr),
+        "no inference route matches \"embed\"; known inference routes: qwen\n"
+    );
+    assert_eq!(setting.status.code(), Some(1));
+    assert_eq!(
+        text(&setting.stderr),
+        "unknown parameter \"port\"; the parameters are: admin-password, web-search, \
+         search-engine, workers\n"
+    );
+    assert_eq!(manager.state().catalog.application_create_requests, []);
+}
+
+#[test]
+fn a_dry_run_lists_every_parameter_and_storage_choice_without_creating() {
+    let manager = FakeManager::start(app_site());
+
+    let output = run(
+        &manager,
+        &[
+            "deploy",
+            "webui",
+            "--dry-run",
+            "--set",
+            "admin-password=s3cret",
+            "--set",
+            "search-engine=searxng",
+        ],
+    );
+
+    assert_eq!(text(&output.stderr), "");
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        text(&output.stdout),
+        "  Application      Open WebUI (open-webui)\n  \
+         Inference route  None\n  \
+         Machine          gb10-host · Docker applications\n  \
+         GPU devices      none\n  \
+         Deployment name  Open WebUI\n\
+         \n\
+         Parameters, set with --set <parameter>=<value>\n  \
+         Parameter       Value     Accepts\n  \
+         admin-password  ********  secret, generated when left out\n  \
+         web-search      false     true or false\n  \
+         search-engine   off       one of duckduckgo | searxng, off until web-search is true\n  \
+         workers         2         1-8 workers, advanced\n\
+         \n\
+         Storage, set with --set storage.<service>.<binding>=<placement>\n  \
+         Storage           Placement   Accepts\n  \
+         storage.web.data  deployment  deployment or application\n\
+         The manager checks these values when the deployment is created.\n"
+    );
+    assert_eq!(manager.state().catalog.application_create_requests, []);
+}
+
+#[test]
+fn a_dry_run_in_yaml_prints_the_request_with_its_secrets_masked() {
+    let manager = FakeManager::start(app_site());
+
+    let output = run(
+        &manager,
+        &[
+            "--yaml",
+            "deploy",
+            "webui",
+            "--dry-run",
+            "--route",
+            "qwen",
+            "--set",
+            "admin-password=s3cret",
+        ],
+    );
+
+    assert_eq!(text(&output.stderr), "");
+    assert_eq!(output.status.code(), Some(0));
+    let documents = yaml_documents(&text(&output.stdout));
+    let document = &documents[0];
+    assert_eq!(
+        document["request"],
+        json!({
+            "applicationId": "open-webui",
+            "placement": {"siteNodeId": NODE_ID, "executionTargetId": APPLICATION_TARGET_ID},
+            "inferenceRouteId": "route-qwen",
+            "expectedInferenceRouteGeneration": "3",
+            "parameterValues": [{"parameterId": "admin-password", "string": "********"}],
+        })
+    );
+    assert_eq!(document["application"]["applicationId"], "open-webui");
+    assert_eq!(document["node"], "gb10-host");
+    assert_eq!(document["target"], "Docker applications");
+    assert_eq!(document["route"], "qwen");
+    assert!(!text(&output.stdout).contains("s3cret"));
+    assert_eq!(manager.state().catalog.application_create_requests, []);
+}
+
+#[test]
+fn deploy_shows_the_reason_the_server_rejects_the_deployment() {
+    for status in [
+        Status::invalid_argument(
+            "Application parameter \"search-engine\" is disabled by \"web-search\"",
+        ),
+        Status::aborted("The inference route changed; read it again"),
+    ] {
+        let mut state = app_site();
+        state.scripted.insert(
+            Rpc::CreateApplicationDeployment,
+            Scripted::Fail(status.clone()),
+        );
+        let manager = FakeManager::start(state);
+
+        let output = run(&manager, &["deploy", "webui", "--yes"]);
+
+        assert_eq!(output.status.code(), Some(1), "{status:?}");
+        assert_eq!(text(&output.stdout), "");
+        assert!(
+            text(&output.stderr).contains(status.message()),
+            "{}",
+            text(&output.stderr)
+        );
+    }
+}
+
+/// The create request of Open WebUI on the fake site's application target.
+fn create_request(
+    name: Option<&str>,
+    parameter_values: Vec<ParameterValue>,
+    storage_choices: Vec<ApplicationStorageChoice>,
+    route: Option<(&str, u64)>,
+) -> CreateApplicationDeploymentRequest {
+    CreateApplicationDeploymentRequest {
+        application_id: "open-webui".into(),
+        placement: Some(placement()),
+        inference_route_id: route.map(|(id, _)| id.to_owned()),
+        expected_inference_route_generation: route.map_or(0, |(_, generation)| generation),
+        application_deployment_name: name.map(str::to_owned),
+        parameter_values,
+        storage_choices,
+    }
+}
+
+/// A site with one application target, two catalog applications and two routes, one of them
+/// serving decisions only.
+fn app_site() -> FakeState {
+    let mut state = FakeState::with_applications(Vec::new());
+    state.catalog.applications = vec![open_webui(), notebook()];
+    state.catalog.application_targets = vec![ApplicationTargetOption {
+        target: Some(placement()),
+        ..ApplicationTargetOption::default()
+    }];
+    state.catalog.routes = vec![
+        route("route-qwen", "qwen", 3, InferenceRequestKind::Chat),
+        route("route-embed", "embed", 1, InferenceRequestKind::Decision),
+    ];
+    state
+}
+
+/// An application that links a route, with a secret, a switch enabling a choice, an advanced
+/// count and a storage binding with two placements.
+fn open_webui() -> Application {
+    use parameter_definition::ParameterType;
+
+    let parameter = |id: &str, parameter_type: ParameterType| ParameterDefinition {
+        parameter_id: id.into(),
+        display_name: id.into(),
+        parameter_type: Some(parameter_type),
+        visibility: ParameterVisibility::Basic as i32,
+        ..ParameterDefinition::default()
+    };
+    Application {
+        application_id: "open-webui".into(),
+        display_name: "Open WebUI".into(),
+        description: "A chat interface for the site's models.".into(),
+        version: "1.2".into(),
+        graph: Some(ApplicationGraph {
+            services: vec![ApplicationService {
+                service_name: "web".into(),
+                configuration_bindings: vec![ApplicationConfigurationBinding {
+                    binding_name: "model".into(),
+                    input: Some(ApplicationDeploymentInput {
+                        kind: Some(application_deployment_input::Kind::InferenceRoute(
+                            ApplicationInferenceRouteInput::default(),
+                        )),
+                    }),
+                    ..ApplicationConfigurationBinding::default()
+                }],
+                storage_bindings: vec![StorageBinding {
+                    binding_name: "data".into(),
+                    display_name: "Data".into(),
+                    placements: vec![
+                        StoragePlacement::Deployment as i32,
+                        StoragePlacement::Application as i32,
+                    ],
+                    ..StorageBinding::default()
+                }],
+                ..ApplicationService::default()
+            }],
+            parameters: vec![
+                parameter(
+                    "admin-password",
+                    ParameterType::Secret(SecretParameterSchema::default()),
+                ),
+                ParameterDefinition {
+                    group_id: Some("search".into()),
+                    ..parameter(
+                        "web-search",
+                        ParameterType::Boolean(BooleanParameterSchema {
+                            default_value: Some(false),
+                        }),
+                    )
+                },
+                ParameterDefinition {
+                    group_id: Some("search".into()),
+                    ..parameter(
+                        "search-engine",
+                        ParameterType::StringEnum(StringEnumParameterSchema {
+                            values: vec!["duckduckgo".into(), "searxng".into()],
+                            default_value: Some("duckduckgo".into()),
+                        }),
+                    )
+                },
+                ParameterDefinition {
+                    visibility: ParameterVisibility::Advanced as i32,
+                    ..parameter(
+                        "workers",
+                        ParameterType::UnsignedInteger(UnsignedIntegerParameterSchema {
+                            minimum: 1,
+                            maximum: Some(8),
+                            unit: "workers".into(),
+                            default_value: Some(2),
+                            ..UnsignedIntegerParameterSchema::default()
+                        }),
+                    )
+                },
+            ],
+            parameter_groups: vec![ParameterGroup {
+                group_id: "search".into(),
+                display_name: "Web search".into(),
+                switch_parameter_id: Some("web-search".into()),
+                ..ParameterGroup::default()
+            }],
+            ..ApplicationGraph::default()
+        }),
+        ..Application::default()
+    }
+}
+
+/// An application with no parameter, route or storage.
+fn notebook() -> Application {
+    Application {
+        application_id: "notebook".into(),
+        display_name: "Notebook".into(),
+        version: "3".into(),
+        graph: Some(ApplicationGraph {
+            services: vec![ApplicationService {
+                service_name: "lab".into(),
+                ..ApplicationService::default()
+            }],
+            ..ApplicationGraph::default()
+        }),
+        ..Application::default()
+    }
+}
+
+fn route(id: &str, name: &str, generation: u64, kind: InferenceRequestKind) -> InferenceRouteView {
+    InferenceRouteView {
+        route: Some(InferenceRoute {
+            inference_route_id: id.into(),
+            name: name.into(),
+            enabled: true,
+            generation,
+            ..InferenceRoute::default()
+        }),
+        availability: Some(InferenceRouteAvailability {
+            available: true,
+            ..InferenceRouteAvailability::default()
+        }),
+        request_kinds: vec![kind as i32],
+    }
+}
+
+fn placement() -> ExactPlacement {
+    ExactPlacement {
+        site_node_id: NODE_ID.into(),
+        execution_target_id: APPLICATION_TARGET_ID.into(),
+    }
+}
+
+fn value(id: &str, value: parameter_value::Value) -> ParameterValue {
+    ParameterValue {
+        parameter_id: id.into(),
+        value: Some(value),
+    }
+}
+
+/// Runs `dotc application <arguments>` against the manager without any terminal.
+fn run(manager: &FakeManager, arguments: &[&str]) -> Output {
+    let (global, rest): (Vec<&str>, Vec<&str>) = arguments
+        .iter()
+        .partition(|argument| **argument == "--yaml");
+    let mut command = dotc_at("application", &manager.address().to_string(), &rest);
+    if !global.is_empty() {
+        command.arg("--yaml");
+    }
+    command.output().expect("run dotc application")
+}
+
+fn text(value: &[u8]) -> String {
+    String::from_utf8_lossy(value).into_owned()
+}

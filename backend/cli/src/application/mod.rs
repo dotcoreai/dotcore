@@ -7,10 +7,15 @@
 //! every command prints the
 //! manager's own message instead.
 
+mod catalog;
+mod deploy;
 mod list;
 mod parameters;
+mod payload;
 mod projection;
+mod selection;
 mod show;
+mod site;
 
 use clap::{Args, Subcommand};
 use dotcore_proto::dotcore::{
@@ -35,6 +40,8 @@ use crate::{
     },
     output::OutputFormat,
 };
+use catalog::{ApplicationCatalogArgs, application_catalog};
+use deploy::{ApplicationDeployArgs, application_deploy};
 use list::{ApplicationListArgs, application_list};
 use projection::desired_state_label;
 use show::{ApplicationShowArgs, application_show};
@@ -58,6 +65,15 @@ enum ApplicationSubcommand {
 
     /// Show one application deployment by name or ID
     Show(ApplicationShowArgs),
+
+    /// List the catalog applications you can deploy, with what each uses
+    Catalog(ApplicationCatalogArgs),
+
+    /// Deploy a catalog application from its defaults and `--set`, after confirmation
+    ///
+    /// `--dry-run` resolves the deployment and lists every parameter and storage choice it can
+    /// set, without creating it; the manager checks the values when the deployment is created.
+    Deploy(ApplicationDeployArgs),
 
     /// Pause an application deployment, without waiting for it to pause
     Pause(LifecycleArgs),
@@ -87,6 +103,12 @@ impl ApplicationCommand {
             }
             Some(ApplicationSubcommand::Show(arguments)) => {
                 application_show(arguments, format).await
+            }
+            Some(ApplicationSubcommand::Catalog(arguments)) => {
+                application_catalog(arguments, format).await
+            }
+            Some(ApplicationSubcommand::Deploy(arguments)) => {
+                application_deploy(arguments, format).await
             }
             Some(ApplicationSubcommand::Pause(arguments)) => {
                 change_lifecycle::<ApplicationDeployment>(
