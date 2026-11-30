@@ -3289,11 +3289,15 @@ mod tests {
       - hardwareClassId: "fixture-unified"
         parameters:
           cacheOnAccelerator: 1
+        evidence:
+          level: FITTED
         bindingSizing:
           - bindingId: "fixture-artifact"
       - hardwareClassId: "fixture-dedicated"
         parameters:
           cacheOnAccelerator: 0
+        evidence:
+          level: FITTED
         bindingSizing:
           - bindingId: "fixture-artifact"
 "# + source
@@ -4075,6 +4079,8 @@ mod tests {
       - hardwareClassId: "fixture-nvidia"
         hardwareRequirements:
           minimumSystemMemoryBytes: "1"
+        evidence:
+          level: FITTED
         bindingSizing:
           - bindingId: "fixture-artifact"
 "#;
@@ -4178,7 +4184,7 @@ mod tests {
             .replace(
                 support,
                 &format!(
-                    "    sizing:\n{sizing}    hardwareSupport:\n      - hardwareClassId: \"fixture-unified\"\n        bindingSizing: [{{ bindingId: \"fixture-artifact\" }}]\n      - hardwareClassId: \"fixture-dedicated\"\n        bindingSizing: [{{ bindingId: \"fixture-artifact\" }}]\n"
+                    "    sizing:\n{sizing}    hardwareSupport:\n      - hardwareClassId: \"fixture-unified\"\n        evidence:\n          level: FITTED\n        bindingSizing: [{{ bindingId: \"fixture-artifact\" }}]\n      - hardwareClassId: \"fixture-dedicated\"\n        evidence:\n          level: FITTED\n        bindingSizing: [{{ bindingId: \"fixture-artifact\" }}]\n"
                 ),
             )
             .replace(

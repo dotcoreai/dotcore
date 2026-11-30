@@ -55,6 +55,8 @@ configurations:
       - hardwareClassId: "nvidia-unified"
         parameters:
           promptCacheOnAccelerator: 1
+        evidence:
+          level: FITTED
         bindingSizing:
           - bindingId: "q3-iq3-s"
             parameters:

@@ -1210,7 +1210,7 @@ fn model_yaml(model: &FixtureModel) -> String {
         .iter()
         .map(|class| {
             format!(
-                "      - hardwareClassId: \"{class}\"\n        bindingSizing: [{{ bindingId: \"weights\" }}]\n"
+                "      - hardwareClassId: \"{class}\"\n        evidence:\n          level: FITTED\n        bindingSizing: [{{ bindingId: \"weights\" }}]\n"
             )
         })
         .collect::<String>();

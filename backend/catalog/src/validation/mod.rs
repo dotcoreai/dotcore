@@ -168,6 +168,7 @@ pub(super) fn validate_catalog(
                 &model_index,
                 &engine_index,
                 &hardware_class_index,
+                &sizing,
             )
         },
         &duplicate_recommendations,
@@ -282,9 +283,10 @@ pub(super) fn same_parameter_schema(left: &EngineRelease, right: &EngineRelease)
     left.parameter_schema == right.parameter_schema
 }
 
-/// Merges each configuration's sizing layers per hardware class and binding and compiles the
-/// result. Layers of a configuration that failed validation, or of an unknown hardware class,
-/// are skipped; their problems are already reported.
+/// Merges each configuration's sizing layers per marked hardware class and binding and compiles
+/// the result, and checks that each evidence mark naming a catalog release names one the
+/// configuration approves. Layers of a configuration that failed validation, or of an unknown
+/// hardware class, are skipped; their problems are already reported.
 fn compile_sizing(
     sources: Vec<(String, sizing::CatalogSizingSource)>,
     models: &BTreeMap<String, Model>,
@@ -318,6 +320,23 @@ fn compile_sizing(
                 .into_iter()
                 .map(|error| CatalogDiagnostic::new(&location, error)),
         );
+        // A mark may name a release the catalog no longer holds; one it holds must be approved.
+        for (context, evidence) in source.marks() {
+            if let Some(release_id) = &evidence.engine_release_id
+                && engines.contains_key(release_id)
+                && !configuration
+                    .engine_artifacts
+                    .iter()
+                    .any(|reference| &reference.engine_release_id == release_id)
+            {
+                diagnostics.push(CatalogDiagnostic::new(
+                    &location,
+                    anyhow::anyhow!(
+                        "{context} evidence mark names engine release {release_id:?}, which the configuration does not approve"
+                    ),
+                ));
+            }
+        }
         for flat in flattened {
             let key = SizingKey {
                 model_id: source.model_id.clone(),

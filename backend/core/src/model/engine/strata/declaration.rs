@@ -1509,7 +1509,7 @@ mod tests {
             .find("    hardwareSupport:\n")
             .expect("hardware support");
         let not_sized = format!("{}{}", &CATALOG_MODEL[..start], &CATALOG_MODEL[end..]).replace(
-            "        bindingSizing:\n          - bindingId: \"fixture-strata-artifact\"\n",
+            "        evidence:\n          level: FITTED\n        bindingSizing:\n          - bindingId: \"fixture-strata-artifact\"\n",
             "",
         );
         load_catalog(CATALOG_ENGINE, &not_sized).expect("a Strata model without sizing loads");

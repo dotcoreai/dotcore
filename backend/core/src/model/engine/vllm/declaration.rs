@@ -917,7 +917,10 @@ mod tests {
             .find("    hardwareSupport:\n")
             .expect("hardware support");
         let not_sized = format!("{}{}", &CATALOG_MODEL[..start], &CATALOG_MODEL[end..])
-            .replace("        bindingSizing: [{ bindingId: \"snapshot\" }]\n", "");
+            .replace(
+                "        evidence:\n          level: FITTED\n        bindingSizing: [{ bindingId: \"snapshot\" }]\n",
+                "",
+            );
         let catalog = catalog_with_model(&not_sized);
         let mode = |mode: crate::model::memory_mode::MemoryMode| Some(mode.to_proto());
 
@@ -1321,6 +1324,8 @@ configurations:
             ${baseBytes} + if(${options.mtp.token-count} > 0, 1, 0) * ${mtpBytes} + ${kv-cache-memory-bytes}
     hardwareSupport:
       - hardwareClassId: "nvidia"
+        evidence:
+          level: FITTED
         bindingSizing: [{ bindingId: "snapshot" }]
     engineConfiguration:
       engineKind: "ENGINE_KIND_VLLM"

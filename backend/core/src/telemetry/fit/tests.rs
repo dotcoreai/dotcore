@@ -1611,6 +1611,8 @@ fn two_class_catalog() -> Catalog {
           - bindingId: "second"
             parameters: {{ base: 1, perToken: 1 }}
       - hardwareClassId: "{NVIDIA_AMD64}"
+        evidence:
+          level: FITTED
         bindingSizing:
           - bindingId: "sized"
             parameters: {{ base: 1, perToken: 1 }}
@@ -2083,6 +2085,8 @@ fn vision_sizing() -> String {
           equation: "{VISION_EQUATION}"
     hardwareSupport:
       - hardwareClassId: "nvidia"
+        evidence:
+          level: FITTED
         bindingSizing:
           - bindingId: "sized"
             parameters: {{ base: 1, baseVision: 1, perToken: 1 }}
@@ -2102,6 +2106,8 @@ fn additive_vision_sizing() -> String {
           allowance: "${marginBytes}"
     hardwareSupport:
       - hardwareClassId: "nvidia"
+        evidence:
+          level: FITTED
         bindingSizing:
           - bindingId: "sized"
             parameters: { base: 1, perToken: 1, visionBytes: 1, marginBytes: 1 }
@@ -2120,6 +2126,8 @@ fn linear_sizing() -> String {
           equation: "{LINEAR_EQUATION}"
     hardwareSupport:
       - hardwareClassId: "nvidia"
+        evidence:
+          level: FITTED
         bindingSizing:
           - bindingId: "sized"
             parameters: {{ base: 1, perToken: 1 }}

@@ -149,9 +149,10 @@ fn load_model(path: &Path) -> Result<(Model, Vec<CatalogSizingSource>), anyhow::
 }
 
 /// Removes every configuration's private sizing layers from the model YAML before it is decoded:
-/// the configuration-level `sizing` block and each hardware support entry's class and binding
-/// constants. Every support entry joins the source, including one without constants, so merging
-/// reports the constants it misses. Configurations without any sizing yield no sizing source.
+/// the configuration-level `sizing` block and each hardware support entry's evidence mark, class
+/// and binding constants. Every support entry joins the source, including one without constants,
+/// so merging reports the constants it misses. Configurations without any sizing yield no sizing
+/// source.
 fn extract_sizing(
     model_id: &str,
     value: &mut JsonValue,
@@ -175,7 +176,7 @@ fn extract_sizing(
             .transpose()
             .map_err(|error| anyhow::Error::new(error).context("invalid catalog sizing block"))?;
         let mut support = Vec::new();
-        let mut sets_constants = false;
+        let mut sets_sizing = false;
         let support_key = field_key(configuration, "hardwareSupport", "hardware_support");
         if let Some(entries) = configuration
             .get_mut(support_key)
@@ -186,23 +187,23 @@ fn extract_sizing(
                     continue;
                 };
                 let hardware_class_id = string_field(entry, "hardwareClassId", "hardware_class_id");
-                let mut constants = JsonMap::new();
-                for key in ["parameters", "bindingSizing"] {
-                    if let Some(constants_value) = entry.remove(key) {
-                        constants.insert(key.to_owned(), constants_value);
+                let mut entry_sizing = JsonMap::new();
+                for key in ["evidence", "parameters", "bindingSizing"] {
+                    if let Some(value) = entry.remove(key) {
+                        entry_sizing.insert(key.to_owned(), value);
                     }
                 }
-                sets_constants |= !constants.is_empty();
-                let constants =
-                    serde_json::from_value::<SupportSizingSource>(JsonValue::Object(constants))
+                sets_sizing |= !entry_sizing.is_empty();
+                let entry_sizing =
+                    serde_json::from_value::<SupportSizingSource>(JsonValue::Object(entry_sizing))
                         .map_err(|error| {
                             anyhow::Error::new(error)
                                 .context("invalid catalog hardware support sizing")
                         })?;
-                support.push((hardware_class_id, constants));
+                support.push((hardware_class_id, entry_sizing));
             }
         }
-        if declaration.is_some() || sets_constants {
+        if declaration.is_some() || sets_sizing {
             sizing.push(CatalogSizingSource {
                 model_id: model_id.to_owned(),
                 configuration_id,

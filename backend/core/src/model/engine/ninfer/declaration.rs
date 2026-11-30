@@ -797,7 +797,7 @@ mod tests {
             .find("    hardwareSupport:\n")
             .expect("hardware support");
         let not_sized = format!("{}{}", &CATALOG_MODEL[..start], &CATALOG_MODEL[end..]).replace(
-            "        bindingSizing:\n          - bindingId: \"fixture-ninfer-artifact\"\n",
+            "        evidence:\n          level: FITTED\n        bindingSizing:\n          - bindingId: \"fixture-ninfer-artifact\"\n",
             "",
         );
         assert!(!not_sized.contains("sizing"), "{not_sized}");
@@ -1083,6 +1083,8 @@ configurations:
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "32000000000"
           minimumSystemMemoryBytes: "64000000000"
+        evidence:
+          level: FITTED
         bindingSizing:
           - bindingId: "fixture-ninfer-artifact"
     engineConfiguration:

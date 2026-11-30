@@ -663,14 +663,25 @@ pub const UNPARAMETERIZED_BINDING_SIZING: &str = r#"        bindingSizing:
 
 /// Writes the sizing fixture model: one llama.cpp configuration `local` with bindings `sized` and
 /// `second` that runs on the `nvidia` class. `sizing` is the configuration-level sizing block,
-/// `support_sizing` the constants of the `nvidia` support entry (eight-space indent), and
-/// `profile_defaults` the `balanced` profile's engine parameter defaults.
+/// `support_sizing` the constants of the `nvidia` support entry (eight-space indent), which gets a
+/// fitted evidence mark unless it names one, and `profile_defaults` the `balanced` profile's engine
+/// parameter defaults.
 pub fn write_sizing_model_with(
     root: &std::path::Path,
     sizing: &str,
     support_sizing: &str,
     profile_defaults: &str,
 ) {
+    // Constants only count under an evidence mark, so a support entry that sets any gets one.
+    let first_entry = support_sizing
+        .split("      - hardwareClassId")
+        .next()
+        .unwrap_or_default();
+    let support_sizing = if support_sizing.is_empty() || first_entry.contains("evidence:") {
+        support_sizing.to_owned()
+    } else {
+        format!("        evidence: {{ level: FITTED }}\n{support_sizing}")
+    };
     let model = format!(
         r#"modelId: "fixture-model"
 displayName: "Fixture model"

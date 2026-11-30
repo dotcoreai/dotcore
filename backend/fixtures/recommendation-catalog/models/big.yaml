@@ -25,6 +25,8 @@ configurations:
           equation: "${baseBytes} + ${bytesPerContextToken} * ${total-context}"
     hardwareSupport:
       - hardwareClassId: "nvidia-dedicated"
+        evidence:
+          level: FITTED
         bindingSizing: [{ bindingId: "weights" }]
     engineConfiguration:
       engineKind: "ENGINE_KIND_LLAMA_CPP"

@@ -79,6 +79,8 @@ configurations:
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "4000000000"
           minimumSystemMemoryBytes: "8000000000"
+        evidence:
+          level: FITTED
         bindingSizing:
           - bindingId: "qualification-binding"
     engineConfiguration:

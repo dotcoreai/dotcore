@@ -2266,6 +2266,8 @@ configurations:
       - hardwareClassId: "{class}"
         hardwareRequirements:
           minimumSystemMemoryBytes: "1"
+        evidence:
+          level: FITTED
         bindingSizing: [{{ bindingId: "probe-artifact" }}]
     engineConfiguration:
       engineKind: "ENGINE_KIND_LLAMA_CPP"
@@ -2289,6 +2291,8 @@ configurations:
       - hardwareClassId: "{class}"
         hardwareRequirements:
           minimumSystemMemoryBytes: "1"
+        evidence:
+          level: FITTED
         bindingSizing: [{{ bindingId: "probe-artifact" }}]
     engineConfiguration:
       engineKind: "ENGINE_KIND_LLAMA_CPP"

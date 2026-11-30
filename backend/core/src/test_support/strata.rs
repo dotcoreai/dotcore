@@ -876,6 +876,8 @@ configurations:
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "32000000000"
           minimumSystemMemoryBytes: "64000000000"
+        evidence:
+          level: FITTED
         bindingSizing:
           - bindingId: "fixture-strata-artifact"
     engineConfiguration:

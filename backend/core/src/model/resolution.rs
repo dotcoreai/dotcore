@@ -1920,10 +1920,14 @@ mod tests {
             r#"        hardwareRequirements:
           minimumMemoryBytesPerDevice: "8000000000"
           minimumSystemMemoryBytes: "16000000000"
+        evidence:
+          level: FITTED
         bindingSizing:
           - bindingId: "sized"
           - bindingId: "second"
       - hardwareClassId: "apple"
+        evidence:
+          level: FITTED
         bindingSizing:
           - bindingId: "sized"
           - bindingId: "second"
@@ -2042,10 +2046,14 @@ mod tests {
     #[test]
     fn target_independent_resolution_evaluates_every_supported_hardware_class_in_order() {
         let two_classes = hardware_class_catalog(
-            r#"        bindingSizing:
+            r#"        evidence:
+          level: FITTED
+        bindingSizing:
           - bindingId: "sized"
           - bindingId: "second"
       - hardwareClassId: "apple"
+        evidence:
+          level: FITTED
         bindingSizing:
           - bindingId: "sized"
           - bindingId: "second"

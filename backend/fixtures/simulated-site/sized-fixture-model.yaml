@@ -32,6 +32,8 @@ configurations:
       - hardwareClassId: "fixture-nvidia"
         hardwareRequirements:
           minimumSystemMemoryBytes: "1"
+        evidence:
+          level: FITTED
         bindingSizing: [{ bindingId: "fixture-artifact" }]
     engineConfiguration:
       engineKind: "ENGINE_KIND_LLAMA_CPP"

@@ -2,9 +2,9 @@
 //! they name.
 //!
 //! Each hardware class's file lists, per use case, models and profiles that must be able to run
-//! on that class and accept the requests the use case sends, each with an optional context per
-//! request within its configuration's context limits. The classes that declare
-//! recommendations must be disjoint or strictly nested, so the list a target uses is never
+//! on that class, be sized there and accept the requests the use case sends, each with an
+//! optional context per request within its configuration's context limits. The classes that
+//! declare recommendations must be disjoint or strictly nested, so the list a target uses is never
 //! ambiguous. Every problem is reported rather than only the first.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,6 +19,7 @@ use super::{CatalogDiagnostic, configuration_engine_release, model::non_nested_c
 use crate::{
     selector::{SelectorRelation, selector_relation},
     shared_parameters::{CONTEXT_PER_REQUEST_PARAMETER_ID, maximum_context_tokens},
+    sizing::{CompiledSizing, SizingKey},
 };
 
 pub(super) fn validate_recommendations(
@@ -26,6 +27,7 @@ pub(super) fn validate_recommendations(
     models: &BTreeMap<String, Model>,
     engines: &BTreeMap<String, EngineRelease>,
     hardware_classes: &BTreeMap<String, HardwareClass>,
+    sizing: &BTreeMap<SizingKey, CompiledSizing>,
 ) -> Vec<anyhow::Error> {
     let mut errors = Vec::new();
     let class_id = &recommendations.hardware_class_id;
@@ -71,6 +73,7 @@ pub(super) fn validate_recommendations(
                 models,
                 engines,
                 hardware_classes,
+                sizing,
                 &label,
                 &mut errors,
             );
@@ -107,12 +110,14 @@ pub(super) fn report_overlapping_recommendation_classes(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn validate_entry(
     entry: &ModelRecommendation,
     hardware_class: &HardwareClass,
     models: &BTreeMap<String, Model>,
     engines: &BTreeMap<String, EngineRelease>,
     hardware_classes: &BTreeMap<String, HardwareClass>,
+    sizing: &BTreeMap<SizingKey, CompiledSizing>,
     label: &str,
     errors: &mut Vec<anyhow::Error>,
 ) {
@@ -167,6 +172,26 @@ fn validate_entry(
         errors.push(anyhow::anyhow!(
             "{label} runs a configuration that supports neither this hardware class, a class containing it, nor a class nested in it"
         ));
+    }
+
+    // A recommendation runs by context at the profile's defaults, which needs the catalog's sizing
+    // wherever the entry may land.
+    for (configuration, support) in &related {
+        for support in support {
+            let key = SizingKey {
+                model_id: model.model_id.clone(),
+                configuration_id: configuration.configuration_id.clone(),
+                hardware_class_id: support.hardware_class_id.clone(),
+                binding_id: profile.default_model_artifact_binding_id.clone(),
+            };
+            if !sizing.contains_key(&key) {
+                errors.push(anyhow::anyhow!(
+                    "{label} runs configuration {:?}, whose default binding is not sized on hardware class {:?}; a recommendation needs a sized entry",
+                    configuration.configuration_id,
+                    support.hardware_class_id
+                ));
+            }
+        }
     }
 
     if variants.iter().any(|configuration| {

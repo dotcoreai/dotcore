@@ -1873,8 +1873,8 @@ fn scenario_catalog() -> Catalog {
                 NINFER_MODEL_DECLARATION,
                 NINFER_MODEL,
                 NINFER_UNIFIED_MODEL,
-                "      - hardwareClassId: \"dedicated\"\n        bindingSizing: [{ bindingId: \"weights\" }]\n",
-                "      - hardwareClassId: \"dedicated\"\n        bindingSizing: [{ bindingId: \"weights\" }]\n      - hardwareClassId: \"unified\"\n        bindingSizing: [{ bindingId: \"weights\" }]\n",
+                "      - hardwareClassId: \"dedicated\"\n        evidence:\n          level: FITTED\n        bindingSizing: [{ bindingId: \"weights\" }]\n",
+                "      - hardwareClassId: \"dedicated\"\n        evidence:\n          level: FITTED\n        bindingSizing: [{ bindingId: \"weights\" }]\n      - hardwareClassId: \"unified\"\n        evidence:\n          level: FITTED\n        bindingSizing: [{ bindingId: \"weights\" }]\n",
             ),
         ),
     ] {
@@ -1991,8 +1991,12 @@ configurations:
           equation: "${prompt-cache-memory-mib} * MiB"
     hardwareSupport:
       - hardwareClassId: "dedicated"
+        evidence:
+          level: FITTED
         bindingSizing: [{ bindingId: "weights" }]
       - hardwareClassId: "unified"
+        evidence:
+          level: FITTED
         bindingSizing: [{ bindingId: "weights" }]
     engineConfiguration:
       engineKind: "ENGINE_KIND_LLAMA_CPP"
@@ -2113,9 +2117,13 @@ configurations:
     hardwareSupport:
       - hardwareClassId: "dedicated"
         parameters: { kvBytesPerToken: 65536 }
+        evidence:
+          level: FITTED
         bindingSizing: [{ bindingId: "snapshot" }]
       - hardwareClassId: "unified"
         parameters: { kvBytesPerToken: 131072 }
+        evidence:
+          level: FITTED
         bindingSizing: [{ bindingId: "snapshot" }]
     engineConfiguration:
       engineKind: "ENGINE_KIND_VLLM"
@@ -2207,6 +2215,8 @@ configurations:
           equation: "${host-context-mib} * MiB"
     hardwareSupport:
       - hardwareClassId: "dedicated"
+        evidence:
+          level: FITTED
         bindingSizing: [{ bindingId: "weights" }]
     engineConfiguration:
       engineKind: "ENGINE_KIND_NINFER"

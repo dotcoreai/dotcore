@@ -4198,6 +4198,8 @@ configurations:
     hardwareSupport:
       - hardwareClassId: "apple"
         hardwareRequirements: { minimumSystemMemoryBytes: "16000000000" }
+        evidence:
+          level: FITTED
         bindingSizing: [{ bindingId: "fixture-mlx-4bit" }]
     engineConfiguration:
       engineKind: "ENGINE_KIND_OMLX"
