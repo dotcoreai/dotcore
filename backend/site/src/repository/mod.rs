@@ -9,6 +9,7 @@ use std::{
 use anyhow::anyhow;
 use dotcore_domain::deployment::DeploymentOwner;
 use dotcore_domain::inference_route::{RouteUnloadPlan, classify_unload};
+use dotcore_domain::scheduling_rule::remove_deployments;
 use dotcore_proto::{
     dotcore::{
         application::v1::{ApplicationDeploymentDeclaration, ApplicationDeploymentDesiredState},
@@ -17,7 +18,8 @@ use dotcore_proto::{
             ModelDeploymentDeclaration, ModelDeploymentDesiredState,
             ModelDeploymentLifecycleTransition,
         },
-        site::v1::{ConsoleSettings, Site},
+        scheduling::v1::SchedulingRule,
+        site::v1::{ConsoleSettings, SchedulingRuleIdentityAllocator, Site},
     },
     yaml,
 };
@@ -288,6 +290,10 @@ impl SiteRepository {
         candidate
             .inference_routes
             .retain(|route| !routes.removes(route));
+        remove_deployments(
+            &mut candidate.scheduling_rules,
+            &BTreeSet::from([deployment_id]),
+        );
         validate_site(&candidate, &self.rules).map_err(ModelUnloadAcceptanceError::Site)?;
         let contents = yaml::to_string(&candidate)
             .map_err(SiteRepositoryError::SerializeYaml)
@@ -309,6 +315,30 @@ impl SiteRepository {
             deployments: &candidate.model_deployments,
             applications: &candidate.application_deployments,
             routes: &mut candidate.inference_routes,
+        };
+        let result = operation(&mut transaction).map_err(ScopedSiteMutationError::Owner)?;
+        validate_site(&candidate, &self.rules).map_err(ScopedSiteMutationError::Repository)?;
+        let contents = yaml::to_string(&candidate)
+            .map_err(SiteRepositoryError::SerializeYaml)
+            .map_err(ScopedSiteMutationError::Repository)?;
+        self.persist_mutation(&mut current, candidate, &contents)
+            .map_err(ScopedSiteMutationError::Repository)?;
+        Ok(result)
+    }
+
+    /// Runs a model-scheduler-defined declaration mutation through the shared transaction seam.
+    pub fn mutate_scheduling_rules<T, E: std::error::Error + 'static>(
+        &self,
+        operation: impl FnOnce(&mut SchedulingSiteTransaction<'_>) -> Result<T, E>,
+    ) -> Result<T, ScopedSiteMutationError<E>> {
+        let mut current = lock(&self.state).map_err(ScopedSiteMutationError::Repository)?;
+        let mut candidate = current.site.clone();
+        let mut transaction = SchedulingSiteTransaction {
+            deployments: &candidate.model_deployments,
+            rules: &mut candidate.scheduling_rules,
+            allocator: candidate
+                .scheduling_rule_identity_allocator
+                .get_or_insert(SchedulingRuleIdentityAllocator { next_sequence: 1 }),
         };
         let result = operation(&mut transaction).map_err(ScopedSiteMutationError::Owner)?;
         validate_site(&candidate, &self.rules).map_err(ScopedSiteMutationError::Repository)?;
@@ -1004,6 +1034,24 @@ pub struct RouteSiteTransaction<'a> {
     pub applications:
         &'a [dotcore_proto::dotcore::application::v1::ApplicationDeploymentDeclaration],
     pub routes: &'a mut Vec<InferenceRoute>,
+}
+
+/// Mutable model-scheduler section plus the deployments its rules may target, for one atomic
+/// transaction.
+pub struct SchedulingSiteTransaction<'a> {
+    pub deployments: &'a [ModelDeploymentDeclaration],
+    pub rules: &'a mut Vec<SchedulingRule>,
+    allocator: &'a mut SchedulingRuleIdentityAllocator,
+}
+
+impl SchedulingSiteTransaction<'_> {
+    /// Reserves the next rule identity. Identities are numbered from the site's allocator, which
+    /// only moves forward, so an identity is never reused after its rule is deleted.
+    pub fn allocate_rule_id(&mut self) -> String {
+        let sequence = self.allocator.next_sequence;
+        self.allocator.next_sequence = sequence.saturating_add(1);
+        format!("rule-{sequence}")
+    }
 }
 
 /// Mutable membership section: the declared nodes and their execution targets, plus the

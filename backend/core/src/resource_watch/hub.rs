@@ -1173,6 +1173,7 @@ pub(super) mod test_support {
             Payload::Routes(response) => response.routes.len(),
             Payload::ExecutionTargets(response) => response.execution_targets.len(),
             Payload::NodeMemory(response) => response.nodes.len(),
+            Payload::SchedulingRules(response) => response.rules.len(),
             Payload::ConsoleSettings(response) => usize::from(
                 response
                     .settings

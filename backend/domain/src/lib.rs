@@ -1,6 +1,6 @@
 //! Shared domain and platform primitives that every backend layer needs: the stable identifier
 //! grammar of catalog and site records, OCI and Nix references, SiteNode identities, hosts and site
-//! directory paths, host process identity, deployment values, inference route rules, execution
+//! directory paths, host process identity, deployment values, inference route and scheduling rule policies, execution
 //! platforms, accelerator facts and node hardware observations, the backend clock and timing
 //! policy, durable file flushes, and background loop failure logging.
 //!
@@ -28,6 +28,7 @@ pub mod oci;
 mod paths;
 mod platform;
 pub mod real_time;
+pub mod scheduling_rule;
 mod site_node_id;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

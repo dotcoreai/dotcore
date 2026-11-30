@@ -256,6 +256,11 @@ fn subscriptions(request: WatchResourcesRequest) -> Result<Vec<(String, Resource
                 Some(resource_subscription::Kind::ConsoleSettings(_)) => {
                     ResourceKind::ConsoleSettings
                 }
+                Some(resource_subscription::Kind::SchedulingRules(_)) => {
+                    return Err(Status::unimplemented(
+                        "Scheduling rules are not served by this manager",
+                    ));
+                }
                 None => {
                     return Err(Status::invalid_argument(
                         "Resource watch subscription kind is required",

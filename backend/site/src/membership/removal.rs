@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use dotcore_domain::inference_route::classify_unload_set;
+use dotcore_domain::{inference_route::classify_unload_set, scheduling_rule::remove_deployments};
 use dotcore_proto::{
     dotcore::{
         application::v1::{ApplicationDeploymentDeclaration, ApplicationDeploymentDesiredState},
@@ -225,6 +225,7 @@ pub(super) fn plan_node_removal(
     updated_site
         .inference_routes
         .retain(|route| !route_plan.removes(route));
+    remove_deployments(&mut updated_site.scheduling_rules, &forgotten_models);
     validate_site(&updated_site, rules).map_err(NodeRemovalError::InvalidSite)?;
 
     let forgotten_deployments = models
@@ -521,7 +522,8 @@ pub(super) mod tests {
             ModelDeploymentLifecycleTransition, ModelDeploymentSnapshot,
             model_deployment_snapshot::Source as SnapshotSource,
         },
-        site::v1::execution_target::RuntimeBinding,
+        scheduling::v1::{IdleRule, SchedulingRule, scheduling_rule},
+        site::v1::{SchedulingRuleIdentityAllocator, execution_target::RuntimeBinding},
     };
 
     use super::*;
@@ -762,6 +764,62 @@ pub(super) mod tests {
             ["keep"]
         );
         assert_eq!(written.deployment_identity_allocator, before_allocator);
+    }
+
+    #[test]
+    fn forgetting_removes_the_forgotten_deployments_from_rules_and_keeps_the_rules() {
+        let mut fixture = installed_worker();
+        fixture.place_on_worker();
+        let manager_target = fixture
+            .base
+            .site
+            .execution_targets
+            .iter()
+            .find(|target| {
+                matches!(
+                    target.runtime_binding,
+                    Some(RuntimeBinding::ModelRuntime(_))
+                )
+            })
+            .expect("manager model target")
+            .clone();
+        let site = &mut fixture.site_with_worker;
+        site.model_deployments.push(placed_model(
+            "second-model",
+            WORKER,
+            &worker_model_target(),
+            "present",
+        ));
+        site.model_deployments.push(placed_model(
+            "manager-model",
+            &manager_target.site_node_id,
+            &manager_target.execution_target_id,
+            "present",
+        ));
+        site.scheduling_rules = vec![
+            idle_rule("rule-1", &["worker-model", "manager-model"]),
+            idle_rule("rule-2", &["second-model"]),
+            idle_rule("rule-3", &["manager-model"]),
+        ];
+        site.scheduling_rule_identity_allocator =
+            Some(SchedulingRuleIdentityAllocator { next_sequence: 4 });
+
+        let plan = plan_node_removal(
+            &fixture.site_with_worker,
+            &crate::test_support::site_declaration_rules(),
+            "worker",
+            true,
+        )
+        .expect("plan");
+
+        let mut shrunk = idle_rule("rule-1", &["manager-model"]);
+        shrunk.generation = 2;
+        let mut emptied = idle_rule("rule-2", &[]);
+        emptied.generation = 2;
+        assert_eq!(
+            plan.updated_site().scheduling_rules,
+            [shrunk, emptied, idle_rule("rule-3", &["manager-model"])]
+        );
     }
 
     #[test]
@@ -1242,6 +1300,19 @@ pub(super) mod tests {
             name: name.to_owned(),
             enabled: true,
             fallback_groups,
+            generation: 1,
+        }
+    }
+
+    fn idle_rule(id: &str, targets: &[&str]) -> SchedulingRule {
+        SchedulingRule {
+            scheduling_rule_id: id.to_owned(),
+            display_name: format!("Idle {id}"),
+            model_deployment_ids: targets.iter().map(|id| (*id).to_owned()).collect(),
+            kind: Some(scheduling_rule::Kind::Idle(IdleRule {
+                pause_after_idle: None,
+                wake_on_request: true,
+            })),
             generation: 1,
         }
     }
