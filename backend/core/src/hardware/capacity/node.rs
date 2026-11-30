@@ -695,6 +695,7 @@ mod tests {
             key,
             phase: WorkloadPhase::Ready,
             expects_use: true,
+            claim_while_running: false,
             memory_architecture: Dedicated,
             device_ids: vec![gpu.to_owned()],
             estimate,

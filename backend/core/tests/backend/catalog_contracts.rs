@@ -329,7 +329,8 @@ fn repository_catalog_memory_parameters_never_shrink_their_declared_estimate() {
 /// Every repository profile's largest fit on each GPU target of each simulated hardware choice
 /// (each named GPU alone on the simulated host, and each named machine), idle, fills
 /// the target's free memory less the headroom: both verdicts read "fits" there, and the
-/// free-memory verdict reads "exceeds" 1024 tokens later, unless the engine's range or a derived
+/// free-memory verdict reads "exceeds" one step later (1024 tokens, per parallel request when each
+/// request holds its own share), unless the engine's range or a derived
 /// value stops the total first. A profile without a largest fit exceeds at its lowest total
 /// context, on the hardware's total or on its free memory. Machines run as their rendered
 /// readings through the site's reconciliation, so no hardware is needed.
@@ -423,11 +424,12 @@ fn repository_largest_fits_fill_free_memory_on_every_simulated_choice() {
                     ),
                     "{label}: largest fit of {largest} tokens"
                 );
-                match verdict(largest + STEP_TOKENS) {
+                let step = largest_fit_step(&catalog, &models[0], &entry.profile_id, STEP_TOKENS);
+                match verdict(largest + step) {
                     (on_free, _, SizingScenarioUnsupportedReason::Unspecified) => assert_eq!(
                         on_free,
                         MemoryFit::Exceeds,
-                        "{label}: {largest} tokens leave room for {STEP_TOKENS} more"
+                        "{label}: {largest} tokens leave room for {step} more"
                     ),
                     (_, _, reason) => {
                         clamped.push(format!("{label}: {largest} tokens, next {reason:?}"))
@@ -2685,6 +2687,113 @@ fn vllm_launch_rejects_a_context_per_request_above_the_model_maximum() {
     launch(4096).expect("context per request within the maximum");
 }
 
+/// An oMLX launch on a Mac holds the context per request for each parallel request: resolution
+/// derives whichever context value is left out, and the plan's memory ceiling is the whole
+/// estimate over oMLX's overshoot. A total context other than their product is refused.
+#[test]
+fn omlx_launch_holds_the_context_per_request_for_each_parallel_request_on_a_mac() {
+    let catalog = omlx_catalog();
+    let model_id = CatalogModelId("fixture-omlx-model".to_owned());
+    let (target, inventory) = macos_native_target_capabilities();
+    let launch = |values: &[(&str, u64)]| {
+        resolve_local_launch(
+            &catalog,
+            &model_id,
+            "omlx-4bit",
+            &LocalModelDeploymentConfiguration {
+                model_artifact_binding_id: "fixture-mlx-4bit".to_owned(),
+                engine_parameter_values: Some(unsigned_values(values)),
+                ..Default::default()
+            },
+            &target,
+            &inventory,
+            None,
+        )
+        .and_then(|resolution| resolution.generate_missing_secrets(&dotcore::RandomSecretGenerator))
+        .and_then(|resolution| resolution.into_snapshot())
+    };
+    let literals = |snapshot: &ResolvedLocalModelDeploymentSnapshot| {
+        snapshot
+            .desired_launch_plan
+            .as_ref()
+            .expect("desired launch plan")
+            .arguments
+            .iter()
+            .filter_map(|argument| match argument.value.as_ref() {
+                Some(PortableArgument::Literal(literal)) => Some(literal.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let derived_total = launch(&[
+        ("context-per-request", 16_384),
+        ("parallel-requests", 3),
+        ("prompt-cache-memory-mib", 2_048),
+    ])
+    .expect("a left-out total context");
+    assert_eq!(
+        derived_total
+            .sizing
+            .as_ref()
+            .map(|sizing| (sizing.accelerator_memory_bytes, sizing.host_memory_bytes)),
+        Some((
+            Some(3_000_000_000 + 1_000 * 49_152),
+            Some(2_048 * 1_048_576)
+        ))
+    );
+    // (3,049,152,000 + 2 GiB) / 1.07 = 4.5232 GiB, rounded down.
+    assert_eq!(
+        literals(&derived_total),
+        [
+            "--snapshot",
+            "--served-id",
+            "fixture-omlx-model",
+            "--port",
+            "--context-per-request",
+            "16384",
+            "--parallel-requests",
+            "3",
+            "--memory-ceiling-gb",
+            "4.523",
+            "--prompt-cache-gb",
+            "2",
+        ]
+    );
+
+    let filled = launch(&[
+        ("total-context", 65_536),
+        ("parallel-requests", 2),
+        ("prompt-cache-memory-mib", 0),
+    ])
+    .expect("a left-out context per request");
+    assert_eq!(
+        literals(&filled)[4..],
+        [
+            "--context-per-request",
+            "32768",
+            "--parallel-requests",
+            "2",
+            "--memory-ceiling-gb",
+            "2.668",
+            "--prompt-cache-gb",
+            "0",
+        ]
+    );
+
+    assert_eq!(
+        launch(&[
+            ("total-context", 32_768),
+            ("context-per-request", 32_768),
+            ("parallel-requests", 2),
+            ("prompt-cache-memory-mib", 0),
+        ])
+        .expect_err("a total context below the product")
+        .to_string(),
+        "engine parameter values can't launch: context per request of 32768 tokens is above the 16384 tokens one request can use of the total context; lower the context per request or raise the total context"
+    );
+}
+
 #[test]
 fn catalog_retains_boolean_engine_parameters_and_their_schema() {
     let catalog = synthetic_boolean_catalog(synthetic_boolean_model());
@@ -2869,33 +2978,11 @@ fn lowest_total_context(catalog: &Catalog, model: &Model, profile_id: &str) -> (
     };
     use dotcore_proto::dotcore::catalog::v1::parameter_definition::ParameterType;
 
-    let profile = model
-        .profiles
-        .iter()
-        .find(|profile| profile.profile_id == profile_id)
-        .expect("the profile");
-    let release_id = model
-        .configurations
-        .iter()
-        .find(|configuration| {
-            profile
-                .configuration_ids
-                .contains(&configuration.configuration_id)
-        })
-        .and_then(|configuration| configuration.engine_artifacts.first())
-        .map(|artifact| artifact.engine_release_id.clone())
-        .expect("the profile's engine release");
-    let smallest_total = catalog
-        .list_engine_releases()
+    let (profile, schema) = profile_engine_schema(catalog, model, profile_id);
+    let smallest_total = schema
+        .parameters
         .into_iter()
-        .find(|release| release.engine_release_id == release_id)
-        .and_then(|release| release.parameter_schema)
-        .and_then(|schema| {
-            schema
-                .parameters
-                .into_iter()
-                .find(|parameter| parameter.parameter_id == TOTAL_CONTEXT_PARAMETER_ID)
-        })
+        .find(|parameter| parameter.parameter_id == TOTAL_CONTEXT_PARAMETER_ID)
         .and_then(|parameter| match parameter.parameter_type {
             Some(ParameterType::UnsignedInteger(range)) => Some(range.minimum),
             _ => None,
@@ -2912,6 +2999,57 @@ fn lowest_total_context(catalog: &Catalog, model: &Model, profile_id: &str) -> (
         });
     let lowest = context_per_request.map_or(smallest_total, |tokens| tokens.max(smallest_total));
     (lowest, context_per_request)
+}
+
+/// Returns the tokens between two total contexts a profile's largest fit can land on: one step
+/// for a shared pool, one step per parallel request when each request holds its own share.
+fn largest_fit_step(catalog: &Catalog, model: &Model, profile_id: &str, step: u64) -> u64 {
+    use dotcore_catalog::context_behavior::{ContextBehavior, ContextValues};
+
+    let (profile, schema) = profile_engine_schema(catalog, model, profile_id);
+    let behavior = ContextBehavior::from_schema(&schema).expect("the engine's context behavior");
+    if behavior.can_be_overcommitted() {
+        return step;
+    }
+    let defaults = profile
+        .engine_parameter_defaults
+        .clone()
+        .unwrap_or_default();
+    step * ContextValues::read(&schema, &defaults).parallel_requests
+}
+
+/// Returns a profile with the parameter schema of its first configuration's engine release.
+fn profile_engine_schema<'a>(
+    catalog: &Catalog,
+    model: &'a Model,
+    profile_id: &str,
+) -> (
+    &'a dotcore_proto::dotcore::catalog::v1::ModelProfile,
+    dotcore_proto::dotcore::catalog::v1::EngineParameterSchema,
+) {
+    let profile = model
+        .profiles
+        .iter()
+        .find(|profile| profile.profile_id == profile_id)
+        .expect("the profile");
+    let release_id = model
+        .configurations
+        .iter()
+        .find(|configuration| {
+            profile
+                .configuration_ids
+                .contains(&configuration.configuration_id)
+        })
+        .and_then(|configuration| configuration.engine_artifacts.first())
+        .map(|artifact| artifact.engine_release_id.clone())
+        .expect("the profile's engine release");
+    let schema = catalog
+        .list_engine_releases()
+        .into_iter()
+        .find(|release| release.engine_release_id == release_id)
+        .and_then(|release| release.parameter_schema)
+        .expect("the engine release's parameter schema");
+    (profile, schema)
 }
 
 /// Returns the targets of `platform` a profile may resolve on: the fixture target, then each GPU
@@ -3891,4 +4029,90 @@ fn catalog_builder() -> CatalogBuilder {
             "hardware-classes/apple.yaml",
             vendor_hardware_class("apple"),
         )
+}
+
+/// Loads a synthetic oMLX release and a profile-shaped model sized from its total context and
+/// prompt cache, with the shared hardware classes.
+fn omlx_catalog() -> Catalog {
+    const ENGINE: &str = r#"
+engineReleaseId: "fixture-omlx"
+engineKind: "ENGINE_KIND_OMLX"
+version: "0.8.4"
+parameterSchema:
+  schemaId: "fixture-omlx-v1"
+  contextBehavior: { requestShares: {} }
+  parameters:
+    - { parameterId: "total-context", summary: "Summary.", displayName: "Total context", visibility: "PARAMETER_VISIBILITY_BASIC", description: "total-context", unsignedInteger: { minimum: "512", unit: "tokens" } }
+    - { parameterId: "context-per-request", summary: "Summary.", displayName: "Context per request", visibility: "PARAMETER_VISIBILITY_BASIC", description: "context-per-request", unsignedInteger: { minimum: "512", unit: "tokens", defaultValue: "32768" } }
+    - { parameterId: "parallel-requests", summary: "Summary.", displayName: "Parallel requests", visibility: "PARAMETER_VISIBILITY_BASIC", description: "parallel-requests", unsignedInteger: { minimum: "1", unit: "requests", defaultValue: "2" } }
+    - { parameterId: "prompt-cache-memory-mib", summary: "Summary.", displayName: "Prompt cache memory", visibility: "PARAMETER_VISIBILITY_ADVANCED", description: "prompt-cache-memory-mib", unsignedInteger: { minimum: "0", unit: "MiB", memoryPool: "MEMORY_POOL_HOST" } }
+artifacts:
+  - artifactId: "metal"
+    nix: { flake: "self", package: "engines.omlx.native", executable: "omlx-launcher" }
+    selectors:
+      - platform: { operatingSystem: "darwin", architecture: "arm64" }
+        accelerators: ["apple"]
+"#;
+    const MODEL: &str = r#"
+modelId: "fixture-omlx-model"
+displayName: "Fixture oMLX model"
+version: "1"
+maximumContextTokens: 262144
+artifacts:
+  - artifactId: "fixture-mlx-4bit"
+    weightQuantization: "4bit"
+    source:
+      repository: "dotcore/fixture-mlx-4bit"
+      revision: "0123456789abcdef0123456789abcdef01234567"
+      snapshot:
+        files:
+          - { path: "config.json", provenanceDigest: "74d2c57145e6ff11d1d2faa79594477f9bc903a611af1fb20218189fbbb77d82" }
+          - { path: "model.safetensors", provenanceDigest: "74d2c57145e6ff11d1d2faa79594477f9bc903a611af1fb20218189fbbb77d82" }
+          - { path: "tokenizer.json", provenanceDigest: "74d2c57145e6ff11d1d2faa79594477f9bc903a611af1fb20218189fbbb77d82" }
+configurations:
+  - configurationId: "omlx-apple"
+    engineArtifacts: [{ engineReleaseId: "fixture-omlx", engineArtifactId: "metal" }]
+    artifactBindings: [{ bindingId: "fixture-mlx-4bit", modelArtifactId: "fixture-mlx-4bit" }]
+    sizing:
+      parameters: { baseBytes: 3000000000, bytesPerKvToken: 1000 }
+      estimates:
+        acceleratorMemory:
+          unit: bytes
+          equation: "${baseBytes} + ${bytesPerKvToken} * ${total-context}"
+        hostMemory:
+          unit: bytes
+          equation: "${prompt-cache-memory-mib} * MiB"
+    hardwareSupport:
+      - hardwareClassId: "apple"
+        hardwareRequirements: { minimumSystemMemoryBytes: "16000000000" }
+        bindingSizing: [{ bindingId: "fixture-mlx-4bit" }]
+    engineConfiguration:
+      engineKind: "ENGINE_KIND_OMLX"
+      omlx: { fixedSettings: { promptCacheMibParameterId: "prompt-cache-memory-mib" } }
+    executionCapabilities: { supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"] }
+    requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
+    inputCapabilities: { supportedModalities: ["MODEL_INPUT_MODALITY_TEXT"] }
+profiles:
+  - profileId: "omlx-4bit"
+    displayName: "4-bit oMLX"
+    description: "Runs the fixture through oMLX."
+    configurationIds: ["omlx-apple"]
+    defaultModelArtifactBindingId: "fixture-mlx-4bit"
+    engineParameterDefaults:
+      values: [{ parameterId: "prompt-cache-memory-mib", unsignedInteger: "2048" }]
+"#;
+
+    let root = temporary_catalog_root();
+    create_empty_catalog_source(&root);
+    std::fs::write(root.join("engines/omlx.yaml"), ENGINE).expect("oMLX engine release");
+    std::fs::write(root.join("models/omlx.yaml"), MODEL).expect("oMLX model");
+    dotcore_catalog::test_support::write_hardware_classes(&root);
+    let catalog = Catalog::load_with_policy(
+        &root,
+        dotcore_catalog::OciArtifactPolicy::Development,
+        dotcore::model::engine::declaration_validator(),
+    )
+    .expect("oMLX catalog");
+    std::fs::remove_dir_all(&root).expect("catalog root cleanup");
+    catalog
 }

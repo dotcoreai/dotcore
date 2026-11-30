@@ -2791,7 +2791,7 @@ mod tests {
             .expect("resolved llama.cpp state")
         {
             State::LlamaCpp(state) => state,
-            State::Vllm(_) | State::Ninfer(_) | State::Strata(_) => {
+            _ => {
                 panic!("resolved llama.cpp state")
             }
         }

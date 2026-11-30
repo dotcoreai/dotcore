@@ -1,6 +1,6 @@
 //! The behavior every supported inference engine provides, and the single list of those engines.
 //!
-//! Each engine package (llama.cpp, vLLM, ninfer, Strata) describes itself once: how its catalog
+//! Each engine package (llama.cpp, vLLM, ninfer, Strata, oMLX) describes itself once: how its catalog
 //! declarations are validated, how options become a launch plan and container workload, how
 //! readiness is probed, and which transport reaches it. Catalog validation, deployment
 //! realization, and the engine integration registry all look engines up here by kind, so adding
@@ -23,7 +23,7 @@ use dotcore_proto::dotcore::{
 use dotcore_runtime::{ExecutionTarget, LoopbackEndpoint, WorkloadSpec};
 
 use super::{
-    EngineSettings, llama_cpp, ninfer, realization::ResolvedEngineSelection,
+    EngineSettings, llama_cpp, ninfer, omlx, realization::ResolvedEngineSelection,
     startup_facts::StartupFactExtractor, startup_refusal::StartupRefusal, strata, vllm,
 };
 use crate::{
@@ -32,11 +32,12 @@ use crate::{
 };
 
 /// Every supported engine, keyed by its unique engine kind.
-pub(crate) static ENGINES: [&dyn EngineDefinition; 4] = [
+pub(crate) static ENGINES: [&dyn EngineDefinition; 5] = [
     &llama_cpp::LlamaCpp,
     &vllm::Vllm,
     &ninfer::Ninfer,
     &strata::Strata,
+    &omlx::Omlx,
 ];
 
 /// Stateless, engine-owned behavior selected by engine kind.
@@ -71,6 +72,13 @@ pub(crate) trait EngineDefinition: Send + Sync {
     /// total, so its derived total stops at the maximum context; glue for what the release's
     /// context behavior can't express per configuration.
     fn derived_total_capped_at_maximum_context(&self, _settings: EngineSettings<'_>) -> bool {
+        false
+    }
+
+    /// Whether an engine path with these settings takes more memory after it is ready, so a
+    /// deployment's estimate counts for its whole life; glue for what the release's declaration
+    /// can't express per configuration.
+    fn grows_after_ready(&self, _settings: EngineSettings<'_>) -> bool {
         false
     }
 
@@ -286,6 +294,7 @@ mod tests {
             EngineKind::Vllm,
             EngineKind::Ninfer,
             EngineKind::Strata,
+            EngineKind::Omlx,
         ] {
             assert_eq!(
                 definition(kind as i32).map(|engine| engine.kind()),
@@ -301,6 +310,7 @@ mod tests {
         for engine in ENGINES {
             let expected: &[WorkloadArtifactKind] = match engine.kind() {
                 EngineKind::LlamaCpp => &[WorkloadArtifactKind::Oci, WorkloadArtifactKind::Nix],
+                EngineKind::Omlx => &[WorkloadArtifactKind::Nix],
                 _ => &[WorkloadArtifactKind::Oci],
             };
             assert_eq!(engine.artifact_kinds(), expected, "{}", engine.name());

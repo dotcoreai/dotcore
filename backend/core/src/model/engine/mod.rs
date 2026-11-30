@@ -28,6 +28,7 @@ pub(crate) use registry::{
 pub(crate) mod llama_cpp;
 pub(crate) mod loopback_http;
 pub(crate) mod ninfer;
+pub(crate) mod omlx;
 pub(crate) mod openai_compatible_transport;
 pub(crate) mod strata;
 mod system_one_transport;
@@ -54,4 +55,14 @@ pub(crate) fn selectable_auxiliary_artifact_sets(
 /// for an unsupported kind.
 pub(crate) fn engine_artifact_kinds(kind: i32) -> &'static [dotcore_domain::WorkloadArtifactKind] {
     definition::definition(kind).map_or(&[], |engine| engine.artifact_kinds())
+}
+
+/// Returns whether the engine path of a resolved engine state, on the engine of raw kind `kind`,
+/// takes more memory after it is ready; an unsupported kind doesn't.
+pub(crate) fn grows_after_ready(
+    kind: i32,
+    state: &dotcore_proto::dotcore::engine::v1::ResolvedEngineModelState,
+) -> bool {
+    definition::definition(kind)
+        .is_some_and(|engine| engine.grows_after_ready(EngineSettings::Resolved(state)))
 }

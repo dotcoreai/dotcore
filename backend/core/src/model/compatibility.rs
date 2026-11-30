@@ -41,7 +41,7 @@ use crate::{
     },
     model::{
         advisory::local_deployment_advisories,
-        engine::{EngineIntegrationRegistry, engine_artifact_kinds},
+        engine::{EngineIntegrationRegistry, engine_artifact_kinds, grows_after_ready},
         resolution::{
             ModelLaunchResolutionError, apply_profile_defaults,
             resolve_local_launch_on_selected_target, select_profile_configuration,
@@ -303,7 +303,8 @@ pub(crate) fn evaluate_profile(
 /// the accelerator memory its node attributes to it. Deployments queued, preparing, downloading,
 /// loading or warming up are starting and claim their estimate, an unknown size without a
 /// resolved estimate, and so do ready ones whose memory no reading has measured yet; other ready
-/// ones count their measured use, and the others only what is attributed to them.
+/// ones count their measured use, or the larger of it and their estimate when their engine path
+/// grows after ready, and the others only what is attributed to them.
 pub(crate) fn node_workloads(
     deployments: &[ModelDeployment],
     inventory: Option<&TargetCapabilityInventory>,
@@ -372,6 +373,13 @@ pub(crate) fn node_workloads(
                         host_bytes: sizing.host_memory_bytes,
                     })
                     .unwrap_or_default(),
+                claim_while_running: local
+                    .engine_artifact
+                    .as_ref()
+                    .zip(local.resolved_engine_state.as_ref())
+                    .is_some_and(|(artifact, state)| {
+                        grows_after_ready(artifact.engine_kind, state)
+                    }),
                 attributed,
             });
     }
@@ -738,6 +746,7 @@ mod tests {
             phase,
             // Only starting and ready deployments are expected to hold memory.
             expects_use: phase != WorkloadPhase::Other,
+            claim_while_running: false,
             memory_architecture: MemoryArchitecture::Dedicated,
             device_ids: vec!["GPU-0".to_owned()],
             estimate: Estimate {
@@ -797,6 +806,58 @@ mod tests {
                 ],
             )]
             .into()
+        );
+    }
+
+    #[test]
+    fn an_omlx_deployment_is_claimed_while_running() {
+        use dotcore_proto::dotcore::{
+            engine::v1::EngineKind,
+            model::v1::{ModelDeploymentStatus, model_deployment_snapshot},
+        };
+
+        let (target, inventory) =
+            crate::test_support::execution_target_capabilities(ExecutionPlatform::linux_amd64());
+        let deployment = |engine_kind: EngineKind| {
+            let mut deployment = sized_deployment(&target, ModelDeploymentStatus::Ready, None);
+            if let Some(model_deployment_snapshot::Source::Local(local)) = deployment
+                .snapshot
+                .as_mut()
+                .and_then(|snapshot| snapshot.source.as_mut())
+            {
+                local
+                    .engine_artifact
+                    .as_mut()
+                    .expect("engine artifact")
+                    .engine_kind = engine_kind as i32;
+            }
+            deployment.model_deployment_id = engine_kind.as_str_name().to_owned();
+            deployment
+        };
+
+        let workloads = node_workloads(
+            &[
+                deployment(EngineKind::Omlx),
+                deployment(EngineKind::LlamaCpp),
+            ],
+            Some(&inventory),
+        );
+
+        assert_eq!(
+            workloads[&target.site_node_id]
+                .iter()
+                .map(|workload| (workload.key.clone(), workload.claim_while_running))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    crate::hardware::capacity::WorkloadKey::inference("ENGINE_KIND_OMLX"),
+                    true
+                ),
+                (
+                    crate::hardware::capacity::WorkloadKey::inference("ENGINE_KIND_LLAMA_CPP"),
+                    false
+                ),
+            ]
         );
     }
 

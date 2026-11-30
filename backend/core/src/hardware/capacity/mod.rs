@@ -62,10 +62,11 @@ impl TargetCapacity {
     }
 
     /// Counts in the target's pools what the workloads of its node hold there, each in the pools
-    /// it shares with the target: its own devices and the node's host pool. Starting workloads
-    /// claim memory beyond what is measured of them, and a claim whose size or devices aren't known
-    /// makes the pools it may use unknown. Other workloads only split the measured use: what the
-    /// node attributes to them, or a ready workload's estimate where nothing is attributed.
+    /// it shares with the target: its own devices and the node's host pool. Starting workloads,
+    /// and ready ones claimed while running, claim memory beyond what is measured of them, and a
+    /// claim whose size or devices aren't known makes the pools it may use unknown. Other
+    /// workloads only split the measured use: what the node attributes to them, or a ready
+    /// workload's estimate where nothing is attributed.
     pub(crate) fn with_workloads(mut self, workloads: &[Workload]) -> Self {
         occupy(&mut self.pools, workloads);
         self
@@ -236,9 +237,9 @@ pub(crate) struct Occupancy {
     /// it moves with every observation and is never retained.
     pub(crate) measured_bytes: Option<u64>,
 
-    /// Bytes starting workloads are expected to take beyond what is measured of them: their
-    /// claims. Absent when a starting workload that may use the pool has an unknown claim there.
-    /// Advisory, never a reservation.
+    /// Bytes starting workloads, and ready ones claimed while running, are expected to take beyond
+    /// what is measured of them: their claims. Absent when a claiming workload that may use the
+    /// pool has an unknown claim there. Advisory, never a reservation.
     pub(crate) claimed_bytes: Option<u64>,
 
     /// What each workload holds of the measured and claimed bytes, in workload order; the rest of
@@ -290,7 +291,7 @@ pub(crate) enum SegmentSource {
     /// A ready workload's estimate standing for measured use the node doesn't attribute to it.
     Estimated,
 
-    /// A starting workload's estimate beyond what is measured of it.
+    /// A claiming workload's estimate beyond what is measured of it.
     Claimed,
 
     /// Measured use no workload accounts for.
@@ -305,7 +306,8 @@ pub(crate) enum SegmentSource {
 /// estimate: its accelerator estimate counts beyond what the node already attributes to it, while
 /// its host estimate counts whole, since attribution sees only accelerator memory and host memory
 /// loads through the whole start. Once ready and measured, its claim ends and it holds only
-/// measured use.
+/// measured use, unless it is claimed while running: it then holds the larger of its estimate and
+/// its measured use in each pool for its whole life.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Workload {
     /// Identity of the workload, which a pool's segments name.
@@ -325,6 +327,10 @@ pub(crate) struct Workload {
     pub(crate) device_ids: Vec<String>,
 
     pub(crate) estimate: Estimate,
+
+    /// Whether the workload keeps claiming its estimate once ready, because it may take that
+    /// memory at any point of its life.
+    pub(crate) claim_while_running: bool,
 
     /// Accelerator memory the node attributes to the workload's processes, by device id; absent
     /// until the node attributes any.
@@ -449,6 +455,45 @@ impl Workload {
             (MemoryArchitecture::Unified, PoolKind::Device) => 0,
         };
         (SegmentSource::Estimated, estimated)
+    }
+
+    /// Whether the workload is ready and still claims its estimate beyond what is measured of it.
+    fn claims_while_ready(&self) -> bool {
+        self.claim_while_running && self.phase == WorkloadPhase::Ready
+    }
+
+    /// The workload's estimate in `pool` while it runs: its accelerator share on one of its
+    /// devices, its accelerator and host estimates together in a unified target's host pool, and
+    /// nothing elsewhere. Absent when it may use the pool but that estimate or its devices aren't
+    /// known.
+    ///
+    /// The host estimate counts on unified memory because, on macOS, what the node attributes there
+    /// is the process's whole footprint, host memory included, and an engine that grows after ready
+    /// fills its host estimate after ready too. Where attribution covers only accelerator memory,
+    /// such as a GB10, this counts host use twice; no engine that grows after ready runs there.
+    fn running_estimate_in(&self, pool: &Pool) -> Option<u64> {
+        match (self.memory_architecture, pool.kind) {
+            (MemoryArchitecture::Dedicated, PoolKind::Device) => {
+                if self.device_ids.is_empty() {
+                    return None;
+                }
+                let Some(index) = self.device_index(pool) else {
+                    return Some(0);
+                };
+                Some(device_share(
+                    self.estimate.accelerator_bytes?,
+                    self.device_ids.len(),
+                    index,
+                ))
+            }
+            (MemoryArchitecture::Unified, PoolKind::Host) => Some(
+                self.estimate
+                    .accelerator_bytes?
+                    .saturating_add(self.estimate.host_bytes.unwrap_or_default()),
+            ),
+            (MemoryArchitecture::Dedicated, PoolKind::Host)
+            | (MemoryArchitecture::Unified, PoolKind::Device) => Some(0),
+        }
     }
 
     /// Whether the workload may use `pool`: a device it holds, or any device when its devices
@@ -620,7 +665,8 @@ struct HostMemory {
 }
 
 /// Counts in each pool what the workloads hold there: claims of starting workloads first, then
-/// what the others hold of the measured use, each segment in workload order.
+/// what the others hold of the measured use, each segment in workload order. A ready workload
+/// claimed while running also claims what its estimate leaves above its share of that use.
 fn occupy(pools: &mut [Pool], workloads: &[Workload]) {
     for pool in pools {
         // Attribution can be newer than the pool's reading, so what it accounts for never
@@ -668,6 +714,20 @@ fn occupy(pools: &mut [Pool], workloads: &[Workload]) {
             let bytes = bytes.min(measured_left);
             measured_left -= bytes;
             segments.push((index, workload.segment(source, bytes)));
+            if !workload.claims_while_ready() {
+                continue;
+            }
+            match workload.running_estimate_in(pool) {
+                Some(estimate) => {
+                    let claimed = estimate.saturating_sub(bytes);
+                    pool.occupancy.claimed_bytes = pool
+                        .occupancy
+                        .claimed_bytes
+                        .map(|total| total.saturating_add(claimed));
+                    segments.push((index, workload.segment(SegmentSource::Claimed, claimed)));
+                }
+                None => pool.occupancy.claimed_bytes = None,
+            }
         }
         segments.sort_by_key(|(index, _)| *index);
         pool.occupancy.workloads.extend(

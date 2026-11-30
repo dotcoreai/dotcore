@@ -157,6 +157,8 @@ What is in use in a pool.
   claims.
 - A starting local model deployment claims its resolved estimate until it's ready and measured, less
   the use already measured for it.
+- A deployment resolved as claimed while running keeps counting the larger of its estimate and its
+  measured use for its whole life. Engine paths that keep growing after ready do.
 - Application deployments occupy pools by the GPU memory attributed to them, in the host pool on
   unified GPUs. They carry no estimate and claim nothing.
 
