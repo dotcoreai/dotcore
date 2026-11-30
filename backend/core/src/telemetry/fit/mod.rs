@@ -436,6 +436,15 @@ pub enum FitError {
     },
 
     #[error(
+        "every matching record was left out of the fit: {}",
+        distinct_reasons(.skipped)
+    )]
+    NoUsableRecords {
+        /// Each matching record with the reason it was left out.
+        skipped: Vec<SkippedRecord>,
+    },
+
+    #[error(
         "a sizing check evaluates a catalog estimate's stored constants, so it takes no inline equation or fitted parameter"
     )]
     CheckRequiresStoredEstimate,
@@ -454,6 +463,9 @@ pub fn fit(
     };
     let mut selection = select(catalog, request, equation, &request.parameters, records)?;
     let (mut evaluated, mut skipped) = evaluate_records(&selection, &request.observed);
+    if evaluated.is_empty() {
+        return Err(FitError::NoUsableRecords { skipped });
+    }
     let fit_records = fit_record_ids(evaluated.iter().map(|(record, _)| *record));
 
     // A default parameter no fit point exercises, such as the slope of an option choice no record
@@ -1192,6 +1204,17 @@ fn started_total_context(record: &WorkloadResourceRecord) -> Option<u64> {
 /// `left - right`, saturated to the signed range.
 fn signed_difference(left: u64, right: u64) -> i64 {
     (i128::from(left) - i128::from(right)).clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+}
+
+/// The distinct reasons records were left out, in first-seen order.
+fn distinct_reasons(skipped: &[SkippedRecord]) -> String {
+    let mut reasons = Vec::<&str>::new();
+    for record in skipped {
+        if !reasons.contains(&record.reason.as_str()) {
+            reasons.push(&record.reason);
+        }
+    }
+    reasons.join("; ")
 }
 
 fn solvable_hint(solvable: &[String]) -> String {

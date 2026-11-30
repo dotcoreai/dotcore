@@ -113,11 +113,9 @@ impl MemoryMode {
         self,
         sized: bool,
         by_context_needs_sizing: bool,
-    ) -> anyhow::Result<()> {
+    ) -> Result<(), ModelLaunchResolutionError> {
         if self == Self::ByContext && !sized && by_context_needs_sizing {
-            anyhow::bail!(
-                "this engine needs the catalog's sizing in by-context mode; deploy in full GPU mode, where the engine sizes itself"
-            );
+            return Err(ModelLaunchResolutionError::ByContextNeedsSizing);
         }
         Ok(())
     }
@@ -375,19 +373,15 @@ mod tests {
     #[test]
     fn by_context_without_sizing_is_refused_only_on_an_engine_that_needs_sizing() {
         let refused = |mode: MemoryMode, sized, needs_sizing| {
-            mode.check_sized(sized, needs_sizing)
-                .err()
-                .map(|error| error.to_string())
+            matches!(
+                mode.check_sized(sized, needs_sizing),
+                Err(ModelLaunchResolutionError::ByContextNeedsSizing)
+            )
         };
 
-        assert_eq!(
-            refused(MemoryMode::ByContext, false, true).as_deref(),
-            Some(
-                "this engine needs the catalog's sizing in by-context mode; deploy in full GPU mode, where the engine sizes itself"
-            )
-        );
-        assert_eq!(refused(MemoryMode::ByContext, true, true), None);
-        assert_eq!(refused(MemoryMode::FullGpu, false, true), None);
-        assert_eq!(refused(MemoryMode::ByContext, false, false), None);
+        assert!(refused(MemoryMode::ByContext, false, true));
+        assert!(!refused(MemoryMode::ByContext, true, true));
+        assert!(!refused(MemoryMode::FullGpu, false, true));
+        assert!(!refused(MemoryMode::ByContext, false, false));
     }
 }

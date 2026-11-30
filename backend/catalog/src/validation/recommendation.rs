@@ -24,14 +24,11 @@ use crate::{
 
 pub(super) fn validate_recommendations(
     recommendations: &HardwareClassRecommendations,
-    models: &BTreeMap<String, Model>,
-    engines: &BTreeMap<String, EngineRelease>,
-    hardware_classes: &BTreeMap<String, HardwareClass>,
-    sizing: &BTreeMap<SizingKey, CompiledSizing>,
+    indexes: &RecommendationIndexes<'_>,
 ) -> Vec<anyhow::Error> {
     let mut errors = Vec::new();
     let class_id = &recommendations.hardware_class_id;
-    let Some(hardware_class) = hardware_classes.get(class_id) else {
+    let Some(hardware_class) = indexes.hardware_classes.get(class_id) else {
         errors.push(anyhow::anyhow!(
             "model recommendations reference unknown hardware class {class_id:?}"
         ));
@@ -67,19 +64,18 @@ pub(super) fn validate_recommendations(
                 errors.push(anyhow::anyhow!("{label} repeats an earlier entry"));
                 continue;
             }
-            validate_entry(
-                entry,
-                hardware_class,
-                models,
-                engines,
-                hardware_classes,
-                sizing,
-                &label,
-                &mut errors,
-            );
+            validate_entry(entry, hardware_class, indexes, &label, &mut errors);
         }
     }
     errors
+}
+
+/// The validated catalog declarations a recommendation is checked against, by id.
+pub(super) struct RecommendationIndexes<'a> {
+    pub(super) models: &'a BTreeMap<String, Model>,
+    pub(super) engines: &'a BTreeMap<String, EngineRelease>,
+    pub(super) hardware_classes: &'a BTreeMap<String, HardwareClass>,
+    pub(super) sizing: &'a BTreeMap<SizingKey, CompiledSizing>,
 }
 
 /// Reports every recommendation file whose hardware class overlaps an earlier one's without one
@@ -110,18 +106,14 @@ pub(super) fn report_overlapping_recommendation_classes(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn validate_entry(
     entry: &ModelRecommendation,
     hardware_class: &HardwareClass,
-    models: &BTreeMap<String, Model>,
-    engines: &BTreeMap<String, EngineRelease>,
-    hardware_classes: &BTreeMap<String, HardwareClass>,
-    sizing: &BTreeMap<SizingKey, CompiledSizing>,
+    indexes: &RecommendationIndexes<'_>,
     label: &str,
     errors: &mut Vec<anyhow::Error>,
 ) {
-    let Some(model) = models.get(&entry.model_id) else {
+    let Some(model) = indexes.models.get(&entry.model_id) else {
         errors.push(anyhow::anyhow!("{label} references an unknown model"));
         return;
     };
@@ -163,7 +155,7 @@ fn validate_entry(
         .map(|configuration| {
             (
                 *configuration,
-                related_hardware_support(configuration, hardware_class, hardware_classes),
+                related_hardware_support(configuration, hardware_class, indexes.hardware_classes),
             )
         })
         .filter(|(_, support)| !support.is_empty())
@@ -184,7 +176,7 @@ fn validate_entry(
                 hardware_class_id: support.hardware_class_id.clone(),
                 binding_id: profile.default_model_artifact_binding_id.clone(),
             };
-            if !sizing.contains_key(&key) {
+            if !indexes.sizing.contains_key(&key) {
                 errors.push(anyhow::anyhow!(
                     "{label} runs configuration {:?}, whose default binding is not sized on hardware class {:?}; a recommendation needs a sized entry",
                     configuration.configuration_id,
@@ -207,7 +199,7 @@ fn validate_entry(
 
     if let Some(context_tokens) = entry.context_tokens_per_request
         && let Some(problem) = related.iter().find_map(|(configuration, _)| {
-            context_problem(model, configuration, engines, context_tokens)
+            context_problem(model, configuration, indexes.engines, context_tokens)
         })
     {
         errors.push(anyhow::anyhow!("{label} {problem}"));

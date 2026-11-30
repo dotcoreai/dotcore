@@ -867,23 +867,24 @@ fn every_record_of_an_engine_path_that_grows_after_ready_is_left_out_and_named()
         ..estimate_request()
     };
 
-    // With every record left out, nothing is left to fit.
-    assert!(matches!(
-        fit(&catalog, &request, &records),
-        Err(FitError::Unsolvable {
-            cause: UnsolvableCause::NoData(parameter),
-            ..
-        }) if parameter == "base"
-    ));
     let reason = "record of an engine path that takes more memory after it is ready, so its memory at ready is not what its context needs";
-    for record in &records {
-        assert_eq!(
-            admit(record, true),
-            Err(reason.to_owned()),
-            "{}",
-            record.record_id
-        );
-    }
+    let error = fit(&catalog, &request, &records).expect_err("no record to fit");
+    assert_eq!(
+        error.to_string(),
+        format!("every matching record was left out of the fit: {reason}")
+    );
+    let FitError::NoUsableRecords { skipped } = error else {
+        panic!("unexpected fit error {error:?}");
+    };
+    assert_eq!(
+        skipped,
+        ["by-context-8192", "by-context-16384", "full-gpu"]
+            .map(|record_id| SkippedRecord {
+                record_id: record_id.to_owned(),
+                reason: reason.to_owned(),
+            })
+            .to_vec()
+    );
     // The same by-context record of an engine path that holds its memory is admitted.
     assert_eq!(admit(&records[0], false), Ok(()));
 }
@@ -1563,7 +1564,8 @@ fn catalog(equation: &str, available_when: Option<&str>) -> Catalog {
           equation: "{equation}"{available_when}
 "#
         ),
-        r#"        bindingSizing:
+        r#"        evidence: { level: FITTED }
+        bindingSizing:
           - bindingId: "sized"
             parameters: { base: 1, perToken: 1 }
           - bindingId: "second"
@@ -1605,7 +1607,8 @@ fn two_class_catalog() -> Catalog {
 "#
         ),
         &format!(
-            r#"        bindingSizing:
+            r#"        evidence: {{ level: FITTED }}
+        bindingSizing:
           - bindingId: "sized"
             parameters: {{ base: 1, perToken: 1 }}
           - bindingId: "second"
@@ -1946,7 +1949,8 @@ fn kv_cache_catalog(binding_parameters: &str) -> Catalog {
 "#
         ),
         &format!(
-            r#"        bindingSizing:
+            r#"        evidence: {{ level: FITTED }}
+        bindingSizing:
           - bindingId: "sized"
             parameters: {{ {binding_parameters} }}
           - bindingId: "second"

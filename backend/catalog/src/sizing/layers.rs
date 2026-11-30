@@ -74,7 +74,11 @@ impl CatalogSizingSource {
                 })
                 .collect::<Vec<_>>();
             if covered.is_empty() {
-                if support.sets_sizing() {
+                // Sizing of an unknown binding is already reported as such.
+                if support.evidence.is_some()
+                    || !support.parameters.is_empty()
+                    || !binding_sizing.is_empty()
+                {
                     errors.push(anyhow::anyhow!(
                         "{context} sets sizing constants that no evidence mark covers"
                     ));
@@ -314,9 +318,9 @@ struct BindingSizingSource {
     parameters: BTreeMap<String, u64>,
 }
 
-/// A sizing evidence mark: how well a class's or binding's sizing is established, and the engine
-/// release it was established on when that release is or was in the catalog. Dotcore reads only
-/// the release and whether a mark exists; the level and the reference are for sizing work.
+/// A sizing evidence mark: how well a class's or binding's sizing is established, and on which
+/// engine release. Dotcore reads only the release and whether a mark exists; the level and the
+/// reference are for sizing work.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct SizingEvidence {
@@ -335,8 +339,7 @@ pub(crate) struct SizingEvidence {
     reference: Option<String>,
 }
 
-/// How well a sizing is established: copied, derived or unclear (rough), measured on its class
-/// (fitted), or checked at its engine release (validated).
+/// How well a sizing is established, from the least to the most: rough, fitted, validated.
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 enum SizingLevel {
@@ -571,7 +574,7 @@ mod tests {
 
     #[test]
     fn sizing_no_mark_covers_is_rejected() {
-        let cases: [(&str, SupportSizingSource, &str); 3] = [
+        let cases: [(&str, SupportSizingSource, &str); 4] = [
             (
                 "class constants without a mark",
                 marked_bindings(&[("offset", 1)], &[], &[]),
@@ -590,6 +593,11 @@ mod tests {
                     &["a"],
                 ),
                 "hardware class \"nvidia\" binding \"b\" sets sizing constants that no evidence mark covers",
+            ),
+            (
+                "only an unknown binding, reported once as unknown",
+                marked_bindings(&[], &[("unknown", &[("base", 1)])], &[]),
+                "hardware class \"nvidia\" sizes unknown binding \"unknown\"",
             ),
         ];
         for (label, support, expected) in cases {

@@ -165,10 +165,12 @@ pub(super) fn validate_catalog(
         |value| {
             recommendation::validate_recommendations(
                 value,
-                &model_index,
-                &engine_index,
-                &hardware_class_index,
-                &sizing,
+                &recommendation::RecommendationIndexes {
+                    models: &model_index,
+                    engines: &engine_index,
+                    hardware_classes: &hardware_class_index,
+                    sizing: &sizing,
+                },
             )
         },
         &duplicate_recommendations,
@@ -320,19 +322,27 @@ fn compile_sizing(
                 .into_iter()
                 .map(|error| CatalogDiagnostic::new(&location, error)),
         );
-        // A mark may name a release the catalog no longer holds; one it holds must be approved.
+        // A mark may name a release the catalog no longer holds; one it holds must be a release of
+        // the configuration's engine.
         for (context, evidence) in source.marks() {
-            if let Some(release_id) = &evidence.engine_release_id
-                && engines.contains_key(release_id)
-                && !configuration
-                    .engine_artifacts
-                    .iter()
-                    .any(|reference| &reference.engine_release_id == release_id)
+            let Some(release_id) = &evidence.engine_release_id else {
+                continue;
+            };
+            if release_id.trim().is_empty() {
+                diagnostics.push(CatalogDiagnostic::new(
+                    &location,
+                    anyhow::anyhow!(
+                        "{context} evidence mark names an empty engine release; name the release the sizing was established at, or leave it out"
+                    ),
+                ));
+            } else if engines
+                .get(release_id)
+                .is_some_and(|release| release.engine_kind != engine.engine_kind)
             {
                 diagnostics.push(CatalogDiagnostic::new(
                     &location,
                     anyhow::anyhow!(
-                        "{context} evidence mark names engine release {release_id:?}, which the configuration does not approve"
+                        "{context} evidence mark names engine release {release_id:?}, a release of another engine than the configuration runs"
                     ),
                 ));
             }

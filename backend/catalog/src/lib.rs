@@ -1029,7 +1029,7 @@ mod tests {
         Catalog, CatalogBuilder, CatalogDiagnostics, CatalogError, CatalogModelId,
         EngineDeclarationValidator, OciArtifactPolicy,
         test_support::{
-            SIZING_ENGINE_CACHE_DEFAULT, UNPARAMETERIZED_BINDING_SIZING,
+            FITTED_BINDING_SIZING, SIZING_ENGINE_CACHE_DEFAULT, UNPARAMETERIZED_BINDING_SIZING,
             approve_sizing_apple_artifact, create_empty_catalog_source,
             sizing_not_linear_in_total_context, temporary_catalog_root, write_sizing_engine,
             write_sizing_model, write_sizing_model_with,
@@ -1378,7 +1378,8 @@ artifacts:
           unit: bytes
           equation: "${baseBytes}"
 "#,
-            r#"        bindingSizing:
+            r#"        evidence: { level: FITTED }
+        bindingSizing:
           - bindingId: "sized"
             parameters:
               baseBytes: 100
@@ -1631,7 +1632,8 @@ artifacts:
         for (case, support_sizing, expected) in [
             (
                 "undeclared",
-                r#"        bindingSizing:
+                r#"        evidence: { level: FITTED }
+        bindingSizing:
           - bindingId: "sized"
             parameters:
               baseBytes: 100
@@ -1644,7 +1646,8 @@ artifacts:
             ),
             (
                 "missing-binding-constant",
-                r#"        bindingSizing:
+                r#"        evidence: { level: FITTED }
+        bindingSizing:
           - bindingId: "sized"
             parameters:
               baseBytes: 100
@@ -1654,7 +1657,8 @@ artifacts:
             ),
             (
                 "binding-without-sizing",
-                r#"        bindingSizing:
+                r#"        evidence: { level: FITTED }
+        bindingSizing:
           - bindingId: "sized"
             parameters:
               baseBytes: 100
@@ -1696,18 +1700,31 @@ artifacts:
     }
 
     #[test]
-    fn an_evidence_mark_names_an_approved_or_a_past_engine_release() {
+    fn an_evidence_mark_names_a_release_of_its_engine_or_a_past_one() {
         for (release, expected) in [
             ("fixture-engine", None),
+            ("other-engine", None),
             ("retired-engine", None),
             (
-                "other-engine",
+                "",
                 Some(
-                    "models/fixture.yaml: model \"fixture-model\" configuration \"local\" hardware class \"nvidia\" evidence mark names engine release \"other-engine\", which the configuration does not approve",
+                    "models/fixture.yaml: model \"fixture-model\" configuration \"local\" hardware class \"nvidia\" evidence mark names an empty engine release; name the release the sizing was established at, or leave it out",
+                ),
+            ),
+            (
+                " ",
+                Some(
+                    "models/fixture.yaml: model \"fixture-model\" configuration \"local\" hardware class \"nvidia\" evidence mark names an empty engine release; name the release the sizing was established at, or leave it out",
+                ),
+            ),
+            (
+                "vllm-engine",
+                Some(
+                    "models/fixture.yaml: model \"fixture-model\" configuration \"local\" hardware class \"nvidia\" evidence mark names engine release \"vllm-engine\", a release of another engine than the configuration runs",
                 ),
             ),
         ] {
-            let root = temporary_catalog_root().join(release);
+            let root = temporary_catalog_root().join(format!("mark-{release}"));
             create_empty_catalog_source(&root);
             write_sizing_engine(&root);
             let engine = fs::read_to_string(root.join("engines/fixture.yaml")).expect("engine");
@@ -1716,6 +1733,13 @@ artifacts:
                 engine.replace("\"fixture-engine\"", "\"other-engine\""),
             )
             .expect("unapproved engine release");
+            fs::write(
+                root.join("engines/vllm.yaml"),
+                engine
+                    .replace("\"fixture-engine\"", "\"vllm-engine\"")
+                    .replace("ENGINE_KIND_LLAMA_CPP", "ENGINE_KIND_VLLM"),
+            )
+            .expect("engine release of another kind");
             write_sizing_model_with(
                 &root,
                 RECOMMENDED_MODEL_SIZING,
@@ -1922,7 +1946,7 @@ artifacts:
             let support_sizing = if sizing.is_empty() {
                 ""
             } else {
-                super::test_support::UNPARAMETERIZED_BINDING_SIZING
+                super::test_support::FITTED_BINDING_SIZING
             };
             write_sizing_model_with(&root, sizing, support_sizing, profile_defaults);
             Catalog::load_with_policy(
@@ -2041,7 +2065,7 @@ artifacts:
             )
             .expect("sizing engine fixture with a cache default");
             let support_sizing = if sizing.contains("sizing:") {
-                UNPARAMETERIZED_BINDING_SIZING
+                FITTED_BINDING_SIZING
             } else {
                 ""
             };
@@ -2294,7 +2318,7 @@ artifacts:
           unit: bytes
           equation: "${total-context}"
 "#,
-            UNPARAMETERIZED_BINDING_SIZING,
+            FITTED_BINDING_SIZING,
             &format!("      values:\n{SIZING_ENGINE_CACHE_DEFAULT}"),
         )
         .expect_err("an engine default on a derived parameter")
@@ -2324,12 +2348,7 @@ artifacts:
                 ),
             )
             .expect("sizing engine with a secret");
-            write_sizing_model_with(
-                &root,
-                sizing,
-                UNPARAMETERIZED_BINDING_SIZING,
-                profile_defaults,
-            );
+            write_sizing_model_with(&root, sizing, FITTED_BINDING_SIZING, profile_defaults);
             Catalog::load_with_policy(
                 &root,
                 OciArtifactPolicy::Development,
@@ -3004,14 +3023,8 @@ useCases:
         let root = recommendation_fixture("      - hardwareClassId: \"nvidia\"\n");
         let path = root.join("models/fixture.yaml");
         let model = fs::read_to_string(&path).expect("fixture model");
-        fs::write(
-            &path,
-            model.replace(
-                &format!("        evidence: {{ level: FITTED }}\n{UNPARAMETERIZED_BINDING_SIZING}"),
-                "",
-            ),
-        )
-        .expect("not-sized fixture model");
+        fs::write(&path, model.replace(FITTED_BINDING_SIZING, ""))
+            .expect("not-sized fixture model");
         super::test_support::write_recommendations(
             &root,
             "nvidia",
@@ -3031,6 +3044,54 @@ useCases:
             "Catalog diagnostics: recommendations/nvidia.yaml: model recommendations for hardware class \"nvidia\" use case USE_CASE_CHAT_ASSISTANT entry 1 (model \"fixture-model\" profile \"balanced\") runs configuration \"local\", whose default binding is not sized on hardware class \"nvidia\"; a recommendation needs a sized entry"
         );
         fs::remove_dir_all(root).expect("Catalog fixture cleanup");
+    }
+
+    #[test]
+    fn a_recommendation_needs_sizing_on_every_related_class_containing_or_nested_in_its_own() {
+        for (class, selector) in [
+            (
+                "gpu",
+                "selector:\n  accelerators: [\"nvidia\", \"apple\"]\n",
+            ),
+            (
+                "nvidia-dedicated",
+                "selector:\n  accelerators: [\"nvidia\"]\n  memoryArchitecture: \"ACCELERATOR_MEMORY_ARCHITECTURE_DEDICATED\"\n",
+            ),
+        ] {
+            let support = format!("      - hardwareClassId: \"{class}\"\n");
+            let root =
+                recommendation_fixture(&format!("      - hardwareClassId: \"nvidia\"\n{support}"));
+            write_hardware_class(&root, class, selector);
+            let path = root.join("models/fixture.yaml");
+            let model = fs::read_to_string(&path).expect("fixture model");
+            fs::write(
+                &path,
+                model.replace(&format!("{support}{FITTED_BINDING_SIZING}"), &support),
+            )
+            .expect("fixture model with a not-sized related class");
+            super::test_support::write_recommendations(
+                &root,
+                "nvidia",
+                "hardwareClassId: \"nvidia\"\nuseCases:\n  - useCase: \"USE_CASE_CHAT_ASSISTANT\"\n    entries:\n      - modelId: \"fixture-model\"\n        profileId: \"balanced\"\n",
+            );
+
+            let error = Catalog::load_with_policy(
+                &root,
+                OciArtifactPolicy::Development,
+                &ACCEPT_ENGINE_DECLARATIONS,
+            )
+            .expect_err(class)
+            .to_string();
+
+            assert_eq!(
+                error,
+                format!(
+                    "Catalog diagnostics: recommendations/nvidia.yaml: model recommendations for hardware class \"nvidia\" use case USE_CASE_CHAT_ASSISTANT entry 1 (model \"fixture-model\" profile \"balanced\") runs configuration \"local\", whose default binding is not sized on hardware class \"{class}\"; a recommendation needs a sized entry"
+                ),
+                "{class}"
+            );
+            fs::remove_dir_all(root).expect("Catalog fixture cleanup");
+        }
     }
 
     #[test]
@@ -3090,12 +3151,10 @@ useCases:
         let end = model
             .find("    engineConfiguration:\n")
             .expect("engine configuration");
-        let sizing =
-            format!("        evidence: {{ level: FITTED }}\n{UNPARAMETERIZED_BINDING_SIZING}");
         let entries = hardware_support
             .split("      - hardwareClassId")
             .filter(|entry| !entry.is_empty())
-            .map(|entry| format!("      - hardwareClassId{entry}{sizing}"))
+            .map(|entry| format!("      - hardwareClassId{entry}{FITTED_BINDING_SIZING}"))
             .collect::<String>();
         fs::write(
             &path,

@@ -1126,7 +1126,8 @@ fn llama_cpp_request_state_scales_the_estimate_with_the_parallel_requests() {
           unit: bytes
           equation: "${baseAccelBytes} + 10 * ${total-context} + ${parallel-requests} * ${slotStateBytes}"
 "#,
-        r#"        bindingSizing:
+        r#"        evidence: { level: FITTED }
+        bindingSizing:
           - bindingId: "sized"
             parameters: { baseAccelBytes: 5000 }
           - bindingId: "second"
@@ -3722,7 +3723,8 @@ fn synthetic_sizing_catalog() -> Catalog {
           unit: bytes
           equation: "${parallel-requests} * MiB"
 "#,
-        r#"        bindingSizing:
+        r#"        evidence: { level: FITTED }
+        bindingSizing:
           - bindingId: "sized"
             parameters: { base: 1000 }
           - bindingId: "second"

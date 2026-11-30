@@ -23,7 +23,8 @@ use dotcore_proto::dotcore::{
 use super::definition;
 
 /// One engine configuration's context behavior, with the schema and maximum context its checks
-/// read, and whether its engine path grows after it is ready.
+/// read, and whether its engine path grows after it is ready. An unsupported engine kind answers
+/// as an engine with no glue, by the engine definition's defaults.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct EngineContext {
     kind: i32,
@@ -56,7 +57,7 @@ impl EngineContext {
     }
 
     /// Whether a configuration's engine path, on the engine of raw kind `kind`, takes more memory
-    /// after it is ready; false for an unsupported kind.
+    /// after it is ready.
     pub(crate) fn configuration_grows_after_ready(
         kind: i32,
         configuration: &ModelEngineConfiguration,
@@ -66,14 +67,12 @@ impl EngineContext {
         })
     }
 
-    /// Whether the engine picks each request's context limit itself in full GPU; true for an
-    /// unsupported kind, which no launch reaches.
+    /// Whether the engine picks each request's context limit itself in full GPU.
     pub(crate) fn sizes_context_per_request(&self) -> bool {
         definition::definition(self.kind).is_none_or(|engine| engine.sizes_context_per_request())
     }
 
-    /// Whether a by-context launch on the engine needs the catalog's sizing; false for an
-    /// unsupported kind, which no launch reaches.
+    /// Whether a by-context launch on the engine needs the catalog's sizing.
     pub(crate) fn by_context_needs_sizing(&self) -> bool {
         definition::definition(self.kind).is_some_and(|engine| engine.by_context_needs_sizing())
     }

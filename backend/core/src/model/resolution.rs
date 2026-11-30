@@ -976,9 +976,7 @@ pub(crate) fn evaluate_values(
     memory_mode
         .check_supplied(&schema, engine_parameter_values)
         .map_err(ModelLaunchResolutionError::InvalidParameterValues)?;
-    memory_mode
-        .check_sized(sized, selection.context.by_context_needs_sizing())
-        .map_err(sizing_unavailable)?;
+    memory_mode.check_sized(sized, selection.context.by_context_needs_sizing())?;
 
     // The derived context values count as derived, and sizing may read them. Where the engine
     // sizes itself, no default applies and sizing derives nothing.
@@ -1455,6 +1453,13 @@ pub enum ModelLaunchResolutionError {
     #[error("the engine release's context behavior can't be read: {0}")]
     ContextBehavior(#[source] ContextBehaviorError),
 
+    /// By context, the engine is told a memory limit only the catalog's sizing gives, and the
+    /// catalog doesn't size this selection; the operator deploys it in full GPU instead.
+    #[error(
+        "by-context mode needs the catalog's sizing for this model on this hardware, and it has none; deploy in full GPU mode, where the engine's memory limit is the memory free on the target"
+    )]
+    ByContextNeedsSizing,
+
     /// Full GPU claims the target's whole memory pool, but the target's memory reading doesn't
     /// say how much that is; the operator retries once the node reports its memory.
     #[error(
@@ -1563,7 +1568,7 @@ fn memory_estimate(estimates: &[ScalarResourceEstimate]) -> Estimate {
 mod tests {
     use std::{fs, path::Path};
 
-    use dotcore_catalog::test_support::UNPARAMETERIZED_BINDING_SIZING;
+    use dotcore_catalog::test_support::FITTED_BINDING_SIZING;
     use dotcore_catalog::{
         ACCELERATOR_MEMORY_RESOURCE, Catalog, CatalogModelId, OciArtifactPolicy,
         shared_parameters::{
@@ -2007,9 +2012,9 @@ mod tests {
 
     #[test]
     fn a_target_matching_no_supported_hardware_class_cannot_run_the_profile() {
-        let catalog = hardware_class_catalog(UNPARAMETERIZED_BINDING_SIZING);
+        let catalog = hardware_class_catalog(FITTED_BINDING_SIZING);
         let unified_only =
-            hardware_class_catalog_with_class("nvidia-unified", UNPARAMETERIZED_BINDING_SIZING);
+            hardware_class_catalog_with_class("nvidia-unified", FITTED_BINDING_SIZING);
         let (target, inventory) = crate::test_support::execution_target_capabilities(
             dotcore_domain::ExecutionPlatform::linux_amd64(),
         );
@@ -3885,7 +3890,7 @@ mod tests {
         dotcore_catalog::test_support::write_sizing_model_with(
             &root,
             &sizing,
-            dotcore_catalog::test_support::UNPARAMETERIZED_BINDING_SIZING,
+            dotcore_catalog::test_support::FITTED_BINDING_SIZING,
             "      values: []\n",
         );
         Catalog::load_with_policy(
@@ -4025,7 +4030,7 @@ mod tests {
         dotcore_catalog::test_support::write_sizing_model_with(
             &root,
             &sizing,
-            dotcore_catalog::test_support::UNPARAMETERIZED_BINDING_SIZING,
+            dotcore_catalog::test_support::FITTED_BINDING_SIZING,
             "      values: []\n",
         );
         Catalog::load_with_policy(
@@ -4056,7 +4061,7 @@ mod tests {
           unit: bytes
           equation: "${baseBytes} + 3 * ${prompt-cache-memory-mib}"
 "#,
-            dotcore_catalog::test_support::UNPARAMETERIZED_BINDING_SIZING,
+            dotcore_catalog::test_support::FITTED_BINDING_SIZING,
             "      values: []\n",
         );
         dotcore_catalog::test_support::add_unified_sizing_variant(&root);
@@ -4095,7 +4100,7 @@ mod tests {
           unit: bytes
           equation: "${baseBytes} + 3 * ${prompt-cache-memory-mib}"
 "#,
-            dotcore_catalog::test_support::UNPARAMETERIZED_BINDING_SIZING,
+            dotcore_catalog::test_support::FITTED_BINDING_SIZING,
             "      values:\n        - parameterId: \"prompt-cache-memory-mib\"\n          unsignedInteger: \"30000\"\n",
         );
         Catalog::load_with_policy(

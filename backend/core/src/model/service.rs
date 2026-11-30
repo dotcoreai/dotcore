@@ -1519,6 +1519,26 @@ mod tests {
         assert_eq!(status.message().len(), 1_024);
     }
 
+    #[test]
+    fn a_by_context_launch_without_sizing_tells_the_operator_to_deploy_in_full_gpu() {
+        let refusal = crate::model::memory_mode::MemoryMode::ByContext
+            .check_sized(false, true)
+            .expect_err("by context without sizing");
+        let status = ModelDeploymentService::<TestController>::translate_controller_error(
+            ModelLifecycleError::from_model_repository(
+                crate::model::repository::launch_resolution_error(refusal),
+            ),
+        );
+
+        assert_eq!(
+            (status.code(), status.message()),
+            (
+                Code::InvalidArgument,
+                "by-context mode needs the catalog's sizing for this model on this hardware, and it has none; deploy in full GPU mode, where the engine's memory limit is the memory free on the target"
+            )
+        );
+    }
+
     #[tokio::test]
     async fn create_handler_routes_upstream_source_and_exposure_to_the_controller() {
         let service = ModelDeploymentService::new(
