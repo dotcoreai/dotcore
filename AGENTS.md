@@ -163,6 +163,25 @@ in the same change that adds, removes or renames a folder it lists.
   defaults, prompts or step-by-step screens; they go stale.
 - An `AGENTS.md` keeps the rules agents get wrong and the risky ones; everything else is a pointer
   to `--help`, a recipe or a doc. Title it `# <Area> agentic instructions`.
+- Docs fall in four categories, each for its own reader. Put content in the one whose reader needs
+  it:
+  - User docs, for people installing and running Dotcore: the root `README.md`, `docs/install.md`,
+    `docs/usage.md` and `SECURITY.md`. They say what you can do and where: which console screen or
+    `dotc` command. The console and `dotc` guide each task, so these docs don't describe what the
+    screen or command already shows. Write to the reader as "you", in the words the console uses,
+    never component, crate or code names.
+  - Development docs, for people changing Dotcore: `docs/development/`, `CONTRIBUTING.md` and the
+    folder READMEs, such as `apps/` and `engines/`. They say how to set up, build, test and change
+    each area, and what a folder holds and how it fits. Write them as steps and facts a newcomer can
+    follow, naming the recipe for each workflow (see [Development](#development)).
+  - Agent docs, for coding agents: `AGENTS.md` files and skills. They hold the rules agents get
+    wrong and the risky ones, and point to the user and development docs for the rest. Write them
+    as short imperative rules, each with its reason when it isn't obvious.
+  - Specs, for anyone deciding how Dotcore should work: `docs/specs/`. They state the product
+    intent and the target architecture, not how to use Dotcore or what is built yet;
+    [`docs/specs/AGENTS.md`](docs/specs/AGENTS.md) owns their structure and writing rules.
+- A README repeating the docs under it is on purpose: it is the quick start, they are the detail.
+  Only state a fact once among docs at the same level.
 - A README is for a person browsing: what the folder is, how it fits, where to go next. Procedures,
   rules and checks for changing it go in the folder's `AGENTS.md`, which the README may link.
   `docs/` holds the guides people follow to use and develop Dotcore, and the product and

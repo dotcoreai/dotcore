@@ -15,11 +15,11 @@ Dotcore runs AI on hardware you own. It loads models, fits them to your machines
 
 ## Quick start
 
-Dotcore runs on Linux (x86_64, arm64) and macOS (Apple Silicon). Models run on NVIDIA GPUs on Linux, or on the GPU of an Apple Silicon Mac. Other accelerators, starting with AMD, are on the [roadmap](#roadmap). A model runs on a single GPU for now: it can't be split across GPUs or machines yet. You manage Dotcore from a web console for now.
+Dotcore runs on Linux (x86_64, arm64) and macOS (Apple Silicon). Models run on NVIDIA GPUs on Linux, or on the GPU of an Apple Silicon Mac. Other accelerators, starting with AMD, are on the [roadmap](#roadmap).
 
 You'll need:
 
-- [Nix](https://nixos.org/download/), which builds Dotcore and the engines on your machine.
+- [Nix](https://nixos.org/download/), which builds Dotcore and the engines on your machine. The installer offers to install it if it's missing.
 - Docker:
   - Linux: [Docker Engine](https://docs.docker.com/engine/install/), plus the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) for NVIDIA GPUs.
   - macOS: [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-install/).
