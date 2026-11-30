@@ -1,5 +1,5 @@
-//! Deploys one catalog application from its defaults after confirmation, with the choices and
-//! overrides named on the command line applied on top.
+//! Deploys one catalog application step by step on a terminal, or from its defaults with the
+//! choices and overrides named on the command line applied on top.
 //!
 //! A dry run resolves the application, its target and its route, types the overrides, and lists
 //! every parameter and storage choice with the value the deployment would take, without creating
@@ -22,19 +22,21 @@ use super::{
     payload::{AppPayload, STORAGE_PREFIX, create_request, placement_word, storage_choices},
     selection::{Choices, Selection, select, takes_route},
     site::AppSite,
+    wizard::{self, WizardDefaults},
 };
 use crate::{
     deploy::{Setting, parameter_accepts},
     management::{DeploymentGroup, Manager, ManagerArgs, call_failed, single_line},
-    output::{OutputFormat, present, require_consent, write_yaml},
+    output::{OutputFormat, present, write_yaml},
     parameters::{SECRET_MASK, mask_secret_values},
-    terminal::{ConfirmPrompt, Message, PromptError, open_terminal},
+    terminal::{Message, TerminalCondition, controlling_terminal_condition, open_terminal},
 };
 
 /// Arguments for deploying an application.
 #[derive(Debug, Args)]
 pub struct ApplicationDeployArgs {
-    /// Catalog application: its ID, name, or a unique part of either.
+    /// Catalog application: its ID, name, or a unique part of either. Chosen on a terminal when
+    /// left out.
     #[arg(value_name = "APP")]
     application: Option<String>,
 
@@ -71,12 +73,30 @@ pub struct ApplicationDeployArgs {
     manager: ManagerArgs,
 }
 
-/// Deploys the application from its defaults and overrides after confirmation, or reports what a
+/// Deploys step by step on a terminal, else from the defaults and overrides, or reports what a
 /// deploy would send on a dry run.
 pub(crate) async fn application_deploy(
     arguments: ApplicationDeployArgs,
     format: OutputFormat,
 ) -> anyhow::Result<()> {
+    if guided(&arguments, format, controlling_terminal_condition())? {
+        let manager = arguments.manager.connect().await?;
+        let (deployment, name) = wizard::run(
+            &manager,
+            open_terminal().as_mut(),
+            WizardDefaults {
+                application: arguments.application,
+                node: arguments.node,
+                target: arguments.target,
+                route: arguments.route,
+                name: arguments.name,
+                settings: arguments.settings,
+            },
+        )
+        .await?;
+        return report_deployed(&manager, deployment, &name, format).await;
+    }
+
     let Some(application) = arguments.application.as_deref() else {
         anyhow::bail!("deploying needs an application; pass <app>");
     };
@@ -98,23 +118,7 @@ pub(crate) async fn application_deploy(
         return report_dry_run(&selection, &payload, format);
     }
 
-    require_consent(
-        arguments.yes,
-        format,
-        "deploying needs a terminal to confirm; run in a terminal or pass --yes",
-        "deploying needs confirmation, which --yaml never asks for; pass --yes to deploy",
-    )?;
     let name = deployment_name(&selection, &payload);
-    if !arguments.yes {
-        let question = format!(
-            "Deploy {name} on {} {}?",
-            selection.target.node_name, selection.target.target_name
-        );
-        if !open_terminal().confirm(&ConfirmPrompt::new(question, true))? {
-            return Err(PromptError::Cancelled.into());
-        }
-    }
-
     let deployment = manager
         .create(create_request(&selection, &payload))
         .await
@@ -123,6 +127,38 @@ pub(crate) async fn application_deploy(
             format!("deploy {name}"),
         ))?;
     report_deployed(&manager, deployment, &name, format).await
+}
+
+/// Whether the deploy is asked for step by step: on a terminal, without `--yes` or a dry run.
+/// Fails, never prompting, when nothing else says what to deploy.
+fn guided(
+    arguments: &ApplicationDeployArgs,
+    format: OutputFormat,
+    condition: TerminalCondition,
+) -> anyhow::Result<bool> {
+    let named = arguments.application.is_some();
+    if arguments.yes || arguments.dry_run {
+        if !named {
+            anyhow::bail!("deploying needs an application; pass <app>");
+        }
+        return Ok(false);
+    }
+    match (format, condition, named) {
+        (OutputFormat::Yaml, _, true) => anyhow::bail!(
+            "deploying needs confirmation, which --yaml never asks for; pass --yes to deploy"
+        ),
+        (OutputFormat::Yaml, _, false) => anyhow::bail!(
+            "deploying needs an application, which --yaml never asks for; pass <app> with --yes"
+        ),
+        (_, TerminalCondition::NonInteractive, true) => anyhow::bail!(
+            "deploying needs a terminal to ask for each choice; pass --yes to deploy the defaults"
+        ),
+        (_, TerminalCondition::NonInteractive, false) => anyhow::bail!(
+            "deploying needs an application; pass <app> with --yes, or run in a terminal to \
+             choose one"
+        ),
+        (_, TerminalCondition::Interactive, _) => Ok(true),
+    }
 }
 
 /// The name a deployment is shown by: the payload's, else the application's.

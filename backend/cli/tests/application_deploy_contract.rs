@@ -2,7 +2,7 @@
 //! manager: the catalog listing, the exact create request a deploy from flags sends, the dry run,
 //! and the server's rejections.
 
-use std::process::Output;
+use std::process::{Command, Output};
 
 use dotcore_proto::dotcore::{
     application::v1::{
@@ -25,8 +25,12 @@ use tonic::Status;
 mod support;
 
 use support::{
-    command::dotc_at,
-    fake_manager::{APPLICATION_TARGET_ID, FakeManager, FakeState, NODE_ID, Rpc, Scripted},
+    command::{dotc_at, isolated_dotc},
+    fake_manager::{
+        APPLICATION_TARGET_ID, FakeManager, FakeState, NODE_ID, Rpc, Scripted,
+        application_execution_target,
+    },
+    pty::{Session, Step, run_in_pty},
     yaml_documents,
 };
 
@@ -167,6 +171,29 @@ fn an_unknown_route_or_override_fails_before_creating() {
 }
 
 #[test]
+fn a_machine_that_cannot_take_the_app_is_named_as_such() {
+    let mut state = app_site();
+    state.execution_targets.push(application_execution_target(
+        NODE_ID,
+        "gb10-host",
+        "node-1-spare",
+    ));
+    let manager = FakeManager::start(state);
+
+    let output = run(
+        &manager,
+        &["deploy", "webui", "--yes", "--target", "node-1-spare"],
+    );
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        text(&output.stderr),
+        "gb10-host · Docker applications can't take Open WebUI right now\n"
+    );
+    assert_eq!(manager.state().catalog.application_create_requests, []);
+}
+
+#[test]
 fn a_dry_run_lists_every_parameter_and_storage_choice_without_creating() {
     let manager = FakeManager::start(app_site());
 
@@ -273,6 +300,64 @@ fn deploy_shows_the_reason_the_server_rejects_the_deployment() {
             text(&output.stderr)
         );
     }
+}
+
+#[test]
+fn deploy_on_a_line_terminal_asks_each_step_and_creates_what_was_reviewed() {
+    let manager = FakeManager::start(app_site());
+
+    let Some(run) = run_in_pty(
+        terminal_command(&manager, &["deploy", "webui"]),
+        Session::new([
+            Step::Wait("Inference route"),
+            Step::Wait("Choice [1]:"),
+            Step::Send(b"2\n"),
+            Step::Wait("admin-password"),
+            Step::Send(b"\n"),
+            Step::Wait("web-search"),
+            Step::Wait("Choice [2]:"),
+            Step::Send(b"\n"),
+            Step::Wait("Advanced settings"),
+            Step::Wait("Choice [1]:"),
+            Step::Send(b"\n"),
+            Step::Wait("Deployment name [Open WebUI]:"),
+            Step::Send(b"\n"),
+            Step::Wait("Deploy?"),
+            Step::Wait("Choice [1]:"),
+            Step::Send(b"\n"),
+        ]),
+    ) else {
+        return;
+    };
+
+    assert_eq!(run.code(), Some(0), "screen:\n{}", run.session());
+    assert_eq!(run.stdout(), "OK Deploying Open WebUI (app-created-1)\n");
+    assert_eq!(run.stderr(), "");
+    for expected in [
+        "OK Inference route: qwen",
+        "OK Settings: defaults",
+        "OK Deploy: Open WebUI",
+    ] {
+        assert!(
+            run.session().lines().any(|line| line.trim() == expected),
+            "{expected}\n{}",
+            run.session()
+        );
+    }
+    assert!(
+        !run.session().contains("search-engine"),
+        "the switched off setting is not asked\n{}",
+        run.session()
+    );
+    assert_eq!(
+        manager.state().catalog.application_create_requests,
+        [create_request(
+            Some("Open WebUI"),
+            Vec::new(),
+            Vec::new(),
+            Some(("route-qwen", 3))
+        )]
+    );
 }
 
 /// The create request of Open WebUI on the fake site's application target.
@@ -457,6 +542,17 @@ fn run(manager: &FakeManager, arguments: &[&str]) -> Output {
         command.arg("--yaml");
     }
     command.output().expect("run dotc application")
+}
+
+/// `dotc application <arguments>` against the manager, for a pseudo-terminal to run as its
+/// controlling terminal.
+fn terminal_command(manager: &FakeManager, arguments: &[&str]) -> Command {
+    let mut command = isolated_dotc();
+    command
+        .arg("application")
+        .args(arguments)
+        .env("DOTCORE_MANAGEMENT_ADDR", manager.address().to_string());
+    command
 }
 
 fn text(value: &[u8]) -> String {

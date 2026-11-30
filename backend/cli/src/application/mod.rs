@@ -16,6 +16,7 @@ mod projection;
 mod selection;
 mod show;
 mod site;
+mod wizard;
 
 use clap::{Args, Subcommand};
 use dotcore_proto::dotcore::{
@@ -69,9 +70,9 @@ enum ApplicationSubcommand {
     /// List the catalog applications you can deploy, with what each uses
     Catalog(ApplicationCatalogArgs),
 
-    /// Deploy a catalog application from its defaults and `--set`, after confirmation
+    /// Deploy a catalog application step by step on a terminal, or from its defaults and `--set`
     ///
-    /// `--dry-run` resolves the deployment and lists every parameter and storage choice it can
+    /// Without `--yes`, a terminal asks the console's steps. `--dry-run` resolves the deployment and lists every parameter and storage choice it can
     /// set, without creating it; the manager checks the values when the deployment is created.
     Deploy(ApplicationDeployArgs),
 

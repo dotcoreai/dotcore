@@ -759,7 +759,7 @@ mod tests {
         "dotc application list: List the application deployments with their state and node",
         "dotc application show: Show one application deployment by name or ID",
         "dotc application catalog: List the catalog applications you can deploy, with what each uses",
-        "dotc application deploy: Deploy a catalog application from its defaults and `--set`, after confirmation",
+        "dotc application deploy: Deploy a catalog application step by step on a terminal, or from its defaults and `--set`",
         "dotc application pause: Pause an application deployment, without waiting for it to pause",
         "dotc application resume: Resume a paused application deployment, without waiting for it to resume",
         "dotc application teardown: Remove an application deployment and its workloads after confirmation",
