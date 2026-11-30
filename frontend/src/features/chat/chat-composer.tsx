@@ -1,17 +1,22 @@
 import { SendHorizontal, Square } from "lucide-react";
 import type { KeyboardEvent, Ref } from "react";
-import { useState } from "react";
 
+import { ActionButton } from "@/components/ui/action-button";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 
 interface ChatComposerProps {
   /** Whether a message can be sent: a route is selected. */
   canSend: boolean;
+  /** Why the last reply failed; the Send button shows it. */
+  error?: string;
   streaming: boolean;
   textareaRef?: Ref<HTMLTextAreaElement>;
   onSend: (text: string) => void;
   onStop: () => void;
+  /** The box's text, owned by the conversation so a failed message can come back to it. */
+  text: string;
+  onTextChange: (text: string) => void;
 }
 
 /**
@@ -20,18 +25,20 @@ interface ChatComposerProps {
  */
 export function ChatComposer({
   canSend,
+  error,
   onSend,
   onStop,
+  onTextChange,
   streaming,
+  text,
   textareaRef,
 }: ChatComposerProps) {
-  const [text, setText] = useState("");
   const sendable = canSend && !streaming && text.trim().length > 0;
 
   const submit = () => {
     if (!sendable) return;
     onSend(text);
-    setText("");
+    onTextChange("");
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -51,7 +58,7 @@ export function ChatComposer({
       <Textarea
         aria-label="Message"
         className="max-h-40"
-        onChange={(event) => setText(event.target.value)}
+        onChange={(event) => onTextChange(event.target.value)}
         onKeyDown={onKeyDown}
         ref={textareaRef}
         rows={1}
@@ -63,10 +70,10 @@ export function ChatComposer({
           Stop
         </Button>
       ) : (
-        <Button disabled={!sendable} size="console" type="submit">
+        <ActionButton disabled={!sendable} error={error} size="console" type="submit">
           <SendHorizontal data-icon="inline-start" />
           Send
-        </Button>
+        </ActionButton>
       )}
     </form>
   );

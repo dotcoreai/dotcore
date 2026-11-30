@@ -8,6 +8,7 @@ import {
   UpstreamModelDesiredConfigurationSchema,
   UpstreamModelInputCapabilitiesSchema,
 } from "@/gen/dotcore/model/v1/deployment_pb";
+import { fieldError, type FieldMessage } from "@/lib/field-message";
 
 export interface UpstreamFormValues extends DeploymentExposureValues {
   name?: string;
@@ -27,29 +28,31 @@ export function deriveUpstreamDeploymentName(value: string): string {
   return [...value.trim()].slice(0, 128).join("");
 }
 
-export function validateUpstreamBaseUrl(value: string): string | undefined {
+export function validateUpstreamBaseUrl(value: string): FieldMessage | undefined {
   const baseUrl = value.trim();
-  if (!baseUrl) return "Base URL is required.";
-  if (/^https?:\/\/(?:\/|$)/i.test(baseUrl)) return "Base URL must include a host.";
+  if (!baseUrl) return fieldError("Required", "Base URL is required.");
+  if (/^https?:\/\/(?:\/|$)/i.test(baseUrl))
+    return fieldError("Missing host", "Base URL must include a host.");
 
   let url: URL;
   try {
     url = new URL(baseUrl);
   } catch {
-    return "Enter a valid Base URL.";
+    return fieldError("Invalid URL", "Enter a valid Base URL.");
   }
 
   if (url.protocol !== "http:" && url.protocol !== "https:")
-    return "Base URL must use HTTP or HTTPS.";
-  if (!url.hostname) return "Base URL must include a host.";
-  if (url.username || url.password) return "Base URL must not include credentials.";
-  if (url.search) return "Base URL must not include a query.";
-  if (url.hash) return "Base URL must not include a fragment.";
+    return fieldError("Not HTTP", "Base URL must use HTTP or HTTPS.");
+  if (!url.hostname) return fieldError("Missing host", "Base URL must include a host.");
+  if (url.username || url.password)
+    return fieldError("Has credentials", "Base URL must not include credentials.");
+  if (url.search) return fieldError("Has query", "Base URL must not include a query.");
+  if (url.hash) return fieldError("Has fragment", "Base URL must not include a fragment.");
   return undefined;
 }
 
-export function validateModelId(value: string): string | undefined {
-  return value.trim() ? undefined : "Upstream model ID is required.";
+export function validateModelId(value: string): FieldMessage | undefined {
+  return value.trim() ? undefined : fieldError("Required", "Upstream model ID is required.");
 }
 
 export function defaultUpstreamForm(deployment?: ModelDeployment): UpstreamFormValues {

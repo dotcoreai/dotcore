@@ -404,7 +404,7 @@ async function openCreateRoute(user: UserEvent) {
 
 async function submitSingleMemberCreate(user: UserEvent, name: string) {
   await openCreateRoute(user);
-  await user.type(screen.getByRole("textbox", { name: "Name" }), name);
+  await user.type(screen.getByRole("textbox", { name: "Route name" }), name);
   await user.click(screen.getByRole("button", { name: "Show Primary deployments options" }));
   await user.click(await screen.findByRole("option", { name: "Local model Ready" }));
   await user.click(screen.getByRole("button", { name: "Save route" }));
@@ -837,7 +837,7 @@ describe("RoutesPage", () => {
       model,
     );
     expect(await screen.findByRole("form", { name: "Edit route" })).toBeInTheDocument();
-    await user.type(screen.getByRole("textbox", { name: "Name" }), "-draft");
+    await user.type(screen.getByRole("textbox", { name: "Route name" }), "-draft");
 
     vi.mocked(route.route.listRoutes).mockResolvedValue(
       create(ListRoutesResponseSchema, {
@@ -846,7 +846,7 @@ describe("RoutesPage", () => {
     );
     await tick();
 
-    expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue("editable-draft");
+    expect(screen.getByRole("textbox", { name: "Route name" })).toHaveValue("editable-draft");
     expect(screen.queryByText("renamed")).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Close inspector" }));
@@ -1146,7 +1146,7 @@ describe("RoutesPage", () => {
     render(<RoutesPage client={route} metricsClient={idleMetricsClient} modelClient={model} />);
 
     await openCreateRoute(user);
-    await user.type(screen.getByRole("textbox", { name: "Name" }), "chat");
+    await user.type(screen.getByRole("textbox", { name: "Route name" }), "chat");
     await user.click(screen.getByRole("button", { name: "Show Primary deployments options" }));
     await user.click(await screen.findByRole("option", { name: "Primary Ready" }));
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
@@ -1230,7 +1230,7 @@ describe("RoutesPage", () => {
       inspectorTitle(screen.getByRole("complementary", { name: "route-a · Edit" })),
       "route-a",
     );
-    const name = screen.getByRole("textbox", { name: "Name" });
+    const name = screen.getByRole("textbox", { name: "Route name" });
     await user.clear(name);
     await user.type(name, "renamed");
     await user.click(screen.getByRole("button", { name: "Save" }));
@@ -1243,10 +1243,15 @@ describe("RoutesPage", () => {
         { selection: FallbackGroupSelection.SINGLE, modelDeploymentIds: ["deployment-a"] },
       ],
     });
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Route update outcome is uncertain (Unknown): stale generation",
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Save" })).toHaveAccessibleDescription(
+        "Route update may not have completed: stale generation. Check the routes list before retrying.",
+      ),
     );
     expect(screen.getByRole("form", { name: "Edit route" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("form", { name: "Edit route" }).querySelector('[data-slot="notice"]'),
+    ).toBeNull();
 
     // The renamed draft is dirty, so leaving the editor asks before discarding it.
     await user.click(screen.getByRole("button", { name: "Back to route-a" }));
@@ -1264,9 +1269,14 @@ describe("RoutesPage", () => {
       inferenceRouteId: "route-a",
       expectedGeneration: 7n,
     });
-    expect(await within(confirmation).findByRole("alert")).toHaveTextContent(
-      "Route deletion outcome is uncertain (Unknown): delete failed",
+    await waitFor(() =>
+      expect(
+        within(confirmation).getByRole("button", { name: "Delete" }),
+      ).toHaveAccessibleDescription(
+        "Route deletion may not have completed: delete failed. Check the routes list before retrying.",
+      ),
     );
+    expect(confirmation.querySelector('[data-slot="notice"]')).toBeNull();
     expect(screen.getByTestId("route-inspector")).toBeInTheDocument();
   });
 
@@ -1365,7 +1375,7 @@ describe("RoutesPage", () => {
     render(<RoutesPage client={route} metricsClient={idleMetricsClient} modelClient={model} />);
     await openCreateRoute(user);
     expect(screen.queryByRole("switch")).not.toBeInTheDocument();
-    await user.type(screen.getByRole("textbox", { name: "Name" }), "chat-new");
+    await user.type(screen.getByRole("textbox", { name: "Route name" }), "chat-new");
     await user.click(
       await screen.findByRole("button", { name: "Show Primary deployments options" }),
     );
@@ -1386,7 +1396,7 @@ describe("RoutesPage", () => {
     await chooseMoreAction(user, "Edit");
     expect(screen.queryByRole("switch")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Save route" })).not.toBeInTheDocument();
-    const name = screen.getByRole("textbox", { name: "Name" });
+    const name = screen.getByRole("textbox", { name: "Route name" });
     await user.clear(name);
     await user.type(name, "chat-renamed");
     await user.click(screen.getByRole("button", { name: "Save" }));
@@ -1464,14 +1474,60 @@ describe("RoutesPage", () => {
 
     await user.click(await screen.findByRole("row", { name: "chat" }));
     await chooseMoreAction(user, "Disable");
-    expect(
-      await within(screen.getByTestId("route-inspector")).findByRole("alert"),
-    ).toHaveTextContent("Disable was rejected (FailedPrecondition): stale generation");
+    const more = screen.getByRole("button", { name: "More actions" });
+    await waitFor(() =>
+      expect(more).toHaveAccessibleDescription("Disable was rejected: stale generation."),
+    );
     expect(screen.getAllByRole("alert")).toHaveLength(1);
-    await user.click(screen.getByRole("button", { name: "More actions" }));
+    expect(screen.getByTestId("route-inspector").querySelector('[data-slot="notice"]')).toBeNull();
+    await user.click(more);
     expect(await screen.findByRole("menuitem", { name: "Disable" })).not.toHaveAttribute(
       "aria-disabled",
     );
+  });
+
+  it("shows a failed routes read as a notice in the routes section, where the table goes", async () => {
+    const { model, route } = clients([]);
+    vi.mocked(route.route.listRoutes).mockRejectedValue(
+      new ConnectError("manager restarting", Code.Unavailable),
+    );
+    render(<RoutesPage client={route} metricsClient={idleMetricsClient} modelClient={model} />);
+
+    const notice = await screen.findByText(
+      "Loading routes failed: the resource watch is unavailable.",
+    );
+    expect(notice.closest("[data-slot=notice]")).toHaveAttribute("role", "alert");
+    expect(within(screen.getByRole("region", { name: "Routes" })).getByRole("alert")).toBe(
+      notice.closest("[data-slot=notice]"),
+    );
+    expect(screen.queryByText("No routes yet")).not.toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("keeps a failed action's sentence on the Routes section once its route is gone", async () => {
+    const user = setupUser();
+    const { model, route } = clients([routeView({ id: "route-chat", name: "chat" })]);
+    vi.mocked(route.route.replaceRoute).mockRejectedValue(
+      new ConnectError("stale generation", Code.FailedPrecondition),
+    );
+    render(<RoutesPage client={route} metricsClient={idleMetricsClient} modelClient={model} />);
+
+    await user.click(await screen.findByRole("row", { name: "chat" }));
+    await chooseMoreAction(user, "Disable");
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "More actions" })).toHaveAccessibleDescription(
+        "Disable was rejected: stale generation.",
+      ),
+    );
+    const sentence = "Disable was rejected: stale generation.";
+    expect(screen.queryByRole("button", { name: `Not applied: ${sentence}` })).toBeNull();
+
+    // Another client deletes the route: its controls go, so the section shows the sentence.
+    vi.mocked(route.route.listRoutes).mockResolvedValue(create(ListRoutesResponseSchema));
+    await tick();
+    expect(await screen.findByRole("button", { name: `Not applied: ${sentence}` })).toBeVisible();
+    expect(screen.queryByTestId("route-inspector")).not.toBeInTheDocument();
+    expect(document.querySelector('[data-slot="notice"]')).toBeNull();
   });
 
   it("drops a cancelled edit's save error when returning to the route details", async () => {
@@ -1486,11 +1542,11 @@ describe("RoutesPage", () => {
       model,
     );
 
-    await user.type(await screen.findByRole("textbox", { name: "Name" }), "-renamed");
+    await user.type(await screen.findByRole("textbox", { name: "Route name" }), "-renamed");
     await user.click(screen.getByRole("button", { name: "Save" }));
     expect(
       await within(screen.getByRole("form", { name: "Edit route" })).findByRole("alert"),
-    ).toHaveTextContent("Route update was rejected (FailedPrecondition): stale generation");
+    ).toHaveTextContent("Route update was rejected: stale generation.");
 
     await user.click(screen.getByRole("button", { name: "Back to editable" }));
     await user.click(screen.getByRole("button", { name: "Discard changes" }));
@@ -1504,7 +1560,7 @@ describe("RoutesPage", () => {
     const router = renderIntegratedAt(["/routes"], route, model);
 
     await openCreateRoute(user);
-    await user.type(screen.getByRole("textbox", { name: "Name" }), "draft");
+    await user.type(screen.getByRole("textbox", { name: "Route name" }), "draft");
     const beforeUnload = new Event("beforeunload", { cancelable: true });
     window.dispatchEvent(beforeUnload);
     expect(beforeUnload.defaultPrevented).toBe(true);
@@ -1525,7 +1581,7 @@ describe("RoutesPage", () => {
       "/routes?panel=routes%2Froute%3Aroute-edit&panel=routes%2Fedit%3Aroute-edit";
     const router = renderIntegratedAt([editLocation], route, model);
 
-    const name = await screen.findByRole("textbox", { name: "Name" });
+    const name = await screen.findByRole("textbox", { name: "Route name" });
     await user.type(name, " changed");
 
     await user.click(screen.getByRole("button", { name: "Back to editable" }));
@@ -1535,7 +1591,7 @@ describe("RoutesPage", () => {
       expect(screen.queryByRole("dialog", { name: "Discard changes?" })).not.toBeInTheDocument(),
     );
     expect(router.state.location.pathname + router.state.location.search).toBe(editLocation);
-    expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue("editable changed");
+    expect(screen.getByRole("textbox", { name: "Route name" })).toHaveValue("editable changed");
     const beforeUnload = new Event("beforeunload", { cancelable: true });
     window.dispatchEvent(beforeUnload);
     expect(beforeUnload.defaultPrevented).toBe(true);
@@ -1568,7 +1624,7 @@ describe("RoutesPage", () => {
       "/routes?panel=routes%2Froute%3Aroute-edit&panel=routes%2Fedit%3Aroute-edit";
     const router = renderIntegratedAt(["/routes", editLocation], route, model);
 
-    await user.type(await screen.findByRole("textbox", { name: "Name" }), " changed");
+    await user.type(await screen.findByRole("textbox", { name: "Route name" }), " changed");
     void router.navigate(-1);
     expect(await screen.findByRole("dialog", { name: "Discard changes?" })).toBeVisible();
     expect(router.state.location.pathname + router.state.location.search).toBe(editLocation);
@@ -1592,7 +1648,7 @@ describe("RoutesPage", () => {
       "/routes?panel=routes%2Froute%3Aroute-edit&panel=routes%2Fedit%3Aroute-edit";
     const router = renderIntegratedAt(["/routes", editLocation, "/machines"], route, model, 1);
 
-    await user.type(await screen.findByRole("textbox", { name: "Name" }), " changed");
+    await user.type(await screen.findByRole("textbox", { name: "Route name" }), " changed");
     void router.navigate(1);
     expect(await screen.findByRole("dialog", { name: "Discard changes?" })).toBeVisible();
     expect(router.state.location.pathname + router.state.location.search).toBe(editLocation);
@@ -1621,7 +1677,7 @@ describe("RoutesPage", () => {
       model,
     );
 
-    await user.type(await screen.findByRole("textbox", { name: "Name" }), "-changed");
+    await user.type(await screen.findByRole("textbox", { name: "Route name" }), "-changed");
     await user.click(screen.getByRole("button", { name: "Save" }));
     expect(screen.getByRole("button", { name: "Saving…" })).toBeDisabled();
     const back = screen.getByRole("button", { name: "Back to editable" });
@@ -1725,7 +1781,7 @@ describe("RoutesPage", () => {
     const router = renderIntegratedAt(["/routes"], route, model);
 
     await openCreateRoute(user);
-    await user.type(screen.getByRole("textbox", { name: "Name" }), "created");
+    await user.type(screen.getByRole("textbox", { name: "Route name" }), "created");
     await user.click(screen.getByRole("button", { name: "Show Primary deployments options" }));
     await user.click(await screen.findByRole("option", { name: "Local model Ready" }));
     await user.click(screen.getByRole("button", { name: "Save route" }));
@@ -1761,7 +1817,7 @@ describe("RoutesPage", () => {
       model,
     );
 
-    await user.type(await screen.findByRole("textbox", { name: "Name" }), "created");
+    await user.type(await screen.findByRole("textbox", { name: "Route name" }), "created");
     await user.click(screen.getByRole("button", { name: "Show Primary deployments options" }));
     await user.click(await screen.findByRole("option", { name: "Local model Ready" }));
     await user.click(screen.getByRole("button", { name: "Save route" }));
@@ -1787,7 +1843,7 @@ describe("RoutesPage", () => {
     expect(tierNames(form)).toEqual(["Primary"]);
     expect(screen.getByRole("combobox", { name: "Primary deployments" })).toHaveValue("");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    await user.type(screen.getByRole("textbox", { name: "Name" }), "valid-name");
+    await user.type(screen.getByRole("textbox", { name: "Route name" }), "valid-name");
     await user.click(screen.getByRole("button", { name: "Save route" }));
     expect(route.route.createRoute).not.toHaveBeenCalled();
     const picker = screen.getByRole("combobox", { name: "Primary deployments" });
@@ -1812,7 +1868,7 @@ describe("RoutesPage", () => {
       model,
     );
 
-    const name = await screen.findByRole("textbox", { name: "Name" });
+    const name = await screen.findByRole("textbox", { name: "Route name" });
     const save = screen.getByRole("button", { name: "Save" });
     const expectNameError = async (value: string, message: string) => {
       await user.clear(name);
@@ -1846,6 +1902,108 @@ describe("RoutesPage", () => {
     expect(route.route.replaceRoute).toHaveBeenCalledOnce();
   });
 
+  it("flags a route name on blur after an edit, rechecks it on change, and leaves untouched fields alone", async () => {
+    const user = setupUser();
+    const { model, route } = clients([routeView({ id: "route-other", name: "other" })]);
+    render(<RoutesPage client={route} metricsClient={idleMetricsClient} modelClient={model} />);
+
+    await openCreateRoute(user);
+    const form = screen.getByRole("form", { name: "Create route" });
+    const name = screen.getByRole("textbox", { name: "Route name" });
+    const tag = (text: string) => within(form).queryByRole("button", { name: text });
+
+    // Tabbing through untouched fields flags nothing.
+    await user.click(name);
+    await user.tab();
+    await user.tab();
+    expect(within(form).queryAllByRole("button", { name: /^Required:/ })).toHaveLength(0);
+
+    await user.type(name, "other");
+    expect(tag("Name taken: A route named other already exists.")).not.toBeInTheDocument();
+    await user.tab();
+    expect(tag("Name taken: A route named other already exists.")).toBeVisible();
+    expect(name).toHaveAccessibleDescription("A route named other already exists.");
+
+    // Once shown, every change rechecks the field.
+    await user.type(name, "-2");
+    expect(tag("Name taken: A route named other already exists.")).not.toBeInTheDocument();
+    expect(name).not.toHaveAttribute("aria-invalid");
+    await user.clear(name);
+    expect(tag("Required: Route name is required.")).not.toBeInTheDocument();
+    await user.tab();
+    expect(tag("Required: Route name is required.")).toBeVisible();
+  });
+
+  it("flags a tier on blur after a change and shows a failed create on the Save button", async () => {
+    const user = setupUser();
+    const { model, route } = clients([], [deployment("deployment-a", "Gemma")]);
+    vi.mocked(route.route.createRoute).mockRejectedValue(
+      new ConnectError("name already exists", Code.AlreadyExists),
+    );
+    render(<RoutesPage client={route} metricsClient={idleMetricsClient} modelClient={model} />);
+
+    await openCreateRoute(user);
+    const form = screen.getByRole("form", { name: "Create route" });
+    await user.type(screen.getByRole("textbox", { name: "Route name" }), "chat");
+    await user.click(screen.getByRole("button", { name: "Show Primary deployments options" }));
+    await user.click(await screen.findByRole("option", { name: "Gemma Ready" }));
+    const picker = screen.getByRole("combobox", { name: "Primary deployments" });
+    const tierTag = () =>
+      within(form).queryByRole("button", { name: "Required: Choose one to 32 deployments." });
+
+    expect(tierTag()).not.toBeInTheDocument();
+
+    // Emptying the tier is a change; the tag shows once the picker loses focus.
+    await user.click(screen.getByRole("button", { name: "Show Primary deployments options" }));
+    await user.click(await screen.findByRole("option", { name: "Gemma Ready" }));
+    expect(tierTag()).not.toBeInTheDocument();
+    picker.focus();
+    await user.tab();
+    await waitFor(() => expect(tierTag()).toBeVisible());
+    expect(picker).toHaveAttribute("aria-invalid", "true");
+
+    await user.click(screen.getByRole("button", { name: "Show Primary deployments options" }));
+    await user.click(await screen.findByRole("option", { name: "Gemma Ready" }));
+    expect(tierTag()).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Save route" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Save route" })).toHaveAccessibleDescription(
+        "Route creation was rejected: name already exists.",
+      ),
+    );
+    expect(form.querySelector('[data-slot="notice"]')).toBeNull();
+    expect(route.route.createRoute).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a tier's edits with it when tiers are reordered, so blur flags only edited tiers", async () => {
+    const user = setupUser();
+    const { model, route } = clients([], [deployment("deployment-a", "Gemma")]);
+    render(<RoutesPage client={route} metricsClient={idleMetricsClient} modelClient={model} />);
+
+    await openCreateRoute(user);
+    const form = screen.getByRole("form", { name: "Create route" });
+    // Primary is edited back to empty; the new fallback is never touched.
+    await user.click(screen.getByRole("button", { name: "Show Primary deployments options" }));
+    await user.click(await screen.findByRole("option", { name: "Gemma Ready" }));
+    await user.click(screen.getByRole("button", { name: "Show Primary deployments options" }));
+    await user.click(await screen.findByRole("option", { name: "Gemma Ready" }));
+    await user.click(screen.getByRole("button", { name: "Add fallback" }));
+    await user.click(screen.getByRole("button", { name: "Move Fallback 1 up" }));
+    const [untouched, edited] = within(form).getAllByRole("group", { name: /^(Primary|Fallback)/ });
+    const tag = (tier: HTMLElement) =>
+      within(tier).queryByRole("button", { name: "Required: Choose one to 32 deployments." });
+
+    within(untouched).getByRole("combobox").focus();
+    await user.tab();
+    expect(tag(untouched)).not.toBeInTheDocument();
+
+    within(edited).getByRole("combobox").focus();
+    await user.tab();
+    await waitFor(() => expect(tag(edited)).toBeVisible());
+    expect(tag(untouched)).not.toBeInTheDocument();
+  });
+
   it("rejects a deployment repeated in another group next to that group's picker", async () => {
     const user = setupUser();
     const { model, route } = clients(
@@ -1855,7 +2013,7 @@ describe("RoutesPage", () => {
     render(<RoutesPage client={route} metricsClient={idleMetricsClient} modelClient={model} />);
 
     await openCreateRoute(user);
-    await user.type(screen.getByRole("textbox", { name: "Name" }), "chat");
+    await user.type(screen.getByRole("textbox", { name: "Route name" }), "chat");
     await user.click(screen.getByRole("button", { name: "Show Primary deployments options" }));
     await user.click(await screen.findByRole("option", { name: "Gemma Ready" }));
     await user.click(screen.getByRole("button", { name: "Add fallback" }));
@@ -1878,7 +2036,7 @@ describe("RoutesPage", () => {
     render(<RoutesPage client={route} metricsClient={idleMetricsClient} modelClient={model} />);
 
     await openCreateRoute(user);
-    await user.type(screen.getByRole("textbox", { name: "Name" }), "chat");
+    await user.type(screen.getByRole("textbox", { name: "Route name" }), "chat");
     const picker = screen.getByRole("combobox", { name: "Primary deployments" });
     act(() => picker.focus());
     await user.keyboard("{Enter}");
@@ -1898,7 +2056,7 @@ describe("RoutesPage", () => {
     render(<RoutesPage client={route} metricsClient={idleMetricsClient} modelClient={model} />);
 
     await openCreateRoute(user);
-    await user.type(screen.getByRole("textbox", { name: "Name" }), "chat");
+    await user.type(screen.getByRole("textbox", { name: "Route name" }), "chat");
     await user.click(screen.getByRole("button", { name: "Add fallback" }));
     await user.click(screen.getByRole("button", { name: "Save route" }));
     const primary = screen.getByRole("combobox", { name: "Primary deployments" });
@@ -1927,7 +2085,7 @@ describe("RoutesPage", () => {
     render(<RoutesPage client={route} metricsClient={idleMetricsClient} modelClient={model} />);
 
     await openCreateRoute(user);
-    await user.type(screen.getByRole("textbox", { name: "Name" }), "chat");
+    await user.type(screen.getByRole("textbox", { name: "Route name" }), "chat");
     const pick = async (tier: string, option: string) => {
       await user.click(screen.getByRole("button", { name: `Show ${tier} deployments options` }));
       await user.click(await screen.findByRole("option", { name: `${option} Ready` }));
@@ -1988,7 +2146,7 @@ describe("RoutesPage", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(
-      "Route creation was rejected (InvalidArgument): Inference route declaration is invalid",
+      "Route creation was rejected: Inference route declaration is invalid.",
     );
     expect(screen.getByRole("form", { name: "Create route" })).toContainElement(alert);
     expect(screen.getAllByRole("alert")).toHaveLength(1);
@@ -2025,7 +2183,7 @@ describe("RoutesPage", () => {
     const router = renderIntegratedAt(["/routes"], route, model);
 
     await openCreateRoute(user);
-    await user.type(screen.getByRole("textbox", { name: "Name" }), " reconciled ");
+    await user.type(screen.getByRole("textbox", { name: "Route name" }), " reconciled ");
     await user.click(screen.getByRole("button", { name: "Show Primary deployments options" }));
     await user.click(await screen.findByRole("option", { name: "Local model Ready" }));
     await user.click(screen.getByRole("button", { name: "Save route" }));
@@ -2052,14 +2210,14 @@ describe("RoutesPage", () => {
     render(<RoutesPage client={route} metricsClient={idleMetricsClient} modelClient={model} />);
 
     await openCreateRoute(user);
-    await user.type(screen.getByRole("textbox", { name: "Name" }), "missing");
+    await user.type(screen.getByRole("textbox", { name: "Route name" }), "missing");
     await user.click(screen.getByRole("button", { name: "Show Primary deployments options" }));
     await user.click(await screen.findByRole("option", { name: "Local model Ready" }));
     await user.click(screen.getByRole("button", { name: "Save route" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Route creation outcome is uncertain (Unavailable): timed out",
+      "Route creation may not have completed: timed out. Check the routes list before retrying.",
     );
-    expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue("missing");
+    expect(screen.getByRole("textbox", { name: "Route name" })).toHaveValue("missing");
     expect(route.route.createRoute).toHaveBeenCalledOnce();
     expect(route.route.listRoutes).toHaveBeenCalledTimes(2);
   });
@@ -2086,9 +2244,9 @@ describe("RoutesPage", () => {
     await submitSingleMemberCreate(user, " reconciled ");
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Route creation outcome is uncertain (Unavailable): timed out",
+      "Route creation may not have completed: timed out. Check the routes list before retrying.",
     );
-    expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue(" reconciled ");
+    expect(screen.getByRole("textbox", { name: "Route name" })).toHaveValue(" reconciled ");
     expect(routeRowNames()).toEqual([]);
     expect(route.route.createRoute).toHaveBeenCalledOnce();
     expect(route.route.listRoutes).toHaveBeenCalledTimes(2);
@@ -2113,9 +2271,9 @@ describe("RoutesPage", () => {
     await submitSingleMemberCreate(user, " reconciled ");
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Route creation outcome is uncertain (Unavailable): timed out",
+      "Route creation may not have completed: timed out. Check the routes list before retrying.",
     );
-    expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue(" reconciled ");
+    expect(screen.getByRole("textbox", { name: "Route name" })).toHaveValue(" reconciled ");
     expect(routeRowNames()).toEqual([]);
     expect(route.route.createRoute).toHaveBeenCalledOnce();
     expect(route.route.listRoutes).toHaveBeenCalledTimes(2);
@@ -2134,10 +2292,10 @@ describe("RoutesPage", () => {
 
     await submitSingleMemberCreate(user, "reconciled");
 
-    expect(
-      await screen.findByText("Route creation outcome is uncertain (Unavailable): timed out"),
-    ).toHaveAttribute("role", "alert");
-    expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue("reconciled");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Route creation may not have completed: timed out. Check the routes list before retrying.",
+    );
+    expect(screen.getByRole("textbox", { name: "Route name" })).toHaveValue("reconciled");
     expect(routeRowNames()).toEqual([]);
     expect(route.route.createRoute).toHaveBeenCalledOnce();
     expect(route.route.listRoutes).toHaveBeenCalledTimes(2);
@@ -2154,9 +2312,9 @@ describe("RoutesPage", () => {
     await submitSingleMemberCreate(user, "duplicate");
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Route creation was rejected (AlreadyExists): name already exists",
+      "Route creation was rejected: name already exists.",
     );
-    expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue("duplicate");
+    expect(screen.getByRole("textbox", { name: "Route name" })).toHaveValue("duplicate");
     expect(routeRowNames()).toEqual([]);
     expect(route.route.createRoute).toHaveBeenCalledOnce();
     expect(route.route.listRoutes).toHaveBeenCalledOnce();
@@ -2173,7 +2331,7 @@ describe("RoutesPage", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Route creation response protocol error: missing created route.",
     );
-    expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue("malformed");
+    expect(screen.getByRole("textbox", { name: "Route name" })).toHaveValue("malformed");
     expect(routeRowNames()).toEqual([]);
     expect(route.route.createRoute).toHaveBeenCalledOnce();
     expect(route.route.listRoutes).toHaveBeenCalledOnce();

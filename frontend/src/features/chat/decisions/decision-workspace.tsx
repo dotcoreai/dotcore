@@ -8,7 +8,6 @@ import {
   AddQuestionButton,
   DecisionAskButton,
   DecisionExamplesPicker,
-  DecisionNotices,
   DecisionRunSummary,
 } from "@/features/chat/decisions/decision-controls";
 import {
@@ -52,7 +51,6 @@ export function DecisionWorkspace() {
         <DecisionRunSummary />
         <DecisionAskButton />
       </div>
-      <DecisionNotices />
       {draft.view === "form" ? (
         <DecisionFormEditor />
       ) : (

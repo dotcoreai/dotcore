@@ -117,7 +117,7 @@ describe("Preferences developer section", () => {
     });
   });
 
-  it("rejects a maximum above the cap and an empty field without saving", () => {
+  it("shows a range error only after leaving the edited field, then follows the typing", () => {
     writeDeveloperSettings(window.localStorage, {
       latencyEnabled: true,
       latencyMinMs: 0,
@@ -127,11 +127,26 @@ describe("Preferences developer section", () => {
 
     const maximum = screen.getByRole("spinbutton", { name: "Maximum delay (ms)" });
     fireEvent.change(maximum, { target: { value: "" } });
-    expect(screen.getByRole("alert")).toHaveTextContent("Enter whole milliseconds, 0 or more.");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(maximum).not.toHaveAttribute("aria-invalid");
 
     fireEvent.change(maximum, { target: { value: "30001" } });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
     fireEvent.blur(maximum);
     expect(screen.getByRole("alert")).toHaveTextContent("Maximum delay must be at most 30,000 ms.");
+    expect(screen.getByRole("button", { name: /^Too long:/ })).toBeVisible();
+    expect(maximum).toHaveAttribute("aria-invalid", "true");
     expect(readDeveloperSettings().latencyMaxMs).toBe(500);
+
+    // A shown error follows the typing: another invalid value changes it, a valid one clears it.
+    fireEvent.change(maximum, { target: { value: "" } });
+    expect(screen.getByRole("alert")).toHaveTextContent("Enter whole milliseconds, 0 or more.");
+    fireEvent.change(maximum, { target: { value: "800" } });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(readDeveloperSettings().latencyMaxMs).toBe(500);
+
+    fireEvent.blur(maximum);
+    expect(readDeveloperSettings().latencyMaxMs).toBe(800);
   });
 });

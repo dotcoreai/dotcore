@@ -14,6 +14,7 @@ import { InspectorSectionHeader } from "@/components/ui/inspector-section-header
 import { MemoryMetricRows } from "@/features/memory/memory-rows";
 import { pastTotalCapacity } from "@/features/memory/pool-spans";
 import { type MachineMemory, rowsFromSpans } from "@/features/memory/site-memory";
+import { ReadingsStoppedTag } from "@/features/metrics/card-panel";
 import { currentValue, fillFraction, peakValue } from "@/features/metrics/metric-current";
 import type { MetricGrid } from "@/features/metrics/metric-grid";
 import { dimensionNames, metricNames } from "@/features/metrics/metric-names";
@@ -178,7 +179,11 @@ function ResourcesSection({ memory, panel }: { memory: MachineMemory; panel: Met
 
   return (
     <section aria-labelledby="machine-resources-heading">
-      <InspectorSectionHeader headingId="machine-resources-heading" title="Resources" />
+      <InspectorSectionHeader
+        headingId="machine-resources-heading"
+        meta={panel.currentFailed ? <CurrentFailedTag /> : undefined}
+        title="Resources"
+      />
       <MetricRows className="mt-3">
         {ramRows.length ? (
           <MemoryMetricRows
@@ -222,7 +227,6 @@ function ResourcesSection({ memory, panel }: { memory: MachineMemory; panel: Met
           <Detail label="Memory" value={<UnavailableBadge />} />
         </DetailList>
       )}
-      <CurrentFailedStatus panel={panel} />
     </section>
   );
 }
@@ -461,13 +465,9 @@ function StorageSection({
   );
 }
 
-/** States that current readings stopped updating; the last ones read stay in view. */
-export function CurrentFailedStatus({ panel }: { panel: MetricPanel }) {
-  return panel.currentFailed ? (
-    <p className="mt-2 text-xs text-muted-foreground" role="status">
-      Current readings stopped updating; showing the last values read.
-    </p>
-  ) : null;
+/** The "Out of date" tag for current readings that stopped updating; the last ones stay in view. */
+export function CurrentFailedTag() {
+  return <ReadingsStoppedTag subject="Current" />;
 }
 
 /**

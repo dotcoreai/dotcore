@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 
+import { fieldError } from "@/lib/field-message";
+
 import {
   deploymentExposure,
   deriveRouteName,
@@ -47,28 +49,35 @@ describe("validateRouteName", () => {
   });
 
   it("requires a name", () => {
-    expect(validateRouteName("")).toBe("Route name is required for a Direct deployment.");
+    expect(validateRouteName("")).toEqual(
+      fieldError("Required", "Route name is required for a Direct deployment."),
+    );
   });
 
   it("rejects names outside the route pattern", () => {
-    const message =
-      "Route name must start with a letter and contain only lowercase letters, numbers, hyphens, and periods.";
-    expect(validateRouteName("1abc")).toBe(message);
-    expect(validateRouteName("Support")).toBe(message);
-    expect(validateRouteName(`a${"b".repeat(63)}`)).toBe(message);
-    expect(validateRouteName(".5model")).toBe(message);
-    expect(validateRouteName("mod_el")).toBe(message);
+    const message = fieldError(
+      "Invalid name",
+      "Route name must start with a letter and contain only lowercase letters, numbers, hyphens, and periods.",
+    );
+    expect(validateRouteName("1abc")).toEqual(message);
+    expect(validateRouteName("Support")).toEqual(message);
+    expect(validateRouteName(`a${"b".repeat(63)}`)).toEqual(message);
+    expect(validateRouteName(".5model")).toEqual(message);
+    expect(validateRouteName("mod_el")).toEqual(message);
   });
 
   it("names the colliding route", () => {
-    expect(validateRouteName("support", { existingRouteNames: ["support"] })).toBe(
-      'An inference route named "support" already exists.',
+    expect(validateRouteName("support", { existingRouteNames: ["support"] })).toEqual(
+      fieldError("Name taken", 'An inference route named "support" already exists.'),
     );
   });
 
   it("asks for a route name when none can be derived", () => {
-    expect(validateRouteName("", { following: true })).toBe(
-      "No valid route name can be derived from the deployment name. Enter a route name.",
+    expect(validateRouteName("", { following: true })).toEqual(
+      fieldError(
+        "No route name",
+        "No valid route name can be derived from the deployment name. Enter a route name.",
+      ),
     );
   });
 });
@@ -80,11 +89,14 @@ describe("deployment exposure values", () => {
     expect(deploymentExposure(values, "My Model")).toEqual({
       kind: { case: "direct", value: { routeName: "my-model" } },
     });
-    expect(validateDeploymentExposure(values, "My Model", ["my-model"])).toBe(
-      'An inference route named "my-model" already exists.',
+    expect(validateDeploymentExposure(values, "My Model", ["my-model"])).toEqual(
+      fieldError("Name taken", 'An inference route named "my-model" already exists.'),
     );
-    expect(validateDeploymentExposure(values, "日本語")).toBe(
-      "No valid route name can be derived from the deployment name. Enter a route name.",
+    expect(validateDeploymentExposure(values, "日本語")).toEqual(
+      fieldError(
+        "No route name",
+        "No valid route name can be derived from the deployment name. Enter a route name.",
+      ),
     );
   });
 
@@ -123,8 +135,11 @@ describe("routeBlockingMessage", () => {
   });
 
   it("explains a route that cannot be derived from a valid deployment name", () => {
-    expect(message({ deploymentName: "日本語" })).toBe(
-      "No valid route name can be derived from the deployment name. Enter a route name.",
+    expect(message({ deploymentName: "日本語" })).toEqual(
+      fieldError(
+        "No route name",
+        "No valid route name can be derived from the deployment name. Enter a route name.",
+      ),
     );
   });
 
@@ -133,8 +148,11 @@ describe("routeBlockingMessage", () => {
   });
 
   it("names both fixes for a taken route that follows the name", () => {
-    expect(message({ deploymentName: "Test Model", existingRouteNames: ["test-model"] })).toBe(
-      'An inference route named "test-model" already exists. Change the route or the deployment name.',
+    expect(message({ deploymentName: "Test Model", existingRouteNames: ["test-model"] })).toEqual(
+      fieldError(
+        "Name taken",
+        'An inference route named "test-model" already exists. Change the route or the deployment name.',
+      ),
     );
   });
 
@@ -145,12 +163,17 @@ describe("routeBlockingMessage", () => {
         routeName: "taken",
         existingRouteNames: ["taken"],
       }),
-    ).toBe('An inference route named "taken" already exists.');
+    ).toEqual(fieldError("Name taken", 'An inference route named "taken" already exists.'));
   });
 
   it("reports a backend conflict only while it matches the route", () => {
-    expect(message({ deploymentName: "Test Model", conflict: { routeName: "test-model" } })).toBe(
-      'An inference route named "test-model" already exists. Change the route or the deployment name.',
+    expect(
+      message({ deploymentName: "Test Model", conflict: { routeName: "test-model" } }),
+    ).toEqual(
+      fieldError(
+        "Name taken",
+        'An inference route named "test-model" already exists. Change the route or the deployment name.',
+      ),
     );
     expect(
       message({

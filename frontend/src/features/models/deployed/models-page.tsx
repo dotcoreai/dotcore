@@ -9,6 +9,7 @@ import { useDataTableView } from "@/components/data-table/use-data-table-view";
 import { DeployActionIcon } from "@/components/ui/action-icons";
 import { AddAction } from "@/components/ui/add-action";
 import { EmptyState } from "@/components/ui/empty-state";
+import { Notice } from "@/components/ui/notice";
 import {
   PageActions,
   PageHeader,
@@ -16,6 +17,7 @@ import {
   PageSectionHeading,
 } from "@/components/ui/page-header";
 import { ModelsSectionIcon } from "@/components/ui/section-icons";
+import { Status } from "@/components/ui/status";
 import { InferenceSection } from "@/features/metrics/inference/inference-section";
 import { useInferenceMetrics } from "@/features/metrics/inference/use-inference-metrics";
 import { MetricRangeControl } from "@/features/metrics/metric-range-control";
@@ -105,16 +107,12 @@ export function ModelsPage() {
 
         <InferenceSection metrics={metrics} />
 
-        {loadingFeedbackVisible && !pollingError ? (
-          <p className="text-sm text-muted-foreground" role="status">
-            Loading models…
-          </p>
-        ) : null}
+        {loadingFeedbackVisible && !pollingError ? <Status>Loading models…</Status> : null}
 
         {pollingError ? (
-          <p className="text-sm text-destructive" role="alert">
+          <Notice role="alert" tone="destructive">
             {pollingError}
-          </p>
+          </Notice>
         ) : null}
 
         {snapshot && !loadingFeedbackVisible ? (

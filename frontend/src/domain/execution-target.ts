@@ -31,7 +31,7 @@ export function executionTargetPresentation(
   return {
     connectionLabel,
     deployable: gate === undefined,
-    deploymentGate: gate,
+    deploymentGate: gate?.text,
     devicesLabel: target.acceleratorDeviceIds.length
       ? target.acceleratorDeviceIds.join(", ")
       : "None configured",
@@ -81,23 +81,28 @@ export function placedExecutionTargetName(
     : joinTargetName(nodeName, placement.executionTargetId);
 }
 
-export function configuredExecutionTargetOptionLabel(target: ConfiguredExecutionTarget): string {
-  const presentation = executionTargetPresentation(target);
-  const identity = executionTargetName(target);
-  if (presentation.deployable) return identity;
+/** A target as a pick-list option: its name, its platform, and why it can't deploy, if it can't. */
+export interface ExecutionTargetOption {
+  detail: string;
+  label: string;
+  /** A short tag and the full sentence, for a target that can't take deployments. */
+  reason?: { tag: string; text: string };
+}
 
-  // The reason follows the identity, so it survives when a narrow control truncates the label.
-  return [
-    identity,
-    presentation.deploymentGate,
-    target.platformLabel || "Unknown platform",
-    presentation.devicesLabel,
-    presentation.workloadLabel,
-    presentation.connectionLabel,
-    `Runtime ${presentation.runtimeLabel.toLocaleLowerCase()}`,
-  ]
-    .filter(Boolean)
-    .join(" — ");
+export function configuredExecutionTargetOption(
+  target: ConfiguredExecutionTarget,
+): ExecutionTargetOption {
+  const runtime = target.availability?.runtimeAvailability?.availability;
+  const gate = deploymentGate(target.availability?.connectionState, runtime?.case);
+  const { runtimeDetail } = executionTargetPresentation(target);
+
+  return {
+    detail: target.platformLabel || "Unknown platform",
+    label: executionTargetName(target),
+    reason: gate
+      ? { tag: gate.tag, text: [gate.text, runtimeDetail].filter(Boolean).join(" ") }
+      : undefined,
+  };
 }
 
 /**
@@ -161,17 +166,23 @@ function joinTargetName(nodeName: string, targetName: string): string {
   return `${nodeName} / ${targetName}`;
 }
 
+/** Why a target can't take deployments, as a short tag and a sentence; undefined when it can. */
 function deploymentGate(
   connectionState: NodeObservationState | undefined,
   runtimeCase: "available" | "unavailable" | "unsupported" | undefined,
-): string | undefined {
+): { tag: string; text: string } | undefined {
   if (connectionState === undefined || connectionState === NodeObservationState.UNSPECIFIED)
-    return "Target availability has not been reported.";
-  if (connectionState === NodeObservationState.MISSING) return "Machine has not connected.";
-  if (connectionState === NodeObservationState.STALE) return "Machine observation is overdue.";
-  if (connectionState === NodeObservationState.DISCONNECTED) return "Machine is disconnected.";
-  if (runtimeCase === "unsupported") return "Runtime observation is unsupported.";
-  if (runtimeCase !== "available") return "Runtime is unavailable.";
+    return { tag: "Not reported", text: "Machine availability has not been reported." };
+  if (connectionState === NodeObservationState.MISSING)
+    return { tag: "Not connected", text: "Machine has not connected." };
+  if (connectionState === NodeObservationState.STALE)
+    return { tag: "Report overdue", text: "Machine observation is overdue." };
+  if (connectionState === NodeObservationState.DISCONNECTED)
+    return { tag: "Disconnected", text: "Machine is disconnected." };
+  if (runtimeCase === "unsupported")
+    return { tag: "Runtime unsupported", text: "Runtime observation is unsupported." };
+  if (runtimeCase !== "available")
+    return { tag: "Runtime unavailable", text: "Runtime is unavailable." };
   return undefined;
 }
 

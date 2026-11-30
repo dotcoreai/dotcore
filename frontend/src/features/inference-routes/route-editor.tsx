@@ -1,14 +1,17 @@
 import { ArrowDownIcon, ArrowUpIcon, PlusIcon, XIcon } from "lucide-react";
-import { type FormEvent, useRef } from "react";
+import { type FormEvent, useRef, useState } from "react";
 
+import { ActionButton } from "@/components/ui/action-button";
 import { Button } from "@/components/ui/button";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
-import { FieldError } from "@/components/ui/field-error";
+import { Field } from "@/components/ui/field";
+import { FieldMessageTag } from "@/components/ui/field-message";
 import { Input } from "@/components/ui/input";
-import { Notice } from "@/components/ui/notice";
 import { selectionForMemberCount, selectionLabel, tierLabel } from "@/domain/route-projection";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
-import { type FieldErrors, focusFirstInvalidField } from "@/lib/form-validation";
+import { useDirtyFields } from "@/hooks/use-dirty-fields";
+import type { FieldMessage } from "@/lib/field-message";
+import { type FieldErrors, focusFirstInvalidField, withFieldError } from "@/lib/form-validation";
 
 import {
   MAX_ROUTE_GROUPS,
@@ -20,10 +23,11 @@ import {
 
 /**
  * The one form that creates and edits a route: its name, the Primary tier, and any Fallback tiers.
- * The form validates the draft on submit, shows each error next to its field, focuses the first
- * invalid field, and calls `onSave` only for a valid draft. A server error from the last save
- * renders inside the form, next to the Save button. The route's enabled state is not part of the
- * form: new routes are created enabled, and the route details toggle it.
+ * A field shows its error as a tag after the operator edits it and leaves it, and rechecks it on
+ * every change while the tag shows. Saving checks every field, focuses the first invalid one, and
+ * calls `onSave` only for a valid draft. A server error from the last save shows on the Save
+ * button. The route's enabled state is not part of the form: new routes are created enabled, and
+ * the route details toggle it.
  */
 export function RouteEditor({
   deployments,
@@ -31,7 +35,6 @@ export function RouteEditor({
   errors,
   loading = false,
   onChange,
-  onClearError,
   onErrors,
   onSave,
   pending = false,
@@ -43,7 +46,6 @@ export function RouteEditor({
   errors: FieldErrors;
   loading?: boolean;
   onChange: (editor: RouteEditorState) => void;
-  onClearError: (field: string) => void;
   onErrors: (errors: FieldErrors) => void;
   onSave: () => void;
   pending?: boolean;
@@ -53,18 +55,54 @@ export function RouteEditor({
   const nameRef = useRef<HTMLInputElement>(null);
   const deploymentRefs = useRef<Map<string, HTMLInputElement | null>>(new Map());
   const loadingMessageVisible = useDelayedLoading(loading);
+  // Keyed by field name and by tier key, so a tier's edits move with it when tiers are reordered.
+  const dirty = useDirtyFields<string>(true);
+  const routeId = editor.route?.route?.inferenceRouteId;
+  const [shownRouteId, setShownRouteId] = useState(routeId);
+  if (shownRouteId !== routeId) {
+    setShownRouteId(routeId);
+    dirty.reset();
+  }
   const nameError = errors.get("name");
   const groupsError = errors.get("groups");
+
+  const validate = (draft: RouteEditorState) =>
+    validateRouteEditor(
+      draft,
+      takenNames,
+      (id) => deployments.find((option) => option.id === id)?.label ?? id,
+    );
+
+  // A change can fix or break other fields, such as a deployment moving between tiers, so every
+  // field that shows an error is checked again. `shown` names those fields in the draft's terms.
+  const recheckShown = (draft: RouteEditorState, shown: Iterable<string> = errors.keys()) => {
+    if (!errors.size) return;
+
+    const validation = validate(draft);
+    const next = new Map<string, FieldMessage>();
+    for (const field of shown) {
+      const message = validation.get(field);
+      if (message) next.set(field, message);
+    }
+    onErrors(next);
+  };
+
+  const checkOnBlur = (field: string, dirtyKey = field) => {
+    if (!dirty.isDirty(dirtyKey)) return;
+    onErrors(withFieldError(errors, field, validate(editor).get(field)));
+  };
+
+  const change = (dirtyKey: string, draft: RouteEditorState) => {
+    dirty.markDirty(dirtyKey);
+    onChange(draft);
+    recheckShown(draft);
+  };
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (pending) return;
 
-    const validation = validateRouteEditor(
-      editor,
-      takenNames,
-      (id) => deployments.find((option) => option.id === id)?.label ?? id,
-    );
+    const validation = validate(editor);
     onErrors(validation);
     if (validation.size) {
       focusFirstInvalidField(
@@ -77,7 +115,19 @@ export function RouteEditor({
     onSave();
   };
 
-  const updateGroups = (groups: RouteEditorGroup[]) => onChange({ ...editor, groups });
+  // Reordering, adding and removing tiers shift which field holds which error, so a shown tier
+  // error follows its tier to its new position, and goes with a removed one.
+  const updateGroups = (groups: RouteEditorGroup[]) => {
+    const draft = { ...editor, groups };
+    const shown = [...errors.keys()].flatMap((field) => {
+      const index = editor.groups.findIndex((_, current) => field === tierField(current));
+      if (index < 0) return [field];
+      const moved = groups.findIndex((group) => group.key === editor.groups[index].key);
+      return moved < 0 ? [] : [tierField(moved)];
+    });
+    onChange(draft);
+    recheckShown(draft, shown);
+  };
 
   return (
     <form
@@ -86,55 +136,52 @@ export function RouteEditor({
       noValidate
       onSubmit={submit}
     >
-      <div className="grid gap-1.5">
-        <label className="text-sm font-medium" htmlFor="route-name">
-          Name
-        </label>
-        <Input
-          aria-describedby={nameError ? "route-name-error" : undefined}
-          aria-invalid={nameError ? true : undefined}
-          autoComplete="off"
-          id="route-name"
-          onChange={(event) => {
-            onClearError("name");
-            onChange({ ...editor, name: event.target.value });
-          }}
-          ref={nameRef}
-          value={editor.name}
-        />
-        {nameError ? <FieldError id="route-name-error">{nameError}</FieldError> : null}
-      </div>
+      <Field
+        className="gap-1.5 text-sm font-medium"
+        controlId="route-name"
+        error={nameError}
+        label="Route name"
+      >
+        {(control) => (
+          <Input
+            {...control}
+            autoComplete="off"
+            onBlur={() => checkOnBlur("name")}
+            onChange={(event) => change("name", { ...editor, name: event.target.value })}
+            ref={nameRef}
+            value={editor.name}
+          />
+        )}
+      </Field>
       <div>
         {editor.groups.map((group, index) => (
           <RouteEditorTier
             deployments={deployments}
-            error={errors.get(`group-${index}-deployment`)}
+            error={errors.get(tierField(index))}
             group={group}
             groupCount={editor.groups.length}
             index={index}
             inputRef={(control) => {
-              deploymentRefs.current.set(`group-${index}-deployment`, control);
+              deploymentRefs.current.set(tierField(index), control);
             }}
             key={group.key}
             loading={loading || loadingMessageVisible}
             loadingMessageVisible={loadingMessageVisible}
-            onMembersChange={(deploymentIds) => {
-              onClearError(`group-${index}-deployment`);
-              updateGroups(
-                editor.groups.map((current, currentIndex) =>
+            onBlur={() => checkOnBlur(tierField(index), group.key)}
+            onMembersChange={(deploymentIds) =>
+              change(group.key, {
+                ...editor,
+                groups: editor.groups.map((current, currentIndex) =>
                   currentIndex === index ? { ...current, deploymentIds } : current,
                 ),
-              );
-            }}
+              })
+            }
             onMove={(offset) => updateGroups(moveGroup(editor.groups, index, offset))}
-            onRemove={() => {
-              onClearError("groups");
-              updateGroups(editor.groups.filter((_, current) => current !== index));
-            }}
+            onRemove={() => updateGroups(editor.groups.filter((_, current) => current !== index))}
           />
         ))}
       </div>
-      <div className="grid gap-1.5">
+      <div className="@container/field flex min-w-0 items-center gap-3">
         <Button
           className="w-fit"
           disabled={editor.groups.length >= MAX_ROUTE_GROUPS}
@@ -146,16 +193,17 @@ export function RouteEditor({
           <PlusIcon aria-hidden="true" data-icon="inline-start" />
           Add fallback
         </Button>
-        {groupsError ? <FieldError id="route-groups-error">{groupsError}</FieldError> : null}
+        {groupsError ? <FieldMessageTag id="route-groups-error" message={groupsError} /> : null}
       </div>
-      {serverError ? (
-        <Notice role="alert" tone="destructive">
-          {serverError}
-        </Notice>
-      ) : null}
-      <Button className="w-fit" disabled={pending} size="console" type="submit">
+      <ActionButton
+        className="w-fit"
+        disabled={pending}
+        error={pending ? undefined : serverError}
+        size="console"
+        type="submit"
+      >
         {pending ? "Saving…" : editor.route ? "Save" : "Save route"}
-      </Button>
+      </ActionButton>
     </form>
   );
 }
@@ -174,18 +222,20 @@ function RouteEditorTier({
   inputRef,
   loading,
   loadingMessageVisible,
+  onBlur,
   onMembersChange,
   onMove,
   onRemove,
 }: {
   deployments: readonly ComboboxOption[];
-  error?: string;
+  error?: FieldMessage;
   group: RouteEditorGroup;
   groupCount: number;
   index: number;
   inputRef: (control: HTMLInputElement | null) => void;
   loading: boolean;
   loadingMessageVisible: boolean;
+  onBlur: () => void;
   onMembersChange: (deploymentIds: string[]) => void;
   onMove: (offset: -1 | 1) => void;
   onRemove: () => void;
@@ -193,7 +243,6 @@ function RouteEditorTier({
   // Visible labels carry no numbers; controls still need a name that tells two fallbacks apart.
   const name = index === 0 ? "Primary" : `Fallback ${index}`;
   const headingId = `route-tier-${group.key}-heading`;
-  const errorId = `route-tier-${group.key}-error`;
   const memberCount = group.deploymentIds.length;
 
   return (
@@ -216,6 +265,14 @@ function RouteEditorTier({
               </>
             ) : null}
           </span>
+          {/* The tier's heading names its picker on screen, so the picker's message shows here,
+              in the room the heading leaves; its word truncates there instead of collapsing to
+              the icon. */}
+          {error ? (
+            <span className="ml-auto flex min-w-0 flex-1 justify-end">
+              <FieldMessageTag message={error} />
+            </span>
+          ) : null}
           <div className="flex gap-0.5 pointer-coarse:gap-2">
             <Button
               aria-label={`Move ${name} up`}
@@ -251,21 +308,20 @@ function RouteEditorTier({
         </div>
         <div className="grid gap-1.5 p-3">
           <Combobox
-            ariaInvalid={Boolean(error)}
             closeOnSelect
-            errorDescriptionId={error ? errorId : undefined}
             hideLabel
             inputRef={inputRef}
             label={`${name} deployments`}
             loading={loading}
             loadingMessageVisible={loadingMessageVisible}
+            message={error}
             multiple
+            onBlur={onBlur}
             onValueChange={onMembersChange}
             options={deployments}
             placeholder="Choose deployments"
             value={group.deploymentIds}
           />
-          {error ? <FieldError id={errorId}>{error}</FieldError> : null}
         </div>
       </div>
     </>
@@ -279,4 +335,9 @@ function moveGroup(groups: RouteEditorGroup[], index: number, offset: -1 | 1): R
   const moved = [...groups];
   [moved[index], moved[next]] = [moved[next], moved[index]];
   return moved;
+}
+
+// The validation field of the tier at `index`, which names its deployment picker.
+function tierField(index: number): string {
+  return `group-${index}-deployment`;
 }

@@ -355,9 +355,27 @@ describe("ModelCatalogPage deploy", () => {
     await user.click(within(dialog).getByRole("button", { name: "Deploy" }));
 
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
-      "Deploy outcome is uncertain (Unavailable): transport interrupted. Check Running on the Models page and service logs before retrying.",
+      "Deploy may not have completed: transport interrupted. Check Running on the Models page and service logs before retrying.",
     );
+    // The inspector behind the dialog doesn't repeat the dialog's error.
+    const copies = screen.queryAllByText(/Deploy may not have completed/);
+    expect(copies.length).toBeGreaterThan(0);
+    expect(copies.every((copy) => dialog.contains(copy))).toBe(true);
     expect(currentLocation(router)).toBe("/models/catalog?panel=model-catalog%2Fcatalog%3Amodel-1");
+  });
+
+  it("states a failed read in a notice where the catalog goes", async () => {
+    const failed = Promise.reject(new ConnectError("backend down", Code.Unavailable));
+    failed.catch(() => undefined);
+    renderModelsSection({ initialEntry: "/models/catalog", modelsResponse: failed });
+
+    const notice = await screen.findByRole("alert");
+    expect(notice).toHaveAttribute("data-slot", "notice");
+    expect(notice).toHaveTextContent(
+      "The catalog or model service is unavailable. Check that the backend is running and try again.",
+    );
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.queryByText("No models are available to deploy.")).not.toBeInTheDocument();
   });
 
   it("shows the service's reason when it rejects the total context", async () => {
@@ -394,7 +412,7 @@ describe("ModelCatalogPage deploy", () => {
     await user.click(within(dialog).getByRole("button", { name: "Deploy" }));
 
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
-      `Deploy was rejected (InvalidArgument): ${reason}. Check the request and service logs.`,
+      `Deploy was rejected: ${reason}.`,
     );
     const submitted = vi.mocked(client.model.createLocalModelDeployment!).mock.calls[0]?.[0]
       .configuration?.engineParameterValues?.values;
@@ -546,7 +564,11 @@ describe("ModelCatalogPage deploy", () => {
         ).toHaveAccessibleDescription(takenLocal),
       );
       expect(within(dialog).getByText("Step 3 of 3 — Review & deploy")).toBeVisible();
-      expect(within(dialog).getByRole("button", { name: "Deploy" })).toBeDisabled();
+      // Deploy stays enabled and stops on the route field.
+      await user.click(within(dialog).getByRole("button", { name: "Deploy" }));
+      await waitFor(() =>
+        expect(within(dialog).getByRole("textbox", { name: "Route name" })).toHaveFocus(),
+      );
     });
 
     it("uses a message without a route name when the backend message has none", async () => {
@@ -568,7 +590,10 @@ describe("ModelCatalogPage deploy", () => {
       const { dialog, user } = await openLocalDialog(conflict);
       await user.click(within(dialog).getByRole("button", { name: "Deploy" }));
       await waitFor(() =>
-        expect(within(dialog).getByRole("button", { name: "Deploy" })).toBeDisabled(),
+        expect(within(dialog).getByRole("textbox", { name: "Route name" })).toHaveAttribute(
+          "aria-invalid",
+          "true",
+        ),
       );
       await user.click(within(dialog).getByRole("checkbox", { name: "Advanced" }));
       await user.click(within(dialog).getByRole("radio", { name: "Hidden" }));
@@ -586,14 +611,16 @@ describe("ModelCatalogPage deploy", () => {
           takenUpstream,
         ),
       );
-      expect(within(dialog).getByRole("button", { name: "Deploy" })).toBeDisabled();
+      // Deploy stays enabled and stops on the route field.
+      await user.click(within(dialog).getByRole("button", { name: "Deploy" }));
+      await waitFor(() => expect(within(dialog).getByLabelText("Route name")).toHaveFocus());
     });
 
     it("drops the upstream conflict once the deployment is hidden", async () => {
       const { dialog, user } = await openUpstreamDialog(upstreamConflict);
       await user.click(within(dialog).getByRole("button", { name: "Deploy" }));
       await waitFor(() =>
-        expect(within(dialog).getByRole("button", { name: "Deploy" })).toBeDisabled(),
+        expect(within(dialog).getByLabelText("Route name")).toHaveAttribute("aria-invalid", "true"),
       );
       await user.click(within(dialog).getByRole("checkbox", { name: "Advanced" }));
       await user.click(within(dialog).getByRole("radio", { name: "Hidden" }));

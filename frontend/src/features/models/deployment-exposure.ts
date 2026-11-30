@@ -1,5 +1,6 @@
 import { validateDeploymentName } from "@/domain/deployment-name";
 import type { ModelDeploymentExposure } from "@/gen/dotcore/model/v1/service_pb";
+import { fieldError, type FieldMessage } from "@/lib/field-message";
 
 /** Exposure form state. An undefined `routeName` follows the deployment name; a string is custom. */
 export interface DeploymentExposureValues {
@@ -47,7 +48,7 @@ export function validateDeploymentExposure(
   values: DeploymentExposureValues,
   deploymentName: string,
   existingRouteNames: Iterable<string> = [],
-): string | undefined {
+): FieldMessage | undefined {
   if (values.exposure !== "direct") return undefined;
 
   return validateRouteName(effectiveRouteName(values, deploymentName), {
@@ -90,16 +91,22 @@ export function validateRouteName(
     following = false,
     existingRouteNames = [],
   }: { following?: boolean; existingRouteNames?: Iterable<string> } = {},
-): string | undefined {
+): FieldMessage | undefined {
   if (!ROUTE_NAME_PATTERN.test(routeName) && following) {
-    return "No valid route name can be derived from the deployment name. Enter a route name.";
+    return fieldError(
+      "No route name",
+      "No valid route name can be derived from the deployment name. Enter a route name.",
+    );
   }
-  if (!routeName) return "Route name is required for a Direct deployment.";
+  if (!routeName) return fieldError("Required", "Route name is required for a Direct deployment.");
   if (!ROUTE_NAME_PATTERN.test(routeName)) {
-    return "Route name must start with a letter and contain only lowercase letters, numbers, hyphens, and periods.";
+    return fieldError(
+      "Invalid name",
+      "Route name must start with a letter and contain only lowercase letters, numbers, hyphens, and periods.",
+    );
   }
   if (routeNameCollides(routeName, existingRouteNames)) {
-    return routeNameTakenMessage(routeName);
+    return fieldError("Name taken", routeNameTakenMessage(routeName));
   }
   return undefined;
 }
@@ -147,7 +154,7 @@ export function routeBlockingMessage({
   deploymentName: string;
   existingRouteNames: Iterable<string>;
   values: DeploymentExposureValues;
-}): string | undefined {
+}): FieldMessage | undefined {
   if (values.exposure !== "direct") return undefined;
 
   const following = values.routeName === undefined;
@@ -159,7 +166,11 @@ export function routeBlockingMessage({
     (routeNameCollides(routeName, existingRouteNames)
       ? routeNameTakenMessage(routeName)
       : undefined);
-  if (taken) return following ? `${taken} Change the route or the deployment name.` : taken;
+  if (taken)
+    return fieldError(
+      "Name taken",
+      following ? `${taken} Change the route or the deployment name.` : taken,
+    );
 
   // A custom route's format error waits for its blur or Deploy, but a derived one has no field to
   // blur.

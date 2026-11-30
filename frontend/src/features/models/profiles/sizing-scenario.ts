@@ -4,6 +4,7 @@ import {
   type SizingScenarioSchema,
   SizingScenarioUnsupportedReason,
 } from "@/gen/dotcore/model/v1/service_pb";
+import { fieldError, type FieldMessage } from "@/lib/field-message";
 import { formatCompactCount } from "@/lib/format";
 import { parseSafeInteger } from "@/lib/safe-integer";
 import { panelParameter } from "@/panels/panel-stack";
@@ -154,26 +155,24 @@ export type ScenarioInput = "parallel" | "perRequest" | "total";
 /**
  * Why the scenario inputs are invalid, by input. The context per request is a whole number of
  * tokens; the parallel requests are empty or a whole number of at least one; the total context is
- * empty or a whole number of tokens at least the context per request. Each profile checks the
- * values against its own engine's ranges.
+ * empty or a whole number of tokens; a total below the context per request is no error, since sizing
+ * raises it to fit. Each profile checks the values against its own engine's ranges.
  */
 export function scenarioInputErrors(
   inputs: Record<ScenarioInput, string>,
-): Partial<Record<ScenarioInput, string>> {
+): Partial<Record<ScenarioInput, FieldMessage>> {
   const perRequest = scenarioNumber(inputs.perRequest.trim());
   const parallelInput = inputs.parallel.trim();
   const parallel = scenarioNumber(parallelInput);
   const totalInput = inputs.total.trim();
   const total = scenarioNumber(totalInput);
-  const errors: Partial<Record<ScenarioInput, string>> = {};
+  const errors: Partial<Record<ScenarioInput, FieldMessage>> = {};
   if (perRequest === undefined)
-    errors.perRequest = "Context per request must be a whole number of tokens.";
-  else if (total !== undefined && perRequest > total)
-    errors.perRequest = "Context per request must be at most the total context.";
+    errors.perRequest = notWhole("Context per request must be a whole number of tokens.");
   if (parallelInput && !parallel)
-    errors.parallel = "Parallel requests must be a whole number of at least 1.";
+    errors.parallel = notWhole("Parallel requests must be a whole number of at least 1.");
   if (totalInput && total === undefined)
-    errors.total = "Total context must be a whole number of tokens.";
+    errors.total = notWhole("Total context must be a whole number of tokens.");
   return errors;
 }
 
@@ -212,4 +211,8 @@ const memoryBasisKey = "mem";
 // A scenario value travels as a 64-bit integer; the console holds the ones a number holds exactly.
 function scenarioNumber(value: string): number | undefined {
   return parseSafeInteger(value);
+}
+
+function notWhole(text: string): FieldMessage {
+  return fieldError("Not whole", text);
 }

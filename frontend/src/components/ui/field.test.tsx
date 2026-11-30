@@ -1,14 +1,15 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import { Field, FieldMessagesInLabelRow } from "@/components/ui/field";
+import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { fieldError, type FieldMessage } from "@/lib/field-message";
 import { setTiming, timing } from "@/lib/timing";
 import { setupUser } from "@/test/user";
 
 const help = "Requests generated at once; more wait in a queue.";
 
-function ParallelRequestsField({ error }: { error?: string }) {
+function ParallelRequestsField({ error }: { error?: FieldMessage }) {
   return (
     <>
       <Field controlId="parallel" error={error} help={help} label="Parallel requests">
@@ -39,7 +40,7 @@ describe("Field", () => {
   });
 
   it("describes an invalid control with its help, then its error", () => {
-    render(<ParallelRequestsField error="Enter a whole number." />);
+    render(<ParallelRequestsField error={fieldError("Not whole", "Enter a whole number.")} />);
 
     const input = screen.getByRole("textbox", { name: "Parallel requests" });
     expect(input).toHaveAttribute("aria-invalid", "true");
@@ -145,16 +146,16 @@ describe("Field", () => {
     await waitFor(() => expect(helpPopover()).toBeNull());
   });
 
-  describe("in the label row", () => {
+  describe("messages", () => {
     const overcommitted = {
       tag: "Requests may fail",
       text: "Total context is below what all requests need.",
       tone: "warning" as const,
     };
 
-    function LabelRowField({ error }: { error?: string }) {
+    function LabelRowField({ error }: { error?: FieldMessage }) {
       return (
-        <FieldMessagesInLabelRow>
+        <>
           <Field
             controlId="total"
             error={error}
@@ -166,7 +167,7 @@ describe("Field", () => {
             {(control) => <Input {...control} />}
           </Field>
           <button type="button">Elsewhere</button>
-        </FieldMessagesInLabelRow>
+        </>
       );
     }
 
@@ -189,7 +190,7 @@ describe("Field", () => {
 
     it("shows an error in place of the warning, opening its sentence while the control has focus", async () => {
       const user = setupUser();
-      render(<LabelRowField error="Total context is required." />);
+      render(<LabelRowField error={fieldError("Required", "Total context is required.")} />);
 
       const input = screen.getByRole("textbox", { name: "Total context" });
       expect(input).toHaveAttribute("aria-invalid", "true");
@@ -203,6 +204,42 @@ describe("Field", () => {
 
       await user.click(screen.getByRole("button", { name: "Elsewhere" }));
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    });
+
+    it("shows the error's own tag in the label row and nothing under the control", () => {
+      const { container } = render(
+        <LabelRowField error={fieldError("Out of range", "Total context must be 8k or more.")} />,
+      );
+
+      const tag = screen.getByRole("button", {
+        name: "Out of range: Total context must be 8k or more.",
+      });
+      expect(tag).toHaveTextContent("Out of range");
+      expect(
+        screen.getByText("Total context", { selector: "label" }).parentElement,
+      ).toContainElement(tag);
+      expect(container.querySelector("[data-slot=field]")?.children).toHaveLength(2);
+      expect(container.querySelector("[data-slot=field]")?.lastElementChild).toContainElement(
+        screen.getByRole("textbox", { name: "Total context" }),
+      );
+    });
+
+    it("shows a note in a muted tag that never opens on focus", async () => {
+      const user = setupUser();
+      render(
+        <Field
+          controlId="total"
+          label="Total context"
+          message={{ tag: "8k unused", text: "The engine can't use it.", tone: "note" }}
+        >
+          {(control) => <Input {...control} />}
+        </Field>,
+      );
+
+      const tag = screen.getByRole("button", { name: "8k unused: The engine can't use it." });
+      expect(tag).toHaveClass("text-muted-foreground");
+      await user.click(screen.getByRole("textbox", { name: "Total context" }));
+      expect(screen.queryByRole("dialog")).toBeNull();
     });
   });
 });

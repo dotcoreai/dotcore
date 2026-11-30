@@ -1,4 +1,3 @@
-import type { FieldMessage } from "@/components/ui/field-message-model";
 import {
   type ContextBound,
   ContextBoundReason,
@@ -6,6 +5,7 @@ import {
   type LaunchRejection,
   LaunchRejectionReason,
 } from "@/gen/dotcore/model/v1/service_pb";
+import { fieldError, type FieldMessage } from "@/lib/field-message";
 import { formatCompactCount, formatExactTokens, formatQuantity } from "@/lib/format";
 
 /**
@@ -120,33 +120,32 @@ export function launchRejectionMessage(
     unit === "tokens" ? formatExactTokens(value) : formatQuantity(value, unit);
   const value = size(rejection.value);
   const limit = size(rejection.limit);
-  const error = (tag: string, text: string): FieldMessage => ({ tag, text, tone: "error" });
   switch (rejection.reason) {
     case LaunchRejectionReason.ABOVE_MODEL_MAXIMUM:
-      return error(
+      return fieldError(
         "Above model maximum",
         `${label} (${value}) is above the model maximum (${limit}). Lower it to ${limit} or less.`,
       );
     case LaunchRejectionReason.ABOVE_TOTAL_CONTEXT:
-      return error(
+      return fieldError(
         "Above total context",
         `${label} (${value}) is more than one request can take from the total context (${limit}). Lower it to ${limit} or less, or raise the total context.`,
       );
     case LaunchRejectionReason.ABOVE_DERIVED_TOTAL:
-      return error(
+      return fieldError(
         "Too large",
         `${label} (${value}) is above ${limit}, the most the engine accepts with these values. Lower it to ${limit} or less.`,
       );
     case LaunchRejectionReason.NOT_STEP_MULTIPLE: {
       const lower = Math.floor(rejection.value / rejection.limit) * rejection.limit;
       const choices = [lower, lower + rejection.limit].filter((choice) => choice > 0).map(size);
-      return error(
+      return fieldError(
         `Not a multiple of ${limit}`,
         `${label} (${value}) must be a multiple of ${limit} at this size. Use ${choices.join(" or ")}.`,
       );
     }
     case LaunchRejectionReason.UNSPECIFIED:
-      return error("Can't launch", `${label} (${value}) can't launch with these values.`);
+      return fieldError("Can't launch", `${label} (${value}) can't launch with these values.`);
   }
 }
 

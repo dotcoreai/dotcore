@@ -170,7 +170,9 @@ describe("ModelCatalogPage Runs on", () => {
     );
 
     expect(
-      await screen.findByText("Runs on isn't applied: this site has no model execution target."),
+      await screen.findByText(
+        / · Runs on isn't applied: this site has no model execution target\.$/,
+      ),
     ).toBeVisible();
     expect(modelRows()).toEqual(["Alpha 7B", "Bare"]);
     expect(screen.queryByRole("button", { name: /^Runs on filter/ })).not.toBeInTheDocument();
@@ -224,7 +226,7 @@ describe("ModelCatalogPage Runs on", () => {
     );
 
     expect(
-      await screen.findByText("Runs on isn't available: the compatibility read failed."),
+      await screen.findByText(/ · Runs on isn't available: the compatibility read failed\.$/),
     ).toBeVisible();
     expect(modelRows()).toEqual(["Alpha 7B", "Bare"]);
   });

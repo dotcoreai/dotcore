@@ -5,6 +5,7 @@ import { Field } from "@/components/ui/field";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { integerBounds } from "@/domain/parameter-view";
 import type { SpeculativeOption } from "@/features/models/profiles/model-row";
+import type { FieldMessage } from "@/lib/field-message";
 
 import { type SpeculativeChoice, speculativeEnabledMinimum } from "./speculative-choice";
 
@@ -14,7 +15,7 @@ interface SpeculativeDecodingFieldProps {
   /** What speculative decoding does and costs, from the catalog. */
   description?: string;
   disabled: boolean;
-  error?: string;
+  error?: FieldMessage;
   onCountBlur: () => void;
   onCountChange: (count: string) => void;
   onMethodChange: (optionId: string) => void;

@@ -2,7 +2,7 @@ import { create } from "@bufbuild/protobuf";
 import { describe, expect, it } from "vitest";
 
 import {
-  configuredExecutionTargetOptionLabel,
+  configuredExecutionTargetOption,
   defaultExecutionTarget,
   executionTargetName,
   executionTargetPresentation,
@@ -65,9 +65,11 @@ describe("execution target presentation", () => {
       runtimeLabel: "Available",
       workloadLabel: "Model",
     });
-    expect(configuredExecutionTargetOptionLabel(configured)).toBe(
-      "Node A / 2× NVIDIA GeForce RTX 5090",
-    );
+    expect(configuredExecutionTargetOption(configured)).toEqual({
+      detail: "linux/amd64",
+      label: "Node A / 2× NVIDIA GeForce RTX 5090",
+      reason: undefined,
+    });
   });
 
   it("permits a connected worker model target with an available runtime", () => {
@@ -82,17 +84,24 @@ describe("execution target presentation", () => {
       runtimeLabel: "Available",
       workloadLabel: "Model",
     });
-    expect(configuredExecutionTargetOptionLabel(configured)).toBe(
-      "Node A / 2× NVIDIA GeForce RTX 5090",
-    );
+    expect(configuredExecutionTargetOption(configured)).toEqual({
+      detail: "linux/amd64",
+      label: "Node A / 2× NVIDIA GeForce RTX 5090",
+      reason: undefined,
+    });
   });
 
-  it("labels a gated worker target with its deployment gate right after its identity", () => {
-    const gated = target(NodeObservationState.DISCONNECTED, "available");
-
-    expect(configuredExecutionTargetOptionLabel(gated)).toBe(
-      "Node A / 2× NVIDIA GeForce RTX 5090 — Machine is disconnected. — linux/amd64 — GPU-1, GPU-2 — Model — Disconnected — Runtime available",
-    );
+  it("gives a gated target's option a short reason tag and its sentence", () => {
+    expect(
+      configuredExecutionTargetOption(target(NodeObservationState.DISCONNECTED, "available")),
+    ).toEqual({
+      detail: "linux/amd64",
+      label: "Node A / 2× NVIDIA GeForce RTX 5090",
+      reason: { tag: "Disconnected", text: "Machine is disconnected." },
+    });
+    expect(
+      configuredExecutionTargetOption(target(NodeObservationState.CONNECTED, "unavailable")).reason,
+    ).toEqual({ tag: "Runtime unavailable", text: "Runtime is unavailable. unavailable message" });
   });
 
   it("names every target by its node and its own display name, without its ID", () => {
@@ -233,7 +242,7 @@ describe("execution target presentation", () => {
     expect(executionTargetPresentation(configured)).toEqual({
       connectionLabel: "Unknown",
       deployable: false,
-      deploymentGate: "Target availability has not been reported.",
+      deploymentGate: "Machine availability has not been reported.",
       devicesLabel: "None configured",
       runtimeDetail: undefined,
       runtimeLabel: "Unknown",

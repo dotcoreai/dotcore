@@ -1,15 +1,13 @@
-import { type RefObject, useEffect, useRef, useState } from "react";
+import { type RefObject, useRef, useState } from "react";
 
 import { Detail } from "@/components/ui/detail-list";
-import { Notice } from "@/components/ui/notice";
 import { validateDeploymentName } from "@/domain/deployment-name";
 import { UPSTREAM_MODEL_NAME } from "@/domain/upstream-presentation";
-import { AdvancedToggle } from "@/features/deployments/advanced-toggle";
+import { deployWizardShellProps } from "@/features/deployments/deploy-wizard-shell-props";
 import { DeploymentStepHeading } from "@/features/deployments/deployment-form-layout";
 import { DeploymentSummaryStep } from "@/features/deployments/deployment-summary-step";
 import { DeploymentWizardShell } from "@/features/deployments/deployment-wizard-shell";
-import { useAdvancedMode } from "@/features/deployments/use-advanced-mode";
-import { useWizardSteps } from "@/features/deployments/use-wizard-steps";
+import { useDeployWizard } from "@/features/deployments/use-deploy-wizard";
 import {
   deriveRouteName,
   effectiveRouteName,
@@ -20,12 +18,8 @@ import {
 import { DeploymentExposureFields } from "@/features/models/deployment-exposure-fields";
 import { type UpstreamModelTemplate } from "@/gen/dotcore/catalog/v1/upstream_model_template_pb";
 import { useDirtyFields } from "@/hooks/use-dirty-fields";
-import {
-  type FieldErrors,
-  focusFirstInvalidField,
-  toFieldErrors,
-  withFieldError,
-} from "@/lib/form-validation";
+import type { FieldMessage } from "@/lib/field-message";
+import { type FieldErrors, toFieldErrors, withFieldError } from "@/lib/form-validation";
 
 import { UpstreamEndpointFields } from "./upstream-endpoint-fields";
 import {
@@ -50,7 +44,8 @@ interface DeployDialogProps {
 
 /**
  * Deploys an upstream endpoint as a model deployment. Basic mode asks for the connection and the
- * deployment name; the Advanced checkbox adds the Direct / Hidden choice without discarding entered values.
+ * deployment name; the Advanced checkbox adds the Direct / Hidden choice without discarding entered
+ * values.
  */
 export function UpstreamDeployDialog({
   error,
@@ -66,12 +61,6 @@ export function UpstreamDeployDialog({
   const [nameFollowsModelId, setNameFollowsModelId] = useState(true);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>(new Map());
   const dirtyFields = useDirtyFields<UpstreamDeployField>(open);
-  const advancedMode = useAdvancedMode(open);
-  const { advanced } = advancedMode;
-  const steps = UPSTREAM_DEPLOY_STEPS;
-  const wizard = useWizardSteps(steps, UPSTREAM_DEPLOY_STEPS);
-  const step = wizard.current;
-  const pendingFocusRef = useRef<FieldErrors | undefined>(undefined);
   const nameRef = useRef<HTMLInputElement>(null);
   const baseUrlRef = useRef<HTMLInputElement>(null);
   const upstreamModelIdRef = useRef<HTMLInputElement>(null);
@@ -87,7 +76,7 @@ export function UpstreamDeployDialog({
     values,
   });
 
-  const setFieldError = (field: string, nextError: string | undefined) =>
+  const setFieldError = (field: string, nextError: FieldMessage | undefined) =>
     setFieldErrors((errors) => withFieldError(errors, field, nextError));
   const updateValues = (next: UpstreamFormValues) => {
     const upstreamChanged = next.upstreamModelId !== values.upstreamModelId;
@@ -110,7 +99,7 @@ export function UpstreamDeployDialog({
     if (next.routeName !== values.routeName) dirtyFields.markDirty("routeName");
     setFieldErrors((errors) => {
       const nextErrors = new Map(errors);
-      const updateExposedError = (field: string, nextError: string | undefined) => {
+      const updateExposedError = (field: string, nextError: FieldMessage | undefined) => {
         if (!nextErrors.has(field)) return;
         if (nextError) nextErrors.set(field, nextError);
         else nextErrors.delete(field);
@@ -150,7 +139,9 @@ export function UpstreamDeployDialog({
         const nameError = validateDeploymentName(deploymentName);
         // A route following an invalid name is explained by the name's own error.
         const routeError =
-          values.routeName === undefined && nameError ? undefined : validateRoute(values);
+          values.routeName === undefined && nameError
+            ? undefined
+            : (validateRoute(values) ?? routeBlocking);
         return toFieldErrors([
           ["name", nameError],
           ["routeName", routeError],
@@ -165,71 +156,31 @@ export function UpstreamDeployDialog({
       ["upstreamModelId", upstreamModelIdRef.current],
       ["routeName", routeNameRef.current],
     ]);
-  const exposeErrors = (errors: FieldErrors): boolean => {
-    setFieldErrors(errors);
-    if (!errors.size) return true;
-    focusFirstInvalidField(errors, fieldControls());
-    return false;
-  };
-  // Opens the step that owns the errors and focuses the first invalid field once it renders.
-  const revealErrors = (owner: UpstreamDeployStep, errors: FieldErrors) => {
-    setFieldErrors(errors);
-    pendingFocusRef.current = errors;
-    if (owner !== step) wizard.goTo(owner);
-  };
-  const submit = () => {
-    for (const owner of UPSTREAM_DEPLOY_STEPS) {
-      const errors = stepErrors(owner);
-      if (errors.size) {
-        revealErrors(owner, errors);
-        return;
-      }
-    }
-    if (!pending) onSubmit({ ...values, routeName });
-  };
-  const toggleAdvanced = (nextAdvanced: boolean) => advancedMode.toggle(nextAdvanced, steps.length);
-  const handleStepChange = (nextStep: string) => {
-    const forward = steps.indexOf(nextStep as UpstreamDeployStep) > steps.indexOf(step);
-    if (forward && !exposeErrors(stepErrors(step))) return;
-    wizard.goTo(nextStep as UpstreamDeployStep);
-  };
-  const handlePrimary = () => {
-    if (step === "Deploy") {
-      submit();
-      return;
-    }
-    if (exposeErrors(stepErrors(step))) wizard.goTo(steps[steps.indexOf(step) + 1]);
-  };
-
-  // Runs after the shell focuses a new step heading, so the invalid field keeps focus. An
-  // intermediate render can precede the step's, so the request stays until a field takes focus.
-  useEffect(() => {
-    const errors = pendingFocusRef.current;
-    if (errors && focusFirstInvalidField(errors, fieldControls())) {
-      pendingFocusRef.current = undefined;
-    }
+  const wizard = useDeployWizard<UpstreamDeployStep>({
+    advancedSteps: [],
+    errorsFor: stepErrors,
+    fieldControls,
+    hasFields: () => true,
+    onSubmit: () => {
+      if (wizard.revealFirstError() || pending) return;
+      onSubmit({ ...values, routeName });
+    },
+    open,
+    order: UPSTREAM_DEPLOY_STEPS,
+    setFieldErrors,
   });
+  const { advanced, step } = wizard;
 
   return (
     <DeploymentWizardShell
-      announcement={advancedMode.announcement}
-      currentStep={step}
-      footerStart={
-        <AdvancedToggle checked={advanced} disabled={pending} onChange={toggleAdvanced} />
-      }
+      {...deployWizardShellProps(wizard, { pending })}
       onOpenChange={onOpenChange}
-      onPrimary={handlePrimary}
-      onStepChange={handleStepChange}
       open={open}
       pending={pending}
-      primaryDisabled={step === "Deploy" && Boolean(routeBlocking)}
-      primaryLabel={step === "Deploy" ? (pending ? "Deploying…" : "Deploy") : "Next"}
       resourceColorKey={template.upstreamModelTemplateId}
       resourceName={UPSTREAM_MODEL_NAME}
-      steps={steps}
       submitError={step === "Deploy" ? error : undefined}
       title="Deploy model"
-      visitedSteps={wizard.visited}
     >
       {step === "Connection" ? (
         <UpstreamConnectionStep
@@ -315,8 +266,6 @@ function UpstreamConnectionStep({
   upstreamModelIdRef: RefObject<HTMLInputElement | null>;
   values: UpstreamFormValues;
 }) {
-  const insecureHttp = values.baseUrl.trim().toLowerCase().startsWith("http://");
-
   return (
     <div className="grid gap-4">
       <DeploymentStepHeading>Connection</DeploymentStepHeading>
@@ -328,11 +277,6 @@ function UpstreamConnectionStep({
         upstreamModelIdRef={upstreamModelIdRef}
         values={values}
       />
-      {insecureHttp ? (
-        <Notice role="status">
-          This endpoint uses unencrypted HTTP. Requests and credentials can be observed in transit.
-        </Notice>
-      ) : null}
     </div>
   );
 }

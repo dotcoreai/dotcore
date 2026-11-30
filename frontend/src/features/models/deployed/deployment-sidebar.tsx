@@ -2,6 +2,7 @@ import { type RefObject, useCallback, useEffect, useRef, useState } from "react"
 import { useLocation } from "react-router-dom";
 
 import { useClients } from "@/api/clients";
+import type { InspectorActionError } from "@/components/inspector-actions/inspector-actions";
 import { InspectorPlaceholder } from "@/components/ui/inspector-placeholder";
 import { localModelSnapshot, modelDeploymentPresentationName } from "@/domain/model-projection";
 import { placementMachine } from "@/domain/placement";
@@ -141,9 +142,12 @@ export function DeploymentSidebar({
     mutationError && isSameSelection(mutationError.selection, selection)
       ? mutationError
       : undefined;
-  const selectionError = selectionMutationError?.message;
-  const selectionTeardownError =
-    selectionMutationError?.action === "Teardown" ? selectionMutationError.message : undefined;
+  // A failed name save started from Edit, so it shows there.
+  const selectionError: InspectorActionError | undefined = selectionMutationError && {
+    action:
+      selectionMutationError.action === "Update metadata" ? "Edit" : selectionMutationError.action,
+    message: selectionMutationError.message,
+  };
 
   const routeViews = useWatchedRoutes()?.value?.routes ?? noRouteViews;
 
@@ -258,10 +262,12 @@ export function DeploymentSidebar({
       {selectedDeployment?.snapshot?.source.case === "upstream" && !editingDeployment ? (
         <UpstreamInspector
           deployment={selectedDeployment}
-          error={selectionError ?? upstreamError}
+          error={
+            selectionError ??
+            (upstreamError ? { action: "Edit", message: upstreamError } : undefined)
+          }
           initialRange={initialRange}
           metricsClient={metricsClient}
-          teardownError={selectionTeardownError}
           onBack={() => panelNavigation.back()}
           onEdit={() => {
             clearUpstreamError();
@@ -321,7 +327,6 @@ export function DeploymentSidebar({
             )}
             deployment={selectedDeployment}
             error={selectionError}
-            teardownError={selectionTeardownError}
             floatingLayer={
               viewingLogs && client.logs ? (
                 <DeploymentLogViewer

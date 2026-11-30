@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 import { Card } from "@/components/ui/card";
-import { FieldError } from "@/components/ui/field-error";
+import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { PageSectionHeading } from "@/components/ui/page-header";
 import { Switch } from "@/components/ui/switch";
@@ -9,6 +9,9 @@ import { PreferenceRow } from "@/features/preferences/preferences-page";
 import { useDeveloperSettings } from "@/hooks/use-developer-settings";
 import { getBrowserStorage } from "@/lib/browser-storage";
 import { MAX_LATENCY_MS, writeDeveloperSettings } from "@/lib/console-preferences";
+import { fieldError, type FieldMessage } from "@/lib/field-message";
+
+type LatencyKey = "max" | "min";
 
 /** Latency range applied when simulation is switched on with no range configured yet. */
 const SUGGESTED_RANGE = { latencyMinMs: 500, latencyMaxMs: 2_000 };
@@ -19,17 +22,34 @@ export function DeveloperSection() {
   // A field shows its typed draft only while that draft is not a stored value, so edits made in
   // another tab show through without an effect.
   const [draft, setDraft] = useState<{ min?: string; max?: string }>({});
+  // The delays whose error the operator has been shown: after a blur or Enter on an edit. A shown
+  // error follows the typing until it clears; an untouched or half-typed delay shows none.
+  const [revealed, setRevealed] = useState<ReadonlySet<LatencyKey>>(new Set());
   const minText = draft.min ?? String(settings.latencyMinMs);
   const maxText = draft.max ?? String(settings.latencyMaxMs);
-  const error = rangeError(minText, maxText);
+  const errors = rangeErrors(minText, maxText);
+  const error = errors.min ?? errors.max;
 
-  // Edits are validated as they are typed but stored on blur or Enter, so the setting never
-  // passes through half-typed values.
+  function edit(key: LatencyKey, text: string) {
+    const next = { ...draft, [key]: text };
+    const nextErrors = rangeErrors(next.min ?? minText, next.max ?? maxText);
+
+    setDraft(next);
+    setRevealed((current) => new Set([...current].filter((shown) => nextErrors[shown])));
+  }
+
+  // Edits are stored on blur or Enter, so the setting never passes through half-typed values.
   function commit() {
-    if (error || (draft.min === undefined && draft.max === undefined)) {
+    if (draft.min === undefined && draft.max === undefined) {
       return;
     }
 
+    if (error) {
+      setRevealed(new Set((["min", "max"] as const).filter((key) => errors[key])));
+      return;
+    }
+
+    setRevealed(new Set());
     setDraft({});
     writeDeveloperSettings(getBrowserStorage(), {
       latencyEnabled: settings.latencyEnabled,
@@ -66,81 +86,86 @@ export function DeveloperSection() {
         </PreferenceRow>
         <div className="flex flex-wrap gap-4">
           <LatencyField
-            describedBy={error ? "preferences-latency-error" : undefined}
-            invalid={Boolean(error)}
+            error={revealed.has("min") ? errors.min : undefined}
+            id="preferences-latency-min"
             label="Minimum delay (ms)"
-            onChange={(text) => setDraft((current) => ({ ...current, min: text }))}
+            onChange={(text) => edit("min", text)}
             onCommit={commit}
             value={minText}
           />
           <LatencyField
-            describedBy={error ? "preferences-latency-error" : undefined}
-            invalid={Boolean(error)}
+            error={revealed.has("max") ? errors.max : undefined}
+            id="preferences-latency-max"
             label="Maximum delay (ms)"
-            onChange={(text) => setDraft((current) => ({ ...current, max: text }))}
+            onChange={(text) => edit("max", text)}
             onCommit={commit}
             value={maxText}
           />
         </div>
-        {error ? <FieldError id="preferences-latency-error">{error}</FieldError> : null}
       </Card>
     </section>
   );
 }
 
 function LatencyField({
-  describedBy,
-  invalid,
+  error,
+  id,
   label,
   onChange,
   onCommit,
   value,
 }: {
-  describedBy?: string;
-  invalid: boolean;
+  error?: FieldMessage;
+  id: string;
   label: string;
   onChange: (text: string) => void;
   onCommit: () => void;
   value: string;
 }) {
   return (
-    <label className="flex w-44 flex-col gap-1.5 text-sm font-medium">
-      {label}
-      <Input
-        aria-describedby={describedBy}
-        aria-invalid={invalid || undefined}
-        inputMode="numeric"
-        min={0}
-        onBlur={onCommit}
-        onChange={(event) => onChange(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") onCommit();
-        }}
-        step={1}
-        type="number"
-        value={value}
-      />
-    </label>
+    <Field className="w-44 gap-1.5 text-sm font-medium" controlId={id} error={error} label={label}>
+      {(control) => (
+        <Input
+          {...control}
+          inputMode="numeric"
+          min={0}
+          onBlur={onCommit}
+          onChange={(event) => onChange(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") onCommit();
+          }}
+          step={1}
+          type="number"
+          value={value}
+        />
+      )}
+    </Field>
   );
 }
 
-function rangeError(minText: string, maxText: string): string | undefined {
+/** Why the range is invalid, on the delay that fixes it. */
+function rangeErrors(minText: string, maxText: string): { max?: FieldMessage; min?: FieldMessage } {
   const min = parseMs(minText);
   const max = parseMs(maxText);
+  const notWhole = fieldError("Not whole", "Enter whole milliseconds, 0 or more.");
 
-  if (min === undefined || max === undefined) {
-    return "Enter whole milliseconds, 0 or more.";
-  }
+  if (min === undefined) return { min: notWhole };
+  if (max === undefined) return { max: notWhole };
 
   if (max > MAX_LATENCY_MS) {
-    return `Maximum delay must be at most ${MAX_LATENCY_MS.toLocaleString("en-US")} ms.`;
+    return {
+      max: fieldError(
+        "Too long",
+        `Maximum delay must be at most ${MAX_LATENCY_MS.toLocaleString("en-US")} ms.`,
+      ),
+    };
   }
 
   if (min > max) {
-    return "Minimum delay must not exceed the maximum.";
+    return { min: fieldError("Above maximum", "Minimum delay must not exceed the maximum.") };
   }
 
-  return undefined;
+  return {};
 }
 
 function parseMs(text: string): number | undefined {

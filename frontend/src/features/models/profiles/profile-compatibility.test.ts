@@ -576,7 +576,7 @@ describe("profile compatibility copy", () => {
     ).toBe("System memory is below this profile's minimum");
     expect(
       compatibilityAdvisoryText(LocalModelDeploymentAdvisory.HOST_KV_OFFLOAD_SHARES_MEMORY, sized),
-    ).toBe("KV cache offload adds no capacity on this target");
+    ).toBe("KV cache offload adds no capacity on this machine");
     expect(
       compatibilityAdvisoryText(LocalModelDeploymentAdvisory.UNSPECIFIED, sized),
     ).toBeUndefined();
@@ -604,7 +604,7 @@ describe("profile compatibility copy", () => {
         context,
       ),
     ).toEqual({
-      text: "KV cache offload adds no capacity on this target; System memory is below this profile's 7.5 GiB minimum",
+      text: "KV cache offload adds no capacity on this machine; System memory is below this profile's 7.5 GiB minimum",
       tone: "advisory",
     });
     expect(

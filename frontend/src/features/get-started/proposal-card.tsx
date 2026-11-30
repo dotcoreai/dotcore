@@ -4,6 +4,7 @@ import { ChevronRightIcon, Plus } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 
+import { ActionButton } from "@/components/ui/action-button";
 import { DeployActionIcon } from "@/components/ui/action-icons";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -115,21 +116,17 @@ export function ProposalCard({
         />
       ) : null}
       {proposal.app ? <AppItem app={proposal.app} machineName={machineName} /> : null}
-      {error ? (
-        <Notice className="mb-4" role="alert" tone="destructive">
-          {error}
-        </Notice>
-      ) : null}
       <div className="mt-0.5 flex justify-end gap-2 border-t border-border pt-4">
-        <Button
+        <ActionButton
           disabled={action === "unavailable" || pending}
+          error={error}
           onClick={onDeploy}
           size="console"
           type="button"
         >
           <DeployActionIcon aria-hidden="true" data-icon="inline-start" />
           {pending ? "Deploying…" : "Deploy"}
-        </Button>
+        </ActionButton>
       </div>
     </Card>
   );
@@ -192,7 +189,8 @@ function ModelItem({
           </span>
         )}
       </div>
-      <DetailList>
+      {/* Sets the width at which the overcommit tag collapses to its icon. */}
+      <DetailList className="@container/field">
         <Detail
           label="Machine"
           value={

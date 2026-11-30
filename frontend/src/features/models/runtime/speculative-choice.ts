@@ -6,6 +6,7 @@ import {
   speculativeTokenCountId,
 } from "@/features/models/profiles/model-row";
 import { type ModelOptionValues, ModelOptionValuesSchema } from "@/gen/dotcore/catalog/v1/model_pb";
+import { fieldError, type FieldMessage } from "@/lib/field-message";
 
 /**
  * The operator's speculative decoding choice in the deploy dialog: the option that drafts tokens,
@@ -100,14 +101,14 @@ export function speculativeMethodChoice(
 export function speculativeChoiceError(
   options: readonly SpeculativeOption[],
   choice: SpeculativeChoice,
-): string | undefined {
+): FieldMessage | undefined {
   const option = options.find((candidate) => candidate.optionId === choice.optionId);
   if (!option || choiceCount(option, choice) !== undefined) return undefined;
 
   const minimum = speculativeEnabledMinimum(option);
   const bounds =
     option.maximum === undefined ? `of ${minimum} or more` : `from ${minimum} to ${option.maximum}`;
-  return `Speculative token count must be an integer ${bounds} tokens.`;
+  return fieldError("Out of range", `Speculative token count must be an integer ${bounds} tokens.`);
 }
 
 /**

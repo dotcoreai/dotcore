@@ -1,7 +1,13 @@
 import { useRef, useState } from "react";
 
 import { validateDeploymentName } from "@/domain/deployment-name";
-import { executionTargetPresentation, placedExecutionTargetName } from "@/domain/execution-target";
+import { executionTargetKey, placedExecutionTargetName } from "@/domain/execution-target";
+import {
+  checkDeployMachine,
+  machineRequiredError,
+  machineUnavailableError,
+  machineUncheckedMessage,
+} from "@/features/deployments/deploy-machine";
 import { useDeployWizard } from "@/features/deployments/use-deploy-wizard";
 import {
   deploymentExposure,
@@ -16,6 +22,7 @@ import { ParameterVisibility } from "@/gen/dotcore/catalog/v1/parameter_pb";
 import type { ExactPlacement } from "@/gen/dotcore/deployment/v1/placement_pb";
 import { ExecutionTargetWorkloadKind } from "@/gen/dotcore/site/v1/service_pb";
 import { useDirtyFields } from "@/hooks/use-dirty-fields";
+import type { FieldMessage } from "@/lib/field-message";
 import { type FieldErrors, toFieldErrors, withFieldError } from "@/lib/form-validation";
 import { formatCount } from "@/lib/format";
 
@@ -71,12 +78,15 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
   const [context, setContext] = useState(() => scenarioContext(startScenario));
   const [name, setName] = useState(initialName ?? model.displayName);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>(new Map());
-  const [targetValidationPending, setTargetValidationPending] = useState(false);
+  // Whether Deploy is checking the machine against fresh site state.
+  const [checkingMachine, setCheckingMachine] = useState(false);
+  // Why the last Deploy stopped before reaching the opener, when no field explains it.
+  const [submitError, setSubmitError] = useState<string>();
   const nameRef = useRef<HTMLInputElement>(null);
   const routeNameRef = useRef<HTMLInputElement>(null);
   const profileRef = useRef<HTMLInputElement>(null);
   const executionTargetRef = useRef<HTMLElement>(null);
-  const setFieldError = (field: string, nextError: string | undefined) =>
+  const setFieldError = (field: string, nextError: FieldMessage | undefined) =>
     setFieldErrors((errors) => withFieldError(errors, field, nextError));
 
   const machine = useModelDeployMachine(
@@ -84,6 +94,17 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
     { dirtyFields, scenario: context.scenario, setFieldErrors },
   );
   const { configuration, placement, profile, profileId, selection } = machine;
+  // The machine Deploy found unavailable while the dialog placed it, until another lands in its
+  // place and the Machine field's error no longer applies.
+  const [replacedPlacement, setReplacedPlacement] = useState<string>();
+  if (
+    replacedPlacement !== undefined &&
+    placement &&
+    executionTargetKey(placement) !== replacedPlacement
+  ) {
+    setReplacedPlacement(undefined);
+    setFieldError("placement", undefined);
+  }
   const parameters = useModelDeployParameters({
     context,
     contextStart: machine.start,
@@ -160,10 +181,10 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
       : parameters.advancedParameters.includes(rejection.parameter)
         ? "Performance & memory"
         : "Context";
-  const rejectionError = (step: ModelDeployStep): [string, string | undefined] => [
+  const rejectionError = (step: ModelDeployStep): [string, FieldMessage | undefined] => [
     launchRejectionField,
     // Held while the next estimate loads: leaving a field restarts it, so Next would pass.
-    rejectionStep === step ? rejection?.message.text : undefined,
+    rejectionStep === step ? rejection?.message : undefined,
   ];
 
   const following = exposureValues.routeName === undefined;
@@ -173,7 +194,10 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
     existingRouteNames,
     values: exposureValues,
   });
-  const validateRoute = (values = exposureValues, deploymentName = name): string | undefined =>
+  const validateRoute = (
+    values = exposureValues,
+    deploymentName = name,
+  ): FieldMessage | undefined =>
     validateDeploymentExposure(values, deploymentName, existingRouteNames);
   // The launch the preview reads and the deploy submits; undefined while a value is invalid.
   const launch = (target: ExactPlacement | null): LocalDeploymentValues | undefined =>
@@ -193,17 +217,17 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
         }
       : undefined;
 
+  // The Machine field's error for a placement: the site's machines leaving nothing to choose, or
+  // none chosen while a profile is.
+  const placementError = (target: ExactPlacement | null): FieldMessage | undefined =>
+    machine.siteError ?? (!machine.profileError && !target ? machineRequiredError : undefined);
+
   const stepErrors = (activeStep: ModelDeployStep): FieldErrors => {
     switch (activeStep) {
       case "Model & machine":
         return toFieldErrors([
+          ["placement", placementError(placement)],
           ["profileId", machine.profileError],
-          [
-            "placement",
-            !machine.profileError && !placement && machine.deployableExecutionTargets.length
-              ? "Execution target is required."
-              : undefined,
-          ],
         ]);
       case "Capabilities":
         return toFieldErrors(modelOptions.errorsAt(ParameterVisibility.BASIC));
@@ -225,7 +249,7 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
       case "Review & deploy": {
         const nameError = validateDeploymentName(name);
         // A route following an invalid name is explained by the name's own error.
-        const routeError = following && nameError ? undefined : validateRoute();
+        const routeError = following && nameError ? undefined : (validateRoute() ?? routeBlocking);
         return toFieldErrors([
           ["name", nameError],
           ["routeName", routeError],
@@ -301,7 +325,7 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
   };
 
   const submit = async () => {
-    machine.setIneligibleTarget(undefined);
+    setSubmitError(undefined);
     if (wizard.revealFirstError()) return;
     // The latest command preview for these values was rejected, which the Command step shows.
     if (commandPreview.rejection) {
@@ -309,51 +333,58 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
       return;
     }
     setFieldErrors(new Map());
-    if (pending || !placement || !launch(placement)) return;
+    if (pending || !placement) return;
+    if (machine.launchValuesPending) {
+      setSubmitError("Launch values are still loading. Deploy again in a moment.");
+      return;
+    }
+    if (!launch(placement)) {
+      setSubmitError(launchNotReadyMessage);
+      return;
+    }
 
-    setTargetValidationPending(true);
+    setCheckingMachine(true);
     const selectedPlacement = placement;
-    const freshTargets = await machine.refreshExecutionTargets();
-    setTargetValidationPending(false);
-    const selectedTarget = freshTargets?.find(
-      (target) =>
-        target.workloadKind === ExecutionTargetWorkloadKind.MODEL &&
-        target.executionTargetId === selectedPlacement.executionTargetId &&
-        target.siteNodeId === selectedPlacement.siteNodeId,
+    const check = await checkDeployMachine(
+      machine.refreshExecutionTargets,
+      selectedPlacement,
+      ExecutionTargetWorkloadKind.MODEL,
     );
-    if (!selectedTarget || !executionTargetPresentation(selectedTarget).deployable) {
-      machine.setIneligibleTarget(
-        placedExecutionTargetName(selectedPlacement, machine.executionTargets),
+    setCheckingMachine(false);
+    if (check === "unchecked") {
+      setSubmitError(machineUncheckedMessage);
+      return;
+    }
+    if (check === "unavailable") {
+      // A chosen machine is chosen again; an automatic one gives way to the profile's remaining
+      // machines.
+      machine.setPickedPlacement(machine.pickedPlacement ? null : undefined);
+      if (!machine.pickedPlacement) setReplacedPlacement(executionTargetKey(selectedPlacement));
+      wizard.reveal(
+        "Model & machine",
+        new Map([
+          [
+            "placement",
+            machineUnavailableError(
+              placedExecutionTargetName(selectedPlacement, machine.executionTargets),
+            ),
+          ],
+        ]),
       );
-      // A chosen target is chosen again; an automatic one gives way to the profile's remaining
-      // targets. Either way on the Model & machine step.
-      if (machine.pickedPlacement) {
-        machine.setPickedPlacement(null);
-        setFieldError("placement", "Select an eligible execution target.");
-      } else machine.setPickedPlacement(undefined);
-      wizard.goTo("Model & machine");
       return;
     }
 
     const submitted = launch(selectedPlacement);
     if (submitted) onSubmit(submitted);
+    else setSubmitError(launchNotReadyMessage);
   };
-
-  const deploymentPrerequisiteUnavailable =
-    machine.targetsLoading ||
-    Boolean(machine.effectiveTargetsError) ||
-    machine.deployableExecutionTargets.length === 0;
 
   return {
     commandBlockedBy,
     commandPreview,
     context: contextStep,
+    checkingMachine,
     customArguments,
-    deployDisabled:
-      targetValidationPending ||
-      deploymentPrerequisiteUnavailable ||
-      machine.launchValuesPending ||
-      Boolean(routeBlocking),
     dirtyFields,
     executionTargetRef,
     exposureValues,
@@ -365,6 +396,7 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
     name,
     nameRef,
     parameters,
+    placementError,
     profileRef,
     // Settings a profile change resets.
     revealEngine,
@@ -374,6 +406,7 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
     setExposureValues,
     setFieldError,
     setName,
+    submitError,
     // What the summary lists beside the context and the changed parameters: the advanced options
     // that differ from the profile's, and the custom arguments.
     summaryCustomizations: [
@@ -386,3 +419,7 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
     wizard,
   };
 }
+
+// Deploy found a setting the launch needs without a usable value, with no field showing why.
+const launchNotReadyMessage =
+  "Some launch settings have no usable value. Review each step, then deploy again.";

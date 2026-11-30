@@ -1,3 +1,4 @@
+import { fieldError, type FieldMessage } from "@/lib/field-message";
 import { formatQuantity } from "@/lib/format";
 
 /** One typed parameter as the shared form and details render it, independent of its owner. */
@@ -96,35 +97,44 @@ export function omitsParameterValue(view: ParameterView, input: string): boolean
 }
 
 /** Why an input is not a valid value for its parameter, or `undefined` when it is. */
-export function parameterInputError(view: ParameterView, input: string): string | undefined {
+export function parameterInputError(view: ParameterView, input: string): FieldMessage | undefined {
   if (omitsParameterValue(view, input)) return undefined;
   if (parameterInputValue(view, input) !== undefined) return undefined;
 
   switch (view.type.kind) {
     case "boolean":
-      return `${view.label} must be enabled or disabled.`;
+      return fieldError("Required", `${view.label} must be enabled or disabled.`);
     case "stringEnum":
-      return `Select a ${view.label.toLocaleLowerCase()}.`;
+      return fieldError("Required", `Select a ${view.label.toLocaleLowerCase()}.`);
     case "text":
     case "secret": {
       const forbidden = textValueError(view.label, input);
-      if (forbidden) return forbidden;
+      if (forbidden) return fieldError("Invalid characters", forbidden);
       if (view.type.kind === "text" && view.type.format === "email" && !isEmail(input))
-        return `${view.label} must be an email address, such as name@example.com.`;
-      return `${view.label} must be ${lengthBounds(view.type) ?? "valid"}.`;
+        return fieldError(
+          "Not an email",
+          `${view.label} must be an email address, such as name@example.com.`,
+        );
+      return fieldError(
+        input ? "Wrong length" : "Required",
+        `${view.label} must be ${lengthBounds(view.type) ?? "valid"}.`,
+      );
     }
     case "unsignedInteger": {
       const { maximum, memoryPool, minimum, unit } = view.type;
       // A memory field reads typed sizes into digits, so any other text is a size that isn't whole
       // in the unit.
       if (memoryPool && input.trim() && !/^\d+$/.test(input.trim()))
-        return `${view.label} must be a whole number of ${unit}.`;
+        return fieldError("Not whole", `${view.label} must be a whole number of ${unit}.`);
 
       const bounds =
         maximum === undefined
           ? `of ${formatQuantity(minimum, "")} or more`
           : `from ${formatQuantity(minimum, "")} to ${formatQuantity(maximum, "")}`;
-      return `${view.label} must be an integer ${bounds}${unit ? ` ${unit}` : ""}.`;
+      return fieldError(
+        integerTag(input.trim()),
+        `${view.label} must be an integer ${bounds}${unit ? ` ${unit}` : ""}.`,
+      );
     }
   }
 }
@@ -223,3 +233,12 @@ const utf8 = new TextEncoder();
 
 // eslint-disable-next-line no-control-regex
 const controlCharacters = /[\u0000-\u001f\u007f-\u009f]/;
+
+// The tag for text that isn't an integer in range: missing, not a number, a fraction, or a number
+// outside the bounds.
+function integerTag(input: string): string {
+  if (!input) return "Required";
+  const number = Number(input);
+  if (Number.isNaN(number)) return "Not a number";
+  return Number.isInteger(number) ? "Out of range" : "Not whole";
+}

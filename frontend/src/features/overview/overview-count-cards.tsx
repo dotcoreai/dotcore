@@ -6,7 +6,7 @@ import { Notice } from "@/components/ui/notice";
 import { PageSectionHeading } from "@/components/ui/page-header";
 import { projectApplicationDeploymentStatus } from "@/domain/application-projection";
 import { deploymentStatus } from "@/domain/model-projection";
-import { CardChartDetail, ReadingCard, ReadingsStoppedNote } from "@/features/metrics/card-panel";
+import { CardChartDetail, ReadingCard, ReadingsStoppedTag } from "@/features/metrics/card-panel";
 import type { MetricCards } from "@/features/metrics/use-metric-cards";
 import { ModelDeploymentStatus } from "@/gen/dotcore/model/v1/state_pb";
 import {
@@ -124,7 +124,10 @@ export function OverviewAppsSection({ metrics }: { metrics: MetricCards }) {
 
   return (
     <section aria-labelledby="overview-apps-heading" className="flex flex-col gap-3">
-      <PageSectionHeading id="overview-apps-heading">Apps</PageSectionHeading>
+      <div className="@container/field flex min-w-0 items-center gap-2">
+        <PageSectionHeading id="overview-apps-heading">Apps</PageSectionHeading>
+        {metrics.failed ? <ReadingsStoppedTag subject="App" /> : null}
+      </div>
       {metrics.unavailable ? (
         <>
           <div className="grid grid-cols-2 gap-2 lg:grid-cols-3 xl:grid-cols-4">{count}</div>
@@ -157,7 +160,6 @@ export function OverviewAppsSection({ metrics }: { metrics: MetricCards }) {
           ) : null}
         </>
       )}
-      <ReadingsStoppedNote failed={metrics.failed} subject="App" />
     </section>
   );
 }

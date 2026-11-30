@@ -1,6 +1,5 @@
 import { type RefObject, useEffect, useRef } from "react";
 
-import { Notice } from "@/components/ui/notice";
 import { validateDeploymentName } from "@/domain/deployment-name";
 import { deployWizardShellProps } from "@/features/deployments/deploy-wizard-shell-props";
 import {
@@ -25,7 +24,7 @@ import { ModelDeploySummaryStep } from "./model-deploy-summary-step";
 import { useModelDeployForm } from "./use-model-deploy-form";
 
 /**
- * Deploys a catalog model to a local execution target. Basic mode asks for the machine and
+ * Deploys a catalog model to a machine of the site. Basic mode asks for the machine and
  * profile, the capabilities the catalog marks basic, the context, and the deployment name; the
  * Advanced checkbox adds the performance and memory settings and the engine's command and custom
  * arguments, and turning it off returns those to the profile's values. The opener receives the
@@ -64,36 +63,26 @@ export function ModelDeployDialog(props: ModelDeployDialogProps) {
     latest.revealEngine();
   }, [error]);
 
-  const siteNotice = machine.effectiveTargetsError ? (
-    <Notice role="alert" tone="destructive">
-      {machine.effectiveTargetsError}
-    </Notice>
-  ) : machine.executionTargetsCurrent && executionTargets.length === 0 ? (
-    <Notice role="alert" tone="destructive">
-      No model execution targets are configured. Configure one before deploying.
-    </Notice>
-  ) : machine.executionTargetsCurrent && machine.deployableExecutionTargets.length === 0 ? (
-    <Notice role="alert" tone="destructive">
-      No configured execution target can deploy models right now.
-    </Notice>
-  ) : undefined;
-  const ineligibleNotice = machine.ineligibleTarget ? (
-    <Notice role="alert" tone="destructive">
-      {`${machine.ineligibleTarget} is no longer eligible to run this deployment.`}
-    </Notice>
-  ) : undefined;
+  // A deploy that failed with no field to fix it shows on Deploy and its step: a machine that
+  // couldn't be checked on the latest press, the opener's rejection, or a launch rejection no
+  // field fixes.
+  const rejection = context.launchRejection;
+  const reviewError =
+    form.submitError ??
+    error ??
+    (rejection && !rejection.parameter ? rejection.message.text : undefined);
 
   return (
     <DeploymentWizardShell
       {...deployWizardShellProps(wizard, {
         labels,
-        pending,
+        pending: pending || form.checkingMachine,
         stepLabels: MODEL_DEPLOY_STEP_LABELS,
       })}
       onOpenChange={onOpenChange}
       open={open}
       openerRef={openerRef}
-      pending={pending}
+      pending={pending || form.checkingMachine}
       persistentContent={
         memory.predictedMemory ? (
           <ModelDeployMemoryStrip
@@ -102,10 +91,11 @@ export function ModelDeployDialog(props: ModelDeployDialogProps) {
           />
         ) : undefined
       }
-      primaryDisabled={step === "Review & deploy" && form.deployDisabled}
       resourceColorKey={model.modelId}
       resourceName={model.displayName}
-      submitError={step === "Review & deploy" || step === "Command" ? error : undefined}
+      submitError={
+        step === "Review & deploy" ? reviewError : step === "Command" ? error : undefined
+      }
       title={labels.title}
     >
       {step === "Model & machine" ? (
@@ -121,12 +111,6 @@ export function ModelDeployDialog(props: ModelDeployDialogProps) {
               : undefined
           }
           error={fieldErrors.get("profileId")}
-          notices={
-            <>
-              {siteNotice}
-              {ineligibleNotice}
-            </>
-          }
           onBasisChange={compatibility ? machine.setBasis : undefined}
           resetsRuntime={form.resetsRuntime}
           sizingFailed={machine.tableSizingFailed}
@@ -160,24 +144,17 @@ export function ModelDeployDialog(props: ModelDeployDialogProps) {
             loadingMessageVisible: machine.targetsLoadingVisible && !machine.effectiveTargetsError,
             loadingPresentation: machine.targetsLoadingPresentation,
             onBlur: () => {
-              if (!dirtyFields.isDirty("placement")) return;
-              setTimeout(
-                () =>
-                  setFieldError(
-                    "placement",
-                    placement ? undefined : "Execution target is required.",
-                  ),
-                0,
-              );
+              if (dirtyFields.isDirty("placement"))
+                setTimeout(() => setFieldError("placement", form.placementError(placement)), 0);
             },
             onSelect: (target) => {
+              const next = target ? exactPlacement(target) : null;
               dirtyFields.markDirty("placement");
-              machine.setPickedPlacement(target ? exactPlacement(target) : null);
-              machine.setIneligibleTarget(undefined);
+              machine.setPickedPlacement(next);
               if (fieldErrors.has("placement"))
-                setFieldError("placement", target ? undefined : "Execution target is required.");
+                setFieldError("placement", form.placementError(next));
             },
-            placement,
+            siteMessage: machine.siteError,
             targetsCurrent: machine.executionTargetsCurrent,
             unavailableReason:
               compatibility && selectedProfileRow
@@ -196,6 +173,7 @@ export function ModelDeployDialog(props: ModelDeployDialogProps) {
                       : undefined;
                   }
                 : undefined,
+            value: placement,
           }}
         />
       ) : null}
@@ -318,10 +296,6 @@ export function ModelDeployDialog(props: ModelDeployDialogProps) {
               setFieldError("routeName", form.validateRoute(form.exposureValues, nextName));
           }}
           profileName={machine.profile?.displayName || machine.profileId}
-          rejection={
-            context.launchRejection?.parameter ? undefined : context.launchRejection?.message
-          }
-          siteNotice={siteNotice}
           target={machine.selectedExecutionTarget}
           warnings={[...context.standingWarnings, ...memory.memoryWarnings]}
           weights={selectedProfileRow?.quantization}

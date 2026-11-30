@@ -496,7 +496,7 @@ describe("ModelCatalogPage Runs on sized for", () => {
     await user.keyboard("{Escape}");
 
     expect(
-      await screen.findByText("Runs on doesn't check memory: the sizing read failed."),
+      await screen.findByText(/ · Runs on doesn't check memory: the sizing read failed\.$/),
     ).toBeVisible();
     expect(new Set(modelRows())).toEqual(
       new Set(["Alpha 7B", "Alpha 7B · Quality", "Alpha 7B · Fast"]),
@@ -555,7 +555,49 @@ describe("ModelCatalogPage Runs on sized for", () => {
     await waitFor(() => expect(footer()).toBe("0 of 2 models · 1 hidden"));
   });
 
-  it("flags a context per request above a chosen total once left, and doesn't apply it", async () => {
+  it("links the total context to the other two until the operator sets it", async () => {
+    const { router, user } = renderCatalog("/models/catalog?f=runs&runs=node%3Amac");
+    await waitFor(() => expect(modelRows()).toEqual(["Alpha 7B"]));
+
+    const menu = await openRunsOn(user);
+    await user.click(within(menu).getByRole("menuitemradio", { name: "Custom" }));
+    await user.type(within(menu).getByRole("textbox", { name: "Parallel requests" }), "2");
+    const total = within(menu).getByRole("textbox", { name: "Total context" });
+    const link = within(menu).getByRole("button", { name: "Follow the other context fields" });
+    expect(link).toHaveAttribute("aria-pressed", "true");
+    expect(total).toHaveValue("");
+    expect(total).toHaveAttribute("placeholder", "64k");
+
+    // Clicking the link hands the total to the operator, empty and focused for them to type.
+    await user.click(link);
+    expect(link).toHaveAttribute("aria-pressed", "false");
+    expect(total).toHaveValue("");
+    expect(total).not.toHaveAttribute("placeholder");
+    expect(total).toHaveFocus();
+    await waitFor(() =>
+      expect(currentLocation(router)).toBe(
+        "/models/catalog?f=runs&runs=node%3Amac&req=32768&par=2",
+      ),
+    );
+    await user.type(total, "48k");
+    await waitFor(() =>
+      expect(currentLocation(router)).toBe(
+        "/models/catalog?f=runs&runs=node%3Amac&req=32768&par=2&ctx=49152",
+      ),
+    );
+
+    // Clicking it again follows the other two once more.
+    await user.click(link);
+    expect(link).toHaveAttribute("aria-pressed", "true");
+    expect(total).toHaveValue("");
+    await waitFor(() =>
+      expect(currentLocation(router)).toBe(
+        "/models/catalog?f=runs&runs=node%3Amac&req=32768&par=2",
+      ),
+    );
+  });
+
+  it("applies a context per request above a chosen total, which sizing raises to fit", async () => {
     const { compatibility, router, user } = renderCatalog("/models/catalog?f=runs&runs=node%3Amac");
     await waitFor(() => expect(modelRows()).toEqual(["Alpha 7B"]));
 
@@ -594,12 +636,13 @@ describe("ModelCatalogPage Runs on sized for", () => {
     );
     await user.click(perRequest);
     await user.click(total);
-    expect(
-      await screen.findByText("Context per request must be at most the total context."),
-    ).toBeVisible();
-    expect(perRequest).toHaveAttribute("aria-invalid", "true");
-    expect(currentLocation(router)).toBe(
-      "/models/catalog?f=runs&runs=node%3Amac&req=32768&ctx=65536",
+
+    expect(within(menu).queryByRole("button", { name: /^Above total/ })).not.toBeInTheDocument();
+    expect(perRequest).not.toHaveAttribute("aria-invalid");
+    await waitFor(() =>
+      expect(currentLocation(router)).toBe(
+        "/models/catalog?f=runs&runs=node%3Amac&req=262144&ctx=65536",
+      ),
     );
   });
 

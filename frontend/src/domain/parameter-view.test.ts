@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 
+import { fieldError } from "@/lib/field-message";
+
 import {
   integerBounds,
   parameterInputError,
@@ -23,20 +25,24 @@ describe("text and secret parameter inputs", () => {
     expect(parameterInputValue(password, "p".repeat(72))).toBe("p".repeat(72));
     for (const tooLong of ["p".repeat(73), "é".repeat(72)]) {
       expect(parameterInputValue(password, tooLong)).toBeUndefined();
-      expect(parameterInputError(password, tooLong)).toBe("Password must be 12 to 72 bytes.");
+      expect(parameterInputError(password, tooLong)).toEqual(
+        fieldError("Wrong length", "Password must be 12 to 72 bytes."),
+      );
     }
   });
 
   it("accepts `=` and any length when no maximum is declared", () => {
     expect(parameterInputValue(password, "c2VjcmV0LXBhc3N3b3Jk==")).toBe("c2VjcmV0LXBhc3N3b3Jk==");
     expect(parameterInputValue(username, "u".repeat(200_000))).toBe("u".repeat(200_000));
-    expect(parameterInputError(username, "")).toBe("Username must be at least 1 byte.");
+    expect(parameterInputError(username, "")).toEqual(
+      fieldError("Required", "Username must be at least 1 byte."),
+    );
   });
 
   it("refuses control characters", () => {
     expect(parameterInputValue(username, "ad\nmin")).toBeUndefined();
-    expect(parameterInputError(username, "ad\tmin")).toBe(
-      "Username can't contain control characters.",
+    expect(parameterInputError(username, "ad\tmin")).toEqual(
+      fieldError("Invalid characters", "Username can't contain control characters."),
     );
   });
 
@@ -46,13 +52,16 @@ describe("text and secret parameter inputs", () => {
       label: "Owner email",
       type: { kind: "text", format: "email", maximumLength: 254, minimumLength: 5 },
     };
-    const error = "Owner email must be an email address, such as name@example.com.";
+    const error = fieldError(
+      "Not an email",
+      "Owner email must be an email address, such as name@example.com.",
+    );
 
     for (const valid of ["admin@example.com", "a@b.c"])
       expect(parameterInputValue(email, valid)).toBe(valid);
     for (const invalid of ["abc", "abcdef", "a@bcde", "@b.com", "a@@b.com", "a b@c.com"]) {
       expect(parameterInputValue(email, invalid)).toBeUndefined();
-      expect(parameterInputError(email, invalid)).toBe(error);
+      expect(parameterInputError(email, invalid)).toEqual(error);
     }
   });
 });
@@ -72,16 +81,23 @@ describe("unsigned integer parameter inputs", () => {
   it("bounds a value by the declared range, with digit separators in the error", () => {
     expect(parameterInputValue(bounded, "2048")).toBe(2048n);
     expect(parameterInputValue(bounded, "2049")).toBeUndefined();
-    expect(parameterInputError(bounded, "0")).toBe(
-      "Parallel requests must be an integer from 1 to 2,048 requests.",
+    expect(parameterInputError(bounded, "0")).toEqual(
+      fieldError("Out of range", "Parallel requests must be an integer from 1 to 2,048 requests."),
     );
     expect(integerBounds({ maximum: 2048n, minimum: 1n })).toBe("1–2,048");
   });
 
+  it("tags text that isn't a number apart from a number out of range", () => {
+    expect(parameterInputError(bounded, "abc")).toEqual(
+      fieldError("Not a number", "Parallel requests must be an integer from 1 to 2,048 requests."),
+    );
+    expect(parameterInputError(bounded, "")?.tag).toBe("Required");
+  });
+
   it("accepts any value from the minimum when no maximum is declared", () => {
     expect(parameterInputValue(open, "18446744073709551615")).toBe(18446744073709551615n);
-    expect(parameterInputError(open, "1.5")).toBe(
-      "KV offloading size must be an integer of 0 or more GiB.",
+    expect(parameterInputError(open, "1.5")).toEqual(
+      fieldError("Not whole", "KV offloading size must be an integer of 0 or more GiB."),
     );
     expect(integerBounds({ minimum: 1024n })).toBe("1,024 or more");
   });

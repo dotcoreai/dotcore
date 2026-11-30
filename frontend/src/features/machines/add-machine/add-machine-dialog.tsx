@@ -1,10 +1,11 @@
 import { timestampDate } from "@bufbuild/protobuf/wkt";
 import { ConnectError } from "@connectrpc/connect";
-import { Check, LoaderCircle, Plus, RefreshCw } from "lucide-react";
+import { Check, Plus, RefreshCw } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
 import { useClients } from "@/api/clients";
 import type { SiteMembershipClient } from "@/api/site-membership-client";
+import { ActionButton } from "@/components/ui/action-button";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -15,6 +16,7 @@ import {
 } from "@/components/ui/dialog";
 import { Notice } from "@/components/ui/notice";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
+import { Status } from "@/components/ui/status";
 import type { JoinAwaitingApproval } from "@/gen/dotcore/site/v1/membership_pb";
 
 import { ApproveStep } from "./approve-step";
@@ -77,18 +79,26 @@ function JoinFlow({ onClose }: { onClose: () => void }) {
   if (session.error) {
     // A watch that broke off leaves a join that was started; a start error leaves none.
     return started ? (
-      <JoinLayout footer={<Button onClick={restart}>Try again</Button>}>
+      <JoinLayout
+        footer={
+          <ActionButton error={session.error} onClick={restart}>
+            Try again
+          </ActionButton>
+        }
+      >
         <Step number={1} status="done" title={`Command run on ${name}`} />
-        <Step number={2} status="warning" title="The machine connects">
-          <Notice tone="destructive">{session.error}</Notice>
-        </Step>
+        <Step number={2} status="warning" title="The machine connects" />
         <Step number={3} status="todo" title="Approve the machine" />
       </JoinLayout>
     ) : (
-      <JoinLayout footer={<Button onClick={restart}>Start again</Button>}>
-        <Step number={1} status="warning" title="Run this on the new machine">
-          <Notice tone="destructive">{session.error}</Notice>
-        </Step>
+      <JoinLayout
+        footer={
+          <ActionButton error={session.error} onClick={restart}>
+            Start again
+          </ActionButton>
+        }
+      >
+        <Step number={1} status="warning" title="Run this on the new machine" />
         <Step number={2} status="todo" title="The machine connects" />
         <Step number={3} status="todo" title="Approve the machine" />
       </JoinLayout>
@@ -195,13 +205,7 @@ function JoinFlow({ onClose }: { onClose: () => void }) {
                 </p>
               </>
             ) : (
-              <p className="flex items-center gap-2 text-muted-foreground" role="status">
-                <LoaderCircle
-                  aria-hidden="true"
-                  className="size-4 animate-spin motion-reduce:animate-none"
-                />
-                Starting…
-              </p>
+              <Status>Starting…</Status>
             )}
           </Step>
           <Step
@@ -232,20 +236,20 @@ function ReviewPhase({
   session: JoinSession;
 }) {
   const [deciding, setDeciding] = useState(false);
-  const [error, setError] = useState<string>();
+  const [failed, setFailed] = useState<{ decision: Decision; message: string }>();
   const { proposal } = awaiting;
   const name = proposal?.displayName ?? "the machine";
   const { expiresAt } = session.started ?? {};
 
-  async function decide(decision: "approveJoin" | "rejectJoin") {
+  async function decide(decision: Decision) {
     setDeciding(true);
-    setError(undefined);
+    setFailed(undefined);
 
     try {
       await client[decision]({ joinId, proposalId: awaiting.proposalId });
       // The watch moves the dialog on; keep the buttons off until it does.
     } catch (failure) {
-      setError(ConnectError.from(failure).rawMessage);
+      setFailed({ decision, message: ConnectError.from(failure).rawMessage });
       setDeciding(false);
     }
   }
@@ -254,17 +258,22 @@ function ReviewPhase({
     <JoinLayout
       footer={
         <>
-          <Button
+          <ActionButton
             disabled={deciding}
+            error={failed?.decision === "rejectJoin" ? failed.message : undefined}
             onClick={() => void decide("rejectJoin")}
             variant="destructive"
           >
             Reject
-          </Button>
-          <Button disabled={deciding} onClick={() => void decide("approveJoin")}>
+          </ActionButton>
+          <ActionButton
+            disabled={deciding}
+            error={failed?.decision === "approveJoin" ? failed.message : undefined}
+            onClick={() => void decide("approveJoin")}
+          >
             <Check aria-hidden="true" />
             Approve {name}
-          </Button>
+          </ActionButton>
         </>
       }
       status={
@@ -276,7 +285,7 @@ function ReviewPhase({
       <Step number={1} status="done" title={`Command run on ${name}`} />
       <Step number={2} status="done" title={connectedTitle(session)} />
       <Step number={3} status="active" title={`Approve ${name}`}>
-        {proposal ? <ApproveStep error={error} proposal={proposal} /> : null}
+        {proposal ? <ApproveStep proposal={proposal} /> : null}
       </Step>
     </JoinLayout>
   );
@@ -325,6 +334,8 @@ function connectedTitle(session: JoinSession): string {
 }
 
 /** Which command the new machine runs: the installer, or dotc when Dotcore is already there. */
+type Decision = "approveJoin" | "rejectJoin";
+
 type CommandKind = "install" | "dotc";
 
 const COMMAND_KINDS: readonly SegmentedControlOption<CommandKind>[] = [

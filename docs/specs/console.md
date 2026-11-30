@@ -83,13 +83,22 @@ flowchart LR
   the server's starting value and follows the other two, capped at its largest fit, until you edit
   it. A context per request above a total you set raises the total to it, and the total stays
   yours.
-- Place every message in both deploy dialogs by one rule. A message sits on the field that fixes
-  it. Next is never disabled. An error (a value invalid against catalog facts) stops the move on and
-  points at the field; warnings, including everything from estimates such as fit and
-  overcommitted, never stop it, and the review step lists every standing one. A message tied to no
-  field goes with the memory preview when it's about memory,
-  otherwise at the top of the review step. Launch rejections and advisories follow the same rule,
-  in the field's units.
+- Place every message by one rule, and never let one shift the layout. Nothing is inserted as a box
+  above or below other content.
+  - A message on a field is a short tag in the field's label row, using the word the operator sees
+    there; the full sentence shows on hover, focus and tap.
+  - An error tied to no field, such as a rejected deploy or save, shows on the control whose action
+    failed, and in a wizard on its step too. Pressing the control retries.
+  - A failed read shows a notice in place of the missing content. A resource's observed failure
+    shows with that resource's data.
+  - Work in progress shows as a spinner with muted text where the awaited content goes.
+  - An option that can't be picked says why in a short tag.
+  - A value that follows another until edited shows a link icon saying what it follows.
+- Next, Deploy and Save are never disabled. An error (a value invalid against catalog facts) stops
+  the move and points at the field. Warnings, including everything from estimates such as fit and
+  overcommitted, never stop it, and the review step lists every standing one. In a deploy dialog,
+  a message about memory shows with the memory preview. Launch rejections show in the field's
+  units.
 - Show an overcommitted start on Get started with its consequence.
 - Hide Get started for the whole site once a ready step shows or the operator dismisses it. The
   profile menu still opens the page without changing the choice. The choice is a site-wide console

@@ -4,6 +4,7 @@ import { DetailList } from "@/components/ui/detail-list";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { LinkToggle } from "@/components/ui/link-toggle";
+import type { FieldMessage } from "@/lib/field-message";
 import { cn } from "@/lib/utils";
 
 import { DeploymentFormSection, DeploymentStepHeading } from "./deployment-form-layout";
@@ -13,12 +14,10 @@ interface DeploymentSummaryStepProps {
   children: ReactNode;
   disabled: boolean;
   name: string;
-  nameError?: string;
+  nameError?: FieldMessage;
   /** The name input's element ID, which also prefixes its error's ID. */
   nameInputId: string;
   nameRef: RefObject<HTMLInputElement | null>;
-  /** Notices that block or qualify deployment, shown above the deployment name. */
-  notices?: ReactNode;
   onNameBlur: () => void;
   onNameChange: (name: string) => void;
   /** Fields that follow the name, such as the route name. */
@@ -39,9 +38,8 @@ export interface DeploymentNameLink {
 }
 
 /**
- * The final Deploy step shared by the deployment dialogs: the notices that block or qualify
- * deployment, the deployment name, the fields that follow it, and a summary of what will be
- * deployed.
+ * The final Deploy step shared by the deployment dialogs: the deployment name, the fields that
+ * follow it, and a summary of what will be deployed.
  */
 export function DeploymentSummaryStep({
   children,
@@ -50,7 +48,6 @@ export function DeploymentSummaryStep({
   nameError,
   nameInputId,
   nameRef,
-  notices,
   onNameBlur,
   onNameChange,
   nameFields,
@@ -60,7 +57,6 @@ export function DeploymentSummaryStep({
   return (
     <div className="grid gap-4">
       <DeploymentStepHeading>{stepName}</DeploymentStepHeading>
-      {notices}
       <Field
         className="text-sm"
         controlId={nameInputId}

@@ -36,13 +36,16 @@ import { RouteRequests } from "./route-requests";
 
 /**
  * The route details action bar: Chat as the primary action inside the console layout, Connect
- * beside it, and the less used Edit, Disable or Enable, and Delete in the more-actions menu. While an action is saving, every action is unavailable and the toggle names the pending
- * change. `deleteFocusRef` receives the element the delete confirmation returns focus to.
+ * beside it, and the less used Edit, Disable or Enable, and Delete in the more-actions menu. While
+ * an action is saving, every action is unavailable and the toggle names the pending change. `error`
+ * is the last failed toggle's sentence, which the more-actions button shows. `deleteFocusRef`
+ * receives the element the delete confirmation returns focus to.
  */
 export function RouteInspectorActions({
   chatTarget,
   deleteFocusRef,
   enabled,
+  error,
   onConnect,
   onDelete,
   onEdit,
@@ -53,6 +56,7 @@ export function RouteInspectorActions({
   chatTarget?: ChatTarget;
   deleteFocusRef?: RefObject<HTMLElement | null>;
   enabled: boolean;
+  error?: string;
   onConnect: () => void;
   onDelete: () => void;
   onEdit: () => void;
@@ -68,6 +72,7 @@ export function RouteInspectorActions({
         { disabled: pending, icon: Pencil, label: "Edit", onSelect: onEdit },
         {
           disabled: pending && !togglePending,
+          error,
           icon: enabled ? Ban : CircleCheck,
           label: enabled ? "Disable" : "Enable",
           onSelect: onToggleEnabled,
@@ -106,19 +111,16 @@ export interface RouteMemberMention {
  * details. The route status badge lives in the inspector header, so the body only adds the
  * route-level reason when the route is unavailable. `deploymentMentions` maps the model deployment
  * IDs known to the console to their marker and name; members missing from it render as plain IDs,
- * since the console cannot name a deployment it has not read. `error` is the last failed action
- * from the action bar, shown above the routing. The requests section appears only when given a
- * metrics client.
+ * since the console cannot name a deployment it has not read. The requests section appears only
+ * when given a metrics client.
  */
 export function RouteDetails({
   deploymentMentions,
-  error,
   initialRange,
   metricsClient,
   view,
 }: {
   deploymentMentions: ReadonlyMap<string, RouteMemberMention>;
-  error?: string;
   /** The range label the requests section starts at. */
   initialRange?: string;
   metricsClient?: MetricsClient;
@@ -136,11 +138,6 @@ export function RouteDetails({
 
   return (
     <div className="inspector-sections" data-testid="route-inspector">
-      {error ? (
-        <Notice role="alert" tone="destructive">
-          {error}
-        </Notice>
-      ) : null}
       <section aria-labelledby="route-routing-heading">
         <InspectorSectionHeader headingId="route-routing-heading" title="Routing" />
         {unavailableReasons.length > 0 ? (

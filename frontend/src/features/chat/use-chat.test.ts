@@ -155,7 +155,7 @@ describe("useChat", () => {
     ]);
   });
 
-  it("keeps the user message and shows the error when the reply fails, then retries it", async () => {
+  it("hands back the message to an empty box and shows the error when the reply fails before any text, then sends it again", async () => {
     const { client, requests } = controlledClient();
     const { result } = renderHook(() => useChat(client, "r"));
 
@@ -168,14 +168,62 @@ describe("useChat", () => {
 
     await waitFor(() => expect(result.current.streaming).toBe(false));
     expect(result.current.error).toBe("model not ready");
-    expect(result.current.messages.map(({ role, content }) => ({ role, content }))).toEqual([
-      { role: "user", content: "question" },
-    ]);
+    expect(result.current.draft).toBe("question");
+    expect(result.current.messages).toEqual([]);
 
-    act(() => result.current.retry());
+    act(() => result.current.send("question"));
     await waitFor(() => expect(requests).toHaveLength(2));
     expect(requests[1].request.messages).toEqual([{ role: "user", content: "question" }]);
     expect(result.current.error).toBeUndefined();
+  });
+
+  it("keeps a failed message in view as unsent when the operator typed meanwhile, and never sends it", async () => {
+    const { client, requests } = controlledClient();
+    const { result } = renderHook(() => useChat(client, "r"));
+
+    act(() => result.current.send("question"));
+    await waitFor(() => expect(requests).toHaveLength(1));
+    act(() => result.current.setDraft("follow-up"));
+    act(() => {
+      requests[0].push({ type: "error", message: "model not ready" });
+      requests[0].finish();
+    });
+
+    await waitFor(() => expect(result.current.streaming).toBe(false));
+    expect(result.current.draft).toBe("follow-up");
+    expect(
+      result.current.messages.map(({ content, role, unsent }) => ({ content, role, unsent })),
+    ).toEqual([{ content: "question", role: "user", unsent: true }]);
+
+    act(() => result.current.send("follow-up"));
+    await waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests[1].request.messages).toEqual([{ role: "user", content: "follow-up" }]);
+    expect(result.current.messages.map(({ content }) => content)).toEqual([
+      "question",
+      "follow-up",
+      "",
+    ]);
+  });
+
+  it("keeps the turns when the reply fails after some text", async () => {
+    const { client, requests } = controlledClient();
+    const { result } = renderHook(() => useChat(client, "r"));
+
+    act(() => result.current.send("question"));
+    await waitFor(() => expect(requests).toHaveLength(1));
+    act(() => {
+      requests[0].push({ type: "content", text: "partial" });
+      requests[0].push({ type: "error", message: "stream cut" });
+      requests[0].finish();
+    });
+
+    await waitFor(() => expect(result.current.streaming).toBe(false));
+    expect(result.current.error).toBe("stream cut");
+    expect(result.current.draft).toBe("");
+    expect(result.current.messages.map(({ role, content }) => ({ role, content }))).toEqual([
+      { role: "user", content: "question" },
+      { role: "assistant", content: "partial" },
+    ]);
   });
 
   it("stop aborts the request and keeps the received text without an error", async () => {

@@ -42,6 +42,7 @@ import { expectResourceMarker } from "@/test/resource-marker";
 import { setupUser } from "@/test/user";
 
 import { applicationInspectorPanelId } from "./application-inspector-panel";
+import * as pollingContext from "./applications-polling-context";
 import {
   app,
   applicationTarget,
@@ -159,12 +160,11 @@ describe("AppCatalogPage", () => {
     await user.click(await screen.findByRole("row", { name: "OpenWebUI" }));
     await user.click(screen.getByRole("button", { name: "Deploy" }));
     const dialog = screen.getByRole("dialog", { name: "OpenWebUI — Deploy application" });
-    await user.selectOptions(
-      within(dialog).getByRole("combobox", { name: "Inference route" }),
-      "route-id",
-    );
+    await pickOption(user, "Inference route", "chat");
     await openAdvanced(user, within(dialog));
-    expect(within(dialog).getByLabelText("Execution target")).toHaveValue("local");
+    expect(within(dialog).getByRole("combobox", { name: "Machine" })).toHaveValue(
+      "local / Docker applications",
+    );
     await user.click(within(dialog).getByRole("button", { name: "Next" }));
     await user.clear(within(dialog).getByLabelText("Deployment name"));
     await user.type(within(dialog).getByLabelText("Deployment name"), "Temporary name");
@@ -177,7 +177,9 @@ describe("AppCatalogPage", () => {
     );
     expect(within(reopenedDialog).queryByLabelText("Deployment name")).not.toBeInTheDocument();
     await openAdvanced(user, within(reopenedDialog));
-    expect(within(reopenedDialog).getByLabelText("Execution target")).toHaveValue("local");
+    expect(within(reopenedDialog).getByRole("combobox", { name: "Machine" })).toHaveValue(
+      "local / Docker applications",
+    );
     await user.click(within(reopenedDialog).getByRole("button", { name: "Next" }));
     expect(within(reopenedDialog).getByLabelText("Deployment name")).toHaveValue("OpenWebUI");
     await user.click(within(reopenedDialog).getByRole("checkbox", { name: "Advanced" }));
@@ -393,6 +395,33 @@ describe("AppCatalogPage", () => {
     expect(screen.getByRole("row", { name: "OpenWebUI" })).toBeVisible();
   });
 
+  it("tags the Catalog heading out of date while a failed refresh keeps the last applications", async () => {
+    const application = app("open-webui", "OpenWebUI");
+    const shared = pollingContext.useSharedApplicationsPolling;
+    const error = "Catalog is unavailable. Last successful catalog data remains visible.";
+    vi.spyOn(pollingContext, "useSharedApplicationsPolling").mockImplementation(() => {
+      const polling = shared();
+      return polling.snapshot?.catalogApplications.length
+        ? {
+            ...polling,
+            statuses: {
+              ...polling.statuses,
+              catalog: { ...polling.statuses.catalog, error, stale: true },
+            },
+          }
+        : polling;
+    });
+
+    renderAppsSection({ client: clientFor([application], []), initialEntry: "/apps/catalog" });
+
+    expect(await screen.findByRole("row", { name: "OpenWebUI" })).toBeVisible();
+    const tag = screen.getByRole("button", { name: `Out of date: ${error}` });
+    expect(tag.closest("[data-slot=page-header]")).toBe(
+      screen.getByRole("heading", { level: 1, name: "Catalog" }).closest("[data-slot=page-header]"),
+    );
+    expect(screen.queryByRole("alert", { name: "Catalog status" })).not.toBeInTheDocument();
+  });
+
   it("keeps the catalog visible but disables create when deployments fail", async () => {
     const user = setupUser();
     const catalogApplication = app("open-webui", "OpenWebUI");
@@ -405,9 +434,16 @@ describe("AppCatalogPage", () => {
 
     await user.click(await screen.findByRole("row", { name: "OpenWebUI" }));
     await user.click(screen.getByRole("button", { name: "Deploy" }));
-    expect(
-      within(screen.getByRole("dialog")).getByRole("button", { name: "Deploy" }),
-    ).toBeDisabled();
+    // Deploy stays enabled and opens the Machine field, which says the machines are stale.
+    const dialog = screen.getByRole("dialog");
+    const deploy = within(dialog).getByRole("button", { name: "Deploy" });
+    expect(deploy).toBeEnabled();
+    await user.click(deploy);
+    expect(within(dialog).getByText("Step 1 of 2 — Machine")).toBeVisible();
+    expect(within(dialog).getByRole("combobox", { name: "Machine" })).toHaveAccessibleDescription(
+      /Machines are out of date because the site service is unavailable\./,
+    );
+    expect(client.application.createApplicationDeployment).not.toHaveBeenCalled();
   });
 
   it("restores exact target selection after deployments recover", async () => {
@@ -427,14 +463,14 @@ describe("AppCatalogPage", () => {
     fireEvent.click(screen.getByRole("row", { name: "OpenWebUI" }));
     fireEvent.click(screen.getByRole("button", { name: "Deploy" }));
     const dialog = screen.getByRole("dialog");
-    expect(within(dialog).getByRole("button", { name: "Deploy" })).toBeDisabled();
+    expect(within(dialog).getByRole("button", { name: "Deploy" })).toBeEnabled();
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_000);
       await Promise.resolve();
     });
     expect(within(dialog).getByRole("button", { name: "Deploy" })).toBeEnabled();
-    expect(within(dialog).queryByLabelText("Execution target")).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole("combobox", { name: "Machine" })).not.toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Deploy" })).toBeEnabled();
   });
 
@@ -470,26 +506,24 @@ describe("AppCatalogPage", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_000);
     });
-    expect(screen.getByRole("alert", { name: "Execution target status" })).toHaveTextContent(
-      "Application execution targets are stale",
+    // Deploy stays enabled and opens the Machine field, which says the machines are stale.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Deploy" }));
+    await act(async () => {});
+    expect(within(dialog).getByText("Step 1 of 2 — Machine")).toBeVisible();
+    const picker = within(dialog).getByRole("combobox", { name: "Machine" });
+    expect(picker).toHaveValue("local / Docker applications");
+    expect(picker).toHaveAccessibleDescription(
+      /Machines are out of date because the site service is unavailable\./,
     );
-    expect(within(dialog).getByRole("button", { name: "Deploy" })).toBeDisabled();
-    fireEvent.click(within(dialog).getByRole("checkbox", { name: "Advanced" }));
-    fireEvent.click(within(dialog).getByRole("button", { name: "Back" }));
-    expect(
-      within(dialog).getByRole("option", {
-        name: "local / Docker applications — Unknown platform",
-      }),
-    ).toBeVisible();
-    expect(within(dialog).getByRole("button", { name: "Next" })).toBeDisabled();
+    expect(within(dialog).getByText("Couldn't load")).toBeVisible();
+    expect(client.application.createApplicationDeployment).not.toHaveBeenCalled();
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_000);
     });
-    expect(
-      screen.queryByRole("alert", { name: "Execution target status" }),
-    ).not.toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "Next" })).toBeEnabled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Next" }));
+    await act(async () => {});
+    expect(within(dialog).getByText("Step 2 of 2 — Deploy")).toBeVisible();
   });
 
   it("controls the application inspector panel from the selected row's aria-controls", async () => {
@@ -589,18 +623,12 @@ describe("AppCatalogPage", () => {
     await user.click(screen.getByRole("button", { name: "Deploy" }));
     const dialog = screen.getByRole("dialog");
     const routeControl = within(dialog).getByRole("combobox", { name: "Inference route" });
-    await waitFor(() =>
-      expect(
-        within(routeControl)
-          .getAllByRole("option")
-          .map((option) => [option.textContent, (option as HTMLOptionElement).disabled]),
-      ).toEqual([
-        ["No inference route", false],
-        ["chat — Available", false],
-        ["disabled — Disabled", false],
-        ["vision — Unavailable (No eligible text member)", false],
-      ]),
-    );
+    await waitFor(() => expect(routeControl).toBeEnabled());
+    expect(await optionNames(user, "Inference route")).toEqual([
+      "chat Available",
+      "disabled Disabled",
+      "vision No eligible text member Unavailable",
+    ]);
     expect(routeControl).toHaveValue("");
   });
 
@@ -649,16 +677,16 @@ describe("AppCatalogPage", () => {
     const routeControl = within(dialog).getByRole("combobox", { name: "Inference route" });
     await waitFor(() => expect(routeControl).toBeEnabled());
     expect(routeControl).toHaveValue("");
-    await user.selectOptions(routeControl, "route-id");
+    await pickOption(user, "Inference route", "renamable-chat");
     await openAdvanced(user, within(dialog));
-    await user.selectOptions(within(dialog).getByLabelText("Execution target"), "local");
+    await pickOption(user, "Machine", "local");
     await user.click(within(dialog).getByRole("button", { name: "Next" }));
     await user.clear(screen.getByLabelText("Deployment name"));
     await user.type(screen.getByLabelText("Deployment name"), "  Custom • App  ");
     expect(within(dialog).getByText("renamable-chat")).toBeVisible();
     expect(
       within(dialog)
-        .getAllByText("Target")
+        .getAllByText("Machine")
         .map((label) => label.nextElementSibling?.textContent),
     ).toContain("local / Docker applications");
     await user.click(within(dialog).getByRole("button", { name: "Deploy" }));
@@ -690,22 +718,16 @@ describe("AppCatalogPage", () => {
     });
     await user.click(await screen.findByRole("row", { name: "OpenWebUI" }));
     await user.click(screen.getByRole("button", { name: "Deploy" }));
-    const dialog = screen.getByRole("dialog");
-    expect(
-      within(dialog)
-        .getAllByRole("option")
-        .map((option) => option.textContent?.split(" — ")[0]),
-    ).toEqual(["No inference route", "chat"]);
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "Inference route" })).toBeEnabled(),
+    );
+    expect(await optionNames(user, "Inference route")).toEqual(["chat Degraded"]);
 
     routes = [chat, routeNamed("route-docs", "docs")];
     await act(async () => {
       await watch.tick();
     });
-    expect(
-      within(dialog)
-        .getAllByRole("option")
-        .map((option) => option.textContent?.split(" — ")[0]),
-    ).toEqual(["No inference route", "chat", "docs"]);
+    expect(await optionNames(user, "Inference route")).toEqual(["chat Degraded", "docs Degraded"]);
   });
 
   it("keeps the route choice disabled but deploys unlinked while RouteService is loading", async () => {
@@ -735,8 +757,9 @@ describe("AppCatalogPage", () => {
     await user.click(await screen.findByRole("row", { name: "OpenWebUI" }));
     await user.click(screen.getByRole("button", { name: "Deploy" }));
     const dialog = screen.getByRole("dialog");
-    expect(within(dialog).getByRole("combobox", { name: "Inference route" })).toBeDisabled();
-    expect(within(dialog).getByText(/route choices are unavailable/)).toBeVisible();
+    const routeControl = within(dialog).getByRole("combobox", { name: "Inference route" });
+    expect(routeControl).toBeDisabled();
+    expect(routeControl).toHaveAccessibleDescription(/Loading routes…$/);
     await user.click(within(dialog).getByRole("button", { name: "Next" }));
     await waitFor(() =>
       expect(within(dialog).getByRole("button", { name: "Deploy" })).toBeEnabled(),
@@ -785,18 +808,23 @@ describe("AppCatalogPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Deploy" }));
     const dialog = screen.getByRole("dialog");
     const routeControl = within(dialog).getByRole("combobox", { name: "Inference route" });
-    expect(within(dialog).getByRole("option", { name: /^chat — / })).toBeVisible();
-    fireEvent.change(routeControl, { target: { value: "route-id" } });
-    expect(routeControl).toHaveValue("route-id");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Show Inference route options" }));
+    await act(async () => {});
+    fireEvent.click(screen.getByRole("option", { name: /^chat / }));
+    await act(async () => {});
+    expect(routeControl).toHaveValue("chat");
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_000);
     });
-    expect(screen.getByRole("alert", { name: "Inference routes status" })).toHaveTextContent(
-      "Inference routes are unavailable",
-    );
-    expect(within(dialog).getByRole("option", { name: /^chat — / })).toBeVisible();
+    // The field keeps the choice, disabled, and says the routes couldn't be read.
+    expect(routeControl).toHaveValue("chat");
     expect(routeControl).toBeDisabled();
-    expect(within(dialog).getByRole("button", { name: "Next" })).toBeDisabled();
+    expect(routeControl).toHaveAccessibleDescription(/Inference routes are unavailable/);
+    expect(within(dialog).getByText("Couldn't load")).toBeVisible();
+    // Next stays enabled and holds the operator on the route step.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Next" }));
+    await act(async () => {});
+    expect(within(dialog).getByText(/^Step 1 of \d — Inference route$/)).toBeVisible();
   });
 
   it("fences duplicate creates while the accepted request is pending", async () => {
@@ -832,9 +860,9 @@ describe("AppCatalogPage", () => {
   });
 
   it.each([
-    [Code.Aborted, "Create outcome is uncertain (Aborted)"],
-    [Code.FailedPrecondition, "Create was rejected (FailedPrecondition)"],
-    [Code.Unavailable, "Create outcome is uncertain (Unavailable)"],
+    [Code.Aborted, "Create may not have completed: controller response."],
+    [Code.FailedPrecondition, "Create was rejected: controller response."],
+    [Code.Unavailable, "Create may not have completed: controller response."],
   ])("presents create error code %s", async (code, expectedMessage) => {
     const user = setupUser();
     const catalogApplication = app("open-webui", "OpenWebUI");
@@ -888,8 +916,9 @@ describe("AppCatalogPage", () => {
 
     renderAppsSection({ client, initialEntry: "/apps/catalog" });
 
-    expect(await screen.findByRole("alert", { name: "Catalog status" })).toHaveTextContent(
-      "Catalog is unavailable",
+    // Without data the message doesn't claim any stays visible.
+    expect((await screen.findByRole("alert", { name: "Catalog status" })).textContent).toBe(
+      "Catalog is unavailable.",
     );
   });
 
@@ -1174,6 +1203,22 @@ describe("Deployment to catalog application link", () => {
     expect(within(section).queryByRole("link")).not.toBeInTheDocument();
   });
 });
+
+/** Opens a picker's option list and picks the option whose name starts with `name`. */
+async function pickOption(user: UserEvent, label: string, name: string) {
+  await user.click(screen.getByRole("button", { name: `Show ${label} options` }));
+  await user.click(await screen.findByRole("option", { name: new RegExp(`^${name} `) }));
+}
+
+/** The accessible names of a picker's options, read with the list open, which then closes. */
+async function optionNames(user: UserEvent, label: string) {
+  await user.click(screen.getByRole("button", { name: `Show ${label} options` }));
+  const names = (await screen.findAllByRole("option")).map(
+    (option) => option.getAttribute("aria-label") ?? "",
+  );
+  await user.keyboard("{Escape}");
+  return names;
+}
 
 function deferred<T>() {
   let resolve!: (value: T) => void;

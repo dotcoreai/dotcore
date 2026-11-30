@@ -2,8 +2,8 @@ import type { ReactNode, RefObject } from "react";
 
 import { RangeFact } from "@/components/parameters/parameters";
 import { Field } from "@/components/ui/field";
-import type { FieldMessage } from "@/components/ui/field-message-model";
 import type { ParameterDefinition } from "@/gen/dotcore/catalog/v1/parameter_pb";
+import type { FieldMessage } from "@/lib/field-message";
 import { isSizeUnit } from "@/lib/format";
 
 import { SizeInput, type SizeRange } from "./size-input";
@@ -14,7 +14,7 @@ interface SizeFieldProps {
   disabled?: boolean;
   /** The value an empty box stands for, for an optional parameter resolution fills in. */
   emptyValue?: number;
-  error?: FieldMessage | string;
+  error?: FieldMessage;
   /** Whether the value follows other values until the operator sets it. */
   following?: boolean;
   /** What the parameter does, shown in the help popover. */

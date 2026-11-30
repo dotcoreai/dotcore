@@ -4,7 +4,7 @@ import { Sparkline } from "@/components/metrics/sparkline/sparkline";
 import { Notice } from "@/components/ui/notice";
 import { PageSectionHeading } from "@/components/ui/page-header";
 import { type MachinesNow, useMachinesNow } from "@/features/machines/use-machines-now";
-import { CardChartDetail, ReadingsStoppedNote } from "@/features/metrics/card-panel";
+import { CardChartDetail, ReadingsStoppedTag } from "@/features/metrics/card-panel";
 import type { MetricCard as MetricCardModel } from "@/features/metrics/use-metric-cards";
 import { NodeObservationState } from "@/gen/dotcore/site/v1/service_pb";
 
@@ -50,7 +50,10 @@ export function OverviewMachinesSection({
 
   return (
     <section aria-labelledby="overview-machines-heading" className="flex flex-col gap-3">
-      <PageSectionHeading id="overview-machines-heading">Machines</PageSectionHeading>
+      <div className="@container/field flex min-w-0 items-center gap-2">
+        <PageSectionHeading id="overview-machines-heading">Machines</PageSectionHeading>
+        {metrics.failed ? <ReadingsStoppedTag subject="Machine" /> : null}
+      </div>
       {metrics.unavailable ? (
         <Notice tone="destructive">Machine metrics could not be read.</Notice>
       ) : machines?.length === 0 ? (
@@ -89,7 +92,6 @@ export function OverviewMachinesSection({
           ) : null}
         </>
       )}
-      <ReadingsStoppedNote failed={metrics.failed} subject="Machine" />
     </section>
   );
 }

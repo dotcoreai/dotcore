@@ -32,6 +32,7 @@ import {
   UpstreamModelInputCapabilitiesSchema,
 } from "@/gen/dotcore/model/v1/deployment_pb";
 import { ModelDeploymentStateSchema, ModelDeploymentStatus } from "@/gen/dotcore/model/v1/state_pb";
+import { fieldError } from "@/lib/field-message";
 import { usePanelNavigation } from "@/panels/panel-navigation";
 import { PanelParentContext } from "@/panels/panel-titles-context";
 import {
@@ -188,6 +189,15 @@ async function openDeploy(dialog: HTMLElement, user: UserEvent) {
 }
 
 /** Label and value of each Deploy summary row, in display order. */
+/** Presses Deploy, which stays enabled, and checks it stops on `field`, focused with its error. */
+async function expectDeployStopsOn(dialog: HTMLElement, user: UserEvent, field: HTMLElement) {
+  const deploy = within(dialog).getByRole("button", { name: "Deploy" });
+  expect(deploy).toBeEnabled();
+  await user.click(deploy);
+  await waitFor(() => expect(field).toHaveFocus());
+  expect(field).toHaveAttribute("aria-invalid", "true");
+}
+
 function summaryRows(dialog: HTMLElement) {
   const list = within(dialog).getByRole("region", { name: "Summary" }).querySelector("dl")!;
   const labels = within(list).getAllByRole("term");
@@ -241,8 +251,10 @@ describe("generic upstream endpoint UI", () => {
 
   it("validates nonblank upstream IDs", () => {
     expect(validateModelId("gpt-5.6-sol")).toBeUndefined();
-    expect(validateModelId("")).toBe("Upstream model ID is required.");
-    expect(validateModelId("   ")).toBe("Upstream model ID is required.");
+    expect(validateModelId("")).toEqual(fieldError("Required", "Upstream model ID is required."));
+    expect(validateModelId("   ")).toEqual(
+      fieldError("Required", "Upstream model ID is required."),
+    );
   });
 
   it("accepts dotted upstream IDs and preserves them", async () => {
@@ -305,6 +317,30 @@ describe("generic upstream endpoint UI", () => {
     );
     expect(baseUrl).toHaveFocus();
     expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("warns on Base URL in its label row when the endpoint uses plain HTTP", async () => {
+    const user = setupUser();
+    render(
+      <UpstreamDeployDialog open onOpenChange={vi.fn()} onSubmit={vi.fn()} template={template} />,
+    );
+    const dialog = screen.getByRole("dialog", { name: "Upstream model — Deploy model" });
+    const baseUrl = within(dialog).getByLabelText("Base URL");
+    const sentence =
+      "This endpoint uses unencrypted HTTP. Requests and credentials can be observed in transit.";
+
+    await user.type(baseUrl, "http://endpoint.example/v1");
+
+    const tag = within(dialog).getByRole("button", { name: `Unencrypted: ${sentence}` });
+    expect(tag).toHaveTextContent("Unencrypted");
+    expect(baseUrl).toHaveAccessibleDescription(
+      `Address of the OpenAI-compatible server that runs the model. ${sentence}`,
+    );
+    expect(baseUrl).not.toHaveAttribute("aria-invalid");
+    await user.hover(tag);
+    expect(
+      await screen.findByRole("dialog", { name: `Unencrypted: ${sentence}` }),
+    ).toHaveTextContent(sentence);
   });
 
   it("flags connection fields on blur only after they change", async () => {
@@ -443,8 +479,8 @@ describe("generic upstream endpoint UI", () => {
     await openDeploy(dialog, user);
 
     const route = within(dialog).getByLabelText("Route name");
-    expect(within(dialog).getByRole("button", { name: "Deploy" })).toBeDisabled();
-    expect(route).toHaveAttribute("aria-invalid", "true");
+    await expectDeployStopsOn(dialog, user, route);
+    expect(onSubmit).not.toHaveBeenCalled();
     expect(route).toHaveAccessibleDescription(
       'The model name callers send in requests. It follows the deployment name until you change it. An inference route named "private-model" already exists. Change the route or the deployment name.',
     );
@@ -500,7 +536,7 @@ describe("generic upstream endpoint UI", () => {
     await openDeploy(dialog, user);
 
     const route = within(dialog).getByLabelText("Route name");
-    expect(within(dialog).getByRole("button", { name: "Deploy" })).toBeDisabled();
+    await expectDeployStopsOn(dialog, user, route);
     expect(route).toHaveAccessibleDescription(
       'The model name callers send in requests. It follows the deployment name until you change it. An inference route named "private-model" already exists. Change the route or the deployment name.',
     );
@@ -972,7 +1008,7 @@ describe("generic upstream endpoint UI", () => {
     expect(route).toHaveAccessibleDescription(
       'The model name callers send in requests. It follows the deployment name until you change it. An inference route named "taken" already exists.',
     );
-    expect(within(dialog).getByRole("button", { name: "Deploy" })).toBeDisabled();
+    await expectDeployStopsOn(dialog, user, route);
   });
 
   it("characterizes the upstream Endpoint section inside the deployment editor", () => {
@@ -993,13 +1029,15 @@ describe("generic upstream endpoint UI", () => {
     const inspector = screen.getByRole("complementary", { name: "Upstream model · Edit" });
     expect(
       Array.from(inspector.querySelectorAll("label"), (label) => label.textContent?.trim()),
-    ).toEqual(["Name", "Base URL", "Upstream model ID", "API key"]);
-    expect(within(inspector).getByRole("textbox", { name: "Name" })).toHaveAttribute(
+    ).toEqual(["Deployment name", "Base URL", "Upstream model ID", "API key"]);
+    expect(within(inspector).getByRole("textbox", { name: "Deployment name" })).toHaveAttribute(
       "id",
       "deployment-name",
     );
-    expect(within(inspector).getAllByText("Name", { exact: true })).toHaveLength(1);
-    expect(within(inspector).queryByRole("heading", { name: "Name" })).not.toBeInTheDocument();
+    expect(within(inspector).getAllByText("Deployment name", { exact: true })).toHaveLength(1);
+    expect(
+      within(inspector).queryByRole("heading", { name: "Deployment name" }),
+    ).not.toBeInTheDocument();
     const endpointHeading = within(inspector).getByRole("heading", { name: "Endpoint" });
     const endpointSection = endpointHeading.closest("section");
     expect(endpointHeading).toBeVisible();
@@ -1081,13 +1119,16 @@ describe("generic upstream endpoint UI", () => {
     await waitForInspectorFocus(inspector);
     const baseUrl = within(inspector).getByLabelText("Base URL");
     fireEvent.change(baseUrl, { target: { value: "https://draft.example/v1" } });
-    const name = within(inspector).getByRole("textbox", { name: "Name" });
+    const name = within(inspector).getByRole("textbox", { name: "Deployment name" });
     await user.clear(name);
     await user.type(name, "Rejected name");
     await user.click(within(inspector).getByRole("button", { name: "Save" }));
 
     await waitFor(() => expect(onSaveMetadata).toHaveBeenCalledTimes(1));
-    expect(within(inspector).getByRole("alert")).toHaveTextContent("Name could not be saved.");
+    expect(within(inspector).getByRole("button", { name: "Save" })).toHaveAccessibleDescription(
+      "Name could not be saved.",
+    );
+    expect(inspector.querySelector('[data-slot="notice"]')).toBeNull();
     expect(name).toHaveValue("Rejected name");
     expect(baseUrl).toHaveValue("https://draft.example/v1");
     expect(within(inspector).getByRole("button", { name: "Save" })).toBeEnabled();
@@ -1117,7 +1158,7 @@ describe("generic upstream endpoint UI", () => {
     const baseUrl = within(inspector).getByLabelText("Base URL");
     fireEvent.change(baseUrl, { target: { value: "https://draft.example/v1" } });
     await waitFor(() => expect(baseUrl).toHaveValue("https://draft.example/v1"));
-    const name = within(inspector).getByRole("textbox", { name: "Name" });
+    const name = within(inspector).getByRole("textbox", { name: "Deployment name" });
     await user.clear(name);
     await user.type(name, "Accepted name");
     await user.click(within(inspector).getByRole("button", { name: "Save" }));
@@ -1127,11 +1168,89 @@ describe("generic upstream endpoint UI", () => {
       metadata: { displayName: "Accepted name" },
     });
     await waitFor(() =>
-      expect(within(inspector).getByRole("status")).toHaveTextContent(
-        "Name saved. Endpoint changes are still unsaved.",
-      ),
+      expect(
+        within(inspector).getByRole("button", {
+          name: "Saved: Name saved. Endpoint changes are still unsaved.",
+        }),
+      ).toBeVisible(),
     );
+    expect(name).toHaveAccessibleDescription("Name saved. Endpoint changes are still unsaved.");
     expect(baseUrl).toHaveValue("https://draft.example/v1");
+  });
+
+  it("checks endpoint fields on blur after an edit, rechecks on change, and focuses the first on save", async () => {
+    const user = setupUser();
+    const onSaveEndpoint = vi.fn().mockResolvedValue(true);
+    render(
+      <MemoryRouter>
+        <UpstreamEditInspector
+          deployment={upstreamDeployment()}
+          metadata={{ displayName: "Upstream model" }}
+          onBack={vi.fn()}
+          onOpenChange={vi.fn()}
+          onSaveEndpoint={onSaveEndpoint}
+          onSaveMetadata={vi.fn()}
+          open
+          openerRef={createRef()}
+        />
+      </MemoryRouter>,
+    );
+
+    const inspector = screen.getByRole("complementary", { name: "Upstream model · Edit" });
+    const baseUrl = within(inspector).getByLabelText("Base URL");
+    const modelId = within(inspector).getByLabelText("Upstream model ID");
+    const requiredBase = () =>
+      within(inspector).queryByRole("button", { name: "Required: Base URL is required." });
+
+    // An untouched field is not flagged by tabbing through it.
+    await user.click(baseUrl);
+    await user.tab();
+    expect(requiredBase()).not.toBeInTheDocument();
+
+    await user.clear(baseUrl);
+    expect(requiredBase()).not.toBeInTheDocument();
+    await user.tab();
+    expect(requiredBase()).toBeVisible();
+    expect(baseUrl).toHaveAccessibleDescription(/Base URL is required\./);
+
+    await user.type(baseUrl, "https://ok.example/v1");
+    expect(requiredBase()).not.toBeInTheDocument();
+
+    await user.clear(baseUrl);
+    await user.clear(modelId);
+    await user.click(within(inspector).getByRole("button", { name: "Save endpoint" }));
+    expect(baseUrl).toHaveFocus();
+    expect(requiredBase()).toBeVisible();
+    expect(
+      within(inspector).getByRole("button", { name: "Required: Upstream model ID is required." }),
+    ).toBeVisible();
+    expect(onSaveEndpoint).not.toHaveBeenCalled();
+  });
+
+  it("shows a failed endpoint save on the Save endpoint button", async () => {
+    const user = setupUser();
+    render(
+      <MemoryRouter>
+        <UpstreamEditInspector
+          deployment={upstreamDeployment()}
+          metadata={{ displayName: "Upstream model" }}
+          onBack={vi.fn()}
+          onOpenChange={vi.fn()}
+          onSaveEndpoint={vi.fn().mockResolvedValue(false)}
+          onSaveMetadata={vi.fn()}
+          open
+          openerRef={createRef()}
+          error="Update endpoint failed."
+        />
+      </MemoryRouter>,
+    );
+
+    const inspector = screen.getByRole("complementary", { name: "Upstream model · Edit" });
+    const save = within(inspector).getByRole("button", { name: "Save endpoint" });
+    expect(save).toHaveAccessibleDescription("Update endpoint failed.");
+    expect(inspector.querySelector('[data-slot="notice"]')).toBeNull();
+    await user.click(save);
+    expect(save).toHaveAccessibleDescription("Update endpoint failed.");
   });
 
   it("synchronizes clean projected fields while retaining dirty drafts against advanced baselines", async () => {
@@ -1153,7 +1272,7 @@ describe("generic upstream endpoint UI", () => {
       </MemoryRouter>,
     );
     const inspector = screen.getByRole("complementary", { name: "Initial name · Edit" });
-    const name = within(inspector).getByRole("textbox", { name: "Name" });
+    const name = within(inspector).getByRole("textbox", { name: "Deployment name" });
     const baseUrl = within(inspector).getByLabelText("Base URL");
 
     rerender(
@@ -1387,7 +1506,7 @@ describe("generic upstream endpoint UI", () => {
 
     const inspector = screen.getByRole("complementary", { name: "Upstream model · Edit" });
     await waitForInspectorFocus(inspector);
-    const name = within(inspector).getByRole("textbox", { name: "Name" });
+    const name = within(inspector).getByRole("textbox", { name: "Deployment name" });
     await user.clear(name);
     await user.type(name, "Accepted name");
     await user.click(within(inspector).getByRole("button", { name: "Save" }));
@@ -1465,7 +1584,7 @@ describe("generic upstream endpoint UI", () => {
     const baseUrl = within(inspector).getByLabelText("Base URL");
     fireEvent.change(baseUrl, { target: { value: "https://draft.example/v1" } });
     await waitFor(() => expect(baseUrl).toHaveValue("https://draft.example/v1"));
-    const name = within(inspector).getByRole("textbox", { name: "Name" });
+    const name = within(inspector).getByRole("textbox", { name: "Deployment name" });
     await user.clear(name);
     await user.type(name, "Accepted name");
     await user.click(within(inspector).getByRole("button", { name: "Save" }));
@@ -1636,7 +1755,7 @@ describe("generic upstream endpoint UI", () => {
       <UpstreamInspector
         metricsClient={idleMetricsClient()}
         deployment={upstreamDeployment()}
-        error="Update endpoint failed."
+        error={{ action: "Edit", message: "Update endpoint failed." }}
         open
         onEdit={vi.fn()}
         onUnload={onUnload}
@@ -1697,8 +1816,7 @@ describe("generic upstream endpoint UI", () => {
       <UpstreamInspector
         metricsClient={idleMetricsClient()}
         deployment={upstreamDeployment()}
-        error={dependencyError}
-        teardownError={dependencyError}
+        error={{ action: "Teardown", message: dependencyError }}
         open
         onEdit={vi.fn()}
         onUnload={onUnload}
@@ -1709,19 +1827,25 @@ describe("generic upstream endpoint UI", () => {
     const failedConfirmation = screen.getByRole("dialog", { name: "Teardown Upstream model?" });
     expect(within(failedConfirmation).getByRole("alert")).toHaveTextContent(dependencyError);
     expect(screen.getAllByText(dependencyError)).toHaveLength(1);
-    expect(within(failedConfirmation).getByRole("button", { name: "Try again" })).toBeEnabled();
+    expect(within(failedConfirmation).getByRole("button", { name: "Teardown" })).toBeEnabled();
+    expect(
+      within(failedConfirmation).getByRole("button", { name: "Teardown" }),
+    ).toHaveAccessibleDescription(dependencyError);
+    expect(failedConfirmation.querySelector('[data-slot="notice"]')).toBeNull();
 
     await user.click(within(failedConfirmation).getByRole("button", { name: "Cancel" }));
     expect(
       screen.queryByRole("dialog", { name: "Teardown Upstream model?" }),
     ).not.toBeInTheDocument();
-    expect(screen.getByRole("alert")).toHaveTextContent(dependencyError);
+    expect(screen.getByRole("button", { name: "More actions" })).toHaveAccessibleDescription(
+      dependencyError,
+    );
     await waitFor(() => expect(screen.getByRole("button", { name: "More actions" })).toHaveFocus());
 
     await chooseMoreAction(user, "Teardown…");
     await user.click(
       within(screen.getByRole("dialog", { name: "Teardown Upstream model?" })).getByRole("button", {
-        name: "Try again",
+        name: "Teardown",
       }),
     );
     await waitFor(() =>

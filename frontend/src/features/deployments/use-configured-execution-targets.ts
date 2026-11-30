@@ -96,5 +96,5 @@ const noTargets: readonly ConfiguredExecutionTarget[] = [];
 
 export function configuredExecutionTargetLoadError(error?: unknown): string {
   const detail = error instanceof Error && error.message ? `: ${error.message}` : "";
-  return `Configured execution targets could not be loaded from the site service${detail}. Try again before deploying.`;
+  return `Couldn't load the machines${detail}. Try again in a moment.`;
 }

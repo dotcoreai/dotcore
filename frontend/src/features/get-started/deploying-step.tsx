@@ -3,6 +3,7 @@ import { type RefObject, useRef, useState } from "react";
 
 import type { ApplicationClient } from "@/api/application-client";
 import type { ModelClient } from "@/api/model-client";
+import { ActionButton } from "@/components/ui/action-button";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Notice } from "@/components/ui/notice";
@@ -150,11 +151,6 @@ export function DeployingStep({
           {notice}
         </Notice>
       ) : null}
-      {removal?.error ? (
-        <Notice className="mb-4" tone="destructive">
-          {removal.error}
-        </Notice>
-      ) : null}
       {onBack || removal ? (
         <div className="mt-0.5 flex justify-end gap-2 border-t border-border pt-4">
           {onBack ? (
@@ -163,15 +159,16 @@ export function DeployingStep({
             </Button>
           ) : null}
           {removal ? (
-            <Button
+            <ActionButton
               disabled={removal.pending}
+              error={removal.error}
               onClick={() => setConfirming(true)}
               size="console"
               type="button"
               variant="destructive"
             >
               Remove and start over
-            </Button>
+            </ActionButton>
           ) : null}
         </div>
       ) : null}

@@ -6,9 +6,11 @@ import { DataTable } from "@/components/data-table/data-table";
 import { buildDataTable } from "@/components/data-table/data-table-model";
 import { DataTableToolbar } from "@/components/data-table/data-table-toolbar";
 import { useDataTableView } from "@/components/data-table/use-data-table-view";
+import { FieldMessageTag } from "@/components/ui/field-message";
 import { Notice } from "@/components/ui/notice";
 import { PageHeader, PageHeaderHeading } from "@/components/ui/page-header";
 import { CatalogSectionIcon } from "@/components/ui/section-icons";
+import { Status } from "@/components/ui/status";
 import { applicationDeploymentPresentationName } from "@/domain/application-deployment-name";
 import type { Application } from "@/gen/dotcore/catalog/v1/application_pb";
 import type { InferenceRouteView } from "@/gen/dotcore/inference/v1/routes_pb";
@@ -317,24 +319,29 @@ export function AppCatalogPage() {
     <div className="min-w-0">
       <div className="flex w-full flex-col gap-6">
         <PageHeader>
-          <PageHeaderHeading icon={CatalogSectionIcon} ref={headingRef} tabIndex={-1}>
-            Catalog
-          </PageHeaderHeading>
+          <div className="@container/field flex min-w-0 flex-1 items-center gap-2">
+            <PageHeaderHeading icon={CatalogSectionIcon} ref={headingRef} tabIndex={-1}>
+              Catalog
+            </PageHeaderHeading>
+            {/* The last catalog stays while a refresh fails; the tag is in the heading's row. */}
+            {statuses.catalog.error && statuses.catalog.hasData ? (
+              <FieldMessageTag
+                message={{ tag: "Out of date", text: statuses.catalog.error, tone: "warning" }}
+              />
+            ) : null}
+          </div>
         </PageHeader>
         {loadingFeedbackVisible && !initialLoadFailed ? (
-          <p className="text-sm text-muted-foreground" role="status">
-            Loading applications…
-          </p>
+          <Status>Loading applications…</Status>
         ) : null}
 
         {snapshot && (!loadingFeedbackVisible || initialLoadFailed) ? (
           <section aria-label="Catalog applications" className="flex min-w-0 flex-col gap-4">
-            {statuses.catalog.error ? (
+            {statuses.catalog.error && !statuses.catalog.hasData ? (
               <Notice aria-label="Catalog status" role="alert" tone="destructive">
                 {statuses.catalog.error}
               </Notice>
-            ) : null}
-            {snapshot.catalogApplications.length ? (
+            ) : snapshot.catalogApplications.length ? (
               <div className="flex min-w-0 flex-col gap-2">
                 <DataTableToolbar
                   facets={applicationTable.facets}

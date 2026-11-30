@@ -144,7 +144,7 @@ describe("Get started entry points", () => {
     await user.click(await screen.findByRole("button", { name: "Dismiss" }));
 
     expect(
-      await screen.findByText(/Saving the Get started setting outcome is uncertain/),
+      await screen.findByText(/Saving the Get started setting may not have completed/),
     ).toBeVisible();
     expect(router.state.location.pathname).toBe("/get-started");
     expect(sidebarLink("Get started")).toBeVisible();

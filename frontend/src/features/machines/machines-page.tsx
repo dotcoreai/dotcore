@@ -15,6 +15,7 @@ import {
   PageSectionHeading,
 } from "@/components/ui/page-header";
 import { MachinesSectionIcon } from "@/components/ui/section-icons";
+import { Status } from "@/components/ui/status";
 import { AddMachineDialog } from "@/features/machines/add-machine/add-machine-dialog";
 import { useHardwareSnapshots } from "@/features/memory/use-hardware-snapshots";
 import { useMemoryView } from "@/features/memory/use-memory-view";
@@ -144,15 +145,11 @@ export function MachinesPage() {
           <div>
             <PageSectionHeading id="machine-inventory-heading">Inventory</PageSectionHeading>
           </div>
-          {inventoryLoadingVisible ? (
-            <p className="text-sm text-muted-foreground" role="status">
-              Loading machines…
-            </p>
-          ) : null}
+          {inventoryLoadingVisible ? <Status>Loading machines…</Status> : null}
           {inventoryErrorMessage ? (
-            <p className="text-sm text-destructive" role="alert">
+            <Notice role="alert" tone="destructive">
               {inventoryErrorMessage}
-            </p>
+            </Notice>
           ) : null}
           {!inventoryLoadingVisible && machines?.length === 0 ? (
             <Notice role="status">No machines are configured for this site.</Notice>

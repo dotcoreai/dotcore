@@ -1,6 +1,8 @@
 import type { RefObject } from "react";
 
+import { Field } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
+import { Status } from "@/components/ui/status";
 import { Textarea } from "@/components/ui/textarea";
 import {
   DeploymentForm,
@@ -50,17 +52,14 @@ export function ModelDeployEngineStep({
           <h3 className="text-sm font-medium" id="launch-command-heading">
             Launch command
           </h3>
-          {updating && !blockedBy ? (
-            <span className="text-xs text-muted-foreground" role="status">
-              Updating…
-            </span>
-          ) : null}
+          {updating && !blockedBy ? <Status className="text-xs">Updating…</Status> : null}
         </div>
         {blockedBy ? (
-          <p className="text-xs text-muted-foreground" role="status">
+          <p className="text-xs text-muted-foreground">
             Fix the errors on the {blockedBy} step to see the command.
           </p>
         ) : preview?.error ? (
+          // The command's own place shows why the server rejected it.
           <Notice role="alert" tone="destructive">
             {`The command was rejected: ${preview.error}`}
           </Notice>
@@ -71,26 +70,28 @@ export function ModelDeployEngineStep({
             tokens={desiredArgv(preview.snapshot)}
           />
         ) : (
-          <p className="text-xs text-muted-foreground" role="status">
-            Resolving command…
-          </p>
+          <Status className="text-xs">Resolving command…</Status>
         )}
       </section>
-      <div className="grid min-w-0 gap-1.5 text-sm">
-        <label className="font-medium" htmlFor="custom-arguments">
-          Custom arguments
-        </label>
-        <Textarea
-          className="max-h-40 min-h-20 font-mono text-xs md:text-xs"
-          disabled={disabled}
-          id="custom-arguments"
-          onChange={(event) => onTextChange(event.target.value)}
-          placeholder={"--temp 0.7\n--top-k 40"}
-          ref={inputRef}
-          spellCheck={false}
-          value={text}
-        />
-      </div>
+      <Field
+        className="min-w-0 text-sm"
+        controlId="custom-arguments"
+        help="Arguments added at the end of the launch command, one per line or as a pasted command line."
+        label="Custom arguments"
+      >
+        {(control) => (
+          <Textarea
+            {...control}
+            className="max-h-40 min-h-20 font-mono text-xs md:text-xs"
+            disabled={disabled}
+            onChange={(event) => onTextChange(event.target.value)}
+            placeholder={"--temp 0.7\n--top-k 40"}
+            ref={inputRef}
+            spellCheck={false}
+            value={text}
+          />
+        )}
+      </Field>
     </DeploymentForm>
   );
 }

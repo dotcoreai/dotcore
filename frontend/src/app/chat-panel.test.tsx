@@ -275,25 +275,34 @@ describe("Chat", () => {
     expect(box).not.toHaveFocus();
   });
 
-  it("shows the error reason with Retry", async () => {
+  it("shows the error reason on Send and puts the unsent message back in the box", async () => {
     const user = setupUser();
-    const client: ChatClient = {
+    const streamChat = vi.fn<ChatClient["streamChat"]>(
       // eslint-disable-next-line @typescript-eslint/require-await
-      async *streamChat() {
+      async function* () {
         yield { type: "error", message: "model not ready" };
       },
-    };
-    renderConsole(fakeRouteClient().client, client);
+    );
+    renderConsole(fakeRouteClient().client, { streamChat });
 
     await user.click(screen.getByRole("button", { name: "Chat" }));
     await waitFor(() =>
       expect(within(panel()).getByRole("combobox", { name: "Route" })).toHaveValue("alpha"),
     );
-    await user.type(within(panel()).getByRole("textbox", { name: "Message" }), "q{Enter}");
+    const box = within(panel()).getByRole("textbox", { name: "Message" });
+    await user.type(box, "q{Enter}");
 
     expect(await within(panel()).findByRole("alert")).toHaveTextContent("model not ready");
-    expect(within(panel()).getByRole("button", { name: "Retry" })).toBeVisible();
-    expect(within(panel()).getByText("q")).toBeVisible();
+    const send = within(panel()).getByRole("button", { name: "Send" });
+    expect(send).toBeEnabled();
+    expect(send).toHaveAccessibleDescription("model not ready");
+    expect(box).toHaveValue("q");
+    expect(within(panel()).queryByRole("button", { name: "Retry" })).toBeNull();
+
+    await user.click(send);
+
+    await waitFor(() => expect(streamChat).toHaveBeenCalledTimes(2));
+    expect(streamChat.mock.calls[1][0].messages).toEqual([{ role: "user", content: "q" }]);
   });
 
   it("closes on Escape from inside the panel, not from elsewhere on the page", async () => {

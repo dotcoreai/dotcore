@@ -367,7 +367,9 @@ describe("ModelDeployDialog scenario prefill", () => {
     });
 
     expect(
-      await screen.findByText("Couldn't check which profiles can run on this site."),
+      await screen.findByRole("button", {
+        name: /^Not checked: Couldn't check which profiles can run on this site\./,
+      }),
     ).toBeVisible();
     expect(profileRows()).toEqual(["NVFP4 text"]);
     expect(screen.getByRole("radio", { name: "NVFP4 text" })).toBeChecked();
@@ -797,7 +799,9 @@ describe("ModelDeployDialog shared context", () => {
       onSubmit,
     });
 
-    await screen.findByText("Couldn't check which profiles can run on this site.");
+    await screen.findByRole("button", {
+      name: /^Not checked: Couldn't check which profiles can run on this site\./,
+    });
     await user.click(screen.getByRole("button", { name: "Next" }));
     expect(screen.getByRole("textbox", { name: "Total context" })).toHaveValue("128k");
   });
@@ -1543,10 +1547,10 @@ describe("ModelDeployDialog scenario polling", () => {
     });
 
     expect(
-      await screen.findByText(
-        "Couldn't size this context, so other settings start from the profile defaults.",
-      ),
-    ).toBeVisible();
+      await screen.findByRole("button", {
+        name: "Not checked: Couldn't check which profiles can run on this site. Couldn't size this context, so other settings start from the profile defaults.",
+      }),
+    ).toHaveTextContent("Not checked");
     await waitFor(() => expect(onEstimate).toHaveBeenCalledOnce());
     expect(
       pairs(

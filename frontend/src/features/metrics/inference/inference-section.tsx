@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { MetricCardGrid } from "@/components/metrics/metric-card/metric-card";
 import { Notice } from "@/components/ui/notice";
 import { PageSectionHeading } from "@/components/ui/page-header";
-import { CardChartDetail, ReadingCard, ReadingsStoppedNote } from "@/features/metrics/card-panel";
+import { CardChartDetail, ReadingCard, ReadingsStoppedTag } from "@/features/metrics/card-panel";
 import type { MetricCards } from "@/features/metrics/use-metric-cards";
 
 import { inferenceCardIds, inferenceSplitIds } from "./inference-card-specs";
@@ -34,7 +34,10 @@ export function InferenceSection({
 
   return (
     <section aria-labelledby="inference-heading" className="flex flex-col gap-3">
-      <PageSectionHeading id="inference-heading">Inference</PageSectionHeading>
+      <div className="@container/field flex min-w-0 items-center gap-2">
+        <PageSectionHeading id="inference-heading">Inference</PageSectionHeading>
+        {metrics.failed ? <ReadingsStoppedTag subject="Inference" /> : null}
+      </div>
       {metrics.unavailable ? (
         <>
           {leading ? (
@@ -69,7 +72,6 @@ export function InferenceSection({
           ) : null}
         </>
       )}
-      <ReadingsStoppedNote failed={metrics.failed} subject="Inference" />
     </section>
   );
 }

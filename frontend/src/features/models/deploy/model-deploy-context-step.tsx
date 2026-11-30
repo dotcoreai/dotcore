@@ -142,9 +142,7 @@ export function ModelDeployContextStep({
     <DeploymentForm className="gap-5">
       <DeploymentStepHeading>Context</DeploymentStepHeading>
       {totalContext || contextPerRequest ? null : (
-        <p className="text-xs text-muted-foreground" role="status">
-          This profile sets its context itself.
-        </p>
+        <p className="text-xs text-muted-foreground">This profile sets its context itself.</p>
       )}
       {totalContext
         ? contextField(totalContext, ends?.total, contextFields.total, {

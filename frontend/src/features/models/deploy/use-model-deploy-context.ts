@@ -1,6 +1,5 @@
 import type { Dispatch, SetStateAction } from "react";
 
-import type { FieldMessage } from "@/components/ui/field-message-model";
 import {
   type ContextFieldBound,
   launchRejectionMessage,
@@ -17,6 +16,7 @@ import {
 import type { ParameterDefinition } from "@/gen/dotcore/catalog/v1/parameter_pb";
 import type { ExactPlacement } from "@/gen/dotcore/deployment/v1/placement_pb";
 import type { DirtyFields } from "@/hooks/use-dirty-fields";
+import type { FieldMessage } from "@/lib/field-message";
 import type { FieldErrors } from "@/lib/form-validation";
 import { formatCompactCount } from "@/lib/format";
 import { parseSafeInteger } from "@/lib/safe-integer";
@@ -70,7 +70,7 @@ export function useModelDeployContext({
   placement: ExactPlacement | null;
   profileId: string;
   setContext: Dispatch<SetStateAction<LaunchContext>>;
-  setFieldError: (field: string, error: string | undefined) => void;
+  setFieldError: (field: string, error: FieldMessage | undefined) => void;
   setFieldErrors: Dispatch<SetStateAction<FieldErrors>>;
 }) {
   // Capacity's answers hold only for the estimate of the selected profile on the selected target;
@@ -228,7 +228,7 @@ export interface ContextFieldView {
   /** The field's bound, where its slider and chips end; absent when nothing bounds it. */
   end?: number;
   /** A validation error or a launch rejection on the field. */
-  error?: FieldMessage | string;
+  error?: FieldMessage;
   /** A warning or note about the value. */
   message?: FieldMessage;
   /** `warning` while the value is overcommitted. */

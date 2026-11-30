@@ -4,7 +4,7 @@ import { InspectorSectionHeader } from "@/components/ui/inspector-section-header
 import { Notice } from "@/components/ui/notice";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 
-import { CardChartDetail, ReadingCard, ReadingsStoppedNote } from "./card-panel";
+import { CardChartDetail, ReadingCard, ReadingsStoppedTag } from "./card-panel";
 import { type MetricCards, type MetricCardSpec, useMetricCards } from "./use-metric-cards";
 
 /**
@@ -50,13 +50,18 @@ export function RequestCardsSection({
     <section aria-labelledby={headingId}>
       <InspectorSectionHeader
         action={
-          ranges.length > 1 ? (
-            <SegmentedControl
-              aria-label="Requests range"
-              onValueChange={metrics.setRange}
-              options={ranges.map((range) => ({ label: range.label, value: range.label }))}
-              value={metrics.range?.label}
-            />
+          ranges.length > 1 || metrics.failed ? (
+            <div className="flex min-w-0 items-center gap-3">
+              {metrics.failed ? <ReadingsStoppedTag subject="Request" /> : null}
+              {ranges.length > 1 ? (
+                <SegmentedControl
+                  aria-label="Requests range"
+                  onValueChange={metrics.setRange}
+                  options={ranges.map((range) => ({ label: range.label, value: range.label }))}
+                  value={metrics.range?.label}
+                />
+              ) : null}
+            </div>
           ) : undefined
         }
         headingId={headingId}
@@ -76,7 +81,6 @@ export function RequestCardsSection({
           {chart ? <CardChartDetail chart={chart} height={120} /> : null}
         </div>
       )}
-      <ReadingsStoppedNote className="mt-2" failed={metrics.failed} subject="Request" />
     </section>
   );
 }

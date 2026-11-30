@@ -6,6 +6,7 @@ import { Detail, DetailList } from "@/components/ui/detail-list";
 import { InspectorRow, InspectorRowList } from "@/components/ui/inspector-row";
 import { InspectorSectionHeader } from "@/components/ui/inspector-section-header";
 import { Notice } from "@/components/ui/notice";
+import { Status } from "@/components/ui/status";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { applicationDeploymentPresentationName } from "@/domain/application-deployment-name";
 import { projectApplicationDeploymentStatus } from "@/domain/application-projection";
@@ -596,10 +597,7 @@ function SnapshotStatusSection({
       <InspectorSectionHeader headingId="machine-hardware-heading" title="Hardware" />
       {detail.kind === "loading" && loadingStatus ? (
         <DetailList>
-          <Detail
-            label="Status"
-            value={<span role="status">Loading current hardware snapshot…</span>}
-          />
+          <Detail label="Status" value={<Status>Loading current hardware snapshot…</Status>} />
         </DetailList>
       ) : null}
       {detail.kind === "error" ? (

@@ -1,4 +1,5 @@
 import type { InferenceRouteView } from "@/gen/dotcore/inference/v1/routes_pb";
+import { fieldError, type FieldMessage } from "@/lib/field-message";
 import { type FieldErrors, toFieldErrors } from "@/lib/form-validation";
 
 /**
@@ -30,12 +31,18 @@ export function validateRouteEditor(
   deploymentLabel: (id: string) => string,
 ): FieldErrors {
   const name = editor.name.trim();
-  const entries: Array<readonly [string, string | undefined]> = [
+  const entries: Array<readonly [string, FieldMessage | undefined]> = [
     ["name", nameError(name, takenNames)],
   ];
 
   if (editor.groups.length < 1 || editor.groups.length > MAX_ROUTE_GROUPS) {
-    entries.push(["groups", `Routes have one to ${MAX_ROUTE_GROUPS} groups.`]);
+    entries.push([
+      "groups",
+      fieldError(
+        editor.groups.length < 1 ? "Required" : "Too many groups",
+        `Routes have one to ${MAX_ROUTE_GROUPS} groups.`,
+      ),
+    ]);
   }
 
   const seen = new Set<string>();
@@ -45,9 +52,12 @@ export function validateRouteEditor(
     entries.push([
       `group-${index}-deployment`,
       group.deploymentIds.length < 1 || group.deploymentIds.length > MAX_GROUP_MEMBERS
-        ? `Choose one to ${MAX_GROUP_MEMBERS} deployments.`
+        ? fieldError(
+            group.deploymentIds.length < 1 ? "Required" : "Too many",
+            `Choose one to ${MAX_GROUP_MEMBERS} deployments.`,
+          )
         : repeated
-          ? `${deploymentLabel(repeated)} is already in another group.`
+          ? fieldError("Already used", `${deploymentLabel(repeated)} is already in another group.`)
           : undefined,
     ]);
   }
@@ -61,12 +71,16 @@ export function newEditorGroup(deploymentIds: string[] = []): RouteEditorGroup {
   return { key: `group-${nextGroupKey}`, deploymentIds };
 }
 
-function nameError(name: string, takenNames: ReadonlySet<string>): string | undefined {
-  if (!name) return "Route name is required.";
+function nameError(name: string, takenNames: ReadonlySet<string>): FieldMessage | undefined {
+  if (!name) return fieldError("Required", "Route name is required.");
   if (!ROUTE_NAME_PATTERN.test(name)) {
-    return "Use lowercase letters, digits, dashes, and periods, starting with a letter, up to 63 characters.";
+    return fieldError(
+      "Invalid name",
+      "Use lowercase letters, digits, dashes, and periods, starting with a letter, up to 63 characters.",
+    );
   }
-  if (takenNames.has(name)) return `A route named ${name} already exists.`;
+  if (takenNames.has(name))
+    return fieldError("Name taken", `A route named ${name} already exists.`);
   return undefined;
 }
 

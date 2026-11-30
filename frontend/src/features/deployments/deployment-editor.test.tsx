@@ -89,12 +89,12 @@ describe("DeploymentEditor layout", () => {
     render(<RouterProvider router={router} />);
 
     const editor = screen.getByRole("complementary", { name: "Initial name · Edit" });
-    const name = within(editor).getByRole("textbox", { name: "Name" });
+    const name = within(editor).getByRole("textbox", { name: "Deployment name" });
     const section = name.closest("section");
     expectResourceMarker(inspectorTitle(editor), "deployment-1");
 
     expect(section).toHaveClass("mt-6");
-    expect(name.parentElement).toHaveClass("grid", "gap-1");
+    expect(name.closest("[data-slot=field]")).toHaveClass("grid", "gap-1");
     expect(within(section!).getByRole("button", { name: "Save" })).toHaveClass("mt-4");
     expect(within(editor).queryByRole("button", { name: "Save name" })).not.toBeInTheDocument();
   });
@@ -130,7 +130,7 @@ describe("DeploymentEditor metadata saves", () => {
 
     const editor = screen.getByRole("complementary", { name: "Initial name · Edit" });
     await waitForInspectorFocus(editor);
-    const name = within(editor).getByRole("textbox", { name: "Name" });
+    const name = within(editor).getByRole("textbox", { name: "Deployment name" });
     await user.clear(name);
     await user.type(name, "Accepted name");
     await user.click(within(editor).getByRole("button", { name: "Save" }));
@@ -167,7 +167,7 @@ describe("DeploymentEditor metadata synchronization", () => {
     try {
       const { rerender } = render(renderEditor({ displayName: "Initial name" }));
       const editor = screen.getByRole("complementary", { name: "Initial name · Edit" });
-      const name = within(editor).getByRole("textbox", { name: "Name" });
+      const name = within(editor).getByRole("textbox", { name: "Deployment name" });
 
       rerender(renderEditor({ displayName: "Projected name" }));
       await waitFor(() => expect(name).toHaveValue("Projected name"));
@@ -218,7 +218,7 @@ describe("DeploymentEditor terminal saves", () => {
 
       const editor = screen.getByRole("complementary", { name: "Initial name · Edit" });
       await waitFor(() => expect(inspectorTitle(editor)).toHaveFocus());
-      const name = within(editor).getByLabelText("Name", { selector: "input" });
+      const name = within(editor).getByLabelText("Deployment name", { selector: "input" });
       await user.clear(name);
       await user.type(name, "Accepted name");
       await user.click(within(editor).getByRole("button", { name: "Save" }));
@@ -252,4 +252,78 @@ describe("DeploymentEditor terminal saves", () => {
       );
     },
   );
+});
+
+describe("DeploymentEditor validation and save errors", () => {
+  function renderEditor(onSaveMetadata: DeploymentEditorProps["onSaveMetadata"]) {
+    render(
+      <MemoryRouter>
+        <DeploymentEditor
+          colorKey="deployment-1"
+          deploymentId="deployment-1"
+          metadata={{ displayName: "Initial name" }}
+          name="Initial name"
+          onClose={() => undefined}
+          onSaveMetadata={onSaveMetadata}
+          open
+          openerRef={createRef()}
+        />
+      </MemoryRouter>,
+    );
+    const editor = screen.getByRole("complementary", { name: "Initial name · Edit" });
+    return {
+      editor,
+      name: within(editor).getByRole("textbox", { name: "Deployment name" }),
+    };
+  }
+
+  it("flags an emptied name on blur only after an edit, rechecks on change, and focuses it on save", async () => {
+    const user = setupUser();
+    const onSave = vi.fn();
+    const { editor, name } = renderEditor(onSave);
+
+    // Tabbing through an untouched field flags nothing.
+    await user.click(name);
+    await user.tab();
+    expect(within(editor).queryByRole("button", { name: /^Required:/ })).not.toBeInTheDocument();
+
+    await user.clear(name);
+    expect(within(editor).queryByRole("button", { name: /^Required:/ })).not.toBeInTheDocument();
+    await user.tab();
+    expect(
+      within(editor).getByRole("button", { name: "Required: Deployment name is required." }),
+    ).toBeVisible();
+    expect(name).toHaveAccessibleDescription("Deployment name is required.");
+
+    await user.type(name, "x");
+    expect(within(editor).queryByRole("button", { name: /^Required:/ })).not.toBeInTheDocument();
+
+    await user.clear(name);
+    await user.click(within(editor).getByRole("button", { name: "Save" }));
+    expect(name).toHaveFocus();
+    expect(
+      within(editor).getByRole("button", { name: "Required: Deployment name is required." }),
+    ).toBeVisible();
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it("shows a failed save on the Save button and never inserts a notice", async () => {
+    const user = setupUser();
+    const onSave = vi.fn().mockRejectedValue(new Error("Name is already used."));
+    const { editor, name } = renderEditor(onSave);
+
+    await user.type(name, " 2");
+    const save = within(editor).getByRole("button", { name: "Save" });
+    await user.click(save);
+
+    await waitFor(() => expect(save).toHaveAccessibleDescription("Name is already used."));
+    expect(save).toHaveAttribute("data-error");
+    expect(name).toHaveAccessibleDescription("");
+    expect(editor.querySelector('[data-slot="notice"]')).toBeNull();
+    expect(onSave).toHaveBeenCalledOnce();
+
+    // Pressing Save again retries.
+    await user.click(save);
+    expect(onSave).toHaveBeenCalledTimes(2);
+  });
 });

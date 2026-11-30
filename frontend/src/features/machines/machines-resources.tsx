@@ -21,7 +21,7 @@ import { MemoryView } from "@/gen/dotcore/console/v1/preferences_pb";
 import { formatBytes, formatCount } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-import { CurrentFailedStatus } from "./machine-metrics";
+import { CurrentFailedTag } from "./machine-metrics";
 import {
   cpuHistory,
   cpuReading,
@@ -101,8 +101,11 @@ export function MachinesResources({
 
   return (
     <section aria-labelledby="machine-resources-heading" className="flex flex-col gap-3">
-      <div className="flex min-h-6 items-center justify-between gap-4">
-        <PageSectionHeading id="machine-resources-heading">Resources</PageSectionHeading>
+      <div className="@container/field flex min-h-6 items-center justify-between gap-4">
+        <div className="flex min-w-0 items-center gap-2">
+          <PageSectionHeading id="machine-resources-heading">Resources</PageSectionHeading>
+          {panel.currentFailed ? <CurrentFailedTag /> : null}
+        </div>
         {machineCount > 1 ? (
           <MemoryViewSwitch label="Resources view" onChange={onViewChange} view={view} />
         ) : (
@@ -200,7 +203,6 @@ export function MachinesResources({
           Not counted: {uncounted.map((machine) => `${machine.name} (${machine.state})`).join(", ")}
         </p>
       ) : null}
-      <CurrentFailedStatus panel={panel} />
     </section>
   );
 }

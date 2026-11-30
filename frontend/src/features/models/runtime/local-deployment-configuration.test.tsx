@@ -11,6 +11,7 @@ import { ModelDeployDialog } from "@/features/models/deploy/model-deploy-dialog"
 import { EngineReleaseSchema } from "@/gen/dotcore/catalog/v1/engine_release_pb";
 import { ModelProfileSchema, ModelSchema } from "@/gen/dotcore/catalog/v1/model_pb";
 import { ParameterVisibility } from "@/gen/dotcore/catalog/v1/parameter_pb";
+import { fieldError } from "@/lib/field-message";
 
 import { engineParameterError, engineParameterInputs } from "./engine-parameter-values";
 import {
@@ -315,8 +316,8 @@ describe("secret engine parameters", () => {
   });
 
   it("blocks Deploy on a typed secret below its minimum length", () => {
-    expect(engineParameterError(apiKey, inputs("short"))).toBe(
-      "API key must be at least 12 bytes.",
+    expect(engineParameterError(apiKey, inputs("short"))).toEqual(
+      fieldError("Wrong length", "API key must be at least 12 bytes."),
     );
     expect(configured("short")).toBeUndefined();
   });

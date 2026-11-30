@@ -1,8 +1,8 @@
 import { type ReactNode, useMemo } from "react";
 
 import { FieldMessageTag } from "@/components/ui/field-message";
-import type { FieldMessage } from "@/components/ui/field-message-model";
 import { MemoryRows } from "@/features/memory/memory-rows";
+import type { FieldMessage } from "@/lib/field-message";
 import { cn } from "@/lib/utils";
 import { ResourceColorContext, useResourceColors } from "@/theme/resource-color-context";
 
@@ -21,7 +21,7 @@ export function ModelDeployMemoryStrip({
   /** Memory warnings tied to no field, such as the deployment exceeding capacity. */
   warnings?: readonly FieldMessage[];
 }) {
-  const header = memory.kind === "noTarget" ? "No execution target" : memory.targetName;
+  const header = memory.kind === "noTarget" ? "No machine" : memory.targetName;
 
   return (
     <section aria-label="Predicted memory" className="grid gap-2">

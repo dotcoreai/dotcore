@@ -2,7 +2,11 @@ import { Pencil, Trash2 } from "lucide-react";
 import { type RefObject, useMemo, useRef, useState } from "react";
 
 import type { MetricsClient } from "@/api/metrics-client";
-import { InspectorActions } from "@/components/inspector-actions/inspector-actions";
+import {
+  type InspectorActionError,
+  InspectorActions,
+} from "@/components/inspector-actions/inspector-actions";
+import { ActionButton } from "@/components/ui/action-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Detail, DetailList } from "@/components/ui/detail-list";
@@ -16,7 +20,6 @@ import {
 } from "@/components/ui/dialog";
 import { InspectorSectionHeader } from "@/components/ui/inspector-section-header";
 import { InspectorShell } from "@/components/ui/inspector-shell";
-import { Notice } from "@/components/ui/notice";
 import { ResourceMarker, ResourceTitle } from "@/components/ui/resource-marker";
 import { UPSTREAM_MODEL_NAME } from "@/domain/upstream-presentation";
 import type { ChatTarget, ConnectTarget } from "@/features/chat/chattable-route";
@@ -44,7 +47,6 @@ export function UpstreamInspector({
   onEdit,
   onUnload,
   error,
-  teardownError,
   containingRoutes,
   initialRange,
   metricsClient,
@@ -63,8 +65,8 @@ export function UpstreamInspector({
   openerRef: RefObject<HTMLElement | null>;
   onEdit: () => void;
   onUnload: () => Promise<boolean>;
-  error?: string;
-  teardownError?: string;
+  /** The last failed action, shown on that action; a teardown failure also shows in its dialog. */
+  error?: InspectorActionError;
   containingRoutes?: readonly RouteMention[];
   /** The range label the request cards start at, such as the range of the page it opened from. */
   initialRange?: string;
@@ -76,6 +78,7 @@ export function UpstreamInspector({
     [deployment.modelDeploymentId],
   );
   const [confirmingTeardown, setConfirmingTeardown] = useState(false);
+  const teardownError = error?.action === "Teardown" ? error.message : undefined;
   const cancelTeardownRef = useRef<HTMLButtonElement>(null);
   const teardownButtonRef = useRef<HTMLElement>(null);
   const config = deployment.upstreamDesiredConfiguration;
@@ -88,11 +91,6 @@ export function UpstreamInspector({
       <InspectorShell
         body={
           <div className="inspector-sections">
-            {error && !(confirmingTeardown && teardownError) ? (
-              <Notice role="alert" tone="destructive">
-                {error}
-              </Notice>
-            ) : null}
             <section aria-labelledby="upstream-deployment-heading">
               <InspectorSectionHeader headingId="upstream-deployment-heading" title="Deployment" />
               <DetailList>
@@ -123,6 +121,8 @@ export function UpstreamInspector({
         }
         footer={
           <InspectorActions
+            // The dialog shows a teardown failure on its own button while it is open.
+            error={confirmingTeardown && teardownError ? undefined : error}
             more={[
               { disabled: pending, icon: Pencil, label: "Edit", onSelect: onEdit },
               {
@@ -175,11 +175,6 @@ export function UpstreamInspector({
         >
           <DialogHeader>
             <DialogTitle>Teardown {presentationName}?</DialogTitle>
-            {teardownError ? (
-              <Notice role="alert" tone="destructive">
-                {teardownError}
-              </Notice>
-            ) : null}
             <DialogDescription id="upstream-teardown-description">
               This removes upstream model deployment{" "}
               <ResourceMarker colorKey={deployment.modelDeploymentId} />
@@ -196,8 +191,9 @@ export function UpstreamInspector({
             >
               Cancel
             </Button>
-            <Button
+            <ActionButton
               disabled={pending}
+              error={pending ? undefined : teardownError}
               type="button"
               variant="destructive"
               onClick={() => {
@@ -206,8 +202,8 @@ export function UpstreamInspector({
                 });
               }}
             >
-              {pending ? "Tearing down…" : teardownError ? "Try again" : "Teardown"}
-            </Button>
+              {pending ? "Tearing down…" : "Teardown"}
+            </ActionButton>
           </DialogFooter>
         </DialogContent>
       </Dialog>

@@ -8,6 +8,7 @@ import { DataTableToolbar } from "@/components/data-table/data-table-toolbar";
 import { useDataTableView } from "@/components/data-table/use-data-table-view";
 import { AddAction } from "@/components/ui/add-action";
 import { EmptyState } from "@/components/ui/empty-state";
+import { FieldMessageTag } from "@/components/ui/field-message";
 import { Notice } from "@/components/ui/notice";
 import {
   PageActions,
@@ -16,9 +17,11 @@ import {
   PageSectionHeading,
 } from "@/components/ui/page-header";
 import { RoutesSectionIcon } from "@/components/ui/section-icons";
+import { Status } from "@/components/ui/status";
 import { InferenceSection } from "@/features/metrics/inference/inference-section";
 import { useInferenceMetrics } from "@/features/metrics/inference/use-inference-metrics";
 import { MetricRangeControl } from "@/features/metrics/metric-range-control";
+import { fieldError } from "@/lib/field-message";
 import { canonicalizePanelLocation } from "@/panels/panel-stack";
 
 import { routeRows, routeTableDefinition, routeTableUi, routeViewCodec } from "./route-table";
@@ -69,24 +72,20 @@ export function RoutesPage() {
           </PageActions>
         </PageHeader>
         <InferenceSection metrics={metrics} />
-        {host.loadError ? (
-          <Notice role="alert" tone="destructive">
-            {host.loadError}
-          </Notice>
-        ) : null}
-        {host.error ? (
-          <Notice role="alert" tone="destructive">
-            {host.error}
-          </Notice>
-        ) : null}
         <section aria-labelledby="inference-routes-heading" className="flex flex-col gap-4">
-          <div>
+          <div className="@container/field flex min-w-0 items-center justify-between gap-2">
             <PageSectionHeading id="inference-routes-heading">Routes</PageSectionHeading>
+            {/* The route an action failed on may be gone with its controls, so the section keeps the sentence. */}
+            {host.error ? (
+              <FieldMessageTag message={fieldError("Not applied", host.error)} />
+            ) : null}
           </div>
-          {host.loadingVisible && !host.loadError ? (
-            <p className="text-sm text-muted-foreground" role="status">
-              Loading routes…
-            </p>
+          {host.loadError ? (
+            <Notice role="alert" tone="destructive">
+              {host.loadError}
+            </Notice>
+          ) : host.loadingVisible ? (
+            <Status>Loading routes…</Status>
           ) : !host.routes ? null : host.routes.length ? (
             <div className="flex min-w-0 flex-col gap-2">
               <DataTableToolbar

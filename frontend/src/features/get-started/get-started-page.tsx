@@ -3,10 +3,11 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { useClients } from "@/api/clients";
-import { Button } from "@/components/ui/button";
+import { ActionButton } from "@/components/ui/action-button";
 import { Notice } from "@/components/ui/notice";
 import { PageActions, PageHeader, PageHeaderHeading } from "@/components/ui/page-header";
 import { GetStartedSectionIcon } from "@/components/ui/section-icons";
+import { Status } from "@/components/ui/status";
 import { modelDeploymentPresentationName } from "@/domain/model-projection";
 import { AddMachineDialog } from "@/features/machines/add-machine/add-machine-dialog";
 import { useSiteMemory } from "@/features/memory/use-site-memory";
@@ -181,7 +182,8 @@ export function GetStartedPage() {
       <PageHeader>
         <PageHeaderHeading icon={GetStartedSectionIcon}>Get started</PageHeaderHeading>
         <PageActions>
-          <Button
+          <ActionButton
+            error={hiddenError}
             onClick={() => {
               void setHidden(true).then((saved) => {
                 if (saved) void navigate("/overview");
@@ -193,16 +195,9 @@ export function GetStartedPage() {
           >
             <X aria-hidden="true" data-icon="inline-start" />
             Dismiss
-          </Button>
+          </ActionButton>
         </PageActions>
       </PageHeader>
-      {hiddenError ? <Notice tone="destructive">{hiddenError}</Notice> : null}
-      {data.error ? <Notice tone="destructive">{data.error}</Notice> : null}
-      {data.loading && loadingVisible && !data.error ? (
-        <p className="text-sm text-muted-foreground" role="status">
-          Loading recommendations…
-        </p>
-      ) : null}
       <UseCaseCards
         following={following}
         onSelect={setUseCase}
@@ -237,6 +232,12 @@ export function GetStartedPage() {
               picked={picked}
               proposal={proposal}
             />
+          ) : data.error ? (
+            <Notice role="alert" tone="destructive">
+              {data.error}
+            </Notice>
+          ) : data.loading && loadingVisible ? (
+            <Status>Loading recommendations…</Status>
           ) : (
             <div />
           )}

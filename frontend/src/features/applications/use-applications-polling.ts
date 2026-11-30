@@ -39,12 +39,19 @@ export interface ApplicationsPollingStatuses {
   executionTargets: ApplicationSliceStatus;
 }
 
+// What a failed read says; `kept` is added only while the last data stays shown.
 const sliceErrors = {
-  catalog: "Catalog is unavailable. Last successful catalog data remains visible.",
-  deployments:
-    "Installed deployments are unavailable. Last successful Installed data remains visible. Creation is disabled until deployments load successfully.",
-  executionTargets:
-    "Application execution targets are stale because the site service is unavailable. Creation is disabled until a fresh result succeeds.",
+  catalog: {
+    kept: "Last successful catalog data remains visible.",
+    message: "Catalog is unavailable.",
+  },
+  deployments: {
+    kept: "Last successful Installed data remains visible.",
+    message: "Installed deployments are unavailable.",
+  },
+  executionTargets: {
+    message: "Machines are out of date because the site service is unavailable.",
+  },
 };
 
 /**
@@ -182,10 +189,11 @@ const applicationFields: DeploymentFields<ApplicationDeployment> = {
 
 function sliceStatus(
   read: ResourceWatchRead<unknown> | undefined,
-  error: string,
+  errors: { kept?: string; message: string },
 ): ApplicationSliceStatus {
   const hasData = read?.value !== undefined;
   const failed = read?.failed ?? false;
+  const error = [errors.message, hasData ? errors.kept : undefined].filter(Boolean).join(" ");
 
   return {
     error: failed ? error : undefined,

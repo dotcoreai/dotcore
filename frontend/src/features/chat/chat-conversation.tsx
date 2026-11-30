@@ -1,12 +1,13 @@
 import { ArrowDown, ArrowUp, Clock, type LucideIcon, Zap } from "lucide-react";
 import { useEffect, useRef } from "react";
 
+import { FieldMessageTag } from "@/components/ui/field-message";
 import type { ChatReplyMetrics, ChatTurn } from "@/features/chat/use-chat";
 import { cn } from "@/lib/utils";
 
 /**
  * Scrolling list of turns as plain text, each assistant reply with its time, tokens and speed. The
- * newest content stays in view while streaming.
+ * newest content stays in view while streaming. A message that got no reply shows as not sent.
  */
 export function ChatConversation({
   messages,
@@ -37,13 +38,21 @@ export function ChatConversation({
           <div
             className={cn(
               "flex max-w-[85%] flex-col gap-1.5 rounded-lg px-3 py-2 text-sm",
-              turn.role === "user"
-                ? "self-end bg-primary text-primary-foreground"
-                : "self-start bg-secondary text-secondary-foreground",
+              turn.unsent
+                ? "self-end border border-destructive/40 bg-background text-foreground"
+                : turn.role === "user"
+                  ? "self-end bg-primary text-primary-foreground"
+                  : "self-start bg-secondary text-secondary-foreground",
             )}
             data-role={turn.role}
+            data-unsent={turn.unsent ? "" : undefined}
             key={turn.id}
           >
+            {turn.unsent ? (
+              <span className="flex">
+                <FieldMessageTag message={unsentMessage} />
+              </span>
+            ) : null}
             {reasoning ? (
               <details className="text-xs text-muted-foreground">
                 <summary className="cursor-pointer">Reasoning</summary>
@@ -64,6 +73,12 @@ export function ChatConversation({
     </div>
   );
 }
+
+const unsentMessage = {
+  tag: "Not sent",
+  text: "The reply failed before any text, so this message isn't part of the conversation. Send it again to retry.",
+  tone: "error",
+} as const;
 
 /**
  * A reply's total time, input and output tokens, and generation speed. While the reply streams,

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { executionTargetPresentation } from "@/domain/execution-target";
 import { profileConfiguration } from "@/domain/profile-configuration";
+import { machineSiteError } from "@/features/deployments/deploy-machine";
 import { useConfiguredExecutionTargets } from "@/features/deployments/use-configured-execution-targets";
 import { profileEstimateKey, projectProfileRows } from "@/features/models/profiles/model-row";
 import { profileTargetVerdict } from "@/features/models/profiles/profile-compatibility";
@@ -20,6 +21,7 @@ import type { ExactPlacement } from "@/gen/dotcore/deployment/v1/placement_pb";
 import { ExecutionTargetWorkloadKind } from "@/gen/dotcore/site/v1/service_pb";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
 import type { DirtyFields } from "@/hooks/use-dirty-fields";
+import { fieldError, type FieldMessage } from "@/lib/field-message";
 import type { FieldErrors } from "@/lib/form-validation";
 
 import type { ModelDeployFormOptions } from "./model-deploy-form-options";
@@ -136,7 +138,6 @@ export function useModelDeployMachine(
   const [pickedPlacement, setPickedPlacement] = useState<ExactPlacement | null | undefined>(
     initialPlacement,
   );
-  const [ineligibleTarget, setIneligibleTarget] = useState<string>();
   const preselectionKeyRef = useRef<string>(undefined);
   // Whether the last preselection found nothing to select, so a later read may still select one.
   const preselectionEmptyRef = useRef(false);
@@ -198,8 +199,18 @@ export function useModelDeployMachine(
   );
   const targetsLoadingVisible = useDelayedLoading(targetsRead.loading);
   const effectiveTargetsError = !listConfiguredExecutionTargets
-    ? "Execution targets are unavailable because the site service does not support configured-target listing."
+    ? "This site can't list its machines."
     : targetsRead.error;
+  // What the Machine field says when the site's machines leave nothing to choose.
+  const siteError =
+    effectiveTargetsError || targetsRead.current
+      ? machineSiteError({
+          deployableCount: deployableExecutionTargets.length,
+          kind: "models",
+          loadError: effectiveTargetsError,
+          targetCount: executionTargets.length,
+        })
+      : undefined;
   const targetsLoadingPresentation =
     (targetsRead.loading || targetsLoadingVisible) && !effectiveTargetsError;
   const compatibilityLoadingVisible = useDelayedLoading(tableRead.loading);
@@ -264,12 +275,18 @@ export function useModelDeployMachine(
     ...new Set(profileRows.flatMap((row) => profileAvailability?.(row)?.status?.text ?? [])),
   ];
   // A selection that can't run in the Runs on scope, which a refresh can cause, blocks the step.
-  const profileError = !profile
+  const profileError: FieldMessage | undefined = !profile
     ? noProfileRuns
-      ? `No profile can run here.${notRunningReasons.length === 1 ? ` ${notRunningReasons[0]}.` : ""}`
-      : "Select a model profile."
+      ? fieldError(
+          "None can run",
+          `No profile can run here.${notRunningReasons.length === 1 ? ` ${notRunningReasons[0]}.` : ""}`,
+        )
+      : fieldError("Required", "Select a model profile.")
     : selectedAvailability?.selectable === false
-      ? `${profile.displayName || profileId} can't run here.${selectedAvailability.status ? ` ${selectedAvailability.status.text}.` : ""}`
+      ? fieldError(
+          "Can't run here",
+          `${profile.displayName || profileId} can't run here.${selectedAvailability.status ? ` ${selectedAvailability.status.text}.` : ""}`,
+        )
       : undefined;
 
   // Selects a profile with its runtime values, the profile's defaults unless given.
@@ -278,7 +295,6 @@ export function useModelDeployMachine(
     values = configurationStart(model, engineReleases, nextProfileId, undefined),
   ) => {
     setSelection({ profileId: nextProfileId, values });
-    setIneligibleTarget(undefined);
     // A chosen target that can't launch the new profile gives way to the profile's own targets.
     if (pickedTarget && !launchesOn(nextProfileId, pickedTarget)) setPickedPlacement(undefined);
     setFieldErrors((errors) => {
@@ -345,7 +361,6 @@ export function useModelDeployMachine(
     executionTargets,
     executionTargetsCurrent: targetsRead.current,
     exposedParameters,
-    ineligibleTarget,
     launchValuesLoadingVisible,
     launchValuesPending,
     pickedPlacement,
@@ -355,10 +370,10 @@ export function useModelDeployMachine(
     profileTable,
     refreshExecutionTargets: targetsRead.refresh,
     scenarioValues,
+    siteError,
     selectedProfileRow,
     selection,
     setBasis,
-    setIneligibleTarget,
     setPickedPlacement,
     tableEstimates,
     tableRead,

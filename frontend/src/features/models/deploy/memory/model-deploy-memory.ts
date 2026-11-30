@@ -1,4 +1,3 @@
-import type { FieldMessage } from "@/components/ui/field-message-model";
 import { type MemoryFocusStatus, type MemoryRowCapacity } from "@/features/memory/memory-rows";
 import { deploymentRefs, deviceLabel, poolKinds, poolSpans } from "@/features/memory/pool-spans";
 import {
@@ -22,6 +21,7 @@ import {
 import { MemoryFit } from "@/gen/dotcore/deployment/v1/memory_fit_pb";
 import { type ExactPlacement } from "@/gen/dotcore/deployment/v1/placement_pb";
 import { type ModelDeployment } from "@/gen/dotcore/model/v1/deployment_pb";
+import type { FieldMessage } from "@/lib/field-message";
 import { formatBytes } from "@/lib/format";
 
 /**

@@ -2,6 +2,7 @@ import { LoaderCircle, Maximize2, Plus, SendHorizontal } from "lucide-react";
 import { useId, useState } from "react";
 
 import type { DecisionResult } from "@/api/decision-client";
+import { ActionButton } from "@/components/ui/action-button";
 import { Button } from "@/components/ui/button";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Notice } from "@/components/ui/notice";
@@ -121,48 +122,15 @@ export function DecisionEditor({ onOpenPage }: { onOpenPage?: () => void }) {
   );
 }
 
-/**
- * The panel's decision footer: why the draft can't be asked, the last Ask's failure with Retry,
- * its latency and input tokens, and the Ask control.
- */
+/** The panel's decision footer: the last Ask's latency and input tokens, and the Ask control. */
 export function DecisionFooter() {
   return (
     <div className="grid gap-2 border-t p-3 max-md:pb-[max(--spacing(3),env(safe-area-inset-bottom))]">
-      <DecisionNotices />
       <div className="flex items-center justify-between gap-2">
         <DecisionRunSummary />
         <DecisionAskButton />
       </div>
     </div>
-  );
-}
-
-/** Why the draft can't be asked, and the last Ask's failure with Retry; nothing otherwise. */
-export function DecisionNotices() {
-  const { problem, retry, run } = useChatDecisions();
-  const failure = describeFailure(run?.result);
-
-  return (
-    <>
-      {problem ? (
-        <Notice role="status" tone="warning">
-          {problem}
-        </Notice>
-      ) : null}
-      {failure ? (
-        <Notice className="flex items-center justify-between gap-2" role="alert" tone="destructive">
-          <span className="min-w-0 break-words">
-            {failure.heading ? (
-              <strong className="font-semibold">{failure.heading} · </strong>
-            ) : null}
-            {failure.message}
-          </span>
-          <Button onClick={retry} size="xs" type="button" variant="outline">
-            Retry
-          </Button>
-        </Notice>
-      ) : null}
-    </>
   );
 }
 
@@ -191,16 +159,31 @@ export function DecisionRunSummary() {
   );
 }
 
-/** Sends the draft to the route; disabled without a route, while asking or with a problem. */
+/**
+ * Sends the draft to the route. Asking a draft that can't be built, or retrying a failed Ask,
+ * shows the reason on the button; it is disabled only without a route or while asking.
+ */
 export function DecisionAskButton() {
   const { ask, problem, run } = useChatDecisions();
   const { route } = useChatRouteSession();
   const asking = run !== undefined && run.result === undefined;
+  const [problemShown, setProblemShown] = useState(false);
+  // The problem shows once Ask was pressed with it, and stops showing when it is fixed.
+  if (problem === undefined && problemShown) setProblemShown(false);
+  const failure = describeFailure(run?.result);
+  const error =
+    problemShown && problem !== undefined
+      ? problem
+      : failure && `${failure.heading ? `${failure.heading} · ` : ""}${failure.message}`;
 
   return (
-    <Button
-      disabled={!route || asking || problem !== undefined}
-      onClick={ask}
+    <ActionButton
+      disabled={!route || asking}
+      error={error}
+      onClick={() => {
+        setProblemShown(problem !== undefined);
+        ask();
+      }}
       size="console"
       type="button"
     >
@@ -213,7 +196,7 @@ export function DecisionAskButton() {
         <SendHorizontal data-icon="inline-start" />
       )}
       {asking ? "Asking…" : "Ask"}
-    </Button>
+    </ActionButton>
   );
 }
 

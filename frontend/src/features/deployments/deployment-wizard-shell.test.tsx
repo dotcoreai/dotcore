@@ -407,52 +407,63 @@ describe("DeploymentWizardShell", () => {
     );
   });
 
-  it("renders the submit error where the dialog places it, above the step content", () => {
-    const view = render(
+  it("shows a submit error on the failed step and the primary button, inserting nothing", async () => {
+    const user = setupUser();
+    const onPrimary = vi.fn();
+    const sentence = "Deploy was rejected: route name is already in use.";
+    const shell = (submitError?: string) => (
       <DeploymentWizardShell
         currentStep="Review"
         onOpenChange={vi.fn()}
-        onPrimary={vi.fn()}
+        onPrimary={onPrimary}
         onStepChange={vi.fn()}
         open
         primaryLabel="Deploy"
         resourceColorKey="model-1"
         resourceName="Test Model"
         steps={["Deployment", "Review"]}
-        submitError="Route name is already in use."
+        submitError={submitError}
         title="Deploy model"
         visitedSteps={new Set(["Deployment", "Review"])}
       >
-        <p>Review summary</p>
-      </DeploymentWizardShell>,
+        <p>Step content</p>
+      </DeploymentWizardShell>
+    );
+    const view = render(shell());
+    const footer = screen.getByTestId("deployment-dialog-footer");
+    const reviewStep = () => screen.getByRole("button", { name: "2. Review" });
+    expect(reviewStep()).not.toHaveAttribute("data-error");
+    expect(screen.getByRole("button", { name: "Deploy" })).not.toHaveAccessibleDescription();
+
+    view.rerender(shell(sentence));
+    const review = reviewStep();
+    expect(review).toHaveAttribute("data-error");
+    expect(review).toHaveClass("border-destructive", "text-destructive");
+    expect(review).toHaveAccessibleDescription(sentence);
+    expect(screen.getByRole("button", { name: "1. Deployment" })).not.toHaveAttribute("data-error");
+    const deploy = screen.getByRole("button", { name: "Deploy" });
+    expect(deploy).toHaveAttribute("data-error");
+    expect(deploy).toHaveClass("bg-destructive");
+    expect(deploy).toHaveAccessibleDescription(sentence);
+    // No box is inserted: the only alert is the button's screen-reader copy.
+    expect(screen.getByRole("alert")).toHaveClass("sr-only");
+    expect(screen.getByRole("alert")).toHaveTextContent(sentence);
+    expect(document.querySelector("[data-slot=notice]")).toBeNull();
+    expect(footer.querySelectorAll("button")).toHaveLength(3);
+
+    // A tap on the red step reads the sentence.
+    await user.click(review);
+    await waitFor(() =>
+      expect(document.querySelector("[data-slot=popover-content]")).toHaveTextContent(sentence),
     );
 
-    const body = screen.getByTestId("deployment-dialog-body");
-    const alert = within(body).getByRole("alert");
-    expect(alert).toHaveTextContent("Route name is already in use.");
-    expect(
-      alert.compareDocumentPosition(screen.getByText("Review summary")) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+    // Pressing the red button retries.
+    await user.click(deploy);
+    expect(onPrimary).toHaveBeenCalledOnce();
 
-    view.rerender(
-      <DeploymentWizardShell
-        currentStep="Deployment"
-        onOpenChange={vi.fn()}
-        onPrimary={vi.fn()}
-        onStepChange={vi.fn()}
-        open
-        primaryLabel="Continue"
-        resourceColorKey="model-1"
-        resourceName="Test Model"
-        steps={["Deployment", "Review"]}
-        title="Deploy model"
-        visitedSteps={new Set(["Deployment", "Review"])}
-      >
-        <p>Deployment fields</p>
-      </DeploymentWizardShell>,
-    );
-    expect(within(body).queryByRole("alert")).not.toBeInTheDocument();
+    view.rerender(shell());
+    expect(reviewStep()).not.toHaveAttribute("data-error");
+    expect(screen.getByRole("button", { name: "Deploy" })).not.toHaveAttribute("data-error");
   });
 
   it("keeps persistent content fixed above the footer on every step while the body scrolls", async () => {

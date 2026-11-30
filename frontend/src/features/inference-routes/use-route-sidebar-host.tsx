@@ -1,8 +1,9 @@
-import { Code, ConnectError } from "@connectrpc/connect";
+import { ConnectError } from "@connectrpc/connect";
 import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 
 import { useClients } from "@/api/clients";
+import { ActionButton } from "@/components/ui/action-button";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -14,7 +15,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { InspectorShell } from "@/components/ui/inspector-shell";
-import { Notice } from "@/components/ui/notice";
 import { ResourceMarker, ResourceTitle } from "@/components/ui/resource-marker";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { deploymentStatus, modelDeploymentPresentationName } from "@/domain/model-projection";
@@ -27,6 +27,7 @@ import { routeChatTarget } from "@/features/chat/chattable-route";
 import { type FallbackGroup, type InferenceRouteView } from "@/gen/dotcore/inference/v1/routes_pb";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
 import type { FieldErrors } from "@/lib/form-validation";
+import { describeMutationError, rejectedMutationCodes } from "@/lib/mutation-errors";
 import { usePanelDirtyGuard, usePanelNavigation } from "@/panels/panel-navigation";
 import { usePanelPendingNavigation } from "@/panels/panel-navigation-pending";
 import {
@@ -55,7 +56,7 @@ import { useRouteViews } from "./use-route-views";
 export interface RouteSidebarHostState {
   /** The model deployments a route names, by ID, as route members show them. */
   deploymentMentions: ReadonlyMap<string, RouteMemberMention>;
-  /** The last failed action while no sidebar view shows it. */
+  /** The last failed action while the route it acted on has no sidebar view left to show it. */
   error?: string;
   /** Why the routes could not be loaded. */
   loadError?: string;
@@ -103,6 +104,7 @@ export function useRouteSidebarHost({
   const [mutationPending, setMutationPending] = useState(false);
   const [togglePending, setTogglePending] = useState(false);
   const [mutationError, setMutationError] = useState<string>();
+  const [deleteError, setDeleteError] = useState<string>();
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>(new Map());
   const [returnToDetail, setReturnToDetail] = useState(false);
   const [deleteRequest, setDeleteRequest] = useState<{
@@ -296,6 +298,7 @@ export function useRouteSidebarHost({
   const requestDelete = () => {
     const route = selectedRoute?.route;
     if (!route || mutationPending) return;
+    setDeleteError(undefined);
     setDeleteRequest({
       id: route.inferenceRouteId,
       generation: route.generation,
@@ -305,7 +308,7 @@ export function useRouteSidebarHost({
 
   const remove = async () => {
     if (!deleteRequest || mutationPending) return;
-    setMutationError(undefined);
+    setDeleteError(undefined);
     setMutationPending(true);
     try {
       await client.route.deleteRoute({
@@ -318,7 +321,7 @@ export function useRouteSidebarHost({
       setDeleteRequest(undefined);
       closeInspector(true);
     } catch (error: unknown) {
-      setMutationError(describeError("Route deletion", error));
+      setDeleteError(describeError("Route deletion", error));
     } finally {
       setMutationPending(false);
     }
@@ -411,14 +414,6 @@ export function useRouteSidebarHost({
                 setEditorDirty(true);
                 setEditor(nextEditor);
               }}
-              onClearError={(field) =>
-                setFieldErrors((current) => {
-                  if (!current.has(field)) return current;
-                  const next = new Map(current);
-                  next.delete(field);
-                  return next;
-                })
-              }
               onErrors={setFieldErrors}
               onSave={() => void save()}
               pending={mutationPending}
@@ -428,7 +423,6 @@ export function useRouteSidebarHost({
           ) : isRoute && selectedRoute ? (
             <RouteDetails
               deploymentMentions={deploymentMentions}
-              error={mutationError}
               initialRange={initialRange}
               metricsClient={metricsClient}
               view={selectedRoute}
@@ -441,6 +435,7 @@ export function useRouteSidebarHost({
               chatTarget={routeChatTarget(selectedRoute)}
               deleteFocusRef={deleteButtonRef}
               enabled={selectedRoute.route!.enabled}
+              error={mutationError}
               onConnect={() =>
                 panelNavigation.navigatePanel(
                   appendPanelLocation(
@@ -496,11 +491,6 @@ export function useRouteSidebarHost({
         >
           <DialogHeader>
             <DialogTitle>Delete route?</DialogTitle>
-            {mutationError ? (
-              <Notice role="alert" tone="destructive">
-                {mutationError}
-              </Notice>
-            ) : null}
             <DialogDescription id="delete-route-description">
               Delete route {deleteRequest ? <ResourceMarker colorKey={deleteRequest.id} /> : null}
               {deleteRequest?.name}? This cannot be undone.
@@ -519,14 +509,15 @@ export function useRouteSidebarHost({
                 </Button>
               }
             />
-            <Button
+            <ActionButton
               disabled={mutationPending}
+              error={mutationPending ? undefined : deleteError}
               onClick={() => void remove()}
               type="button"
               variant="destructive"
             >
               {mutationPending ? "Deleting…" : "Delete"}
-            </Button>
+            </ActionButton>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -552,17 +543,6 @@ export function useRouteSidebarHost({
 
 /** The id of the route sidebar, which rows and openers name in `aria-controls`. */
 export const inspectorPanelId = "route-inspector-panel";
-const rejectedMutationCodes = new Set([
-  Code.InvalidArgument,
-  Code.NotFound,
-  Code.AlreadyExists,
-  Code.PermissionDenied,
-  Code.Unauthenticated,
-  Code.FailedPrecondition,
-  Code.ResourceExhausted,
-  Code.OutOfRange,
-  Code.Unimplemented,
-]);
 const createEntry: PanelEntry = { page: "routes", screen: "create" };
 
 function routeEntry(resourceId: string): PanelEntry {
@@ -619,10 +599,5 @@ function isOutcomeUncertain(error: unknown): boolean {
 }
 
 function describeError(action: string, error: unknown): string {
-  const connectError = ConnectError.from(error);
-  const code = Code[connectError.code] ?? "Unknown";
-  const message = connectError.rawMessage || "The service returned no details";
-  return rejectedMutationCodes.has(connectError.code) || action.startsWith("Loading")
-    ? `${action} was rejected (${code}): ${message}`
-    : `${action} outcome is uncertain (${code}): ${message}`;
+  return describeMutationError(action, error, () => "Check the routes list before retrying.");
 }

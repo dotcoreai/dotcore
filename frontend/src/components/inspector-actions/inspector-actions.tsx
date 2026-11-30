@@ -1,6 +1,7 @@
-import { Ellipsis, LoaderCircle, type LucideIcon } from "lucide-react";
-import { type ReactNode, type RefObject, useId } from "react";
+import { CircleAlertIcon, Ellipsis, LoaderCircle, type LucideIcon } from "lucide-react";
+import { cloneElement, type ReactElement, type ReactNode, type RefObject, useId } from "react";
 
+import { actionErrorClasses } from "@/components/ui/action-button";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -10,15 +11,21 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
 
 /**
  * One inspector action: a label with its icon that either runs a handler or opens an external
  * link. Destructive actions ask for confirmation before acting, so their label gains a trailing
- * ellipsis. While pending, the pending label replaces the label.
+ * ellipsis. While pending, the pending label replaces the label. An action whose last run failed
+ * carries the sentence in `error`: its button turns red with an alert icon in place of its own, and
+ * shows the sentence on hover and focus and as its accessible description. An action in the menu
+ * turns the menu's button red instead.
  */
 export type InspectorAction = {
   destructive?: boolean;
   disabled?: boolean;
+  error?: string;
   /**
    * Why the action is disabled. A disabled button opens it in a popup on hover, focus or tap; a
    * disabled menu item shows it under its label.
@@ -35,29 +42,48 @@ export type InspectorAction = {
   pendingLabel?: string;
 } & ({ href: string; onSelect?: never } | { href?: never; onSelect: () => void });
 
+/** The last failed action of an inspector, by the label of the action that started it. */
+export interface InspectorActionError {
+  action: string;
+  message: string;
+}
+
 /**
  * The action row of an inspector footer: at most one filled primary action, visible outline
  * secondary actions, and a "More actions" menu for the less used ones. A menu never holds a single
- * action, which then stays a button, and destructive menu actions go last behind a divider.
+ * action, which then stays a button, and destructive menu actions go last behind a divider. A
+ * failed action's `error` shows on the action with its label, or, when that action is no longer
+ * offered, on the menu's button, so the sentence never disappears with the action.
  */
 export function InspectorActions({
+  error,
   more = [],
   primary,
   secondary = [],
 }: {
+  error?: InspectorActionError;
   more?: InspectorAction[];
   primary?: InspectorAction;
   secondary?: InspectorAction[];
 }) {
   const reasonIdPrefix = useId();
-  const menu = more.length > 1 ? more : [];
+  const all = [...(primary ? [primary] : []), ...secondary, ...more];
+  const offered = error && all.some((action) => action.label === error.action);
+  const withError = (action: InspectorAction): InspectorAction =>
+    offered && action.label === error.action ? { ...action, error: error.message } : action;
+  const menu = more.length > 1 ? more.map(withError) : [];
+  // An action that is gone leaves its sentence on the menu, else on the first button.
+  const orphanError = error && !offered ? error.message : undefined;
   const buttons: { action: InspectorAction; primary: boolean }[] = [
-    ...(primary ? [{ action: primary, primary: true }] : []),
+    ...(primary ? [{ action: withError(primary), primary: true }] : []),
     ...[...secondary, ...(more.length === 1 ? more : [])].map((action) => ({
-      action,
+      action: withError(action),
       primary: false,
     })),
   ];
+  if (orphanError && !menu.length && buttons[0]) {
+    buttons[0] = { ...buttons[0], action: { ...buttons[0].action, error: orphanError } };
+  }
 
   return (
     <>
@@ -69,7 +95,7 @@ export function InspectorActions({
           reasonId={`${reasonIdPrefix}-${index}`}
         />
       ))}
-      {menu.length > 0 ? <MoreActionsMenu actions={menu} /> : null}
+      {menu.length > 0 ? <MoreActionsMenu actions={menu} error={orphanError} /> : null}
     </>
   );
 }
@@ -109,23 +135,70 @@ function ActionButton({
   }
 
   return (
-    <Button
-      disabled={action.disabled || action.pending}
-      onClick={action.onSelect}
-      ref={(node) => assignFocusRefs([action], node)}
-      size="console"
-      type="button"
-      variant={variant}
+    <ErrorTip
+      error={action.error}
+      id={`${reasonId}-error`}
+      render={
+        <Button
+          className={cn(action.error && actionErrorClasses)}
+          disabled={action.disabled || action.pending}
+          onClick={action.onSelect}
+          ref={(node) => assignFocusRefs([action], node)}
+          size="console"
+          type="button"
+          variant={variant}
+        />
+      }
     >
       {content}
-    </Button>
+    </ErrorTip>
+  );
+}
+
+/**
+ * Gives a button the sentence of its last failed action: on hover and focus, and as its accessible
+ * description, announced once when it appears. The button keeps its place and size; only its color
+ * and icon change.
+ */
+function ErrorTip({
+  children,
+  error,
+  id,
+  render,
+}: {
+  children: ReactNode;
+  error?: string;
+  id: string;
+  render: ReactElement<Record<string, unknown>>;
+}) {
+  return (
+    <>
+      <Tooltip disabled={!error}>
+        <TooltipTrigger
+          render={cloneElement(render, {
+            "aria-describedby": error ? id : undefined,
+            "data-error": error ? "" : undefined,
+          })}
+        >
+          {children}
+        </TooltipTrigger>
+        {error ? <TooltipContent side="top">{error}</TooltipContent> : null}
+      </Tooltip>
+      {error ? (
+        // Out of the layout; announced when the error appears.
+        <span className="sr-only" id={id} role="alert">
+          {error}
+        </span>
+      ) : null}
+    </>
   );
 }
 
 /**
  * A disabled button that explains itself. It stays focusable and tappable, unlike a natively
  * disabled button, so hovering, focusing or tapping it opens a popup with the reason, which touch
- * and keyboard operators cannot get from a tooltip.
+ * and keyboard operators cannot get from a tooltip. A failed last run turns it red and puts its
+ * sentence before the reason.
  */
 function BlockedActionButton({
   action,
@@ -143,11 +216,12 @@ function BlockedActionButton({
       <PopoverTrigger
         aria-describedby={reasonId}
         aria-disabled="true"
+        data-error={action.error ? "" : undefined}
         openOnHover
         ref={(node) => assignFocusRefs([action], node)}
         render={
           <Button
-            className="cursor-not-allowed opacity-50"
+            className={cn("cursor-not-allowed opacity-50", action.error && actionErrorClasses)}
             size="console"
             type="button"
             variant={variant}
@@ -156,36 +230,62 @@ function BlockedActionButton({
       >
         {children}
       </PopoverTrigger>
-      <PopoverContent className="w-auto max-w-xs text-xs" side="top">
-        {action.disabledReason}
+      <PopoverContent className="flex w-auto max-w-xs flex-col gap-1 text-xs" side="top">
+        {action.error ? <p>{action.error}</p> : null}
+        <p>{action.disabledReason}</p>
       </PopoverContent>
       <span className="sr-only" id={reasonId}>
+        {action.error ? `${action.error} ` : null}
         {action.disabledReason}
       </span>
     </Popover>
   );
 }
 
-function MoreActionsMenu({ actions }: { actions: InspectorAction[] }) {
+function MoreActionsMenu({
+  actions,
+  error: menuError,
+}: {
+  actions: InspectorAction[];
+  /** The sentence of a failed action the menu no longer offers. */
+  error?: string;
+}) {
   const regular = actions.filter((action) => !action.destructive);
   const destructive = actions.filter((action) => action.destructive);
   const pending = actions.some((action) => action.pending);
+  const error = actions.find((action) => action.error)?.error ?? menuError;
+  const errorId = useId();
 
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger
-        aria-busy={pending || undefined}
-        aria-label="More actions"
-        disabled={pending}
-        ref={(node) => assignFocusRefs(actions, node)}
-        render={<Button className="px-2" size="console" type="button" variant="outline" />}
+      <ErrorTip
+        error={error}
+        id={errorId}
+        render={
+          <DropdownMenuTrigger
+            aria-busy={pending || undefined}
+            aria-label="More actions"
+            disabled={pending}
+            ref={(node) => assignFocusRefs(actions, node)}
+            render={
+              <Button
+                className={cn("px-2", error && actionErrorClasses)}
+                size="console"
+                type="button"
+                variant="outline"
+              />
+            }
+          />
+        }
       >
         {pending ? (
           <LoaderCircle aria-hidden="true" className="animate-spin motion-reduce:animate-none" />
+        ) : error ? (
+          <CircleAlertIcon aria-hidden="true" />
         ) : (
           <Ellipsis aria-hidden="true" />
         )}
-      </DropdownMenuTrigger>
+      </ErrorTip>
       <DropdownMenuContent align="end" className="w-auto min-w-40" side="top">
         {regular.map((action) => (
           <ActionMenuItem action={action} key={action.label} />
@@ -203,11 +303,15 @@ function ActionMenuItem({ action }: { action: InspectorAction }) {
   const reasonId = useId();
   const reason = action.disabled ? action.disabledReason : undefined;
   const label = actionLabel(action);
+  const Icon = action.error ? CircleAlertIcon : action.icon;
 
   return (
-    // The label names the item on its own; a disabled reason describes it instead of joining it.
+    // The label names the item on its own; a failure or a disabled reason describes it instead of
+    // joining it.
     <DropdownMenuItem
-      aria-describedby={reason ? reasonId : undefined}
+      aria-describedby={reason || action.error ? reasonId : undefined}
+      className={cn(action.error && "text-destructive")}
+      data-error={action.error ? "" : undefined}
       aria-label={label}
       disabled={action.disabled || action.pending}
       onClick={action.onSelect}
@@ -222,12 +326,12 @@ function ActionMenuItem({ action }: { action: InspectorAction }) {
     >
       {/* The item centers this group, so the icon tracks the label's first line at any row height. */}
       <span className="flex min-w-0 items-start gap-1.5">
-        <action.icon aria-hidden="true" className="mt-0.5" />
+        <Icon aria-hidden="true" className="mt-0.5" />
         <span className="flex min-w-0 flex-col">
           <span>{label}</span>
-          {reason ? (
-            <span className="text-xs text-muted-foreground" id={reasonId}>
-              {reason}
+          {action.error || reason ? (
+            <span className="max-w-72 text-xs text-muted-foreground" id={reasonId}>
+              {[action.error, reason].filter(Boolean).join(" ")}
             </span>
           ) : null}
         </span>
@@ -237,9 +341,11 @@ function ActionMenuItem({ action }: { action: InspectorAction }) {
 }
 
 function ActionContent({ action }: { action: InspectorAction }) {
+  const Icon = action.error ? CircleAlertIcon : action.icon;
+
   return (
     <>
-      <action.icon aria-hidden="true" data-icon="inline-start" />
+      <Icon aria-hidden="true" data-icon="inline-start" />
       {actionLabel(action)}
     </>
   );

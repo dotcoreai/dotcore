@@ -350,8 +350,19 @@ describe("AddMachineDialog", () => {
       join.report(newMachine);
       await user.click(await within(dialog).findByRole("button", { name: "Approve Worker one" }));
 
-      expect(await within(dialog).findByText("proposal already decided")).toBeVisible();
-      expect(within(dialog).getByRole("button", { name: "Approve Worker one" })).toBeEnabled();
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+        "proposal already decided",
+      );
+      const approve = within(dialog).getByRole("button", { name: "Approve Worker one" });
+      expect(approve).toBeEnabled();
+      expect(approve).toHaveAccessibleDescription("proposal already decided");
+      // The reject button stays quiet: only the button whose action failed shows the error.
+      expect(
+        within(dialog).getByRole("button", { name: "Reject" }),
+      ).not.toHaveAccessibleDescription();
+      expect(dialog.querySelector('[data-slot="notice"]')?.textContent ?? "").not.toContain(
+        "proposal already decided",
+      );
     });
   });
 
@@ -452,7 +463,11 @@ describe("AddMachineDialog", () => {
     renderWithClients(<Harness />, { siteMembershipClient: join.client });
 
     const dialog = await screen.findByRole("dialog", { name: "Add a machine" });
-    expect(await within(dialog).findByText("too many active joins")).toBeVisible();
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("too many active joins");
+    expect(within(dialog).getByRole("button", { name: "Start again" })).toHaveAccessibleDescription(
+      "too many active joins",
+    );
+    expect(dialog.querySelector('[data-slot="notice"]')).toBeNull();
 
     await setupUser().click(within(dialog).getByRole("button", { name: "Start again" }));
     expect(await within(dialog).findByText(installCommand("token-1"))).toBeVisible();
@@ -463,7 +478,12 @@ describe("AddMachineDialog", () => {
 
     join.end();
 
-    expect(await within(dialog).findByText("Lost the connection to the manager.")).toBeVisible();
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "Lost the connection to the manager.",
+    );
+    expect(within(dialog).getByRole("button", { name: "Try again" })).toHaveAccessibleDescription(
+      "Lost the connection to the manager.",
+    );
     await user.click(within(dialog).getByRole("button", { name: "Try again" }));
     expect(await within(dialog).findByText(installCommand("token-2"))).toBeVisible();
   });

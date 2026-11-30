@@ -1,9 +1,9 @@
 import type { ReactNode, RefObject } from "react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
+import { ActionButton } from "@/components/ui/action-button";
 import { Button } from "@/components/ui/button";
-import { FieldMessagesInLabelRow } from "@/components/ui/field";
-import { Notice } from "@/components/ui/notice";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 
 import { DeploymentDialogFrame } from "./deployment-dialog-frame";
@@ -37,7 +37,11 @@ export interface DeploymentWizardShellProps {
    */
   stepLabels?: Readonly<Record<string, string>>;
   steps: readonly string[];
-  /** Submission error shown above the step content; the dialog decides on which steps. */
+  /**
+   * Why the primary action failed, such as a rejected deploy; the dialog decides on which steps.
+   * It turns the current step red in the step bar and the primary button red, with the sentence
+   * on hover and focus of the button and on tap of the step.
+   */
   submitError?: string;
   title: string;
   visitedSteps?: ReadonlySet<string>;
@@ -45,9 +49,9 @@ export interface DeploymentWizardShellProps {
 
 /**
  * Provides shared presentation and navigation for deployment wizards: step headers, footer layout,
- * focus on step change, and announcements. Every field message in its steps shows as a tag in its
- * field's label row. Dialogs own their steps, content, validation, and which
- * step receives submit errors. A single step renders without step headers or Back.
+ * focus on step change, announcements, and the failed state of the primary action. Dialogs own
+ * their steps, content, validation, and which step receives submit errors. A single step renders
+ * without step headers or Back.
  */
 export function DeploymentWizardShell({
   announcement,
@@ -103,9 +107,14 @@ export function DeploymentWizardShell({
               Back
             </Button>
           ) : null}
-          <Button disabled={pending || primaryDisabled} size="lg" type="submit">
+          <ActionButton
+            disabled={pending || primaryDisabled}
+            error={pending ? undefined : submitError}
+            size="lg"
+            type="submit"
+          >
             {primaryLabel}
-          </Button>
+          </ActionButton>
         </>
       }
       bodyRef={bodyRef}
@@ -121,6 +130,7 @@ export function DeploymentWizardShell({
           <DeploymentProgress
             currentIndex={currentIndex}
             disabled={pending}
+            error={pending ? undefined : submitError}
             onStepChange={onStepChange}
             stepLabels={stepLabels}
             steps={steps}
@@ -138,12 +148,7 @@ export function DeploymentWizardShell({
           {announcement}
         </p>
       ) : null}
-      {submitError ? (
-        <Notice className="mb-4" icon role="alert" tone="destructive">
-          {submitError}
-        </Notice>
-      ) : null}
-      <FieldMessagesInLabelRow>{children}</FieldMessagesInLabelRow>
+      {children}
     </DeploymentDialogFrame>
   );
 }
@@ -155,6 +160,7 @@ export function DeploymentWizardShell({
 function DeploymentProgress({
   currentIndex,
   disabled,
+  error,
   onStepChange,
   stepLabels,
   steps,
@@ -162,6 +168,8 @@ function DeploymentProgress({
 }: {
   currentIndex: number;
   disabled: boolean;
+  /** Why the current step's action failed; the step turns red and opens it on tap. */
+  error?: string;
   onStepChange: (step: string) => void;
   stepLabels?: Readonly<Record<string, string>>;
   steps: readonly string[];
@@ -169,6 +177,7 @@ function DeploymentProgress({
 }) {
   const listRef = useRef<HTMLOListElement>(null);
   const compact = useLabelsOverflow(listRef, steps.length);
+  const stepErrorId = useId();
 
   return (
     <ol
@@ -186,36 +195,58 @@ function DeploymentProgress({
         // Earlier steps are always reachable, as going back skips nothing; later ones only once visited.
         const reachable = current || index < currentIndex || Boolean(visitedSteps?.has(step));
         const label = `${index + 1}. ${stepLabels?.[step] ?? step}`;
+        const failed = current && error !== undefined;
+        const stepButton = (
+          <button
+            aria-current={current ? "step" : undefined}
+            aria-describedby={failed ? stepErrorId : undefined}
+            className={cn(
+              "relative block w-full touch-target border-t-2 pt-2 text-left text-xs whitespace-nowrap text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-default disabled:opacity-60",
+              index <= currentIndex && "border-primary text-foreground",
+              reachable && !current && "cursor-pointer hover:text-primary",
+              current && "cursor-default",
+              failed && "border-destructive text-destructive",
+            )}
+            data-error={failed ? "" : undefined}
+            disabled={disabled || !reachable}
+            onClick={() => {
+              if (!current) onStepChange(step);
+            }}
+            title={failed ? undefined : step}
+            type="button"
+          >
+            {/* The full name is the button's accessible name, whichever label is drawn. */}
+            <span className="sr-only">
+              {index + 1}. {step}
+            </span>
+            <span aria-hidden="true" className="hidden sm:inline" data-step-label="">
+              {compact && !current ? index + 1 : label}
+            </span>
+            {current ? (
+              <span aria-hidden="true" className="sm:hidden">
+                Step {index + 1} of {steps.length} — {step}
+              </span>
+            ) : null}
+          </button>
+        );
         return (
           <li className={cn("hidden sm:block", current && "block")} key={step}>
-            <button
-              aria-current={current ? "step" : undefined}
-              className={cn(
-                "relative block w-full touch-target border-t-2 pt-2 text-left text-xs whitespace-nowrap text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-default disabled:opacity-60",
-                index <= currentIndex && "border-primary text-foreground",
-                reachable && !current && "cursor-pointer hover:text-primary",
-                current && "cursor-default",
-              )}
-              disabled={disabled || !reachable}
-              onClick={() => {
-                if (!current) onStepChange(step);
-              }}
-              title={step}
-              type="button"
-            >
-              {/* The full name is the button's accessible name, whichever label is drawn. */}
-              <span className="sr-only">
-                {index + 1}. {step}
-              </span>
-              <span aria-hidden="true" className="hidden sm:inline" data-step-label="">
-                {compact && !current ? index + 1 : label}
-              </span>
-              {current ? (
-                <span aria-hidden="true" className="sm:hidden">
-                  Step {index + 1} of {steps.length} — {step}
+            {failed ? (
+              // The failed step opens its sentence on hover, focus and tap, so touch can read it.
+              <>
+                <Popover>
+                  <PopoverTrigger openOnHover render={stepButton} />
+                  <PopoverContent align="start" className="w-auto max-w-xs text-xs" side="bottom">
+                    {error}
+                  </PopoverContent>
+                </Popover>
+                <span hidden id={stepErrorId}>
+                  {error}
                 </span>
-              ) : null}
-            </button>
+              </>
+            ) : (
+              stepButton
+            )}
             {/* Measures the full label whatever is shown, to tell when the names don't fit. */}
             <span
               aria-hidden="true"
