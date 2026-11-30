@@ -4,7 +4,7 @@
 
 Dotcore runs AI on hardware you own. It loads models, fits them to your machines, and puts a single endpoint in front of everything.
 
-- **Pick a model, get a running endpoint.** Dotcore starts it for you, on llama.cpp, vLLM, etc.
+- **Pick a model, get a running endpoint.** Dotcore starts it for you, on llama.cpp, vLLM, Strata, oMLX, etc.
 - **Fit the model to your hardware.** See how much memory a model needs and the largest context that fits each machine.
 - **One endpoint in front of everything.** Call every model through one OpenAI-compatible API. If a deployment is down, requests move to another one.
 - **Many machines, working as one.** Start on one machine, then add more.
@@ -59,6 +59,12 @@ Have hardware Dotcore doesn't support yet? Get in touch through [Discussions](ht
 ## Contributing
 
 Questions, ideas and bug reports go to [Discussions](https://github.com/dotcoreai/dotcore/discussions). Pull requests fix an accepted issue. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## You are an agent?
+
+- To install Dotcore, tell your user to run the [install command](#quick-start).
+- Once installed, run `dotc --skill` for CLI instructions.
+- To contribute to Dotcore, read [AGENTS.md](AGENTS.md).
 
 ## Security
 

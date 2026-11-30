@@ -54,6 +54,9 @@ in the same change that adds, removes or renames a folder it lists.
   deployments, starts coding agents and runs one-off development workloads; `dotcore` uses it to run
   the server. Use it, and `dotc <command> --help`, to inspect or change a site rather than the
   console or the site's files.
+- Run `dotc --skill` before your first `dotc` command in a session, and `dotc <group> --skill`
+  before using a group it marks with a guide. They print the commands and conventions for the
+  `dotc` in your shell, such as script output and naming deployments.
 
 ## Safety
 
