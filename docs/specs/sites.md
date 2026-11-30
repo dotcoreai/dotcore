@@ -14,6 +14,7 @@ connection in `backend/core/src/server/`.
 - Keep serving on every node while the site has no connection to Dotcore's cloud
   ([access](access.md#invariants)).
 - Reset a stopped site, then provision its workers again ([access](access.md#connecting-nodes)).
+- Delete a stopped site, with the runtime resources it owns on its machine.
 
 ## Architecture
 
@@ -152,9 +153,33 @@ sequenceDiagram
   whose teardown the view no longer carries.
 - The site manager accepts cleanup evidence only from the node named by the deployment's exact
   placement, and acknowledges it only after the teardown's removal is durable.
-- A deployment withdrawn by removing its node finalizes without cleanup evidence. Only the removed
-  node can clean up what remains, using exact site and execution-target ownership evidence. The
-  site manager never does.
+- A deployment withdrawn by a forced node removal finalizes without cleanup evidence
+  ([removing a node](#removing-a-node)).
+
+### Removing a node
+
+```mermaid
+sequenceDiagram
+  participant O as Operator
+  participant SM as Site manager
+  participant N as Removed node
+  O->>SM: Remove the node
+  SM->>SM: Refuse while deployments are placed on it, unless forced
+  SM->>SM: Persist the membership and pin withdrawal
+  SM->>N: Close its connections, tell it it's no longer a member
+  O->>N: Clean up the machine
+```
+
+- Removing a node is an exclusive membership action: through the site manager on a running site,
+  or as an administrative action on a stopped site, to recover a site whose manager can't start.
+- It refuses while deployments are placed on the node, tearing down included.
+- When the operator forces it for a node that isn't connected, it withdraws those deployments and
+  the routes they alone serve in the same revision, without their owners' teardown and without
+  cleanup evidence.
+- It withdraws the node's membership and identity pin together, and is persist-or-reject
+  ([invariants](#invariants)). [Access](access.md#joining-a-node) owns its trust effects.
+- Only the removed node cleans up what remains on its machine, using exact site and
+  execution-target ownership evidence. The site manager never does.
 
 ## Resources
 
@@ -172,8 +197,7 @@ starts.
 - Offline initialization writes these inputs. It never changes a running site or bypasses deployment
   owners, except through node removal.
 - On a running site, the site manager records membership changes by accepting approved joins
-  ([access](access.md#joining-a-node)) and node removals. Removal also works on a stopped site, to
-  recover a site whose manager can't start.
+  ([access](access.md#joining-a-node)) and node removals ([removing a node](#removing-a-node)).
 
 ### Server-local node binding
 
@@ -279,19 +303,18 @@ The node that hosts the site manager process.
 - Desired configuration stays apart from observations, progress and history.
 - Operations spanning owners go through each owner's acceptance boundary. Creating a deployment with
   its direct-exposure route, and tearing down a deployment with the routes only it serves, are each
-  all-or-nothing in site authority. A forced node removal is the exception: it withdraws the node's
-  deployments and the routes they alone serve without their owners' teardown.
+  all-or-nothing in site authority. A forced node removal is the exception
+  ([removing a node](#removing-a-node)).
 - Resource identities are portable and independent of runtime-native identities.
 - The accepting owner keeps the audit of accepted changes and the status of operations.
-- Removing a node is an exclusive membership action, through the site manager on a running site or
-  as an administrative action on a stopped site. It refuses while deployments are placed on the
-  node, tearing down included. When the operator forces it for a node that isn't connected, it
-  withdraws those deployments and the routes they alone serve in the same revision, without cleanup
-  evidence.
-- Resetting a site is an exclusive administrative action on a stopped site, not reconciliation or a
-  console capability. It rotates the site's trust, so its workers are provisioned again
-  ([access](access.md#connecting-nodes)), and it removes the site's caches on the machine it runs on
-  ([runtime](runtime.md#workload-cache)).
+- Resetting or deleting a site is an exclusive administrative action on a stopped site, not
+  reconciliation or a console capability. Both remove the site's caches on the machine they run on
+  ([runtime](runtime.md#workload-cache)), never the storage apps share, which only machine cleanup
+  removes ([storage](storage.md#machine-cleanup)).
+  - A reset rotates the site's trust, so its workers are provisioned again
+    ([access](access.md#connecting-nodes)).
+  - A deletion removes the runtime resources whose ownership evidence names the site, then the
+    site's folder.
 - Destructive recovery of a stopped site is an exclusive administrative boundary, not reconciliation
   or a console capability. It needs exact ownership evidence before it cleans up infrastructure.
 - Freshness is an age on the clock of the process that holds the observation: the site manager ages

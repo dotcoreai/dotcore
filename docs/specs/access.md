@@ -138,9 +138,9 @@ flowchart TB
 
 - Users, machine identities, roles, permissions, sessions, API keys, identity provider configuration
   and access policy, all owned by the identity and access manager.
-- Per-user preferences, such as how one person's console looks, wait for this manager. Until then,
-  console settings are site-wide, not per user, and the site manager owns them
-  ([sites](sites.md#site-manager)).
+- Console settings are site-wide, and the site manager owns them ([sites](sites.md#site-manager)).
+  Per-user preferences, such as how one person's console looks, belong to the identity and access
+  manager.
 
 ### Secrets
 
@@ -221,4 +221,4 @@ flowchart TB
 - Identity provider selection, usage synchronization, billing, settlement and export.
 - Cloud connector transport, connectivity policy, disablement and failover.
 - Roles allowed to run disruptive operations, and later administration workflows.
-- Management access has no authentication yet, so whoever reaches it can start and approve joins.
+- How management clients authenticate, and who may start and approve joins.

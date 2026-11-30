@@ -132,8 +132,7 @@ What an application deployment keeps from creation:
   placement per binding at creation. It is fixed: redeploy to change it.
 - The apps controller owns the attachments and their storage placement, never their content.
 - Teardown deletes the deployment's own data. Storage shared by the app on a node outlives
-  teardown. Machine cleanup removes it once unused ([storage](storage.md#machine-cleanup)), and
-  site reset removes it too.
+  teardown. Only machine cleanup removes it, once unused ([storage](storage.md#machine-cleanup)).
 - App content belongs to you and the app.
 
 ## Components

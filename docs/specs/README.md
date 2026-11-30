@@ -92,8 +92,6 @@ and app access. Inference clients include SDKs, applications and evaluation harn
 - Treating representative or sample data as measured infrastructure support.
 - Treating private workload ports as a way for users to reach an app.
 - Defining a verification process for third-party apps in these pages.
-- Full administration workflows such as invitations, team membership and quota editing, and audit
-  investigations are not designed yet.
 - Agentic workloads, scheduling across sites, federation and a memory service are outside the
   architecture's scope. A site works with its own machines.
 
@@ -249,3 +247,4 @@ Ideas that span several pages. Each page has its own.
 
 - Which safe administrative changes are allowed while disconnected from the cloud, and how they're
   accepted.
+- Administration workflows: invitations, team membership, quota editing and audit investigations.

@@ -12,8 +12,8 @@ Code: `backend/catalog/` (declarations, validation, sizing), `catalog/` (the mas
 
 - Discover catalog models with their compatible profiles, artifacts, capabilities and launch
   requirements.
-- Serve local models through catalog-selected llama.cpp and vLLM profiles. You pick a profile, not
-  an engine build.
+- Serve local models through catalog-selected engine profiles, such as llama.cpp, vLLM, ninfer and
+  Strata. You pick a profile, not an engine build.
 - Tell models you can discover or acquire from models you can deploy.
 - Set the same context parameters on every engine: context per request and parallel requests, with
   engine defaults, and a total context that follows them unless you set it.
