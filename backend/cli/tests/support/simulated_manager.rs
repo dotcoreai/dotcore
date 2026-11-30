@@ -59,12 +59,13 @@ const SITE_ID: &str = "cli-app-site";
 const NODE_ID: &str = "cli-app-node";
 const APPLICATION_ID: &str = "round-trip-fixture";
 
-/// The simulated-site fixture: its declared machine and its catalog model, engine and hardware
-/// class.
+/// The simulated-site fixture: its declared machine and its catalog model, engine line, engine and
+/// hardware class.
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/simulated-site");
 const FIXTURE_NODE_ID: &str = "fixture-node";
-const FIXTURE_CATALOG_FILES: [&str; 3] = [
+const FIXTURE_CATALOG_FILES: [&str; 4] = [
     "models/fixture-model.yaml",
+    "engine-lines/fixture-engine.yaml",
     "engines/fixture.yaml",
     "hardware-classes/fixture-nvidia.yaml",
 ];

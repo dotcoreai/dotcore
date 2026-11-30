@@ -16,8 +16,8 @@ use dotcore_proto::{
         catalog::v1::{
             ApplicationServiceArtifact, BooleanModelOptionParameterSchema,
             ContextAboveDerivedTotal, ContextBehavior, ContextHostCache, ContextPoolFull,
-            EngineArtifact, EngineArtifactReference, EngineParameterSchema, EngineRelease, Model,
-            ModelArtifact, ModelArtifactBinding, ModelAuxiliaryArtifact, ModelConfigurationOption,
+            EngineArtifact, EngineParameterSchema, EngineRelease, Model, ModelArtifact,
+            ModelArtifactBinding, ModelAuxiliaryArtifact, ModelConfigurationOption,
             ModelEngineConfiguration, ModelExecutionCapabilities, ModelInputCapabilities,
             ModelInputModality, ModelOption, ModelOptionParameterDefinition,
             ModelOptionParameterValue, ModelOptionValues, ModelParallelShape, ModelProfile,
@@ -339,9 +339,7 @@ fn generated_bindings_preserve_exact_ordered_custom_argument_tokens_in_preview_a
             ..Default::default()
         }),
         engine_parameter_values: Some(context_values),
-        engine_parameter_schema_id: "llama-cpp-b10156-v1".to_owned(),
         engine_parameter_schema: Some(EngineParameterSchema {
-            schema_id: "llama-cpp-b10156-v1".to_owned(),
             parameters: vec![ParameterDefinition {
                 summary: "Summary.".into(),
                 parameter_id: "total-context".to_owned(),
@@ -587,7 +585,6 @@ fn generated_bindings_preserve_minimal_generic_resource_estimates() {
 #[test]
 fn generated_bindings_round_trip_model_configurations_and_typed_context_schema() {
     let schema = EngineParameterSchema {
-        schema_id: "llama-cpp-b10156-v1".to_owned(),
         parameters: vec![
             ParameterDefinition {
                 summary: "Summary.".into(),
@@ -638,10 +635,8 @@ fn generated_bindings_round_trip_model_configurations_and_typed_context_schema()
 
     let configuration = ModelEngineConfiguration {
         configuration_id: "cuda".to_owned(),
-        engine_artifacts: vec![EngineArtifactReference {
-            engine_release_id: "llama-cpp-2026-07-28".to_owned(),
-            engine_artifact_id: "cuda13".to_owned(),
-        }],
+        engine_line_id: "llama-cpp".to_owned(),
+        pinned_engine_release_id: Some("llama-cpp-2026-07-28".to_owned()),
         artifact_bindings: vec![ModelArtifactBinding {
             binding_id: "q4-k-m".to_owned(),
             model_artifact_id: "q4-k-m".to_owned(),
@@ -952,7 +947,6 @@ artifacts:
       - platform: { operatingSystem: darwin, architecture: arm64 }
         accelerators: [apple]
 parameterSchema:
-  schemaId: fixture
   parameters:
     - parameterId: total-context
       displayName: Total context
@@ -986,13 +980,16 @@ displayName: Fixture
 version: fixture
 configurations:
   - configurationId: local
-    engineArtifacts:
-      - { engineReleaseId: fixture-engine, engineArtifactId: cuda13 }
-      - { engineReleaseId: fixture-engine, engineArtifactId: fallback }
+    engineLineId: fixture-engine
+    pinnedEngineReleaseId: fixture-engine-pinned
 "#,
     )
-    .expect("approved engine artifact set YAML");
-    assert_eq!(model.configurations[0].engine_artifacts.len(), 2);
+    .expect("engine line reference YAML");
+    assert_eq!(model.configurations[0].engine_line_id, "fixture-engine");
+    assert_eq!(
+        model.configurations[0].pinned_engine_release_id.as_deref(),
+        Some("fixture-engine-pinned")
+    );
 
     assert!(
         yaml::from_str::<EngineArtifact>("minimumAcceleratorDriverMajorVersion: 580\n").is_err()
@@ -1149,7 +1146,6 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
     assert_eq!(
         field_layout(engine, "EngineParameterSchema"),
         [
-            ("schema_id", 1, "TYPE_STRING"),
             ("parameters", 2, ".dotcore.catalog.v1.ParameterDefinition"),
             ("parameter_groups", 3, ".dotcore.catalog.v1.ParameterGroup"),
             ("context_behavior", 4, ".dotcore.catalog.v1.ContextBehavior"),
@@ -1344,7 +1340,8 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
         field_numbers(catalog, "ModelEngineConfiguration"),
         [
             ("configuration_id", 1),
-            ("engine_artifacts", 2),
+            ("engine_line_id", 13),
+            ("pinned_engine_release_id", 14),
             ("artifact_bindings", 3),
             ("hardware_support", 9),
             ("engine_configuration", 5),
@@ -1360,7 +1357,8 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
         field_labels(catalog, "ModelEngineConfiguration"),
         [
             ("configuration_id", "LABEL_OPTIONAL"),
-            ("engine_artifacts", "LABEL_REPEATED"),
+            ("engine_line_id", "LABEL_OPTIONAL"),
+            ("pinned_engine_release_id", "LABEL_OPTIONAL"),
             ("artifact_bindings", "LABEL_REPEATED"),
             ("hardware_support", "LABEL_REPEATED"),
             ("engine_configuration", "LABEL_OPTIONAL"),
@@ -1906,7 +1904,6 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("request_kinds", 22),
             ("maximum_context_tokens", 26),
             ("engine_parameter_values", 13),
-            ("engine_parameter_schema_id", 14),
             ("engine_parameter_schema", 15),
             ("profile_engine_parameter_defaults", 23),
             ("profile_engine_parameter_visibility_overrides", 24),

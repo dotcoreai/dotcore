@@ -1638,12 +1638,15 @@ fn worker_engine_pins(
 /// Manager site catalog additions: an engine release declared by tag only, and a model using it.
 const DEVELOPMENT_ENGINE_CATALOG: &[(&str, &str)] = &[
     (
+        "engine-lines/fixture-dev-engine.yaml",
+        "engineLineId: \"fixture-dev-engine\"\ndefault: \"fixture-dev-engine\"\n",
+    ),
+    (
         "engines/fixture-dev.yaml",
         r#"engineReleaseId: "fixture-dev-engine"
 engineKind: "ENGINE_KIND_LLAMA_CPP"
 version: "1"
 parameterSchema:
-  schemaId: "fixture-dev-schema"
   contextBehavior:
     shared:
       aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_UNUSED"
@@ -1702,7 +1705,7 @@ artifacts:
         provenanceDigest: "0000000000000000000000000000000000000000000000000000000000000000"
 configurations:
   - configurationId: "fixture-configuration"
-    engineArtifacts: [{ engineReleaseId: "fixture-dev-engine", engineArtifactId: "fixture-dev-linux" }]
+    engineLineId: "fixture-dev-engine"
     artifactBindings: [{ bindingId: "fixture-artifact", modelArtifactId: "fixture-artifact" }]
     hardwareSupport:
       - hardwareClassId: "nvidia"

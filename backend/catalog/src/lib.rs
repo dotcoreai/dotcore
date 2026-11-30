@@ -1,5 +1,5 @@
-//! Immutable catalog declarations for models, engine releases, hardware classes, applications,
-//! and upstream model templates, plus the read-only view the workload controllers query.
+//! Immutable catalog declarations for models, engine releases and lines, hardware classes,
+//! applications, and upstream model templates, plus the read-only view the workload controllers query.
 //!
 //! Declarations are read from one or two YAML roots and validated before they are frozen
 //! into an immutable value, so callers always read one complete, validated source rather
@@ -16,7 +16,7 @@ compile_error!("Dotcore supports only Linux and macOS targets");
 use std::{collections::BTreeMap, error::Error as StdError, fmt, path::Path};
 
 use dotcore_proto::dotcore::catalog::v1::{
-    Application, EngineArtifact, EngineRelease, HardwareClass, HardwareClassRecommendations,
+    Application, EngineLine, EngineRelease, HardwareClass, HardwareClassRecommendations,
     HardwareRequirements, Model, ModelArtifact, ModelArtifactBinding, ModelEngineConfiguration,
     ModelOptionValues, ModelProfile, ParameterValues, UpstreamModelTemplate,
 };
@@ -60,6 +60,7 @@ pub use validation::{
 pub struct Catalog {
     models: BTreeMap<String, Model>,
     engines: BTreeMap<String, EngineRelease>,
+    engine_lines: BTreeMap<String, EngineLine>,
     hardware_classes: BTreeMap<String, HardwareClass>,
     recommendations: BTreeMap<String, HardwareClassRecommendations>,
     applications: BTreeMap<String, Application>,
@@ -177,6 +178,11 @@ impl Catalog {
         self.engines.values().cloned().collect()
     }
 
+    /// Returns cloned engine line declarations in deterministic identity order.
+    pub fn list_engine_lines(&self) -> Vec<EngineLine> {
+        self.engine_lines.values().cloned().collect()
+    }
+
     /// Returns cloned hardware class declarations in deterministic identity order.
     pub fn list_hardware_classes(&self) -> Vec<HardwareClass> {
         self.hardware_classes.values().cloned().collect()
@@ -217,30 +223,38 @@ impl Catalog {
     }
 
     /// Returns the profile-selected artifact binding and its engine parameter defaults: the
-    /// profile's defaults, then the release's engine default of each parameter the profile leaves
-    /// out. The context values and parameters with no default stay out for resolution to derive.
-    /// Validation keeps these defaults identical in every configuration the profile names, so
-    /// they don't depend on the target.
+    /// profile's defaults its configurations' release declares, then the release's engine default
+    /// of each parameter the profile leaves out. The context values and parameters with no default
+    /// stay out for resolution to derive. Validation keeps these defaults identical in every
+    /// configuration the profile names, so they don't depend on the target.
     pub fn local_defaults_for(
         &self,
         model_id: &CatalogModelId,
         profile_id: &str,
     ) -> Option<(String, ParameterValues)> {
         let (model, profile) = self.selected_model_profile(model_id, profile_id)?;
+        let configuration_id = profile.configuration_ids.first()?;
         let engine_defaults = self
             .engine_defaults
-            .get(&(
-                model.model_id.clone(),
-                profile.configuration_ids.first()?.clone(),
-            ))
+            .get(&(model.model_id.clone(), configuration_id.clone()))
             .cloned()
             .unwrap_or_default();
+        let mut profile_defaults = profile.engine_parameter_defaults.clone()?;
+        if let Some(configuration) = model
+            .configurations
+            .iter()
+            .find(|configuration| &configuration.configuration_id == configuration_id)
+        {
+            let engines = self.engine_catalog();
+            let releases = engines.resolvable_releases(configuration);
+            if let Some(resolved) = releases.first() {
+                profile_defaults =
+                    validation::values_applying_to(&profile_defaults, resolved, &releases);
+            }
+        }
         Some((
             profile.default_model_artifact_binding_id.clone(),
-            overlay_parameter_defaults(
-                profile.engine_parameter_defaults.as_ref()?,
-                &engine_defaults,
-            ),
+            overlay_parameter_defaults(&profile_defaults, &engine_defaults),
         ))
     }
 
@@ -255,9 +269,10 @@ impl Catalog {
     }
 
     /// Returns the validated immutable declarations of one local selection, one per configuration
-    /// of the profile that holds the binding, in profile order. Each has every approved engine
-    /// artifact and supported hardware class of its configuration. Choosing one configuration, one
-    /// artifact and one class for a target is the inference controller's selection.
+    /// of the profile that holds the binding, in profile order. Each has the engine release its
+    /// configuration resolves to and every supported hardware class. Choosing one configuration,
+    /// one artifact of its release and one class for a target is the inference controller's
+    /// selection.
     pub fn local_model_declarations(
         &self,
         model_id: &CatalogModelId,
@@ -438,8 +453,11 @@ impl Catalog {
             hardware_class_id: hardware_class_id.to_owned(),
             binding_id: binding_id.to_owned(),
         });
-        let engine_release = validation::configuration_engine_release(configuration, &self.engines)
-            .ok_or_else(|| SizingError::evaluation("model configuration has no engine release"))?;
+        let engine_release =
+            validation::configuration_engine_release(configuration, self.engine_catalog())
+                .ok_or_else(|| {
+                    SizingError::evaluation("model configuration has no engine release")
+                })?;
 
         let model = match equation {
             SizingFitEquation::Estimate(resource) => compiled
@@ -465,6 +483,7 @@ impl Catalog {
             model,
             binding: binding.clone(),
             configuration: configuration.clone(),
+            engine_release_id: engine_release.engine_release_id.clone(),
             engine_kind: engine_release.engine_kind,
         })
     }
@@ -533,6 +552,7 @@ impl Catalog {
             Ok(Self {
                 models: validated.models,
                 engines: validated.engines,
+                engine_lines: validated.engine_lines,
                 hardware_classes: validated.hardware_classes,
                 recommendations: validated.recommendations,
                 applications: validated.applications,
@@ -559,6 +579,14 @@ impl Catalog {
         Some((model, profile))
     }
 
+    /// The catalog's engine releases with the lines that give each its role.
+    fn engine_catalog(&self) -> validation::EngineCatalog<'_> {
+        validation::EngineCatalog {
+            releases: &self.engines,
+            lines: &self.engine_lines,
+        }
+    }
+
     /// Reads the declarations of one configuration of a profile with one of its bindings.
     fn local_configuration_declarations(
         &self,
@@ -567,46 +595,12 @@ impl Catalog {
         configuration: &ModelEngineConfiguration,
         binding: &ModelArtifactBinding,
     ) -> Result<CatalogLocalModelDeclarations, CatalogError> {
-        let approved_engine_artifacts = configuration
-            .engine_artifacts
-            .iter()
-            .map(|reference| {
-                let engine_release =
-                    self.engines
-                        .get(&reference.engine_release_id)
-                        .ok_or_else(|| {
-                            CatalogError::Invalid(anyhow::anyhow!(
-                                "selected engine release is stale"
-                            ))
-                        })?;
-                let artifact = engine_release
-                    .artifacts
-                    .iter()
-                    .find(|artifact| artifact.artifact_id == reference.engine_artifact_id)
-                    .ok_or_else(|| {
-                        CatalogError::Invalid(anyhow::anyhow!(
-                            "selected approved engine artifact is stale"
-                        ))
-                    })?;
-                Ok(ApprovedEngineArtifact {
-                    engine_release: validation::release_for_configuration(
-                        engine_release,
-                        configuration,
-                    )
-                    .into_owned(),
-                    artifact: artifact.clone(),
-                })
-            })
-            .collect::<Result<Vec<_>, CatalogError>>()?;
-        let engine_kind = approved_engine_artifacts
-            .first()
-            .ok_or_else(|| {
-                CatalogError::Invalid(anyhow::anyhow!(
-                    "selected engine configuration has no approved engine artifacts"
-                ))
-            })?
-            .engine_release
-            .engine_kind;
+        let engine_release =
+            validation::configuration_engine_release(configuration, self.engine_catalog())
+                .ok_or_else(|| {
+                    CatalogError::Invalid(anyhow::anyhow!("selected engine release is stale"))
+                })?
+                .into_owned();
         let model_artifact = model
             .artifacts
             .iter()
@@ -638,8 +632,7 @@ impl Catalog {
             profile: profile.clone(),
             configuration: configuration.clone(),
             binding: binding.clone(),
-            engine_kind,
-            approved_engine_artifacts,
+            engine_release,
             hardware_support,
             model_artifact: model_artifact.clone(),
         })
@@ -690,6 +683,10 @@ impl fmt::Debug for Catalog {
                 &self.engines.keys().collect::<Vec<_>>(),
             )
             .field(
+                "engine_line_ids",
+                &self.engine_lines.keys().collect::<Vec<_>>(),
+            )
+            .field(
                 "hardware_class_ids",
                 &self.hardware_classes.keys().collect::<Vec<_>>(),
             )
@@ -713,29 +710,17 @@ impl fmt::Debug for Catalog {
 /// Immutable catalog declarations of one local selection on one of its profile's configurations,
 /// for controller-owned resolution.
 ///
-/// The approved engine artifacts keep their declared order and the list is never empty. Their
-/// releases may differ but share one engine kind and identical parameter definitions, so the
-/// release of whichever artifact is selected defines the same parameters. The supported hardware
-/// classes keep the configuration's order and are never empty either.
+/// The engine release is the one the configuration resolves to, its pin or its line's default,
+/// narrowed to the configuration's engine parameters; every artifact of it is a candidate for the
+/// target. The supported hardware classes keep the configuration's order and are never empty.
 pub struct CatalogLocalModelDeclarations {
     pub model: Model,
     pub profile: ModelProfile,
     pub configuration: ModelEngineConfiguration,
     pub binding: ModelArtifactBinding,
-
-    /// Engine kind shared by every approved release.
-    pub engine_kind: i32,
-
-    pub approved_engine_artifacts: Vec<ApprovedEngineArtifact>,
+    pub engine_release: EngineRelease,
     pub hardware_support: Vec<SupportedHardwareClass>,
     pub model_artifact: ModelArtifact,
-}
-
-/// One approved engine artifact of a configuration, with the engine release that declares it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ApprovedEngineArtifact {
-    pub engine_release: EngineRelease,
-    pub artifact: EngineArtifact,
 }
 
 /// One hardware support entry of a configuration, with the shared hardware class it references.
@@ -767,6 +752,10 @@ pub struct SizingFitTarget {
     pub model: SizingFitModel,
     pub binding: ModelArtifactBinding,
     pub configuration: ModelEngineConfiguration,
+
+    /// Engine release the configuration resolves to, whose telemetry records the fit admits.
+    pub engine_release_id: String,
+
     /// Raw engine kind of the configuration's engine release.
     pub engine_kind: i32,
 }
@@ -794,6 +783,7 @@ pub struct CatalogBuilder {
     engine_validator: Option<&'static dyn EngineDeclarationValidator>,
     models: Vec<(String, Model)>,
     engines: Vec<(String, EngineRelease)>,
+    engine_lines: Vec<(String, EngineLine)>,
     hardware_classes: Vec<(String, HardwareClass)>,
     recommendations: Vec<(String, HardwareClassRecommendations)>,
     applications: Vec<(String, Application)>,
@@ -856,6 +846,12 @@ impl CatalogBuilder {
         self
     }
 
+    /// Adds one engine line declaration identified by a deterministic source location.
+    pub fn engine_line(mut self, location: impl Into<String>, line: EngineLine) -> Self {
+        self.engine_lines.push((location.into(), line));
+        self
+    }
+
     /// Adds one hardware class declaration identified by a deterministic source location.
     pub fn hardware_class(
         mut self,
@@ -905,6 +901,7 @@ impl CatalogBuilder {
                 models: self.models,
                 sizing_sources: Vec::new(),
                 engines: self.engines,
+                engine_lines: self.engine_lines,
                 hardware_classes: self.hardware_classes,
                 recommendations: self.recommendations,
                 applications: self.applications,
@@ -918,6 +915,7 @@ impl CatalogBuilder {
             Ok(Catalog {
                 models: validated.models,
                 engines: validated.engines,
+                engine_lines: validated.engine_lines,
                 hardware_classes: validated.hardware_classes,
                 recommendations: validated.recommendations,
                 applications: validated.applications,
@@ -1016,9 +1014,8 @@ mod tests {
     use dotcore_domain::test_support::oci::ServiceArtifactOci as _;
     use dotcore_proto::dotcore::{
         catalog::v1::{
-            ApplicationDependencyCondition, ApplicationServiceDependency, EngineParameterSchema,
-            EngineRelease, ParameterGroup, ParameterValue, ParameterValues, UpstreamWireProtocol,
-            UseCase, parameter_value::Value,
+            ApplicationDependencyCondition, ApplicationServiceDependency, EngineRelease,
+            ParameterValue, ParameterValues, UpstreamWireProtocol, UseCase, parameter_value::Value,
         },
         engine::v1::EngineKind,
         model::v1::ResolvedLocalModelDeploymentSnapshot,
@@ -1030,9 +1027,9 @@ mod tests {
         EngineDeclarationValidator, OciArtifactPolicy,
         test_support::{
             FITTED_BINDING_SIZING, SIZING_ENGINE_CACHE_DEFAULT, UNPARAMETERIZED_BINDING_SIZING,
-            approve_sizing_apple_artifact, create_empty_catalog_source,
-            sizing_not_linear_in_total_context, temporary_catalog_root, write_sizing_engine,
-            write_sizing_model, write_sizing_model_with,
+            create_empty_catalog_source, sizing_not_linear_in_total_context,
+            temporary_catalog_root, write_sizing_engine, write_sizing_model,
+            write_sizing_model_with,
         },
         validation::CatalogDiagnostic,
     };
@@ -1134,196 +1131,58 @@ mod tests {
     }
 
     #[test]
-    fn releases_of_one_engine_kind_sharing_a_schema_id_must_define_identical_parameters() {
-        let release = |id: &str, kind: &str, cache_maximum: &str| -> EngineRelease {
-            dotcore_proto::yaml::from_str(&format!(
-                r#"engineReleaseId: "{id}"
-engineKind: "{kind}"
-version: "fixture"
-parameterSchema:
-  schemaId: "fixture-shared"
-  contextBehavior:
-    shared:
-      aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_UNUSED"
-      whenFull: "CONTEXT_POOL_FULL_ACTIVE_REQUESTS_FAIL"
-  parameters:
-    - parameterId: "total-context"
-      displayName: "Total context"
-      visibility: "PARAMETER_VISIBILITY_BASIC"
-      unsignedInteger: {{ minimum: "512", maximum: "131072", unit: "tokens" }}
-      summary: "Summary."
-    - parameterId: "context-per-request"
-      displayName: "Context per request"
-      visibility: "PARAMETER_VISIBILITY_BASIC"
-      unsignedInteger: {{ minimum: "512", maximum: "131072", unit: "tokens", defaultValue: "8192" }}
-      summary: "Summary."
-    - parameterId: "parallel-requests"
-      displayName: "Parallel requests"
-      visibility: "PARAMETER_VISIBILITY_BASIC"
-      unsignedInteger: {{ minimum: "1", maximum: "64", unit: "requests", defaultValue: "4" }}
-      summary: "Summary."
-    - parameterId: "cache-mib"
-      displayName: "Cache"
-      visibility: "PARAMETER_VISIBILITY_HIDDEN"
-      unsignedInteger: {{ minimum: "0", maximum: "{cache_maximum}", unit: "MiB" }}
-      summary: "Summary."
-artifacts:
-  - artifactId: "linux-amd64"
-    oci:
-      repository:
-        registry:
-          host: "example.invalid"
-        name: "fixture/engine"
-      digest:
-        algorithm: "sha256"
-        encoded: "1111111111111111111111111111111111111111111111111111111111111111"
-    selectors:
-      - platform: {{ operatingSystem: "linux", architecture: "amd64" }}
-        accelerators: ["nvidia"]
-        minimumNvidiaDriverMajorVersion: 580
-"#
-            ))
-            .expect("synthetic engine release")
-        };
-        let build = |second: EngineRelease| {
-            CatalogBuilder::new()
-                .engine_validator(&ACCEPT_ENGINE_DECLARATIONS)
-                .engine_release(
-                    "first.yaml",
-                    release("first", "ENGINE_KIND_LLAMA_CPP", "65536"),
-                )
-                .engine_release("second.yaml", second)
-                .build()
-        };
-
-        let identical = build(release("second", "ENGINE_KIND_LLAMA_CPP", "65536"))
-            .expect("identical shared definitions");
-        assert_eq!(identical.list_engine_releases().len(), 2);
-        build(release("second", "ENGINE_KIND_VLLM", "1024"))
-            .expect("another engine kind may reuse the schema id");
-
-        let error = build(release("second", "ENGINE_KIND_LLAMA_CPP", "1024"))
-            .expect_err("differing shared definition")
-            .to_string();
-        assert_eq!(
-            error,
-            "Catalog diagnostics: engine release \"second\": engine releases \"first\" and \"second\" \
-             share parameter schema \"fixture-shared\" but define different parameters, groups or context behavior"
-        );
-
-        let mut missing = release("second", "ENGINE_KIND_LLAMA_CPP", "65536");
-        schema_mut(&mut missing).parameters.pop();
-        let mut reordered = release("second", "ENGINE_KIND_LLAMA_CPP", "65536");
-        schema_mut(&mut reordered).parameters.swap(2, 3);
-        let mut grouped = release("second", "ENGINE_KIND_LLAMA_CPP", "65536");
-        group_cache(&mut grouped);
-        let mut sharing_prefixes = release("second", "ENGINE_KIND_LLAMA_CPP", "65536");
-        if let Some(dotcore_proto::dotcore::catalog::v1::context_behavior::Pool::Shared(pool)) =
-            schema_mut(&mut sharing_prefixes)
-                .context_behavior
-                .as_mut()
-                .and_then(|behavior| behavior.pool.as_mut())
-        {
-            pool.set_above_derived_total(
-                dotcore_proto::dotcore::catalog::v1::ContextAboveDerivedTotal::KeepsPrefixes,
-            );
-        }
-        for (label, second) in [
-            ("missing definition", missing),
-            ("differing order", reordered),
-            ("differing groups", grouped),
-            ("differing context behavior", sharing_prefixes),
-        ] {
-            assert_eq!(
-                build(second).expect_err(label).to_string(),
-                error,
-                "{label}"
-            );
-        }
-    }
-
-    #[test]
-    fn one_configuration_approves_releases_of_one_engine_kind_with_identical_parameters() {
-        let linux = approved_release("linux", "ENGINE_KIND_LLAMA_CPP", "fixture-shared", "65536");
-        let build = |second: EngineRelease| {
-            CatalogBuilder::new()
-                .engine_validator(&ACCEPT_ENGINE_DECLARATIONS)
-                .hardware_class(
-                    "hardware-classes/nvidia.yaml",
-                    super::test_support::vendor_hardware_class("nvidia"),
-                )
-                .engine_release("linux.yaml", linux.clone())
-                .engine_release("second.yaml", second)
-                .model("model.yaml", two_release_model())
-                .build()
-        };
-
-        let catalog = build(approved_release(
-            "second",
-            "ENGINE_KIND_LLAMA_CPP",
-            "fixture-shared",
-            "65536",
-        ))
-        .expect("releases of one engine kind with identical parameters");
-        let declarations = catalog
-            .local_model_declarations(
-                &CatalogModelId("fixture-model".to_owned()),
-                "balanced",
-                "default",
+    fn a_configuration_runs_its_pin_else_its_line_default() {
+        let mut pinned = line_model(Some("second"));
+        pinned.model_id = "pinned-model".to_owned();
+        let catalog = builder_with_engines(&["second"])
+            .hardware_class(
+                "hardware-classes/nvidia.yaml",
+                super::test_support::vendor_hardware_class("nvidia"),
             )
-            .expect("local declarations")
-            .remove(0);
-        assert_eq!(declarations.engine_kind, EngineKind::LlamaCpp as i32);
-        assert_eq!(
-            declarations
-                .approved_engine_artifacts
-                .iter()
-                .map(|approved| (
-                    approved.engine_release.engine_release_id.as_str(),
-                    approved.engine_release.version.as_str(),
-                    approved.artifact.artifact_id.as_str(),
-                ))
-                .collect::<Vec<_>>(),
-            [
-                ("linux", "linux-version", "linux-artifact"),
-                ("second", "second-version", "second-artifact"),
-            ]
-        );
+            .model("models/default.yaml", line_model(None))
+            .model("models/pinned.yaml", pinned)
+            .build()
+            .expect("a line with a pinned release");
 
-        // These keep `linux`'s schema id, so the shared schema check reports them too.
-        let mut reordered =
-            approved_release("second", "ENGINE_KIND_LLAMA_CPP", "fixture-shared", "65536");
-        schema_mut(&mut reordered).parameters.swap(2, 3);
-        let mut grouped =
-            approved_release("second", "ENGINE_KIND_LLAMA_CPP", "fixture-shared", "65536");
-        group_cache(&mut grouped);
-        let different_schemas = "model.yaml: configuration \"local\" approves engine releases \"linux\" and \"second\" with different parameter schemas";
-        let shared_and_different_schemas = format!(
-            "engine release \"second\": engine releases \"linux\" and \"second\" share parameter schema \"fixture-shared\" but define different parameters, groups or context behavior\n{different_schemas}"
-        );
-
-        for (label, second, expected) in [
-            (
-                "mixed engine kinds",
-                approved_release("second", "ENGINE_KIND_VLLM", "fixture-shared", "65536"),
-                "model.yaml: configuration \"local\" approves engine releases \"linux\" and \"second\" of different engine kinds".to_owned(),
-            ),
-            (
-                "differing definitions",
-                approved_release("second", "ENGINE_KIND_LLAMA_CPP", "fixture-other", "1024"),
-                different_schemas.to_owned(),
-            ),
-            (
-                "identical definitions under another schema id",
-                approved_release("second", "ENGINE_KIND_LLAMA_CPP", "fixture-other", "65536"),
-                different_schemas.to_owned(),
-            ),
-            ("differing order", reordered, shared_and_different_schemas.clone()),
-            ("differing groups", grouped, shared_and_different_schemas),
+        for (model_id, release_id, artifact_ids) in [
+            ("fixture-model", "linux", ["linux-artifact"]),
+            ("pinned-model", "second", ["second-artifact"]),
         ] {
-            let error = build(second).expect_err(label).to_string();
-            assert_eq!(error, format!("Catalog diagnostics: {expected}"), "{label}");
+            let declarations = catalog
+                .local_model_declarations(
+                    &CatalogModelId(model_id.to_owned()),
+                    "balanced",
+                    "default",
+                )
+                .expect("local declarations")
+                .remove(0);
+            assert_eq!(
+                (
+                    declarations.engine_release.engine_release_id.as_str(),
+                    declarations.engine_release.engine_kind,
+                    declarations
+                        .engine_release
+                        .artifacts
+                        .iter()
+                        .map(|artifact| artifact.artifact_id.as_str())
+                        .collect::<Vec<_>>(),
+                ),
+                (
+                    release_id,
+                    EngineKind::LlamaCpp as i32,
+                    artifact_ids.to_vec()
+                ),
+                "{model_id}"
+            );
         }
+        assert_eq!(
+            catalog
+                .list_engine_lines()
+                .iter()
+                .map(|line| (line.engine_line_id.as_str(), line.default.as_str()))
+                .collect::<Vec<_>>(),
+            [("fixture-line", "linux")]
+        );
     }
 
     #[test]
@@ -1539,7 +1398,6 @@ artifacts:
 "#,
             &format!("      values:\n{SIZING_ENGINE_CACHE_DEFAULT}"),
         );
-        approve_sizing_apple_artifact(&root);
         let catalog = Catalog::load_with_policy(
             &root,
             OciArtifactPolicy::Development,
@@ -1623,7 +1481,7 @@ artifacts:
 
         assert_eq!(
             error,
-            "Catalog diagnostics: notes.md: unexpected catalog root entry; expected \"models\", \"engines\", \"hardware-classes\", \"recommendations\", or \"applications\" directory"
+            "Catalog diagnostics: notes.md: unexpected catalog root entry; expected \"models\", \"engines\", \"engine-lines\", \"hardware-classes\", \"recommendations\", or \"applications\" directory"
         );
     }
 
@@ -1700,46 +1558,47 @@ artifacts:
     }
 
     #[test]
-    fn an_evidence_mark_names_a_release_of_its_engine_or_a_past_one() {
+    fn an_evidence_mark_names_a_release_of_the_configurations_engine_line() {
+        let not_a_line_name = |release: &str| {
+            format!(
+                "models/fixture.yaml: model \"fixture-model\" configuration \"local\" hardware class \"nvidia\" evidence mark names engine release \"{release}\", which is not a name of the configuration's engine line \"fixture-engine\""
+            )
+        };
         for (release, expected) in [
             ("fixture-engine", None),
-            ("other-engine", None),
             ("retired-engine", None),
             (
                 "",
                 Some(
-                    "models/fixture.yaml: model \"fixture-model\" configuration \"local\" hardware class \"nvidia\" evidence mark names an empty engine release; name the release the sizing was established at, or leave it out",
+                    "models/fixture.yaml: model \"fixture-model\" configuration \"local\" hardware class \"nvidia\" evidence mark names an empty engine release; name the release the sizing was established at, or leave it out"
+                        .to_owned(),
                 ),
             ),
             (
                 " ",
                 Some(
-                    "models/fixture.yaml: model \"fixture-model\" configuration \"local\" hardware class \"nvidia\" evidence mark names an empty engine release; name the release the sizing was established at, or leave it out",
+                    "models/fixture.yaml: model \"fixture-model\" configuration \"local\" hardware class \"nvidia\" evidence mark names an empty engine release; name the release the sizing was established at, or leave it out"
+                        .to_owned(),
                 ),
             ),
-            (
-                "vllm-engine",
-                Some(
-                    "models/fixture.yaml: model \"fixture-model\" configuration \"local\" hardware class \"nvidia\" evidence mark names engine release \"vllm-engine\", a release of another engine than the configuration runs",
-                ),
-            ),
+            ("other-engine", Some(not_a_line_name("other-engine"))),
+            ("unknown-engine", Some(not_a_line_name("unknown-engine"))),
         ] {
             let root = temporary_catalog_root().join(format!("mark-{release}"));
             create_empty_catalog_source(&root);
             write_sizing_engine(&root);
+            fs::write(
+                root.join("engine-lines/fixture-engine.yaml"),
+                "engineLineId: \"fixture-engine\"\ndefault: \"fixture-engine\"\nretired: [\"retired-engine\"]\n",
+            )
+            .expect("engine line with a retired release");
             let engine = fs::read_to_string(root.join("engines/fixture.yaml")).expect("engine");
             fs::write(
                 root.join("engines/other.yaml"),
                 engine.replace("\"fixture-engine\"", "\"other-engine\""),
             )
-            .expect("unapproved engine release");
-            fs::write(
-                root.join("engines/vllm.yaml"),
-                engine
-                    .replace("\"fixture-engine\"", "\"vllm-engine\"")
-                    .replace("ENGINE_KIND_LLAMA_CPP", "ENGINE_KIND_VLLM"),
-            )
-            .expect("engine release of another kind");
+            .expect("release of another line");
+            super::test_support::write_engine_line(&root, "other-line", "other-engine");
             write_sizing_model_with(
                 &root,
                 RECOMMENDED_MODEL_SIZING,
@@ -2095,12 +1954,11 @@ artifacts:
             .local_model_declarations(&model_id, "balanced", "sized")
             .expect("local declarations")
             .remove(0);
-        let schema = declarations.approved_engine_artifacts[0]
+        let schema = declarations
             .engine_release
             .parameter_schema
             .as_ref()
             .expect("parameter schema");
-        assert_eq!(schema.schema_id, "fixture-shared");
         assert_eq!(
             schema
                 .parameters
@@ -2177,7 +2035,7 @@ artifacts:
         .to_string();
         for problem in [
             "\"prompt-cache-memory-mib\" more than once",
-            "\"missing\" which its engine release doesn't declare",
+            "\"missing\" which its engine releases don't declare",
             "\"parallel-requests\" which every configuration keeps",
         ] {
             assert!(
@@ -2222,7 +2080,7 @@ artifacts:
         .to_string();
         assert!(
             error.contains(
-                "configuration \"local\" excludes engine parameter \"prompt-cache-memory-mib\" which its engine release's context behavior names as its host cache"
+                "configuration \"local\" excludes engine parameter \"prompt-cache-memory-mib\" which engine release \"fixture-engine\" names as its host cache in its context behavior"
             ),
             "{error}"
         );
@@ -3174,7 +3032,7 @@ useCases:
         let development = root.join("development");
         create_empty_catalog_source(&master);
         create_empty_catalog_source(&development);
-        let model = two_release_model();
+        let model = line_model(None);
         write_model(&master, "master.yaml", &model);
         write_model(&development, "development.yaml", &model);
 
@@ -3299,25 +3157,24 @@ useCases:
 
     #[test]
     fn invalid_profile_ids_and_missing_references_are_both_reported() {
-        let mut model = two_release_model();
+        let mut model = line_model(None);
         let profile = model.profiles.first_mut().expect("model profile");
         profile.profile_id = "Invalid-profile".to_owned();
-        model.configurations[0].engine_artifacts[0].engine_release_id =
-            "missing-release".to_owned();
+        model.configurations[0].engine_line_id = "missing-line".to_owned();
 
-        let error = builder_with_engines()
+        let error = builder_with_engines(&[])
             .model("invalid-model", model)
             .build()
             .expect_err("invalid profile")
             .to_string();
 
         assert!(error.contains("profile \"Invalid-profile\" has invalid provenance"));
-        assert!(error.contains("references a missing engine release"));
+        assert!(error.contains("references a missing engine line \"missing-line\""));
     }
 
     #[test]
     fn duplicate_profiles_report_duplicate_and_nested_profile_errors() {
-        let mut model = two_release_model();
+        let mut model = line_model(None);
         let mut duplicate = model.profiles[0].clone();
         duplicate
             .engine_parameter_defaults
@@ -3329,7 +3186,7 @@ useCases:
         );
         model.profiles.push(duplicate);
 
-        let error = builder_with_engines()
+        let error = builder_with_engines(&[])
             .model("duplicate-profile", model)
             .build()
             .expect_err("duplicate profile")
@@ -3468,7 +3325,7 @@ useCases:
 
         assert!(error.contains("upstream-provider-templates"));
         assert!(error.contains(
-            "expected \"models\", \"engines\", \"hardware-classes\", \"recommendations\", or \"applications\" directory"
+            "expected \"models\", \"engines\", \"engine-lines\", \"hardware-classes\", \"recommendations\", or \"applications\" directory"
         ));
         fs::remove_dir_all(root).expect("Catalog fixture cleanup");
     }
@@ -3636,25 +3493,15 @@ useCases:
         );
     }
 
+    /// Engine release `id` with one Linux NVIDIA artifact named after it, so releases never share
+    /// an artifact id, and the shared parameters beside a cache.
     fn fixture_release(id: &str) -> EngineRelease {
-        approved_release(id, "ENGINE_KIND_LLAMA_CPP", "fixture-schema", "65536")
-    }
-
-    /// Engine release `id` with one Linux NVIDIA artifact named after it, so releases never
-    /// share an artifact id, and a two-parameter schema whose cache maximum varies.
-    fn approved_release(
-        id: &str,
-        kind: &str,
-        schema_id: &str,
-        cache_maximum: &str,
-    ) -> EngineRelease {
         let architecture = if id == "linux" { "amd64" } else { "arm64" };
         dotcore_proto::yaml::from_str(&format!(
             r#"engineReleaseId: "{id}"
-engineKind: "{kind}"
+engineKind: "ENGINE_KIND_LLAMA_CPP"
 version: "{id}-version"
 parameterSchema:
-  schemaId: "{schema_id}"
   contextBehavior:
     shared:
       aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_UNUSED"
@@ -3678,7 +3525,7 @@ parameterSchema:
     - parameterId: "cache-mib"
       displayName: "Cache"
       visibility: "PARAMETER_VISIBILITY_HIDDEN"
-      unsignedInteger: {{ minimum: "0", maximum: "{cache_maximum}", unit: "MiB" }}
+      unsignedInteger: {{ minimum: "0", maximum: "65536", unit: "MiB" }}
       summary: "Summary."
 artifacts:
   - artifactId: "{id}-artifact"
@@ -3699,31 +3546,19 @@ artifacts:
         .expect("synthetic engine release")
     }
 
-    fn schema_mut(release: &mut EngineRelease) -> &mut EngineParameterSchema {
-        release.parameter_schema.as_mut().expect("parameter schema")
+    /// Engine line `fixture-line` whose default is release `linux`, pinning `pinned`.
+    fn fixture_line(pinned: &[&str]) -> dotcore_proto::dotcore::catalog::v1::EngineLine {
+        dotcore_proto::dotcore::catalog::v1::EngineLine {
+            engine_line_id: "fixture-line".to_owned(),
+            default: "linux".to_owned(),
+            pinned: pinned.iter().map(|&release| release.to_owned()).collect(),
+            ..Default::default()
+        }
     }
 
-    /// Puts the fixture release's cache parameter in a plain group of its own.
-    fn group_cache(release: &mut EngineRelease) {
-        let schema = schema_mut(release);
-        schema
-            .parameters
-            .iter_mut()
-            .find(|parameter| parameter.parameter_id == "cache-mib")
-            .expect("cache parameter")
-            .group_id = Some("cache".to_owned());
-        schema.parameter_groups.push(ParameterGroup {
-            summary: "Summary.".into(),
-            group_id: "cache".to_owned(),
-            display_name: "Cache".to_owned(),
-            description: "Memory the cache uses.".to_owned(),
-            switch_parameter_id: None,
-        });
-    }
-
-    /// Model whose one configuration approves the artifacts of releases `linux` and `second`.
-    fn two_release_model() -> dotcore_proto::dotcore::catalog::v1::Model {
-        dotcore_proto::yaml::from_str(
+    /// Model whose one configuration runs engine line `fixture-line`, pinned to `pin` when given.
+    fn line_model(pin: Option<&str>) -> dotcore_proto::dotcore::catalog::v1::Model {
+        let mut model: dotcore_proto::dotcore::catalog::v1::Model = dotcore_proto::yaml::from_str(
             r#"modelId: "fixture-model"
 displayName: "Fixture model"
 version: "fixture"
@@ -3739,11 +3574,7 @@ artifacts:
         provenanceDigest: "2222222222222222222222222222222222222222222222222222222222222222"
 configurations:
   - configurationId: "local"
-    engineArtifacts:
-      - engineReleaseId: "linux"
-        engineArtifactId: "linux-artifact"
-      - engineReleaseId: "second"
-        engineArtifactId: "second-artifact"
+    engineLineId: "fixture-line"
     artifactBindings:
       - bindingId: "default"
         modelArtifactId: "weights"
@@ -3769,7 +3600,9 @@ profiles:
           unsignedInteger: "0"
 "#,
         )
-        .expect("synthetic model")
+        .expect("synthetic model");
+        model.configurations[0].pinned_engine_release_id = pin.map(str::to_owned);
+        model
     }
 
     /// Loads the sizing fixture model on the sizing engine, accepting every engine
@@ -3802,9 +3635,13 @@ profiles:
         }
     }
 
-    fn builder_with_engines() -> CatalogBuilder {
-        ["linux", "second"].into_iter().fold(
-            CatalogBuilder::new().engine_validator(&ACCEPT_ENGINE_DECLARATIONS),
+    /// A builder with release `linux` and the `pinned` releases, all in engine line
+    /// `fixture-line` whose default is `linux`.
+    fn builder_with_engines(pinned: &[&str]) -> CatalogBuilder {
+        std::iter::once(&"linux").chain(pinned).fold(
+            CatalogBuilder::new()
+                .engine_validator(&ACCEPT_ENGINE_DECLARATIONS)
+                .engine_line("engine-lines/fixture.yaml", fixture_line(pinned)),
             |builder, id| builder.engine_release(format!("engine/{id}"), fixture_release(id)),
         )
     }

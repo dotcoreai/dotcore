@@ -1119,12 +1119,9 @@ fn unsupported_platform_reason(
             &binding_id,
         )
         .with_context(|| format!("read catalog declarations of {model_id}/{profile_id}"))?;
-    let artifacts = variants.iter().flat_map(|declarations| {
-        declarations
-            .approved_engine_artifacts
-            .iter()
-            .map(|approved| &approved.artifact)
-    });
+    let artifacts = variants
+        .iter()
+        .flat_map(|declarations| &declarations.engine_release.artifacts);
     Ok((!nvidia_artifact_supports(artifacts, platform)).then(|| {
         format!(
             "configurations {:?} approve no NVIDIA artifact for {platform}",

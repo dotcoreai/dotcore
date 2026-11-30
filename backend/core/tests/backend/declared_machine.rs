@@ -1729,10 +1729,12 @@ async fn claims_count_a_starting_deployment_once(
     let description = support::declare_fixture_machine(&root, &[machine]);
     let darwin = description.platform().operating_system() == "darwin";
     if darwin {
-        let [(engine_path, engine), _] = support::DARWIN_NIX_ENGINE_CATALOG else {
-            panic!("darwin fixture catalog holds an engine and a model");
+        let [line, engine, _] = support::DARWIN_NIX_ENGINE_CATALOG else {
+            panic!("darwin fixture catalog holds an engine line, its engine and a model");
         };
-        fs::write(root.join("catalog").join(engine_path), engine).expect("darwin fixture engine");
+        for (path, contents) in [line, engine] {
+            fs::write(root.join("catalog").join(path), contents).expect("darwin fixture engine");
+        }
     }
     fs::write(
         root.join("catalog/models/probe-model.yaml"),
@@ -2230,10 +2232,10 @@ async fn wait_for_attributed_memory(
 /// memory; its host probe profile swaps the two, so host memory bounds its largest fit. Both take
 /// their prompt cache in host memory too.
 fn probe_model(darwin: bool) -> String {
-    let (engine, artifact, class) = if darwin {
-        ("fixture-nix-engine", "fixture-metal", "apple")
+    let (engine, class) = if darwin {
+        ("fixture-nix-engine", "apple")
     } else {
-        ("fixture-engine", "fixture-linux", "fixture-nvidia")
+        ("fixture-engine", "fixture-nvidia")
     };
     format!(
         r#"modelId: "probe-model"
@@ -2251,7 +2253,7 @@ artifacts:
         provenanceDigest: "0000000000000000000000000000000000000000000000000000000000000000"
 configurations:
   - configurationId: "probe-configuration"
-    engineArtifacts: [{{ engineReleaseId: "{engine}", engineArtifactId: "{artifact}" }}]
+    engineLineId: "{engine}"
     artifactBindings: [{{ bindingId: "probe-artifact", modelArtifactId: "probe-artifact" }}]
     sizing:
       parameters: {{ bytesPerToken: 8192, hostBytes: {PROBE_HOST_BYTES} }}
@@ -2276,7 +2278,7 @@ configurations:
     requestKinds: ['INFERENCE_REQUEST_KIND_CHAT']
     inputCapabilities: {{ supportedModalities: ["MODEL_INPUT_MODALITY_TEXT"] }}
   - configurationId: "host-probe-configuration"
-    engineArtifacts: [{{ engineReleaseId: "{engine}", engineArtifactId: "{artifact}" }}]
+    engineLineId: "{engine}"
     artifactBindings: [{{ bindingId: "probe-artifact", modelArtifactId: "probe-artifact" }}]
     sizing:
       parameters: {{ bytesPerToken: 8192, acceleratorBytes: {PROBE_HOST_BYTES} }}
@@ -2347,7 +2349,7 @@ artifacts:
         provenanceDigest: "0000000000000000000000000000000000000000000000000000000000000000"
 configurations:
   - configurationId: "probe-configuration"
-    engineArtifacts: [{{ engineReleaseId: "fixture-engine", engineArtifactId: "fixture-linux" }}]
+    engineLineId: "fixture-engine"
     artifactBindings: [{{ bindingId: "probe-artifact", modelArtifactId: "probe-artifact" }}]
     hardwareSupport:
       - hardwareClassId: "fixture-nvidia"

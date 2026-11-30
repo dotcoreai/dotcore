@@ -1,8 +1,8 @@
 //! Reads the typed catalog declarations out of a catalog root's YAML files and records
 //! where each problem came from.
 //!
-//! It walks the model, engine, hardware class, recommendation, application, and upstream-template
-//! directories and parses every file into a typed record, extracting each configuration's private
+//! It walks the model, engine, engine line, hardware class, recommendation, application, and
+//! upstream-template directories and parses every file into a typed record, extracting each configuration's private
 //! sizing layers along the way. Only the master catalog may declare model recommendations and the
 //! use cases applications serve.
 //! A file that cannot be read or parsed is reported as a located diagnostic rather than
@@ -15,7 +15,7 @@ use std::{
 
 use dotcore_proto::{
     dotcore::catalog::v1::{
-        Application, EngineRelease, HardwareClass, HardwareClassRecommendations, Model,
+        Application, EngineLine, EngineRelease, HardwareClass, HardwareClassRecommendations, Model,
         UpstreamModelTemplate,
     },
     yaml,
@@ -45,6 +45,7 @@ pub(super) fn load_catalog_source(
         diagnostics,
     );
     load_engines(catalog_root, source, &mut records.engines, diagnostics);
+    load_engine_lines(catalog_root, source, &mut records.engine_lines, diagnostics);
     load_hardware_classes(
         catalog_root,
         source,
@@ -86,6 +87,7 @@ pub(super) struct CatalogSourceRecords {
     pub(super) models: Vec<(String, Model)>,
     pub(super) sizing_sources: Vec<(String, CatalogSizingSource)>,
     pub(super) engines: Vec<(String, EngineRelease)>,
+    pub(super) engine_lines: Vec<(String, EngineLine)>,
     pub(super) hardware_classes: Vec<(String, HardwareClass)>,
     pub(super) recommendations: Vec<(String, HardwareClassRecommendations)>,
     pub(super) applications: Vec<(String, Application)>,
@@ -94,6 +96,7 @@ pub(super) struct CatalogSourceRecords {
 
 pub(super) const MODEL_DIRECTORY: &str = "models";
 pub(super) const ENGINE_DIRECTORY: &str = "engines";
+pub(super) const ENGINE_LINE_DIRECTORY: &str = "engine-lines";
 pub(super) const HARDWARE_CLASS_DIRECTORY: &str = "hardware-classes";
 pub(super) const RECOMMENDATION_DIRECTORY: &str = "recommendations";
 pub(super) const APPLICATION_DIRECTORY: &str = "applications";
@@ -257,6 +260,23 @@ fn load_engines(
     }
 }
 
+fn load_engine_lines(
+    catalog_root: &Path,
+    source: &str,
+    engine_lines: &mut Vec<(String, EngineLine)>,
+    diagnostics: &mut Vec<CatalogDiagnostic>,
+) {
+    for file in optional_catalog_files(catalog_root, source, ENGINE_LINE_DIRECTORY, diagnostics) {
+        match yaml::from_file(&file.path) {
+            Ok(line) => engine_lines.push((file.location, line)),
+            Err(error) => diagnostics.push(CatalogDiagnostic::new(
+                file.location,
+                anyhow::Error::new(error),
+            )),
+        }
+    }
+}
+
 fn load_hardware_classes(
     catalog_root: &Path,
     source: &str,
@@ -406,6 +426,7 @@ fn validate_catalog_root(
                         name.as_str(),
                         MODEL_DIRECTORY
                             | ENGINE_DIRECTORY
+                            | ENGINE_LINE_DIRECTORY
                             | HARDWARE_CLASS_DIRECTORY
                             | RECOMMENDATION_DIRECTORY
                             | APPLICATION_DIRECTORY
@@ -415,7 +436,7 @@ fn validate_catalog_root(
             Ok(kind) if kind.is_file() && name == INSTRUCTIONS_FILE => {}
             Ok(_) => diagnostics.push(CatalogDiagnostic::new(
                 catalog_location(source, name),
-                anyhow::anyhow!("unexpected catalog root entry; expected \"models\", \"engines\", \"hardware-classes\", \"recommendations\", or \"applications\" directory"),
+                anyhow::anyhow!("unexpected catalog root entry; expected \"models\", \"engines\", \"engine-lines\", \"hardware-classes\", \"recommendations\", or \"applications\" directory"),
             )),
             Err(error) => diagnostics.push(CatalogDiagnostic::new(
                 catalog_location(source, name),

@@ -985,7 +985,7 @@ fn peaks_widen_the_margin_and_report_warm_growth_without_moving_the_fit() {
 }
 
 #[test]
-fn ignores_other_bindings_engine_artifacts_and_unavailable_points() {
+fn ignores_other_bindings_engine_releases_and_unavailable_points() {
     let catalog = catalog(
         "${base} + ${perToken} * ${total-context}",
         Some("${total-context} > 1000"),
@@ -1026,7 +1026,7 @@ fn ignores_other_bindings_engine_artifacts_and_unavailable_points() {
         .inputs
         .as_mut()
         .expect("inputs")
-        .engine_artifact_id = "linux-arm64".to_owned();
+        .engine_release_id = "other-engine".to_owned();
     let unavailable = record(
         "unavailable",
         "x3",
@@ -1795,7 +1795,7 @@ auxiliaryArtifacts:
 configurations:
   - configurationId: "strata-inkling"
     excludedEngineParameterIds: ["expert-vram-mib", "expert-host-memory-mib"]
-    engineArtifacts: [{ engineReleaseId: "fixture-strata", engineArtifactId: "linux-amd64-cuda" }]
+    engineLineId: "fixture-strata"
     artifactBindings:
       - bindingId: "fixture-inkling-pack"
         modelArtifactId: "fixture-inkling-pack"
@@ -1857,9 +1857,7 @@ auxiliaryArtifacts:
         provenanceDigest: "3333333333333333333333333333333333333333333333333333333333333333"
 configurations:
   - configurationId: "local"
-    engineArtifacts:
-      - engineReleaseId: "fixture-engine"
-        engineArtifactId: "linux-amd64"
+    engineLineId: "fixture-engine"
     artifactBindings:
       - bindingId: "sized"
         modelArtifactId: "sized-weights"

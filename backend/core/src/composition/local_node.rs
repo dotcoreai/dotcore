@@ -909,6 +909,7 @@ impl LocalNodeSite {
         ] {
             std::fs::copy(source.join(file), root.join(file)).expect("fixture file");
         }
+        dotcore_catalog::test_support::write_single_release_lines(&root.join("catalog"));
         let master = root.join("master-catalog");
         dotcore_catalog::test_support::create_empty_catalog_source(&master);
         dotcore_catalog::test_support::write_hardware_classes(&master);

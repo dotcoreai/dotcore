@@ -2,7 +2,6 @@ engineReleaseId: "llama"
 engineKind: "ENGINE_KIND_LLAMA_CPP"
 version: "1"
 parameterSchema:
-  schemaId: "llama-v2"
   contextBehavior:
     shared:
       aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_UNUSED"

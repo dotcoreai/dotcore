@@ -2,7 +2,6 @@ engineReleaseId: "fixture-engine"
 engineKind: "ENGINE_KIND_LLAMA_CPP"
 version: "1"
 parameterSchema:
-  schemaId: "fixture-schema"
   contextBehavior:
     shared:
       aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_UNUSED"

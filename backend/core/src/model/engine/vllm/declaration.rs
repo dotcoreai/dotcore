@@ -541,7 +541,6 @@ mod tests {
         EngineRelease {
             engine_kind: kind as i32,
             parameter_schema: Some(EngineParameterSchema {
-                schema_id: "synthetic-schema".to_owned(),
                 parameters: vec![
                     unsigned("memory", Some(10), "bytes"),
                     unsigned(TOTAL_CONTEXT_PARAMETER_ID, None, "tokens"),
@@ -1260,7 +1259,6 @@ engineReleaseId: "fixture-vllm"
 engineKind: "ENGINE_KIND_VLLM"
 version: "1"
 parameterSchema:
-  schemaId: "fixture-vllm-v2"
   engineSizedParameterIds: ["kv-cache-memory-bytes"]
   contextBehavior:
     shared:
@@ -1309,7 +1307,7 @@ auxiliaryArtifacts:
       file: { path: "chat_template.jinja", provenanceDigest: "3333333333333333333333333333333333333333333333333333333333333333" }
 configurations:
   - configurationId: "vllm-nvidia"
-    engineArtifacts: [{ engineReleaseId: "fixture-vllm", engineArtifactId: "linux-amd64-cuda" }]
+    engineLineId: "fixture-vllm"
     artifactBindings: [{ bindingId: "snapshot", modelArtifactId: "snapshot", auxiliaryArtifactIds: ["chat-template"] }]
     sizing:
       parameters: { baseBytes: 20000000000, mtpBytes: 600000000, kvBlockBytes: 51380224, kvBytesPerToken: 32768, kvMtpBlockBytes: 57376768, kvMtpBytesPerToken: 34816 }

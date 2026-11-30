@@ -632,8 +632,8 @@ fn target_failure(
     }
 }
 
-/// Returns the distinct selectors of the approved engine artifacts of the profile's
-/// configurations whose kind both the engine and the target's runtime can launch, in catalog
+/// Returns the distinct selectors of the engine artifacts of the releases the profile's
+/// configurations resolve to, whose kind both the engine and the target's runtime can launch, in catalog
 /// order.
 fn supported_selectors(
     catalog: &Catalog,
@@ -651,12 +651,8 @@ fn supported_selectors(
     let runtime_kinds = WorkloadArtifactKind::realizable_by(target);
     let mut selectors = Vec::new();
     for declarations in &variants {
-        let engine_kinds = engine_artifact_kinds(declarations.engine_kind);
-        for artifact in declarations
-            .approved_engine_artifacts
-            .iter()
-            .map(|approved| &approved.artifact)
-        {
+        let engine_kinds = engine_artifact_kinds(declarations.engine_release.engine_kind);
+        for artifact in &declarations.engine_release.artifacts {
             if !engine_artifact_kind(artifact)
                 .is_some_and(|kind| runtime_kinds.contains(&kind) && engine_kinds.contains(&kind))
             {
@@ -1741,6 +1737,7 @@ mod tests {
             fs::read_to_string(fixture.join("models/fixture-model.yaml")).expect("fixture model");
         fs::write(root.path().join("models/fixture-model.yaml"), edit(model))
             .expect("edited model");
+        dotcore_catalog::test_support::write_single_release_lines(root.path());
         root
     }
 

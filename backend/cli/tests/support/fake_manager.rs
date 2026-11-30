@@ -1206,6 +1206,13 @@ impl CatalogService for FakeCatalogService {
         Err(not_faked())
     }
 
+    async fn list_engine_lines(
+        &self,
+        _request: Request<catalog::ListEngineLinesRequest>,
+    ) -> Result<Response<catalog::ListEngineLinesResponse>, Status> {
+        Err(not_faked())
+    }
+
     async fn list_applications(
         &self,
         _request: Request<catalog::ListApplicationsRequest>,

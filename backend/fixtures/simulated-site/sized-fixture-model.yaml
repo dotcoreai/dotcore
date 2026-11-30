@@ -16,7 +16,7 @@ artifacts:
         provenanceDigest: "0000000000000000000000000000000000000000000000000000000000000000"
 configurations:
   - configurationId: "fixture-configuration"
-    engineArtifacts: [{ engineReleaseId: "fixture-engine", engineArtifactId: "fixture-linux" }]
+    engineLineId: "fixture-engine"
     artifactBindings: [{ bindingId: "fixture-artifact", modelArtifactId: "fixture-artifact" }]
     # Fixed estimates, so a simulated deployment takes exactly these bytes on its declared machine.
     sizing:

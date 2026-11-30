@@ -3140,6 +3140,7 @@ pub fn temporary_fixture() -> TemporaryFixture {
         root.join("catalog/engines/fixture.yaml"),
     )
     .expect("Engine fixture");
+    dotcore_catalog::test_support::write_single_release_lines(&root.join("catalog"));
     install_manager_trust(&root);
     TemporaryFixture { path: root }
 }
@@ -3164,12 +3165,15 @@ pub fn instant_startup_timing() -> Timing {
 /// development source's engine package, and a small model using it.
 pub const DARWIN_NIX_ENGINE_CATALOG: &[(&str, &str)] = &[
     (
+        "engine-lines/fixture-nix-engine.yaml",
+        "engineLineId: \"fixture-nix-engine\"\ndefault: \"fixture-nix-engine\"\n",
+    ),
+    (
         "engines/fixture-nix.yaml",
         r#"engineReleaseId: "fixture-nix-engine"
 engineKind: "ENGINE_KIND_LLAMA_CPP"
 version: "1"
 parameterSchema:
-  schemaId: "fixture-nix-schema"
   contextBehavior:
     shared:
       aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_UNUSED"
@@ -3220,7 +3224,7 @@ artifacts:
         provenanceDigest: "a05776b49d2b78f7a861ca387a96de317c90d7e20878b9167e20f44e1d2aa900"
 configurations:
   - configurationId: "fixture-configuration"
-    engineArtifacts: [{ engineReleaseId: "fixture-nix-engine", engineArtifactId: "fixture-metal" }]
+    engineLineId: "fixture-nix-engine"
     artifactBindings: [{ bindingId: "fixture-artifact", modelArtifactId: "fixture-artifact" }]
     hardwareSupport:
       - hardwareClassId: "apple"
@@ -3374,6 +3378,7 @@ pub fn temporary_simulated_docker_fixture() -> TemporaryFixture {
     ] {
         fs::copy(source.join(file), root.join(file)).expect("simulated-docker fixture file");
     }
+    dotcore_catalog::test_support::write_single_release_lines(&root.join("catalog"));
     let site_path = root.join("site.yaml");
     let site = fs::read_to_string(&site_path).expect("simulated-docker site fixture");
     let site_id = format!(

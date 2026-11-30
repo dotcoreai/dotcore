@@ -20,6 +20,7 @@ use crate::{
     OciArtifactPolicy,
     context_behavior::ContextBehavior,
     parameter_groups::validate_parameter_groups,
+    selector::selector_relation,
     shared_parameters::{is_shared_parameter, validate_shared_parameters},
     typed_parameters::{
         is_memory_unit, validate_parameter_definition as validate_typed_definition,
@@ -49,9 +50,33 @@ pub fn validate_engine_release_with_policy(
     for artifact in &engine.artifacts {
         validate_engine_artifact(artifact, oci_artifact_policy, &mut ids, &mut errors);
     }
+    if let Some((first, second)) = overlapping_artifacts(&engine.artifacts) {
+        errors.push(anyhow::anyhow!(
+            "engine release artifacts {first:?} and {second:?} have selectors that can match the same target"
+        ));
+    }
     validate_parameter_schema(engine.parameter_schema.as_ref(), &mut errors);
     validate_engine_storage(engine, &mut errors);
     errors
+}
+
+/// Returns the first two artifacts whose selectors can match the same target. Artifact selection
+/// requires exactly one match, so even nested selectors conflict.
+fn overlapping_artifacts(artifacts: &[EngineArtifact]) -> Option<(&str, &str)> {
+    artifacts.iter().enumerate().find_map(|(index, first)| {
+        artifacts[index + 1..].iter().find_map(|second| {
+            first
+                .selectors
+                .iter()
+                .any(|left| {
+                    second
+                        .selectors
+                        .iter()
+                        .any(|right| selector_relation(left, right).can_match_same_target())
+                })
+                .then_some((first.artifact_id.as_str(), second.artifact_id.as_str()))
+        })
+    })
 }
 
 /// Validates an engine release's storage bindings. The runtime attaches storage only to container
@@ -225,9 +250,9 @@ fn validate_parameter_schema(
         ));
         return;
     };
-    if !valid_id(&schema.schema_id) || schema.parameters.is_empty() {
+    if schema.parameters.is_empty() {
         errors.push(anyhow::anyhow!(
-            "engine release requires a valid non-empty typed parameter schema"
+            "engine release requires a non-empty typed parameter schema"
         ));
     }
     let mut ids = BTreeSet::new();
@@ -251,10 +276,10 @@ fn validate_context_behavior(schema: &EngineParameterSchema, errors: &mut Vec<an
     let behavior = match ContextBehavior::from_schema(schema) {
         Ok(behavior) => behavior,
         Err(error) => {
-            errors.push(anyhow::Error::new(error).context(format!(
-                "engine parameter schema {:?} has an invalid context behavior",
-                schema.schema_id
-            )));
+            errors.push(
+                anyhow::Error::new(error)
+                    .context("engine parameter schema has an invalid context behavior"),
+            );
             return;
         }
     };
@@ -272,8 +297,7 @@ fn validate_context_behavior(schema: &EngineParameterSchema, errors: &mut Vec<an
         == Some(MemoryPool::Host as i32);
     if !host_memory_integer {
         errors.push(anyhow::anyhow!(
-            "context behavior of engine parameter schema {:?} names host cache {parameter_id:?}, which must be one of its host-memory integer parameters",
-            schema.schema_id
+            "context behavior of the engine parameter schema names host cache {parameter_id:?}, which must be one of its host-memory integer parameters"
         ));
     }
 }
@@ -289,8 +313,7 @@ fn validate_engine_sized_parameters(
     for parameter_id in &schema.engine_sized_parameter_ids {
         if !listed.insert(parameter_id) {
             errors.push(anyhow::anyhow!(
-                "engine parameter schema {:?} lists engine-sized parameter {parameter_id:?} more than once",
-                schema.schema_id
+                "engine parameter schema lists engine-sized parameter {parameter_id:?} more than once"
             ));
             continue;
         }
@@ -304,12 +327,10 @@ fn validate_engine_sized_parameters(
             });
         match range.filter(|range| is_memory_unit(&range.unit)) {
             None => errors.push(anyhow::anyhow!(
-                "engine parameter schema {:?} lists engine-sized parameter {parameter_id:?}, which must be one of its integer parameters in bytes, MiB or GiB",
-                schema.schema_id
+                "engine parameter schema lists engine-sized parameter {parameter_id:?}, which must be one of its integer parameters in bytes, MiB or GiB"
             )),
             Some(range) if range.default_value.is_some() => errors.push(anyhow::anyhow!(
-                "engine parameter schema {:?} lists engine-sized parameter {parameter_id:?}, which must have no default",
-                schema.schema_id
+                "engine parameter schema lists engine-sized parameter {parameter_id:?}, which must have no default"
             )),
             Some(_) => {}
         }
@@ -405,6 +426,54 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn release_artifacts_overlap_when_any_selectors_can_match_one_target() {
+        let linux = |architecture: &str, accelerators: &[&str]| Selector {
+            platform: Some(dotcore_proto::dotcore::catalog::v1::OciPlatform {
+                operating_system: "linux".to_owned(),
+                architecture: architecture.to_owned(),
+                variant: None,
+            }),
+            accelerators: accelerators
+                .iter()
+                .map(|&vendor| vendor.to_owned())
+                .collect(),
+            minimum_nvidia_driver_major_version: 580,
+            ..Default::default()
+        };
+        let artifact = |artifact_id: &str, selectors: Vec<Selector>| EngineArtifact {
+            artifact_id: artifact_id.to_owned(),
+            selectors,
+            ..Default::default()
+        };
+        let amd64 = artifact("amd64", vec![linux("amd64", &["nvidia"])]);
+        let arm64 = artifact("arm64", vec![linux("arm64", &["nvidia"])]);
+        let equal = artifact("equal", vec![linux("amd64", &["nvidia"])]);
+        let nested = artifact("nested", vec![linux("arm64", &["nvidia", "apple"])]);
+        let any_platform = artifact(
+            "any-platform",
+            vec![Selector {
+                platform: None,
+                ..linux("amd64", &["apple"])
+            }],
+        );
+
+        assert_eq!(overlapping_artifacts(&[amd64.clone(), arm64.clone()]), None);
+        assert_eq!(
+            overlapping_artifacts(&[amd64.clone(), arm64.clone(), equal]),
+            Some(("amd64", "equal"))
+        );
+        assert_eq!(
+            overlapping_artifacts(&[amd64.clone(), arm64, nested.clone()]),
+            Some(("arm64", "nested"))
+        );
+        assert_eq!(overlapping_artifacts(&[amd64, any_platform.clone()]), None);
+        assert_eq!(
+            overlapping_artifacts(&[nested, any_platform]),
+            Some(("nested", "any-platform"))
+        );
+    }
 
     #[test]
     fn selectors_reject_declared_variants_for_oci_and_nix_artifacts() {
@@ -554,7 +623,6 @@ mod tests {
             }
         };
         let schema = EngineParameterSchema {
-            schema_id: "fixture-shared".to_owned(),
             parameters: vec![
                 unsigned("total-context", "Total context", "tokens", None),
                 unsigned(
@@ -576,7 +644,7 @@ mod tests {
             errors.iter().map(ToString::to_string).collect::<Vec<_>>(),
             [
                 "parameter \"context-per-request\" default is invalid: 131072 is outside 1024..=65536",
-                "engine parameter schema \"fixture-shared\" must declare the shared parameter \"parallel-requests\"",
+                "engine parameter schema must declare the shared parameter \"parallel-requests\"",
             ]
         );
     }
@@ -716,7 +784,6 @@ mod tests {
         };
         let schema =
             |parameters: Vec<ParameterDefinition>, group: ParameterGroup| EngineParameterSchema {
-                schema_id: "fixture".to_owned(),
                 parameters: [
                     vec![
                         shared(
@@ -901,7 +968,6 @@ mod tests {
         let schema = |behavior: Option<ContextBehaviorDeclaration>,
                       parameters: Vec<ParameterDefinition>| {
             EngineParameterSchema {
-                schema_id: "fixture".to_owned(),
                 parameters,
                 parameter_groups: Vec::new(),
                 context_behavior: behavior,
@@ -942,7 +1008,7 @@ mod tests {
         assert_eq!(
             errors(&schema(None, Vec::new())),
             [
-                "engine parameter schema \"fixture\" has an invalid context behavior: the parameter schema declares no context behavior"
+                "engine parameter schema has an invalid context behavior: the parameter schema declares no context behavior"
             ]
         );
         assert_eq!(
@@ -951,10 +1017,10 @@ mod tests {
                 Vec::new()
             )),
             [
-                "engine parameter schema \"fixture\" has an invalid context behavior: the context behavior leaves aboveDerivedTotal unanswered"
+                "engine parameter schema has an invalid context behavior: the context behavior leaves aboveDerivedTotal unanswered"
             ]
         );
-        let not_host_memory = "context behavior of engine parameter schema \"fixture\" names host cache \"cache-mib\", which must be one of its host-memory integer parameters";
+        let not_host_memory = "context behavior of the engine parameter schema names host cache \"cache-mib\", which must be one of its host-memory integer parameters";
         assert_eq!(
             errors(&host_cache(Some(MemoryPool::Accelerator))),
             [not_host_memory]
@@ -988,7 +1054,6 @@ mod tests {
             };
         let errors = |listed: &[&str]| {
             let schema = EngineParameterSchema {
-                schema_id: "fixture".to_owned(),
                 parameters: vec![
                     unsigned("cache-bytes", "bytes", None, None),
                     unsigned("host-mib", "MiB", Some(MemoryPool::Host), None),
@@ -1014,21 +1079,19 @@ mod tests {
         assert_eq!(errors(&["cache-bytes", "host-mib"]), Vec::<String>::new());
         assert_eq!(
             errors(&["cache-bytes", "cache-bytes"]),
-            [
-                "engine parameter schema \"fixture\" lists engine-sized parameter \"cache-bytes\" more than once"
-            ]
+            ["engine parameter schema lists engine-sized parameter \"cache-bytes\" more than once"]
         );
         assert_eq!(
             errors(&["slots", "undeclared-bytes"]),
             [
-                "engine parameter schema \"fixture\" lists engine-sized parameter \"slots\", which must be one of its integer parameters in bytes, MiB or GiB",
-                "engine parameter schema \"fixture\" lists engine-sized parameter \"undeclared-bytes\", which must be one of its integer parameters in bytes, MiB or GiB",
+                "engine parameter schema lists engine-sized parameter \"slots\", which must be one of its integer parameters in bytes, MiB or GiB",
+                "engine parameter schema lists engine-sized parameter \"undeclared-bytes\", which must be one of its integer parameters in bytes, MiB or GiB",
             ]
         );
         assert_eq!(
             errors(&["defaulted-bytes"]),
             [
-                "engine parameter schema \"fixture\" lists engine-sized parameter \"defaulted-bytes\", which must have no default"
+                "engine parameter schema lists engine-sized parameter \"defaulted-bytes\", which must have no default"
             ]
         );
     }

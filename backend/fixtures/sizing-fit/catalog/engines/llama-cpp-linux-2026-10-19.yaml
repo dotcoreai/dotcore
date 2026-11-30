@@ -3,7 +3,6 @@ engineReleaseId: "llama-cpp-linux-2026-10-19"
 engineKind: "ENGINE_KIND_LLAMA_CPP"
 version: "fixture"
 parameterSchema:
-  schemaId: "fixture-schema"
   contextBehavior:
     shared:
       aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_UNUSED"

@@ -20,9 +20,7 @@ artifacts:
             provenanceDigest: "b2d72a3315df3e2834be32adbbc737ca02cc443125e26bbc2cfe8695ec3814bc"
 configurations:
   - configurationId: "nvidia-cuda"
-    engineArtifacts:
-      - engineReleaseId: "llama-cpp-2026-11-26"
-        engineArtifactId: "cuda13"
+    engineLineId: "llama-cpp"
     artifactBindings:
       - bindingId: "split-q8"
         modelArtifactId: "split-q8"

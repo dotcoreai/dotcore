@@ -30,9 +30,7 @@ artifacts:
         provenanceDigest: "3333333333333333333333333333333333333333333333333333333333333333"
 configurations:
   - configurationId: "llama-cpp"
-    engineArtifacts:
-      - engineReleaseId: "llama-cpp-linux-2026-10-19"
-        engineArtifactId: "cuda13"
+    engineLineId: "llama-cpp"
     artifactBindings:
       - bindingId: "q3-iq3-s"
         modelArtifactId: "q3-iq3-s"

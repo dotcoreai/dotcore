@@ -1023,7 +1023,6 @@ engineReleaseId: "fixture-ninfer"
 engineKind: "ENGINE_KIND_NINFER"
 version: "1"
 parameterSchema:
-  schemaId: "fixture-ninfer-v2"
   contextBehavior:
     shared:
       aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_KEEPS_PREFIXES"
@@ -1064,7 +1063,7 @@ artifacts:
         provenanceDigest: "74d2c57145e6ff11d1d2faa79594477f9bc903a611af1fb20218189fbbb77d82"
 configurations:
   - configurationId: "ninfer-nvidia"
-    engineArtifacts: [{ engineReleaseId: "fixture-ninfer", engineArtifactId: "linux-amd64-cuda" }]
+    engineLineId: "fixture-ninfer"
     artifactBindings: [{ bindingId: "fixture-ninfer-artifact", modelArtifactId: "fixture-ninfer-artifact" }]
     sizing:
       parameters: { baseBytes: 1000, bytesPerKvToken: 10, bytesPerConcurrency: 100, mtpBaseBytes: 500, mtpBytesPerKvToken: 2 }

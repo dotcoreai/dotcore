@@ -1990,7 +1990,7 @@ auxiliaryArtifacts:
 configurations:
   - configurationId: "strata-inkling"
     excludedEngineParameterIds: ["expert-vram-mib", "expert-host-memory-mib"]
-    engineArtifacts: [{ engineReleaseId: "fixture-strata", engineArtifactId: "linux-amd64-cuda" }]
+    engineLineId: "fixture-strata"
     artifactBindings:
       - { bindingId: "fixture-inkling-pack", modelArtifactId: "fixture-inkling-pack", auxiliaryArtifactIds: ["fixture-tokenizer"] }
     hardwareSupport:

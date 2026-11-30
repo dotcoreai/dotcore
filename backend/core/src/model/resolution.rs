@@ -71,7 +71,6 @@ pub(crate) struct ResolvedLocalModelValues {
     pub(crate) engine_parameter_values: ParameterValues,
     pub(crate) derived_engine_parameter_values: ParameterValues,
     pub(crate) engine_parameter_schema: EngineParameterSchema,
-    pub(crate) engine_parameter_schema_id: String,
     pub(crate) option_values: Vec<ModelOptionValues>,
     pub(crate) estimates: Vec<ScalarResourceEstimate>,
     pub(crate) memory: ResolvedMemory,
@@ -370,7 +369,6 @@ impl LocalLaunchResolution<'_> {
         let memory_mode = resolved.memory.mode;
         let selection = resolved.selection;
         let parameter_values = resolved.engine_parameter_values;
-        let engine_parameter_schema_id = resolved.engine_parameter_schema_id;
         let engine_parameter_schema = resolved.engine_parameter_schema;
         let option_values = resolved.option_values;
         let (_, profile_engine_parameter_defaults) = catalog
@@ -441,7 +439,6 @@ impl LocalLaunchResolution<'_> {
             execution_capabilities: selection.configuration.execution_capabilities,
             input_capabilities: Some(realized.input_capabilities),
             engine_parameter_values: Some(parameter_values),
-            engine_parameter_schema_id,
             engine_parameter_schema: Some(engine_parameter_schema),
             profile_engine_parameter_defaults: Some(profile_engine_parameter_defaults),
             profile_engine_parameter_visibility_overrides: selection
@@ -905,7 +902,6 @@ fn evaluate_selected_values(
         selection,
         engine_parameter_values,
         derived_engine_parameter_values,
-        engine_parameter_schema_id: engine_parameter_schema.schema_id.clone(),
         engine_parameter_schema,
         option_values,
         estimates,
@@ -1101,20 +1097,10 @@ fn select_local_model(
         hardware_support,
     } = pick_profile_configuration(catalog, model_id, profile_id, binding_id, target)?;
     let SelectedEngineArtifact {
-        position,
         artifact: engine_artifact,
         target: engine_target,
     } = engine_artifact;
-    // The selected artifact pins its own release, since approved artifacts may come from several
-    // releases of the engine.
-    let engine_release = declarations
-        .approved_engine_artifacts
-        .into_iter()
-        .nth(position)
-        .ok_or(ModelLaunchResolutionError::InvalidConfiguration(
-            "selected engine artifact is not approved",
-        ))?
-        .engine_release;
+    let engine_release = declarations.engine_release;
 
     let context = engine_context(
         &engine_release,
@@ -1180,12 +1166,9 @@ fn pick_profile_configuration(
     let mut artifact_failure: Option<EngineArtifactSelectionError> = None;
     for declarations in variants {
         match select_approved_engine_artifact(
-            declarations
-                .approved_engine_artifacts
-                .iter()
-                .map(|approved| approved.artifact.clone()),
+            declarations.engine_release.artifacts.iter().cloned(),
             target,
-            engine_artifact_kinds(declarations.engine_kind),
+            engine_artifact_kinds(declarations.engine_release.engine_kind),
         ) {
             Ok(selected) => candidates.push((declarations, selected)),
             // A configuration whose artifact matched the platform explains more than one whose
@@ -1261,14 +1244,15 @@ fn select_local_model_per_class(
     let mut selections = Vec::new();
     for declarations in variants {
         let first = declarations
-            .approved_engine_artifacts
-            .into_iter()
-            .next()
+            .engine_release
+            .artifacts
+            .first()
+            .cloned()
             .ok_or(ModelLaunchResolutionError::InvalidConfiguration(
-                "selected engine configuration has no approved engine artifacts",
+                "selected engine release has no artifacts",
             ))?;
         let context = engine_context(
-            &first.engine_release,
+            &declarations.engine_release,
             &declarations.model,
             &declarations.configuration,
         )?;
@@ -1281,8 +1265,8 @@ fn select_local_model_per_class(
                     profile: declarations.profile.clone(),
                     configuration: declarations.configuration.clone(),
                     binding: declarations.binding.clone(),
-                    engine_release: first.engine_release.clone(),
-                    engine_artifact: first.artifact.clone(),
+                    engine_release: declarations.engine_release.clone(),
+                    engine_artifact: first.clone(),
                     engine_target: None,
                     hardware_support,
                     model_artifact: declarations.model_artifact.clone(),
@@ -1606,7 +1590,7 @@ mod tests {
         estimate_local_values_per_class, resolve_local_launch, resolve_local_values_on_target,
         select_engine_artifact, validate_target_accelerator_devices,
     };
-    use crate::hardware::selection::HardwareClassSelectionError;
+    use crate::model::selection::EngineArtifactSelectionError;
     use crate::model::{engine::declaration_validator, memory_mode::MemoryMode};
     use crate::test_support::TAG_ONLY_ENGINE_REFERENCE;
 
@@ -2464,12 +2448,12 @@ mod tests {
                 MemoryArchitecture::Unified,
                 ("unified", "nvidia-unified", "linux-arm64", 200 + 3 * 4096),
             ),
-            // Only the first configuration has an artifact for amd64, so its wider class serves
-            // a unified target there.
+            // Both configurations run every artifact of the release, so the most specific class
+            // serves a unified target on amd64 too.
             (
                 ExecutionPlatform::linux_amd64(),
                 MemoryArchitecture::Unified,
-                ("local", "nvidia", "linux-amd64", 100 + 3 * 4096),
+                ("unified", "nvidia-unified", "linux-amd64", 200 + 3 * 4096),
             ),
         ] {
             let label = format!("{platform:?} {memory_architecture:?}");
@@ -2494,18 +2478,19 @@ mod tests {
             );
         }
 
-        // The arm64 artifact belongs to a configuration whose class needs unified memory.
+        // The release's arm64 artifact runs on unified memory only.
         let Err(error) = resolve(
             ExecutionPlatform::linux_arm64(),
             MemoryArchitecture::Dedicated,
         ) else {
-            panic!("no class serves a dedicated arm64 target");
+            panic!("no artifact serves a dedicated arm64 target");
         };
         assert!(
             matches!(
                 &error,
-                ModelLaunchResolutionError::HardwareClassSelection { source, .. }
-                    if matches!(**source, HardwareClassSelectionError::NoMatch { .. })
+                ModelLaunchResolutionError::EngineArtifactSelection(
+                    EngineArtifactSelectionError::NoMatch { .. }
+                )
             ),
             "{error}"
         );
@@ -2557,9 +2542,10 @@ mod tests {
                 .replacen("          - bindingId: \"second\"\n", "", 1);
             format!("{local}{unified}")
         });
+        // The release's arm64 artifact runs on unified memory only.
         let (target, inventory) = crate::test_support::execution_target_capabilities_with_memory(
             ExecutionPlatform::linux_arm64(),
-            MemoryArchitecture::Unified,
+            MemoryArchitecture::Dedicated,
         );
         let configuration = LocalModelDeploymentConfiguration {
             model_artifact_binding_id: "second".to_owned(),
@@ -2574,7 +2560,9 @@ mod tests {
             &target,
             &inventory,
         ) else {
-            panic!("a binding only the amd64 configuration holds must not resolve on arm64");
+            panic!(
+                "a binding only the nvidia configuration holds must not resolve on arm64 dedicated memory"
+            );
         };
         assert_eq!(
             error.to_string(),
@@ -3985,12 +3973,6 @@ mod tests {
             ),
         )
         .expect("fixture model class");
-        if std::fs::read_to_string(&model_path)
-            .expect("fixture model")
-            .contains("hardwareClassId: \"apple\"")
-        {
-            dotcore_catalog::test_support::approve_sizing_apple_artifact(&root);
-        }
         Catalog::load_with_policy(
             &root,
             OciArtifactPolicy::Development,
@@ -4342,7 +4324,7 @@ mod tests {
     fn copied_fixture_catalog() -> tempfile::TempDir {
         let fixture = fixture_catalog_root();
         let root = tempfile::tempdir().expect("catalog root");
-        for directory in ["engines", "hardware-classes", "models"] {
+        for directory in ["engine-lines", "engines", "hardware-classes", "models"] {
             let target = root.path().join(directory);
             fs::create_dir_all(&target).expect("catalog directory");
             for entry in fs::read_dir(fixture.join(directory)).expect("fixture directory") {

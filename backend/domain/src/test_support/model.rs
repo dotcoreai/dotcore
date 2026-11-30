@@ -133,9 +133,7 @@ pub fn local_model_snapshot(model_id: &str) -> ModelDeploymentSnapshot {
                     ("parallel-requests", 4),
                     ("context-per-request", 32_768),
                 ])),
-                engine_parameter_schema_id: "fixture-context-v1".to_owned(),
                 engine_parameter_schema: Some(EngineParameterSchema {
-                    schema_id: "fixture-context-v1".to_owned(),
                     parameters: vec![
                         unsigned_parameter(
                             "total-context",

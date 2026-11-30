@@ -4912,7 +4912,13 @@ fn copied_read_only_catalog_preserves_bytes_and_provides_a_writable_private_copy
 fn copy_catalog(source: &std::path::Path, destination: &std::path::Path) {
     fs::create_dir_all(destination).expect("fixture catalog root");
     set_private_catalog_directory(destination);
-    for directory in ["applications", "engines", "hardware-classes", "models"] {
+    for directory in [
+        "applications",
+        "engine-lines",
+        "engines",
+        "hardware-classes",
+        "models",
+    ] {
         copy_catalog_directory(&source.join(directory), &destination.join(directory));
     }
 }

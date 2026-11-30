@@ -189,16 +189,14 @@ pub(crate) fn validate_shared_parameters(schema: &EngineParameterSchema) -> Vec<
                 .find(|definition| definition.parameter_id == shared.parameter_id)
             else {
                 return Some(anyhow::anyhow!(
-                    "engine parameter schema {:?} must declare the shared parameter {:?}",
-                    schema.schema_id,
+                    "engine parameter schema must declare the shared parameter {:?}",
                     shared.parameter_id
                 ));
             };
             shared.shape_problem(definition).map(|problem| {
                 anyhow::anyhow!(
-                    "shared engine parameter {:?} of schema {:?} {problem}",
-                    shared.parameter_id,
-                    schema.schema_id
+                    "shared engine parameter {:?} {problem}",
+                    shared.parameter_id
                 )
             })
         })
@@ -366,9 +364,7 @@ mod tests {
 
         assert_eq!(
             messages(&schema),
-            [
-                "engine parameter schema \"fixture-shared\" must declare the shared parameter \"context-per-request\""
-            ]
+            ["engine parameter schema must declare the shared parameter \"context-per-request\""]
         );
     }
 
@@ -446,7 +442,7 @@ mod tests {
             assert_eq!(
                 messages(&schema),
                 [format!(
-                    "shared engine parameter {parameter_id:?} of schema \"fixture-shared\" {problem}"
+                    "shared engine parameter {parameter_id:?} {problem}"
                 )],
                 "{problem}"
             );
@@ -456,7 +452,6 @@ mod tests {
     #[test]
     fn a_schema_declaring_no_shared_parameter_is_rejected_for_each() {
         let schema = EngineParameterSchema {
-            schema_id: "fixture-other".to_owned(),
             parameters: vec![definition("memory-bytes", "Memory", "bytes", 1, None)],
             parameter_groups: Vec::new(),
             context_behavior: None,
@@ -466,9 +461,9 @@ mod tests {
         assert_eq!(
             messages(&schema),
             [
-                "engine parameter schema \"fixture-other\" must declare the shared parameter \"total-context\"",
-                "engine parameter schema \"fixture-other\" must declare the shared parameter \"context-per-request\"",
-                "engine parameter schema \"fixture-other\" must declare the shared parameter \"parallel-requests\"",
+                "engine parameter schema must declare the shared parameter \"total-context\"",
+                "engine parameter schema must declare the shared parameter \"context-per-request\"",
+                "engine parameter schema must declare the shared parameter \"parallel-requests\"",
             ]
         );
     }
@@ -647,7 +642,6 @@ mod tests {
     fn supplied_or_undeclared_context_values_are_not_derived() {
         let schema = shared_schema();
         let undeclared = EngineParameterSchema {
-            schema_id: "fixture-other".to_owned(),
             parameters: vec![definition("memory-bytes", "Memory", "bytes", 1, None)],
             parameter_groups: Vec::new(),
             context_behavior: None,
@@ -759,7 +753,6 @@ mod tests {
 
     fn shared_schema() -> EngineParameterSchema {
         EngineParameterSchema {
-            schema_id: "fixture-shared".to_owned(),
             parameters: vec![
                 definition(
                     TOTAL_CONTEXT_PARAMETER_ID,

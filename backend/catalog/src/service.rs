@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use dotcore_proto::dotcore::catalog::v1::{
-    ListApplicationsRequest, ListApplicationsResponse, ListEngineReleasesRequest,
-    ListEngineReleasesResponse, ListHardwareClassesRequest, ListHardwareClassesResponse,
-    ListModelsRequest, ListModelsResponse, ListUpstreamModelTemplatesRequest,
-    ListUpstreamModelTemplatesResponse,
+    ListApplicationsRequest, ListApplicationsResponse, ListEngineLinesRequest,
+    ListEngineLinesResponse, ListEngineReleasesRequest, ListEngineReleasesResponse,
+    ListHardwareClassesRequest, ListHardwareClassesResponse, ListModelsRequest, ListModelsResponse,
+    ListUpstreamModelTemplatesRequest, ListUpstreamModelTemplatesResponse,
     catalog_service_server::CatalogService as CatalogServiceContract,
 };
 use tonic::{Request, Response, Status};
@@ -75,6 +75,29 @@ impl CatalogServiceContract for CatalogService {
             Ok(Response::new(ListEngineReleasesResponse {
                 engine_releases,
             }))
+        }
+        .instrument(span.clone())
+        .await;
+        record_catalog_result(&span, &result);
+        result
+    }
+
+    async fn list_engine_lines(
+        &self,
+        _request: Request<ListEngineLinesRequest>,
+    ) -> Result<Response<ListEngineLinesResponse>, Status> {
+        let span = debug_span!(
+            "catalog_list_engine_lines",
+            operation = "catalog_list_engine_lines",
+            engine_line_count = field::Empty,
+            outcome = field::Empty,
+            error_kind = field::Empty,
+            status = field::Empty,
+        );
+        let result = async {
+            let engine_lines = self.catalog.list_engine_lines();
+            span.record("engine_line_count", engine_lines.len());
+            Ok(Response::new(ListEngineLinesResponse { engine_lines }))
         }
         .instrument(span.clone())
         .await;

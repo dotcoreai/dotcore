@@ -69,6 +69,11 @@ fn upstream_model_template_contract_has_no_named_service_variants() {
                 "ListEngineReleasesResponse",
             ),
             (
+                "ListEngineLines",
+                "ListEngineLinesRequest",
+                "ListEngineLinesResponse",
+            ),
+            (
                 "ListApplications",
                 "ListApplicationsRequest",
                 "ListApplicationsResponse",

@@ -4036,8 +4036,8 @@ mod tests {
         let path = catalog_root.join("engines/fixture.yaml");
         let release = fs::read_to_string(&path).expect("engine fixture");
         let sized = release.replace(
-            "  schemaId: \"fixture-schema\"\n",
-            "  schemaId: \"fixture-schema\"\n  engineSizedParameterIds: [\"prompt-cache-memory-mib\"]\n",
+            "parameterSchema:\n",
+            "parameterSchema:\n  engineSizedParameterIds: [\"prompt-cache-memory-mib\"]\n",
         );
         assert_ne!(sized, release, "engine fixture schema");
         fs::write(&path, sized).expect("engine fixture sizing its cache");
@@ -4056,6 +4056,7 @@ mod tests {
             engines.join("fixture.yaml"),
         )
         .expect("Engine fixture");
+        dotcore_catalog::test_support::write_single_release_lines(&catalog_root);
         fs::copy(
             fixture_root.join("catalog/hardware-classes/fixture-nvidia.yaml"),
             hardware_classes.join("fixture-nvidia.yaml"),
@@ -4412,6 +4413,7 @@ displayName: "Fixture Apple"
 selector:
   accelerators: ["apple"]"#,
         );
+        dotcore_catalog::test_support::write_single_release_lines(&catalog);
         Catalog::load_with_policy(
             &catalog,
             OciArtifactPolicy::Development,
@@ -4426,7 +4428,7 @@ selector:
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/simulated-site/catalog");
         let root = tempfile::tempdir().expect("catalog root");
-        for directory in ["engines", "hardware-classes", "models"] {
+        for directory in ["engine-lines", "engines", "hardware-classes", "models"] {
             let target = root.path().join(directory);
             fs::create_dir_all(&target).expect("catalog directory");
             for entry in fs::read_dir(fixture.join(directory)).expect("fixture directory") {

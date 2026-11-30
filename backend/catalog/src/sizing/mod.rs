@@ -960,7 +960,6 @@ mod tests {
 
     fn schema() -> EngineParameterSchema {
         EngineParameterSchema {
-            schema_id: "test-schema".to_owned(),
             parameters: vec![ParameterDefinition {
                 summary: "Summary.".into(),
                 parameter_id: "total-context".to_owned(),

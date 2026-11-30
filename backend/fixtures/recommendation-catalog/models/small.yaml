@@ -14,8 +14,7 @@ artifacts:
         provenanceDigest: "0000000000000000000000000000000000000000000000000000000000000000"
 configurations:
   - configurationId: "llama"
-    engineArtifacts:
-      - { engineReleaseId: "llama", engineArtifactId: "linux-amd64" }
+    engineLineId: "llama"
     artifactBindings: [{ bindingId: "weights", modelArtifactId: "weights" }]
     sizing:
       parameters: { baseBytes: 2000000000, bytesPerContextToken: 100000 }

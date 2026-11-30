@@ -75,7 +75,7 @@ pub fn sizing_not_linear_in_total_context(catalog: &Catalog) -> Vec<String> {
             continue;
         };
         let Some(engine) =
-            validation::configuration_engine_release(configuration, &catalog.engines)
+            validation::configuration_engine_release(configuration, catalog.engine_catalog())
         else {
             continue;
         };
@@ -234,7 +234,7 @@ pub fn memory_estimates_decreasing(catalog: &Catalog) -> Vec<String> {
             continue;
         };
         let Some(engine) =
-            validation::configuration_engine_release(configuration, &catalog.engines)
+            validation::configuration_engine_release(configuration, catalog.engine_catalog())
         else {
             continue;
         };
@@ -464,8 +464,7 @@ pub const SIZING_ENGINE_CACHE_DEFAULT: &str = r#"        - parameterId: "prompt-
 pub fn write_sizing_engine(root: &std::path::Path) {
     write_sizing_engine_with(
         root,
-        r#"  schemaId: "fixture-shared"
-  parameters:
+        r#"  parameters:
     - parameterId: "total-context"
       displayName: "Total context"
       visibility: "PARAMETER_VISIBILITY_BASIC"
@@ -522,17 +521,18 @@ pub fn size_sizing_engine_cache_itself(root: &std::path::Path) {
     fs::write(
         &path,
         release.replace(
-            "  schemaId: \"fixture-shared\"\n",
-            "  schemaId: \"fixture-shared\"\n  engineSizedParameterIds: [\"prompt-cache-memory-mib\"]\n",
+            "parameterSchema:\n",
+            "parameterSchema:\n  engineSizedParameterIds: [\"prompt-cache-memory-mib\"]\n",
         ),
     )
     .expect("sizing engine fixture sizing its cache");
 }
 
-/// Writes the sizing engine release with the given parameter schema body (two-space indent), and
-/// the hardware classes it runs on.
+/// Writes the sizing engine release with the given parameter schema body (two-space indent), the
+/// `fixture-engine` engine line it is the default of, and the hardware classes it runs on.
 fn write_sizing_engine_with(root: &std::path::Path, parameter_schema: &str) {
     write_hardware_classes(root);
+    write_engine_line(root, "fixture-engine", "fixture-engine");
     fs::write(
         root.join("engines/fixture.yaml"),
         format!(
@@ -585,24 +585,52 @@ pub fn write_sizing_model(root: &std::path::Path, sizing: &str) {
     );
 }
 
-/// Adds the sizing engine's darwin/arm64 Apple artifact to the sizing fixture model's approved
-/// artifacts, for fixtures whose configuration also supports the `apple` class.
-pub fn approve_sizing_apple_artifact(root: &std::path::Path) {
-    let path = root.join("models/fixture.yaml");
-    let model = fs::read_to_string(&path).expect("sizing model fixture");
+/// Writes, for each engine release file of a catalog root, an engine line named after the release
+/// whose default it is, for synthetic catalogs whose configurations name their release's line.
+/// A release that already belongs to a written line keeps it.
+pub fn write_single_release_lines(root: &std::path::Path) {
+    let Ok(entries) = fs::read_dir(root.join("engines")) else {
+        return;
+    };
+    let lines = root.join("engine-lines");
+    fs::create_dir_all(&lines).expect("engine line directory");
+    let named = fs::read_dir(&lines)
+        .expect("engine line directory")
+        .map(|entry| fs::read_to_string(entry.expect("engine line").path()).expect("engine line"))
+        .collect::<Vec<_>>();
+    for entry in entries {
+        let path = entry.expect("engine release file").path();
+        let release = dotcore_proto::yaml::value_from_file(&path).expect("engine release yaml");
+        let Some(release_id) = release
+            .get("engineReleaseId")
+            .and_then(serde_json::Value::as_str)
+        else {
+            continue;
+        };
+        if named
+            .iter()
+            .any(|line| line.contains(&format!("\"{release_id}\"")))
+        {
+            continue;
+        }
+        write_engine_line(root, release_id, release_id);
+    }
+}
+
+/// Writes engine line `line_id` with `default` as its default release and no other release.
+pub fn write_engine_line(root: &std::path::Path, line_id: &str, default: &str) {
+    fs::create_dir_all(root.join("engine-lines")).expect("engine line directory");
     fs::write(
-        &path,
-        model.replace(
-            "        engineArtifactId: \"linux-amd64\"\n",
-            "        engineArtifactId: \"linux-amd64\"\n      - engineReleaseId: \"fixture-engine\"\n        engineArtifactId: \"darwin-arm64\"\n",
-        ),
+        root.join(format!("engine-lines/{line_id}.yaml")),
+        format!("engineLineId: \"{line_id}\"\ndefault: \"{default}\"\n"),
     )
-    .expect("sizing model fixture with the apple artifact");
+    .expect("engine line fixture");
 }
 
 /// Makes the sizing fixture model's `balanced` profile name two configurations, the shape of one
-/// profile across two hosts: `local`, and `unified`, a copy of it that runs a linux/arm64 NVIDIA
-/// artifact the helper adds to the engine, on an `nvidia-unified` class nested in `nvidia`.
+/// profile across two hosts: `local`, and `unified`, a copy of it on an `nvidia-unified` class
+/// nested in `nvidia`. The helper adds a linux/arm64 NVIDIA artifact for unified memory to the
+/// engine.
 pub fn add_unified_sizing_variant(root: &std::path::Path) {
     let engine_path = root.join("engines/fixture.yaml");
     let engine = fs::read_to_string(&engine_path).expect("sizing engine fixture");
@@ -618,6 +646,7 @@ pub fn add_unified_sizing_variant(root: &std::path::Path) {
     selectors:
       - platform: { operatingSystem: "linux", architecture: "arm64" }
         accelerators: ["nvidia"]
+        memoryArchitecture: "ACCELERATOR_MEMORY_ARCHITECTURE_UNIFIED"
         minimumNvidiaDriverMajorVersion: 580
 "#;
     fs::write(
@@ -639,10 +668,6 @@ pub fn add_unified_sizing_variant(root: &std::path::Path) {
     let end = model.find("profiles:\n").expect("profiles");
     let unified = model[start..end]
         .replace("configurationId: \"local\"", "configurationId: \"unified\"")
-        .replace(
-            "engineArtifactId: \"linux-amd64\"",
-            "engineArtifactId: \"linux-arm64\"",
-        )
         .replace(
             "hardwareClassId: \"nvidia\"",
             "hardwareClassId: \"nvidia-unified\"",
@@ -703,9 +728,7 @@ artifacts:
         provenanceDigest: "3333333333333333333333333333333333333333333333333333333333333333"
 configurations:
   - configurationId: "local"
-    engineArtifacts:
-      - engineReleaseId: "fixture-engine"
-        engineArtifactId: "linux-amd64"
+    engineLineId: "fixture-engine"
     artifactBindings:
       - bindingId: "sized"
         modelArtifactId: "sized-weights"

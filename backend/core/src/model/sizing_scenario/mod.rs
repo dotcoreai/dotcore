@@ -984,12 +984,12 @@ impl SizingDeclarations {
     /// Reads the context behavior of the declarations' configuration on their engine release.
     pub(crate) fn new(catalog: CatalogLocalModelDeclarations) -> anyhow::Result<Self> {
         let schema = catalog
-            .approved_engine_artifacts
-            .first()
-            .and_then(|approved| approved.engine_release.parameter_schema.as_ref())
+            .engine_release
+            .parameter_schema
+            .as_ref()
             .ok_or_else(|| anyhow::anyhow!("the configuration's engine release has no schema"))?;
         let context = EngineContext::for_configuration(
-            catalog.engine_kind,
+            catalog.engine_release.engine_kind,
             &catalog.model,
             &catalog.configuration,
             schema,
@@ -1149,12 +1149,10 @@ fn highest_accepted(
     Some(accepted)
 }
 
-/// Parameter schema of the selection's engine, which every approved release shares.
+/// Parameter schema of the selection's engine release.
 fn engine_parameter_schema(declarations: &SizingDeclarations) -> Option<&EngineParameterSchema> {
     declarations
         .catalog
-        .approved_engine_artifacts
-        .first()?
         .engine_release
         .parameter_schema
         .as_ref()

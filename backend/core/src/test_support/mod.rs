@@ -154,6 +154,7 @@ pub(crate) fn fixture_engine_catalog(
         engine(declaration),
     )
     .expect("fixture engine");
+    dotcore_catalog::test_support::write_single_release_lines(root.path());
     dotcore_catalog::Catalog::load_with_policy(
         root.path(),
         dotcore_catalog::OciArtifactPolicy::Development,
@@ -172,6 +173,7 @@ pub(crate) fn catalog_with_files(files: &[(&str, &str)]) -> dotcore_catalog::Cat
         std::fs::write(path, content).expect("declaration");
     }
     dotcore_catalog::test_support::write_hardware_classes(root.path());
+    dotcore_catalog::test_support::write_single_release_lines(root.path());
     dotcore_catalog::Catalog::load_with_policy(
         root.path(),
         dotcore_catalog::OciArtifactPolicy::Development,

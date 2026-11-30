@@ -10,12 +10,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dotcore_proto::dotcore::catalog::v1::{
-    EngineRelease, HardwareClass, HardwareClassRecommendations, HardwareRequirements,
-    HardwareSupport, InferenceRequestKind, Model, ModelEngineConfiguration, ModelRecommendation,
-    UseCase, parameter_definition::ParameterType,
+    HardwareClass, HardwareClassRecommendations, HardwareRequirements, HardwareSupport,
+    InferenceRequestKind, Model, ModelEngineConfiguration, ModelRecommendation, UseCase,
+    parameter_definition::ParameterType,
 };
 
-use super::{CatalogDiagnostic, configuration_engine_release, model::non_nested_classes};
+use super::{
+    CatalogDiagnostic, EngineCatalog, configuration_engine_release, model::non_nested_classes,
+};
 use crate::{
     selector::{SelectorRelation, selector_relation},
     shared_parameters::{CONTEXT_PER_REQUEST_PARAMETER_ID, maximum_context_tokens},
@@ -73,7 +75,7 @@ pub(super) fn validate_recommendations(
 /// The validated catalog declarations a recommendation is checked against, by id.
 pub(super) struct RecommendationIndexes<'a> {
     pub(super) models: &'a BTreeMap<String, Model>,
-    pub(super) engines: &'a BTreeMap<String, EngineRelease>,
+    pub(super) engines: EngineCatalog<'a>,
     pub(super) hardware_classes: &'a BTreeMap<String, HardwareClass>,
     pub(super) sizing: &'a BTreeMap<SizingKey, CompiledSizing>,
 }
@@ -220,7 +222,7 @@ fn validate_entry(
 fn context_problem(
     model: &Model,
     configuration: &ModelEngineConfiguration,
-    engines: &BTreeMap<String, EngineRelease>,
+    engines: EngineCatalog<'_>,
     context_tokens: u64,
 ) -> Option<String> {
     let maximum = maximum_context_tokens(model, configuration);
@@ -244,7 +246,7 @@ fn context_problem(
 /// reports.
 fn context_per_request_minimum(
     configuration: &ModelEngineConfiguration,
-    engines: &BTreeMap<String, EngineRelease>,
+    engines: EngineCatalog<'_>,
 ) -> Option<u64> {
     configuration_engine_release(configuration, engines)?
         .parameter_schema

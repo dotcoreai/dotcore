@@ -556,7 +556,6 @@ pub(crate) fn validate_resolved_local_snapshot(
         || local.request_kinds.is_empty()
         || local.engine_parameter_values.is_none()
         || local.engine_parameter_schema.is_none()
-        || local.engine_parameter_schema_id.is_empty()
         || local.desired_launch_plan.is_none()
     {
         return Err(invalid("local deployment snapshot is incomplete"));
@@ -565,11 +564,6 @@ pub(crate) fn validate_resolved_local_snapshot(
         .engine_parameter_schema
         .as_ref()
         .ok_or_else(|| invalid("local deployment snapshot has no engine parameter schema"))?;
-    if schema.schema_id != local.engine_parameter_schema_id {
-        return Err(invalid(
-            "local deployment snapshot engine parameter schema identity does not match",
-        ));
-    }
     let values = local
         .engine_parameter_values
         .as_ref()

@@ -1,8 +1,8 @@
 //! Fits a catalog sizing equation's constants from workload resource records, and checks stored
 //! constants against them, for development sizing work.
 //!
-//! Only records of the requested model configuration, hardware class, artifact binding, and
-//! approved engine artifacts count; a record that names no hardware class never does, since its
+//! Only records of the requested model configuration, hardware class, artifact binding, and the
+//! engine release the configuration resolves to count; a record that names no hardware class never does, since its
 //! sizing is unknown. Each realization contributes one fit point (its startup record, else its
 //! first measurement); later peaks count only toward the margin and the observational warm-up
 //! growth. A fit solves the estimate's measured equation, never its allowance: jointly over every
@@ -581,7 +581,7 @@ struct Selection<'a> {
 }
 
 /// Resolves the request's catalog sizing, then keeps the records of its model configuration,
-/// hardware class, binding, approved engine artifacts and selected series.
+/// hardware class, binding, engine release and selected series.
 fn select<'a>(
     catalog: &Catalog,
     request: &FitRequest,
@@ -620,14 +620,7 @@ fn select<'a>(
             || inputs.configuration_id != request.configuration_id
             || inputs.hardware_class_id != request.hardware_class_id
             || inputs.model_artifact_id != target.binding.model_artifact_id
-            || !target
-                .configuration
-                .engine_artifacts
-                .iter()
-                .any(|artifact| {
-                    artifact.engine_release_id == inputs.engine_release_id
-                        && artifact.engine_artifact_id == inputs.engine_artifact_id
-                })
+            || inputs.engine_release_id != target.engine_release_id
         {
             continue;
         }

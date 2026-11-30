@@ -43,7 +43,7 @@ auxiliaryArtifacts:
         provenanceDigest: "2222222222222222222222222222222222222222222222222222222222222222"
 configurations:
   - configurationId: "fixture-configuration"
-    engineArtifacts: [{ engineReleaseId: "fixture-engine", engineArtifactId: "fixture-linux" }]
+    engineLineId: "fixture-engine"
     artifactBindings: [{ bindingId: "fixture-artifact", modelArtifactId: "fixture-artifact" }]
     hardwareSupport:
       - hardwareClassId: "fixture-nvidia"
