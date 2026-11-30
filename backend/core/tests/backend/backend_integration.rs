@@ -1587,17 +1587,80 @@ async fn a_wake_during_pausing_resumes_the_deployment_and_answers_held_requests(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_rule_pauses_a_ready_deployment_and_a_chat_request_wakes_it() {
+    let route = SleepingRoute::start(1, |_| {}, false).await;
+    let deployment_id = route.deployment_id(0).to_owned();
+    route.route(SLEEPING_ROUTE, &[&deployment_id]).await;
+    // Short enough that advancing the clock by it keeps the simulated node's status fresh.
+    let idle = Duration::from_secs(4);
+    let ready_generation = route.lifecycle_generation(&deployment_id);
+    route.idle_rule(&[&deployment_id], Some(idle), true).await;
+    route
+        .until_member(&deployment_id, |member| member.pauses_at.is_some())
+        .await;
+
+    // The scheduler pauses it once the idle time has passed.
+    route.clock.advance(idle);
+    route
+        .until_status(&deployment_id, ModelDeploymentStatus::Paused)
+        .await;
+    route
+        .until_member(&deployment_id, |member| member.sleeping)
+        .await;
+    assert_eq!(
+        route.lifecycle_generation(&deployment_id),
+        ready_generation + 1
+    );
+
+    // A chat request is held while the woken workload loads, then answered.
+    route.runtime.close_readiness_gate();
+    let held = route.send(&chat(SLEEPING_ROUTE)).await;
+    route
+        .until_member(&deployment_id, |member| member.waiting_requests == 1)
+        .await;
+    tokio::time::timeout(
+        support::DIAGNOSTIC_DEADLOCK_WATCHDOG,
+        route.runtime.wait_for_readiness_gate(),
+    )
+    .await
+    .expect("woken deployment loading");
+    SleepingRoute::assert_unanswered(&held);
+    route.runtime.release_readiness_gate();
+    let answer = SleepingRoute::answer(held).await;
+
+    assert_eq!(answer.status, 200, "{:?}", answer.body);
+    route
+        .until_status(&deployment_id, ModelDeploymentStatus::Ready)
+        .await;
+    assert_eq!(
+        route.deployment(&deployment_id).await.desired_state,
+        ModelDeploymentDesiredState::Present as i32
+    );
+    assert_eq!(
+        route.lifecycle_generation(&deployment_id),
+        ready_generation + 2
+    );
+    route.backend.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_deployment_torn_down_while_waking_ends_held_requests_before_the_wait_limit() {
     // A wait limit no check reaches, so only the end of the wake can answer.
     let route = SleepingRoute::start(
-        1,
+        2,
         |timing| timing.scheduling.wait_limit = Duration::from_secs(5 * 60),
         false,
     )
     .await;
     let deployment_id = route.deployment_id(0).to_owned();
-    route.route(SLEEPING_ROUTE, &[&deployment_id]).await;
+    // A second member, paused with no wake rule, keeps the route after the waking one leaves it,
+    // so the request ends unavailable rather than without a route.
+    let unwoken = route.deployment_id(1).to_owned();
+    route
+        .route(SLEEPING_ROUTE, &[&deployment_id, &unwoken])
+        .await;
     route.rule(&[&deployment_id], true).await;
+    route.sleep(&unwoken).await;
     route.sleep(&deployment_id).await;
     let held = route.send(&chat(SLEEPING_ROUTE)).await;
     route
@@ -1609,6 +1672,32 @@ async fn a_deployment_torn_down_while_waking_ends_held_requests_before_the_wait_
     )
     .await
     .expect("woken deployment loading");
+    // A route shared with another deployment blocks the teardown, so the route keeps only the
+    // unwoken member first.
+    let declared = route
+        .backend
+        .route_client()
+        .list_routes(ListRoutesRequest {})
+        .await
+        .expect("list routes")
+        .into_inner()
+        .routes
+        .into_iter()
+        .filter_map(|view| view.route)
+        .find(|declared| declared.name == SLEEPING_ROUTE)
+        .expect("sleeping route");
+    route
+        .backend
+        .route_client()
+        .replace_route(ReplaceRouteRequest {
+            inference_route_id: declared.inference_route_id,
+            expected_generation: declared.generation,
+            name: declared.name,
+            enabled: true,
+            fallback_groups: declared.fallback_groups[1..].to_vec(),
+        })
+        .await
+        .expect("route without the waking member");
 
     route
         .backend

@@ -160,14 +160,27 @@ impl SleepingRoute {
     /// Creates an idle rule over `deployment_ids` that wakes them on request when `wakes`, and
     /// returns it; a rule that doesn't wake pauses after an idle time the test never reaches.
     pub async fn rule(&self, deployment_ids: &[&str], wakes: bool) -> SchedulingRule {
+        let pause_after_idle = (!wakes).then_some(Duration::from_secs(24 * 60 * 60));
+        self.idle_rule(deployment_ids, pause_after_idle, wakes)
+            .await
+    }
+
+    /// Creates an idle rule over `deployment_ids` that pauses them after `pause_after_idle`, when
+    /// given, and wakes them on request when `wakes`, and returns it.
+    pub async fn idle_rule(
+        &self,
+        deployment_ids: &[&str],
+        pause_after_idle: Option<Duration>,
+        wakes: bool,
+    ) -> SchedulingRule {
         self.backend
             .scheduling_rule_client()
             .create_scheduling_rule(CreateSchedulingRuleRequest {
                 display_name: "Sleeping route".to_owned(),
                 model_deployment_ids: deployment_ids.iter().map(|id| (*id).to_owned()).collect(),
                 kind: Some(create_scheduling_rule_request::Kind::Idle(IdleRule {
-                    pause_after_idle: (!wakes).then_some(protobuf::Duration {
-                        seconds: 24 * 60 * 60,
+                    pause_after_idle: pause_after_idle.map(|idle| protobuf::Duration {
+                        seconds: i64::try_from(idle.as_secs()).expect("idle seconds"),
                         nanos: 0,
                     }),
                     wake_on_request: wakes,
