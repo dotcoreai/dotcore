@@ -31,10 +31,7 @@ pub(crate) fn realize_model(
         .and_then(|payload| payload.configuration.as_ref())
         .and_then(|payload| match payload {
             Configuration::Omlx(payload) => Some(payload),
-            Configuration::LlamaCpp(_)
-            | Configuration::Vllm(_)
-            | Configuration::Ninfer(_)
-            | Configuration::Strata(_) => None,
+            _ => None,
         })
         .ok_or_else(|| anyhow::anyhow!("configuration has no oMLX payload"))?;
     let fixed_settings = payload

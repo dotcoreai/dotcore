@@ -74,6 +74,7 @@ backend/
 - Keep one inherent impl directly after its type unless responsibility modules justify a split. Put exactly one blank line between functions, impl blocks and adjacent enum variants (the blank line goes before a variant's attributes and docs).
 - Every authored module opens with a `//!` doc a junior developer can read first: a one-line summary, a blank line, then two or three plain sentences on what it does for its callers and its guarantees, naming no internal items. Library crates name the component or capability. Major components also state their boundary. Model: `backend/catalog/src/sizing/expression.rs`.
 - Give public value and error types and non-trivial public APIs short capability-focused docs.
+- An engine that reads its own variant of a per-engine enum (configuration, resolved state) matches every other variant with `_`, so adding an engine doesn't touch the others. Keep matches exhaustive where each engine needs its own answer, such as dispatch and the engine list.
 - Prefer root-cause fixes over lint suppressions. Every suppression gives `reason = "..."`, with `#[expect]` when the lint reliably fires; generated bindings may use one justified crate-level suppression.
 - `backend/proto` holds only generated bindings and generic protobuf utilities; [`proto/AGENTS.md`](../proto/AGENTS.md) owns generation.
 
