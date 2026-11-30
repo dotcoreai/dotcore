@@ -103,6 +103,7 @@ impl ModelPayload {
             engine_parameter_values: (!values.is_empty()).then_some(ParameterValues { values }),
             custom_argument_tokens: self.custom_arguments.clone(),
             option_overrides,
+            memory_mode: None,
         })
     }
 
@@ -285,6 +286,7 @@ mod tests {
                         value: Some(model_option_parameter_value::Value::String("f16".into())),
                     }],
                 }],
+                memory_mode: None,
             }
         );
         assert_eq!(
