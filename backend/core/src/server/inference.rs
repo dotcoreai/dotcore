@@ -8,7 +8,8 @@ use tracing::{Instrument, field, info_span, warn};
 use super::{ServerError, ServerResult};
 use crate::router::InferenceRouter;
 
-const MAX_CONCURRENT_CONNECTIONS: usize = 4;
+// Bounds the connection tasks the server holds at once; engines queue their own requests.
+const MAX_CONCURRENT_CONNECTIONS: usize = 64;
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 pub(super) fn prepare<F>(
@@ -103,7 +104,7 @@ mod tests {
 
     #[test]
     fn private_inference_limits_remain_pinned() {
-        assert_eq!(super::MAX_CONCURRENT_CONNECTIONS, 4);
+        assert_eq!(super::MAX_CONCURRENT_CONNECTIONS, 64);
         assert_eq!(
             super::CONNECTION_TIMEOUT,
             std::time::Duration::from_secs(600)

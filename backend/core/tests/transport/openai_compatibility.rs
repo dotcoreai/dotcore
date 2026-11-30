@@ -1392,6 +1392,53 @@ async fn refused_controls_never_reach_the_engine_or_leak_their_values() {
     engine.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn more_requests_than_the_old_limit_are_in_flight_at_once() {
+    const IN_FLIGHT: usize = 8;
+    let engine = EngineRouter::start("concurrent-route").await;
+    let request = br#"{"model":"concurrent-route","messages":[{"role":"user","content":"hello"}]}"#;
+    let answer = br#"{"id":"c","model":"engine-private-model","created":1,"choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
+    for _ in 0..IN_FLIGHT {
+        engine.script(200, "application/json", answer);
+    }
+
+    // The engine holds every answer until the gate opens, so all requests stay in flight.
+    engine.engine.gate.send_replace(false);
+    let attempts = engine.chat_attempts();
+    let mut streams = Vec::new();
+    for _ in 0..IN_FLIGHT {
+        streams.push(
+            engine
+                .send_request("POST", "/v1/chat/completions", request)
+                .await,
+        );
+    }
+    tokio::time::timeout(support::CONVERGENCE_DEADLINE, async {
+        while engine.chat_attempts() < attempts + IN_FLIGHT {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "engine reached {} of {IN_FLIGHT} concurrent requests",
+            engine.chat_attempts() - attempts
+        )
+    });
+
+    engine.engine.gate.send_replace(true);
+    for stream in streams {
+        let response = EngineRouter::read_response(stream).await;
+        assert_eq!(response.status, 200);
+        assert_eq!(
+            json_body(&response)["choices"][0]["message"]["content"],
+            "done"
+        );
+    }
+
+    engine.stop().await;
+}
+
 #[tokio::test]
 async fn engine_stream_failures_are_terminal_attributable_and_never_retried() {
     let engine = EngineRouter::start("failure-route").await;
@@ -2118,6 +2165,12 @@ impl EngineRouter {
     }
 
     async fn request_raw(&self, method: &str, path: &str, body: &[u8]) -> HttpResponse {
+        let stream = self.send_request(method, path, body).await;
+        Self::read_response(stream).await
+    }
+
+    /// Opens an inference connection and sends the whole request without reading the answer.
+    async fn send_request(&self, method: &str, path: &str, body: &[u8]) -> tokio::net::TcpStream {
         let mut stream = tokio::net::TcpStream::connect(self.backend.inference_address())
             .await
             .expect("inference connection");
@@ -2130,6 +2183,10 @@ impl EngineRouter {
             .await
             .expect("request head");
         stream.write_all(body).await.expect("request body");
+        stream
+    }
+
+    async fn read_response(mut stream: tokio::net::TcpStream) -> HttpResponse {
         let mut bytes = Vec::new();
         tokio::time::timeout(
             support::CONVERGENCE_DEADLINE,
@@ -2212,6 +2269,8 @@ struct FakeEngine {
     address: SocketAddr,
     requests: Arc<Mutex<Vec<Vec<u8>>>>,
     responses: ScriptedAnswers,
+    /// Chat requests are answered only while the gate is open; it starts open.
+    gate: tokio::sync::watch::Sender<bool>,
     task: JoinHandle<()>,
 }
 
@@ -2223,6 +2282,7 @@ impl FakeEngine {
         let address = listener.local_addr().expect("engine address");
         let requests = Arc::new(Mutex::new(Vec::new()));
         let responses = Arc::new(Mutex::new(VecDeque::new()));
+        let (gate, gate_receiver) = tokio::sync::watch::channel(true);
         let task = tokio::spawn({
             let requests = Arc::clone(&requests);
             let responses = Arc::clone(&responses);
@@ -2232,6 +2292,7 @@ impl FakeEngine {
                         stream,
                         Arc::clone(&requests),
                         Arc::clone(&responses),
+                        gate_receiver.clone(),
                     ));
                 }
             }
@@ -2240,6 +2301,7 @@ impl FakeEngine {
             address,
             requests,
             responses,
+            gate,
             task,
         }
     }
@@ -2252,6 +2314,7 @@ async fn serve_engine_request(
     mut stream: tokio::net::TcpStream,
     requests: Arc<Mutex<Vec<Vec<u8>>>>,
     responses: ScriptedAnswers,
+    mut gate: tokio::sync::watch::Receiver<bool>,
 ) {
     let mut bytes = Vec::new();
     let mut buffer = [0_u8; 8192];
@@ -2293,6 +2356,9 @@ async fn serve_engine_request(
             .lock()
             .expect("engine requests")
             .push(bytes[header_end..header_end + length].to_vec());
+        if gate.wait_for(|open| *open).await.is_err() {
+            return;
+        }
         responses
             .lock()
             .expect("engine responses")
