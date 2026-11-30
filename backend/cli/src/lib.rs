@@ -53,7 +53,8 @@ pub use paths::RootPathArgs;
     name = "dotc",
     version,
     arg_required_else_help = true,
-    override_usage = "dotc [OPTIONS] <COMMAND>\n       dotc --skill"
+    override_usage = "dotc [OPTIONS] <COMMAND>\n       dotc --skill",
+    after_help = "Coding agents: run `dotc --skill` for a guide to every command and its conventions."
 )]
 pub struct Cli {
     /// Show the complete cause chain of a failure on a terminal.

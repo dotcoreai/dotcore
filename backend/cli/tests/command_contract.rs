@@ -113,6 +113,42 @@ fn skill_is_exclusive_with_commands_and_other_arguments() {
 }
 
 #[test]
+fn root_help_points_agents_to_the_skill_and_command_help_does_not() {
+    const FOOTER: &str =
+        "\n\nCoding agents: run `dotc --skill` for a guide to every command and its conventions.\n";
+
+    let bare = isolated_dotc().output().expect("run bare dotc");
+    assert_eq!(bare.status.code(), Some(2));
+    assert!(
+        text(&bare.stderr).ends_with(FOOTER),
+        "{}",
+        text(&bare.stderr)
+    );
+
+    let help = isolated_dotc()
+        .arg("--help")
+        .output()
+        .expect("run dotc --help");
+    assert!(help.status.success());
+    assert!(
+        text(&help.stdout).ends_with(FOOTER),
+        "{}",
+        text(&help.stdout)
+    );
+
+    let model_help = isolated_dotc()
+        .args(["model", "--help"])
+        .output()
+        .expect("run dotc model --help");
+    assert!(model_help.status.success());
+    assert!(
+        !text(&model_help.stdout).contains("Coding agents"),
+        "{}",
+        text(&model_help.stdout)
+    );
+}
+
+#[test]
 fn config_show_reports_explicit_xdg_and_home_paths_without_mutation() {
     let fixture = TemporarySite::empty();
     let cases = [
