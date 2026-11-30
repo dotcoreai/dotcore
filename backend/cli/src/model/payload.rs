@@ -1,13 +1,14 @@
 //! The deploy payload of one local model: what to deploy, where, under which name and route, and
 //! the parameter and option values to change.
 //!
-//! The payload is the CLI's own input contract, written by `template` and read by `deploy`. It
-//! lists only the values it changes: the server fills everything left out from the profile's
-//! defaults and catalog sizing, and validates the result. Values get their parameter's type here,
-//! so an unknown or mistyped value fails before anything is sent.
+//! Every way of deploying builds this payload, from flags or step by step, and sends the request
+//! it becomes. It lists only the values it changes: the server fills everything left out from the
+//! profile's defaults and catalog sizing, and validates the result. Values get their parameter's
+//! type here, so an unknown or mistyped value fails before anything is sent.
 
 use std::collections::BTreeMap;
 
+use crate::deploy::{PlainValue, Setting, TypedValue, ValueError, ValueKind};
 use dotcore_proto::dotcore::{
     catalog::v1::{
         ModelConfigurationOption, ModelOptionParameterDefinition, ModelOptionParameterValue,
@@ -20,59 +21,42 @@ use dotcore_proto::dotcore::{
         ModelDeploymentExposure, model_deployment_exposure,
     },
 };
-use serde::{Deserialize, Serialize};
-
-use crate::deploy::{PlainValue, Setting, TypedValue, ValueError, ValueKind};
 
 /// The `--set` prefix that addresses an option parameter rather than an engine parameter.
 const OPTION_PREFIX: &str = "option.";
 
 /// One local model deployment as a payload describes it.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct ModelPayload {
     /// Catalog model reference.
     pub(super) model: String,
 
     /// Profile ID; the first that fits the target when left out.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) profile: Option<String>,
 
     /// Node reference; the first node that fits when left out.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) node: Option<String>,
 
     /// Execution target ID on the node; needed only when the node has several.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) target: Option<String>,
 
     /// Display name of the deployment.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) name: Option<String>,
 
     /// Name of the route created with the deployment; none keeps it hidden.
-    #[serde(default)]
     pub(super) route: Option<String>,
 
     /// Engine parameter values by parameter ID.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) parameters: BTreeMap<String, PlainValue>,
 
     /// Option parameter values by option ID, then option parameter ID.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) options: BTreeMap<String, BTreeMap<String, PlainValue>>,
 
     /// Engine arguments appended to the launch as is.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) custom_arguments: Vec<String>,
 }
 
 impl ModelPayload {
-    /// Parses a payload from YAML (JSON is valid YAML too).
-    pub(super) fn parse(text: &str) -> Result<Self, PayloadError> {
-        dotcore_proto::yaml::from_str(text).map_err(PayloadError::Parse)
-    }
-
     /// Applies `--set` overrides in order: `option.<option-id>.<parameter-id>` sets an option
     /// parameter, any other key an engine parameter.
     pub(super) fn apply(&mut self, settings: &[Setting]) -> Result<(), PayloadError> {
@@ -121,40 +105,6 @@ impl ModelPayload {
         })
     }
 
-    /// Rewrites every value in its parameter's type, so a written payload carries plain numbers
-    /// and booleans. Values the schema doesn't type stay as written.
-    pub(super) fn normalize(&mut self, schema: &ParameterSchema<'_>) {
-        for (id, value) in &mut self.parameters {
-            if let Some(definition) = schema
-                .parameters
-                .iter()
-                .find(|definition| definition.parameter_id == *id)
-                && let Ok(typed) = value.typed(engine_kind(definition))
-            {
-                *value = typed.into();
-            }
-        }
-        for (option_id, values) in &mut self.options {
-            let Some(option) = schema
-                .options
-                .iter()
-                .find(|option| option.option_id == *option_id)
-            else {
-                continue;
-            };
-            for (id, value) in values.iter_mut() {
-                if let Some(definition) = option
-                    .parameters
-                    .iter()
-                    .find(|definition| definition.parameter_id == *id)
-                    && let Ok(typed) = value.typed(option_kind(definition))
-                {
-                    *value = typed.into();
-                }
-            }
-        }
-    }
-
     /// The route the deployment is created with: a route of the payload's name, or none.
     pub(super) fn exposure(&self) -> ModelDeploymentExposure {
         ModelDeploymentExposure {
@@ -181,10 +131,6 @@ pub(super) struct ParameterSchema<'a> {
 /// Why a payload can't become a deployment request.
 #[derive(Debug, thiserror::Error)]
 pub(super) enum PayloadError {
-    /// The text is not a payload.
-    #[error("the payload is not valid")]
-    Parse(#[source] dotcore_proto::yaml::RestrictedYamlError),
-
     /// An option override doesn't name an option and one of its parameters.
     #[error("option override {0:?} must be option.<option-id>.<parameter-id>")]
     OptionKey(String),
@@ -350,13 +296,20 @@ mod tests {
 
     #[test]
     fn a_payload_becomes_the_sparse_configuration_it_lists() {
-        let payload = ModelPayload::parse(
-            "model: qwen\nprofile: balanced\nnode: gpu1\nname: Qwen\nroute: qwen\n\
-             parameters:\n  context-per-request: 32768\n  flash-attention: true\n  cache-type: q8_0\n\
-             options:\n  kv-cache-precision:\n    precision: f16\n\
-             customArguments: [--verbose]\n",
-        )
-        .expect("payload");
+        let mut payload = ModelPayload {
+            model: "qwen".into(),
+            route: Some("qwen".into()),
+            custom_arguments: vec!["--verbose".into()],
+            ..ModelPayload::default()
+        };
+        payload
+            .apply(&[
+                Setting::parse("context-per-request=32768").expect("setting"),
+                Setting::parse("flash-attention=true").expect("setting"),
+                Setting::parse("cache-type=q8_0").expect("setting"),
+                Setting::parse("option.kv-cache-precision.precision=f16").expect("setting"),
+            ])
+            .expect("apply");
 
         assert_eq!(
             payload.configuration(&schema()).expect("configuration"),
@@ -396,7 +349,10 @@ mod tests {
 
     #[test]
     fn a_payload_without_values_or_route_leaves_them_to_the_server_and_stays_hidden() {
-        let payload = ModelPayload::parse("model: qwen\nroute: null\n").expect("payload");
+        let payload = ModelPayload {
+            model: "qwen".into(),
+            ..ModelPayload::default()
+        };
 
         assert_eq!(
             payload.configuration(&schema()).expect("configuration"),
@@ -413,12 +369,11 @@ mod tests {
     }
 
     #[test]
-    fn settings_override_payload_values_and_reach_option_parameters() {
-        let mut payload =
-            ModelPayload::parse("model: qwen\nparameters:\n  context-per-request: 8192\n")
-                .expect("payload");
+    fn later_settings_override_earlier_ones_and_reach_option_parameters() {
+        let mut payload = ModelPayload::default();
         payload
             .apply(&[
+                Setting::parse("context-per-request=8192").expect("setting"),
                 Setting::parse("context-per-request=65536").expect("setting"),
                 Setting::parse("option.speculative.token-count=3").expect("setting"),
             ])
@@ -493,18 +448,6 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "option override \"option.speculative\" must be option.<option-id>.<parameter-id>"
-        );
-    }
-
-    #[test]
-    fn unknown_payload_fields_are_rejected() {
-        let error = ModelPayload::parse("model: qwen\nprofle: balanced\n").expect_err("typo");
-        assert_eq!(error.to_string(), "the payload is not valid");
-
-        let chain = format!("{:#}", anyhow::Error::new(error));
-        assert!(
-            chain.contains("unknown field `profle`, expected one of `model`, `profile`"),
-            "{chain}"
         );
     }
 

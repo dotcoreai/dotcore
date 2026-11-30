@@ -1,30 +1,22 @@
-//! Inputs every deploy command shares: the payload text, `--set` overrides and the plain values
-//! they carry.
+//! Inputs every deploy command shares: `--set` overrides and the plain values they carry.
 //!
-//! A payload or an override holds a value as written, a boolean, a number or text. It gets its
-//! parameter's type here, so a mistyped value fails naming the parameter before anything is sent.
-//! Ranges, choices and completeness stay with the server, which validates every deployment.
+//! An override, or an answer given step by step, holds a value as written: a boolean, a number or
+//! text. It gets its parameter's type here, so a mistyped value fails naming the parameter before
+//! anything is sent. Ranges, choices and completeness stay with the server, which validates every
+//! deployment.
 
-use std::{
-    fmt,
-    io::{self, Read},
-    path::{Path, PathBuf},
-};
+use std::fmt;
 
-use anyhow::Context;
-use serde::{Deserialize, Serialize};
-
-/// A value as a payload or an override writes it, before it gets its parameter's type.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(untagged)]
+/// A value as an override or an answer writes it, before it gets its parameter's type.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum PlainValue {
-    /// A YAML boolean.
+    /// A boolean.
     Boolean(bool),
 
-    /// A YAML number that is a non-negative integer.
+    /// A non-negative integer.
     Number(u64),
 
-    /// Any other scalar, and every `--set` value.
+    /// Text, as every `--set` value is written.
     Text(String),
 }
 
@@ -108,7 +100,7 @@ pub(crate) enum ValueError {
     Expected(ValueKind),
 }
 
-/// One `--set <id>=<value>` override, applied over the payload or the starting values.
+/// One `--set <id>=<value>` override, applied over the starting values.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Setting {
     /// What the override sets, such as a parameter ID.
@@ -128,32 +120,6 @@ impl Setting {
             }),
             _ => Err("expected <id>=<value>".to_owned()),
         }
-    }
-}
-
-/// Where a payload is read from: a file, or stdin for `-`.
-#[derive(Clone, Debug)]
-pub(crate) struct PayloadSource(PathBuf);
-
-impl PayloadSource {
-    /// Reads the whole payload text.
-    pub(crate) fn read(&self) -> anyhow::Result<String> {
-        let mut text = String::new();
-        if self.0 == Path::new("-") {
-            io::stdin()
-                .read_to_string(&mut text)
-                .context("read the payload from stdin")?;
-        } else {
-            text = std::fs::read_to_string(&self.0)
-                .with_context(|| format!("read the payload file {}", self.0.display()))?;
-        }
-        Ok(text)
-    }
-}
-
-impl From<PathBuf> for PayloadSource {
-    fn from(path: PathBuf) -> Self {
-        Self(path)
     }
 }
 

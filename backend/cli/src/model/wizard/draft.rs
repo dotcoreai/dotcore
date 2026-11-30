@@ -2,7 +2,7 @@
 //! which values still follow others, and the server's latest estimate of it.
 //!
 //! It turns a step's parameters into form fields and the operator's typed values back into the
-//! payload, checking only each value's type, as a payload file would be. A value equal to its
+//! payload, checking only each value's type, as `--set` does. A value equal to its
 //! starting one sets nothing, the total context follows the server's derived total until set, and
 //! the route follows the name until edited. Every fit, bound and warning it shows comes from the
 //! estimate.
@@ -15,9 +15,10 @@ use dotcore_proto::dotcore::model::v1::{
 use super::{
     super::{
         context::{bound_text, overcommit_warning, rejected, unused_total},
+        deploy::starting_payload,
+        estimate::{estimate_request, fit_hints},
         payload::ModelPayload,
         selection::Selection,
-        template::{estimate_request, fit_hints, starting_payload},
         view::{
             CONTEXT_PER_REQUEST, PARALLEL_REQUESTS, ParameterView, TOTAL_CONTEXT, ViewParameter,
         },

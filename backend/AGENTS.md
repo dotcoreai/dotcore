@@ -110,7 +110,7 @@ backend/
 
 ## CLI code
 
-- Commands are `dotc <noun> <verb>`. Reuse the existing verbs (`list`, `show`, `catalog`, `template`, `deploy`, `pause`, `resume`, `teardown`, `logs`) before adding one, with the same meaning in every group.
+- Commands are `dotc <noun> <verb>`. Reuse the existing verbs (`list`, `show`, `catalog`, `deploy`, `pause`, `resume`, `teardown`, `logs`) before adding one, with the same meaning in every group.
 - Aliases follow one policy in every group: `ls` for `list`, and plural nouns (`models`) as hidden aliases. A group's help describes the group; clap lists its verbs.
 - Flags keep one name everywhere: `--name` for a display name, `--yes` to answer confirmations, `--manager` for the manager address, and the global `--yaml`.
 - Streams:
@@ -126,4 +126,8 @@ backend/
 - Success output carries no next-step commands. A fact the operator still needs, such as nodes to rejoin, is an info or warning line.
 - Wording is short and sentence case: say what happened or is asked, in operator words (`node`, `site`, `model`) rather than code identifiers, one success line per outcome; review blocks show only what the operator decides on. Explanations belong in `--help` and `docs/usage.md`.
 - YAML documents, the startup protocol, exit codes and non-terminal stderr keep their plain stable form.
-- `dotc --skill` is the agent skill: conventions and the command list. A group's workflow for agents goes in its guide (`cli/src/skill/<group>.md`, listed in `GROUP_GUIDES`, printed by `dotc <group> --skill`): workflow and rules, never flag lists or defaults, which `--help` owns. Change a guide in the same change as the behavior it describes; a contract test parses every `dotc` line it shows.
+- Agent guides (`dotc --skill`) teach coding agents to use `dotc`; every agent reads the root one, so keep it small:
+  - The root guide (`cli/src/skill/guide.md`) holds only what every command group shares: what `dotc` is, output and `--yaml` rules, references. The command list is generated.
+  - A group's workflow goes in its own guide (`cli/src/skill/<group>.md`, listed in `GROUP_GUIDES`, printed by `dotc <group> --skill`), never in the root. Add one only when the group has a workflow its command list doesn't make obvious.
+  - A guide says which commands to run in which order and the rules an agent would get wrong. It never lists flags, defaults, ranges or output formats, which `--help` and the server own. Short sentences and lists; aim for under 60 lines.
+  - Keep guides true: a change to a command's flags, verbs, defaults or workflow updates the guide that mentions it in the same change. A contract test parses every `dotc` line a guide shows, but only a reader catches a wrong explanation.

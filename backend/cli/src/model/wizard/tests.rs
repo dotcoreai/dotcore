@@ -2,8 +2,7 @@
 //!
 //! Drive a scripted terminal through the forms against a fake site: the basic path, skipped
 //! steps, command-line answers, going back, a refused deployment, cancellation, a line terminal
-//! and the server's context answers, and check that the payload it builds deploys the same way
-//! from a payload file.
+//! and the server's context answers.
 
 use dotcore_proto::dotcore::{
     catalog::v1::{
@@ -21,15 +20,11 @@ use dotcore_proto::dotcore::{
 use tonic::Status;
 
 use super::{
-    Deployed, WizardDefaults, route_name, run,
+    WizardDefaults, route_name, run,
     test_support::{FakeSite, gpu1, gpu2, value},
 };
 use crate::{
     deploy::Setting,
-    model::{
-        deploy::{create_request, resolve_payload},
-        payload::ModelPayload,
-    },
     terminal::{
         FormAnswer, FormPrompt, Message, PromptError, ScriptedAnswer, ScriptedPrompt,
         ScriptedTerminal,
@@ -486,26 +481,6 @@ async fn a_line_terminal_asks_each_field_and_states_the_memory_twice() {
         "✔ Memory on gpu1 CUDA: GPU 0 16.0 GiB of 24.0 GiB · fits",
     ]));
     assert_eq!(terminal.lines(), expected);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn the_built_payload_deploys_the_same_from_a_payload_file() {
-    let site = FakeSite::two_machines();
-    let mut terminal = ScriptedTerminal::interactive(basic_answers());
-    let Deployed { payload, .. } = run(&site, &mut terminal, WizardDefaults::default())
-        .await
-        .expect("deployed");
-
-    let text = dotcore_proto::yaml::to_string(&payload).expect("payload text");
-    let parsed = ModelPayload::parse(&text).expect("payload");
-    let (selection, parsed) = resolve_payload(&site, parsed, false, &[])
-        .await
-        .expect("resolved");
-
-    assert_eq!(
-        [create_request(&selection, &parsed).expect("request")],
-        *site.requests().creates
-    );
 }
 
 #[test]

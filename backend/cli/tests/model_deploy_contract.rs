@@ -1,10 +1,7 @@
-//! Process-level contracts for deploying models with `dotc model catalog`, `template` and
-//! `deploy`, run against the in-process fake manager.
+//! Process-level contracts for deploying models with `dotc model catalog` and `deploy`, run
+//! against the in-process fake manager.
 
-use std::{
-    io::Write,
-    process::{Command, Output, Stdio},
-};
+use std::process::{Command, Output};
 
 use dotcore_proto::dotcore::{
     capacity::v1::PlacementPreview,
@@ -21,14 +18,14 @@ use dotcore_proto::dotcore::{
     model::v1::{
         ContextBound, ContextBoundReason, ContextOvercommit, ContextOvercommitConsequence,
         CreateLocalModelDeploymentRequest, CreateModelDeploymentRequest, DirectRouteExposure,
-        EstimateLocalModelResourcesRequest, EstimateLocalModelResourcesResponse,
-        HardwareClassResourceEstimate, HiddenDeploymentExposure, LaunchRejection,
-        LaunchRejectionReason, ListModelProfileCompatibilityRequest,
-        ListModelProfileCompatibilityResponse, LocalModelDeploymentConfiguration,
-        ModelCompatibilityStatus, ModelDeploymentExposure, ModelProfileCompatibility,
-        PreviewLocalModelDeploymentRequest, PreviewLocalModelDeploymentResponse,
-        ResolvedLocalModelDeploymentSnapshot, ResolvedModelOption, StartingTotalContextSource,
-        TargetCompatibility, create_model_deployment_request, model_deployment_exposure,
+        EstimateLocalModelResourcesResponse, HardwareClassResourceEstimate,
+        HiddenDeploymentExposure, LaunchRejection, LaunchRejectionReason,
+        ListModelProfileCompatibilityRequest, ListModelProfileCompatibilityResponse,
+        LocalModelDeploymentConfiguration, ModelCompatibilityStatus, ModelDeploymentExposure,
+        ModelProfileCompatibility, PreviewLocalModelDeploymentRequest,
+        PreviewLocalModelDeploymentResponse, ResolvedLocalModelDeploymentSnapshot,
+        ResolvedModelOption, StartingTotalContextSource, TargetCompatibility,
+        create_model_deployment_request, model_deployment_exposure,
     },
 };
 use serde_json::json;
@@ -132,70 +129,15 @@ fn catalog_of_an_unknown_model_fails_listing_the_catalog_models() {
 }
 
 #[test]
-fn template_writes_the_starting_payload_with_guidance_comments() {
-    let manager = FakeManager::start(deploy_site());
-
-    let output = run(&manager, &["template", "qwen"]);
-
-    assert_eq!(text(&output.stderr), "");
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(
-        text(&output.stdout),
-        "# Qwen 3.8 27B · balanced on gb10-host Simulated models · fits now\n\
-         model: qwen3-8-27b\n\
-         profile: balanced\n\
-         node: gb10-host\n\
-         name: \"Qwen 3.8 27B\"\n\
-         route: qwen3-8-27b  # null keeps it hidden\n\
-         parameters:\n  \
-         # Context per request. What context per request does. 4096-262144 tokens\n  \
-         context-per-request: 32768\n  \
-         # Parallel requests. What parallel requests does. 1-64\n  \
-         parallel-requests: 4\n  \
-         # Total context. What total context does. 4096 or more tokens. Follows context per request and parallel requests unless set. Up to 196608, the largest that fits\n  \
-         # total-context: 131072\n  \
-         # Flash attention. What flash attention does. true or false. Advanced\n  \
-         # flash-attention: true\n  \
-         # API key. What api key does. secret, generated when left out. Advanced\n  \
-         # api-key:\n\
-         options:\n  \
-         # How precisely the context cache is stored.\n  \
-         kv-cache-precision:\n    \
-         # KV cache Precision. one of f16 | q8_0\n    \
-         precision: f16\n"
-    );
-    let state = manager.state();
-    assert_eq!(
-        state.catalog.preview_requests,
-        [PreviewLocalModelDeploymentRequest {
-            local: Some(CreateLocalModelDeploymentRequest {
-                model_id: "qwen3-8-27b".to_owned(),
-                profile_id: "balanced".to_owned(),
-                placement: Some(placement()),
-                configuration: Some(LocalModelDeploymentConfiguration::default()),
-            }),
-        }]
-    );
-    assert_eq!(
-        state.catalog.estimate_requests,
-        [EstimateLocalModelResourcesRequest {
-            model_id: "qwen3-8-27b".to_owned(),
-            profile_id: "balanced".to_owned(),
-            configuration: Some(LocalModelDeploymentConfiguration::default()),
-            placement: Some(placement()),
-        }]
-    );
-}
-
-#[test]
-fn template_overrides_write_their_values_and_are_estimated() {
+fn a_dry_run_estimates_the_overrides_and_lists_every_parameter_with_its_value() {
     let manager = FakeManager::start(deploy_site());
 
     let output = run(
         &manager,
         &[
-            "template",
+            "deploy",
             "qwen",
+            "--dry-run",
             "--profile",
             "balanced",
             "--node",
@@ -211,22 +153,35 @@ fn template_overrides_write_their_values_and_are_estimated() {
 
     assert_eq!(text(&output.stderr), "");
     assert_eq!(output.status.code(), Some(0));
-    let stdout = text(&output.stdout);
-    assert!(
-        stdout.contains(
-            "  # Flash attention. What flash attention does. true or false\n  flash-attention: false\n"
-        ),
-        "{stdout}"
-    );
-    assert!(
-        stdout.contains(
-            "  # Context per request. What context per request does. 4096-262144 tokens\n"
-        ),
-        "{stdout}"
-    );
-    assert!(stdout.contains("    precision: q8_0\n"), "{stdout}");
     assert_eq!(
-        manager.state().catalog.estimate_requests[0].configuration,
+        text(&output.stdout),
+        "✔ Qwen 3.8 27B (balanced) on gb10-host Simulated models fits now\n  \
+         Total context up to  196608, the largest that fits\n\
+         \n\
+         Parameters, set with --set <parameter>=<value>\n  \
+         Parameter                            Value    Accepts\n  \
+         context-per-request                  32768    4096-262144 tokens\n  \
+         parallel-requests                    2        1-64\n  \
+         total-context                        follows  4096 or more tokens\n  \
+         flash-attention                      false    true or false, advanced\n  \
+         api-key                              secret   secret, generated when left out, advanced\n  \
+         option.kv-cache-precision.precision  q8_0     one of f16 | q8_0\n"
+    );
+    let state = manager.state();
+    assert_eq!(
+        state.catalog.preview_requests,
+        [PreviewLocalModelDeploymentRequest {
+            local: Some(CreateLocalModelDeploymentRequest {
+                model_id: "qwen3-8-27b".to_owned(),
+                profile_id: "balanced".to_owned(),
+                placement: Some(placement()),
+                configuration: Some(LocalModelDeploymentConfiguration::default()),
+            }),
+        }]
+    );
+    assert_eq!(state.catalog.create_requests, []);
+    assert_eq!(
+        state.catalog.estimate_requests[0].configuration,
         Some(LocalModelDeploymentConfiguration {
             engine_parameter_values: Some(ParameterValues {
                 values: vec![
@@ -252,10 +207,13 @@ fn template_overrides_write_their_values_and_are_estimated() {
 }
 
 #[test]
-fn template_with_an_unknown_override_fails_before_estimating() {
+fn a_dry_run_with_an_unknown_override_fails_before_estimating() {
     let manager = FakeManager::start(deploy_site());
 
-    let output = run(&manager, &["template", "qwen", "--set", "batch=1"]);
+    let output = run(
+        &manager,
+        &["deploy", "qwen", "--dry-run", "--set", "batch=1"],
+    );
 
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(text(&output.stdout), "");
@@ -268,15 +226,30 @@ fn template_with_an_unknown_override_fails_before_estimating() {
 }
 
 #[test]
-fn deploy_from_a_payload_on_stdin_sends_the_values_it_lists() {
+fn deploy_with_flags_sends_the_choices_and_values_they_name() {
     let manager = FakeManager::start(deploy_site());
 
-    let output = run_with_input(
+    let output = run(
         &manager,
-        &["deploy", "-f", "-", "--yes"],
-        "model: qwen3-8-27b\nprofile: balanced\nnode: gb10-host\nname: Qwen\nroute: qwen\n\
-         parameters:\n  context-per-request: 65536\n  flash-attention: false\n\
-         options:\n  kv-cache-precision:\n    precision: q8_0\n",
+        &[
+            "deploy",
+            "qwen3-8-27b",
+            "--yes",
+            "--profile",
+            "balanced",
+            "--node",
+            "gb10-host",
+            "--name",
+            "Qwen",
+            "--route",
+            "qwen",
+            "--set",
+            "context-per-request=65536",
+            "--set",
+            "flash-attention=false",
+            "--set",
+            "option.kv-cache-precision.precision=q8_0",
+        ],
     );
 
     assert_eq!(text(&output.stderr), "");
@@ -313,7 +286,7 @@ fn deploy_from_a_payload_on_stdin_sends_the_values_it_lists() {
 }
 
 #[test]
-fn deploy_with_yes_and_no_payload_deploys_the_starting_values_with_overrides() {
+fn deploy_with_yes_deploys_the_starting_values_with_overrides() {
     let manager = FakeManager::start(deploy_site());
 
     let output = run(
@@ -346,7 +319,7 @@ fn deploy_with_yes_and_no_payload_deploys_the_starting_values_with_overrides() {
 }
 
 #[test]
-fn deploy_without_a_payload_or_yes_fails_before_calling_the_manager() {
+fn deploy_without_yes_or_a_terminal_fails_before_calling_the_manager() {
     let manager = FakeManager::start(deploy_site());
 
     let output = run(&manager, &["deploy", "qwen"]);
@@ -355,7 +328,7 @@ fn deploy_without_a_payload_or_yes_fails_before_calling_the_manager() {
     assert_eq!(text(&output.stdout), "");
     assert_eq!(
         text(&output.stderr),
-        "deploying needs a payload; pass -f <payload>, or --yes to deploy the starting values\n"
+        "deploying needs a terminal to ask for each choice; pass --yes to deploy the starting values\n"
     );
     assert_eq!(manager.calls(), []);
 }
@@ -367,17 +340,15 @@ fn deploy_without_a_model_or_a_terminal_names_what_to_pass_and_never_asks() {
     for (arguments, message) in [
         (
             &["deploy"][..],
-            "deploying needs a model; pass <model> with --yes, or -f <payload>, or run in a \
-             terminal to choose one\n",
+            "deploying needs a model; pass <model> with --yes, or run in a terminal to choose one\n",
         ),
         (
             &["--yaml", "deploy"][..],
-            "deploying needs a model, which --yaml never asks for; pass <model> with --yes, or \
-             -f <payload>\n",
+            "deploying needs a model, which --yaml never asks for; pass <model> with --yes\n",
         ),
         (
             &["deploy", "--yes"][..],
-            "deploying needs a model; pass <model>, or -f <payload>\n",
+            "deploying needs a model; pass <model>\n",
         ),
     ] {
         let output = run(&manager, arguments);
@@ -564,7 +535,7 @@ fn ctrl_c_in_a_form_cancels_the_deploy_and_creates_nothing() {
 }
 
 #[test]
-fn deploy_in_yaml_on_a_terminal_names_the_payload_flags_and_never_asks() {
+fn deploy_in_yaml_on_a_terminal_names_yes_and_never_asks() {
     let manager = FakeManager::start(deploy_site());
 
     let Some(run) = run_in_pty(
@@ -578,15 +549,15 @@ fn deploy_in_yaml_on_a_terminal_names_the_payload_flags_and_never_asks() {
     assert_eq!(run.stdout(), "");
     assert_eq!(
         run.stderr(),
-        "deploying needs a payload, which --yaml never asks for; pass -f <payload>, or --yes to \
-         deploy the starting values\n"
+        "deploying needs confirmation, which --yaml never asks for; pass --yes to deploy the \
+         starting values\n"
     );
     assert_eq!(run.screen().trim(), "");
     assert_eq!(manager.calls(), []);
 }
 
 #[test]
-fn deploy_shows_the_reason_the_server_rejects_a_payload() {
+fn deploy_shows_the_reason_the_server_rejects_a_value() {
     let mut state = deploy_site();
     state.scripted.insert(
         Rpc::CreateModelDeployment,
@@ -643,13 +614,22 @@ fn a_dry_run_reports_an_exceeding_fit_without_creating_and_exits_zero() {
         text(&output.stdout),
         "! Qwen 3.8 27B (balanced) on gb10-host Simulated models exceeds the free memory\n  \
          Total context up to    196608, the largest that fits\n  \
-         Derived total-context  131072\n"
+         Derived total-context  131072\n\
+         \n\
+         Parameters, set with --set <parameter>=<value>\n  \
+         Parameter                            Value    Accepts\n  \
+         context-per-request                  32768    4096-262144 tokens\n  \
+         parallel-requests                    4        1-64\n  \
+         total-context                        follows  4096 or more tokens\n  \
+         flash-attention                      true     true or false, advanced\n  \
+         api-key                              secret   secret, generated when left out, advanced\n  \
+         option.kv-cache-precision.precision  f16      one of f16 | q8_0\n"
     );
     assert_eq!(manager.state().catalog.create_requests, []);
 }
 
 #[test]
-fn a_dry_run_in_yaml_prints_the_resolved_payload_and_the_estimate() {
+fn a_dry_run_in_yaml_prints_the_request_and_the_estimate() {
     let manager = FakeManager::start(deploy_site());
 
     let output = run(
@@ -669,14 +649,19 @@ fn a_dry_run_in_yaml_prints_the_resolved_payload_and_the_estimate() {
     assert_eq!(
         yaml_documents(&text(&output.stdout)),
         [json!({
-            "payload": {
-                "model": "qwen3-8-27b",
-                "profile": "balanced",
-                "node": NODE_ID,
-                "target": MODEL_TARGET_ID,
-                "name": "Qwen 3.8 27B",
-                "route": "qwen3-8-27b",
-                "parameters": {"parallel-requests": 2},
+            "request": {
+                "local": {
+                    "modelId": "qwen3-8-27b",
+                    "profileId": "balanced",
+                    "placement": {"siteNodeId": NODE_ID, "executionTargetId": MODEL_TARGET_ID},
+                    "configuration": {
+                        "engineParameterValues": {
+                            "values": [{"parameterId": "parallel-requests", "unsignedInteger": "2"}],
+                        },
+                    },
+                },
+                "exposure": {"direct": {"routeName": "qwen3-8-27b"}},
+                "modelDeploymentName": "Qwen 3.8 27B",
             },
             "derived": [],
             "estimate": {
@@ -715,7 +700,7 @@ fn a_dry_run_fails_when_a_launch_would_reject_the_values() {
 }
 
 #[test]
-fn template_and_dry_run_state_the_bounds_and_the_overcommit_the_server_answers() {
+fn a_dry_run_states_the_bounds_and_the_overcommit_the_server_answers() {
     let mut state = deploy_site();
     state.catalog.estimate.total_context_bound = Some(ContextBound {
         tokens: 98_304,
@@ -730,28 +715,8 @@ fn template_and_dry_run_state_the_bounds_and_the_overcommit_the_server_answers()
     });
     let manager = FakeManager::start(state);
 
-    let template = run(&manager, &["template", "qwen"]);
     let dry_run = run(&manager, &["deploy", "qwen", "--dry-run"]);
 
-    let comments = text(&template.stdout)
-        .lines()
-        .filter(|line| {
-            line.starts_with("# Overcommitted")
-                || line.starts_with("  # Context per request.")
-                || line.starts_with("  # Total context.")
-        })
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        comments,
-        [
-            "# Overcommitted: once the total context is full, requests are recomputed",
-            "  # Context per request. What context per request does. 4096-262144 tokens. Up to \
-             262144, the model's maximum",
-            "  # Total context. What total context does. 4096 or more tokens. Follows context per \
-             request and parallel requests unless set. Up to 98304, the largest that fits",
-        ]
-    );
     assert_eq!(dry_run.status.code(), Some(0));
     assert_eq!(
         text(&dry_run.stdout),
@@ -759,6 +724,15 @@ fn template_and_dry_run_state_the_bounds_and_the_overcommit_the_server_answers()
   Total context up to        98304, the largest that fits
   Context per request up to  262144, the model's maximum
 ! Overcommitted: once the total context is full, requests are recomputed
+
+Parameters, set with --set <parameter>=<value>
+  Parameter                            Value    Accepts
+  context-per-request                  32768    4096-262144 tokens
+  parallel-requests                    4        1-64
+  total-context                        follows  4096 or more tokens
+  flash-attention                      true     true or false, advanced
+  api-key                              secret   secret, generated when left out, advanced
+  option.kv-cache-precision.precision  f16      one of f16 | q8_0
 "
     );
 }
@@ -1011,22 +985,6 @@ fn run(manager: &FakeManager, arguments: &[&str]) -> Output {
     dotc_at("model", &manager.address().to_string(), arguments)
         .output()
         .expect("run dotc model")
-}
-
-fn run_with_input(manager: &FakeManager, arguments: &[&str], input: &str) -> Output {
-    let mut child = dotc_at("model", &manager.address().to_string(), arguments)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start dotc model");
-    child
-        .stdin
-        .take()
-        .expect("dotc stdin")
-        .write_all(input.as_bytes())
-        .expect("write the payload");
-    child.wait_with_output().expect("run dotc model")
 }
 
 /// `dotc model <arguments>` against the manager, for a pseudo-terminal to run as its controlling

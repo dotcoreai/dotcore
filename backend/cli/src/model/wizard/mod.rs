@@ -6,7 +6,7 @@
 //! of the values as they stand pinned under it. Each finished step leaves a one-line summary,
 //! what the operator already named on the command line is not asked, and going back reopens the
 //! previous step. The wizard computes no fit or sizing itself; nothing is sent until the operator
-//! deploys, and the deployment is created from the same payload and request a payload file makes.
+//! deploys, and the deployment is created from the same payload and request `--yes` sends.
 
 mod draft;
 mod session;
@@ -71,7 +71,7 @@ pub(super) struct Deployed {
     /// The deployment as the manager accepted it.
     pub(super) deployment: ModelDeployment,
 
-    /// The payload the operator built, which a payload file can deploy again.
+    /// The payload the operator built.
     pub(super) payload: ModelPayload,
 }
 

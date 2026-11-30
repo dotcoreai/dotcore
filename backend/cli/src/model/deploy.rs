@@ -1,16 +1,13 @@
-//! Deploys one local model step by step on a terminal, or from a payload, or from its starting
-//! values after confirmation.
+//! Deploys one local model step by step on a terminal, or from its starting values after
+//! confirmation.
 //!
-//! On a terminal with nothing to deploy from, a guided flow asks for each choice. Otherwise the
-//! payload comes from a file or stdin; without one, the model's starting values are deployed when
-//! the operator agreed beforehand. Choices and overrides named on the command line apply on top,
-//! and every way builds the same payload and sends the same request. A dry run has the server
-//! estimate the result and creates nothing: it reports the fit, how full each memory would be,
-//! what fits (for context per request, the value every parallel request reaches at once), the
-//! values sizing derives and any reason a launch would reject them. Only an invalid payload or a
-//! launch rejection fails it.
-
-use std::path::PathBuf;
+//! On a terminal without an agreement beforehand, a guided flow asks for each choice. Otherwise
+//! the model's starting values are deployed, with the choices and overrides named on the command
+//! line applied on top. Both ways build the same payload and send the same request. A dry run has
+//! the server estimate the result and creates nothing: it reports the fit, how full each memory
+//! would be, the bounds and largest fits, the values sizing derives, every parameter an override
+//! can set with its value and what it accepts, and any reason a launch would reject the values.
+//! Only an invalid override or a launch rejection fails it.
 
 use clap::Args;
 use dotcore_proto::dotcore::{
@@ -26,15 +23,16 @@ use serde::Serialize;
 use super::{
     context::rejected,
     document,
+    estimate::estimate,
     memory::memory_block,
     payload::{ModelPayload, PayloadError},
     selection::{Choices, Selection, select},
     site::DeploySite,
-    template::{ChoiceArgs, estimate, starting_payload},
+    view::{ParameterView, ViewParameter},
     wizard::{self, WizardDefaults},
 };
 use crate::{
-    deploy::{PayloadSource, Setting},
+    deploy::{PlainValue, Setting},
     management::{DeploymentGroup, Manager, ManagerArgs, call_failed},
     output::{OutputFormat, present, require_consent, write_yaml},
     terminal::{
@@ -46,17 +44,27 @@ use crate::{
 /// Arguments for deploying a model.
 #[derive(Debug, Args)]
 pub struct ModelDeployArgs {
-    /// Catalog model: its ID, name, or a unique part of either; replaces the payload's. Chosen on
-    /// a terminal when left out.
+    /// Catalog model: its ID, name, or a unique part of either. Chosen on a terminal when left
+    /// out.
     #[arg(value_name = "MODEL")]
     model: Option<String>,
 
-    /// Payload file to deploy, or `-` for stdin.
-    #[arg(short = 'f', long = "file", value_name = "PATH")]
-    file: Option<PathBuf>,
+    /// Profile ID or name; the first that fits the target by default.
+    #[arg(long)]
+    profile: Option<String>,
 
-    #[command(flatten)]
-    choices: ChoiceArgs,
+    /// Node to deploy on; the first where a profile fits by default.
+    #[arg(long)]
+    node: Option<String>,
+
+    /// Execution target on the node, when it has several.
+    #[arg(long)]
+    target: Option<String>,
+
+    /// Set a parameter, or an option parameter as `option.<option-id>.<parameter-id>`; a dry run
+    /// lists them.
+    #[arg(long = "set", value_name = "ID=VALUE", value_parser = Setting::parse)]
+    settings: Vec<Setting>,
 
     /// Display name of the deployment.
     #[arg(long)]
@@ -66,7 +74,7 @@ pub struct ModelDeployArgs {
     #[arg(long)]
     route: Option<String>,
 
-    /// Estimate the deployment and report its fit without creating it.
+    /// Estimate the deployment, list its parameters and report its fit without creating it.
     #[arg(long)]
     dry_run: bool,
 
@@ -78,25 +86,25 @@ pub struct ModelDeployArgs {
     manager: ManagerArgs,
 }
 
-/// Deploys step by step on a terminal, else the payload, or reports its estimate on a dry run.
+/// Deploys step by step on a terminal, else the starting values, or reports their estimate on a
+/// dry run.
 pub(crate) async fn model_deploy(
     arguments: ModelDeployArgs,
     format: OutputFormat,
 ) -> anyhow::Result<()> {
     if guided(&arguments, format, controlling_terminal_condition())? {
         let manager = arguments.manager.connect().await?;
-        let choices = arguments.choices;
         let deployed = wizard::run(
             &manager,
             open_terminal().as_mut(),
             WizardDefaults {
                 model: arguments.model,
-                profile: choices.profile,
-                node: choices.node,
-                target: choices.target,
+                profile: arguments.profile,
+                node: arguments.node,
+                target: arguments.target,
                 name: arguments.name,
                 route: arguments.route,
-                settings: choices.settings,
+                settings: arguments.settings,
             },
         )
         .await?;
@@ -104,34 +112,12 @@ pub(crate) async fn model_deploy(
         return report_deployed(&manager, deployed.deployment, &name, format).await;
     }
 
-    let from_file = arguments.file.is_some();
-    let mut payload = match &arguments.file {
-        Some(path) => ModelPayload::parse(&PayloadSource::from(path.clone()).read()?)?,
-        None => ModelPayload::default(),
-    };
-    if let Some(model) = &arguments.model {
-        payload.model = model.clone();
-    }
-    let choices = &arguments.choices;
-    for (field, flag) in [
-        (&mut payload.profile, &choices.profile),
-        (&mut payload.node, &choices.node),
-        (&mut payload.target, &choices.target),
-        (&mut payload.name, &arguments.name),
-        (&mut payload.route, &arguments.route),
-    ] {
-        if flag.is_some() {
-            field.clone_from(flag);
-        }
-    }
-
     let manager = arguments.manager.connect().await?;
-    let (selection, payload) =
-        resolve_payload(&manager, payload, !from_file, &choices.settings).await?;
+    let (selection, payload) = starting_selection(&manager, &arguments).await?;
 
     if arguments.dry_run {
         let estimate = estimate(&manager, &selection, &payload).await?;
-        return report_dry_run(&selection, payload, estimate, format);
+        return report_dry_run(&selection, &payload, estimate, format);
     }
 
     require_consent(
@@ -161,34 +147,20 @@ pub(crate) async fn model_deploy(
     report_deployed(&manager, deployment, &name, format).await
 }
 
-/// Resolves a payload's choices on the site and applies the overrides. Without values of its
-/// own (`starting`), the payload is replaced by the selection's starting payload, keeping its
-/// name and route.
-pub(super) async fn resolve_payload(
-    site: &dyn DeploySite,
-    mut payload: ModelPayload,
-    starting: bool,
-    settings: &[Setting],
-) -> anyhow::Result<(Selection, ModelPayload)> {
-    let selection = select(
-        site,
-        &Choices {
-            model: &payload.model,
-            profile: payload.profile.as_deref(),
-            node: payload.node.as_deref(),
-            target: payload.target.as_deref(),
-        },
-    )
-    .await?;
-    if starting {
-        let flags = payload;
-        payload = starting_payload(&selection);
-        payload.name = flags.name.or(payload.name);
-        payload.route = flags.route.or(payload.route);
+/// The payload of an untouched deployment of the selection: its model, profile, target, name and
+/// a route named after the model, with no parameter changed.
+pub(super) fn starting_payload(selection: &Selection) -> ModelPayload {
+    ModelPayload {
+        model: selection.model.model_id.clone(),
+        profile: Some(selection.profile.profile_id.clone()),
+        node: Some(selection.node_name.clone()),
+        target: selection
+            .shared_node
+            .then(|| selection.placement.execution_target_id.clone()),
+        name: Some(selection.model.display_name.clone()),
+        route: Some(selection.model.model_id.clone()),
+        ..ModelPayload::default()
     }
-    payload.apply(settings)?;
-    payload.configuration(&selection.schema())?;
-    Ok((selection, payload))
 }
 
 /// The request creating the payload's deployment of the selection; every deploy sends this one.
@@ -235,39 +207,62 @@ pub(super) fn advisories_words(selection: &Selection) -> Vec<&'static str> {
         .collect()
 }
 
-/// Whether the deploy is asked for step by step: on a terminal, with no payload, no starting
-/// values to deploy and no dry run. Fails, never prompting, when nothing else says what to
-/// deploy.
+/// Resolves the command line's choices on the site, then applies its name, route and overrides
+/// to the selection's starting payload.
+async fn starting_selection(
+    site: &dyn DeploySite,
+    arguments: &ModelDeployArgs,
+) -> anyhow::Result<(Selection, ModelPayload)> {
+    let selection = select(
+        site,
+        &Choices {
+            model: arguments.model.as_deref().unwrap_or_default(),
+            profile: arguments.profile.as_deref(),
+            node: arguments.node.as_deref(),
+            target: arguments.target.as_deref(),
+        },
+    )
+    .await?;
+    let mut payload = starting_payload(&selection);
+    if arguments.name.is_some() {
+        payload.name.clone_from(&arguments.name);
+    }
+    if arguments.route.is_some() {
+        payload.route.clone_from(&arguments.route);
+    }
+    payload.apply(&arguments.settings)?;
+    payload.configuration(&selection.schema())?;
+    Ok((selection, payload))
+}
+
+/// Whether the deploy is asked for step by step: on a terminal, without `--yes` or a dry run.
+/// Fails, never prompting, when nothing else says what to deploy.
 fn guided(
     arguments: &ModelDeployArgs,
     format: OutputFormat,
     condition: TerminalCondition,
 ) -> anyhow::Result<bool> {
     let named = arguments.model.is_some();
-    if arguments.file.is_some() {
-        return Ok(false);
-    }
     if arguments.yes || arguments.dry_run {
         if !named {
-            anyhow::bail!("deploying needs a model; pass <model>, or -f <payload>");
+            anyhow::bail!("deploying needs a model; pass <model>");
         }
         return Ok(false);
     }
     match (format, condition, named) {
         (OutputFormat::Yaml, _, true) => anyhow::bail!(
-            "deploying needs a payload, which --yaml never asks for; pass -f <payload>, or --yes \
-             to deploy the starting values"
+            "deploying needs confirmation, which --yaml never asks for; pass --yes to deploy the \
+             starting values"
         ),
         (OutputFormat::Yaml, _, false) => anyhow::bail!(
-            "deploying needs a model, which --yaml never asks for; pass <model> with --yes, or \
-             -f <payload>"
+            "deploying needs a model, which --yaml never asks for; pass <model> with --yes"
         ),
         (_, TerminalCondition::NonInteractive, true) => anyhow::bail!(
-            "deploying needs a payload; pass -f <payload>, or --yes to deploy the starting values"
+            "deploying needs a terminal to ask for each choice; pass --yes to deploy the starting \
+             values"
         ),
         (_, TerminalCondition::NonInteractive, false) => anyhow::bail!(
-            "deploying needs a model; pass <model> with --yes, or -f <payload>, or run in a \
-             terminal to choose one"
+            "deploying needs a model; pass <model> with --yes, or run in a terminal to choose one"
         ),
         (_, TerminalCondition::Interactive, _) => Ok(true),
     }
@@ -296,11 +291,11 @@ async fn report_deployed(
     ))])
 }
 
-/// The YAML document of a dry run: the payload with every choice resolved, the values sizing
-/// derived, the estimate as returned and the preview's advisories.
+/// The YAML document of a dry run: the request a deploy would send, with every choice resolved,
+/// the values sizing derived, the estimate as returned and the preview's advisories.
 #[derive(Serialize)]
 struct DryRunDocument<'a> {
-    payload: ModelPayload,
+    request: CreateModelDeploymentRequest,
 
     derived: Vec<String>,
 
@@ -312,15 +307,10 @@ struct DryRunDocument<'a> {
 /// Prints the dry run's report, failing when a launch would reject the values.
 fn report_dry_run(
     selection: &Selection,
-    mut payload: ModelPayload,
+    payload: &ModelPayload,
     estimate: EstimateLocalModelResourcesResponse,
     format: OutputFormat,
 ) -> anyhow::Result<()> {
-    payload.model.clone_from(&selection.model.model_id);
-    payload.profile = Some(selection.profile.profile_id.clone());
-    payload.node = Some(selection.placement.site_node_id.clone());
-    payload.target = Some(selection.placement.execution_target_id.clone());
-    payload.normalize(&selection.schema());
     let derived = estimate
         .hardware_class_estimates
         .iter()
@@ -337,21 +327,91 @@ fn report_dry_run(
 
     if format == OutputFormat::Yaml {
         write_yaml(&DryRunDocument {
-            payload,
+            request: create_request(selection, payload)?,
             derived,
             estimate: &estimate,
             advisories,
         })?;
     } else {
-        present(&dry_run_messages(
-            selection,
-            &estimate,
-            &advisories_words(selection),
-        ))?;
+        let mut messages = dry_run_messages(selection, &estimate, &advisories_words(selection));
+        messages.extend(parameter_table(selection, payload));
+        present(&messages)?;
     }
     match rejection {
         Some(rejected) => anyhow::bail!("a launch would reject these values: {}", rejected.text),
         None => Ok(()),
+    }
+}
+
+/// The parameters an override can set, each with the value the deployment would take and what it
+/// accepts.
+fn parameter_table(selection: &Selection, payload: &ModelPayload) -> Vec<Message> {
+    let view = ParameterView::new(
+        &selection.model,
+        &selection.snapshot,
+        selection.compatibility.as_ref(),
+    );
+    if view.parameters.is_empty() {
+        return Vec::new();
+    }
+    let rows = view
+        .parameters
+        .iter()
+        .map(|parameter| {
+            let (key, set) = match parameter.key.split_once('.').filter(|_| parameter.option) {
+                Some((option, name)) => (
+                    format!("option.{}", parameter.key),
+                    payload
+                        .options
+                        .get(option)
+                        .and_then(|values| values.get(name)),
+                ),
+                None => (
+                    parameter.key.clone(),
+                    payload.parameters.get(&parameter.key),
+                ),
+            };
+            vec![
+                key,
+                parameter_value(parameter, set),
+                parameter_accepts(parameter),
+            ]
+        })
+        .collect();
+    vec![
+        Message::Heading("Parameters, set with --set <parameter>=<value>".to_owned()),
+        Message::Table {
+            header: vec![
+                "Parameter".to_owned(),
+                "Value".to_owned(),
+                "Accepts".to_owned(),
+            ],
+            rows,
+        },
+    ]
+}
+
+/// The value a parameter would take: the override, else its starting value.
+fn parameter_value(parameter: &ViewParameter, set: Option<&PlainValue>) -> String {
+    match set {
+        Some(PlainValue::Boolean(value)) => value.to_string(),
+        Some(PlainValue::Number(value)) => value.to_string(),
+        Some(PlainValue::Text(text)) => text.clone(),
+        None if parameter.secret => "secret".to_owned(),
+        None if parameter.follows => "follows".to_owned(),
+        None => parameter
+            .starting
+            .clone()
+            .unwrap_or_else(|| "unset".to_owned()),
+    }
+}
+
+/// What a parameter accepts, marking the advanced ones.
+fn parameter_accepts(parameter: &ViewParameter) -> String {
+    if parameter.advanced {
+        format!("{}, advanced", parameter.accepts)
+    } else {
+        parameter.accepts.clone()
     }
 }
 

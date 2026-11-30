@@ -10,6 +10,7 @@
 mod catalog;
 mod context;
 mod deploy;
+mod estimate;
 mod list;
 mod memory;
 mod parameters;
@@ -18,7 +19,6 @@ mod projection;
 mod selection;
 mod show;
 mod site;
-mod template;
 mod view;
 mod wizard;
 
@@ -48,7 +48,6 @@ use deploy::{ModelDeployArgs, model_deploy};
 use list::{ModelListArgs, model_list};
 use projection::desired_state_label;
 use show::{ModelShowArgs, model_show};
-use template::{ModelTemplateArgs, model_template};
 
 /// Commands that manage the model deployments of a running site.
 #[derive(Debug, Args)]
@@ -73,16 +72,11 @@ enum ModelSubcommand {
     /// List the catalog models you can deploy, with whether each profile fits each target
     Catalog(ModelCatalogArgs),
 
-    /// Print a deploy payload for a catalog model, pre-filled with its starting values
+    /// Deploy a catalog model step by step on a terminal, or from its starting values and `--set`
     ///
-    /// Edit it and pass it to `deploy -f`. Comments say what each parameter accepts and the largest
-    /// value that fits the target.
-    Template(ModelTemplateArgs),
-
-    /// Deploy a catalog model step by step on a terminal, or from a payload or its starting values
-    ///
-    /// Without a payload or `--yes`, a terminal asks for each choice and shows the memory estimate.
-    /// `--dry-run` estimates the deployment and reports whether it fits, without creating it.
+    /// Without `--yes`, a terminal asks for each choice and shows the memory estimate. `--dry-run`
+    /// estimates the deployment, lists every parameter it can set and reports whether it fits,
+    /// without creating it.
     Deploy(ModelDeployArgs),
 
     /// Pause a model deployment, without waiting for it to pause
@@ -109,7 +103,6 @@ impl ModelCommand {
             Some(ModelSubcommand::List(arguments)) => model_list(arguments, format).await,
             Some(ModelSubcommand::Show(arguments)) => model_show(arguments, format).await,
             Some(ModelSubcommand::Catalog(arguments)) => model_catalog(arguments, format).await,
-            Some(ModelSubcommand::Template(arguments)) => model_template(arguments).await,
             Some(ModelSubcommand::Deploy(arguments)) => model_deploy(arguments, format).await,
             Some(ModelSubcommand::Pause(arguments)) => {
                 change_lifecycle::<ModelDeployment>(
