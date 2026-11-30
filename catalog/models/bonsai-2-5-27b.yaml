@@ -47,10 +47,10 @@ auxiliaryArtifacts:
         provenanceDigest: "6807ede61d570bb86ba34b756a0fa109edc33668604de867c6ea6d8f1d631903"
 configurations:
   # One llama.cpp configuration for every platform: placement picks the CUDA image on Linux NVIDIA
-  # targets and the Metal binary on macOS native targets; both releases share a parameter schema.
+  # targets and the Metal binary on macOS native targets; the release holds both artifacts.
   - configurationId: "llama-cpp"
     engineArtifacts:
-      - engineReleaseId: "llama-cpp-linux-2026-11-13"
+      - engineReleaseId: "llama-cpp-2026-11-13"
         engineArtifactId: "cuda13"
       - engineReleaseId: "llama-cpp-2026-11-13"
         engineArtifactId: "metal"
@@ -99,7 +99,7 @@ configurations:
             ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "nvidia-unified"
-        evidence: { level: FITTED, engineReleaseId: "llama-cpp-linux-2026-11-13" }
+        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-11-13" }
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "10000000000"
           minimumSystemMemoryBytes: "16000000000"
@@ -118,7 +118,7 @@ configurations:
               accelBytesPerContextTokenQ8: 39952
               marginBytes: 41943040
       - hardwareClassId: "nvidia-dedicated"
-        evidence: { level: ROUGH, engineReleaseId: "llama-cpp-linux-2026-11-13" }
+        evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-11-13" }
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "10000000000"
           minimumSystemMemoryBytes: "16000000000"

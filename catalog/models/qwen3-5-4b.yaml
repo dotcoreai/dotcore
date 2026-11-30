@@ -1,6 +1,6 @@
 # Immutable provenance for Qwen3.5 4B's public GGUF tiers.
 # Qualification tier: q4-xl on Linux NVIDIA. Sizing equations measured on a GB10 host (NVIDIA GB10,
-# unified 121.63 GiB host pool, linux/arm64) against llama-cpp-linux-2026-10-05 cuda13, at contexts
+# unified 121.63 GiB host pool, linux/arm64) against llama-cpp-2026-10-05 cuda13, at contexts
 # 4096-131072 tokens with vision off and on; the amd64 platform inherits the arm64 measurement.
 modelId: "qwen3-5-4b"
 displayName: "Qwen3.5 4B"
@@ -49,10 +49,10 @@ auxiliaryArtifacts:
         provenanceDigest: "cd88edcf8d031894960bb0c9c5b9b7e1fea6ebee02b9f7ce925a00d12891f864"
 configurations:
   # One llama.cpp configuration for every platform: placement picks the CUDA image on Linux NVIDIA
-  # targets and the Metal binary on macOS native targets; both releases share a parameter schema.
+  # targets and the Metal binary on macOS native targets; the release holds both artifacts.
   - configurationId: "llama-cpp"
     engineArtifacts:
-      - engineReleaseId: "llama-cpp-linux-2026-11-26"
+      - engineReleaseId: "llama-cpp-2026-11-26"
         engineArtifactId: "cuda13"
       - engineReleaseId: "llama-cpp-2026-11-26"
         engineArtifactId: "metal"

@@ -14,5 +14,5 @@
   release sizes the head by its spans again, move Clef Flash to the current llama.cpp releases and
   re-check its sizing (`model-sizing` skill).
 * Then delete this folder, its module and `image-load` entry in [`engines/Justfile`](../../Justfile),
-  its two entries in `flake.nix`, and the `llama-cpp-v1-0.yaml` and `llama-cpp-macos-v1-0.yaml`
-  catalog releases.
+  its two entries in `flake.nix`, and the `llama-cpp-v1-0.yaml`
+  catalog release.

@@ -25,7 +25,7 @@ artifacts:
         provenanceDigest: "25f801e2a27610b0ccc0cb1558d7eda3d7a304e34e2c4a04e3079357ff7d906e"
 configurations:
   # One llama.cpp configuration for every platform: placement picks the CUDA image on Linux NVIDIA
-  # targets and the Metal binary on macOS native targets; both releases share a parameter schema.
+  # targets and the Metal binary on macOS native targets; the release holds both artifacts.
   - configurationId: "llama-cpp"
     # The model card's encoder default; the weights accept up to the model's maximum context.
     maximumContextTokens: 16384
@@ -35,7 +35,7 @@ configurations:
     #   head by its spans again, not the micro-batch maximum -> approve the current llama.cpp releases,
     #   re-check this sizing and delete the v1.0.0 releases.
     engineArtifacts:
-      - engineReleaseId: "llama-cpp-linux-2026-11-13"
+      - engineReleaseId: "llama-cpp-2026-11-13"
         engineArtifactId: "cuda13"
       - engineReleaseId: "llama-cpp-2026-11-13"
         engineArtifactId: "metal"
@@ -86,7 +86,7 @@ configurations:
             ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "nvidia-unified"
-        evidence: { level: FITTED, engineReleaseId: "llama-cpp-linux-2026-10-19" }
+        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-10-19" }
         # Accelerator memory is the NVML allocation inside the shared pool; the process's resident
         # host memory comes from the same pool on top of it.
         parameters:
@@ -110,7 +110,7 @@ configurations:
               hostBytesPerContextToken: 137407
               marginBytes: 134217728
       - hardwareClassId: "nvidia-dedicated"
-        evidence: { level: ROUGH, engineReleaseId: "llama-cpp-linux-2026-10-19" }
+        evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-10-19" }
         parameters:
           hostOutsideAccelerator: 1
           # Derived, not measured: 400 MiB, since the GB10 base terms read about 384 MiB low

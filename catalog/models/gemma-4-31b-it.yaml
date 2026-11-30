@@ -116,10 +116,10 @@ auxiliaryArtifacts:
             provenanceDigest: "089594a3924fcfd4cb1c596a7906fbf476193519e5198f780912eed02b177e42"
 configurations:
   # One llama.cpp configuration for every platform: placement picks the CUDA image on Linux NVIDIA
-  # targets and the Metal binary on macOS native targets; both releases share a parameter schema.
+  # targets and the Metal binary on macOS native targets; the release holds both artifacts.
   - configurationId: "llama-cpp"
     engineArtifacts:
-      - engineReleaseId: "llama-cpp-linux-2026-11-26"
+      - engineReleaseId: "llama-cpp-2026-11-26"
         engineArtifactId: "cuda13"
       - engineReleaseId: "llama-cpp-2026-11-26"
         engineArtifactId: "metal"
