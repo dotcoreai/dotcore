@@ -159,7 +159,13 @@ fn the_skill_marks_only_the_groups_that_have_a_guide() {
         .filter(|line| line.starts_with("--- ") && line.contains("(guide:"))
         .map(str::to_string)
         .collect::<Vec<_>>();
-    assert_eq!(marked, ["--- model --- (guide: dotc model --skill)"]);
+    assert_eq!(
+        marked,
+        [
+            "--- model --- (guide: dotc model --skill)",
+            "--- application --- (guide: dotc application --skill)",
+        ]
+    );
 }
 
 #[test]
