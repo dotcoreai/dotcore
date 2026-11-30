@@ -41,9 +41,7 @@ use crate::{
     },
     model::{
         advisory::local_deployment_advisories,
-        engine::{
-            EngineIntegrationRegistry, engine_artifact_kinds, grows_into_estimate_after_ready,
-        },
+        engine::{EngineIntegrationRegistry, engine_artifact_kinds, grows_after_ready},
         resolution::{
             ModelLaunchResolutionError, apply_profile_defaults,
             resolve_local_launch_on_selected_target, select_profile_configuration,
@@ -304,9 +302,9 @@ pub(crate) fn evaluate_profile(
 /// order: each with its resolved estimate on its target's devices and its node's host memory, and
 /// the accelerator memory its node attributes to it. Deployments queued, preparing, downloading,
 /// loading or warming up are starting and claim their estimate, an unknown size without a
-/// resolved estimate, and so do ready ones whose memory no reading has measured yet. Other ready
-/// ones count their measured use, and keep claiming the rest of their estimate when their engine
-/// grows into it after ready; the others count only what is attributed to them.
+/// resolved estimate, and so do ready ones whose memory no reading has measured yet; other ready
+/// ones count their measured use, or the larger of it and their estimate when their engine path
+/// grows after ready, and the others only what is attributed to them.
 pub(crate) fn node_workloads(
     deployments: &[ModelDeployment],
     inventory: Option<&TargetCapabilityInventory>,
@@ -375,10 +373,13 @@ pub(crate) fn node_workloads(
                         host_bytes: sizing.host_memory_bytes,
                     })
                     .unwrap_or_default(),
-                grows_into_estimate: local
+                claim_while_running: local
                     .engine_artifact
                     .as_ref()
-                    .is_some_and(|artifact| grows_into_estimate_after_ready(artifact.engine_kind)),
+                    .zip(local.resolved_engine_state.as_ref())
+                    .is_some_and(|(artifact, state)| {
+                        grows_after_ready(artifact.engine_kind, state)
+                    }),
                 attributed,
             });
     }
@@ -745,7 +746,7 @@ mod tests {
             phase,
             // Only starting and ready deployments are expected to hold memory.
             expects_use: phase != WorkloadPhase::Other,
-            grows_into_estimate: false,
+            claim_while_running: false,
             memory_architecture: MemoryArchitecture::Dedicated,
             device_ids: vec!["GPU-0".to_owned()],
             estimate: Estimate {
@@ -809,7 +810,7 @@ mod tests {
     }
 
     #[test]
-    fn an_omlx_deployment_grows_into_its_estimate_after_ready() {
+    fn an_omlx_deployment_is_claimed_while_running() {
         use dotcore_proto::dotcore::{
             engine::v1::EngineKind,
             model::v1::{ModelDeploymentStatus, model_deployment_snapshot},
@@ -845,7 +846,7 @@ mod tests {
         assert_eq!(
             workloads[&target.site_node_id]
                 .iter()
-                .map(|workload| (workload.key.clone(), workload.grows_into_estimate))
+                .map(|workload| (workload.key.clone(), workload.claim_while_running))
                 .collect::<Vec<_>>(),
             [
                 (

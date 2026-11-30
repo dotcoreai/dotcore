@@ -75,6 +75,13 @@ pub(crate) trait EngineDefinition: Send + Sync {
         false
     }
 
+    /// Whether an engine path with these settings takes more memory after it is ready, so a
+    /// deployment's estimate counts for its whole life; glue for what the release's declaration
+    /// can't express per configuration.
+    fn grows_after_ready(&self, _settings: EngineSettings<'_>) -> bool {
+        false
+    }
+
     /// Rejects complete engine parameter values by the engine's own launch limits, beyond the
     /// context behavior's checks and each value's range. Launch resolution applies it after sizing
     /// derivations.
@@ -85,13 +92,6 @@ pub(crate) trait EngineDefinition: Send + Sync {
     /// Whether the engine's launch consumes catalog sizing, so every binding must declare an
     /// accelerator memory footprint estimate.
     fn launch_requires_sizing(&self) -> bool {
-        false
-    }
-
-    /// Whether the engine's deployments keep growing into their memory estimate after they are
-    /// ready, rather than holding it once loaded, so capacity keeps claiming the part of the
-    /// estimate a running deployment hasn't reached yet.
-    fn grows_into_estimate_after_ready(&self) -> bool {
         false
     }
 
@@ -314,18 +314,6 @@ mod tests {
                 _ => &[WorkloadArtifactKind::Oci],
             };
             assert_eq!(engine.artifact_kinds(), expected, "{}", engine.name());
-        }
-    }
-
-    #[test]
-    fn only_omlx_deployments_grow_into_their_estimate_after_ready() {
-        for engine in ENGINES {
-            assert_eq!(
-                engine.grows_into_estimate_after_ready(),
-                engine.kind() == EngineKind::Omlx,
-                "{}",
-                engine.name()
-            );
         }
     }
 }

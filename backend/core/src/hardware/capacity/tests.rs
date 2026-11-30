@@ -415,7 +415,7 @@ fn a_starting_workload_counts_its_accelerator_memory_once_and_holds_its_host_est
         let claim = |attributed: Option<u64>| Workload {
             key: WorkloadKey::inference("starting"),
             expects_use: true,
-            grows_into_estimate: false,
+            claim_while_running: false,
             phase: WorkloadPhase::Starting,
             memory_architecture,
             device_ids: vec![gpu.clone()],
@@ -499,7 +499,7 @@ fn a_unified_claim_subtracts_all_of_its_attributed_memory_whatever_the_device_id
         let claim = Workload {
             key: WorkloadKey::inference("starting"),
             expects_use: true,
-            grows_into_estimate: false,
+            claim_while_running: false,
             phase: WorkloadPhase::Starting,
             memory_architecture: Unified,
             device_ids: Vec::new(),
@@ -535,7 +535,7 @@ fn an_unsized_starting_workload_makes_the_pools_it_may_use_unknown() {
     let unsized_claim = |memory_architecture, device_ids: Vec<String>| Workload {
         key: WorkloadKey::inference("starting"),
         expects_use: true,
-        grows_into_estimate: false,
+        claim_while_running: false,
         phase: WorkloadPhase::Starting,
         memory_architecture,
         device_ids,
@@ -611,7 +611,7 @@ fn a_starting_workload_with_an_unknown_claim_keeps_its_measured_use() {
     let starting = |device_ids: Vec<String>| Workload {
         key: WorkloadKey::inference("starting"),
         expects_use: true,
-        grows_into_estimate: false,
+        claim_while_running: false,
         phase: WorkloadPhase::Starting,
         memory_architecture: Dedicated,
         device_ids,
@@ -652,7 +652,7 @@ fn a_starting_workload_whose_gpus_dont_resolve_makes_its_nodes_gpu_pools_unknown
     let claim = Workload {
         key: WorkloadKey::inference("starting"),
         expects_use: true,
-        grows_into_estimate: false,
+        claim_while_running: false,
         phase: WorkloadPhase::Starting,
         memory_architecture: Dedicated,
         device_ids: Vec::new(),
@@ -686,7 +686,7 @@ fn attribution_newer_than_the_gpu_reading_subtracts_at_most_its_measured_use() {
     let claim = |estimate_bytes: u64, attributed: u64| Workload {
         key: WorkloadKey::inference("starting"),
         expects_use: true,
-        grows_into_estimate: false,
+        claim_while_running: false,
         phase: WorkloadPhase::Starting,
         memory_architecture: Dedicated,
         device_ids: vec![gpu.clone()],
@@ -736,7 +736,7 @@ fn a_claim_counts_only_in_the_pools_it_shares_with_the_target() {
     let claim = Workload {
         key: WorkloadKey::inference("starting"),
         expects_use: true,
-        grows_into_estimate: false,
+        claim_while_running: false,
         phase: WorkloadPhase::Starting,
         memory_architecture: Dedicated,
         device_ids: vec![gpus[0].clone()],
@@ -778,7 +778,7 @@ fn a_preview_draws_each_pool_with_the_verdicts_the_evaluator_gives_on_named_mach
     let ready = |gpu: &str, memory_architecture, estimate, attributed: Option<u64>| Workload {
         key: WorkloadKey::inference("running"),
         expects_use: true,
-        grows_into_estimate: false,
+        claim_while_running: false,
         phase: WorkloadPhase::Ready,
         memory_architecture,
         device_ids: vec![gpu.to_owned()],
@@ -880,17 +880,17 @@ fn a_preview_draws_each_pool_with_the_verdicts_the_evaluator_gives_on_named_mach
                 ),
             ],
         ),
-        // A running model whose engine grows into its estimate after ready keeps claiming what its
-        // attributed use hasn't reached yet.
+        // A running model claimed while running keeps claiming what its attributed use hasn't
+        // reached yet.
         (
-            "rtx-5090 with a model growing into its estimate",
+            "rtx-5090 with a model claimed while running",
             &rtx_5090_desktop,
             vec![MachineWorkload {
                 gpu_bytes: [(rtx_5090_gpu.to_owned(), 4 * GIB)].into(),
                 host_bytes: GIB,
             }],
             vec![Workload {
-                grows_into_estimate: true,
+                claim_while_running: true,
                 ..ready(
                     rtx_5090_gpu,
                     Dedicated,
@@ -1042,7 +1042,7 @@ fn a_preview_of_an_unknown_pool_draws_what_is_known_and_judges_nothing() {
     let unsized_workload = Workload {
         key: WorkloadKey::inference("starting"),
         expects_use: true,
-        grows_into_estimate: false,
+        claim_while_running: false,
         phase: WorkloadPhase::Starting,
         memory_architecture: Dedicated,
         device_ids: vec![gpus[0].clone()],
@@ -1117,7 +1117,7 @@ fn ready_and_stopping_workloads_split_measured_use_without_changing_what_is_free
     let workload = |workload_id: &str, phase, attributed: Option<u64>| Workload {
         key: WorkloadKey::inference(workload_id),
         expects_use: true,
-        grows_into_estimate: false,
+        claim_while_running: false,
         phase,
         memory_architecture: Dedicated,
         device_ids: vec![gpu.clone()],
@@ -1148,14 +1148,14 @@ fn ready_and_stopping_workloads_split_measured_use_without_changing_what_is_free
 }
 
 #[test]
-fn a_ready_workload_growing_into_its_estimate_keeps_claiming_what_its_measured_use_hasnt_reached() {
+fn a_workload_claimed_while_running_holds_the_larger_of_its_estimate_and_its_measured_use() {
     const RTX_5090_TOTAL: u64 = 32_607 * MIB;
     const MAC_TOTAL: u64 = 64 * GIB;
     const MAC_IDLE_USED: u64 = 8 * GIB;
-    let ready = |gpu: &str, memory_architecture, grows_into_estimate, attributed: u64| Workload {
+    let ready = |gpu: &str, memory_architecture, claim_while_running, attributed: u64| Workload {
         key: WorkloadKey::inference("ready"),
         expects_use: true,
-        grows_into_estimate,
+        claim_while_running,
         phase: WorkloadPhase::Ready,
         memory_architecture,
         device_ids: vec![gpu.to_owned()],
@@ -1271,7 +1271,7 @@ fn an_application_named_in_a_preview_splits_other_use_without_changing_its_verdi
         key: WorkloadKey::inference("model"),
         phase: WorkloadPhase::Ready,
         expects_use: true,
-        grows_into_estimate: false,
+        claim_while_running: false,
         memory_architecture: Dedicated,
         device_ids: vec![gpu.clone()],
         estimate: Estimate::default(),
