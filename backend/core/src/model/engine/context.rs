@@ -72,6 +72,12 @@ impl EngineContext {
         definition::definition(self.kind).is_none_or(|engine| engine.sizes_context_per_request())
     }
 
+    /// Whether a by-context launch on the engine needs the catalog's sizing; false for an
+    /// unsupported kind, which no launch reaches.
+    pub(crate) fn by_context_needs_sizing(&self) -> bool {
+        definition::definition(self.kind).is_some_and(|engine| engine.by_context_needs_sizing())
+    }
+
     pub(crate) fn behavior(&self) -> &ContextBehavior {
         &self.behavior
     }

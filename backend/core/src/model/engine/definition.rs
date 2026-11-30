@@ -92,6 +92,12 @@ pub(crate) trait EngineDefinition: Send + Sync {
         true
     }
 
+    /// Whether a by-context launch needs the catalog's sizing, because the engine is told a memory
+    /// figure only sizing gives. A configuration that isn't sized then deploys in full GPU.
+    fn by_context_needs_sizing(&self) -> bool {
+        false
+    }
+
     /// Rejects complete engine parameter values by the engine's own launch limits, beyond the
     /// context behavior's checks and each value's range. Launch resolution applies it after sizing
     /// derivations.

@@ -475,7 +475,7 @@ fn repository_context_answers_launch_and_round_on_every_simulated_choice() {
     let mut checked = 0;
     let mut overcommitted = 0;
     let mut full_gpu = 0;
-    let mut ninfer_full_gpu = 0;
+    let mut required_full_gpu = std::collections::BTreeSet::new();
 
     for (machine, gpu) in MachineDescription::simulated_choices()
         .into_iter()
@@ -577,9 +577,9 @@ fn repository_context_answers_launch_and_round_on_every_simulated_choice() {
                         .collect::<Vec<_>>();
                     (derived, response.derived_total_context_tokens)
                 };
-                // ninfer can't pick each request's context itself, so its full GPU launch needs
-                // one; every other engine launches the defaults with none.
-                let on_ninfer = models[0]
+                // ninfer and oMLX can't pick each request's context themselves, so their full GPU
+                // launch needs one; every other engine launches the defaults with none.
+                let needs_context_per_request = models[0]
                     .profiles
                     .iter()
                     .filter(|profile| profile.profile_id == entry.profile_id)
@@ -590,13 +590,14 @@ fn repository_context_answers_launch_and_round_on_every_simulated_choice() {
                             .iter()
                             .find(|configuration| &configuration.configuration_id == id)
                     })
-                    .any(|configuration| {
+                    .find_map(|configuration| {
                         configuration
                             .engine_configuration
                             .as_ref()
-                            .is_some_and(|engine| engine.engine_kind == EngineKind::Ninfer as i32)
+                            .map(|engine| engine.engine_kind())
+                            .filter(|kind| matches!(kind, EngineKind::Ninfer | EngineKind::Omlx))
                     });
-                if on_ninfer {
+                if let Some(engine_kind) = needs_context_per_request {
                     let rejection = estimate_in(Mode::FullGpu(FullGpuMemoryMode {}), &[])
                         .unwrap_or_else(|| panic!("{label}: full GPU preview doesn't resolve"))
                         .hardware_class_estimates[0]
@@ -612,7 +613,7 @@ fn repository_context_answers_launch_and_round_on_every_simulated_choice() {
                         }),
                         "{label}: full GPU without a context per request"
                     );
-                    ninfer_full_gpu += 1;
+                    required_full_gpu.insert(engine_kind.as_str_name());
                 } else {
                     assert_eq!(full_gpu_values(&[]).0, [], "{label}: full GPU");
                 }
@@ -734,9 +735,10 @@ fn repository_context_answers_launch_and_round_on_every_simulated_choice() {
         "a profile with context answers skipped full GPU"
     );
     assert!(overcommitted > 0, "no repository start is overcommitted");
-    assert!(
-        ninfer_full_gpu > 0,
-        "no ninfer profile ran full GPU without a context per request"
+    assert_eq!(
+        required_full_gpu,
+        ["ENGINE_KIND_NINFER", "ENGINE_KIND_OMLX"].into(),
+        "engines whose profiles ran full GPU without a context per request"
     );
 }
 

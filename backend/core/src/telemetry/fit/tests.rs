@@ -818,7 +818,7 @@ fn check_reads_a_full_gpu_record_at_its_started_total_and_names_one_without() {
 }
 
 #[test]
-fn a_full_gpu_record_of_an_engine_path_that_grows_after_ready_is_left_out_and_named() {
+fn every_record_of_an_engine_path_that_grows_after_ready_is_left_out_and_named() {
     use crate::test_support::strata::{CATALOG_ENGINE, load_catalog};
 
     let catalog = load_catalog(CATALOG_ENGINE, INKLING_MODEL).expect("Inkling catalog");
@@ -867,26 +867,25 @@ fn a_full_gpu_record_of_an_engine_path_that_grows_after_ready_is_left_out_and_na
         ..estimate_request()
     };
 
-    let report = fit(&catalog, &request, &records).expect("fit");
-
-    assert_eq!(
-        (
-            report.joint.parameters,
-            fitted_record_ids(&report.joint.points),
-            report.skipped,
-        ),
-        (
-            BTreeMap::from([
-                ("base".to_owned(), BASE),
-                ("perToken".to_owned(), PER_TOKEN)
-            ]),
-            vec!["by-context-16384", "by-context-8192"],
-            vec![SkippedRecord {
-                record_id: "full-gpu".to_owned(),
-                reason: "full GPU record of an engine path that takes more memory after it is ready, so its memory at ready is not what its context needs".to_owned(),
-            }],
-        )
-    );
+    // With every record left out, nothing is left to fit.
+    assert!(matches!(
+        fit(&catalog, &request, &records),
+        Err(FitError::Unsolvable {
+            cause: UnsolvableCause::NoData(parameter),
+            ..
+        }) if parameter == "base"
+    ));
+    let reason = "record of an engine path that takes more memory after it is ready, so its memory at ready is not what its context needs";
+    for record in &records {
+        assert_eq!(
+            admit(record, true),
+            Err(reason.to_owned()),
+            "{}",
+            record.record_id
+        );
+    }
+    // The same by-context record of an engine path that holds its memory is admitted.
+    assert_eq!(admit(&records[0], false), Ok(()));
 }
 
 #[test]

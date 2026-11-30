@@ -17,9 +17,10 @@
 //! default for that option, and the report names it.
 //!
 //! Which records a fit admits follows each record's memory mode and its engine path, never whether
-//! the configuration is already sized. A by-context record counts at the total context it resolved;
-//! a full GPU record counts at the total context its engine started with, unless the engine path
-//! takes more memory after it is ready. A record left out is named in the report with the reason.
+//! the configuration is already sized. A record of an engine path that takes more memory after it
+//! is ready is left out, since its memory at ready is not what its context needs. Otherwise a
+//! by-context record counts at the total context it resolved, and a full GPU record at the total
+//! context its engine started with. A record left out is named in the report with the reason.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -945,18 +946,18 @@ fn predict(
         .map_err(|error| format!("{:#}", anyhow::Error::new(error)))
 }
 
-/// Admits a record whose memory relates to the total context it holds: by context always, full
-/// GPU when its engine reported the total it started with and its engine path does not take more
-/// memory after it is ready. A refusal is the reason the report names.
+/// Admits a record whose memory relates to the total context it holds: one of an engine path that
+/// does not take more memory after it is ready, by context always and in full GPU when its engine
+/// reported the total it started with. A refusal is the reason the report names.
 fn admit(record: &WorkloadResourceRecord, grows_after_ready: bool) -> Result<(), String> {
-    if !is_full_gpu(record) {
-        return Ok(());
-    }
     if grows_after_ready {
         return Err(
-            "full GPU record of an engine path that takes more memory after it is ready, so its memory at ready is not what its context needs"
+            "record of an engine path that takes more memory after it is ready, so its memory at ready is not what its context needs"
                 .to_owned(),
         );
+    }
+    if !is_full_gpu(record) {
+        return Ok(());
     }
     started_total_context(record)
         .map(|_| ())

@@ -33,10 +33,14 @@ use super::{
     EngineSettings,
     definition::{CustomArgumentConflict, EngineDefinition},
     realization::ResolvedEngineSelection,
+    started_context::StartupOutput,
     startup_refusal::StartupRefusal,
 };
 use crate::{
-    inference::{EngineReadinessProbe, EngineTransportFactory},
+    inference::{
+        EngineReadinessProbe, EngineTransportFactory, InferenceFuture, ReportedContext,
+        StartedContextReadError,
+    },
     model::resolved::ResolvedModelLaunch,
 };
 #[cfg(test)]
@@ -87,6 +91,18 @@ impl EngineDefinition for Omlx {
     /// oMLX allocates its KV cache and prompt cache as requests arrive, so a ready deployment holds
     /// only its weights until load fills the rest of its estimate.
     fn grows_after_ready(&self, _settings: EngineSettings<'_>) -> bool {
+        true
+    }
+
+    /// oMLX caps each request at the context it is given and never fits one to memory, so left
+    /// empty it would advertise the model's maximum, which a Mac may not hold.
+    fn sizes_context_per_request(&self) -> bool {
+        false
+    }
+
+    /// oMLX's memory ceiling comes from the deployment's estimate, which by context only sizing
+    /// gives.
+    fn by_context_needs_sizing(&self) -> bool {
         true
     }
 
@@ -144,6 +160,15 @@ impl EngineDefinition for Omlx {
         ))
     }
 
+    fn started_context<'a>(
+        &'a self,
+        endpoint: LoopbackEndpoint,
+        snapshot: &'a ResolvedLocalModelDeploymentSnapshot,
+        _output: &'a dyn StartupOutput,
+    ) -> InferenceFuture<'a, Result<ReportedContext, StartedContextReadError>> {
+        Box::pin(readiness::started_context(endpoint, &snapshot.model_id))
+    }
+
     fn transport_factory(&self) -> Arc<dyn EngineTransportFactory> {
         Arc::new(binding::OmlxTransportFactory)
     }
@@ -161,5 +186,11 @@ mod tests {
     #[test]
     fn omlx_grows_after_ready() {
         assert!(Omlx.grows_after_ready(EngineSettings::Configuration(&configuration())));
+    }
+
+    #[test]
+    fn omlx_needs_a_context_per_request_and_sizing_by_context() {
+        assert!(!Omlx.sizes_context_per_request());
+        assert!(Omlx.by_context_needs_sizing());
     }
 }

@@ -976,6 +976,9 @@ pub(crate) fn evaluate_values(
     memory_mode
         .check_supplied(&schema, engine_parameter_values)
         .map_err(ModelLaunchResolutionError::InvalidParameterValues)?;
+    memory_mode
+        .check_sized(sized, selection.context.by_context_needs_sizing())
+        .map_err(sizing_unavailable)?;
 
     // The derived context values count as derived, and sizing may read them. Where the engine
     // sizes itself, no default applies and sizing derives nothing.

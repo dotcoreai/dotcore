@@ -107,6 +107,21 @@ impl MemoryMode {
         Ok(())
     }
 
+    /// Rejects a by-context launch of a selection that isn't `sized` on an engine whose launch
+    /// needs sizing by context (`by_context_needs_sizing`).
+    pub(crate) fn check_sized(
+        self,
+        sized: bool,
+        by_context_needs_sizing: bool,
+    ) -> anyhow::Result<()> {
+        if self == Self::ByContext && !sized && by_context_needs_sizing {
+            anyhow::bail!(
+                "this engine needs the catalog's sizing in by-context mode; deploy in full GPU mode, where the engine sizes itself"
+            );
+        }
+        Ok(())
+    }
+
     /// Rejects complete values that leave out a parameter the mode needs: by context, every
     /// parameter the engine release would size itself, which only sizing then supplies.
     pub(crate) fn check_complete(
@@ -355,5 +370,24 @@ mod tests {
         assert_eq!(check(MemoryMode::FullGpu, false, &per_request), Ok(()));
         assert_eq!(check(MemoryMode::FullGpu, true, &none), Ok(()));
         assert_eq!(check(MemoryMode::ByContext, false, &none), Ok(()));
+    }
+
+    #[test]
+    fn by_context_without_sizing_is_refused_only_on_an_engine_that_needs_sizing() {
+        let refused = |mode: MemoryMode, sized, needs_sizing| {
+            mode.check_sized(sized, needs_sizing)
+                .err()
+                .map(|error| error.to_string())
+        };
+
+        assert_eq!(
+            refused(MemoryMode::ByContext, false, true).as_deref(),
+            Some(
+                "this engine needs the catalog's sizing in by-context mode; deploy in full GPU mode, where the engine sizes itself"
+            )
+        );
+        assert_eq!(refused(MemoryMode::ByContext, true, true), None);
+        assert_eq!(refused(MemoryMode::FullGpu, false, true), None);
+        assert_eq!(refused(MemoryMode::ByContext, false, false), None);
     }
 }

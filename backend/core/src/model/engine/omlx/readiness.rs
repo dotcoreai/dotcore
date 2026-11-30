@@ -3,7 +3,8 @@
 //! oMLX is ready when `/health` answers 200 as healthy, which it does once its pinned model has
 //! loaded, and `/v1/models` lists the exact served model id. Until the server listens the
 //! connection is refused, and while the model loads health answers 503; both count as still
-//! loading, and a failed start exits the process and surfaces as a workload exit instead.
+//! loading, and a failed start exits the process and surfaces as a workload exit instead. Once
+//! ready, the same listing reports the context oMLX caps each request at.
 
 use std::time::Duration;
 
@@ -14,7 +15,7 @@ use serde::Deserialize;
 use crate::{
     inference::{
         EngineProbeError, EngineReadiness, EngineReadinessProbe, InferenceCancellation,
-        InferenceFuture,
+        InferenceFuture, ReportedContext, StartedContextReadError,
     },
     model::engine::probe,
 };
@@ -55,13 +56,30 @@ impl EngineReadinessProbe for OmlxReadinessProbe {
     }
 }
 
+/// Reads the context per request oMLX caps each request of the served model at, from its model
+/// listing. oMLX reports no total; its request shares give one. An unreadable listing leaves the
+/// deployment serving without a started context: the launcher always sets the cap, so oMLX never
+/// starts below the deployment's.
+pub(super) async fn started_context(
+    endpoint: LoopbackEndpoint,
+    served_model_id: &str,
+) -> Result<ReportedContext, StartedContextReadError> {
+    let per_request = served_context_per_request(&endpoint, served_model_id)
+        .await
+        .map_err(StartedContextReadError::Unavailable)?;
+    Ok(ReportedContext {
+        total_context_tokens: None,
+        context_tokens_per_request: Some(per_request),
+    })
+}
+
 /// The field of oMLX's `/health` answer that readiness reads.
 #[derive(Deserialize)]
 struct Health {
     status: String,
 }
 
-/// The fields of oMLX's `/v1/models` answer that readiness reads.
+/// The fields of oMLX's `/v1/models` answer that readiness and the started context read.
 #[derive(Deserialize)]
 struct Models {
     data: Vec<ListedModel>,
@@ -70,6 +88,7 @@ struct Models {
 #[derive(Deserialize)]
 struct ListedModel {
     id: String,
+    max_model_len: Option<u64>,
 }
 
 /// Evaluates oMLX's health and served model listing from an assigned runtime endpoint.
@@ -77,14 +96,7 @@ async fn is_ready(
     endpoint: &LoopbackEndpoint,
     served_model_id: &str,
 ) -> Result<bool, EngineProbeError> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .build()
-        .map_err(|error| {
-            probe::unexpected(anyhow::Error::new(error).context("oMLX readiness client failed"))
-        })?;
+    let client = client()?;
     let Some(health) = get_ok::<Health>(&client, endpoint, "/health").await? else {
         return Ok(false);
     };
@@ -95,6 +107,34 @@ async fn is_ready(
         return Ok(false);
     };
     Ok(models.data.iter().any(|model| model.id == served_model_id))
+}
+
+/// The context per request oMLX lists for the model under `served_model_id`.
+async fn served_context_per_request(
+    endpoint: &LoopbackEndpoint,
+    served_model_id: &str,
+) -> anyhow::Result<u64> {
+    let models = get_ok::<Models>(&client()?, endpoint, "/v1/models")
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("oMLX /v1/models gave no answer"))?;
+    models
+        .data
+        .into_iter()
+        .find(|model| model.id == served_model_id)
+        .and_then(|model| model.max_model_len)
+        .ok_or_else(|| anyhow::anyhow!("oMLX /v1/models lists no context for the served model"))
+}
+
+/// A loopback HTTP client that neither proxies, redirects nor retries.
+fn client() -> Result<reqwest::Client, EngineProbeError> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .build()
+        .map_err(|error| {
+            probe::unexpected(anyhow::Error::new(error).context("oMLX readiness client failed"))
+        })
 }
 
 /// Gets `path` and decodes its 200 answer, or none when the server is unreachable, stalled or
@@ -188,6 +228,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_started_context_is_the_listed_context_per_request() {
+        let port = serve_on(["/v1/models"], [(200, MODELS)]).await;
+
+        assert_eq!(
+            started_context(endpoint(port), "qwen3-5-4b")
+                .await
+                .expect("started context"),
+            ReportedContext {
+                total_context_tokens: None,
+                context_tokens_per_request: Some(32_768),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_listing_without_the_context_leaves_the_started_context_unavailable() {
+        let listed_without_cap =
+            MODELS.replace(r#""max_model_len": 32768"#, r#""max_model_len": null"#);
+        let port = serve_on(["/v1/models"], [(200, listed_without_cap.as_str())]).await;
+
+        let error = started_context(endpoint(port), "qwen3-5-4b")
+            .await
+            .expect_err("no context listed");
+
+        assert!(matches!(error, StartedContextReadError::Unavailable(_)));
+        assert_eq!(
+            format!("{:#}", anyhow::Error::new(error)),
+            "engine started context is unavailable: oMLX /v1/models lists no context for the served model"
+        );
+    }
+
+    #[tokio::test]
     async fn unexpected_health_body_is_retried() {
         let port = serve([(200, r#"{"ok": true}"#)]).await;
 
@@ -210,13 +282,21 @@ mod tests {
 
     /// Serves one response per connection, in order: `/health` first, then `/v1/models`.
     async fn serve<const N: usize>(responses: [(u16, &str); N]) -> u16 {
+        serve_on(["/health", "/v1/models"], responses).await
+    }
+
+    /// Serves one response per connection, in order, each expected at its path in `paths`.
+    async fn serve_on<const P: usize, const N: usize>(
+        paths: [&'static str; P],
+        responses: [(u16, &str); N],
+    ) -> u16 {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
             .expect("loopback listener");
         let port = listener.local_addr().expect("listener address").port();
         let responses = responses
             .into_iter()
-            .zip(["/health", "/v1/models"])
+            .zip(paths)
             .map(|((status, body), path)| {
                 (
                     path,
