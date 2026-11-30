@@ -87,6 +87,9 @@ export type ModelDeployStep = (typeof MODEL_DEPLOY_STEPS)[number];
 /** A field the operator can change: a named field or an engine parameter ID. */
 export type ModelDeployField = string;
 
+// The `dotc model deploy` wizard asks these steps too (`Step` in
+// `backend/cli/src/model/wizard/mod.rs`, with its deliberate terminal differences); a change to
+// them updates it, as `frontend/AGENTS.md` ("Behavior") says.
 /**
  * Every step in flow order. Capabilities shows only when the profile has a basic option to ask, and
  * Performance & memory and Command only in advanced mode.

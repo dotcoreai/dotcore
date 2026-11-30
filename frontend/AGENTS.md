@@ -144,7 +144,8 @@ frontend/src/
 - The model deploy dialog has a terminal twin, the `dotc model deploy` wizard
   (`backend/cli/src/model/wizard/`), which asks the same steps in the same order with the same
   fields and labels. A change to the dialog's steps, their order, field placement or labels updates
-  the wizard in the same change, or records in the change why not.
+  the wizard in the same change, or records in the change why not. The wizard's deliberate terminal
+  differences are listed above its `Step` enum.
 - Show loading feedback through `useDelayedLoading` (`src/hooks/use-delayed-loading.ts`), so a fast
   read never flashes a loading state. While a refresh is pending, keep the last value on screen and
   switch to the loading look only when the hook says so; never draw from the raw pending flag.
