@@ -130,6 +130,7 @@ configurations:
     # Each minimum is the profile's default estimate on that class.
     hardwareSupport:
       - hardwareClassId: "nvidia-unified"
+        evidence: { level: FITTED, engineReleaseId: "vllm-v0-34-0" }
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "37093713408"
           minimumSystemMemoryBytes: "64000000000"
@@ -138,6 +139,7 @@ configurations:
         bindingSizing:
           - bindingId: "nvfp4"
       - hardwareClassId: "nvidia-dedicated"
+        evidence: { level: FITTED, engineReleaseId: "vllm-v0-34-0" }
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "33403774464"
           minimumSystemMemoryBytes: "64000000000"

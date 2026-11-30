@@ -139,6 +139,7 @@ configurations:
             ${expert-host-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "nvidia-gb202"
+        evidence: { level: FITTED }
         # The device minimum fits the default cap and context. The system minimum holds IQ3_S's
         # default expert host memory with the rest of the process beside it.
         hardwareRequirements:
@@ -214,6 +215,7 @@ configurations:
     hardwareSupport:
       # The GPU shares the host memory, so the cap holds every expert.
       - hardwareClassId: "nvidia-gb10"
+        evidence: { level: ROUGH }
         # Estimated: copies the RTX 5090's measured value.
         parameters:
           workBytesPerToken: 1952
@@ -274,6 +276,7 @@ configurations:
             ${expert-host-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "nvidia-gb202"
+        evidence: { level: ROUGH }
         # The device minimum takes the RTX PRO 6000 and leaves out the RTX 5090. The system
         # minimum is the split GGUFs'.
         hardwareRequirements:
@@ -342,6 +345,7 @@ configurations:
             ${marginBytes}
     hardwareSupport:
       - hardwareClassId: "nvidia-gb10"
+        evidence: { level: ROUGH }
         # Estimated: copies the RTX 5090's measured value.
         parameters:
           workBytesPerToken: 1952

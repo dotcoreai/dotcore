@@ -48,12 +48,12 @@ configurations:
     # with the micro-batch, which equals the total context. The engine process also holds host memory
     # outside the accelerator: the token embedding table and host-side batch buffers, which grow with
     # the micro-batch too.
-    # Each class was measured at total contexts 1024, 4096, 8192 and 16384 on llama.cpp b11723, under
-    # repeated decision requests after one prompt of about 95% of the total context, which commits the
-    # whole micro-batch buffer. Memory grows slightly faster than linearly over that range; the linear
-    # least-squares fit stays within 137 MiB of every measurement, and marginBytes covers the largest
-    # under-prediction. The configuration's maximum context bounds the total context, so the fit is
-    # never used past its measured range.
+    # The unified and Apple classes were measured at total contexts 1024, 4096, 8192 and 16384 on
+    # llama.cpp b11723, under repeated decision requests after one prompt of about 95% of the total
+    # context, which commits the whole micro-batch buffer. Memory grows slightly faster than
+    # linearly over that range; the linear least-squares fit stays within 137 MiB of every
+    # measurement, and marginBytes covers the largest under-prediction. The configuration's maximum
+    # context bounds the total context, so the fit is never used past its measured range.
     sizing:
       classParameters: ["hostOutsideAccelerator", "baseOffsetBytes"]
       bindingParameters:
@@ -86,6 +86,7 @@ configurations:
             ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "nvidia-unified"
+        evidence: { level: FITTED, engineReleaseId: "llama-cpp-linux-2026-10-19" }
         # Accelerator memory is the NVML allocation inside the shared pool; the process's resident
         # host memory comes from the same pool on top of it.
         parameters:
@@ -109,6 +110,7 @@ configurations:
               hostBytesPerContextToken: 137407
               marginBytes: 134217728
       - hardwareClassId: "nvidia-dedicated"
+        evidence: { level: ROUGH, engineReleaseId: "llama-cpp-linux-2026-10-19" }
         parameters:
           hostOutsideAccelerator: 1
           # Derived, not measured: 400 MiB, since the GB10 base terms read about 384 MiB low
@@ -134,6 +136,7 @@ configurations:
               hostBytesPerContextToken: 137407
               marginBytes: 134217728
       - hardwareClassId: "apple"
+        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-10-19" }
         # Apple Silicon is always unified memory, and the process's physical footprint counts its
         # Metal buffers and host memory together.
         parameters:

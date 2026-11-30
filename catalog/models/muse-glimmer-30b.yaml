@@ -102,6 +102,7 @@ configurations:
             ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "nvidia-unified"
+        evidence: { level: FITTED }
         # The prompt cache shares the unified pool with the model.
         parameters:
           promptCacheOnAccelerator: 1
@@ -124,6 +125,7 @@ configurations:
               accelBytesPerContextToken: 15483
               marginBytes: 114294784
       - hardwareClassId: "nvidia-dedicated"
+        evidence: { level: ROUGH }
         # The prompt cache stays in host memory, outside the GPU's own memory.
         parameters:
           promptCacheOnAccelerator: 0
@@ -149,6 +151,7 @@ configurations:
               accelBytesPerContextToken: 15483
               marginBytes: 114294784
       - hardwareClassId: "apple"
+        evidence: { level: ROUGH }
         # Apple Silicon is always unified memory.
         parameters:
           promptCacheOnAccelerator: 1

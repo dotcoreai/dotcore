@@ -304,6 +304,7 @@ configurations:
       # the 1% the placement keeps free, so 24 GB GPUs such as the RTX 4090 qualify with a short context and
       # the drafter off. With the drafter on, the same estimate needs about 26.7 GB.
       - hardwareClassId: "nvidia"
+        evidence: { level: FITTED, engineReleaseId: "vllm-inkling-2-mini" }
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "25500000000"
           minimumSystemMemoryBytes: "64000000000"
@@ -494,6 +495,7 @@ configurations:
             ${marginBytes}
     hardwareSupport:
       - hardwareClassId: "nvidia-gb202"
+        evidence: { level: FITTED, engineReleaseId: "strata-0-2-21" }
         # The smallest profile at its defaults, sq-10 at one request of 32,768 tokens with DFlash 2 on,
         # estimates 20.17 GB with its allowance; the minimum adds the 1% the placement keeps free.
         hardwareRequirements:
@@ -651,6 +653,7 @@ configurations:
             ${marginBytes}
     hardwareSupport:
       - hardwareClassId: "nvidia-gb10"
+        evidence: { level: FITTED, engineReleaseId: "strata-0-2-23" }
         bindingSizing:
           # weightBytes: the model file plus CUDA context and engine buffers, fitted per binding to the peak of one
           # request with the drafter on. sq-10 and sq-20 (the v2 file) filled 1,040,384 tokens; sq-15 filled 253,952
@@ -792,6 +795,7 @@ configurations:
             ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "apple"
+        evidence: { level: ROUGH }
         # The default 4 x 32k context estimates about 34.9 GB with the oQ3e weights and 39.7 GB with
         # the 4-bit weights.
         hardwareRequirements:

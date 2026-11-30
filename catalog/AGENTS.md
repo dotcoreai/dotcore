@@ -20,6 +20,18 @@ skill to bump an engine. [`engines/AGENTS.md`](../engines/AGENTS.md) says where 
   hardware class), list them all in one profile's `configurationIds` instead of a profile per host.
   The [catalog spec](../docs/specs/catalog.md#validating-a-catalog) says what they must share.
 
+## Sizing
+
+- Every sized hardware class or binding carries an `evidence` mark; the
+  [catalog spec](../docs/specs/catalog.md#sizing) says what it covers. Give the level its source
+  supports: `FITTED` when the base and the default launch's context slope were measured on that
+  class, `VALIDATED` only for a recorded check at the current release, `ROUGH` otherwise (copied
+  from another class, derived, a single operating point, or unclear).
+- Name `engineReleaseId` only when the measuring build is or was a catalog release, the oldest when
+  terms come from several. Otherwise leave it out; never default it to the current release.
+- An engine bump never edits a mark: it records where the sizing was established, so a bump's
+  search and replace of the old release id leaves marks alone.
+
 ## Parameters
 
 - Every parameter bound (length bounds, ranges, accepted values) comes from the app, engine or

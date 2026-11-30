@@ -91,6 +91,7 @@ configurations:
             ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "nvidia-unified"
+        evidence: { level: FITTED }
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "10000000000"
           minimumSystemMemoryBytes: "32000000000"
@@ -106,6 +107,7 @@ configurations:
               accelBytesPerContextToken: 17370
               marginBytes: 40894464
       - hardwareClassId: "nvidia-dedicated"
+        evidence: { level: ROUGH }
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "10000000000"
           minimumSystemMemoryBytes: "32000000000"
@@ -124,6 +126,7 @@ configurations:
               accelBytesPerContextToken: 17370
               marginBytes: 40894464
       - hardwareClassId: "apple"
+        evidence: { level: ROUGH }
         # Apple Silicon is always unified memory.
         parameters:
           promptCacheOnAccelerator: 1
