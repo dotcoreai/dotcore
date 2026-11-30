@@ -45,13 +45,7 @@ Another asks for the address other machines reach this one at, usually its addre
 
 ## Add this machine to a site
 
-To add a new machine to a site that already runs, start from the manager: **Machines**, then **Add machine** in the console, or `dotc node add`. It shows a command with a join token for the new machine:
-
-```sh
-curl -fsSL https://dotcore.ai/install.sh | sh -s -- --join <token>
-```
-
-It installs Dotcore, joins the site once you approve the machine on the manager, then starts Dotcore. Keep the console's dialog or `dotc node add` open until the machine joins. The token expires after a few minutes, which a first install can outlast; if it does, get a new command and run its `dotc node join` form on the machine. See [adding machines](usage.md#add-more-machines).
+To add this machine to a site that already runs, don't install it on its own: start from **Add machine** on that site ([adding machines](usage.md#add-more-machines)), which gives the command to run here.
 
 ## Security
 

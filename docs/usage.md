@@ -43,13 +43,13 @@ Apps such as Open WebUI and ComfyUI run next to your models. Deploy them from **
 
 A site can span several machines that reach each other directly. The first one is the manager, and the others join it as nodes.
 
-- To add a machine, use **Add machine** in the console, or run `dotc node add` against the running manager. It shows a command to run on the new machine: the installer with a join token for a machine without Dotcore ([install guide](install.md#add-this-machine-to-a-site)), or `dotc node join` for one that has it. Then it shows the machine for your approval. Check that the key fingerprint and pattern match what the new machine printed before you approve. The manager keeps running.
-- Once it joins, the new machine starts Dotcore by itself. If you skip that, start it later with `dotcore`.
-- The new machine reaches the manager at its private port, and the manager connects back to the new machine at its host and private port. Set up any NAT or firewall forwarding for those ports first, or the join fails.
+- To add a machine, use **Add machine** in the console, or `dotc node add`, and follow its steps.
+- The machines connect to each other on their private port, so open it in any NAT or firewall first.
 - When you deploy a model or an app, you pick the machine that runs it.
-- To remove a machine, first remove its deployments, then remove the machine from the console or with `dotc node remove`. The manager keeps running, and the removed machine stops Dotcore by itself. Run `dotc node leave` on it to clean it up. A machine that is off can be removed with its deployments forgotten; they may still run on it until you clean it.
+- To remove a machine, use the console or `dotc node remove`, then run `dotc node leave` on it to clean it up.
 
 ## Free disk space
 
-- `dotc gc` removes engine and app images that no deployment needs anymore, and caches and app data shared across deployments that nothing has used for a week (`--unused-days` changes that). It asks before removing anything.
-- Nix garbage collection (`nix-store --gc`) reclaims models and engines that no deployment uses.
+- `dotc gc` removes engine and app images, caches and shared app data that nothing uses anymore.
+- `nix-collect-garbage` frees the engines and images no deployment uses.
+- Downloaded model weights stay in `~/.cache/dotcore` until you delete them.

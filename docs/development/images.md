@@ -2,22 +2,22 @@
 
 Every Docker image the catalog uses is built by Nix. Each one has a folder under `apps/` or `engines/` with a `docker-image.nix` and a `Justfile`. The folder's README says what to know when using it, and its `AGENTS.md` how to update and test the image. The `add-app` skill in `.agents/skills/` says how to add one.
 
-`just --list apps::<name>` or `just --list engines::<name>` shows an image's recipes. The common ones:
+Each image is a `just` module, such as `apps::open-webui`; `just --list apps` and `just --list engines` show their names, and `just --list <module>` an image's recipes. The common ones, written for an `<image>` module:
 
-- `just image-load` loads the image into Docker.
-- `just image-info` shows what it is pinned to.
-- `just image-lock <repository>:<tag>` moves an upstream image to a new tag.
-- `just image-store` stores a Dockerfile image for other machines to copy. See [Dockerfile images](#dockerfile-images).
+- `just <image>::image-load` loads the image into Docker.
+- `just <image>::image-info` shows what it is pinned to.
+- `just <image>::image-lock <repository>:<tag>` moves an upstream image to a new tag.
+- `just <image>::image-store` stores a Dockerfile image for other machines to copy. See [Dockerfile images](#dockerfile-images).
 
 ## Upstream images
 
-An upstream image is pinned in `docker-image.lock.json`, per platform. Change it only with `just image-lock`, never by hand.
+An upstream image is pinned in `docker-image.lock.json`, per platform. Change it only with `image-lock`, never by hand.
 
 ## Dockerfile images
 
-A Dockerfile image is built from a pinned source. `just image-store` builds it with Docker on this machine, saves it into the Nix store, and records its hash for this platform in `docker-image.stored.json`. Other machines then get that copy from a binary cache instead of building it.
+A Dockerfile image is built from a pinned source. `image-store` builds it with Docker on this machine, saves it into the Nix store, and records its hash for this platform in `docker-image.stored.json`. Other machines then get that copy from a binary cache instead of building it.
 
-- After changing a Dockerfile image's inputs, run `just image-store` on an x86_64 Linux machine and on an arm64 one (a Mac works), and commit both records. A [remote host](remote-hosts.md) can run it for you.
+- After changing a Dockerfile image's inputs, run `image-store` on an x86_64 Linux machine and on an arm64 one (a Mac works), and commit both records. A [remote host](remote-hosts.md) can run it for you.
 - Until then, `just check` fails and loads fall back to a local build.
 - Local builds can take long, such as ninfer's CUDA build, and give each machine different bytes.
 
@@ -42,17 +42,15 @@ A site or development catalog may point a Nix artifact at a locked revision of a
 ## Disk use
 
 - A stored image takes space twice, in the Nix store and in Docker. CUDA images take 10 to 20 GB each.
-- `just image-store` keeps its stored image from garbage collection until `just dev::clean` runs in that checkout or the checkout is removed, a remote host's workspace included. A new `image-store` of the same image in the same checkout replaces the previous one.
+- `image-store` keeps its stored image from garbage collection until `just dev::clean` runs in that checkout or the checkout is removed, a remote host's workspace included. A new `image-store` of the same image in the same checkout replaces the previous one.
 - Once a stored image is gone, a load builds it again locally, which can take an hour for CUDA images. Run `image-store` from a checkout you keep to keep it longer.
 
-To reclaim disk:
+To reclaim disk, start with [Free disk space](../usage.md#free-disk-space). In development, also know that:
 
-1. `dotc gc` removes Docker image names nothing uses anymore. An image you loaded by hand with `just image-load` counts as unused.
-2. `docker buildx prune` clears Docker's build cache.
-3. Nix garbage collection (`nix-collect-garbage`) frees the stored images nothing keeps anymore.
+- `dotc gc` counts an image you loaded by hand with `image-load` as unused.
+- `docker buildx prune` clears Docker's build cache.
 
 ## Troubleshooting
 
-- If a load says the image doesn't match its platform or identity, remove it with `docker image rm <reference>`, using the reference from `just image-info`, then load again.
-- If a new `docker-image.nix` or lock file is ignored, run any `jj` command so it gets tracked.
+- If a load says the image doesn't match its platform or identity, remove it with `docker image rm <reference>`, using the reference from `image-info`, then load again.
 - If a load can't reach Docker, check `DOCKER_HOST` and `docker context ls`.
