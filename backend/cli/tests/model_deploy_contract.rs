@@ -22,7 +22,7 @@ use dotcore_proto::dotcore::{
         HiddenDeploymentExposure, LaunchRejection, LaunchRejectionReason,
         ListModelProfileCompatibilityRequest, ListModelProfileCompatibilityResponse,
         LocalModelDeploymentConfiguration, ModelCompatibilityStatus, ModelDeploymentExposure,
-        ModelProfileCompatibility, PreviewLocalModelDeploymentRequest,
+        ModelDeploymentStatus, ModelProfileCompatibility, PreviewLocalModelDeploymentRequest,
         PreviewLocalModelDeploymentResponse, ResolvedLocalModelDeploymentSnapshot,
         ResolvedModelOption, StartingTotalContextSource, TargetCompatibility,
         create_model_deployment_request, model_deployment_exposure,
@@ -37,6 +37,7 @@ use support::{
     command::{dotc_at, isolated_dotc},
     fake_manager::{FakeManager, FakeState, MODEL_TARGET_ID, NODE_ID, Rpc, Scripted},
     pty::{Session, Step, run_in_pty},
+    simulated_manager::{self, SimulatedManager},
     yaml_documents,
 };
 
@@ -315,6 +316,65 @@ fn deploy_with_yes_deploys_the_starting_values_with_overrides() {
             Some("qwen3-8-27b"),
             "Qwen 3.8 27B",
         )]
+    );
+}
+
+#[test]
+fn deploy_with_yes_starts_the_model_on_a_simulated_site() {
+    let manager = SimulatedManager::start();
+    let address = manager.address().to_string();
+    // The site's identity allocator makes the first deployment ID deterministic.
+    let id = "fixture-model-ysw2p";
+
+    let deployed = dotc_at(
+        "model",
+        &address,
+        &["deploy", "fixture", "--yes", "--set", "parallel-requests=2"],
+    )
+    .output()
+    .expect("run dotc model deploy");
+
+    assert_eq!(text(&deployed.stderr), "");
+    assert_eq!(deployed.status.code(), Some(0));
+    assert_eq!(
+        text(&deployed.stdout),
+        format!("✔ Deploying fixture model ({id})\n")
+    );
+    manager.wait_for_model(id, "a Ready state", |deployment| {
+        deployment
+            .and_then(|deployment| deployment.state.as_ref())
+            .is_some_and(|state| state.status == ModelDeploymentStatus::Ready as i32)
+    });
+
+    let shown = dotc_at("model", &address, &["show", id])
+        .output()
+        .expect("run dotc model show");
+
+    assert_eq!(text(&shown.stderr), "");
+    assert_eq!(shown.status.code(), Some(0));
+    assert_eq!(
+        text(&shown.stdout),
+        format!(
+            "Model deployment fixture model
+  name       fixture model
+  id         {id}
+  state      Ready
+  desired    Present
+  node       {node}
+  target     {target}
+  target id  {target}
+  model      fixture model
+  profile    fixture-profile
+  engine     fixture-engine
+
+Parameters
+  Total context        16384 tokens
+  Context per request  8192 tokens
+  Parallel requests    2 requests
+",
+            node = simulated_manager::NODE_NAME,
+            target = simulated_manager::MODEL_TARGET_ID,
+        )
     );
 }
 

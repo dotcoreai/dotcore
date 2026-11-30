@@ -1,14 +1,15 @@
 //! A real site manager started with `dotc server start` on a disposable one-node site whose
-//! application execution target uses the simulated runtime, so `dotc application` contract tests
-//! can manage real application deployments without Docker or a GPU.
+//! application and model execution targets use the simulated runtime, so `dotc` contract tests can
+//! manage real deployments without Docker or a GPU.
 //!
-//! The site carries one synthetic catalog application. A test creates deployments of it through
-//! the management API, runs `dotc` against the printed management address, and reads the manager's
-//! view back to check every transition. The server is stopped and the site removed when dropped.
+//! The site carries one synthetic catalog application and the simulated-site fixture model, run on
+//! the fixture's declared machine. A test creates deployments through the management API or `dotc`,
+//! runs `dotc` against the printed management address, and reads the manager's view back to check
+//! every transition. The server is stopped and the site removed when dropped.
 
 use std::{
     net::SocketAddr,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicUsize, Ordering},
     thread,
     time::{Duration, Instant},
@@ -21,7 +22,13 @@ use dotcore_proto::dotcore::{
         application_deployment_service_client::ApplicationDeploymentServiceClient,
     },
     deployment::v1::ExactPlacement,
+    model::v1::{
+        ListModelDeploymentsRequest, ModelDeployment,
+        model_deployment_service_client::ModelDeploymentServiceClient,
+    },
 };
+
+use dotcore::testing::Timing;
 
 use super::manager_server::{ManagerServer, dotc_with_certificates};
 
@@ -34,6 +41,9 @@ pub const APPLICATION_TARGET_ID: &str = "cli-app-target";
 /// Display name of the synthetic catalog application.
 pub const APPLICATION_NAME: &str = "Round trip fixture";
 
+/// Execution target that model deployments are placed on.
+pub const MODEL_TARGET_ID: &str = "cli-model-target";
+
 /// How long an expected deployment state may take to appear before the test fails.
 const STATE_DEADLINE: Duration = Duration::from_secs(30);
 
@@ -44,7 +54,18 @@ const SITE_ID: &str = "cli-app-site";
 const NODE_ID: &str = "cli-app-node";
 const APPLICATION_ID: &str = "round-trip-fixture";
 
-/// A running site manager, stopped and removed when dropped.
+/// The simulated-site fixture: its declared machine and its catalog model, engine and hardware
+/// class.
+const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/simulated-site");
+const FIXTURE_NODE_ID: &str = "fixture-node";
+const FIXTURE_CATALOG_FILES: [&str; 3] = [
+    "models/fixture-model.yaml",
+    "engines/fixture.yaml",
+    "hardware-classes/fixture-nvidia.yaml",
+];
+const FIXTURE_GPU_ID: &str = "GPU-00000000-0000-0000-0000-000000005090";
+
+/// A running site manager on the test timing policy, stopped and removed when dropped.
 pub struct SimulatedManager {
     root: PathBuf,
     server: Option<ManagerServer>,
@@ -55,7 +76,11 @@ impl SimulatedManager {
     /// Initializes a fresh site and starts its manager on free loopback ports.
     pub fn start() -> Self {
         let root = initialize_site();
-        let server = ManagerServer::start(&root, SocketAddr::from(([127, 0, 0, 1], 0)));
+        let server = ManagerServer::start(
+            &root,
+            SocketAddr::from(([127, 0, 0, 1], 0)),
+            &Timing::test(),
+        );
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -118,16 +143,58 @@ impl SimulatedManager {
         })
     }
 
-    /// Reads deployment `id` until `expected` holds for the manager's view, and returns that view.
+    /// Reads application deployment `id` until `expected` holds for the manager's view, and
+    /// returns that view.
     pub fn wait_for(
         &self,
         id: &str,
         description: &str,
         expected: impl Fn(Option<&ApplicationDeployment>) -> bool,
     ) -> Option<ApplicationDeployment> {
+        self.wait_until(id, description, || self.application(id), expected)
+    }
+
+    /// Returns the manager's current view of model deployment `id`, or `None` once it is gone.
+    pub fn model(&self, id: &str) -> Option<ModelDeployment> {
+        self.runtime.block_on(async {
+            ModelDeploymentServiceClient::connect(format!("http://{}", self.address()))
+                .await
+                .expect("manager model API connection")
+                .list_model_deployments(ListModelDeploymentsRequest {})
+                .await
+                .unwrap_or_else(|status| {
+                    panic!("{}", self.failure(&format!("list rejected: {status:?}")))
+                })
+                .into_inner()
+                .deployments
+                .into_iter()
+                .find(|deployment| deployment.model_deployment_id == id)
+        })
+    }
+
+    /// Reads model deployment `id` until `expected` holds for the manager's view, and returns
+    /// that view.
+    pub fn wait_for_model(
+        &self,
+        id: &str,
+        description: &str,
+        expected: impl Fn(Option<&ModelDeployment>) -> bool,
+    ) -> Option<ModelDeployment> {
+        self.wait_until(id, description, || self.model(id), expected)
+    }
+
+    /// Reads a deployment with `read` until `expected` holds, failing after the state deadline
+    /// with the last view and the server's diagnostics.
+    fn wait_until<T: std::fmt::Debug>(
+        &self,
+        id: &str,
+        description: &str,
+        read: impl Fn() -> Option<T>,
+        expected: impl Fn(Option<&T>) -> bool,
+    ) -> Option<T> {
         let deadline = Instant::now() + STATE_DEADLINE;
         loop {
-            let deployment = self.application(id);
+            let deployment = read();
             if expected(deployment.as_ref()) {
                 return deployment;
             }
@@ -167,8 +234,9 @@ impl Drop for SimulatedManager {
     }
 }
 
-/// Creates the site with `dotc site init`, then replaces its declarations with one node, one
-/// simulated application target, and the synthetic catalog application.
+/// Creates the site with `dotc site init`, then replaces its declarations with one node on the
+/// fixture's declared machine, one simulated application target and one simulated model target,
+/// and the synthetic catalog application and fixture model.
 fn initialize_site() -> PathBuf {
     let root = super::canonical_temp_dir().join(format!(
         "dotc-simulated-manager-{}-{}",
@@ -206,11 +274,23 @@ fn initialize_site() -> PathBuf {
     std::fs::write(
         site.join("site.yaml"),
         format!(
-            "siteId: {SITE_ID}\nnodes:\n- nodeId: {NODE_ID}\n  host: 127.0.0.2\n  displayName: {NODE_NAME}\n  siteManager: {{}}\nexecutionTargets:\n- executionTargetId: {APPLICATION_TARGET_ID}\n  siteNodeId: {NODE_ID}\n  displayName: {APPLICATION_TARGET_ID}\n  platform: {{ operatingSystem: linux, architecture: amd64 }}\n  applicationRuntime: {{ simulatedRuntime: {{}} }}\nmodelDeployments: []\ndeploymentIdentityAllocator:\n  suffixKey: 6c1a9f0e2b7d4c13\n  nextSequence: '1'\ninferenceRoutes: []\napplicationDeployments: []\n"
+            "siteId: {SITE_ID}\nnodes:\n- nodeId: {NODE_ID}\n  host: 127.0.0.2\n  displayName: {NODE_NAME}\n  siteManager: {{}}\nexecutionTargets:\n- executionTargetId: {APPLICATION_TARGET_ID}\n  siteNodeId: {NODE_ID}\n  displayName: {APPLICATION_TARGET_ID}\n  platform: {{ operatingSystem: linux, architecture: amd64 }}\n  applicationRuntime: {{ simulatedRuntime: {{}} }}\n- executionTargetId: {MODEL_TARGET_ID}\n  siteNodeId: {NODE_ID}\n  displayName: {MODEL_TARGET_ID}\n  platform: {{ operatingSystem: linux, architecture: amd64 }}\n  acceleratorDeviceIds: [{FIXTURE_GPU_ID}]\n  modelRuntime: {{ simulatedRuntime: {{ defaultScenario: {{ readyDelayMillis: '0', stopDelayMillis: '0' }} }} }}\nmodelDeployments: []\ndeploymentIdentityAllocator:\n  suffixKey: 6c1a9f0e2b7d4c13\n  nextSequence: '1'\ninferenceRoutes: []\napplicationDeployments: []\n"
         ),
     )
     .expect("desired site");
-    std::fs::write(site.join("node.yaml"), format!("nodeId: {NODE_ID}\n")).expect("node file");
+    let fixture = Path::new(FIXTURE);
+    let node = std::fs::read_to_string(fixture.join("node.yaml")).expect("fixture node");
+    std::fs::write(
+        site.join("node.yaml"),
+        node.replace(FIXTURE_NODE_ID, NODE_ID),
+    )
+    .expect("node file");
+    for file in FIXTURE_CATALOG_FILES {
+        let destination = root.join("master-catalog").join(file);
+        std::fs::create_dir_all(destination.parent().expect("catalog folder"))
+            .expect("Catalog directory");
+        std::fs::copy(fixture.join("catalog").join(file), destination).expect("Catalog fixture");
+    }
     std::fs::create_dir_all(root.join("master-catalog/applications")).expect("Catalog directory");
     std::fs::write(
         root.join("master-catalog/applications/round-trip-fixture.yaml"),
