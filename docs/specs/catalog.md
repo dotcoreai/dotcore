@@ -1,10 +1,10 @@
 # Catalog
 
-The catalog holds the immutable declarations Dotcore can deploy: models, apps, engine releases,
-hardware classes, upstream model templates and model recommendations. The artifact manager owns the
-declarations and their lifecycle. Each engine release declares its context behavior, which the
-artifact manager validates and resolution, launch checks and the capacity component read. Engine
-adapters own what engine-specific payloads mean.
+The catalog holds the immutable declarations Dotcore can deploy: models, apps, engine releases and
+the engine lines that group them, hardware classes, upstream model templates and model
+recommendations. The artifact manager owns the declarations and their lifecycle. Each engine release
+declares its context behavior, which the artifact manager validates and resolution, launch checks
+and the capacity component read. Engine adapters own what engine-specific payloads mean.
 
 Code: `backend/catalog/` (declarations, validation, sizing), `catalog/` (the master catalog).
 
@@ -60,9 +60,10 @@ flowchart TB
 flowchart LR
   M["Model"] --> C["Model-local engine configuration"]
   C --> P["Model profiles"]
-  C --> A["Approved engine artifacts"]
+  C --> L["Engine line"]
   C --> HS["Hardware support and sizing"]
-  A --> ER["Engine release"]
+  L --> ER["Engine release"]
+  ER --> A["Engine artifacts"]
   HS --> HC["Hardware class"]
   REC["Model recommendation"] --> P & HC
   APP["App"] --> G["App graph"]
@@ -71,6 +72,10 @@ flowchart LR
 - A model has one model-local engine configuration per engine it runs on: its launch recipe there.
 - An engine release declares one version of an engine, the parameters it exposes and its context
   behavior. Engine artifacts are its runnable builds.
+- An engine line groups the releases of one engine that configurations run, each with its role. A
+  configuration names a line and runs its default, or a release of the line it pins.
+- A configuration runs whichever artifact of its resolved release matches the target; a build
+  limited to some hardware says so in its artifact selectors.
 - A hardware class names a kind of hardware. Hardware support holds a configuration's memory
   minimums and sizing constants for one class.
 - An app declares a graph of services and requirements.
@@ -93,21 +98,28 @@ option effects itself.
 
 - Option kinds may fix engine-neutral parameter shapes and constraints across options. Engine
   adapters own their effects.
-- Selectors that overlap without strict nesting are rejected, among one configuration's approved
-  engine artifacts and among its supported hardware classes, and among the supported hardware
+- Selectors that overlap without strict nesting are rejected, among one engine release's artifacts
+  and among one configuration's supported hardware classes, and among the supported hardware
   classes of all the configurations one profile names, which never share a class.
-- The configurations one profile names share their engine release, request kinds, input
-  modalities, maximum context, execution capabilities, and option schemas and defaults; only how
-  the engine realizes an option may differ. The profile's defaults over each configuration's
+- The configurations one profile names share their engine line and pinned release, request kinds,
+  input modalities, maximum context, execution capabilities, and option schemas and defaults; only
+  how the engine realizes an option may differ. The profile's defaults over each configuration's
   engine defaults must be identical, so a configuration may exclude only parameters that neither
   carries a default. The profile's default binding exists in every one, and a binding they share
   names the same artifacts.
-- Engine releases that share a parameter schema identity must declare identical parameter
-  definitions and context behavior.
+- Each engine release belongs to exactly one engine line. The releases of a line share their engine
+  and the type, unit and memory pool of each parameter they share; they may differ in bounds,
+  defaults, descriptions, groups, context behavior and added parameters. A retired name has no
+  release.
+- A configuration is checked against every release it can run without an override: its line's
+  default and candidate, and its own pin. Each of them has an artifact for every hardware class it
+  supports. A profile value or an exclusion naming a parameter only some of them declare applies
+  where it is declared.
+- A pinned release is pinned by a configuration, and a configuration pins only a pinned release of
+  its line. A same-sizing pair names two releases of the line; a configuration pinned to the release
+  it shares sizing with is among its exceptions.
 - Every engine release declares its context behavior. A host cache it names must be one of its
   host-memory integer parameters, and a configuration may not exclude that parameter.
-- A configuration may not approve artifacts from releases of different engines or different
-  parameter schemas.
 - A configuration may exclude release parameters, never a shared engine parameter. Its profiles and
   sizing may name only the parameters it keeps. Exclusions apply before the other checks; engine
   adapters decide which exclusions an engine path requires.
@@ -142,8 +154,9 @@ option effects itself.
 
 ### Model-local engine configuration
 
-- Names its approved engine artifacts, the inference request kinds it serves, its sizing and its
-  hardware support.
+- Names its engine line, and a pinned release of that line when it can't run the default, the
+  inference request kinds it serves, its sizing and its hardware support. A pin carries the
+  condition for removing it.
 - May exclude release parameters its launch recipe can't use. Profiles, sizing, previews and
   deployments see only the rest: the configuration's engine parameters.
 - Engine-specific configuration, and the resolved engine state of deployments, stay typed,
@@ -178,8 +191,8 @@ one model.
   newcomers; the description holds the detail. A switched group takes its switch parameter's.
 - Defines every engine parameter and its shape. A configuration only narrows that set, never adds
   or redefines a parameter; a profile presets values and visibility.
-- Declares its context behavior, under its parameter schema identity, so deployment snapshots keep
-  it. The pool is either:
+- Declares its context behavior; a deployment snapshot keeps the release's schema, context behavior
+  included. The pool is either:
   - shared by requests: it says what a total context above the derived total does (keeps prompt
     prefixes or goes unused), what a full pool does (active requests fail, requests are
     recomputed, or requests swap to host memory), and optionally the host cache parameter that
@@ -196,6 +209,15 @@ one model.
   on it. Where a configuration gives it, a memory parameter's declared estimate never decreases as
   its value grows. Apps may not declare a memory pool.
 
+### Engine line
+
+- Names the releases of one engine and their roles: one default, at most one candidate under
+  evaluation that nothing runs by default, the releases configurations pin, and retired names whose
+  release is gone, kept so older sizing marks still resolve.
+- May say that two of its releases hold memory the same way, except for named configurations.
+- A bump adds a release as the candidate, then promotes it to the default. A parameter that changes
+  type, unit or meaning starts a new line.
+
 ### Hardware class
 
 - Its selector matches a target's concrete platform and observed facts. Resolution chooses among the
@@ -211,8 +233,8 @@ one model.
   all its bindings and a binding's own mark overrides it. Constants no mark covers are rejected.
 - A mark states how well the sizing is established: rough (copied, derived or unclear), fitted
   (measured on that class) or validated (checked at its engine release). It may name the engine
-  release the sizing was established on, a release the catalog no longer holds included; a release
-  the catalog holds must be a release of the configuration's engine. Marks stay private with the constants.
+  release the sizing was established on: a name of the configuration's engine line, retired names
+  included. Marks stay private with the constants.
 - A binding with no mark is not sized. Its configuration still deploys, and it is never recommended
   ([recommendations](recommendations.md)). Sizing is added later as evidence arrives.
 - Sizing produces estimates only. The capacity component turns them into demands and verdicts

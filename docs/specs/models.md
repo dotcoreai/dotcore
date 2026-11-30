@@ -72,10 +72,11 @@ flowchart TB
 The controller resolves a create request against the catalog and the target's observed facts, then
 keeps the result as the deployment's snapshot.
 
+- Each configuration runs the release its engine line resolves: its pin, else the line's default.
 - It picks one of the profile's configurations for the target. The candidates hold the requested
-  binding and have an engine artifact matching the target's platform, of a kind its runtime
-  binding can realize. Among them, the one supporting the most specific matching hardware class
-  wins. With no candidate, the failure says which configurations lack the binding and why the
+  binding and have an engine artifact of their release matching the target's platform, of a kind
+  its runtime binding can realize. Among them, the one supporting the most specific matching
+  hardware class wins. With no candidate, the failure says which configurations lack the binding and why the
   others' artifacts don't match.
 - It selects the engine artifact and the hardware class by matching their selectors against the
   target's concrete platform and observed facts. The most specific match wins.
@@ -276,8 +277,8 @@ never redefine it.
   were derived rather than supplied.
 - The engine parameter values and the selected profile's engine parameter defaults and visibility
   overrides, so clients read every value and its origin from the deployment alone.
-- The definitions of the configuration's engine parameters, under the release's schema identity:
-  possibly a subset of that schema. Its parameter groups travel with it.
+- The definitions of the configuration's engine parameters, from the release's schema: possibly a
+  subset of it. Its parameter groups travel with it.
 - The selected target's memory architecture. Engine adapters derive launch settings from it.
   Non-blocking advisories, such as a host cache that adds no room on a unified target, come from it
   and the retained declarations. The one engine-specific input is adapter glue for what no
@@ -306,7 +307,7 @@ never redefine it.
 
 - Own model deployment intent, source-specific configuration, lifecycle, placement where it applies,
   reconciliation, readiness, status and serving eligibility.
-- Own model option resolution, compatible artifact selection from each configuration's approved set,
+- Own model option resolution, compatible artifact selection from each configuration's release,
   concrete engine state, accepted snapshots and portable launch plans.
 - Run the compatibility read, resource estimates and recommendations.
 - Project each deployment's GPU memory, as attributed by the hosting node, from that node's current
