@@ -154,7 +154,77 @@ fn if_missing_inspection_is_read_only_and_rejects_invalid_or_running_sites() {
 }
 
 #[test]
-fn clean_create_durably_creates_a_missing_parent_and_rejects_symlink_paths() {
+fn an_empty_site_folder_is_initialized_as_a_new_site() {
+    let fixture = SiteRoot::new();
+    let writer = InitialSiteInputWriter::new(SiteInputBundleValidator::for_test());
+    let request = InitialSiteRequest::new(
+        [InitialInferenceRuntime::Simulated],
+        [InitialApplicationRuntime::Simulated],
+    );
+
+    let inspected = fixture.root.join("inspected");
+    fs::create_dir(&inspected).expect("empty inspected folder");
+    assert!(matches!(
+        writer
+            .inspect_if_missing(&inspected)
+            .expect("inspect empty folder"),
+        InitialSitePresence::Missing
+    ));
+    assert_eq!(directory_entries(&inspected), Vec::<String>::new());
+
+    let initialized = fixture.root.join("initialized");
+    fs::create_dir(&initialized).expect("empty initialized folder");
+    assert!(matches!(
+        writer
+            .initialize(&initialized, &initial_site_inputs(), &request, false)
+            .expect("initialize empty folder"),
+        InitialSiteWriteOutcome::Published
+    ));
+    assert_eq!(
+        directory_entries(&initialized),
+        ["node.yaml", "site.yaml", "trust"]
+    );
+
+    let created = fixture.root.join("created");
+    fs::create_dir(&created).expect("empty created folder");
+    writer
+        .create(&created, &initial_site_inputs())
+        .expect("create in empty folder");
+    assert_eq!(
+        directory_entries(&created),
+        ["node.yaml", "site.yaml", "trust"]
+    );
+}
+
+#[test]
+fn a_site_folder_with_any_entry_is_not_treated_as_empty() {
+    let fixture = SiteRoot::new();
+    let writer = InitialSiteInputWriter::new(SiteInputBundleValidator::for_test());
+    let root = fixture.root.join("site");
+    fs::create_dir(&root).expect("site folder");
+    fs::write(root.join(".hidden"), "kept").expect("hidden entry");
+
+    assert!(matches!(
+        writer
+            .inspect_if_missing(&root)
+            .expect_err("non-empty inspection"),
+        InitialSiteWriteError::ExistingInputsInvalid(_)
+    ));
+    assert!(matches!(
+        writer
+            .create(&root, &initial_site_inputs())
+            .expect_err("non-empty creation"),
+        InitialSiteWriteError::TargetExists
+    ));
+    assert_eq!(directory_entries(&root), [".hidden"]);
+    assert_eq!(
+        fs::read_to_string(root.join(".hidden")).expect("hidden entry"),
+        "kept"
+    );
+}
+
+#[test]
+fn clean_create_creates_missing_parents_through_symlinked_ancestors_and_rejects_symlink_locks() {
     let fixture = SiteRoot::new();
     let root = fixture.root.join("missing-parent/site");
     InitialSiteInputWriter::new(SiteInputBundleValidator::for_test())
@@ -166,11 +236,34 @@ fn clean_create_durably_creates_a_missing_parent_and_rejects_symlink_paths() {
     fs::create_dir(&external).expect("external directory");
     let linked_parent = fixture.root.join("linked-parent");
     symlink(&external, &linked_parent).expect("symlink ancestor");
-    let ancestor_error = InitialSiteInputWriter::new(SiteInputBundleValidator::for_test())
+    InitialSiteInputWriter::new(SiteInputBundleValidator::for_test())
         .create(&linked_parent.join("site"), &initial_site_inputs())
-        .expect_err("symlink ancestor refusal");
-    assert!(matches!(ancestor_error, InitialSiteWriteError::Lock(_)));
-    assert!(!external.join("site").exists());
+        .expect("create through symlinked ancestor");
+    assert!(external.join("site").join(SITE_FILE).is_file());
+
+    InitialSiteInputWriter::new(SiteInputBundleValidator::for_test())
+        .create(&linked_parent.join("missing/site"), &initial_site_inputs())
+        .expect("create missing folders below a symlinked ancestor");
+    assert!(external.join("missing/site").join(SITE_FILE).is_file());
+
+    let shared_root = linked_parent.join("shared/site");
+    drop(
+        acquire_shared_site_lock(&shared_root, Duration::ZERO)
+            .expect_err("shared lock never creates a missing parent"),
+    );
+    fs::create_dir(external.join("shared")).expect("shared parent");
+    drop(
+        acquire_shared_site_lock(&shared_root, Duration::ZERO)
+            .expect("shared lock through symlinked ancestor"),
+    );
+
+    let dangling_parent = fixture.root.join("dangling-parent");
+    symlink(fixture.root.join("nowhere"), &dangling_parent).expect("dangling symlink ancestor");
+    let dangling_error = InitialSiteInputWriter::new(SiteInputBundleValidator::for_test())
+        .create(&dangling_parent.join("site"), &initial_site_inputs())
+        .expect_err("dangling symlink ancestor refusal");
+    assert!(matches!(dangling_error, InitialSiteWriteError::Lock(_)));
+    assert!(!fixture.root.join("nowhere").exists());
 
     let lock_target = fixture.root.join("lock-target");
     fs::write(&lock_target, "unchanged").expect("lock target");
