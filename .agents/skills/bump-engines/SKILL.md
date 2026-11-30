@@ -17,7 +17,7 @@ Each engine's `engines/<engine>/AGENTS.md` owns its pin, release id convention a
 
 3. Bump each engine per its `AGENTS.md`. A new pin is a new release id, and it replaces the old release, except where step 5 pins a configuration to it.
 
-4. Sweep for the old release id, version and digest; a release kept for a pin stays. Keep measurement-provenance comments in model files. A bump that changes no flag never needs backend test edits; if one does, the test asserts a committed declaration, which is a coupling bug to fix. When upstream forces an adapter change (step 2), its tests change with it.
+4. Sweep for the old release id, version and digest; a release kept for a pin stays. Keep measurement-provenance comments in model files, and never edit a sizing `evidence` mark: its release id is where the sizing was established. A bump that changes no flag never needs backend test edits; if one does, the test asserts a committed declaration, which is a coupling bug to fix. When upstream forces an adapter change (step 2), its tests change with it.
 
 5. Qualify on every platform the engine runs on (root `AGENTS.md` "Platform scope"), macOS included. Flag audits miss default-behaviour changes, which only the hardware tests and real deployments catch, so this step is required:
    * Run the hardware tests in the engine's `AGENTS.md` "Validate" on a host of each platform.

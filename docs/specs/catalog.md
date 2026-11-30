@@ -207,8 +207,14 @@ one model.
 
 - Optional. Declared per configuration, hardware class and binding. Resolution derives the engine
   parameter values the caller omitted, and advisory estimates for GPU and host memory.
-- A binding with no sizing is not sized. Its configuration still deploys, and the model is never
-  recommended ([recommendations](recommendations.md)). Sizing is added later as evidence arrives.
+- A class or binding is sized exactly when a sizing evidence mark covers it. A class's mark covers
+  all its bindings and a binding's own mark overrides it. Constants no mark covers are rejected.
+- A mark states how well the sizing is established: rough (copied, derived or unclear), fitted
+  (measured on that class) or validated (checked at its engine release). It may name the engine
+  release the sizing was established on, a release the catalog no longer holds included; a release
+  the catalog holds must be one the configuration approves. Marks stay private with the constants.
+- A binding with no mark is not sized. Its configuration still deploys, and it is never recommended
+  ([recommendations](recommendations.md)). Sizing is added later as evidence arrives.
 - Sizing produces estimates only. The capacity component turns them into demands and verdicts
   ([machines](machines.md)).
 

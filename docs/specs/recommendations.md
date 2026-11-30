@@ -66,8 +66,9 @@ case proposes a model, an app or both.
   context. Without one, it starts as a new deployment's does
   ([models](models.md#resolving-a-deployment)).
 - Validation rejects an entry that names an unknown model, profile, hardware class or use case; an
-  entry with no configuration related to its class; an entry that doesn't accept the requests its
-  use case sends; and an entry minimum lower than every one of its configurations'. It reports
+  entry with no configuration related to its class; an entry whose profile's default binding is
+  not sized on each related class, whatever the sizing's level; an entry that doesn't accept the
+  requests its use case sends; and an entry minimum lower than every one of its configurations'. It reports
   every problem, not only the first.
 - The classes that declare lists are disjoint or strictly nested, so a target's list is never
   ambiguous.

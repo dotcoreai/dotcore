@@ -13,6 +13,8 @@ A model reaches sizing in tiers; each tier is its own task and change. A not-siz
 * Fitted: the measurement plan (steps 2 to 9) and the fit.
 * Validated: the run at the line (step 10).
 
+Each tier sets the sizing evidence mark of every class and binding it sizes, with its level and the release it was established on, by the rules in `catalog/AGENTS.md`.
+
 Do only the tier asked for. Fastest safe path: stop at the lowest tier that answers the request, and leave memory margin on the table rather than spending launches to win it back. Never refit outside a sizing task: an engine bump samples constants (see `bump-engines`) and reports what reads low.
 
 Placement and the deploy wizard trust the estimate. Too low, and deployments fail to start; too high, and users get less context than their machine can hold. Aim for the smallest estimate that covers what every start needs. Sizing decisions (terms, which records count, margins, class constants, hardware requirements) are yours: make them from measurements rather than asking the user.
