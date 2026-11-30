@@ -8,13 +8,24 @@ This guide starts with your first model and ends with a site on several machines
 2. Wait until it runs. The first deployment downloads the model, which can take a while.
 3. Open **Routes**, select the model's route and use **Chat** to try it.
 
+From a terminal, `dotc model deploy` asks the same choices step by step, with the memory estimate as you go.
+
 ## Command line
 
 `dotc` manages your site from a terminal or a script. `dotc --help` lists its commands, and `dotc <command> --help` explains each one.
 
 - `dotc site` sets up, resets or deletes a site.
+- `dotc model catalog` lists the models you can deploy and where they fit. `dotc model deploy <model> --dry-run` shows the memory estimate and the parameters you can change with `--set`; `--yes` instead of `--dry-run` deploys.
 - `dotc model` and `dotc app` list, pause, resume, observe and remove deployments.
 - `dotc hardware` prints this machine's hardware for bug reports (`show`) and recommends models for it (`recommend`), without a site.
+
+Commands print results on stdout and errors on stderr, and ask questions on the terminal.
+
+- In scripts and agents, add `--yaml`: the result is one YAML document on stdout. The command never asks a question, so pass `--yes` where it would ask for confirmation. Commands with no result to print, such as `dotc server start`, `dotc code` and `dotc dev`, refuse `--yaml`.
+- When a command fails, it says what went wrong and which commands can fix it.
+- Name a deployment, node or route by its ID, its name, or any unique part of either: `27b` or `qwen` for `Qwen 3.8 27B`, or the last part of its ID. Case doesn't matter. If several match, the command lists them so you can pick one by ID.
+
+To teach a coding agent `dotc`, save `dotc --skill` as a skill, for example `dotc --skill > .claude/skills/dotc/SKILL.md` for Claude Code. It lists every command and the conventions above, and matches the installed version.
 
 ## Use it from your tools
 
