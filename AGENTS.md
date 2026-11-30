@@ -276,6 +276,9 @@ in the same change that adds, removes or renames a folder it lists.
 - **inference route**: the `model` name callers use; its members are model deployments.
 - **inference request kind**: chat or decision. A **decision request** answers typed questions with
   per-option probabilities from one model pass, not generated text.
+- **scheduling rule**: an operator's policy that pauses and wakes the model deployments it targets
+  by identity; it stands apart from them and never changes their configuration. A deployment has at
+  most one rule of each kind.
 - **`SiteNode`**: a node's stable membership in a site; not its health or workloads.
 - **execution target**: where workloads run on one node: one platform, its devices, one model or
   application runtime. Its platform is the workloads' (linux/arm64 for Docker Desktop on a Mac),

@@ -163,6 +163,9 @@ What is in use in a pool.
   measured use for its whole life. Engine paths that keep growing after ready do.
 - Application deployments occupy pools by the GPU memory attributed to them, in the host pool on
   unified GPUs. They carry no estimate and claim nothing.
+- A sleeping model deployment ([scheduling](scheduling.md#scheduling-rule)) is outside occupancy: it
+  has no measured use and no claim until it wakes. A wake runs no fit check, so a deployment started
+  while another sleeps can make the next wake fail.
 
 ### Demand
 
@@ -261,5 +264,7 @@ The description a node reports instead of its real hardware.
 ## Open decisions
 
 - Whether admission or a scheduler ever enforces fit, and how claims then become reservations.
+- Whether the model scheduler ([scheduling](scheduling.md)) is the scheduler named above as the
+  capacity component's consumer, and whether sleeping deployments then hold memory.
 - GPU sharing modes, interconnects and scheduling.
 - Placement automation, quotas, reservations and tenant isolation policy.

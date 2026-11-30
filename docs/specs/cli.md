@@ -10,8 +10,9 @@ Code: `backend/cli/`.
 - Initialize and validate a site locally before it starts, then run the server process.
 - Add machines to a running site, join a machine from that machine, and remove one, then clean up
   the removed machine from that machine.
-- Manage model and application deployments through the management API, from scripts, checking a
-  model deployment's fit, or an application deployment's choices, before creating it.
+- Manage model and application deployments, and the scheduling rules that pause and wake models,
+  through the management API, from scripts, checking a model deployment's fit, or an application
+  deployment's choices, before creating it.
 - Deploy models and apps step by step on a terminal, asking the same choices as the console's deploy
   dialogs.
 - Start coding agents that use the site's routes, and run one-off development workloads.

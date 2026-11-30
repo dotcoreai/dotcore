@@ -20,6 +20,8 @@ Code: `backend/core/src/route_manager/`, `backend/core/src/router/`,
   availability, and why a route or member is unavailable, without exposing provider credentials.
   An upstream model's ID isn't private.
 - Use ordered fallback groups and selection among eligible deployments, within bounded retry safety.
+- Call a sleeping model: the request wakes it and is served once it's ready
+  ([scheduling](scheduling.md)).
 - Get connection information and integration examples for a route.
 
 ## Architecture
@@ -35,6 +37,9 @@ flowchart TB
   EIR -->|"local binding"| W["Engine workload"]
   R -->|"upstream transport"| UP["Upstream endpoint"]
   R -->|"request metrics"| OBS["Observability"]
+  R -->|"request activity, wake signals"| MS["Model scheduler"]
+  MS -.->|"wake outcomes, wakeable deployments"| R
+  MS -.->|"sleeping members"| RM
 ```
 
 - The route manager owns routes: identity, callable names, membership, routing policy and
@@ -42,6 +47,8 @@ flowchart TB
 - The inference router carries live requests from the inference API. It applies the route policy to
   the eligible targets, dispatches to a node-hosted or upstream target, and records request metrics.
 - The inference controller publishes the deployments a route can use ([models](models.md)).
+- The model scheduler pauses idle deployments and wakes sleeping ones
+  ([scheduling](scheduling.md)).
 
 ### Serving a request
 
@@ -73,7 +80,8 @@ The router resolves the route, admits the request to an eligible member, and inv
   format decodes into one API-agnostic internal contract per kind, which travels through route
   admission, peer calls and engine invocation unchanged by wire shape.
 - A request is admitted only to route members whose engine configuration declares its kind. A kind no
-  member declares is an invalid request. A declared kind with no ready member is unavailable.
+  member declares is an invalid request. A declared kind with no ready member is unavailable, unless
+  a member is sleeping ([waking a sleeping route](#waking-a-sleeping-route)).
 - Decision requests are non-streaming and text-only. Upstream models serve chat only.
 - The router joins the route's selected deployment identity to the controller's eligible target.
   Source-private dispatch data is exposed only after selection.
@@ -88,6 +96,45 @@ The router resolves the route, admits the request to an eligible member, and inv
 - The site manager's router selects among eligible targets before dispatching an exact deployment to
   its hosting node. The hosting node applies its local binding and owns no route lookup
   or fallback policy.
+
+### Waking a sleeping route
+
+```mermaid
+flowchart TB
+  REQ["Request resolved to a route"] --> Q{"Any group has a ready member?"}
+  Q -->|"yes"| SERVE["Serve from the ready member"]
+  SERVE -.->|"sleeping members of earlier groups"| BG["Background wake signal"]
+  Q -->|"no"| CAP{"Waiting requests within bounds?"}
+  CAP -->|"no"| NA["Unavailable at once"]
+  CAP -->|"yes"| SIG["Wake signal to the model scheduler"]
+  SIG -->|"not wakeable"| NA
+  SIG -->|"wake outcome"| HOLD["Hold the request"]
+  HOLD -->|"member ready"| ADMIT["Admit and serve"]
+  HOLD -->|"wake ends without it, or wait limit passes"| NA2["Unavailable"]
+  HOLD -->|"client cancels"| STOP["Stop waiting, the wake continues"]
+```
+
+When a route's members are [sleeping](scheduling.md#scheduling-rule), the router signals the model
+scheduler to wake one and holds the request until a member is ready.
+
+- The router holds a request only when no group of its route has a ready member for it. Otherwise
+  it serves the request from the ready member at once, in fallback order, and signals a background
+  wake for sleeping members of earlier groups, so a sleeping primary comes back.
+- It hands the scheduler the route's members that could serve the request, by request kind and
+  declared capabilities, in fallback order. It never reads rules or desired state: the scheduler
+  picks the member to wake.
+- A wake signal never waits on the scheduler or the inference controller. A held request waits only
+  for an eligible target or the end of the wake.
+- A held request waits at most a wait limit. Waiting requests are bounded per deployment and in
+  total. Past that bound a request is unavailable at once, so held requests never stop ready
+  deployments from serving.
+- A held request gets the usual unavailable answer when the wake ends without a ready member or the
+  wait limit passes. A client's cancellation ends its own wait, never the wake.
+- A fallback after an availability refusal during a request never wakes.
+- The time a request is held is measured apart from request latency and time to first output, and a
+  request that runs out of time waiting has its own outcome.
+- Model discovery lists every route with a ready or sleeping member, so clients still offer a
+  sleeping model.
 
 ### Retry and fallback
 
@@ -150,15 +197,21 @@ flowchart LR
 #### Responsibilities
 
 - Own route identity, callable names, membership, routing policy, availability and status.
+- Show a sleeping member's availability as sleeping, waking on request.
+- Show an enabled route as available when a text-capable member is ready or sleeping, since a
+  request wakes a sleeping member. A sleeping member counts with the capabilities its deployment
+  declares, and stays unavailable itself until it's ready. A disabled route is never available.
 
 #### Boundaries
 
 - Stays off the live request path.
 - Never sees source-private endpoints, credentials or dispatch data.
+- Never reads scheduling rules.
 
 #### Interfaces
 
 - Receive: deployment identity, eligibility and capabilities from the inference controller.
+- Receive: sleeping members from the model scheduler.
 - Provide: route policy to the router.
 
 ### Inference router
@@ -173,14 +226,28 @@ flowchart LR
 - Measure request and per-attempt latency, outcome and token metrics for every public request, and
   record them through observability ([storage](storage.md#recording-metrics),
   [invariants](storage.md#invariants)).
+- Record each deployment's request activity, from admission until its answer ends and across
+  fallback attempts, for the model scheduler. Admit no request to a deployment the scheduler closed
+  to new requests ([scheduling](scheduling.md#pausing-an-idle-deployment)).
+- Signal wakes and hold requests while a sleeping member wakes, within bounds
+  ([waking a sleeping route](#waking-a-sleeping-route)).
 
 #### Boundaries
 
 - Owns neither desired state nor readiness.
+- Never reads scheduling rules and never pauses or resumes a deployment. It signals wakes, and the
+  model scheduler decides.
+
+#### Interfaces
+
+- Receive: route policy from the route manager, and eligible targets from the inference controller.
+- Receive: wake outcomes and the wakeable deployments from the model scheduler.
+- Provide: request activity and wake signals to the model scheduler.
 
 ## Invariants
 
-- The route manager and the inference controller stay off the live request path.
+- The route manager, the inference controller and the model scheduler stay off the live request
+  path.
 - Public route identity is preserved while source-private endpoint and credential details stay
   isolated.
 - Dispatch authority and revocation are scoped to the selected deployment. Changing one target never

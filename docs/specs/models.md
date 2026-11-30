@@ -9,7 +9,8 @@ Code: `backend/core/src/model/` (inference controller, resolution, engine adapte
 
 ## Capabilities
 
-- Deploy, pause, resume and tear down each deployment.
+- Deploy, pause, resume and tear down each deployment, or let scheduling rules pause and wake it
+  ([scheduling](scheduling.md)).
 - Create independently managed deployments of the same model, each with its own configuration and
   execution target.
 - Use profiles as presets, and override typed options, engine parameters and expert launch arguments
@@ -29,6 +30,7 @@ Code: `backend/core/src/model/` (inference controller, resolution, engine adapte
 ```mermaid
 flowchart TB
   API["Management API"] -->|"lifecycle requests"| IC["Inference controller"]
+  SCH["Model scheduler"] -->|"pause, resume"| IC
   CAT["Catalog"] -->|"declarations"| IC
   INV["Reconciled inventory"] -->|"observed facts"| IC
   EIR["Engine integration registry"] -->|"engine adapters"| IC
@@ -43,6 +45,8 @@ flowchart TB
 ```
 
 - The inference controller owns model deployments, from intent to serving eligibility.
+- The model scheduler asks it to pause idle deployments and resume sleeping ones
+  ([scheduling](scheduling.md)).
 - The capacity component judges whether a configuration fits and previews its memory use
   ([machines](machines.md)).
 - The hosting node runs a deployment and reports its status, readiness and attributed memory
@@ -150,6 +154,8 @@ sequenceDiagram
 - A deployment whose engine starts with less than its resolved context per request fails instead of
   serving it; it is never retried or served. Any other readiness error is retried while the
   deployment keeps starting.
+- A failed deployment stays failed, with its diagnostics, until you act, also when the model
+  scheduler resumed it. Nothing pauses or resumes it again on its own.
 - The inference controller records workload resource telemetry on the hosting node for its ready
   local deployments ([storage](storage.md#workload-resource-records)).
 
@@ -273,7 +279,8 @@ never redefine it.
 
 #### Interfaces
 
-- Receive: create, pause, resume and teardown requests through the management API.
+- Receive: create, pause, resume and teardown requests through the management API, and pause and
+  resume requests from the model scheduler ([scheduling](scheduling.md)).
 - Receive: engine adapters from the engine integration registry, for engine-specific validation,
   realization and local engine transport ([runtime](runtime.md#engine-integration-registry)).
 - Receive: typed status, readiness and attributed memory from hosting nodes.
