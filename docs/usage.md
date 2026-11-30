@@ -20,7 +20,7 @@ Commands print results on stdout and errors on stderr, and ask questions on the 
 - When a command fails, it says what went wrong and which commands can fix it.
 - Name a deployment, node or route by its ID, its name, or any unique part of either: `27b` or `qwen` for `Qwen 3.8 27B`, or the last part of its ID. Case doesn't matter. If several match, the command lists them so you can pick one by ID.
 
-Want a coding agent to drive `dotc`? Save `dotc --skill` as a skill, for example `dotc --skill > .claude/skills/dotc/SKILL.md` for Claude Code. It covers every command and the conventions above, and matches the version you installed.
+Using a coding agent? Tell it to run `dotc --skill` first. It prints instructions for every command, matching the `dotc` you have installed.
 
 ## Use it from your tools
 
@@ -34,7 +34,7 @@ Apps like Open WebUI and ComfyUI run next to your models and use them. Find them
 
 ## Add more machines
 
-Got more than one machine? A site can use them all, as long as they can reach each other directly. The first machine is the manager, and the others join it as nodes.
+Got more than one machine? A site can use them all, as long as they can reach each other directly. The first machine runs the site manager, and the others join it.
 
 To add one, use **Add machine** on the **Machines** page, or `dotc node add`. The machines talk to each other on their private port, so if there's a firewall or NAT between them, open that port first.
 
