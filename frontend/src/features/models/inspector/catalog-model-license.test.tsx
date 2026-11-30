@@ -11,7 +11,7 @@ import { type Model, ModelSchema } from "@/gen/dotcore/catalog/v1/model_pb";
 
 import { CatalogModelInspector } from "./catalog-model-inspector";
 
-const { engineReleases, hardwareClasses, models } = syntheticCatalog();
+const { engines, hardwareClasses, models } = syntheticCatalog();
 const [, bare] = models;
 
 function withLicense(id: string, termsUrl: string): Model {
@@ -23,7 +23,7 @@ function withLicense(id: string, termsUrl: string): Model {
 function renderInspector(model: Model) {
   const [row] = projectModelRows({
     deployments: [],
-    engineReleases,
+    engines,
     hardwareClasses,
     estimates: new Map(),
     models: [model],

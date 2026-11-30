@@ -33,7 +33,7 @@ export const model = create(ModelSchema, {
   configurations: [
     {
       configurationId: "cuda",
-      engineArtifacts: [{ engineReleaseId: "llama", engineArtifactId: "cuda" }],
+      engineLineId: "llama",
       artifactBindings: [
         { bindingId: "q4-binding", modelArtifactId: "q4" },
         { bindingId: "q8-binding", modelArtifactId: "q8" },
@@ -72,7 +72,6 @@ export const releases = [
     engineReleaseId: "llama",
     version: "1",
     parameterSchema: {
-      schemaId: "schema",
       parameters: [
         {
           parameterId: "total-context",
@@ -92,7 +91,6 @@ export const multiParameterReleases = [
     engineReleaseId: "vllm",
     version: "1",
     parameterSchema: {
-      schemaId: "vllm-schema",
       parameters: [
         {
           parameterId: "total-context",
@@ -151,7 +149,7 @@ export const multiParameterModel = create(ModelSchema, {
   configurations: [
     {
       configurationId: "vllm-cuda",
-      engineArtifacts: [{ engineReleaseId: "vllm", engineArtifactId: "cuda" }],
+      engineLineId: "vllm",
       artifactBindings: [{ bindingId: "nvfp4-binding", modelArtifactId: "nvfp4" }],
     },
   ],
@@ -181,7 +179,6 @@ export const kvOffloadReleases = [
     engineReleaseId: "vllm-kv",
     version: "1",
     parameterSchema: {
-      schemaId: "vllm-kv-schema",
       parameters: [
         {
           parameterId: "total-context",
@@ -226,7 +223,7 @@ export const kvOffloadModel = create(ModelSchema, {
   configurations: [
     {
       configurationId: "vllm-kv-cuda",
-      engineArtifacts: [{ engineReleaseId: "vllm-kv", engineArtifactId: "cuda" }],
+      engineLineId: "vllm-kv",
       artifactBindings: [{ bindingId: "nvfp4-binding", modelArtifactId: "nvfp4" }],
       engineConfiguration: {
         engineKind: EngineKind.VLLM,

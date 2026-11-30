@@ -1,3 +1,4 @@
+import type { EngineCatalog } from "@/domain/engine-catalog";
 import type { ConfiguredExecutionTargetLoader } from "@/features/deployments/use-configured-execution-targets";
 import type { RouteNameConflict } from "@/features/models/deployment-exposure";
 import type { MemoryBasis } from "@/features/models/profiles/profile-compatibility";
@@ -9,7 +10,6 @@ import type {
 } from "@/features/models/profiles/use-profile-compatibility";
 import type { LocalDeploymentConfigurationValues } from "@/features/models/runtime/local-deployment-configuration";
 import type { ApplicationDeployment } from "@/gen/dotcore/application/v1/deployment_pb";
-import type { EngineRelease } from "@/gen/dotcore/catalog/v1/engine_release_pb";
 import type { HardwareClass } from "@/gen/dotcore/catalog/v1/hardware_class_pb";
 import type { Model } from "@/gen/dotcore/catalog/v1/model_pb";
 import type { ExactPlacement } from "@/gen/dotcore/deployment/v1/placement_pb";
@@ -28,7 +28,7 @@ import type { ResourceEstimateLoader } from "./use-resource-estimate";
 
 /** What the deploy form needs from its opener: the model, the site's facts and the API calls. */
 export interface ModelDeployFormOptions {
-  engineReleases: readonly EngineRelease[];
+  engines: EngineCatalog;
   hardwareClasses: readonly HardwareClass[];
   existingRouteNames?: readonly string[];
   /**

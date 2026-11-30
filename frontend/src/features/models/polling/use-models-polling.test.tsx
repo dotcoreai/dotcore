@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelClient } from "@/api/model-client";
 import { ModelSchema } from "@/gen/dotcore/catalog/v1/model_pb";
 import {
+  ListEngineLinesResponseSchema,
   ListEngineReleasesResponseSchema,
   ListHardwareClassesResponseSchema,
   ListModelsResponseSchema,
@@ -312,6 +313,7 @@ function deployments(...values: ModelDeployment[]) {
 function clientFor(listModels: ModelClient["catalog"]["listModels"]): ModelClient {
   return {
     catalog: {
+      listEngineLines: vi.fn(() => Promise.resolve(create(ListEngineLinesResponseSchema))),
       listEngineReleases: vi.fn(() => Promise.resolve(create(ListEngineReleasesResponseSchema))),
       listHardwareClasses: vi.fn(() => Promise.resolve(create(ListHardwareClassesResponseSchema))),
       listModels: vi.fn(listModels),

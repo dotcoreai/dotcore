@@ -1,3 +1,4 @@
+import { configurationEngineRelease, type EngineCatalog } from "@/domain/engine-catalog";
 import { profileConfiguration } from "@/domain/profile-configuration";
 import type { EngineRelease } from "@/gen/dotcore/catalog/v1/engine_release_pb";
 import type { Model, ModelOptionValues, ModelProfile } from "@/gen/dotcore/catalog/v1/model_pb";
@@ -67,9 +68,9 @@ export function localDeploymentConfiguration(
 export function defaultLocalDeploymentConfiguration(
   model: Model,
   profile: ModelProfile,
-  engineReleases: readonly EngineRelease[],
+  engines: EngineCatalog,
 ): LocalDeploymentConfigurationValues | undefined {
-  const engineRelease = profileEngineRelease(model, profile, engineReleases);
+  const engineRelease = profileEngineRelease(model, profile, engines);
   return localDeploymentConfiguration(profile, engineRelease, {
     inputs: engineParameterInputs(profileStartingValues(engineRelease, profile)),
   });
@@ -120,22 +121,18 @@ export function changedEngineParameters(
 }
 
 /**
- * The engine release of the first engine artifact of a profile's configuration (the picked variant,
- * else the first), with only the
- * engine parameters the configuration keeps and the parameter groups left with a member. Every
- * release a configuration approves shares one
- * parameter schema, so this release describes them all.
+ * The engine release a profile's configuration runs (the picked variant, else the first), read
+ * through its engine line, with only the engine parameters the configuration keeps and the
+ * parameter groups left with a member.
  */
 export function profileEngineRelease(
   model: Model,
   profile: ModelProfile | undefined,
-  engineReleases: readonly EngineRelease[],
+  engines: EngineCatalog,
   configurationId?: string,
 ): EngineRelease | undefined {
   const configuration = profileConfiguration(model, profile, configurationId);
-  const release = engineReleases.find(
-    (candidate) => candidate.engineReleaseId === configuration?.engineArtifacts[0]?.engineReleaseId,
-  );
+  const release = configurationEngineRelease(engines, configuration);
   const excluded = configuration?.excludedEngineParameterIds ?? [];
   if (!release?.parameterSchema || !excluded.length) return release;
 

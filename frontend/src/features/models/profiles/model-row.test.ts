@@ -29,10 +29,10 @@ import {
   speculativeDefaultMethod,
 } from "./model-row";
 
-const { engineReleases, hardwareClasses, models } = syntheticCatalog();
+const { engines, hardwareClasses, models } = syntheticCatalog();
 
 function project(estimates: ProfileEstimates = new Map(), deployments = []) {
-  return projectModelRows({ deployments, engineReleases, estimates, hardwareClasses, models });
+  return projectModelRows({ deployments, engines, estimates, hardwareClasses, models });
 }
 
 function alphaProfile(profileId: string, estimates?: ProfileEstimates) {
@@ -74,6 +74,7 @@ describe("projectModelRows", () => {
       description: "Starts quickly.",
       displayName: "Fast",
       engineKinds: ["llama-cpp"],
+      engineReleaseId: "llama-1",
       hardwareClassEstimates: [],
       scenarioUnsupportedClasses: [],
       imageInput: true,
@@ -181,7 +182,7 @@ describe("projectModelRows", () => {
       .options.push(create(ModelConfigurationOptionSchema, { optionId: "vision" }));
     const [row] = projectModelRows({
       deployments: [],
-      engineReleases,
+      engines,
       hardwareClasses,
       estimates: new Map(),
       models: [model],
@@ -221,7 +222,7 @@ describe("projectModelRows", () => {
 
     const [row] = projectModelRows({
       deployments: [],
-      engineReleases,
+      engines,
       estimates: new Map(),
       hardwareClasses: [...hardwareClasses, host],
       models: [variants],
@@ -250,7 +251,7 @@ describe("projectModelRows", () => {
 
     const [row] = projectModelRows({
       deployments: [],
-      engineReleases,
+      engines,
       estimates: new Map(),
       hardwareClasses,
       models: [model],
@@ -271,7 +272,7 @@ describe("projectModelRows", () => {
     });
     const [row] = projectModelRows({
       deployments: [],
-      engineReleases,
+      engines,
       estimates: new Map(),
       hardwareClasses: [multiVendor],
       models,
@@ -294,7 +295,7 @@ describe("projectModelRows", () => {
     decisionOnly.configurations[0].requestKinds = [InferenceRequestKind.DECISION];
     const rows = projectModelRows({
       deployments: [],
-      engineReleases,
+      engines,
       hardwareClasses,
       estimates: new Map(),
       models: [models[0], models[1], decisionOnly],
@@ -318,6 +319,7 @@ describe("projectModelRows", () => {
         description: undefined,
         displayName: "plain",
         engineKinds: ["vllm"],
+        engineReleaseId: "vllm-1",
         hardwareClassEstimates: [],
         scenarioUnsupportedClasses: [],
         imageInput: false,
@@ -504,7 +506,7 @@ describe("projectModelRows", () => {
     const atLocation = (classIds: string[], unsupportedClassIds: string[] = []) =>
       projectModelRows({
         deployments: [],
-        engineReleases,
+        engines,
         estimates,
         hardwareClasses,
         models,
@@ -554,7 +556,7 @@ describe("projectModelRows", () => {
     ];
     const rows = projectModelRows({
       deployments,
-      engineReleases,
+      engines,
       hardwareClasses,
       estimates: new Map(),
       models: [alphaModel, bareModel],

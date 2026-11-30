@@ -4,6 +4,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import type { ModelClient } from "@/api/model-client";
 import type { SiteClient } from "@/api/site-client";
 import { useDataTableView } from "@/components/data-table/use-data-table-view";
+import { EMPTY_ENGINE_CATALOG, type EngineCatalog } from "@/domain/engine-catalog";
 import { useConfiguredExecutionTargets } from "@/features/deployments/use-configured-execution-targets";
 import type { ModelsPolling } from "@/features/models/polling/models-polling-context";
 import { projectModelRows } from "@/features/models/profiles/model-row";
@@ -31,7 +32,6 @@ import {
   useProfileCompatibility,
 } from "@/features/models/profiles/use-profile-compatibility";
 import { useSizedForChipSettings } from "@/features/models/profiles/use-sized-for-chip-settings";
-import type { EngineRelease } from "@/gen/dotcore/catalog/v1/engine_release_pb";
 import type { HardwareClass } from "@/gen/dotcore/catalog/v1/hardware_class_pb";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
 
@@ -45,7 +45,7 @@ import { catalogViewCodec, type CatalogViewState } from "./catalog-view-state";
  */
 export function useCatalogView({
   client,
-  engineReleases,
+  engines,
   hardwareClasses,
   siteClient,
   siteReadsActive,
@@ -189,14 +189,14 @@ export function useCatalogView({
       snapshot
         ? projectModelRows({
             deployments: snapshot.runningModels,
-            engineReleases: engineReleases ?? [],
+            engines: engines ?? EMPTY_ENGINE_CATALOG,
             hardwareClasses: hardwareClasses ?? [],
             estimates: profileEstimates.estimates,
             models: snapshot.availableModels,
             sizing: sizingView,
           })
         : [],
-    [engineReleases, hardwareClasses, profileEstimates.estimates, sizingView, snapshot],
+    [engines, hardwareClasses, profileEstimates.estimates, sizingView, snapshot],
   );
   const catalogTable = useMemo(
     () =>
@@ -280,7 +280,7 @@ export function useCatalogView({
 
 export interface CatalogViewOptions {
   client: ModelClient;
-  engineReleases?: EngineRelease[];
+  engines?: EngineCatalog;
   hardwareClasses?: HardwareClass[];
   siteClient: SiteClient;
   /** Whether the site read runs; it pauses while the deploy dialog reads its own. */

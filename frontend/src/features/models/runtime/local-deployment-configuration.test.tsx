@@ -12,6 +12,7 @@ import { EngineReleaseSchema } from "@/gen/dotcore/catalog/v1/engine_release_pb"
 import { ModelProfileSchema, ModelSchema } from "@/gen/dotcore/catalog/v1/model_pb";
 import { ParameterVisibility } from "@/gen/dotcore/catalog/v1/parameter_pb";
 import { fieldError } from "@/lib/field-message";
+import { singleReleaseLines } from "@/test/engine-catalog";
 
 import { engineParameterError, engineParameterInputs } from "./engine-parameter-values";
 import {
@@ -32,13 +33,13 @@ import {
   vllmRelease,
 } from "./runtime-schema-test-support";
 
-const { engineReleases, models } = syntheticCatalog();
+const { engines, models } = syntheticCatalog();
 const alpha = models[0];
 const fast = alpha.profiles[0];
 
 describe("local deployment configuration", () => {
   it("builds the untouched profile configuration from its defaults", () => {
-    expect(defaultLocalDeploymentConfiguration(alpha, fast, engineReleases)).toMatchObject({
+    expect(defaultLocalDeploymentConfiguration(alpha, fast, engines)).toMatchObject({
       customArgumentTokens: [],
       engineParameterValues: {
         values: [
@@ -57,8 +58,11 @@ describe("local deployment configuration", () => {
 
     expect(
       pairs(
-        defaultLocalDeploymentConfiguration(runtimeSchemaModel, profile, runtimeSchemaReleases)
-          ?.engineParameterValues,
+        defaultLocalDeploymentConfiguration(
+          runtimeSchemaModel,
+          profile,
+          singleReleaseLines(runtimeSchemaReleases),
+        )?.engineParameterValues,
       ),
     ).toEqual([
       ["maximum-batched-tokens", 4096n],
@@ -88,9 +92,11 @@ describe("local deployment configuration", () => {
     });
 
     expect(
-      profileEngineRelease(model, profile, runtimeSchemaReleases)?.parameterSchema?.parameters.map(
-        ({ parameterId }) => parameterId,
-      ),
+      profileEngineRelease(
+        model,
+        profile,
+        singleReleaseLines(runtimeSchemaReleases),
+      )?.parameterSchema?.parameters.map(({ parameterId }) => parameterId),
     ).toEqual(
       vllmRelease.parameterSchema?.parameters
         .map(({ parameterId }) => parameterId)
@@ -98,12 +104,16 @@ describe("local deployment configuration", () => {
     );
     // The host memory group loses its only member, so it goes too.
     expect(
-      profileEngineRelease(model, profile, runtimeSchemaReleases)?.parameterSchema?.parameterGroups,
+      profileEngineRelease(model, profile, singleReleaseLines(runtimeSchemaReleases))
+        ?.parameterSchema?.parameterGroups,
     ).toEqual([]);
     expect(
       pairs(
-        defaultLocalDeploymentConfiguration(model, profile, runtimeSchemaReleases)
-          ?.engineParameterValues,
+        defaultLocalDeploymentConfiguration(
+          model,
+          profile,
+          singleReleaseLines(runtimeSchemaReleases),
+        )?.engineParameterValues,
       ),
     ).toEqual([
       ["maximum-batched-tokens", 4096n],
@@ -116,7 +126,11 @@ describe("local deployment configuration", () => {
   it("keeps a parameter group while the configuration keeps one of its members", () => {
     const model = modelWithStrata({ excludedEngineParameterIds: ["expert-host-memory-mib"] });
     const profile = model.profiles.find(({ profileId }) => profileId === "strata");
-    const schema = profileEngineRelease(model, profile, [strataRelease])?.parameterSchema;
+    const schema = profileEngineRelease(
+      model,
+      profile,
+      singleReleaseLines([strataRelease]),
+    )?.parameterSchema;
 
     expect(schema?.parameters.map(({ parameterId }) => parameterId)).toEqual([
       "total-context",
@@ -168,7 +182,7 @@ describe("local deployment configuration", () => {
     render(
       <ExecutionTargetsWatch watch={executionTargetsWatch()}>
         <ModelDeployDialog
-          engineReleases={engineReleases}
+          engines={engines}
           hardwareClasses={[]}
           initialProfileId="fast"
           model={alpha}
@@ -184,14 +198,14 @@ describe("local deployment configuration", () => {
 
     await waitFor(() => expect(onEstimate).toHaveBeenCalledOnce());
     expect(onEstimate).toHaveBeenCalledWith({
-      configuration: defaultLocalDeploymentConfiguration(alpha, fast, engineReleases),
+      configuration: defaultLocalDeploymentConfiguration(alpha, fast, engines),
       profileId: "fast",
     });
   });
 
   it("returns nothing when an exposed parameter has no valid value", () => {
     expect(
-      localDeploymentConfiguration(fast, engineReleases[0], {
+      localDeploymentConfiguration(fast, engines.releases[0], {
         inputs: new Map([["total-context", "8k"]]),
       }),
     ).toBeUndefined();
@@ -199,7 +213,7 @@ describe("local deployment configuration", () => {
 
   it("carries edited inputs and custom arguments, and leaves the weights to the profile", () => {
     expect(
-      localDeploymentConfiguration(fast, engineReleases[0], {
+      localDeploymentConfiguration(fast, engines.releases[0], {
         customArgumentTokens: ["--flag"],
         inputs: new Map([["total-context", "4096"]]),
       }),

@@ -46,6 +46,7 @@ import { ModelSchema } from "@/gen/dotcore/catalog/v1/model_pb";
 import { UseCase } from "@/gen/dotcore/catalog/v1/recommendation_pb";
 import {
   ListApplicationsResponseSchema,
+  ListEngineLinesResponseSchema,
   ListEngineReleasesResponseSchema,
   ListHardwareClassesResponseSchema,
   ListModelsResponseSchema,
@@ -96,6 +97,7 @@ import {
 } from "@/gen/dotcore/site/v1/service_pb";
 import * as clipboard from "@/lib/clipboard";
 import { ResourceWatchProvider } from "@/resource-watch/resource-watch-provider";
+import { singleReleaseLines } from "@/test/engine-catalog";
 import { FakeConsoleSettings } from "@/test/fake-console-settings";
 import { FakeResourceWatch } from "@/test/fake-resource-watch";
 import { renderWithClients } from "@/test/render-with-clients";
@@ -1471,6 +1473,13 @@ async function renderPage(site: Site) {
       listEngineReleases: vi.fn(() =>
         Promise.resolve(
           create(ListEngineReleasesResponseSchema, { engineReleases: runtimeSchemaReleases }),
+        ),
+      ),
+      listEngineLines: vi.fn(() =>
+        Promise.resolve(
+          create(ListEngineLinesResponseSchema, {
+            engineLines: [...singleReleaseLines(runtimeSchemaReleases).lines],
+          }),
         ),
       ),
       listHardwareClasses: vi.fn(() => Promise.resolve(create(ListHardwareClassesResponseSchema))),

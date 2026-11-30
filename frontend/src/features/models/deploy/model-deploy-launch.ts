@@ -1,6 +1,7 @@
 import { create } from "@bufbuild/protobuf";
 import { useMemo } from "react";
 
+import type { EngineCatalog } from "@/domain/engine-catalog";
 import { profileConfiguration } from "@/domain/profile-configuration";
 import type { deploymentExposure } from "@/features/models/deployment-exposure";
 import { configurationSpeculativeOptions } from "@/features/models/profiles/model-row";
@@ -273,7 +274,7 @@ export function scenarioInput(parameterId: string): ScenarioInput | undefined {
  */
 export function configurationStart(
   model: Model,
-  engineReleases: readonly EngineRelease[],
+  engines: EngineCatalog,
   profileId: string,
   configuration: LocalDeploymentConfigurationValues | undefined,
 ): ConfigurationStart {
@@ -288,7 +289,7 @@ export function configurationStart(
   const profile = model.profiles.find((candidate) => candidate.profileId === profileId);
   const modelConfiguration = profileConfiguration(model, profile);
   const exposedIds = new Set(
-    effectiveEngineParameters(profileEngineRelease(model, profile, engineReleases), profile).map(
+    effectiveEngineParameters(profileEngineRelease(model, profile, engines), profile).map(
       (parameter) => parameter.parameterId,
     ),
   );

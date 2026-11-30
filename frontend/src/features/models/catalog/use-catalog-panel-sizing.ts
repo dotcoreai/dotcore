@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
 
+import { EMPTY_ENGINE_CATALOG, type EngineCatalog } from "@/domain/engine-catalog";
 import type { ModelsPolling } from "@/features/models/polling/models-polling-context";
 import { projectModelRows } from "@/features/models/profiles/model-row";
 import {
@@ -17,7 +18,6 @@ import {
   type ProfileCompatibilityState,
   useProfileCompatibility,
 } from "@/features/models/profiles/use-profile-compatibility";
-import type { EngineRelease } from "@/gen/dotcore/catalog/v1/engine_release_pb";
 import type { HardwareClass } from "@/gen/dotcore/catalog/v1/hardware_class_pb";
 import type { Model } from "@/gen/dotcore/catalog/v1/model_pb";
 import type { ConfiguredExecutionTarget } from "@/gen/dotcore/site/v1/service_pb";
@@ -33,7 +33,7 @@ import { catalogViewCodec } from "./catalog-view-state";
 export function useCatalogPanelSizing({
   basis,
   catalogLocationScope,
-  engineReleases,
+  engines,
   hardwareClasses,
   listProfileCompatibility,
   locationSearch,
@@ -142,7 +142,7 @@ export function useCatalogPanelSizing({
       return undefined;
     return projectModelRows({
       deployments: snapshot.runningModels,
-      engineReleases: engineReleases ?? [],
+      engines: engines ?? EMPTY_ENGINE_CATALOG,
       hardwareClasses: hardwareClasses ?? [],
       estimates: panelRowEstimates,
       models: [selectedModel],
@@ -156,7 +156,7 @@ export function useCatalogPanelSizing({
     })[0];
   }, [
     catalogLocationScope,
-    engineReleases,
+    engines,
     hardwareClasses,
     panelBasis,
     panelRowCompatibility,
@@ -180,7 +180,7 @@ export function useCatalogPanelSizing({
 export interface CatalogPanelSizingOptions {
   basis: MemoryBasis;
   catalogLocationScope: ReturnType<typeof catalogLocation>;
-  engineReleases?: EngineRelease[];
+  engines?: EngineCatalog;
   hardwareClasses?: HardwareClass[];
   listProfileCompatibility?: ProfileCompatibilityLoader;
   /** The page's URL search, whose chips the panel copies when it opens. */

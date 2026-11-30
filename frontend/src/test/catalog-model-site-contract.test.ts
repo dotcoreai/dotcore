@@ -36,6 +36,7 @@ describe("separate catalog and model read contracts", () => {
     expect(file_dotcore_catalog_v1_service.services[0]?.methods.map(({ name }) => name)).toEqual([
       "ListModels",
       "ListEngineReleases",
+      "ListEngineLines",
       "ListApplications",
       "ListUpstreamModelTemplates",
       "ListHardwareClasses",
@@ -306,7 +307,8 @@ describe("separate catalog and model read contracts", () => {
     ]);
     expect(fieldNames(message(file_dotcore_catalog_v1_model, "ModelEngineConfiguration"))).toEqual([
       "configuration_id",
-      "engine_artifacts",
+      "engine_line_id",
+      "pinned_engine_release_id",
       "artifact_bindings",
       "hardware_support",
       "engine_configuration",

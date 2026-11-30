@@ -51,7 +51,7 @@ export interface ProfileSelection {
 export function useModelDeployMachine(
   {
     catalogChips,
-    engineReleases,
+    engines,
     hardwareClasses,
     initialConfiguration,
     initialPlacement,
@@ -106,11 +106,11 @@ export function useModelDeployMachine(
   const profileRows = useMemo(
     () =>
       projectProfileRows(model, {
-        engineReleases,
+        engines,
         hardwareClasses,
         estimates: profileEstimateValues ?? new Map(),
       }),
-    [engineReleases, hardwareClasses, model, profileEstimateValues],
+    [engines, hardwareClasses, model, profileEstimateValues],
   );
   // Before compatibility is known, the requested profile or the first in the table's order that the
   // catalog's chips show, which stays when the read fails.
@@ -124,12 +124,7 @@ export function useModelDeployMachine(
   // profile's defaults.
   const [start] = useState<ProfileSelection>(() => ({
     profileId: selectedInitialProfileId,
-    values: configurationStart(
-      model,
-      engineReleases,
-      selectedInitialProfileId,
-      initialConfiguration,
-    ),
+    values: configurationStart(model, engines, selectedInitialProfileId, initialConfiguration),
   }));
   const [selection, setSelection] = useState<ProfileSelection>(start);
   const { profileId } = selection;
@@ -224,7 +219,7 @@ export function useModelDeployMachine(
     catalogChips,
     compatibility,
     compatibilityRead: tableRead.compatibility,
-    engineReleases,
+    engines,
     executionTargets,
     initialProfileId,
     model,
@@ -262,8 +257,8 @@ export function useModelDeployMachine(
   // A configuration that excludes parameters gets a new release object per call, and the launch
   // values and previews built on it must keep their identity across renders.
   const engineRelease = useMemo(
-    () => profileEngineRelease(model, profile, engineReleases, pickedConfigurationId),
-    [model, profile, engineReleases, pickedConfigurationId],
+    () => profileEngineRelease(model, profile, engines, pickedConfigurationId),
+    [model, profile, engines, pickedConfigurationId],
   );
   const exposedParameters = effectiveEngineParameters(engineRelease, profile);
   const selectedProfileRow = profileRows.find((row) => row.profileId === profileId);
@@ -292,7 +287,7 @@ export function useModelDeployMachine(
   // Selects a profile with its runtime values, the profile's defaults unless given.
   const selectProfile = (
     nextProfileId: string,
-    values = configurationStart(model, engineReleases, nextProfileId, undefined),
+    values = configurationStart(model, engines, nextProfileId, undefined),
   ) => {
     setSelection({ profileId: nextProfileId, values });
     // A chosen target that can't launch the new profile gives way to the profile's own targets.
@@ -301,7 +296,7 @@ export function useModelDeployMachine(
       const nextErrors = new Map(errors);
       nextErrors.delete("profileId");
       nextErrors.delete("speculativeCount");
-      for (const release of engineReleases)
+      for (const release of engines.releases)
         for (const parameter of release.parameterSchema?.parameters ?? [])
           nextErrors.delete(parameter.parameterId);
       return nextErrors;
@@ -394,7 +389,7 @@ export function useModelDeployMachine(
 type MachineOptions = Pick<
   ModelDeployFormOptions,
   | "catalogChips"
-  | "engineReleases"
+  | "engines"
   | "hardwareClasses"
   | "initialConfiguration"
   | "initialPlacement"

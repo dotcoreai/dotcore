@@ -44,6 +44,7 @@ import {
   NodeObservationState,
 } from "@/gen/dotcore/site/v1/service_pb";
 import { productionTiming, setTiming } from "@/lib/timing";
+import { singleReleaseLines } from "@/test/engine-catalog";
 import { useFakeTimersWithWaits } from "@/test/fake-timers";
 import { fieldError } from "@/test/field-message";
 import { setupUser } from "@/test/user";
@@ -1729,7 +1730,7 @@ function dialog(props: Partial<ComponentProps<typeof ModelDeployDialog>> = {}) {
   return (
     <ExecutionTargetsWatch watch={executionTargetsWatch(listConfiguredExecutionTargets)}>
       <ModelDeployDialog
-        engineReleases={runtimeSchemaReleases}
+        engines={singleReleaseLines(runtimeSchemaReleases)}
         hardwareClasses={[]}
         listConfiguredExecutionTargets={listConfiguredExecutionTargets}
         model={runtimeSchemaModel}

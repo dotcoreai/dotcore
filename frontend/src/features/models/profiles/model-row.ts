@@ -1,4 +1,5 @@
 import { type ValueRange, valueRange } from "@/components/data-table/data-table-model";
+import { configurationEngineRelease, type EngineCatalog } from "@/domain/engine-catalog";
 import { localModelSnapshot, projectCatalogModelStatus } from "@/domain/model-projection";
 import { profileConfiguration, profileConfigurations } from "@/domain/profile-configuration";
 import { mergeRequestKinds } from "@/domain/request-kinds";
@@ -7,7 +8,6 @@ import {
   profileContextSliderEnds,
 } from "@/features/models/runtime/context-slider-ends";
 import { maximumContext as configurationMaximumContext } from "@/features/models/runtime/engine-parameter-values";
-import type { EngineRelease } from "@/gen/dotcore/catalog/v1/engine_release_pb";
 import type { HardwareClass } from "@/gen/dotcore/catalog/v1/hardware_class_pb";
 import {
   type InferenceRequestKind,
@@ -20,6 +20,7 @@ import type {
   ModelOptionValues,
   ModelProfile,
 } from "@/gen/dotcore/catalog/v1/model_pb";
+import type { Selector } from "@/gen/dotcore/catalog/v1/selector_pb";
 import { EngineKind } from "@/gen/dotcore/engine/v1/engine_pb";
 import type { ModelDeployment } from "@/gen/dotcore/model/v1/deployment_pb";
 import type { SizingScenarioUnsupportedReason } from "@/gen/dotcore/model/v1/service_pb";
@@ -61,6 +62,8 @@ export interface ProfileRow {
   displayName: string;
   /** Engine kind keys such as "vllm" (see `engineKindLabel`). */
   engineKinds: string[];
+  /** The engine release the profile's first configuration runs, read through its engine line. */
+  engineReleaseId?: string;
   /** The profile's advisory memory fit at the catalog's location, when a target there runs it. */
   fit?: ProfileFit;
   /**
@@ -181,7 +184,7 @@ export interface ModelRowInput extends ProfileRowInput {
 }
 
 export interface ProfileRowInput {
-  engineReleases: readonly EngineRelease[];
+  engines: EngineCatalog;
   hardwareClasses: readonly HardwareClass[];
   estimates: ProfileEstimates;
   /** The sizing read at the catalog's location; without it, memory spans every supported class. */
@@ -386,14 +389,19 @@ function projectProfileRow(
   // the row shows are the union of its variants'.
   const variants = profileConfigurations(model, profile);
   const configuration = profileConfiguration(model, profile);
-  const releases = variants
-    .flatMap((variant) => variant.engineArtifacts)
-    .flatMap((reference) => {
-      const release = input.engineReleases.find(
-        (candidate) => candidate.engineReleaseId === reference.engineReleaseId,
-      );
-      return release ? [{ artifactId: reference.engineArtifactId, release }] : [];
-    });
+  // A release artifact's platform counts where one of the variant's classes can run it; without a
+  // known class, every artifact's does.
+  const variantClassSelectors = (variant: ModelEngineConfiguration) =>
+    variant.hardwareSupport.flatMap(
+      (support) =>
+        input.hardwareClasses.find(
+          (candidate) => candidate.hardwareClassId === support.hardwareClassId,
+        )?.selector ?? [],
+    );
+  const releases = variants.flatMap((variant) => {
+    const release = configurationEngineRelease(input.engines, variant);
+    return release ? [{ release, variant }] : [];
+  });
   const binding = configuration?.artifactBindings.find(
     (candidate) => candidate.bindingId === profile.defaultModelArtifactBindingId,
   );
@@ -452,7 +460,8 @@ function projectProfileRow(
   return {
     acceleratorRequirements,
     configurationId: configuration?.configurationId ?? "",
-    contextSliderEnds: profileContextSliderEnds(model, profile, input.engineReleases),
+    engineReleaseId: configurationEngineRelease(input.engines, configuration)?.engineReleaseId,
+    contextSliderEnds: profileContextSliderEnds(model, profile, input.engines),
     description: profile.description || undefined,
     displayName: profile.displayName || profile.profileId,
     engineKinds,
@@ -477,10 +486,11 @@ function projectProfileRow(
         : undefined,
     modelId: model.modelId,
     platforms: uniquePlatforms(
-      releases.flatMap(({ artifactId, release }) =>
+      releases.flatMap(({ release, variant }) =>
         release.artifacts
-          .filter((candidate) => candidate.artifactId === artifactId)
-          .flatMap((candidate) => candidate.selectors.flatMap((entry) => entry.platform ?? []))
+          .flatMap((candidate) => candidate.selectors)
+          .filter((selector) => runsOnAClass(selector, variantClassSelectors(variant)))
+          .flatMap((selector) => selector.platform ?? [])
           .map((platform) => ({
             architecture: platform.architecture,
             operatingSystem: platform.operatingSystem,
@@ -583,6 +593,28 @@ function uniqueBy<T>(values: readonly T[], key: (value: T) => string): T[] {
     seen.add(valueKey);
     return true;
   });
+}
+
+/**
+ * Whether an artifact selector and one of the class selectors can describe the same target: a
+ * shared accelerator, and the same platform and memory architecture where both name one. Without
+ * class selectors, any artifact can.
+ */
+function runsOnAClass(artifact: Selector, classes: readonly Selector[]): boolean {
+  return (
+    !classes.length ||
+    classes.some(
+      (hardwareClass) =>
+        hardwareClass.accelerators.some((vendor) => artifact.accelerators.includes(vendor)) &&
+        (!hardwareClass.platform ||
+          !artifact.platform ||
+          (hardwareClass.platform.operatingSystem === artifact.platform.operatingSystem &&
+            hardwareClass.platform.architecture === artifact.platform.architecture)) &&
+        (!hardwareClass.memoryArchitecture ||
+          !artifact.memoryArchitecture ||
+          hardwareClass.memoryArchitecture === artifact.memoryArchitecture),
+    )
+  );
 }
 
 function uniquePlatforms(platforms: readonly ProfilePlatform[]): ProfilePlatform[] {

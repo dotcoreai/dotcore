@@ -4,6 +4,7 @@ import { createRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 
+import type { EngineCatalog } from "@/domain/engine-catalog";
 import {
   nvidiaEstimates,
   syntheticCatalog,
@@ -22,7 +23,7 @@ import {
   targetCompatibility,
 } from "@/features/models/profiles/profile-compatibility-test-support";
 import type { CatalogChips } from "@/features/models/profiles/profile-table-seed";
-import { EngineArtifactReferenceSchema } from "@/gen/dotcore/catalog/v1/engine_release_pb";
+import { EngineReleaseSchema } from "@/gen/dotcore/catalog/v1/engine_release_pb";
 import { type Model, ModelSchema } from "@/gen/dotcore/catalog/v1/model_pb";
 import { MemoryFit } from "@/gen/dotcore/deployment/v1/memory_fit_pb";
 import {
@@ -38,7 +39,7 @@ import { setupUser } from "@/test/user";
 
 import { CatalogModelInspector, type CatalogModelInspectorScreen } from "./catalog-model-inspector";
 
-const { engineReleases, hardwareClasses, models } = syntheticCatalog();
+const { engines, hardwareClasses, models } = syntheticCatalog();
 const alpha = models[0];
 
 const workstation = { executionTargetId: "gpu", siteNodeId: "ws" };
@@ -97,6 +98,7 @@ function scenarioRead(quality = MemoryFit.FITS) {
 function renderInspector({
   catalogChips,
   compatibility,
+  engines: catalogEngines = engines,
   estimates = nvidiaEstimates([["alpha-7b", "fast", 7_500_000_000n]]),
   memoryPending = false,
   model = alpha,
@@ -105,6 +107,7 @@ function renderInspector({
 }: {
   catalogChips?: CatalogChips;
   compatibility?: CatalogProfileCompatibility;
+  engines?: EngineCatalog;
   estimates?: ProfileEstimates;
   memoryPending?: boolean;
   model?: Model;
@@ -113,7 +116,7 @@ function renderInspector({
 } = {}) {
   const [row] = projectModelRows({
     deployments: [],
-    engineReleases,
+    engines: catalogEngines,
     hardwareClasses,
     estimates,
     models: [model],
@@ -395,17 +398,15 @@ describe("Catalog profile sub-screen", () => {
     expect(screen.queryByRole("region", { name: "Configuration" })).not.toBeInTheDocument();
   });
 
-  it("shows each hardware class's estimate and every approved engine release", () => {
+  it("shows each hardware class's estimate and the release its configuration pins", () => {
     const model = clone(ModelSchema, alpha);
-    model.configurations
-      .find((configuration) => configuration.configurationId === "cuda-llama")!
-      .engineArtifacts.push(
-        create(EngineArtifactReferenceSchema, {
-          engineArtifactId: "darwin-arm64-metal",
-          engineReleaseId: "llama-2",
-        }),
-      );
+    model.configurations.find(
+      (configuration) => configuration.configurationId === "cuda-llama",
+    )!.pinnedEngineReleaseId = "llama-2";
+    const pinned = clone(EngineReleaseSchema, engines.releases[0]);
+    pinned.engineReleaseId = "llama-2";
     renderInspector({
+      engines: { ...engines, releases: [...engines.releases, pinned] },
       estimates: new Map([
         [
           profileEstimateKey("alpha-7b", "fast"),
@@ -426,7 +427,7 @@ describe("Catalog profile sub-screen", () => {
 
     const rows = details(screen.getByRole("region", { name: "Profile" }));
     expect(rows[2]).toEqual(["Memory", "NVIDIA 8 GiBapple 6 GiB + 2 GiB host RAM"]);
-    expect(rows[9]).toEqual(["Engine release", "llama-1, llama-2"]);
+    expect(rows[9]).toEqual(["Engine release", "llama-2"]);
   });
 
   it("shows the fields of a CPU-only profile", () => {
@@ -439,7 +440,7 @@ describe("Catalog profile sub-screen", () => {
       ["Memory", "14.9 GiB system RAM"],
       ["Maximum context", "256k"],
       ["Total context", "—"],
-      ["Platforms", "linux/amd64"],
+      ["Platforms", "linux/amd64, linux/arm64"],
       ["Accelerator", "None"],
       ["Engine release", "llama-1"],
       ["Profile ID", "cpu"],
@@ -466,7 +467,7 @@ describe("Catalog profile sub-screen", () => {
       ["Total context", "—"],
       ["Platforms", "Unavailable"],
       ["Accelerator", "NVIDIA, ≥5.6 GiB per device"],
-      ["Engine release", "gone-1"],
+      ["Engine release", "Unavailable"],
       ["Profile ID", "orphan"],
     ]);
   });

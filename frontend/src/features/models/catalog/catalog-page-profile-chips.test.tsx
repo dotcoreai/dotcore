@@ -55,11 +55,11 @@ function renderCatalog(
   read: (modelId: string) => Promise<ListModelProfileCompatibilityResponse> = () =>
     Promise.resolve(siteRead()),
 ) {
-  const { engineReleases, hardwareClasses, models } = syntheticCatalog();
+  const { engines, hardwareClasses, models } = syntheticCatalog();
   return {
     ...renderModelsSection({
       compatibility: vi.fn(({ modelId = allModels }: { modelId?: string }) => read(modelId)),
-      engineReleases,
+      engineReleases: [...engines.releases],
       executionTargets: [
         modelTarget("node-a", "gpu", "GPU", "node-a"),
         modelTarget("node-b", "gpu", "GPU", "node-b"),

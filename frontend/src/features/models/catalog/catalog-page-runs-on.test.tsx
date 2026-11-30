@@ -55,11 +55,11 @@ function renderCatalog(
     Promise.resolve(siteRead()),
   ),
 ) {
-  const { engineReleases, hardwareClasses, models } = syntheticCatalog();
+  const { engines, hardwareClasses, models } = syntheticCatalog();
   return {
     ...renderModelsSection({
       compatibility,
-      engineReleases,
+      engineReleases: [...engines.releases],
       hardwareClasses,
       initialEntry,
       models,

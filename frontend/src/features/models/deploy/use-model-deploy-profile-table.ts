@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 
 import type { DataTablePredicate } from "@/components/data-table/data-table-view";
+import type { EngineCatalog } from "@/domain/engine-catalog";
 import {
   profileEstimateKey,
   type ProfileFitsPerRequest,
@@ -30,7 +31,6 @@ import {
   profileStartingValues,
 } from "@/features/models/runtime/engine-parameter-values";
 import { profileEngineRelease } from "@/features/models/runtime/local-deployment-configuration";
-import type { EngineRelease } from "@/gen/dotcore/catalog/v1/engine_release_pb";
 import type { Model } from "@/gen/dotcore/catalog/v1/model_pb";
 import type { ParameterValues } from "@/gen/dotcore/catalog/v1/parameter_pb";
 import type { ConfiguredExecutionTarget } from "@/gen/dotcore/site/v1/service_pb";
@@ -45,7 +45,7 @@ export function useModelDeployProfileTable({
   catalogChips,
   compatibility,
   compatibilityRead,
-  engineReleases,
+  engines,
   executionTargets,
   initialProfileId,
   model,
@@ -121,10 +121,7 @@ export function useModelDeployProfileTable({
             scenario,
           ) ??
           parallelRequestsOf(
-            profileStartingValues(
-              profileEngineRelease(model, rowProfile, engineReleases),
-              rowProfile,
-            ),
+            profileStartingValues(profileEngineRelease(model, rowProfile, engines), rowProfile),
           );
         return {
           ...row,
@@ -137,7 +134,7 @@ export function useModelDeployProfileTable({
           ),
         };
       }),
-    [compatibilityRead, engineReleases, model, profileRows, scenario, scopes],
+    [compatibilityRead, engines, model, profileRows, scenario, scopes],
   );
   const changeRunsOn = (values: readonly string[]) =>
     setOperatorChip({ start: startChipKey, values });
@@ -160,7 +157,7 @@ export interface ModelDeployProfileTableOptions {
   compatibility?: ProfileCompatibility;
   /** The table's latest compatibility read, whether or not it evaluated a target. */
   compatibilityRead?: ProfileCompatibility;
-  engineReleases: readonly EngineRelease[];
+  engines: EngineCatalog;
   executionTargets: readonly ConfiguredExecutionTarget[];
   initialProfileId?: string;
   model: Model;

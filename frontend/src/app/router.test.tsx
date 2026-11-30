@@ -30,6 +30,7 @@ import {
   RemoveApplicationDeploymentResponseSchema,
 } from "@/gen/dotcore/application/v1/service_pb";
 import {
+  ListEngineLinesResponseSchema,
   ListEngineReleasesResponseSchema,
   ListHardwareClassesResponseSchema,
   ListModelsResponseSchema,
@@ -74,6 +75,7 @@ import { ThemeProvider } from "@/theme/theme-provider";
 
 const deterministicModelClient: ModelClient = {
   catalog: {
+    listEngineLines: () => Promise.resolve(create(ListEngineLinesResponseSchema)),
     listEngineReleases: () => Promise.resolve(create(ListEngineReleasesResponseSchema)),
     listHardwareClasses: () => Promise.resolve(create(ListHardwareClassesResponseSchema)),
     listModels: () => Promise.resolve(create(ListModelsResponseSchema)),
