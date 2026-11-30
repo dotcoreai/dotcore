@@ -65,7 +65,7 @@ use crate::{
     route_manager::{
         RouteAvailabilityTargetsSource, RouteDeclarationRepository, RouteManager, RouteService,
     },
-    router::InferenceRouter,
+    router::{InferenceRouter, activity::ActivityTracker},
 };
 use backend::ObserverStarters;
 pub use backend::{Backend, BackendTestSupport};
@@ -366,7 +366,7 @@ where
             &dotcore_domain::SystemHostResolver,
         )
         .await?;
-        let routing = routing_for(&inputs.site_repository, &model_service)?;
+        let routing = routing_for(&inputs.site_repository, &model_service, Arc::clone(&clock))?;
         let application_service = application_owner_for(
             &inputs,
             ApplicationControllerConfiguration {
@@ -648,6 +648,7 @@ fn manager_node_targets(
 fn routing_for(
     site_repository: &SiteRepository,
     model_service: &SelectedModelService,
+    clock: Arc<dyn Clock>,
 ) -> CompositionResult<ManagerRoutingComposition> {
     let serving_targets = model_service.serving_targets();
     let route_manager = RouteManager::new(
@@ -661,7 +662,11 @@ fn routing_for(
     serving_targets.register_change_observer(Arc::new(move || {
         target_change_manager.observe_serving_target_change();
     }));
-    let inference_router = InferenceRouter::new(serving_targets).with_routes(route_manager.clone());
+    let activity = ActivityTracker::new(clock);
+    activity.follow_serving_targets(&serving_targets);
+    let inference_router = InferenceRouter::new(serving_targets)
+        .with_routes(route_manager.clone())
+        .with_activity(activity);
     let route_service = RouteService::new(route_manager.clone());
     Ok(ManagerRoutingComposition {
         route_manager,

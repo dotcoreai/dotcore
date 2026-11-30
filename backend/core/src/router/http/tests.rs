@@ -2,6 +2,7 @@
 
 use std::{sync::Arc, time::Duration};
 
+use dotcore_domain::clock::Clock;
 use dotcore_domain::test_support::tracing::{Record, capture_records, capture_records_async};
 use dotcore_observability::{
     MetricRecord, RecordValue, labels::LabelSet, test_support::CapturingRecorder,
@@ -30,6 +31,7 @@ use super::{
 use crate::{
     model::controller::serving_targets::ServingTargetsRevocationReason,
     router::{
+        activity::{ActivityTracker, DeploymentActivity, PauseFenceRefusal},
         adapters::{AdapterAttempt, AdapterError, AdapterResponse},
         cancellation::{RequestCancellation, RequestCancellationReason},
         metrics::RequestOutcome,
@@ -1603,12 +1605,147 @@ async fn a_stream_failing_midway_fails_its_attempt_and_keeps_the_usage_that_arri
     );
 }
 
+#[tokio::test]
+async fn a_streamed_request_is_in_flight_until_its_response_ends_and_finishes_at_its_end() {
+    let router = MeteredRouter::start().await;
+    let ready_since = router.clock.now();
+    let mut client = router.send("chat", true).await;
+    let mut upstream = router.next_upstream_call().await;
+    assert_eq!(router.activity.activity(UPSTREAM_DEPLOYMENT).in_flight, 1);
+
+    router.clock.advance(Duration::from_secs(2));
+    upstream.start_stream("Hi").await;
+    client.read_until("Hi").await;
+    assert_eq!(router.activity.activity(UPSTREAM_DEPLOYMENT).in_flight, 1);
+    router.clock.advance(Duration::from_secs(3));
+    upstream.finish_stream().await;
+    client.read_to_end().await;
+    router.finish(client).await;
+
+    assert_eq!(
+        router.activity.activity(UPSTREAM_DEPLOYMENT),
+        DeploymentActivity {
+            in_flight: 0,
+            last_finished: Some(ready_since + Duration::from_secs(5)),
+            ready_since: Some(ready_since),
+            fenced: false,
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_fallback_moves_the_request_in_flight_from_the_refusing_member_to_the_next() {
+    let router = MeteredRouter::start().await;
+    let started = router.clock.now();
+    let mut client = router.send("fallback", true).await;
+
+    router.node.invoker.invoked.notified().await;
+    assert_eq!(router.activity.activity(DEPLOYMENT).in_flight, 1);
+    assert_eq!(router.activity.activity(UPSTREAM_DEPLOYMENT).in_flight, 0);
+    router.clock.advance(Duration::from_secs(2));
+    router.release_refusal.notify_one();
+    let mut upstream = router.next_upstream_call().await;
+    assert_eq!(router.activity.activity(DEPLOYMENT).in_flight, 0);
+    assert_eq!(
+        router.activity.activity(DEPLOYMENT).last_finished,
+        Some(started + Duration::from_secs(2))
+    );
+    assert_eq!(router.activity.activity(UPSTREAM_DEPLOYMENT).in_flight, 1);
+
+    router.clock.advance(Duration::from_secs(1));
+    upstream.start_stream("Hi").await;
+    upstream.finish_stream().await;
+    client.read_to_end().await;
+    router.finish(client).await;
+
+    let upstream_activity = router.activity.activity(UPSTREAM_DEPLOYMENT);
+    assert_eq!(upstream_activity.in_flight, 0);
+    assert_eq!(
+        upstream_activity.last_finished,
+        Some(started + Duration::from_secs(3))
+    );
+    assert_eq!(
+        router.activity.activity(DEPLOYMENT).last_finished,
+        Some(started + Duration::from_secs(2))
+    );
+}
+
+#[tokio::test]
+async fn a_client_cancelling_mid_stream_ends_its_request_in_flight() {
+    let router = MeteredRouter::start().await;
+    let started = router.clock.now();
+    let mut client = router.send("chat", true).await;
+    let mut upstream = router.next_upstream_call().await;
+    upstream.start_stream("Hi").await;
+    client.read_until("Hi").await;
+    assert_eq!(router.activity.activity(UPSTREAM_DEPLOYMENT).in_flight, 1);
+
+    router.clock.advance(Duration::from_secs(2));
+    drop(client.stream);
+    tokio::time::timeout(WAIT_DEADLINE, client.handler)
+        .await
+        .expect("connection deadline")
+        .expect("connection task")
+        .expect("connection");
+
+    let activity = router.activity.activity(UPSTREAM_DEPLOYMENT);
+    assert_eq!(activity.in_flight, 0);
+    assert_eq!(
+        activity.last_finished,
+        Some(started + Duration::from_secs(2))
+    );
+    drop(upstream);
+}
+
+#[tokio::test]
+async fn a_request_admitted_before_a_pause_fence_holds_it_off_and_is_answered_in_full() {
+    let router = MeteredRouter::start().await;
+    let mut client = router.send("chat", true).await;
+    let mut upstream = router.next_upstream_call().await;
+    upstream.start_stream("Hi").await;
+    client.read_until("Hi").await;
+
+    assert_eq!(
+        router.activity.try_fence(UPSTREAM_DEPLOYMENT),
+        Err(PauseFenceRefusal::InFlight)
+    );
+    upstream.delta(" there").await;
+    upstream.finish_stream().await;
+    client.read_to_end().await;
+    let received = String::from_utf8(client.received.clone()).expect("UTF-8 response");
+    router.finish(client).await;
+
+    assert!(received.starts_with("HTTP/1.1 200"), "{received}");
+    assert!(received.contains(" there"), "{received}");
+    assert!(received.ends_with("data: [DONE]\n\n"), "{received}");
+    assert_eq!(router.activity.try_fence(UPSTREAM_DEPLOYMENT), Ok(()));
+}
+
+#[tokio::test]
+async fn a_request_arriving_after_a_pause_fence_gets_the_unavailable_answer() {
+    let router = MeteredRouter::start().await;
+    router
+        .activity
+        .try_fence(UPSTREAM_DEPLOYMENT)
+        .expect("pause fence");
+
+    let mut client = router.send("chat", false).await;
+    client.read_to_end().await;
+    let response = String::from_utf8(client.received.clone()).expect("UTF-8 response");
+    router.finish(client).await;
+
+    assert!(response.starts_with("HTTP/1.1 503"), "{response}");
+    assert!(response.contains("model_not_ready"), "{response}");
+    assert_eq!(router.activity.activity(UPSTREAM_DEPLOYMENT).in_flight, 0);
+}
+
 /// A router metering into a capturing recorder on a clock that moves only when advanced, with
 /// routes `chat` (one upstream target), `fallback` (an in-process target that refuses when
 /// released, then the upstream target) and `unserved` (a deployment without a target).
 struct MeteredRouter {
     router: crate::router::InferenceRouter,
     clock: FrozenClock,
+    activity: ActivityTracker,
     recorder: Arc<CapturingRecorder>,
     node: crate::router::peer_service::test_support::Fixture,
     release_refusal: Arc<tokio::sync::Notify>,
@@ -1751,8 +1888,11 @@ impl MeteredRouter {
 
         let clock = FrozenClock::new();
         let recorder = Arc::new(CapturingRecorder::default());
+        let activity = ActivityTracker::new(Arc::new(clock.clone()));
+        activity.follow_serving_targets(&targets);
         let router = crate::router::InferenceRouter::new(targets)
             .with_routes(routes)
+            .with_activity(activity.clone())
             .with_peer_client(PeerInferenceClient::new(
                 dotcore_site::worker_channels::WorkerChannels::trusting_no_worker(
                     dotcore_domain::timing::Timing::test().private,
@@ -1763,6 +1903,7 @@ impl MeteredRouter {
         Self {
             router,
             clock,
+            activity,
             recorder,
             node,
             release_refusal,

@@ -146,6 +146,9 @@ async fn serve_route(
     };
     meter.admitted();
     let mut attempted_deployments = BTreeSet::new();
+    // The request counts in flight on the deployment of its current attempt until the response
+    // ends; it lives until the function returns, after the response is written.
+    let mut _activity = None;
     let (response, response_cancellation, known_cancellation) = loop {
         let route_snapshot = lease.route_snapshot();
         let admitted_route = lease.route();
@@ -162,7 +165,9 @@ async fn serve_route(
             attempt_index,
         );
         meter.start_attempt(lease.target());
-        let (target, target_cancellation) = lease.into_request(cancellation.clone());
+        let (target, target_cancellation, activity) = lease.into_request(cancellation.clone());
+        // Replacing the previous attempt's claim ends the request on that deployment.
+        _activity = activity;
         let attempt = crate::router::adapters::invoke(
             target,
             request.clone(),

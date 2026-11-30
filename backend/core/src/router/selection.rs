@@ -13,6 +13,7 @@ use tokio::sync::watch;
 use tracing::{debug, debug_span, field, warn};
 
 use super::{
+    activity::{ActivityClaim, ActivityTracker},
     adapters::peer::PeerInferenceClient,
     cancellation::{RequestCancellation, RequestCancellationReason},
     metrics::{RequestMeter, RouterMetrics},
@@ -44,6 +45,7 @@ pub(crate) struct InferenceRouter {
     peers: Option<PeerInferenceClient>,
     counters: Arc<Mutex<RouteCounters>>,
     metrics: Option<RouterMetrics>,
+    activity: Option<ActivityTracker>,
 }
 
 /// A selected private target for a later serving adapter invocation.
@@ -63,6 +65,9 @@ pub(crate) struct InferenceTargetLease {
     route: Arc<InferenceRoute>,
     route_snapshot: Arc<CompiledRouteSnapshot>,
     fallback_group_index: usize,
+
+    /// The request counted in flight on the admitted deployment, when the router tracks activity.
+    activity: Option<ActivityClaim>,
 }
 
 impl InferenceTargetLease {
@@ -86,12 +91,23 @@ impl InferenceTargetLease {
         self.fallback_group_index
     }
 
+    /// Turns the admission into one attempt on its target, with the cancellation it observes and
+    /// the request's in-flight claim on the deployment, which the caller holds until the
+    /// response ends or the request moves to another deployment.
     pub(crate) fn into_request(
         self,
         client: watch::Receiver<Option<RequestCancellationReason>>,
-    ) -> (SelectedInferenceTarget, RequestCancellation) {
+    ) -> (
+        SelectedInferenceTarget,
+        RequestCancellation,
+        Option<ActivityClaim>,
+    ) {
         let (_, route) = self.serving_targets.into_parts();
-        (self.target, RequestCancellation::new(client, route))
+        (
+            self.target,
+            RequestCancellation::new(client, route),
+            self.activity,
+        )
     }
 }
 
@@ -103,12 +119,19 @@ impl InferenceRouter {
             peers: None,
             counters: Arc::new(Mutex::new(RouteCounters::default())),
             metrics: None,
+            activity: None,
         }
     }
 
     /// Binds the router to the in-process route manager's immutable snapshots.
     pub(crate) fn with_routes(mut self, routes: RouteManager) -> Self {
         self.routes = Some(routes);
+        self
+    }
+
+    /// Counts each admitted request in flight on `activity` and never admits a fenced deployment.
+    pub(crate) fn with_activity(mut self, activity: ActivityTracker) -> Self {
+        self.activity = Some(activity);
         self
     }
 
@@ -264,9 +287,18 @@ impl InferenceRouter {
             outcome = field::Empty,
             error_kind = field::Empty,
         );
+        // Lock order: the serving targets, then the activity tracker, then the route counters.
+        // Holding the tracker from the fence check to the claim means a pause fence is set
+        // either before this admission sees the deployment or after it counts in flight.
         let admitted = self.source.admit(|targets| {
+            let activity = self.activity.as_ref().map(ActivityTracker::admission);
             let targets = targets
                 .iter()
+                .filter(|target| {
+                    activity
+                        .as_ref()
+                        .is_none_or(|activity| activity.admits(&target.deployment_id().0))
+                })
                 .cloned()
                 .map(router_target)
                 .collect::<Vec<_>>();
@@ -285,10 +317,14 @@ impl InferenceRouter {
                     attempted_deployments,
                 )?
             };
-            Ok((target.lease_target, (target.target, fallback_group_index)))
+            let claim = activity.map(|activity| activity.claim(&target.deployment_id));
+            Ok((
+                target.lease_target,
+                (target.target, fallback_group_index, claim),
+            ))
         });
         match &admitted {
-            Ok(Some(((target, fallback_group_index), _))) => {
+            Ok(Some(((target, fallback_group_index, _), _))) => {
                 span.record("deployment_id", target.deployment_id());
                 span.record("outcome", "success");
                 debug!(
@@ -339,7 +375,7 @@ impl InferenceRouter {
                 )
             }
         }
-        let ((target, fallback_group_index), serving_targets) =
+        let ((target, fallback_group_index, activity), serving_targets) =
             admitted?.ok_or(TargetSelectionError::Unavailable)?;
         Ok(InferenceTargetLease {
             target,
@@ -347,6 +383,7 @@ impl InferenceRouter {
             route,
             route_snapshot: routes,
             fallback_group_index,
+            activity,
         })
     }
 
@@ -690,7 +727,7 @@ mod tests {
             .expect("peer target admitted");
         assert_eq!(lease.deployment_id(), "peer");
         let (_, client) = watch::channel(None);
-        let (target, cancellation) = lease.into_request(client);
+        let (target, cancellation, _) = lease.into_request(client);
         let attempt = crate::router::adapters::invoke(
             target,
             request.clone(),
@@ -789,6 +826,49 @@ mod tests {
     }
 
     #[test]
+    fn a_fenced_deployment_is_not_admitted_and_its_request_falls_to_another_member() {
+        let routing = KindRouting::new();
+        // Both members of the mixed route serve chat.
+        routing.publisher.replace_node_targets(vec![
+            node_target_for_test("chat-model", &"b".repeat(64)),
+            node_target_for_test("decision-model", &"b".repeat(64)),
+        ]);
+        let admitted = |route: &str| {
+            routing
+                .router
+                .admit(&request(route))
+                .map(|lease| lease.deployment_id().to_owned())
+        };
+        routing.activity.try_fence("chat-model").expect("fence");
+
+        assert_eq!(admitted("mixed").ok(), Some("decision-model".to_owned()));
+        assert!(matches!(
+            admitted("chat-only"),
+            Err(TargetSelectionError::Unavailable)
+        ));
+        assert_eq!(routing.activity.activity("chat-model").in_flight, 0);
+
+        routing.activity.release_fence("chat-model");
+        assert_eq!(admitted("chat-only").ok(), Some("chat-model".to_owned()));
+    }
+
+    #[test]
+    fn an_admitted_request_counts_in_flight_until_its_claim_ends() {
+        let routing = KindRouting::new();
+        routing
+            .publisher
+            .replace_node_targets(vec![node_target_for_test("chat-model", &"b".repeat(64))]);
+
+        let lease = routing.router.admit(&request("chat-only")).expect("lease");
+        assert_eq!(routing.activity.activity("chat-model").in_flight, 1);
+        let (_, _, claim) = lease.into_request(watch::channel(None).1);
+        assert_eq!(routing.activity.activity("chat-model").in_flight, 1);
+        drop(claim);
+
+        assert_eq!(routing.activity.activity("chat-model").in_flight, 0);
+    }
+
+    #[test]
     fn upstream_targets_are_never_admitted_for_decisions() {
         let routing = KindRouting::new();
         // The decision member is served by an upstream target, which serves chat only.
@@ -853,7 +933,7 @@ mod tests {
                 .expect("first decision member admitted");
             let first_deployment = lease.deployment_id().to_owned();
             let (_, client) = watch::channel(None);
-            let (target, cancellation) = lease.into_request(client);
+            let (target, cancellation, _) = lease.into_request(client);
             let attempt = crate::router::adapters::invoke(
                 target,
                 request.clone(),
@@ -1173,6 +1253,7 @@ mod tests {
     struct KindRouting {
         router: InferenceRouter,
         publisher: ServingTargetsPublisher,
+        activity: ActivityTracker,
         _directory: tempfile::TempDir,
     }
 
@@ -1225,9 +1306,16 @@ mod tests {
                     })
                     .expect("created route");
             }
+            let activity = ActivityTracker::new(Arc::new(
+                dotcore_domain::clock::VirtualClock::starting_at(std::time::UNIX_EPOCH),
+            ));
+            activity.follow_serving_targets(&source);
             Self {
-                router: InferenceRouter::new(source).with_routes(routes),
+                router: InferenceRouter::new(source)
+                    .with_routes(routes)
+                    .with_activity(activity.clone()),
                 publisher,
+                activity,
                 _directory: directory,
             }
         }
