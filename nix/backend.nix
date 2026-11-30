@@ -12,11 +12,14 @@ let
     path: pkgs.lib.baseNameOf path != ".direnv" && pkgs.lib.baseNameOf path != "target";
 
   # Non-Rust files the backend embeds into its binaries at compile time: the CLI's coding-agent
-  # provider and the hardware simulated inference offers.
+  # provider, its agent skill guides and the hardware simulated inference offers.
   isEmbeddedSource =
     path:
     toString path == toString (root + "/backend/cli/src/code/dotcore-provider.ts")
-    || toString path == toString (root + "/backend/cli/src/skill/guide.md")
+    || (
+      pkgs.lib.hasPrefix (toString (root + "/backend/cli/src/skill") + "/") (toString path)
+      && pkgs.lib.hasSuffix ".md" (toString path)
+    )
     || pkgs.lib.hasPrefix (toString (root + "/backend/node_hardware/simulated")) (toString path);
 
   # The protocol crate reaches the repository's contract tree through this link, so a packaged crate

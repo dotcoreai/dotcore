@@ -1,8 +1,10 @@
-//! The agent skill printed by `dotc --skill`.
+//! The agent skill printed by `dotc --skill`, and the guides of the command groups.
 //!
-//! It renders a Markdown skill document: frontmatter naming the skill, a static guide to the
+//! The skill is a Markdown document: frontmatter naming the skill, a static guide to the
 //! conventions every command shares, and the list of every command generated from the command
-//! tree, so the list always matches the binary an agent runs.
+//! tree, so the list always matches the binary an agent runs. A command group with a workflow to
+//! explain has its own guide, printed by that group's `--skill` and marked in the skill's list, so
+//! the skill stays an index and an agent reads a group's guide only when it uses the group.
 
 use anyhow::Result;
 
@@ -18,9 +20,36 @@ const DESCRIPTION: &str = "Manage a Dotcore site from the terminal. Inspect and 
 const COMPATIBILITY: &str =
     "Requires dotc on PATH and, for site commands, a running Dotcore manager.";
 
+const FLAGS_HINT: &str = "Run `dotc <command> --help` for flags.\n";
+
+/// The command groups that have an agent guide, keyed by their canonical command name.
+pub(crate) const GROUP_GUIDES: &[GroupGuide] = &[GroupGuide {
+    group: "model",
+    text: include_str!("model.md"),
+}];
+
+/// The agent guide of one command group: how to use the group's commands together.
+#[derive(Debug)]
+pub(crate) struct GroupGuide {
+    /// The group's canonical command name.
+    pub(crate) group: &'static str,
+    text: &'static str,
+}
+
 /// Prints the skill for `root` on stdout, as raw Markdown whatever the terminal.
 pub(crate) fn print(root: &clap::Command) -> Result<()> {
     output::write_text(&render(root))
+}
+
+/// Prints the guide of one command group of `root` on stdout, as raw Markdown whatever the
+/// terminal.
+pub(crate) fn print_group(root: &clap::Command, guide: &GroupGuide) -> Result<()> {
+    output::write_text(&render_group(root, guide))
+}
+
+/// The guide of the command group named `group`, if it has one.
+pub(crate) fn group_guide(group: &str) -> Option<&'static GroupGuide> {
+    GROUP_GUIDES.iter().find(|guide| guide.group == group)
 }
 
 /// Renders the complete skill document for the command tree `root`.
@@ -30,36 +59,71 @@ fn render(root: &clap::Command) -> String {
     format!(
         "---\nname: dotc\ndescription: {DESCRIPTION}\ncompatibility: {COMPATIBILITY}\nmetadata:\n  version: \"{}\"\n---\n{GUIDE}\n## Commands\n\n{}",
         env!("CARGO_PKG_VERSION"),
-        render_commands(&root)
+        render_commands(&root, GROUP_GUIDES)
+    )
+}
+
+/// Renders a group's guide followed by the group's commands.
+fn render_group(root: &clap::Command, guide: &GroupGuide) -> String {
+    let mut root = root.clone();
+    root.build();
+    let mut entries = Vec::new();
+    if let Some(group) = root.find_subcommand(guide.group) {
+        collect_leaves(group, "dotc", &mut entries);
+    }
+    format!(
+        "{}\n## Commands\n\n{}\n{FLAGS_HINT}",
+        guide.text,
+        render_entries(&entries, widest(&entries))
     )
 }
 
 /// Renders the visible leaf commands grouped by top-level command, one `dotc <path> <arguments>`
-/// line each with its one-line description, padded to the widest entry.
-fn render_commands(root: &clap::Command) -> String {
-    let mut groups: Vec<(String, Vec<(String, String)>)> = Vec::new();
+/// line each with its one-line description, padded to the widest entry. The header of a group
+/// with a guide says how to print it.
+fn render_commands(root: &clap::Command, guides: &[GroupGuide]) -> String {
+    let mut groups: Vec<(&str, Vec<(String, String)>)> = Vec::new();
     for group in visible_subcommands(root) {
         let mut entries = Vec::new();
         collect_leaves(group, "dotc", &mut entries);
-        groups.push((group.get_name().to_string(), entries));
+        groups.push((group.get_name(), entries));
     }
     let width = groups
         .iter()
-        .flat_map(|(_, entries)| entries)
-        .map(|(usage, _)| usage.len())
+        .map(|(_, entries)| widest(entries))
         .max()
         .unwrap_or(0);
 
     let mut text = String::new();
     for (name, entries) in &groups {
-        text.push_str(&format!("--- {name} ---\n"));
-        for (usage, about) in entries {
-            text.push_str(&format!("{usage:<width$}  # {about}\n"));
-        }
+        let marker = if guides.iter().any(|guide| guide.group == *name) {
+            format!(" (guide: dotc {name} --skill)")
+        } else {
+            String::new()
+        };
+        text.push_str(&format!("--- {name} ---{marker}\n"));
+        text.push_str(&render_entries(entries, width));
         text.push('\n');
     }
-    text.push_str("Run `dotc <command> --help` for flags.\n");
+    text.push_str(FLAGS_HINT);
     text
+}
+
+/// Renders one line per command, its usage padded to `width` then its description.
+fn render_entries(entries: &[(String, String)], width: usize) -> String {
+    entries
+        .iter()
+        .map(|(usage, about)| format!("{usage:<width$}  # {about}\n"))
+        .collect()
+}
+
+/// The length of the longest usage among `entries`.
+fn widest(entries: &[(String, String)]) -> usize {
+    entries
+        .iter()
+        .map(|(usage, _)| usage.len())
+        .max()
+        .unwrap_or(0)
 }
 
 /// Adds `command` or, for a group, its leaves in declaration order.
@@ -125,11 +189,57 @@ fn about(command: &clap::Command) -> String {
 mod tests {
     use clap::{Arg, Command};
 
-    use super::render_commands;
+    use super::{GroupGuide, render_commands, render_group};
+
+    const GUIDES: &[GroupGuide] = &[GroupGuide {
+        group: "model",
+        text: "# Models\n\nDeploy with care.\n",
+    }];
 
     #[test]
     fn commands_are_grouped_padded_and_skip_hidden_and_help() {
-        let mut root = Command::new("dotc")
+        let mut root = sample_tree();
+        root.build();
+
+        assert_eq!(
+            render_commands(&root, GUIDES),
+            "\
+--- model --- (guide: dotc model --skill)
+dotc model list                  # List models
+dotc model show <MODEL>          # Show one model
+
+--- dev ---
+dotc dev workload launch [NAME]  # Launch a workload
+
+--- gc ---
+dotc gc                          # Clean up
+
+Run `dotc <command> --help` for flags.
+"
+        );
+    }
+
+    #[test]
+    fn a_group_guide_is_followed_by_the_group_commands_padded_within_the_group() {
+        assert_eq!(
+            render_group(&sample_tree(), &GUIDES[0]),
+            "\
+# Models
+
+Deploy with care.
+
+## Commands
+
+dotc model list          # List models
+dotc model show <MODEL>  # Show one model
+
+Run `dotc <command> --help` for flags.
+"
+        );
+    }
+
+    fn sample_tree() -> Command {
+        Command::new("dotc")
             .subcommand(
                 Command::new("model")
                     .about("Group about is not listed")
@@ -151,24 +261,6 @@ mod tests {
                 ),
             )
             .subcommand(Command::new("gc").about("Clean up"))
-            .subcommand(Command::new("secret").about("Secret").hide(true));
-        root.build();
-
-        assert_eq!(
-            render_commands(&root),
-            "\
---- model ---
-dotc model list                  # List models
-dotc model show <MODEL>          # Show one model
-
---- dev ---
-dotc dev workload launch [NAME]  # Launch a workload
-
---- gc ---
-dotc gc                          # Clean up
-
-Run `dotc <command> --help` for flags.
-"
-        );
+            .subcommand(Command::new("secret").about("Secret").hide(true))
     }
 }

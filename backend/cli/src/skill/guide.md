@@ -15,3 +15,5 @@ machines), its nodes, and its model and application deployments.
 - A deployment, node or route reference is its ID, its name, a unique part of its ID (`3cfmn`) or
   a unique word or prefix of its name (`27b`). An ambiguous reference fails and lists the
   candidates; pick one by ID. Deployment IDs look like `<slug>-<5 chars>`.
+- Command groups marked `(guide: dotc <group> --skill)` below have a guide to their workflow.
+  Print it before using the group.

@@ -113,6 +113,126 @@ fn skill_is_exclusive_with_commands_and_other_arguments() {
 }
 
 #[test]
+fn a_group_skill_prints_its_guide_and_every_visible_command_of_the_group_once() {
+    let output = isolated_dotc()
+        .args(["model", "--skill"])
+        .output()
+        .expect("run dotc model --skill");
+    assert!(output.status.success());
+    assert_eq!(text(&output.stderr), "");
+    let guide = text(&output.stdout);
+    assert!(guide.starts_with("# dotc model\n"), "{guide}");
+
+    let mut leaves = Vec::new();
+    let tree = command_tree();
+    let model = tree.find_subcommand("model").expect("model group");
+    collect_visible_leaves(model, "dotc model", &mut leaves);
+    assert!(leaves.len() > 5, "{leaves:?}");
+    for leaf in &leaves {
+        let lines = guide
+            .lines()
+            .filter(|line| {
+                line.strip_prefix(leaf.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ']))
+                    && line.contains(" # ")
+            })
+            .count();
+        assert_eq!(lines, 1, "{leaf}");
+    }
+
+    let alias = isolated_dotc()
+        .args(["models", "--skill"])
+        .output()
+        .expect("run dotc models --skill");
+    assert!(alias.status.success());
+    assert_eq!(text(&alias.stdout), guide);
+}
+
+#[test]
+fn the_skill_marks_only_the_groups_that_have_a_guide() {
+    let output = isolated_dotc()
+        .arg("--skill")
+        .output()
+        .expect("run dotc skill");
+    let marked = text(&output.stdout)
+        .lines()
+        .filter(|line| line.starts_with("--- ") && line.contains("(guide:"))
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    assert_eq!(marked, ["--- model --- (guide: dotc model --skill)"]);
+}
+
+#[test]
+fn a_group_skill_stands_alone_and_exists_only_on_groups_with_a_guide() {
+    for arguments in [
+        &["model", "--skill", "list"][..],
+        &["model", "--skill", "--yaml"][..],
+        &["--site-dir", "/x", "model", "--skill"][..],
+    ] {
+        let output = isolated_dotc().args(arguments).output().expect("run dotc");
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}");
+        assert_eq!(text(&output.stdout), "", "{arguments:?}");
+        assert!(
+            text(&output.stderr).contains("--skill cannot be combined with other arguments"),
+            "{arguments:?}: {}",
+            text(&output.stderr)
+        );
+    }
+    for arguments in [&["model", "list", "--skill"][..], &["node", "--skill"][..]] {
+        let output = isolated_dotc().args(arguments).output().expect("run dotc");
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}");
+        assert!(
+            text(&output.stderr).contains("unexpected argument '--skill' found"),
+            "{arguments:?}: {}",
+            text(&output.stderr)
+        );
+    }
+
+    let help = |arguments: &[&str]| {
+        let output = isolated_dotc()
+            .args(arguments)
+            .output()
+            .expect("run dotc help");
+        assert!(output.status.success(), "{arguments:?}");
+        text(&output.stdout)
+    };
+    assert!(help(&["model", "--help"]).contains(
+        "--skill               Print the agent guide for this command group, as Markdown on stdout"
+    ));
+    assert!(!help(&["model", "list", "--help"]).contains("--skill"));
+}
+
+#[test]
+fn every_dotc_command_in_the_skill_guides_parses() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/skill");
+    let mut commands = Vec::new();
+    for entry in std::fs::read_dir(&folder).expect("read the skill folder") {
+        let path = entry.expect("skill folder entry").path();
+        if path.extension().is_some_and(|extension| extension == "md") {
+            let guide = std::fs::read_to_string(&path).expect("read a guide");
+            commands.extend(guide.split('`').skip(1).step_by(2).filter_map(|span| {
+                let command = span.split(" > ").next().unwrap_or_default();
+                command
+                    .starts_with("dotc ")
+                    .then(|| fill_placeholders(command))
+            }));
+        }
+    }
+    assert!(commands.len() > 10, "{commands:?}");
+
+    for command in &commands {
+        let result = dotc::Cli::try_parse_from(command.split_whitespace());
+        if let Err(error) = result {
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::DisplayHelp,
+                "`{command}` does not parse: {error}"
+            );
+        }
+    }
+}
+
+#[test]
 fn root_help_points_agents_to_the_skill_and_command_help_does_not() {
     const FOOTER: &str =
         "\n\nCoding agents: run `dotc --skill` for a guide to every command and its conventions.\n";
@@ -7190,6 +7310,20 @@ const SIMULATED_MODEL_TARGET: &str = "- executionTargetId: model-target\n  siteN
 
 /// Retained execution target bound to the Docker runtime, as a `site.yaml` list item.
 const DOCKER_APPLICATION_TARGET: &str = "- executionTargetId: application-target\n  siteNodeId: retained-node\n  displayName: application-target\n  applicationRuntime: { dockerRuntime: {} }\n";
+
+/// Replaces each `<placeholder>` of a guide's command with a sample value: a group name where the
+/// command expects one, else a plain word.
+fn fill_placeholders(command: &str) -> String {
+    command
+        .split_whitespace()
+        .map(|word| match word {
+            "<group>" | "<command>" => "model".to_string(),
+            word if word.starts_with('<') && word.ends_with('>') => "sample".to_string(),
+            word => word.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 
 fn command_tree() -> clap::Command {
     let mut command = <dotc::Cli as clap::CommandFactory>::command();

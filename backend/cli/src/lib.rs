@@ -76,6 +76,10 @@ pub struct Cli {
     /// The command to run; absent only for `--skill`, which stands alone.
     #[command(subcommand)]
     pub command: Option<Command>,
+
+    /// The command group whose agent guide was asked for with its own `--skill`.
+    #[arg(skip)]
+    skill_group: Option<&'static skill::GroupGuide>,
 }
 
 /// Product CLI command groups.
@@ -160,6 +164,9 @@ pub fn build_runtime() -> Result<Runtime> {
 pub async fn dispatch(cli: Cli) -> Result<()> {
     let paths = &cli.paths;
     let format = cli.output_format();
+    if let Some(guide) = cli.skill_group {
+        return skill::print_group(&Cli::parser(), guide);
+    }
     let Some(command) = cli.command else {
         return skill::print(&Cli::parser());
     };
@@ -244,6 +251,19 @@ fn skill_has_company(matches: &clap::ArgMatches) -> bool {
             id.as_str() != "skill"
                 && matches.value_source(id.as_str()) == Some(clap::parser::ValueSource::CommandLine)
         })
+}
+
+/// Reports whether anything besides a group's `--skill` was given on the command line: a root
+/// option, another option of the group or one of its commands.
+fn group_skill_has_company(root: &clap::ArgMatches, group: &clap::ArgMatches) -> bool {
+    let on_command_line = |matches: &clap::ArgMatches, id: &str| {
+        matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine)
+    };
+    group.subcommand_name().is_some()
+        || root.ids().any(|id| on_command_line(root, id.as_str()))
+        || group
+            .ids()
+            .any(|id| id.as_str() != "skill" && on_command_line(group, id.as_str()))
 }
 
 /// Returns the arguments without the root path options and their values.
@@ -340,15 +360,27 @@ impl Cli {
                 "--skill cannot be combined with other arguments",
             ));
         }
+        if let Some((name, group)) = matches.subcommand()
+            && group.try_get_one::<bool>("skill").ok().flatten() == Some(&true)
+        {
+            if group_skill_has_company(&matches, group) {
+                return Err(Self::command().error(
+                    clap::error::ErrorKind::ArgumentConflict,
+                    "--skill cannot be combined with other arguments",
+                ));
+            }
+            cli.skill_group = skill::group_guide(name);
+        }
         if let Some(message) = cli.argument_contract_error() {
             return Err(Self::command().error(clap::error::ErrorKind::ArgumentConflict, message));
         }
         Ok(cli)
     }
 
-    /// The clap command, with `--yaml` hidden from the help of the groups that refuse it. Each of
-    /// those groups redeclares the global flag hidden, so it replaces the visible one in them and
-    /// their subcommands.
+    /// The clap command, with `--yaml` hidden from the help of the groups that refuse it and
+    /// `--skill` on the groups that have an agent guide. Each group that refuses `--yaml`
+    /// redeclares the global flag hidden, so it replaces the visible one in it and its
+    /// subcommands. A group's `--skill` is not global: its commands keep `--help` only.
     fn parser() -> clap::Command {
         let hidden_yaml = || {
             clap::Arg::new("yaml")
@@ -361,6 +393,18 @@ impl Cli {
         let mut command = Self::command();
         for group in ["server", "code", "dev"] {
             command = command.mut_subcommand(group, |group| group.arg(hidden_yaml()));
+        }
+        for guide in skill::GROUP_GUIDES {
+            command = command.mut_subcommand(guide.group, |group| {
+                group.arg(
+                    clap::Arg::new("skill")
+                        .long("skill")
+                        .action(clap::ArgAction::SetTrue)
+                        .help(
+                            "Print the agent guide for this command group, as Markdown on stdout",
+                        ),
+                )
+            });
         }
         command
     }
@@ -406,7 +450,7 @@ impl Cli {
     /// otherwise run the bare group instead.
     fn reject_missing_action(arguments: &[std::ffi::OsString]) -> Result<(), clap::Error> {
         // The environment is replaced by its help annotation, so the help reads the same.
-        let without_environment = Self::command().mut_args(|argument| {
+        let without_environment = Self::parser().mut_args(|argument| {
             let Some(variable) = argument
                 .get_env()
                 .map(|name| name.to_string_lossy().into_owned())

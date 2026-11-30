@@ -126,3 +126,4 @@ backend/
 - Success output carries no next-step commands. A fact the operator still needs, such as nodes to rejoin, is an info or warning line.
 - Wording is short and sentence case: say what happened or is asked, in operator words (`node`, `site`, `model`) rather than code identifiers, one success line per outcome; review blocks show only what the operator decides on. Explanations belong in `--help` and `docs/usage.md`.
 - YAML documents, the startup protocol, exit codes and non-terminal stderr keep their plain stable form.
+- `dotc --skill` is the agent skill: conventions and the command list. A group's workflow for agents goes in its guide (`cli/src/skill/<group>.md`, listed in `GROUP_GUIDES`, printed by `dotc <group> --skill`): workflow and rules, never flag lists or defaults, which `--help` owns. Change a guide in the same change as the behavior it describes; a contract test parses every `dotc` line it shows.
