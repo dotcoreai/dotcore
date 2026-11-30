@@ -6,6 +6,7 @@ import "dotcore/application/v1/deployment.proto";
 import "dotcore/catalog/v1/oci.proto";
 import "dotcore/inference/v1/routes.proto";
 import "dotcore/model/v1/deployment.proto";
+import "dotcore/scheduling/v1/rules.proto";
 
 // Complete desired site configuration stored in site.yaml. Catalog records,
 // resource attribution, and current state are separate inputs.
@@ -36,6 +37,12 @@ message Site {
 
   // Site-wide console settings shared by every browser; never part of node desired views.
   ConsoleSettings console_settings = 9;
+
+  // Desired scheduling rule declarations managed by the model scheduler; never part of node desired views.
+  repeated dotcore.scheduling.v1.SchedulingRule scheduling_rules = 10;
+
+  // Model-scheduler-owned allocation state for never-reused scheduling rule IDs.
+  SchedulingRuleIdentityAllocator scheduling_rule_identity_allocator = 11;
 }
 
 // Operator choices about the console that apply to the whole site, not to one browser or user.
@@ -51,6 +58,12 @@ message DeploymentIdentityAllocator {
 
   // Next sequence to reserve; values below it are never reused.
   uint64 next_sequence = 2;
+}
+
+// Durable allocator for scheduling rule identities within this site.
+message SchedulingRuleIdentityAllocator {
+  // Next sequence to reserve; values below it are never reused.
+  uint64 next_sequence = 1;
 }
 
 // Site-wide policy for current hardware observations.

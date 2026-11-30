@@ -177,6 +177,9 @@ enum InferenceRouteUnavailabilityReason {
 enum InferenceRouteMemberExclusionReason {
   INFERENCE_ROUTE_MEMBER_EXCLUSION_REASON_UNSPECIFIED = 0;
   INFERENCE_ROUTE_MEMBER_EXCLUSION_REASON_MODEL_DEPLOYMENT_NOT_READY = 1;
+
+  // The deployment is paused and a scheduling rule wakes it on request, so a request still reaches it.
+  INFERENCE_ROUTE_MEMBER_EXCLUSION_REASON_SLEEPING_WAKES_ON_REQUEST = 2;
 }
 
 // Selects one model deployment from one ordered fallback group.

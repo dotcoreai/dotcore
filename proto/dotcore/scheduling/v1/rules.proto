@@ -1,0 +1,154 @@
+syntax = "proto3";
+
+package dotcore.scheduling.v1;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+
+// Management API for model-scheduler-owned scheduling rules. Reads are served from memory with no
+// calls to nodes; each view's member status reflects the scheduler's live state when it is read.
+service SchedulingRuleService {
+  rpc ListSchedulingRules(ListSchedulingRulesRequest) returns (ListSchedulingRulesResponse);
+  rpc GetSchedulingRule(GetSchedulingRuleRequest) returns (GetSchedulingRuleResponse);
+  rpc CreateSchedulingRule(CreateSchedulingRuleRequest) returns (CreateSchedulingRuleResponse);
+  rpc ReplaceSchedulingRule(ReplaceSchedulingRuleRequest) returns (ReplaceSchedulingRuleResponse);
+  rpc DeleteSchedulingRule(DeleteSchedulingRuleRequest) returns (DeleteSchedulingRuleResponse);
+}
+
+// Requests every scheduling rule sorted by display name, then identity.
+message ListSchedulingRulesRequest {}
+
+// Returns every scheduling rule with its members' live status.
+message ListSchedulingRulesResponse {
+  // The scheduling rules sorted by display name, then identity.
+  repeated SchedulingRuleView rules = 1;
+}
+
+// Requests one scheduling rule by its opaque management identity.
+message GetSchedulingRuleRequest {
+  // The stable opaque management identity for the scheduling rule.
+  string scheduling_rule_id = 1;
+}
+
+// Returns one scheduling rule with its members' live status.
+message GetSchedulingRuleResponse {
+  // The requested scheduling rule.
+  SchedulingRuleView rule = 1;
+}
+
+// Creates one complete desired scheduling rule declaration.
+message CreateSchedulingRuleRequest {
+  // The display name shown to operators.
+  string display_name = 1;
+
+  // The local model deployments the new rule targets, by identity.
+  repeated string model_deployment_ids = 2;
+
+  // The kind of rule and its settings.
+  oneof kind {
+    // Pauses idle deployments and wakes them on request.
+    IdleRule idle = 3;
+  }
+}
+
+// Returns the server-created scheduling rule with generation one.
+message CreateSchedulingRuleResponse {
+  // The server-created scheduling rule.
+  SchedulingRuleView rule = 1;
+}
+
+// Replaces the mutable parts of one scheduling rule; its kind cannot change.
+message ReplaceSchedulingRuleRequest {
+  // The stable opaque management identity for the scheduling rule.
+  string scheduling_rule_id = 1;
+
+  // The exact positive desired generation required for replacement.
+  uint64 expected_generation = 2;
+
+  // The replacement display name shown to operators.
+  string display_name = 3;
+
+  // The replacement local model deployments the rule targets, by identity.
+  repeated string model_deployment_ids = 4;
+
+  // The replacement settings, of the same kind as the existing rule.
+  oneof kind {
+    // Pauses idle deployments and wakes them on request.
+    IdleRule idle = 5;
+  }
+}
+
+// Returns the replaced scheduling rule with its incremented generation.
+message ReplaceSchedulingRuleResponse {
+  // The replaced scheduling rule.
+  SchedulingRuleView rule = 1;
+}
+
+// Deletes one scheduling rule at an exact desired generation.
+message DeleteSchedulingRuleRequest {
+  // The stable opaque management identity for the scheduling rule.
+  string scheduling_rule_id = 1;
+
+  // The exact positive desired generation required for deletion.
+  uint64 expected_generation = 2;
+}
+
+// Returns after one scheduling rule is deleted.
+message DeleteSchedulingRuleResponse {}
+
+// Desired scheduling rule declaration with the live status of each target.
+message SchedulingRuleView {
+  // The desired scheduling rule declaration.
+  SchedulingRule rule = 1;
+
+  // Live status of each target in declared order; absent state means the scheduler has none yet.
+  repeated SchedulingRuleMemberStatus members = 2;
+}
+
+// One durable scheduling rule declaration managed outside the inference data path.
+message SchedulingRule {
+  // Stable opaque management identity, never reused within the site.
+  string scheduling_rule_id = 1;
+
+  // Mutable display name shown to operators.
+  string display_name = 2;
+
+  // Local model deployments the rule targets, by identity; never upstream deployments or routes.
+  repeated string model_deployment_ids = 3;
+
+  // The kind of rule and its settings.
+  oneof kind {
+    // Pauses idle deployments and wakes them on request.
+    IdleRule idle = 4;
+  }
+
+  // Monotonically increasing version of this scheduling rule declaration.
+  uint64 generation = 5;
+}
+
+// Pauses a deployment after it has been idle and wakes it when a request reaches one of its routes.
+message IdleRule {
+  // Idle time after which a ready deployment pauses; absent never pauses by rule.
+  optional google.protobuf.Duration pause_after_idle = 1;
+
+  // Whether a request for a paused deployment wakes it and waits for it.
+  bool wake_on_request = 2;
+}
+
+// Live scheduler status of one targeted model deployment.
+message SchedulingRuleMemberStatus {
+  // The targeted model deployment identity.
+  string model_deployment_id = 1;
+
+  // Whether the deployment is paused and an idle rule wakes it on request.
+  bool sleeping = 2;
+
+  // Whether a resume started by a wake is still in progress.
+  bool waking = 3;
+
+  // Requests currently held while the deployment wakes.
+  uint32 waiting_requests = 4;
+
+  // When the deployment next pauses by rule if no request arrives; absent when none is pending.
+  optional google.protobuf.Timestamp pauses_at = 5;
+}

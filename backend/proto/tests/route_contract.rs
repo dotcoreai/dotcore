@@ -270,6 +270,10 @@ fn route_descriptors_define_management_and_availability_without_private_details(
                 "INFERENCE_ROUTE_MEMBER_EXCLUSION_REASON_MODEL_DEPLOYMENT_NOT_READY",
                 1
             ),
+            (
+                "INFERENCE_ROUTE_MEMBER_EXCLUSION_REASON_SLEEPING_WAKES_ON_REQUEST",
+                2
+            ),
         ]
     );
     assert!(

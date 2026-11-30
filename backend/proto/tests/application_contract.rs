@@ -438,6 +438,8 @@ fn application_descriptors_define_portable_graph_and_owner_separated_records() {
             "hardware_observation",
             "deployment_identity_allocator",
             "console_settings",
+            "scheduling_rules",
+            "scheduling_rule_identity_allocator",
         ]
     );
     let deployment = descriptor_file(&descriptor, "dotcore/application/v1/deployment.proto");
