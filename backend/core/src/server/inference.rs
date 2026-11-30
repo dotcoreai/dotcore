@@ -12,8 +12,17 @@ use crate::router::InferenceRouter;
 const MAX_CONCURRENT_CONNECTIONS: usize = 64;
 
 // Bounds reading a request with any hold while a sleeping model wakes, and again generating its
-// answer from admission on; a connection ends by both at the latest.
+// answer from admission on.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+// Time past both request timeouts for a timed-out request to write its timeout answer before the
+// connection is cut.
+const TIMEOUT_ANSWER_GRACE: Duration = Duration::from_secs(30);
+
+// Hard bound on one connection: both request timeouts, then the grace to answer.
+const CONNECTION_BOUND: Duration = REQUEST_TIMEOUT
+    .saturating_mul(2)
+    .saturating_add(TIMEOUT_ANSWER_GRACE);
 
 /// Checks that requests held while a sleeping model wakes fit the listener's own bounds: they
 /// never take every connection, and the wait limit ends a hold before the request times out.
@@ -77,7 +86,7 @@ where
                     }
                     let parent = span.clone();
                     let router = router.clone();
-                    let deadline = tokio::time::Instant::now() + 2 * REQUEST_TIMEOUT;
+                    let deadline = tokio::time::Instant::now() + CONNECTION_BOUND;
                     connections.spawn(async move {
                         let result = real_time::bound_until(
                             deadline,
@@ -136,6 +145,15 @@ mod tests {
     fn private_inference_limits_remain_pinned() {
         assert_eq!(super::MAX_CONCURRENT_CONNECTIONS, 64);
         assert_eq!(super::REQUEST_TIMEOUT, std::time::Duration::from_secs(600));
+    }
+
+    #[test]
+    fn a_connection_outlasts_both_request_timeouts_by_the_grace_to_answer() {
+        assert_eq!(
+            super::CONNECTION_BOUND,
+            2 * super::REQUEST_TIMEOUT + super::TIMEOUT_ANSWER_GRACE
+        );
+        assert!(super::TIMEOUT_ANSWER_GRACE > std::time::Duration::ZERO);
     }
 
     #[test]

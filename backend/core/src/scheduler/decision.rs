@@ -27,7 +27,7 @@ use super::{
     idle::{idle_times, pause_deadline, wakes_on_request},
     lifecycle::{DeploymentState, LifecycleError},
     service::SchedulerShared,
-    wake::{WakeAnswer, WakeEnd, WakeSignal},
+    wake::{WakeAnswer, WakeEnd, WakeReceivers, WakeSignal},
 };
 use crate::router::activity::DeploymentActivity;
 
@@ -37,7 +37,7 @@ pub(crate) struct SchedulerTask {
 }
 
 impl SchedulerTask {
-    pub(super) fn start(shared: Arc<SchedulerShared>, signals: mpsc::Receiver<WakeSignal>) -> Self {
+    pub(super) fn start(shared: Arc<SchedulerShared>, signals: WakeReceivers) -> Self {
         // Detached from the caller's span, which a long-lived task would otherwise keep open.
         let span = info_span!(
             parent: None,
@@ -71,7 +71,7 @@ impl Drop for SchedulerTask {
 /// flight.
 struct DecisionTask {
     shared: Arc<SchedulerShared>,
-    signals: mpsc::Receiver<WakeSignal>,
+    signals: WakeReceivers,
     settled_sender: mpsc::UnboundedSender<Settled>,
     settled: mpsc::UnboundedReceiver<Settled>,
 
@@ -89,15 +89,17 @@ struct DecisionTask {
 }
 
 /// A lifecycle request that settled beside the decision task.
-enum Settled {
-    Pause {
-        deployment_id: String,
-        result: Result<(), LifecycleError>,
-    },
-    Resume {
-        deployment_id: String,
-        result: Result<(), LifecycleError>,
-    },
+struct Settled {
+    request: LifecycleRequest,
+    deployment_id: String,
+    result: Result<(), LifecycleError>,
+}
+
+/// A lifecycle request the decision task makes.
+#[derive(Clone, Copy)]
+enum LifecycleRequest {
+    Pause,
+    Resume,
 }
 
 impl DecisionTask {
@@ -112,7 +114,8 @@ impl DecisionTask {
             tokio::select! {
                 () = self.shared.clock.sleep_until(wake_at) => {}
                 () = self.shared.changes.notified() => {}
-                Some(signal) = self.signals.recv() => self.wake(signal),
+                Some(signal) = self.signals.held.recv() => self.wake(signal),
+                Some(signal) = self.signals.background.recv() => self.wake(signal),
                 Some(settled) = self.settled.recv() => self.settle(settled),
             }
         }
@@ -125,8 +128,17 @@ impl DecisionTask {
         let now = self.shared.clock.now();
         let mut next_deadline: Option<Instant> = None;
         let mut due = Vec::new();
-        for (deployment_id, idle_time) in idle_times(&rules) {
-            if self.pausing.contains(deployment_id) || self.shared.wakes.waiting(deployment_id) > 0
+        let idle_times = idle_times(&rules);
+        self.pause_retries
+            .retain(|deployment_id, _| idle_times.contains_key(deployment_id.as_str()));
+        for (deployment_id, idle_time) in idle_times {
+            // A deployment with a lifecycle request in flight, a wake under way or requests
+            // waiting on it is never paused, so a pause never overlaps a resume.
+            if self.pausing.contains(deployment_id)
+                || self.resuming.contains(deployment_id)
+                || self.queued.contains(deployment_id)
+                || self.shared.wakes.is_waking(deployment_id)
+                || self.shared.wakes.waiting(deployment_id) > 0
             {
                 continue;
             }
@@ -246,19 +258,7 @@ impl DecisionTask {
             "idle model deployment closed to requests and pausing"
         );
         self.pausing.insert(deployment_id.to_owned());
-        let lifecycle = Arc::clone(&self.shared.lifecycle);
-        let settled = self.settled_sender.clone();
-        let deployment_id = deployment_id.to_owned();
-        tokio::spawn(
-            async move {
-                let result = lifecycle.pause(&deployment_id).await;
-                let _ = settled.send(Settled::Pause {
-                    deployment_id,
-                    result,
-                });
-            }
-            .instrument(Span::current()),
-        );
+        self.request(LifecycleRequest::Pause, deployment_id.to_owned());
     }
 
     /// Answers one wake signal: picks the first wakeable candidate and wakes it, or answers that
@@ -369,12 +369,29 @@ impl DecisionTask {
             return;
         }
         self.resuming.insert(deployment_id.clone());
+        self.request(LifecycleRequest::Resume, deployment_id);
+    }
+
+    /// Runs one lifecycle request beside the task, which settles it as failed when its task ends
+    /// without an answer.
+    fn request(&self, request: LifecycleRequest, deployment_id: String) {
         let lifecycle = Arc::clone(&self.shared.lifecycle);
-        let settled = self.settled_sender.clone();
+        let guard = SettleGuard {
+            settled: self.settled_sender.clone(),
+            unsettled: Some(Settled {
+                request,
+                deployment_id: deployment_id.clone(),
+                result: Err(LifecycleError::Abandoned),
+            }),
+        };
         tokio::spawn(
             async move {
-                let result = lifecycle.resume(&deployment_id).await;
-                let _ = settled.send(Settled::Resume {
+                let result = match request {
+                    LifecycleRequest::Pause => lifecycle.pause(&deployment_id).await,
+                    LifecycleRequest::Resume => lifecycle.resume(&deployment_id).await,
+                };
+                guard.settle(Settled {
+                    request,
                     deployment_id,
                     result,
                 });
@@ -385,11 +402,13 @@ impl DecisionTask {
 
     /// Applies one settled lifecycle request.
     fn settle(&mut self, settled: Settled) {
-        match settled {
-            Settled::Pause {
-                deployment_id,
-                result,
-            } => {
+        let Settled {
+            request,
+            deployment_id,
+            result,
+        } = settled;
+        match request {
+            LifecycleRequest::Pause => {
                 self.pausing.remove(&deployment_id);
                 match result {
                     Ok(()) => {
@@ -415,14 +434,15 @@ impl DecisionTask {
                     self.resume(deployment_id);
                 }
             }
-            Settled::Resume {
-                deployment_id,
-                result,
-            } => {
+            LifecycleRequest::Resume => {
                 self.resuming.remove(&deployment_id);
                 match result {
-                    // The scheduler's own pause is over, so its fence no longer applies.
-                    Ok(()) => self.shared.activity.release_fence(&deployment_id),
+                    // The scheduler's own pause is over, so its fence no longer applies; a pause
+                    // in flight keeps its own.
+                    Ok(()) if !self.pausing.contains(&deployment_id) => {
+                        self.shared.activity.release_fence(&deployment_id);
+                    }
+                    Ok(()) => {}
                     Err(error) => {
                         self.shared.wakes.end(&deployment_id, WakeEnd::Refused);
                         warn!(
@@ -435,6 +455,29 @@ impl DecisionTask {
                     }
                 }
             }
+        }
+    }
+}
+
+/// Settles a lifecycle request as failed when its task ends without settling it, such as by a
+/// panic, so the decision task never keeps a deployment pausing or resuming forever.
+struct SettleGuard {
+    settled: mpsc::UnboundedSender<Settled>,
+    unsettled: Option<Settled>,
+}
+
+impl SettleGuard {
+    /// Settles the request with what it answered.
+    fn settle(mut self, settled: Settled) {
+        self.unsettled = None;
+        let _ = self.settled.send(settled);
+    }
+}
+
+impl Drop for SettleGuard {
+    fn drop(&mut self) {
+        if let Some(unsettled) = self.unsettled.take() {
+            let _ = self.settled.send(unsettled);
         }
     }
 }
@@ -995,6 +1038,160 @@ mod tests {
                 .expect("deleted rule");
         }
         assert_eq!(until_wakeable(&mut wakeable, &[]).await, [] as [&str; 0]);
+    }
+
+    #[tokio::test]
+    async fn an_idle_pause_never_overlaps_a_resume_in_flight() {
+        let fixture = SchedulerFixture::new(&["model-a"]);
+        let started = fixture.now();
+        let recheck = Timing::test().scheduling.recheck_interval;
+        fixture.ready(&["model-a"]);
+        fixture.lifecycle.settle_pauses(false);
+        fixture.lifecycle.refuse_pauses(true);
+        fixture.lifecycle.settle_resumes(false);
+        let scheduler = fixture.scheduler();
+        scheduler
+            .create(idle_rule_request("Idle", &["model-a"], Some(IDLE), true))
+            .expect("rule");
+        let mut wakeable = fixture.signals.wakeable();
+        let _task = scheduler.start();
+        assert_eq!(
+            fixture.clock.advance_to_next_wake_within(IDLE).await,
+            started + IDLE
+        );
+        fixture.lifecycle.until_pauses(1).await;
+        until_wakeable(&mut wakeable, &["model-a"]).await;
+        fixture.signals.wake_in_background(candidates(&["model-a"]));
+        until_member(&scheduler, "model-a", |member| member.waking).await;
+
+        // The refused pause reopens the deployment and its retry comes due while the queued
+        // resume is still in flight.
+        fixture.lifecycle.settle_pauses(true);
+        fixture.lifecycle.until_resumes(1).await;
+        until("the refused pause releases its fence", || {
+            !fixture.activity.activity("model-a").fenced
+        })
+        .await;
+        assert_eq!(
+            fixture.clock.advance_to_next_wake_within(recheck).await,
+            started + IDLE + recheck
+        );
+        // The next wait shows the decision at the retry is complete.
+        fixture.clock.next_wake().await;
+
+        assert_eq!(fixture.lifecycle.pauses().len(), 1);
+        assert!(!fixture.activity.activity("model-a").fenced);
+        fixture.lifecycle.settle_resumes(true);
+        until_member(&scheduler, "model-a", |member| !member.waking).await;
+    }
+
+    #[tokio::test]
+    async fn a_lifecycle_request_that_panics_settles_as_failed() {
+        let fixture = SchedulerFixture::new(&["model-a", "sleeping"]);
+        let started = fixture.now();
+        let recheck = Timing::test().scheduling.recheck_interval;
+        fixture.ready(&["model-a"]);
+        fixture
+            .lifecycle
+            .set_all(["sleeping"], ModelDeploymentDesiredState::Paused);
+        fixture.lifecycle.panic_requests(true);
+        let scheduler = fixture.scheduler();
+        scheduler
+            .create(idle_rule_request("Idle", &["model-a"], Some(IDLE), true))
+            .expect("rule");
+        scheduler
+            .create(idle_rule_request("Wakes", &["sleeping"], None, true))
+            .expect("rule");
+        let _task = scheduler.start();
+
+        assert_eq!(
+            fixture.clock.advance_to_next_wake_within(IDLE).await,
+            started + IDLE
+        );
+        fixture.lifecycle.until_pauses(1).await;
+        until("the abandoned pause releases its fence", || {
+            !fixture.activity.activity("model-a").fenced
+        })
+        .await;
+        assert_eq!(
+            ended(fixture.signals.wake(candidates(&["sleeping"]))).await,
+            WakeEnd::Refused
+        );
+
+        // Neither deployment is left pausing or resuming: both requests are made again.
+        fixture.lifecycle.panic_requests(false);
+        let waiter = wait_in_background(fixture.signals.wake(candidates(&["sleeping"])));
+        fixture.lifecycle.until_resumes(2).await;
+        fixture.ready(&["model-a", "sleeping"]);
+        assert_eq!(join(waiter).await, WakeEnd::Ready);
+        fixture.clock.advance_to_next_wake_within(recheck).await;
+        assert_eq!(
+            fixture.lifecycle.until_pauses(2).await,
+            [
+                ("model-a".to_owned(), started + IDLE),
+                ("model-a".to_owned(), started + IDLE + recheck),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pause_retry_is_forgotten_once_no_idle_rule_targets_the_deployment() {
+        let fixture = SchedulerFixture::new(&["model-a", "marker"]);
+        let started = fixture.now();
+        fixture.ready(&["model-a"]);
+        fixture
+            .lifecycle
+            .set_all(["marker"], ModelDeploymentDesiredState::Paused);
+        fixture.lifecycle.refuse_pauses(true);
+        let scheduler = fixture.scheduler();
+        let rule = scheduler
+            .create(idle_rule_request(
+                "Idle",
+                &["model-a", "marker"],
+                Some(IDLE),
+                true,
+            ))
+            .expect("rule")
+            .rule
+            .expect("declaration");
+        let mut wakeable = fixture.signals.wakeable();
+        let _task = scheduler.start();
+        assert_eq!(
+            fixture.clock.advance_to_next_wake_within(IDLE).await,
+            started + IDLE
+        );
+        fixture.lifecycle.until_pauses(1).await;
+        until("the refused pause releases its fence", || {
+            !fixture.activity.activity("model-a").fenced
+        })
+        .await;
+
+        scheduler
+            .delete(DeleteSchedulingRuleRequest {
+                scheduling_rule_id: rule.scheduling_rule_id,
+                expected_generation: rule.generation,
+            })
+            .expect("deleted rule");
+        // The wakeable marker leaves the publication once a decision saw the rule gone.
+        until_wakeable(&mut wakeable, &[]).await;
+        fixture.lifecycle.refuse_pauses(false);
+        scheduler
+            .create(idle_rule_request(
+                "Idle again",
+                &["model-a"],
+                Some(IDLE),
+                true,
+            ))
+            .expect("rule");
+
+        // Paused at once, not one recheck after the old rule's refused pause.
+        assert_eq!(
+            fixture.lifecycle.until_pauses(2).await,
+            [
+                ("model-a".to_owned(), started + IDLE),
+                ("model-a".to_owned(), started + IDLE),
+            ]
+        );
     }
 
     fn candidates(deployment_ids: &[&str]) -> Vec<String> {

@@ -234,7 +234,7 @@ impl InferenceRouter {
                     .filter(|route| route.enabled)
                     .filter(|route| {
                         route_has_eligible_text_target(route, &targets)
-                            || route_has_wakeable_member(route, &wakeable)
+                            || route_has_wakeable_chat_member(&snapshot, route, &wakeable)
                     })
                     .map(|route| AvailableModel {
                         model_id: route.name.clone(),
@@ -579,12 +579,21 @@ fn route_has_eligible_text_target(route: &InferenceRoute, targets: &[RouterTarge
     })
 }
 
-fn route_has_wakeable_member(route: &InferenceRoute, wakeable: &BTreeSet<String>) -> bool {
+/// Whether a wake could bring back a member of `route` that declares chat, the kind discovery
+/// lists routes for, as a wake signal's candidates are chosen.
+fn route_has_wakeable_chat_member(
+    routes: &CompiledRouteSnapshot,
+    route: &InferenceRoute,
+    wakeable: &BTreeSet<String>,
+) -> bool {
     route
         .fallback_groups
         .iter()
         .flat_map(|group| &group.model_deployment_ids)
-        .any(|deployment_id| wakeable.contains(deployment_id))
+        .any(|deployment_id| {
+            wakeable.contains(deployment_id)
+                && routes.member_declares(deployment_id, InferenceRequestKind::Chat, false)
+        })
 }
 
 fn synchronize_counters(counters: &mut RouteCounters, snapshot: &Arc<CompiledRouteSnapshot>) {
@@ -1321,14 +1330,33 @@ mod tests {
             &[target("deployment")]
         ));
         assert!(!route_has_eligible_text_target(&route, &[target("other")]));
-        assert!(route_has_wakeable_member(
-            &route,
-            &BTreeSet::from(["deployment".to_owned()])
-        ));
-        assert!(!route_has_wakeable_member(
-            &route,
-            &BTreeSet::from(["other".to_owned()])
-        ));
+    }
+
+    #[test]
+    fn discovery_lists_a_route_with_a_wakeable_member_only_when_it_declares_chat() {
+        let (signals, _inbox) = crate::scheduler::wake_channel(
+            Arc::new(dotcore_domain::clock::VirtualClock::starting_at(
+                std::time::UNIX_EPOCH,
+            )),
+            Timing::test().scheduling,
+        );
+        let routing = KindRouting::new();
+        let router = routing.router.clone().with_wakes(signals.clone());
+        let listed = || {
+            router
+                .available_models()
+                .models
+                .into_iter()
+                .map(|model| model.model_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(listed(), [] as [String; 0]);
+
+        signals.publish_wakeable_for_test(&["decision-model"]);
+        assert_eq!(listed(), [] as [String; 0]);
+
+        signals.publish_wakeable_for_test(&["chat-model", "decision-model"]);
+        assert_eq!(listed(), ["chat-only", "mixed"]);
     }
 
     #[test]

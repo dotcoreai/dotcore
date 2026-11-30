@@ -196,6 +196,12 @@ pub(crate) struct FakeLifecycle {
 
     /// Whether pause requests settle; a held one waits until this opens.
     pauses_settle: watch::Sender<bool>,
+
+    /// Whether resume requests settle; a held one waits until this opens.
+    resumes_settle: watch::Sender<bool>,
+
+    /// Whether lifecycle requests panic once recorded.
+    panics: Mutex<bool>,
 }
 
 impl FakeLifecycle {
@@ -208,6 +214,8 @@ impl FakeLifecycle {
             refuses: Mutex::new(false),
             refuses_resumes: Mutex::new(false),
             pauses_settle: watch::Sender::new(true),
+            resumes_settle: watch::Sender::new(true),
+            panics: Mutex::new(false),
         }
     }
 
@@ -261,6 +269,16 @@ impl FakeLifecycle {
         self.pauses_settle.send_replace(settle);
     }
 
+    /// Makes resume requests settle only once `settle` opens again; they are recorded at once.
+    pub(crate) fn settle_resumes(&self, settle: bool) {
+        self.resumes_settle.send_replace(settle);
+    }
+
+    /// Makes later pause and resume requests panic once recorded.
+    pub(crate) fn panic_requests(&self, panics: bool) {
+        *self.panics.lock().expect("panics") = panics;
+    }
+
     /// Every pause request so far.
     pub(crate) fn pauses(&self) -> Vec<(String, Instant)> {
         self.pauses.borrow().clone()
@@ -291,13 +309,11 @@ impl DeploymentLifecycle for FakeLifecycle {
         Box::pin(async move {
             self.pauses
                 .send_modify(|pauses| pauses.push((deployment_id.to_owned(), self.clock.now())));
-            let mut settle = self.pauses_settle.subscribe();
-            settle
-                .wait_for(|settle| *settle)
-                .await
-                .expect("pause settlement retained");
+            settle(&self.pauses_settle, &self.panics).await;
             if *self.refuses.lock().expect("refusal") {
-                return Err(LifecycleError(ModelLifecycleError::FailedPrecondition));
+                return Err(LifecycleError::Controller(
+                    ModelLifecycleError::FailedPrecondition,
+                ));
             }
             self.set_all([deployment_id], ModelDeploymentDesiredState::Paused);
             Ok(())
@@ -306,18 +322,33 @@ impl DeploymentLifecycle for FakeLifecycle {
 
     fn resume<'a>(&'a self, deployment_id: &'a str) -> BoxFuture<'a, Result<(), LifecycleError>> {
         Box::pin(async move {
+            self.resumes
+                .send_modify(|resumes| resumes.push((deployment_id.to_owned(), self.clock.now())));
+            settle(&self.resumes_settle, &self.panics).await;
             let refused = *self.refuses_resumes.lock().expect("refusal");
             if !refused {
                 self.set_all([deployment_id], ModelDeploymentDesiredState::Present);
             }
-            self.resumes
-                .send_modify(|resumes| resumes.push((deployment_id.to_owned(), self.clock.now())));
             if refused {
-                return Err(LifecycleError(ModelLifecycleError::FailedPrecondition));
+                return Err(LifecycleError::Controller(
+                    ModelLifecycleError::FailedPrecondition,
+                ));
             }
             Ok(())
         })
     }
+}
+
+/// Waits until `gate` lets a recorded request settle, then panics when `panics` is set.
+async fn settle(gate: &watch::Sender<bool>, panics: &Mutex<bool>) {
+    gate.subscribe()
+        .wait_for(|settle| *settle)
+        .await
+        .expect("settlement gate retained");
+    assert!(
+        !*panics.lock().expect("panics"),
+        "lifecycle request panics as the test asked"
+    );
 }
 
 /// Waits until `record` holds `count` requests and returns them.

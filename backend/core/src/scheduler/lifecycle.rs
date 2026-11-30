@@ -39,10 +39,17 @@ pub(crate) struct DeploymentState {
     pub(crate) status: ModelDeploymentStatus,
 }
 
-/// The controller refused or failed a lifecycle request or read.
+/// A lifecycle request or read that failed.
 #[derive(Debug, thiserror::Error)]
-#[error("model deployment lifecycle request failed")]
-pub(crate) struct LifecycleError(#[source] pub(crate) ModelLifecycleError);
+pub(crate) enum LifecycleError {
+    /// The controller refused or failed it.
+    #[error("model deployment lifecycle request failed")]
+    Controller(#[source] ModelLifecycleError),
+
+    /// It ended without an answer, such as when its task panicked.
+    #[error("model deployment lifecycle request ended without an answer")]
+    Abandoned,
+}
 
 /// [`DeploymentLifecycle`] over the inference controller. Generic because the controller
 /// interface returns `impl Future` and cannot be a trait object.
@@ -77,7 +84,7 @@ impl<M: ModelLifecycleController> ControllerLifecycle<M> {
             .and_then(|states| states.get(deployment_id).copied())
             .is_some_and(|state| state.desired == requested);
         if !accepted {
-            return Err(LifecycleError(error));
+            return Err(LifecycleError::Controller(error));
         }
         warn!(
             event_kind = "scheduler_lifecycle_persistence_failed",
@@ -92,7 +99,10 @@ impl<M: ModelLifecycleController> ControllerLifecycle<M> {
 
 impl<M: ModelLifecycleController> DeploymentLifecycle for ControllerLifecycle<M> {
     fn deployment_states(&self) -> Result<BTreeMap<String, DeploymentState>, LifecycleError> {
-        let deployments = self.projection.deployments().map_err(LifecycleError)?;
+        let deployments = self
+            .projection
+            .deployments()
+            .map_err(LifecycleError::Controller)?;
         Ok(deployments
             .into_iter()
             .map(|deployment| {

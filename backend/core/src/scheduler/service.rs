@@ -27,10 +27,7 @@ use dotcore_proto::dotcore::{
     },
 };
 use dotcore_site::repository::SiteRepository;
-use tokio::{
-    sync::{Notify, mpsc},
-    time::Instant,
-};
+use tokio::{sync::Notify, time::Instant};
 use tonic::{Request, Response, Status};
 use tracing::{error, info, warn};
 
@@ -39,7 +36,7 @@ use super::{
     idle::{idle_times, pause_deadline, wakes_on_request},
     lifecycle::{DeploymentLifecycle, DeploymentState},
     repository::{SchedulingRuleError, SchedulingRuleRepository},
-    wake::{WakeBoard, WakeInbox, WakeSignal},
+    wake::{WakeBoard, WakeInbox, WakeReceivers},
 };
 use crate::{
     model::controller::serving_targets::ServingTargetsSource, router::activity::ActivityTracker,
@@ -73,7 +70,7 @@ impl ModelScheduler {
             repository,
             activity,
             wakes: wakes.board,
-            signals: Mutex::new(Some(wakes.receiver)),
+            signals: Mutex::new(Some(wakes.receivers)),
             lifecycle,
             started: clock.now(),
             clock,
@@ -108,7 +105,7 @@ impl ModelScheduler {
             .lock()
             .unwrap_or_else(|value| value.into_inner())
             .take()
-            .unwrap_or_else(|| mpsc::channel(1).1);
+            .unwrap_or_else(WakeReceivers::closed);
         SchedulerTask::start(Arc::clone(&self.shared), signals)
     }
 
@@ -310,7 +307,7 @@ pub(super) struct SchedulerShared {
     pub(super) wakes: Arc<WakeBoard>,
 
     /// Wake signals from the router, until the decision task takes them.
-    signals: Mutex<Option<mpsc::Receiver<WakeSignal>>>,
+    signals: Mutex<Option<WakeReceivers>>,
 
     pub(super) lifecycle: Arc<dyn DeploymentLifecycle>,
     pub(super) clock: Arc<dyn Clock>,

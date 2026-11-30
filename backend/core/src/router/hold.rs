@@ -4,8 +4,10 @@
 //! members of earlier groups then get a background wake signal, so a sleeping primary comes
 //! back. When no group has one, the router signals the model scheduler with the members that
 //! could serve the request and holds the request until a member is ready, the wake ends without
-//! one, the wait limit passes or the client goes away. The router never waits on the scheduler
-//! or the inference controller, and a client going away never ends the wake.
+//! one, the wait limit passes or the client goes away. Each admission attempt during the hold
+//! resolves the route again, so a route deleted or disabled meanwhile admits nothing. The router
+//! never waits on the scheduler or the inference controller, and a client going away never ends
+//! the wake.
 
 use std::sync::Arc;
 
@@ -88,7 +90,13 @@ impl InferenceRouter {
         let mut ended = None;
         let (admission, outcome) = loop {
             target_changes.mark_unchanged();
-            match self.admit_route(Arc::clone(&routes), Arc::clone(&route), request) {
+            // The route may have changed during the hold: a deleted or disabled one stops
+            // admitting, and admission counts against the current snapshot.
+            let (routes, route) = match self.resolve_route(request) {
+                Ok(resolved) => resolved,
+                Err(error) => break (Admission::Refused(error), HoldOutcome::Unavailable),
+            };
+            match self.admit_route(routes, route, request) {
                 Ok(lease) => break (Admission::Admitted(Box::new(lease)), HoldOutcome::Admitted),
                 Err(TargetSelectionError::Unavailable) => {}
                 Err(error) => break (Admission::Refused(error), HoldOutcome::Unavailable),

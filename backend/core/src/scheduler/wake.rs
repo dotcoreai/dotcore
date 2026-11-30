@@ -27,24 +27,35 @@ pub(crate) fn wake_channel(
     clock: Arc<dyn Clock>,
     timing: SchedulingTiming,
 ) -> (WakeSignals, WakeInbox) {
-    // Room for the signal of every request that may wait, and as many background ones.
-    let (sender, receiver) = mpsc::channel(timing.waiting_requests_total.saturating_mul(2));
+    // Held requests have a channel of their own, so background signals never take their room.
+    // It holds every request that may wait, and as many whose wait ended before the scheduler
+    // read their signal.
+    let (held, held_receiver) = mpsc::channel(timing.waiting_requests_total.saturating_mul(2));
+    let (background, background_receiver) = mpsc::channel(timing.waiting_requests_total);
     let board = Arc::new(WakeBoard::default());
     (
         WakeSignals {
-            sender,
+            held,
+            background,
             board: Arc::clone(&board),
             clock,
             timing,
         },
-        WakeInbox { receiver, board },
+        WakeInbox {
+            receivers: WakeReceivers {
+                held: held_receiver,
+                background: background_receiver,
+            },
+            board,
+        },
     )
 }
 
 /// The router's end of the wake channel; clones share it.
 #[derive(Clone)]
 pub(crate) struct WakeSignals {
-    sender: mpsc::Sender<WakeSignal>,
+    held: mpsc::Sender<WakeSignal>,
+    background: mpsc::Sender<WakeSignal>,
     board: Arc<WakeBoard>,
     clock: Arc<dyn Clock>,
     timing: SchedulingTiming,
@@ -71,7 +82,7 @@ impl WakeSignals {
             candidates,
             reply: Some(reply),
         };
-        if self.sender.try_send(signal).is_err() {
+        if self.held.try_send(signal).is_err() {
             return ended(WakeEnd::WaitingFull);
         }
         WakeHandle {
@@ -82,17 +93,26 @@ impl WakeSignals {
     }
 
     /// Signals a wake of the first wakeable deployment among `candidates` that no request waits
-    /// for, such as a sleeping primary while a fallback serves. A signal that finds the channel
-    /// full is dropped; the next request signals again.
+    /// for, such as a sleeping primary while a fallback serves. Only candidates the scheduler
+    /// published as wakeable are signalled, and none when the first of them already wakes, so
+    /// requests served while a primary is down or waking send nothing. A signal that finds its
+    /// channel full is dropped; the next request signals again.
     pub(crate) fn wake_in_background(&self, candidates: Vec<String>) {
-        if candidates.is_empty() {
-            return;
+        let wakeable = Arc::clone(&self.board.wakeable.borrow());
+        let candidates = candidates
+            .into_iter()
+            .filter(|candidate| wakeable.contains(candidate))
+            .collect::<Vec<_>>();
+        match candidates.first() {
+            None => return,
+            Some(first) if self.board.is_waking(first) => return,
+            Some(_) => {}
         }
         let signal = WakeSignal {
             candidates,
             reply: None,
         };
-        if self.sender.try_send(signal).is_err() {
+        if self.background.try_send(signal).is_err() {
             debug!(
                 event_kind = "scheduler_background_wake_dropped",
                 "background wake signal dropped while the scheduler is busy"
@@ -103,6 +123,17 @@ impl WakeSignals {
     /// The deployments a wake signal may pick, as the model scheduler publishes them.
     pub(crate) fn wakeable(&self) -> WakeableDeployments {
         WakeableDeployments(self.board.wakeable.subscribe())
+    }
+
+    /// Publishes `deployment_ids` as wakeable, as the model scheduler would.
+    #[cfg(test)]
+    pub(crate) fn publish_wakeable_for_test(&self, deployment_ids: &[&str]) {
+        self.board.publish_wakeable(
+            deployment_ids
+                .iter()
+                .map(|deployment_id| (*deployment_id).to_owned())
+                .collect(),
+        );
     }
 }
 
@@ -238,8 +269,24 @@ impl WakeEnd {
 
 /// The scheduler's end of the wake channel.
 pub(crate) struct WakeInbox {
-    pub(super) receiver: mpsc::Receiver<WakeSignal>,
+    pub(super) receivers: WakeReceivers,
     pub(super) board: Arc<WakeBoard>,
+}
+
+/// The wake signals of held requests and background ones, received apart.
+pub(super) struct WakeReceivers {
+    pub(super) held: mpsc::Receiver<WakeSignal>,
+    pub(super) background: mpsc::Receiver<WakeSignal>,
+}
+
+impl WakeReceivers {
+    /// Receivers no signal ever reaches.
+    pub(super) fn closed() -> Self {
+        Self {
+            held: mpsc::channel(1).1,
+            background: mpsc::channel(1).1,
+        }
+    }
 }
 
 /// One wake signal from the router.
@@ -393,5 +440,59 @@ impl Drop for WaitSlot {
                 state.waiting.remove(deployment_id);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dotcore_domain::{clock::VirtualClock, timing::Timing};
+    use tokio::sync::mpsc::error::TryRecvError;
+
+    use super::*;
+
+    #[test]
+    fn background_signals_never_take_the_room_of_held_requests() {
+        let (signals, mut inbox) = wake_channel(
+            Arc::new(VirtualClock::starting_at(std::time::UNIX_EPOCH)),
+            SchedulingTiming {
+                waiting_requests_per_deployment: 1,
+                waiting_requests_total: 2,
+                ..Timing::test().scheduling
+            },
+        );
+        let background = &mut inbox.receivers.background;
+
+        // Requests served while a primary nobody wakes is down signal nothing.
+        for _ in 0..10 {
+            signals.wake_in_background(vec!["down".to_owned()]);
+        }
+        assert!(matches!(background.try_recv(), Err(TryRecvError::Empty)));
+
+        // Requests served while a primary sleeps fill only the background channel.
+        signals.publish_wakeable_for_test(&["sleeping"]);
+        for _ in 0..10 {
+            signals.wake_in_background(vec!["down".to_owned(), "sleeping".to_owned()]);
+        }
+        let held = signals.wake(vec!["other".to_owned()]);
+        assert!(matches!(held.progress, Progress::Answer(_)));
+        let signal = inbox.receivers.held.try_recv().expect("held signal");
+        assert_eq!(
+            (signal.candidates, signal.reply.is_some()),
+            (vec!["other".to_owned()], true)
+        );
+        let background = &mut inbox.receivers.background;
+        for _ in 0..2 {
+            let signal = background.try_recv().expect("background signal");
+            assert_eq!(
+                (signal.candidates, signal.reply.is_some()),
+                (vec!["sleeping".to_owned()], false)
+            );
+        }
+        assert!(matches!(background.try_recv(), Err(TryRecvError::Empty)));
+
+        // Once the primary wakes, its background signals stop.
+        let _outcome = inbox.board.begin("sleeping");
+        signals.wake_in_background(vec!["sleeping".to_owned()]);
+        assert!(matches!(background.try_recv(), Err(TryRecvError::Empty)));
     }
 }

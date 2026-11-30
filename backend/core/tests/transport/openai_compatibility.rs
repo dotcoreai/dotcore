@@ -16,8 +16,8 @@ use dotcore_proto::dotcore::{
         UpstreamModelLocality,
     },
     inference::v1::{
-        CreateRouteRequest, FallbackGroup, FallbackGroupAvailability, FallbackGroupSelection,
-        InferenceRouteAvailability, InferenceRouteMemberAvailability,
+        CreateRouteRequest, DeleteRouteRequest, FallbackGroup, FallbackGroupAvailability,
+        FallbackGroupSelection, InferenceRouteAvailability, InferenceRouteMemberAvailability,
         InferenceRouteMemberExclusionReason, InferenceRouteUnavailabilityReason, ListRoutesRequest,
         ReplaceRouteRequest,
     },
@@ -1674,6 +1674,97 @@ async fn a_ready_fallback_serves_at_once_while_the_sleeping_primary_wakes() {
     route
         .until_status(primary, ModelDeploymentStatus::Ready)
         .await;
+    route.backend.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_request_whose_route_is_deleted_is_not_admitted_when_its_member_wakes() {
+    let route = SleepingRoute::start(1, |_| {}, false).await;
+    let deployment_id = route.deployment_id(0).to_owned();
+    route.route(SLEEPING_ROUTE, &[&deployment_id]).await;
+    route.rule(&[&deployment_id], true).await;
+    route.sleep(&deployment_id).await;
+    let held = route.send(&chat(SLEEPING_ROUTE)).await;
+    route
+        .until_member(&deployment_id, |member| member.waiting_requests == 1)
+        .await;
+    tokio::time::timeout(
+        support::DIAGNOSTIC_DEADLOCK_WATCHDOG,
+        route.runtime.wait_for_readiness_gate(),
+    )
+    .await
+    .expect("woken deployment loading");
+
+    let declared = route
+        .backend
+        .route_client()
+        .list_routes(ListRoutesRequest {})
+        .await
+        .expect("list routes")
+        .into_inner()
+        .routes
+        .into_iter()
+        .filter_map(|view| view.route)
+        .find(|declared| declared.name == SLEEPING_ROUTE)
+        .expect("sleeping route");
+    route
+        .backend
+        .route_client()
+        .delete_route(DeleteRouteRequest {
+            inference_route_id: declared.inference_route_id,
+            expected_generation: declared.generation,
+        })
+        .await
+        .expect("delete route");
+    route.runtime.release_readiness_gate();
+    route
+        .until_status(&deployment_id, ModelDeploymentStatus::Ready)
+        .await;
+    let answer = SleepingRoute::answer(held).await;
+
+    assert_eq!(answer.status, 404, "{:?}", answer.body);
+    assert_eq!(answer.body["error"]["code"], "model_not_found");
+    route.backend.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_flood_of_fallback_requests_for_a_down_primary_leaves_room_for_held_requests() {
+    const FLOOD: usize = 20;
+    let route = SleepingRoute::start(
+        3,
+        |timing| {
+            timing.scheduling.waiting_requests_per_deployment = 1;
+            timing.scheduling.waiting_requests_total = 1;
+        },
+        false,
+    )
+    .await;
+    let (down, fallback, sleeping) = (
+        route.deployment_id(0),
+        route.deployment_id(1),
+        route.deployment_id(2),
+    );
+    route.route("fallback-route", &[down, fallback]).await;
+    route.route(SLEEPING_ROUTE, &[sleeping]).await;
+    route.rule(&[sleeping], true).await;
+    route.sleep(down).await;
+    route.sleep(sleeping).await;
+
+    let mut flood = Vec::new();
+    for _ in 0..FLOOD {
+        flood.push(route.send(&chat("fallback-route")).await);
+    }
+    let held = route.send(&chat(SLEEPING_ROUTE)).await;
+    route
+        .until_member(sleeping, |member| member.waiting_requests == 1)
+        .await;
+
+    for stream in flood {
+        assert_eq!(SleepingRoute::answer(stream).await.status, 200);
+    }
+    route.runtime.release_readiness_gate();
+    let answer = SleepingRoute::answer(held).await;
+    assert_eq!(answer.status, 200, "{:?}", answer.body);
     route.backend.stop().await;
 }
 
