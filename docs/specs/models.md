@@ -106,8 +106,9 @@ keeps the result as the deployment's snapshot.
 - It evaluates the declared sizing for the configuration, the selected hardware class and the
   binding, deriving the values the caller omitted and advisory estimates. Supplied values win.
 - By context on a binding that is not sized works only where every launch value resolves without
-  sizing. An engine whose cache or expert budget comes from sizing rejects it, with a reason that
-  points to full GPU. Derived values aren't verified hardware fit.
+  sizing. An engine whose cache or expert budget comes from sizing rejects it, and so does oMLX,
+  whose memory limit comes from sizing by context and from the whole-pool claim in full GPU. The
+  rejection points to full GPU. Derived values aren't verified hardware fit.
 - Expert launch arguments don't stop derived launch values from applying. Their fit is your risk.
 
 ### Memory modes
@@ -124,9 +125,6 @@ keeps the result as the deployment's snapshot.
   per request stays empty: the engine decides.
 - ninfer and oMLX can't pick each request's context themselves, so a full GPU deployment on them
   needs a context per request, and is rejected without one.
-- oMLX is given a memory limit, not a context pool. By context that limit comes from sizing, so a
-  binding that isn't sized is rejected by context and deploys in full GPU, where the limit comes
-  from the whole-pool claim.
 - In full GPU a set context per request caps each request where the engine can cap it while sizing
   its own pool. llama.cpp can't: there it is a floor the pool holds, and no request is capped. A
   hard cap on llama.cpp runs by context.

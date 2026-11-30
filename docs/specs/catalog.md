@@ -212,7 +212,7 @@ one model.
 - A mark states how well the sizing is established: rough (copied, derived or unclear), fitted
   (measured on that class) or validated (checked at its engine release). It may name the engine
   release the sizing was established on, a release the catalog no longer holds included; a release
-  the catalog holds must be one the configuration approves. Marks stay private with the constants.
+  the catalog holds must be a release of the configuration's engine. Marks stay private with the constants.
 - A binding with no mark is not sized. Its configuration still deploys, and it is never recommended
   ([recommendations](recommendations.md)). Sizing is added later as evidence arrives.
 - Sizing produces estimates only. The capacity component turns them into demands and verdicts

@@ -164,8 +164,7 @@ What is in use in a pool.
   after ready.
 - On unified memory that estimate is the accelerator and host estimates together, since measured
   use there is the whole process. Where measured use covers only accelerator memory, as on a GB10,
-  this counts host use twice; whole-pool claims carry no host estimate, and no engine path that
-  grows after ready declares one there.
+  this counts host use twice; whole-pool claims carry no host estimate.
 - A **whole-pool claim** is all the memory the target's pools can give the deployment, with one
   definition on both memory architectures: the memory free there, after what runs and what other
   deployments claim, less the headroom fit keeps. That is the smallest dedicated GPU's room on each

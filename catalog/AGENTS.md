@@ -25,7 +25,7 @@ skill to bump an engine. [`engines/AGENTS.md`](../engines/AGENTS.md) says where 
 - Every sized hardware class or binding carries an `evidence` mark; the
   [catalog spec](../docs/specs/catalog.md#sizing) says what it covers. Give the level its source
   supports: `FITTED` when the base and the default launch's context slope were measured on that
-  class, `VALIDATED` only for a recorded check at the current release, `ROUGH` otherwise (copied
+  class, `VALIDATED` only when it was checked at its engine release, `ROUGH` otherwise (copied
   from another class, derived, a single operating point, or unclear).
 - Name `engineReleaseId` only when the measuring build is or was a catalog release, the oldest when
   terms come from several. Otherwise leave it out; never default it to the current release.

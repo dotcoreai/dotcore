@@ -14,10 +14,9 @@
 
 ## Memory modes
 
-* oMLX takes a whole-process memory ceiling, not a context pool. By context it comes from the
-  catalog estimate, so a binding that isn't sized deploys only in full GPU, where it comes from the
-  whole-pool claim.
-* oMLX only caps each request's context, so both modes need a context per request.
+* oMLX takes a whole-process memory ceiling, not a context pool, and only caps each request's
+  context. The [models spec](../../docs/specs/models.md#memory-modes) holds what each memory mode
+  gives it.
 
 ## macOS floor
 
