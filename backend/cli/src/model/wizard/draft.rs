@@ -14,6 +14,7 @@ use dotcore_proto::dotcore::model::v1::{
 
 use super::{
     super::{
+        command::{join_arguments, split_arguments},
         context::{bound_text, overcommit_warning, rejected, unused_total},
         deploy::starting_payload,
         estimate::{estimate_request, fit_hints},
@@ -32,6 +33,12 @@ use crate::{
 
 /// Most estimates kept, so going back to earlier values needs no new call.
 const KEPT_ESTIMATES: usize = 16;
+
+/// The Advanced settings answer that asks the advanced steps.
+const YES: &str = "yes";
+
+/// The Advanced settings answer that skips the advanced steps.
+const NO: &str = "no";
 
 /// The deployment being built and what the server last said about it.
 pub(super) struct Draft {
@@ -54,6 +61,9 @@ pub(super) struct Draft {
 
     /// Whether the route follows the name.
     pub(super) route_follows: bool,
+
+    /// Whether the advanced steps are asked: performance and memory, then the command.
+    pub(super) advanced: bool,
 
     /// The estimate shown, with the request it answered.
     pub(super) estimate: Option<Estimate>,
@@ -89,6 +99,12 @@ pub(super) enum FieldKey {
 
     /// The route created with the deployment.
     Route,
+
+    /// Whether the advanced steps are asked.
+    Advanced,
+
+    /// Engine arguments added at the end of the launch command.
+    CustomArguments,
 }
 
 impl Draft {
@@ -105,6 +121,7 @@ impl Draft {
             raised: false,
             name_edited: defaults.name.is_some(),
             route_follows: defaults.route.is_none(),
+            advanced: false,
             estimate: None,
             estimates: Vec::new(),
         };
@@ -248,7 +265,13 @@ impl Draft {
     ) -> (Vec<FieldKey>, Vec<FormField>) {
         let keys = match step {
             Step::Capabilities => self.capability_keys(defaults),
-            Step::Context => self.context_keys(defaults),
+            Step::Context => {
+                let mut keys = self.context_keys(defaults);
+                keys.push(FieldKey::Advanced);
+                keys
+            }
+            Step::Performance => self.performance_keys(defaults),
+            Step::Command => vec![FieldKey::CustomArguments],
             Step::Review => {
                 let mut keys = Vec::new();
                 if defaults.name.is_none() {
@@ -280,6 +303,10 @@ impl Draft {
                 FieldKey::Route => {
                     self.route_follows = field.value.is_empty();
                     self.payload.route = Some(field.effective().to_owned());
+                }
+                FieldKey::Advanced => self.advanced = field.value == YES,
+                FieldKey::CustomArguments => {
+                    self.payload.custom_arguments = split_arguments(&field.value);
                 }
                 FieldKey::Parameter(key) => {
                     let Some(parameter) = self.parameter(key).cloned() else {
@@ -336,6 +363,7 @@ impl Draft {
                         String::new()
                     };
                 }
+                FieldKey::Advanced | FieldKey::CustomArguments => {}
                 FieldKey::Parameter(key) => {
                     let Some(parameter) = self.parameter(key) else {
                         continue;
@@ -430,6 +458,22 @@ impl Draft {
                 .collect::<Vec<_>>()
                 .join(" · "),
             Step::Context => self.context_summary(),
+            Step::Performance => {
+                let changed = self
+                    .performance()
+                    .filter(|parameter| self.set_value(&parameter.key).is_some())
+                    .map(|parameter| format!("{} {}", parameter.name, self.shown(parameter)))
+                    .collect::<Vec<_>>();
+                if changed.is_empty() {
+                    "starting values".to_owned()
+                } else {
+                    changed.join(" · ")
+                }
+            }
+            Step::Command => match self.payload.custom_arguments.as_slice() {
+                [] => "no custom arguments".to_owned(),
+                tokens => format!("custom arguments {}", join_arguments(tokens)),
+            },
             Step::Review => format!(
                 "{} · route {}",
                 self.payload.name.clone().unwrap_or_default(),
@@ -470,10 +514,38 @@ impl Draft {
                 && !is_context(&parameter.key)
                 && self.payload.parameters.contains_key(&parameter.key)
         });
-        for parameter in self.capabilities().chain(changed) {
+        let advanced_options = self.view.parameters.iter().filter(|parameter| {
+            parameter.option && parameter.advanced && self.set_value(&parameter.key).is_some()
+        });
+        for parameter in self.capabilities().chain(changed).chain(advanced_options) {
             facts.push((parameter.name.clone(), self.shown(parameter)));
         }
+        if !self.payload.custom_arguments.is_empty() {
+            facts.push((
+                "Custom arguments".to_owned(),
+                join_arguments(&self.payload.custom_arguments),
+            ));
+        }
         facts
+    }
+
+    /// Whether the Performance & memory step has a field to ask.
+    pub(super) fn asks_performance(&self, defaults: &WizardDefaults) -> bool {
+        !self.performance_keys(defaults).is_empty()
+    }
+
+    /// Returns the advanced values typed in the wizard to their starting ones, as leaving the
+    /// advanced steps does; the command line's values stay.
+    pub(super) fn clear_advanced(&mut self, defaults: &WizardDefaults) {
+        let typed = self
+            .performance()
+            .filter(|parameter| !preanswered(defaults, parameter))
+            .cloned()
+            .collect::<Vec<_>>();
+        for parameter in typed {
+            self.record(&parameter, None);
+        }
+        self.payload.custom_arguments.clear();
     }
 
     /// Whether the Capabilities step has a basic option to ask.
@@ -529,6 +601,21 @@ impl Draft {
                     self.payload.route.clone().unwrap_or_default()
                 },
                 summary: "The model name callers use.".to_owned(),
+                ..FormField::default()
+            },
+            FieldKey::Advanced => FormField {
+                label: "Advanced settings".to_owned(),
+                value: if self.advanced { YES } else { NO }.to_owned(),
+                summary: "Adds the performance and memory settings and the launch command."
+                    .to_owned(),
+                choices: vec![NO.to_owned(), YES.to_owned()],
+                ..FormField::default()
+            },
+            FieldKey::CustomArguments => FormField {
+                label: "Custom arguments".to_owned(),
+                value: join_arguments(&self.payload.custom_arguments),
+                summary: "Arguments added at the end of the launch command, as a command line."
+                    .to_owned(),
                 ..FormField::default()
             },
             FieldKey::Parameter(key) => {
@@ -659,6 +746,27 @@ impl Draft {
         });
         context
             .chain(others)
+            .filter(|parameter| !preanswered(defaults, parameter))
+            .map(|parameter| FieldKey::Parameter(parameter.key.clone()))
+            .collect()
+    }
+
+    /// The advanced engine parameters in schema order, then the advanced options, as the
+    /// console's Performance & memory step asks them.
+    fn performance(&self) -> impl Iterator<Item = &ViewParameter> {
+        let engine = self.view.parameters.iter().filter(|parameter| {
+            !parameter.option && parameter.advanced && !is_context(&parameter.key)
+        });
+        let options = self
+            .view
+            .parameters
+            .iter()
+            .filter(|parameter| parameter.option && parameter.advanced);
+        engine.chain(options)
+    }
+
+    fn performance_keys(&self, defaults: &WizardDefaults) -> Vec<FieldKey> {
+        self.performance()
             .filter(|parameter| !preanswered(defaults, parameter))
             .map(|parameter| FieldKey::Parameter(parameter.key.clone()))
             .collect()

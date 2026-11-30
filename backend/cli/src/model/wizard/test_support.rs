@@ -24,9 +24,10 @@ use dotcore_proto::dotcore::{
         EstimateLocalModelResourcesResponse, HardwareClassResourceEstimate,
         ListModelProfileCompatibilityRequest, ListModelProfileCompatibilityResponse,
         ModelCompatibilityReason, ModelCompatibilityReasonCode, ModelCompatibilityStatus,
-        ModelDeployment, ModelProfileCompatibility, PreviewLocalModelDeploymentRequest,
+        ModelDeployment, ModelProfileCompatibility, PortableModelLaunchArgumentToken,
+        PortableModelLaunchPlan, PreviewLocalModelDeploymentRequest,
         PreviewLocalModelDeploymentResponse, ResolvedLocalModelDeploymentSnapshot,
-        StartingTotalContextSource, TargetCompatibility,
+        StartingTotalContextSource, TargetCompatibility, portable_model_launch_argument_token,
     },
     site::v1::ConfiguredExecutionTarget,
 };
@@ -47,6 +48,9 @@ pub(super) struct FakeSite {
     /// Adjusts the fixed estimate to the request it answers, as the server's sizing would.
     pub(super) answer:
         fn(&EstimateLocalModelResourcesRequest, &mut EstimateLocalModelResourcesResponse),
+
+    /// Rejects a preview the server would refuse, with its status.
+    pub(super) preview_rejection: fn(&PreviewLocalModelDeploymentRequest) -> Option<Status>,
 
     /// Failures the next creations return, in order, before any succeeds.
     pub(super) create_failures: Mutex<VecDeque<Status>>,
@@ -173,6 +177,7 @@ impl FakeSite {
             preview: preview(),
             estimate: estimate(),
             answer: |_, _| {},
+            preview_rejection: |_| None,
             create_failures: Mutex::new(VecDeque::new()),
             requests: Mutex::new(Requests::default()),
         }
@@ -229,8 +234,29 @@ impl DeploySite for FakeSite {
         &self,
         request: PreviewLocalModelDeploymentRequest,
     ) -> BoxFuture<'_, Result<PreviewLocalModelDeploymentResponse, Status>> {
+        let rejection = (self.preview_rejection)(&request);
+        // The launch command ends with the custom arguments, as the server's does.
+        let mut preview = self.preview.clone();
+        let custom = request
+            .local
+            .as_ref()
+            .and_then(|local| local.configuration.as_ref())
+            .map(|configuration| configuration.custom_argument_tokens.clone())
+            .unwrap_or_default();
+        if let Some(plan) = preview
+            .resolved_snapshot
+            .as_mut()
+            .and_then(|snapshot| snapshot.desired_launch_plan.as_mut())
+        {
+            plan.arguments.extend(custom.into_iter().map(literal));
+        }
         self.lock().previews.push(request);
-        Box::pin(async move { Ok(self.preview.clone()) })
+        Box::pin(async move {
+            match rejection {
+                Some(status) => Err(status),
+                None => Ok(preview),
+            }
+        })
     }
 
     fn estimate(
@@ -285,6 +311,12 @@ pub(super) fn value(id: &str, value: parameter_value::Value) -> ParameterValue {
     }
 }
 
+fn literal(text: String) -> PortableModelLaunchArgumentToken {
+    PortableModelLaunchArgumentToken {
+        value: Some(portable_model_launch_argument_token::Value::Literal(text)),
+    }
+}
+
 fn placement(node: &str, target: &str) -> ExactPlacement {
     ExactPlacement {
         site_node_id: node.to_owned(),
@@ -303,7 +335,8 @@ fn configured(placement: &ExactPlacement, node: &str) -> ConfiguredExecutionTarg
 }
 
 /// The balanced profile's preview: context fields, a basic batch size and an advanced flash
-/// attention, starting from 32768 tokens per request and 4 parallel requests.
+/// attention, starting from 32768 tokens per request and 4 parallel requests, and a short launch
+/// command.
 fn preview() -> PreviewLocalModelDeploymentResponse {
     let definition =
         |id: &str, name: &str, visibility: ParameterVisibility, kind| ParameterDefinition {
@@ -368,6 +401,27 @@ fn preview() -> PreviewLocalModelDeploymentResponse {
                     ),
                 ],
                 ..EngineParameterSchema::default()
+            }),
+            desired_launch_plan: Some(PortableModelLaunchPlan {
+                arguments: vec![
+                    PortableModelLaunchArgumentToken {
+                        value: Some(
+                            portable_model_launch_argument_token::Value::EngineExecutable(
+                                Default::default(),
+                            ),
+                        ),
+                    },
+                    literal("--model".to_owned()),
+                    PortableModelLaunchArgumentToken {
+                        value: Some(
+                            portable_model_launch_argument_token::Value::ArtifactBindingId(
+                                "weights".to_owned(),
+                            ),
+                        ),
+                    },
+                    literal("--flash-attn".to_owned()),
+                ],
+                ..PortableModelLaunchPlan::default()
             }),
             engine_parameter_values: Some(ParameterValues {
                 values: vec![

@@ -1,11 +1,12 @@
 //! Deploys one local model step by step on a terminal, asking what the console's deploy dialog
 //! asks, in the same order and with the same fields in each step.
 //!
-//! The model, machine and profile are picked from lists; the capabilities, the context and the
-//! review are each one form showing all of the step's fields, with the server's memory estimate
-//! of the values as they stand pinned under it. Each finished step leaves a one-line summary,
-//! what the operator already named on the command line is not asked, and going back reopens the
-//! previous step. The wizard computes no fit or sizing itself; nothing is sent until the operator
+//! The model, machine and profile are picked from lists; the capabilities, the context, the
+//! advanced performance and command steps and the review are each one form showing all of the
+//! step's fields, with the server's memory estimate of the values as they stand pinned under it.
+//! The command step shows the launch command the server previews for those values. Each finished
+//! step leaves a one-line summary, what the operator already named on the command line is not
+//! asked, and going back reopens the previous step. The wizard computes no fit or sizing itself; nothing is sent until the operator
 //! deploys, and the deployment is created from the same payload and request `--yes` sends.
 
 mod draft;
@@ -18,14 +19,15 @@ mod tests;
 use anyhow::bail;
 use dotcore_proto::dotcore::{
     catalog::v1::{Model, ModelProfile},
-    model::v1::{ModelCompatibilityStatus, ModelDeployment},
+    model::v1::{ModelCompatibilityStatus, ModelDeployment, PreviewLocalModelDeploymentRequest},
 };
 use tonic::Code;
 
 use super::{
     catalog::{SiteCatalog, best_fit, fit_label, reason_words},
+    command::command_lines,
     context::rejected,
-    deploy::{advisories_words, create_request, deployment_name},
+    deploy::{advisories_words, create_request, deployment_name, local_request},
     memory::{memory_block, memory_line, verdict},
     payload::ModelPayload,
     selection::{Selection, Target, default_profile, default_target, entry, preview, targets},
@@ -95,6 +97,7 @@ pub(super) async fn run(
         catalog,
         draft,
         refusal: None,
+        command: None,
     };
     wizard.summarize(Step::ModelAndMachine)?;
 
@@ -105,6 +108,8 @@ pub(super) async fn run(
         match wizard.form(step).await? {
             FormAnswer::Back if position == 0 => wizard.choose_again().await?,
             FormAnswer::Back => position -= 1,
+            // A command the server rejects keeps the step open with the reason.
+            FormAnswer::Next if step == Step::Command && !wizard.preview_command().await? => {}
             FormAnswer::Next if step == Step::Review => {
                 if let Some(deployed) = wizard.create().await? {
                     return Ok(deployed);
@@ -118,6 +123,14 @@ pub(super) async fn run(
     }
 }
 
+// The console's twin is `MODEL_DEPLOY_STEPS` in
+// `frontend/src/features/models/deploy/model-deploy-launch.ts`; `backend/AGENTS.md` ("CLI code")
+// keeps the two aligned. Deliberate terminal differences, which are not drift:
+// - Advanced settings is the Context form's last field, not a checkbox on every step.
+// - The machine question is skipped when the site has one machine.
+// - Performance & memory lists its fields flat, without the engine's parameter groups.
+// - The command is previewed when its step opens and when it finishes, not while typing.
+// - Custom arguments are one line, a pasted command line, not a multi-line box.
 /// One step of the wizard. Advanced steps go between the context and the review.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Step {
@@ -126,6 +139,10 @@ enum Step {
     Capabilities,
 
     Context,
+
+    Performance,
+
+    Command,
 
     Review,
 }
@@ -136,6 +153,8 @@ impl Step {
             Self::ModelAndMachine => "Model & machine",
             Self::Capabilities => "Capabilities",
             Self::Context => "Context",
+            Self::Performance => "Performance & memory",
+            Self::Command => "Command",
             Self::Review => "Review & deploy",
         }
     }
@@ -151,23 +170,39 @@ struct Wizard<'a> {
 
     /// Why the manager refused the last deployment, shown at the review until it is deployed.
     refusal: Option<String>,
+
+    /// The launch command the server previewed for the values as they stood, one line per flag,
+    /// or why it rejected them.
+    command: Option<Result<Vec<String>, String>>,
 }
 
 impl Wizard<'_> {
-    /// The steps asked as forms, in order: Capabilities only with a basic option to ask.
+    /// The steps asked as forms, in order: Capabilities only with a basic option to ask, and the
+    /// advanced steps only when asked for, Performance & memory only with a field to ask.
     fn form_steps(&self) -> Vec<Step> {
         let mut steps = Vec::new();
         if self.draft.asks_capabilities(&self.defaults) {
             steps.push(Step::Capabilities);
         }
-        steps.extend([Step::Context, Step::Review]);
+        steps.push(Step::Context);
+        if self.draft.advanced {
+            if self.draft.asks_performance(&self.defaults) {
+                steps.push(Step::Performance);
+            }
+            steps.push(Step::Command);
+        }
+        steps.push(Step::Review);
         steps
     }
 
     /// Shows one step as a form until the operator finishes it or goes back.
     async fn form(&mut self, step: Step) -> anyhow::Result<FormAnswer> {
-        // The form opens with the footer of the values as they stand.
+        // The form opens with the footer of the values as they stand, and the command step with
+        // their launch command.
         self.estimate().await?;
+        if step == Step::Command {
+            self.preview_command().await?;
+        }
         let live = self.terminal.live_footer();
         let (keys, fields) = self.draft.fields(step, &self.defaults);
         let mut steps = vec![Step::ModelAndMachine];
@@ -187,6 +222,10 @@ impl Wizard<'_> {
             let mut session = DraftSession::new(draft, keys, estimator);
             terminal.form(&mut prompt, &mut session)
         })?;
+        // Advanced values never reach a launch without the advanced steps, as in the console.
+        if !self.draft.advanced {
+            self.draft.clear_advanced(&self.defaults);
+        }
         Ok(answer)
     }
 
@@ -287,9 +326,56 @@ impl Wizard<'_> {
         Ok(())
     }
 
-    /// The lines under a step's fields. The review shows its facts, every standing warning and a
-    /// refusal; without a live footer it also states the memory.
+    /// Has the server preview the launch command of the values as they stand, and tells whether
+    /// it accepted them. A rejection is kept for the command step to show.
+    async fn preview_command(&mut self) -> anyhow::Result<bool> {
+        let local = local_request(&self.draft.selection, &self.draft.launch_payload())?;
+        let request = PreviewLocalModelDeploymentRequest { local: Some(local) };
+        let command = match self.site.preview(request).await {
+            Ok(response) => Ok(response
+                .resolved_snapshot
+                .and_then(|snapshot| snapshot.desired_launch_plan)
+                .map(|plan| command_lines(&plan))
+                .unwrap_or_default()),
+            Err(status)
+                if matches!(
+                    status.code(),
+                    Code::InvalidArgument | Code::FailedPrecondition
+                ) =>
+            {
+                Err(status.message().to_owned())
+            }
+            Err(status) => {
+                return Err(call_failed(
+                    DeploymentGroup::Model,
+                    format!(
+                        "preview the launch command of {}",
+                        self.draft.selection.model.display_name
+                    ),
+                )(status)
+                .into());
+            }
+        };
+        let accepted = command.is_ok();
+        self.command = Some(command);
+        Ok(accepted)
+    }
+
+    /// The lines under a step's fields. The command step shows the launch command or why the
+    /// server rejected it; the review shows its facts, every standing warning and a refusal;
+    /// without a live footer it also states the memory.
     fn notes(&self, step: Step, live: bool) -> Vec<Message> {
+        if step == Step::Command {
+            return match &self.command {
+                Some(Ok(lines)) => std::iter::once(Message::Hint("Launch command".to_owned()))
+                    .chain(lines.iter().cloned().map(Message::Command))
+                    .collect(),
+                Some(Err(reason)) => vec![Message::Error(format!(
+                    "The command was rejected: {reason}"
+                ))],
+                None => Vec::new(),
+            };
+        }
         if step != Step::Review {
             return Vec::new();
         }
