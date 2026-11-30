@@ -30,6 +30,7 @@ use dotcore_proto::dotcore::{
 use dotcore_runtime::{ExecutionTarget, LoopbackEndpoint, WorkloadSpec};
 
 use super::{
+    EngineSettings,
     definition::{CustomArgumentConflict, EngineDefinition},
     realization::ResolvedEngineSelection,
     startup_refusal::StartupRefusal,
@@ -90,7 +91,7 @@ impl EngineDefinition for Omlx {
 
     /// oMLX allocates its KV cache and prompt cache as requests arrive, so a ready deployment holds
     /// only its weights until load fills the rest of its estimate.
-    fn grows_into_estimate_after_ready(&self) -> bool {
+    fn grows_after_ready(&self, _settings: EngineSettings<'_>) -> bool {
         true
     }
 
@@ -156,5 +157,16 @@ impl EngineDefinition for Omlx {
 
     fn startup_refusal(&self, output: &str) -> Option<StartupRefusal> {
         startup_refusal::startup_refusal(output)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::omlx::configuration;
+
+    #[test]
+    fn omlx_grows_after_ready() {
+        assert!(Omlx.grows_after_ready(EngineSettings::Configuration(&configuration())));
     }
 }
