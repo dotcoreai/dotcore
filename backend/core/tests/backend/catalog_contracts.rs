@@ -1,8 +1,9 @@
 //! Public behavior contracts for loading and resolving catalog declarations.
 //!
-//! Repository coverage applies generic invariants to every declaration. Focused
-//! validation and service contracts use the smallest available fixture instead
-//! of duplicating the contents of committed catalog YAML.
+//! Repository coverage applies generic invariants to every declaration, and one
+//! recorded table pins the engine build each repository profile resolves to.
+//! Focused validation and service contracts use the smallest available fixture
+//! instead of duplicating the contents of committed catalog YAML.
 
 use std::{collections::BTreeSet, path::Path, sync::Arc};
 
@@ -848,142 +849,69 @@ useCases:
     );
 }
 
-/// Every repository configuration approving several engine releases resolves each of its profiles
-/// to the Linux image on NVIDIA targets (by memory architecture) and the Nix package on macOS
-/// native, and has no artifact for macOS Docker Desktop's Linux VM.
+/// Every repository profile resolves to one engine build per platform and hardware class: the
+/// table of each profile's engine version and artifact on every target it runs on. It names no
+/// engine release or package, so it stays the same when releases merge or move between engine
+/// lines, and changes only when a build a profile resolves to does.
 #[test]
-fn repository_multi_release_profiles_resolve_per_platform_and_hardware_class() {
-    use dotcore_proto::dotcore::site::v1::model_runtime_binding::Adapter;
-
+fn repository_profiles_resolve_one_engine_build_per_platform_and_hardware_class() {
     let catalog = repository_catalog();
-    let (gb10, gb10_inventory) = accelerator_target(
-        Adapter::DockerRuntime(Default::default()),
-        ExecutionPlatform::linux_arm64(),
-        NodeAcceleratorFacts::nvidia("580").with_host_memory(HOST_POOL_BYTES, HOST_POOL_BYTES),
-        Some(MemoryArchitecture::Unified),
-    );
-    let (rtx, rtx_inventory) = accelerator_target(
-        Adapter::DockerRuntime(Default::default()),
-        ExecutionPlatform::linux_amd64(),
-        NodeAcceleratorFacts::nvidia("580"),
-        None,
-    );
-    let (native, native_inventory) = macos_native_target_capabilities();
-    let (desktop, desktop_inventory) = accelerator_target(
-        Adapter::DockerRuntime(Default::default()),
-        ExecutionPlatform::linux_arm64(),
-        NodeAcceleratorFacts::apple().with_host_memory(HOST_POOL_BYTES, HOST_POOL_BYTES),
-        None,
-    );
-    let mut configuration_count = 0;
-    let mut profile_count = 0;
+    let targets = resolution_table_targets();
+    let mut table = std::collections::BTreeMap::new();
 
     for model in catalog.list_model_releases() {
         let model_id = CatalogModelId(model.model_id.clone());
-        for configuration in &model.configurations {
-            let release_ids = configuration
-                .engine_artifacts
-                .iter()
-                .map(|reference| reference.engine_release_id.as_str())
-                .collect::<BTreeSet<_>>();
-            if release_ids.len() < 2 {
-                continue;
-            }
-            configuration_count += 1;
-
-            for profile in catalog
-                .profiles_for_model(&model_id)
-                .into_iter()
-                .filter(|profile| {
-                    profile
-                        .configuration_ids
-                        .contains(&configuration.configuration_id)
-                })
-            {
-                profile_count += 1;
-                let (binding_id, defaults) = catalog
-                    .local_defaults_for(&model_id, &profile.profile_id)
-                    .expect("validated profile defaults");
-                let deployment = LocalModelDeploymentConfiguration {
-                    model_artifact_binding_id: binding_id,
-                    engine_parameter_values: Some(defaults),
-                    ..Default::default()
+        for profile in catalog.profiles_for_model(&model_id) {
+            let (binding_id, defaults) = catalog
+                .local_defaults_for(&model_id, &profile.profile_id)
+                .expect("validated profile defaults");
+            let deployment = LocalModelDeploymentConfiguration {
+                model_artifact_binding_id: binding_id,
+                engine_parameter_values: Some(defaults),
+                ..Default::default()
+            };
+            for (target, inventory) in &targets {
+                let Ok(local) = resolve_local_launch_with_placeholder_identity(
+                    &catalog,
+                    &model_id,
+                    &profile.profile_id,
+                    &deployment,
+                    target,
+                    inventory,
+                ) else {
+                    continue;
                 };
-                let label = format!("profile {:?} of {:?}", profile.profile_id, model.model_id);
-                let resolve = |target, inventory| {
-                    resolve_local_launch_with_placeholder_identity(
-                        &catalog,
-                        &model_id,
-                        &profile.profile_id,
-                        &deployment,
-                        target,
-                        inventory,
-                    )
-                };
-                // (artifact runs as a container image, platform, accelerator, hardware class)
-                let resolved = |local: ResolvedLocalModelDeploymentSnapshot| {
-                    let engine = local.engine_artifact.expect("engine artifact");
-                    (
-                        match engine.artifact.expect("artifact").kind {
-                            Some(EngineArtifactKind::Oci(_)) => true,
-                            Some(EngineArtifactKind::Nix(nix)) => {
-                                dotcore_domain::nix::provides_docker_image(&nix)
-                            }
-                            None => false,
-                        },
-                        engine.platform.map(|platform| {
-                            format!("{}/{}", platform.operating_system, platform.architecture)
-                        }),
-                        engine.accelerator,
-                        local
-                            .hardware_support
-                            .expect("hardware support")
-                            .hardware_class_id,
-                    )
-                };
-                let expected = |is_container, platform: &str, accelerator: &str, class: &str| {
-                    (
-                        is_container,
-                        Some(platform.to_owned()),
-                        accelerator.to_owned(),
-                        class.to_owned(),
-                    )
-                };
-
-                assert_eq!(
-                    resolved(resolve(&gb10, &gb10_inventory).expect(&label)),
-                    expected(true, "linux/arm64", "nvidia", "nvidia-unified"),
-                    "{label} on GB10"
+                let engine = local.engine_artifact.expect("engine artifact");
+                let platform = engine.platform.expect("matched platform");
+                let key = format!(
+                    "{}/{} {}/{} {}",
+                    model.model_id,
+                    profile.profile_id,
+                    platform.operating_system,
+                    platform.architecture,
+                    local
+                        .hardware_support
+                        .expect("hardware support")
+                        .hardware_class_id,
                 );
-                assert_eq!(
-                    resolved(resolve(&rtx, &rtx_inventory).expect(&label)),
-                    expected(true, "linux/amd64", "nvidia", "nvidia-dedicated"),
-                    "{label} on RTX"
+                let build = format!(
+                    "{} {}",
+                    engine.engine_version,
+                    engine.artifact.expect("artifact").artifact_id
                 );
-                assert_eq!(
-                    resolved(resolve(&native, &native_inventory).expect(&label)),
-                    expected(false, "darwin/arm64", "apple", "apple"),
-                    "{label} on macOS native"
-                );
-                let desktop_error = resolve(&desktop, &desktop_inventory)
-                    .expect_err(&format!("{label} must not run on macOS Docker Desktop"));
-                assert!(
-                    matches!(
-                        &desktop_error,
-                        ModelLaunchResolutionError::EngineArtifactSelection(_)
-                    ) && desktop_error.to_string().contains(
-                        "no approved engine artifact supports target platform linux/arm64 with apple accelerators"
-                    ),
-                    "{label} on macOS Docker Desktop: {desktop_error}"
-                );
+                // Targets of one platform and class resolve a profile to the same build.
+                if let Some(other) = table.insert(key.clone(), build.clone()) {
+                    assert_eq!(other, build, "{key}");
+                }
             }
         }
     }
 
-    assert!(
-        configuration_count > 0 && profile_count >= configuration_count,
-        "repository catalog must keep a configuration approving several engine releases ({configuration_count} configurations, {profile_count} profiles)"
-    );
+    let table = table
+        .into_iter()
+        .map(|(key, build)| format!("{key}: {build}"))
+        .collect::<Vec<_>>();
+    assert_eq!(table, RESOLUTION_TABLE);
 }
 
 /// Declared sizing equations resolve into the snapshot's estimates: accelerator memory grows
@@ -3183,6 +3111,64 @@ fn platform_targets(
     targets
 }
 
+/// Returns the targets of the resolution table: each simulated GPU on Linux on both
+/// architectures, each simulated machine, NVIDIA targets of each memory architecture without a
+/// device model on both, macOS native, and macOS Docker Desktop's Linux VM.
+fn resolution_table_targets() -> Vec<(ExecutionTarget, TargetCapabilityInventory)> {
+    use dotcore_proto::dotcore::site::v1::model_runtime_binding::Adapter;
+
+    let mut descriptions = Vec::new();
+    for choice in dotcore_node_hardware::MachineDescription::simulated_choices() {
+        // A whole machine keeps its own platform, whatever the host architecture.
+        let architectures: &[&str] = if choice.whole_machine {
+            &["amd64"]
+        } else {
+            &["amd64", "arm64"]
+        };
+        for architecture in architectures {
+            descriptions.push(
+                dotcore_node_hardware::MachineDescription::simulated(
+                    &[choice.name.to_owned()],
+                    architecture,
+                )
+                .expect("simulated hardware"),
+            );
+        }
+    }
+    let mut targets = descriptions
+        .iter()
+        .flat_map(|description| {
+            (0..description.gpu_ids().count()).map(|gpu| described_target(description, gpu))
+        })
+        .collect::<Vec<_>>();
+
+    for platform in [
+        ExecutionPlatform::linux_amd64(),
+        ExecutionPlatform::linux_arm64(),
+    ] {
+        targets.push(accelerator_target(
+            Adapter::DockerRuntime(Default::default()),
+            platform.clone(),
+            NodeAcceleratorFacts::nvidia("580"),
+            None,
+        ));
+        targets.push(accelerator_target(
+            Adapter::DockerRuntime(Default::default()),
+            platform,
+            NodeAcceleratorFacts::nvidia("580").with_host_memory(HOST_POOL_BYTES, HOST_POOL_BYTES),
+            Some(MemoryArchitecture::Unified),
+        ));
+    }
+    targets.push(macos_native_target_capabilities());
+    targets.push(accelerator_target(
+        Adapter::DockerRuntime(Default::default()),
+        ExecutionPlatform::linux_arm64(),
+        NodeAcceleratorFacts::apple().with_host_memory(HOST_POOL_BYTES, HOST_POOL_BYTES),
+        None,
+    ));
+    targets
+}
+
 /// Returns a failure for each recommendation entry of `catalog` that does not run on an idle
 /// machine of its list's class. The machines are the simulated hardware choices that read the
 /// list, those that run the entry at all (when memory is plentiful) being the ones judged: an
@@ -3430,11 +3416,19 @@ fn simulated_alone(choice: &str) -> dotcore_node_hardware::MachineDescription {
 /// Returns the model target on GPU `gpu` of simulated hardware `machine` and the inventory its
 /// idle reading reconciles to: a Docker target on Linux, a native one on macOS.
 fn simulated_target(machine: &str, gpu: usize) -> (ExecutionTarget, TargetCapabilityInventory) {
+    described_target(&simulated_alone(machine), gpu)
+}
+
+/// Returns the model target on GPU `gpu` of `description` and the inventory its idle reading
+/// reconciles to: a Docker target on Linux, a native one on macOS.
+fn described_target(
+    description: &dotcore_node_hardware::MachineDescription,
+    gpu: usize,
+) -> (ExecutionTarget, TargetCapabilityInventory) {
     use dotcore_proto::dotcore::site::v1::{
         ModelRuntimeBinding, execution_target::RuntimeBinding, model_runtime_binding::Adapter,
     };
 
-    let description = simulated_alone(machine);
     let platform = description.platform().clone();
     let adapter = if platform.operating_system() == "darwin" {
         Adapter::NativeRuntime(Default::default())
@@ -4233,3 +4227,246 @@ profiles:
     std::fs::remove_dir_all(&root).expect("catalog root cleanup");
     catalog
 }
+
+/// Each repository profile's engine build on each platform and hardware class it resolves on:
+/// `<model>/<profile> <platform> <class>: <engine version> <engine artifact>`.
+const RESOLUTION_TABLE: &[&str] = &[
+    "bonsai-2-5-27b/q2 darwin/arm64 apple: b12359 metal",
+    "bonsai-2-5-27b/q2 linux/amd64 nvidia-dedicated: b12359 cuda13",
+    "bonsai-2-5-27b/q2 linux/amd64 nvidia-unified: b12359 cuda13",
+    "bonsai-2-5-27b/q2 linux/arm64 nvidia-dedicated: b12359 cuda13",
+    "bonsai-2-5-27b/q2 linux/arm64 nvidia-unified: b12359 cuda13",
+    "clef-flash/q4-k-m darwin/arm64 apple: b12359 metal",
+    "clef-flash/q4-k-m linux/amd64 nvidia-dedicated: b12359 cuda13",
+    "clef-flash/q4-k-m linux/amd64 nvidia-unified: b12359 cuda13",
+    "clef-flash/q4-k-m linux/arm64 nvidia-dedicated: b12359 cuda13",
+    "clef-flash/q4-k-m linux/arm64 nvidia-unified: b12359 cuda13",
+    "clef-flash/q8-0 darwin/arm64 apple: b12359 metal",
+    "clef-flash/q8-0 linux/amd64 nvidia-dedicated: b12359 cuda13",
+    "clef-flash/q8-0 linux/amd64 nvidia-unified: b12359 cuda13",
+    "clef-flash/q8-0 linux/arm64 nvidia-dedicated: b12359 cuda13",
+    "clef-flash/q8-0 linux/arm64 nvidia-unified: b12359 cuda13",
+    "daisy-rose-27b/nvfp4 linux/amd64 nvidia-dedicated: v0.34.0 linux-amd64-cuda",
+    "daisy-rose-27b/nvfp4 linux/amd64 nvidia-unified: v0.34.0 linux-amd64-cuda",
+    "daisy-rose-27b/nvfp4 linux/arm64 nvidia-dedicated: v0.34.0 linux-arm64-cuda",
+    "daisy-rose-27b/nvfp4 linux/arm64 nvidia-unified: v0.34.0 linux-arm64-cuda",
+    "gemma-4-12b-it-qat/gpu darwin/arm64 apple: b12774 metal",
+    "gemma-4-12b-it-qat/gpu linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "gemma-4-12b-it-qat/gpu linux/amd64 nvidia-unified: b12774 cuda13",
+    "gemma-4-12b-it-qat/gpu linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "gemma-4-12b-it-qat/gpu linux/arm64 nvidia-unified: b12774 cuda13",
+    "gemma-4-26b-a4b-it/nvfp4 linux/amd64 nvidia: v0.34.0 linux-amd64-cuda",
+    "gemma-4-26b-a4b-it/nvfp4 linux/arm64 nvidia: v0.34.0 linux-arm64-cuda",
+    "gemma-4-26b-a4b-it/q3-xl darwin/arm64 apple: b12774 metal",
+    "gemma-4-26b-a4b-it/q3-xl linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "gemma-4-26b-a4b-it/q3-xl linux/amd64 nvidia-unified: b12774 cuda13",
+    "gemma-4-26b-a4b-it/q3-xl linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "gemma-4-26b-a4b-it/q3-xl linux/arm64 nvidia-unified: b12774 cuda13",
+    "gemma-4-26b-a4b-it/q4-xl darwin/arm64 apple: b12774 metal",
+    "gemma-4-26b-a4b-it/q4-xl linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "gemma-4-26b-a4b-it/q4-xl linux/amd64 nvidia-unified: b12774 cuda13",
+    "gemma-4-26b-a4b-it/q4-xl linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "gemma-4-26b-a4b-it/q4-xl linux/arm64 nvidia-unified: b12774 cuda13",
+    "gemma-4-26b-a4b-it/q5-xl darwin/arm64 apple: b12774 metal",
+    "gemma-4-26b-a4b-it/q5-xl linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "gemma-4-26b-a4b-it/q5-xl linux/amd64 nvidia-unified: b12774 cuda13",
+    "gemma-4-26b-a4b-it/q5-xl linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "gemma-4-26b-a4b-it/q5-xl linux/arm64 nvidia-unified: b12774 cuda13",
+    "gemma-4-31b-it/nvfp4 linux/amd64 nvidia: v0.34.0 linux-amd64-cuda",
+    "gemma-4-31b-it/nvfp4 linux/arm64 nvidia: v0.34.0 linux-arm64-cuda",
+    "gemma-4-31b-it/q3-xl darwin/arm64 apple: b12774 metal",
+    "gemma-4-31b-it/q3-xl linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "gemma-4-31b-it/q3-xl linux/amd64 nvidia-unified: b12774 cuda13",
+    "gemma-4-31b-it/q3-xl linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "gemma-4-31b-it/q3-xl linux/arm64 nvidia-unified: b12774 cuda13",
+    "gemma-4-31b-it/q4-xl darwin/arm64 apple: b12774 metal",
+    "gemma-4-31b-it/q4-xl linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "gemma-4-31b-it/q4-xl linux/amd64 nvidia-unified: b12774 cuda13",
+    "gemma-4-31b-it/q4-xl linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "gemma-4-31b-it/q4-xl linux/arm64 nvidia-unified: b12774 cuda13",
+    "gemma-4-31b-it/q5-xl darwin/arm64 apple: b12774 metal",
+    "gemma-4-31b-it/q5-xl linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "gemma-4-31b-it/q5-xl linux/amd64 nvidia-unified: b12774 cuda13",
+    "gemma-4-31b-it/q5-xl linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "gemma-4-31b-it/q5-xl linux/arm64 nvidia-unified: b12774 cuda13",
+    "gemma-4-e2b/fast-start darwin/arm64 apple: b12774 metal",
+    "gemma-4-e2b/fast-start linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "gemma-4-e2b/fast-start linux/amd64 nvidia-unified: b12774 cuda13",
+    "gemma-4-e2b/fast-start linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "gemma-4-e2b/fast-start linux/arm64 nvidia-unified: b12774 cuda13",
+    "gemma-4-e2b/higher-precision darwin/arm64 apple: b12774 metal",
+    "gemma-4-e2b/higher-precision linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "gemma-4-e2b/higher-precision linux/amd64 nvidia-unified: b12774 cuda13",
+    "gemma-4-e2b/higher-precision linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "gemma-4-e2b/higher-precision linux/arm64 nvidia-unified: b12774 cuda13",
+    "gemma-4-e4b-it-qat/gpu darwin/arm64 apple: b12774 metal",
+    "gemma-4-e4b-it-qat/gpu linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "gemma-4-e4b-it-qat/gpu linux/amd64 nvidia-unified: b12774 cuda13",
+    "gemma-4-e4b-it-qat/gpu linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "gemma-4-e4b-it-qat/gpu linux/arm64 nvidia-unified: b12774 cuda13",
+    "inkling-2-mini/nvfp4 linux/amd64 nvidia: 0.34.1rc1.dev100+gc2cc003c5 linux-amd64-cuda",
+    "inkling-2-mini/nvfp4 linux/arm64 nvidia: 0.34.1rc1.dev100+gc2cc003c5 linux-arm64-cuda",
+    "inkling-2-mini/strata-sq-10 linux/amd64 nvidia-gb202: 0.2.23 linux-amd64-cuda",
+    "inkling-2-mini/strata-sq-10 linux/arm64 nvidia-gb10: 0.2.23 linux-arm64-cuda",
+    "inkling-2-mini/strata-sq-15 linux/amd64 nvidia-gb202: 0.2.23 linux-amd64-cuda",
+    "inkling-2-mini/strata-sq-15 linux/arm64 nvidia-gb10: 0.2.23 linux-arm64-cuda",
+    "inkling-2-mini/strata-sq-20 linux/amd64 nvidia-gb202: 0.2.23 linux-amd64-cuda",
+    "inkling-2-mini/strata-sq-20 linux/arm64 nvidia-gb10: 0.2.23 linux-arm64-cuda",
+    "muse-glimmer-30b/q3-xl darwin/arm64 apple: b12774 metal",
+    "muse-glimmer-30b/q3-xl linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "muse-glimmer-30b/q3-xl linux/amd64 nvidia-unified: b12774 cuda13",
+    "muse-glimmer-30b/q3-xl linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "muse-glimmer-30b/q3-xl linux/arm64 nvidia-unified: b12774 cuda13",
+    "muse-glimmer-30b/q4-xl darwin/arm64 apple: b12774 metal",
+    "muse-glimmer-30b/q4-xl linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "muse-glimmer-30b/q4-xl linux/amd64 nvidia-unified: b12774 cuda13",
+    "muse-glimmer-30b/q4-xl linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "muse-glimmer-30b/q4-xl linux/arm64 nvidia-unified: b12774 cuda13",
+    "muse-glimmer-30b/q5-xl darwin/arm64 apple: b12774 metal",
+    "muse-glimmer-30b/q5-xl linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "muse-glimmer-30b/q5-xl linux/amd64 nvidia-unified: b12774 cuda13",
+    "muse-glimmer-30b/q5-xl linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "muse-glimmer-30b/q5-xl linux/arm64 nvidia-unified: b12774 cuda13",
+    "nanbeige-4-3-33b/q3-iq3-s linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "nanbeige-4-3-33b/q3-iq3-s linux/amd64 nvidia-unified: b12774 cuda13",
+    "nanbeige-4-3-33b/q3-iq3-s linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "nanbeige-4-3-33b/q3-iq3-s linux/arm64 nvidia-unified: b12774 cuda13",
+    "nanbeige-4-3-33b/q4-k-m linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "nanbeige-4-3-33b/q4-k-m linux/amd64 nvidia-unified: b12774 cuda13",
+    "nanbeige-4-3-33b/q4-k-m linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "nanbeige-4-3-33b/q4-k-m linux/arm64 nvidia-unified: b12774 cuda13",
+    "nanbeige-4-3-33b/q5-k-m linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "nanbeige-4-3-33b/q5-k-m linux/amd64 nvidia-unified: b12774 cuda13",
+    "nanbeige-4-3-33b/q5-k-m linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "nanbeige-4-3-33b/q5-k-m linux/arm64 nvidia-unified: b12774 cuda13",
+    "nanbeige-4-3-33b/q6-k linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "nanbeige-4-3-33b/q6-k linux/amd64 nvidia-unified: b12774 cuda13",
+    "nanbeige-4-3-33b/q6-k linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "nanbeige-4-3-33b/q6-k linux/arm64 nvidia-unified: b12774 cuda13",
+    "nanbeige-4-3-33b/q8-0 linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "nanbeige-4-3-33b/q8-0 linux/amd64 nvidia-unified: b12774 cuda13",
+    "nanbeige-4-3-33b/q8-0 linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "nanbeige-4-3-33b/q8-0 linux/arm64 nvidia-unified: b12774 cuda13",
+    "nemotron-3-5-lightning-30b-a3b/q3-xl darwin/arm64 apple: b12774 metal",
+    "nemotron-3-5-lightning-30b-a3b/q3-xl linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "nemotron-3-5-lightning-30b-a3b/q3-xl linux/amd64 nvidia-unified: b12774 cuda13",
+    "nemotron-3-5-lightning-30b-a3b/q3-xl linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "nemotron-3-5-lightning-30b-a3b/q3-xl linux/arm64 nvidia-unified: b12774 cuda13",
+    "nemotron-3-5-lightning-30b-a3b/q4-xl darwin/arm64 apple: b12774 metal",
+    "nemotron-3-5-lightning-30b-a3b/q4-xl linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "nemotron-3-5-lightning-30b-a3b/q4-xl linux/amd64 nvidia-unified: b12774 cuda13",
+    "nemotron-3-5-lightning-30b-a3b/q4-xl linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "nemotron-3-5-lightning-30b-a3b/q4-xl linux/arm64 nvidia-unified: b12774 cuda13",
+    "nemotron-3-5-lightning-30b-a3b/q5-xl darwin/arm64 apple: b12774 metal",
+    "nemotron-3-5-lightning-30b-a3b/q5-xl linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "nemotron-3-5-lightning-30b-a3b/q5-xl linux/amd64 nvidia-unified: b12774 cuda13",
+    "nemotron-3-5-lightning-30b-a3b/q5-xl linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "nemotron-3-5-lightning-30b-a3b/q5-xl linux/arm64 nvidia-unified: b12774 cuda13",
+    "ornith-1-5-35b-a3b/fp8 linux/amd64 nvidia: v0.34.0 linux-amd64-cuda",
+    "ornith-1-5-35b-a3b/fp8 linux/arm64 nvidia: v0.34.0 linux-arm64-cuda",
+    "ornith-1-5-35b-a3b/nvfp4 linux/amd64 nvidia: v0.34.0 linux-amd64-cuda",
+    "ornith-1-5-35b-a3b/nvfp4 linux/arm64 nvidia: v0.34.0 linux-arm64-cuda",
+    "ornith-1-5-35b-a3b/q4-k-m darwin/arm64 apple: b12774 metal",
+    "ornith-1-5-35b-a3b/q4-k-m linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "ornith-1-5-35b-a3b/q4-k-m linux/amd64 nvidia-unified: b12774 cuda13",
+    "ornith-1-5-35b-a3b/q4-k-m linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "ornith-1-5-35b-a3b/q4-k-m linux/arm64 nvidia-unified: b12774 cuda13",
+    "ornith-1-5-35b-a3b/q5-k-m darwin/arm64 apple: b12774 metal",
+    "ornith-1-5-35b-a3b/q5-k-m linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "ornith-1-5-35b-a3b/q5-k-m linux/amd64 nvidia-unified: b12774 cuda13",
+    "ornith-1-5-35b-a3b/q5-k-m linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "ornith-1-5-35b-a3b/q5-k-m linux/arm64 nvidia-unified: b12774 cuda13",
+    "ornith-1-5-35b-a3b/q6-k darwin/arm64 apple: b12774 metal",
+    "ornith-1-5-35b-a3b/q6-k linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "ornith-1-5-35b-a3b/q6-k linux/amd64 nvidia-unified: b12774 cuda13",
+    "ornith-1-5-35b-a3b/q6-k linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "ornith-1-5-35b-a3b/q6-k linux/arm64 nvidia-unified: b12774 cuda13",
+    "ornith-1-5-35b-a3b/q8-0 darwin/arm64 apple: b12774 metal",
+    "ornith-1-5-35b-a3b/q8-0 linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "ornith-1-5-35b-a3b/q8-0 linux/amd64 nvidia-unified: b12774 cuda13",
+    "ornith-1-5-35b-a3b/q8-0 linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "ornith-1-5-35b-a3b/q8-0 linux/arm64 nvidia-unified: b12774 cuda13",
+    "qwen3-5-4b/q3-xl darwin/arm64 apple: b12774 metal",
+    "qwen3-5-4b/q3-xl linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "qwen3-5-4b/q3-xl linux/amd64 nvidia-unified: b12774 cuda13",
+    "qwen3-5-4b/q3-xl linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "qwen3-5-4b/q3-xl linux/arm64 nvidia-unified: b12774 cuda13",
+    "qwen3-5-4b/q4-xl darwin/arm64 apple: b12774 metal",
+    "qwen3-5-4b/q4-xl linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "qwen3-5-4b/q4-xl linux/amd64 nvidia-unified: b12774 cuda13",
+    "qwen3-5-4b/q4-xl linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "qwen3-5-4b/q4-xl linux/arm64 nvidia-unified: b12774 cuda13",
+    "qwen3-5-4b/q5-xl darwin/arm64 apple: b12774 metal",
+    "qwen3-5-4b/q5-xl linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "qwen3-5-4b/q5-xl linux/amd64 nvidia-unified: b12774 cuda13",
+    "qwen3-5-4b/q5-xl linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "qwen3-5-4b/q5-xl linux/arm64 nvidia-unified: b12774 cuda13",
+    "qwen3-5-9b/omlx-4bit darwin/arm64 apple: 0.8.4 metal",
+    "qwen3-5-9b/q3-xl darwin/arm64 apple: b12774 metal",
+    "qwen3-5-9b/q3-xl linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "qwen3-5-9b/q3-xl linux/amd64 nvidia-unified: b12774 cuda13",
+    "qwen3-5-9b/q3-xl linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "qwen3-5-9b/q3-xl linux/arm64 nvidia-unified: b12774 cuda13",
+    "qwen3-5-9b/q4-xl darwin/arm64 apple: b12774 metal",
+    "qwen3-5-9b/q4-xl linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "qwen3-5-9b/q4-xl linux/amd64 nvidia-unified: b12774 cuda13",
+    "qwen3-5-9b/q4-xl linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "qwen3-5-9b/q4-xl linux/arm64 nvidia-unified: b12774 cuda13",
+    "qwen3-5-9b/q5-xl darwin/arm64 apple: b12774 metal",
+    "qwen3-5-9b/q5-xl linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "qwen3-5-9b/q5-xl linux/amd64 nvidia-unified: b12774 cuda13",
+    "qwen3-5-9b/q5-xl linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "qwen3-5-9b/q5-xl linux/arm64 nvidia-unified: b12774 cuda13",
+    "qwen3-6-35b-a3b/nvfp4 linux/amd64 nvidia: v0.34.0 linux-amd64-cuda",
+    "qwen3-6-35b-a3b/nvfp4 linux/arm64 nvidia: v0.34.0 linux-arm64-cuda",
+    "qwen3-6-35b-a3b/omlx-4bit darwin/arm64 apple: 0.8.4 metal",
+    "qwen3-6-35b-a3b/q3-xl darwin/arm64 apple: b12774 metal",
+    "qwen3-6-35b-a3b/q3-xl linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "qwen3-6-35b-a3b/q3-xl linux/amd64 nvidia-unified: b12774 cuda13",
+    "qwen3-6-35b-a3b/q3-xl linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "qwen3-6-35b-a3b/q3-xl linux/arm64 nvidia-unified: b12774 cuda13",
+    "qwen3-6-35b-a3b/q4-xl darwin/arm64 apple: b12774 metal",
+    "qwen3-6-35b-a3b/q4-xl linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "qwen3-6-35b-a3b/q4-xl linux/amd64 nvidia-unified: b12774 cuda13",
+    "qwen3-6-35b-a3b/q4-xl linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "qwen3-6-35b-a3b/q4-xl linux/arm64 nvidia-unified: b12774 cuda13",
+    "qwen3-6-35b-a3b/q5-xl darwin/arm64 apple: b12774 metal",
+    "qwen3-6-35b-a3b/q5-xl linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "qwen3-6-35b-a3b/q5-xl linux/amd64 nvidia-unified: b12774 cuda13",
+    "qwen3-6-35b-a3b/q5-xl linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "qwen3-6-35b-a3b/q5-xl linux/arm64 nvidia-unified: b12774 cuda13",
+    "qwen3-6-35b-a3b/strata-q4-xl linux/amd64 nvidia-gb202: 0.2.23 linux-amd64-cuda",
+    "qwen3-6-35b-a3b/strata-q4-xl linux/arm64 nvidia-gb10: 0.2.23 linux-arm64-cuda",
+    "qwen3-6-35b-a3b/strata-q6-xl linux/amd64 nvidia-gb202: 0.2.23 linux-amd64-cuda",
+    "qwen3-6-35b-a3b/strata-q6-xl linux/arm64 nvidia-gb10: 0.2.23 linux-arm64-cuda",
+    "qwen3-6-35b-a3b/strata-q8 linux/amd64 nvidia-gb202: 0.2.23 linux-amd64-cuda",
+    "qwen3-6-35b-a3b/strata-q8 linux/arm64 nvidia-gb10: 0.2.23 linux-arm64-cuda",
+    "qwen3-8-27b/ninfer-nvfp4 linux/amd64 nvidia-gb202: 40dec5f linux-amd64-cuda",
+    "qwen3-8-27b/nvfp4 linux/amd64 nvidia: v0.34.0 linux-amd64-cuda",
+    "qwen3-8-27b/nvfp4 linux/arm64 nvidia: v0.34.0 linux-arm64-cuda",
+    "qwen3-8-27b/q3-xl darwin/arm64 apple: b12774 metal",
+    "qwen3-8-27b/q3-xl linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "qwen3-8-27b/q3-xl linux/amd64 nvidia-unified: b12774 cuda13",
+    "qwen3-8-27b/q3-xl linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "qwen3-8-27b/q3-xl linux/arm64 nvidia-unified: b12774 cuda13",
+    "qwen3-8-27b/q3-xl-q8-kv darwin/arm64 apple: b12774 metal",
+    "qwen3-8-27b/q3-xl-q8-kv linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "qwen3-8-27b/q3-xl-q8-kv linux/amd64 nvidia-unified: b12774 cuda13",
+    "qwen3-8-27b/q3-xl-q8-kv linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "qwen3-8-27b/q3-xl-q8-kv linux/arm64 nvidia-unified: b12774 cuda13",
+    "qwen3-8-27b/q4-xl darwin/arm64 apple: b12774 metal",
+    "qwen3-8-27b/q4-xl linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "qwen3-8-27b/q4-xl linux/amd64 nvidia-unified: b12774 cuda13",
+    "qwen3-8-27b/q4-xl linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "qwen3-8-27b/q4-xl linux/arm64 nvidia-unified: b12774 cuda13",
+    "qwen3-8-27b/q5-xl darwin/arm64 apple: b12774 metal",
+    "qwen3-8-27b/q5-xl linux/amd64 nvidia-dedicated: b12774 cuda13",
+    "qwen3-8-27b/q5-xl linux/amd64 nvidia-unified: b12774 cuda13",
+    "qwen3-8-27b/q5-xl linux/arm64 nvidia-dedicated: b12774 cuda13",
+    "qwen3-8-27b/q5-xl linux/arm64 nvidia-unified: b12774 cuda13",
+    "qwen3-8-flash-next/iq2-xs linux/amd64 nvidia-gb202: 0.2.23 linux-amd64-cuda",
+    "qwen3-8-flash-next/iq3-s linux/amd64 nvidia-gb202: 0.2.23 linux-amd64-cuda",
+    "qwen3-8-flash-next/iq3-s linux/arm64 nvidia-gb10: 0.2.23 linux-arm64-cuda",
+    "qwen3-8-flash-next/nvfp4 linux/amd64 nvidia-gb202: 0.2.23 linux-amd64-cuda",
+    "qwen3-8-flash-next/nvfp4 linux/arm64 nvidia-gb10: 0.2.23 linux-arm64-cuda",
+];

@@ -1315,9 +1315,15 @@ async fn application_paused_snapshot_survives_catalog_removal_and_remove_never_s
     restarted.stop().await;
 }
 
+/// A paused deployment of a Nix engine resumes on the store path its node pinned, after a restart
+/// whose catalog no longer holds its model, its engine release or the release's package.
 #[tokio::test]
 async fn paused_model_restart_retains_exact_records_and_recovers_after_catalog_removal() {
     let root = support::temporary_fast_fixture();
+    support::declare_fixture_machine(&root, &["mac-64g"]);
+    for (path, contents) in support::DARWIN_NIX_ENGINE_CATALOG {
+        fs::write(root.join("catalog").join(path), contents).expect("Nix engine fixture catalog");
+    }
     let configuration = support::configuration(&root);
     let backend = support::RunningBackend::start(configuration.clone()).await;
     let mut client = backend.model_client();
@@ -1326,7 +1332,7 @@ async fn paused_model_restart_retains_exact_records_and_recovers_after_catalog_r
             source: Some(
                 dotcore_proto::dotcore::model::v1::create_model_deployment_request::Source::Local(
                     dotcore_proto::dotcore::model::v1::CreateLocalModelDeploymentRequest {
-                        model_id: "fixture-model".to_owned(),
+                        model_id: "fixture-nix-model".to_owned(),
                         profile_id: "fixture-profile".to_owned(),
                         placement: Some(support::exact_placement("fixture-node", "fixture-target")),
                         configuration: Some(support::local_model_configuration(
@@ -1350,6 +1356,15 @@ async fn paused_model_restart_retains_exact_records_and_recovers_after_catalog_r
         ModelDeploymentStatus::Ready,
     )
     .await;
+    let pinned =
+        model_declaration(&root, &loaded.model_deployment_id).node_resolved_launch_identities;
+    let [pin] = pinned.as_slice() else {
+        panic!("one engine pin: {pinned:?}");
+    };
+    assert!(
+        dotcore_domain::nix::valid_store_path(&pin.launch_identity),
+        "{pin:?}"
+    );
     client
         .pause_model(PauseModelRequest {
             model_deployment_id: loaded.model_deployment_id.clone(),
@@ -1382,7 +1397,9 @@ async fn paused_model_restart_retains_exact_records_and_recovers_after_catalog_r
         paused_state
     );
     drop(prepared);
-    fs::remove_file(root.join("catalog/models/fixture-model.yaml")).expect("remove catalog model");
+    for (path, _) in support::DARWIN_NIX_ENGINE_CATALOG {
+        fs::remove_file(root.join("catalog").join(path)).expect("remove the model and its engine");
+    }
 
     let restarted = support::RunningBackend::start(configuration).await;
     let mut restarted_client = restarted.model_client();
@@ -1431,6 +1448,11 @@ async fn paused_model_restart_retains_exact_records_and_recovers_after_catalog_r
     .await;
     assert_eq!(ready.snapshot, loaded.snapshot);
     assert_eq!(ready.intent, loaded.intent);
+    assert_eq!(
+        model_declaration(&root, &loaded.model_deployment_id).node_resolved_launch_identities,
+        pinned,
+        "the resumed launch keeps the store path pinned before the release left the catalog"
+    );
     assert_eq!(
         support::served_models(restarted.inference_address()).await,
         serde_json::json!({"object": "list", "data": []})
