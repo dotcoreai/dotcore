@@ -438,12 +438,12 @@ impl Draft {
         }
     }
 
-    /// The review's facts: where it runs, the profile, the context, the capabilities and every
-    /// other changed parameter.
+    /// The review's facts: the machine, the profile, its weights when the catalog names them, the
+    /// context, the capabilities and every other changed parameter.
     pub(super) fn review_facts(&self) -> Vec<(String, String)> {
         let mut facts = vec![
             (
-                "Runs on".to_owned(),
+                "Machine".to_owned(),
                 format!(
                     "{} {}",
                     self.selection.node_name, self.selection.target_name
@@ -453,8 +453,18 @@ impl Draft {
                 "Profile".to_owned(),
                 profile_label(&self.selection.profile).to_owned(),
             ),
-            ("Context".to_owned(), self.context_summary()),
         ];
+        if let Some(weights) = self
+            .selection
+            .snapshot
+            .model_artifact
+            .as_ref()
+            .map(|artifact| artifact.weight_quantization.clone())
+            .filter(|weights| !weights.is_empty())
+        {
+            facts.push(("Weights".to_owned(), weights));
+        }
+        facts.push(("Context".to_owned(), self.context_summary()));
         let changed = self.view.parameters.iter().filter(|parameter| {
             !parameter.option
                 && !is_context(&parameter.key)
@@ -502,7 +512,7 @@ impl Draft {
     fn field(&self, key: &FieldKey) -> FormField {
         match key {
             FieldKey::Name => FormField {
-                label: "Name".to_owned(),
+                label: "Deployment name".to_owned(),
                 value: if self.name_edited {
                     self.payload.name.clone().unwrap_or_default()
                 } else {
@@ -512,7 +522,7 @@ impl Draft {
                 ..FormField::default()
             },
             FieldKey::Route => FormField {
-                label: "Route".to_owned(),
+                label: "Route name".to_owned(),
                 value: if self.route_follows {
                     String::new()
                 } else {

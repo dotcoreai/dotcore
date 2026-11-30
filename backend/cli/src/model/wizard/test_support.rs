@@ -13,7 +13,7 @@ use dotcore_proto::dotcore::{
     },
     catalog::v1::{
         BooleanModelOptionParameterSchema, BooleanParameterSchema, EngineParameterSchema, Model,
-        ModelConfigurationOption, ModelEngineConfiguration, ModelOption,
+        ModelArtifact, ModelConfigurationOption, ModelEngineConfiguration, ModelOption,
         ModelOptionParameterDefinition, ModelProfile, ParameterDefinition, ParameterValue,
         ParameterValues, ParameterVisibility, UnsignedIntegerParameterSchema,
         model_option_parameter_definition, parameter_definition, parameter_value,
@@ -328,6 +328,10 @@ fn preview() -> PreviewLocalModelDeploymentResponse {
             model_id: "qwen3-8-27b".to_owned(),
             configuration_id: "gguf".to_owned(),
             profile_id: "balanced".to_owned(),
+            model_artifact: Some(ModelArtifact {
+                weight_quantization: "Q4_K_M".to_owned(),
+                ..ModelArtifact::default()
+            }),
             engine_parameter_schema: Some(EngineParameterSchema {
                 parameters: vec![
                     definition(

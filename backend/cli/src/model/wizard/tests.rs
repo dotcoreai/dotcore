@@ -68,7 +68,7 @@ async fn the_basic_path_shows_each_step_as_a_form_and_deploys_what_was_reviewed(
             "form Capabilities: Vision enabled",
             "form Context: Total context, Parallel requests, Context per request, Batch size",
             "form Context: Total context, Parallel requests, Context per request, Batch size",
-            "form Review & deploy: Name, Route",
+            "form Review & deploy: Deployment name, Route name",
         ]
     );
     assert_eq!(
@@ -119,8 +119,8 @@ async fn the_basic_path_shows_each_step_as_a_form_and_deploys_what_was_reviewed(
     assert_eq!(
         fields(review),
         [
-            "Name = [Qwen 3.8 27B] () The name the console and dotc list the deployment by.",
-            "Route = [qwen-3.8-27b] (follows the name) The model name callers use.",
+            "Deployment name = [Qwen 3.8 27B] () The name the console and dotc list the deployment by.",
+            "Route name = [qwen-3.8-27b] (follows the name) The model name callers use.",
         ]
     );
     assert_eq!(
@@ -130,8 +130,9 @@ async fn the_basic_path_shows_each_step_as_a_form_and_deploys_what_was_reviewed(
             .flat_map(Message::plain_lines)
             .collect::<Vec<_>>(),
         [
-            "  Runs on         gpu1 CUDA",
+            "  Machine         gpu1 CUDA",
             "  Profile         balanced",
+            "  Weights         Q4_K_M",
             "  Context         131072 total · 2 parallel · 32768 per request",
             "  Vision enabled  true",
             "  Batch size      1024",
@@ -183,7 +184,7 @@ async fn a_single_target_and_no_basic_option_skip_the_machine_and_capabilities()
         [
             "select Profile",
             "form Context: Total context, Parallel requests, Context per request, Batch size",
-            "form Review & deploy: Name, Route",
+            "form Review & deploy: Deployment name, Route name",
         ]
     );
     assert_eq!(
@@ -275,11 +276,11 @@ async fn going_back_reopens_the_previous_step_with_its_values() {
     assert_eq!(
         titles(&terminal)[8..],
         [
-            "form Review & deploy: Name, Route",
+            "form Review & deploy: Deployment name, Route name",
             "form Context: Total context, Parallel requests, Context per request, Batch size",
             "form Capabilities: Vision enabled",
             "form Context: Total context, Parallel requests, Context per request, Batch size",
-            "form Review & deploy: Name, Route",
+            "form Review & deploy: Deployment name, Route name",
         ]
     );
     assert_eq!(
@@ -352,7 +353,7 @@ async fn a_refused_deployment_returns_to_the_review_with_the_reason() {
         .expect("failures")
         .push_back(Status::already_exists("route qwen-3.8-27b already exists"));
     let mut answers = accepting_answers();
-    answers.push(next(&[("Route", "qwen-2")]));
+    answers.push(next(&[("Route name", "qwen-2")]));
     let mut terminal = ScriptedTerminal::interactive(answers);
 
     run(&site, &mut terminal, named("qwen"))
@@ -447,8 +448,8 @@ async fn a_line_terminal_asks_each_field_and_states_the_memory_twice() {
             "input Parallel requests (1-64) [4]",
             "input Context per request (4096-262144 tokens) [32768]",
             "input Batch size (1-8192 tokens) [512]",
-            "input Name [Qwen 3.8 27B]",
-            "input Route (follows the name) [qwen-3.8-27b]",
+            "input Deployment name [Qwen 3.8 27B]",
+            "input Route name (follows the name) [qwen-3.8-27b]",
             "select Deploy?",
         ]
     );
@@ -472,8 +473,9 @@ async fn a_line_terminal_asks_each_field_and_states_the_memory_twice() {
     expected.push("Review & deploy".to_owned());
     expected.extend(memory());
     expected.extend(lines(&[
-        "  Runs on  gpu1 CUDA",
+        "  Machine  gpu1 CUDA",
         "  Profile  balanced",
+        "  Weights  Q4_K_M",
         "  Context  131072 total · 4 parallel · 32768 per request",
         "The name the console and dotc list the deployment by.",
         "The model name callers use.",
@@ -629,7 +631,7 @@ async fn a_launch_rejection_keeps_the_step_open_on_the_field_it_names() {
         [
             "form Context: Total context, Parallel requests, Context per request, Batch size",
             "form Context: Total context, Parallel requests, Context per request, Batch size",
-            "form Review & deploy: Name, Route",
+            "form Review & deploy: Deployment name, Route name",
         ],
         "the step stays open until the value is fixed"
     );

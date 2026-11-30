@@ -8,11 +8,14 @@ This guide starts with your first model and ends with a site on several machines
 2. Wait until it runs. The first deployment downloads the model, which can take a while.
 3. Open **Routes**, select the model's route and use **Chat** to try it.
 
+From a terminal, `dotc model deploy` asks the same choices step by step, with the memory estimate as you go.
+
 ## Command line
 
 `dotc` manages your site from a terminal or a script. `dotc --help` lists its commands, and `dotc <command> --help` explains each one.
 
 - `dotc site` sets up, resets or deletes a site.
+- `dotc model catalog` lists the models you can deploy and where they fit. `dotc model deploy <model> --dry-run` shows the memory estimate and the parameters you can change with `--set`; `--yes` instead of `--dry-run` deploys.
 - `dotc model` and `dotc app` list, pause, resume, observe and remove deployments.
 - `dotc hardware` prints this machine's hardware for bug reports (`show`) and recommends models for it (`recommend`), without a site.
 
