@@ -53,8 +53,6 @@ Dotcore keeps its files in two places:
 - Your site lives in `~/.local/state/dotcore/site`. It holds the site's settings, keys and app data.
 - Downloads, such as model weights, go to `~/.cache/dotcore`. You can delete them, they'll be downloaded again when needed.
 
-To put them elsewhere, use `dotcore --site-dir` and `--cache-dir`.
-
 ## Uninstall
 
 Stop `dotcore`, then run:

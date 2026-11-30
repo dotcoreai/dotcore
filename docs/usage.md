@@ -8,7 +8,7 @@ This guide takes you from your first model to a site spread over several machine
 2. Wait for it to start. The first time, the model has to download, which can take a while.
 3. Say hi with **Chat** in the sidebar.
 
-From a terminal, `dotc model deploy` asks the same choices step by step, with the memory estimate as you go.
+Or run `dotc model deploy` from a terminal.
 
 ## Use it from your tools
 
