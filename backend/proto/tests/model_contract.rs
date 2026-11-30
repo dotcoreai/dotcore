@@ -1602,7 +1602,7 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
         field_layout(memory, "NodeMemoryPool"),
         [
             ("pool", 1, ".dotcore.capacity.v1.MemoryPool"),
-            ("unsized", 2, ".dotcore.capacity.v1.MemoryOwner"),
+            ("unmeasured", 2, ".dotcore.capacity.v1.MemoryOwner"),
         ]
     );
     assert_eq!(

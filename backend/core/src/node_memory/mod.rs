@@ -52,7 +52,7 @@ impl NodeMemoryRead {
 
     /// Lists every site node's memory, in site order. A node without a reading is listed without
     /// pools. When target observations can't be read, deployments' devices don't resolve: each
-    /// keeps the use attributed to it on a device, and device pools list it as unsized where it
+    /// keeps the use attributed to it on a device, and device pools list it as unmeasured where it
     /// holds nothing, rather than guess.
     pub(crate) fn list(&self) -> Result<ListNodeMemoryResponse, NodeMemoryReadError> {
         let readings = self
@@ -225,7 +225,8 @@ mod tests {
     }
 
     #[test]
-    fn a_model_whose_target_is_gone_is_unsized_and_an_application_without_architecture_is_other() {
+    fn a_model_whose_target_is_gone_is_unmeasured_and_an_application_without_architecture_is_other()
+    {
         let read = read(
             vec![reading("worker-node", &[on_gpu(2 * GIB)])],
             vec![model(
@@ -264,8 +265,8 @@ mod tests {
     }
 
     #[test]
-    fn applications_follow_the_models_with_their_units_summed_and_inapplicable_ones_never_unsized()
-    {
+    fn applications_follow_the_models_with_their_units_summed_and_inapplicable_ones_never_unmeasured()
+     {
         let read = read(
             vec![reading(
                 "worker-node",
@@ -348,7 +349,7 @@ mod tests {
         );
         *readings.inventory.lock().expect("inventory") = None;
 
-        // Attributed use still lands on its GPU; an application without a reading is unsized
+        // Attributed use still lands on its GPU; an application without a reading is unmeasured
         // on every GPU it may use.
         assert_eq!(
             read.list().expect("node memory").nodes,
@@ -504,12 +505,12 @@ mod tests {
         }
     }
 
-    /// An available `rtx-5090` node drawing `gpu` segments, with `gpu_unsized`
+    /// An available `rtx-5090` node drawing `gpu` segments, with `gpu_unmeasured`
     /// deployments on its GPU, and `host` segments.
     fn rtx_5090_node(
         node: &str,
         gpu: Vec<MemorySegment>,
-        gpu_unsized: Vec<MemoryOwner>,
+        gpu_unmeasured: Vec<MemoryOwner>,
         host: Vec<MemorySegment>,
     ) -> NodeMemory {
         NodeMemory {
@@ -530,7 +531,7 @@ mod tests {
                         segments: gpu,
                         over_total_bytes: 0,
                     }),
-                    r#unsized: gpu_unsized,
+                    unmeasured: gpu_unmeasured,
                 },
                 NodeMemoryPool {
                     pool: Some(MemoryPool {
@@ -542,7 +543,7 @@ mod tests {
                         segments: host,
                         over_total_bytes: 0,
                     }),
-                    r#unsized: Vec::new(),
+                    unmeasured: Vec::new(),
                 },
             ],
         }

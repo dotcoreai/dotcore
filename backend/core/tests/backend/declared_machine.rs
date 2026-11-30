@@ -1670,7 +1670,7 @@ fn drawn_bytes(pool: &MemoryPool) -> u64 {
 }
 
 /// Waits until the node memory watch shows the fixture node, fresh, drawing exactly `pools` with
-/// no unsized deployment, and reports the last payload otherwise.
+/// no unmeasured deployment, and reports the last payload otherwise.
 async fn wait_for_node_memory(
     watch: &mut tonic::Streaming<WatchResourcesResponse>,
     pools: &[MemoryPool],
@@ -1697,7 +1697,7 @@ async fn wait_for_node_memory(
                 .find(|node| node.site_node_id == "fixture-node");
             if node.is_some_and(|node| {
                 node.state() == NodeMemoryState::Available
-                    && node.pools.iter().all(|pool| pool.r#unsized.is_empty())
+                    && node.pools.iter().all(|pool| pool.unmeasured.is_empty())
                     && node
                         .pools
                         .iter()

@@ -49,8 +49,8 @@ pub(super) fn node_memory(
             .into_iter()
             .map(|pool| NodeMemoryPool {
                 pool: Some(memory_pool(pool.pool)),
-                r#unsized: pool
-                    .unsized_workloads
+                unmeasured: pool
+                    .unmeasured_workloads
                     .into_iter()
                     .map(|key| MemoryOwner {
                         owner: Some(match key.lane {

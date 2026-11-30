@@ -337,7 +337,7 @@ pub(crate) struct Workload {
     pub(crate) phase: WorkloadPhase,
 
     /// Whether the workload is expected to hold memory in the pools it draws from, so a node view
-    /// lists it as unsized in such a pool where it holds nothing.
+    /// lists it as unmeasured in such a pool where it holds nothing.
     pub(crate) expects_use: bool,
 
     /// Memory architecture of the workload's target.
