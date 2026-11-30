@@ -1,0 +1,47 @@
+syntax = "proto3";
+
+package dotcore.catalog.v1;
+
+// The releases of one engine whose shared parameters keep one meaning, each with its role. Model
+// configurations name a line, so a bump edits the line rather than every model.
+message EngineLine {
+  // Stable identifier for this engine line.
+  string engine_line_id = 1;
+
+  // Release every configuration of the line runs unless it pins another.
+  string default = 2;
+
+  // Release under evaluation that no configuration runs by default; at most one.
+  optional string candidate = 3;
+
+  // Releases kept for the configurations that pin them.
+  repeated string pinned = 4;
+
+  // Past release names with no release declaration, kept so older sizing marks still resolve.
+  repeated string retired = 5;
+
+  // Pairs of releases of the line that hold memory the same way.
+  repeated EngineLineSameSizing same_sizing = 6;
+}
+
+// Declares that two releases of one line hold memory the same way, so sizing established on one
+// holds for the other. It is symmetric and chains.
+message EngineLineSameSizing {
+  // Name of one release of the line.
+  string release = 1;
+
+  // Name of the release whose memory use it shares.
+  string as = 2;
+
+  // Configurations of the line the pair does not cover.
+  repeated ModelConfigurationReference except = 3;
+}
+
+// Names one model-local engine configuration.
+message ModelConfigurationReference {
+  // Identifier of the model.
+  string model_id = 1;
+
+  // Identifier of the configuration within the model.
+  string configuration_id = 2;
+}

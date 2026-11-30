@@ -181,9 +181,6 @@ message ResolvedLocalModelDeploymentSnapshot {
   // Complete exact resolved typed engine parameter values.
   dotcore.catalog.v1.ParameterValues engine_parameter_values = 13;
 
-  // Engine parameter schema identity used for resolution.
-  string engine_parameter_schema_id = 14;
-
   // Exact accepted engine parameter schema retained for offline interpretation.
   dotcore.catalog.v1.EngineParameterSchema engine_parameter_schema = 15;
 

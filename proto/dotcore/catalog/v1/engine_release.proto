@@ -49,20 +49,8 @@ message EngineArtifact {
   repeated Selector selectors = 3;
 }
 
-// Selects one immutable artifact from a reusable immutable engine release.
-message EngineArtifactReference {
-  // Identifier of the referenced engine release.
-  string engine_release_id = 1;
-
-  // Identifier of the referenced engine artifact.
-  string engine_artifact_id = 2;
-}
-
-// Identifies the complete typed engine parameter schema for one release.
+// The complete typed engine parameter schema of one release.
 message EngineParameterSchema {
-  // Stable schema identity retained with resolved deployments.
-  string schema_id = 1;
-
   // Supported typed engine parameters, in display order.
   repeated ParameterDefinition parameters = 2;
 
