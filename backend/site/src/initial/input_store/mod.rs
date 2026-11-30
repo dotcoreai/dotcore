@@ -252,13 +252,9 @@ impl InitialSiteInputWriter {
         site_root: &Path,
     ) -> Result<InitialSitePresence, InitialSiteWriteError> {
         self.reject_recoverable_backup(site_root)?;
-        match fs::symlink_metadata(site_root) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                Err(InitialSiteWriteError::Symlink {
-                    path: site_root.to_owned(),
-                })
-            }
-            Ok(_) => {
+        match inspect_site_target(site_root)? {
+            SiteTarget::Absent => Ok(InitialSitePresence::Missing),
+            SiteTarget::Occupied => {
                 self.reject_input_symlinks(site_root)?;
                 ensure_existing_site_lock_available(site_root)?;
                 self.validator
@@ -266,10 +262,6 @@ impl InitialSiteInputWriter {
                     .map_err(InitialSiteWriteError::ExistingInputsInvalid)?;
                 Ok(InitialSitePresence::Initialized)
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                Ok(InitialSitePresence::Missing)
-            }
-            Err(error) => Err(storage_error("inspect site target", site_root, error)),
         }
     }
 
@@ -285,13 +277,12 @@ impl InitialSiteInputWriter {
     ) -> Result<InitialSiteWriteOutcome, InitialSiteWriteError> {
         let _lock = acquire_exclusive_site_lock(site_root)?;
         self.reject_recoverable_backup(site_root)?;
-        match fs::symlink_metadata(site_root) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                Err(InitialSiteWriteError::Symlink {
-                    path: site_root.to_owned(),
-                })
+        match inspect_site_target(site_root)? {
+            SiteTarget::Absent => {
+                self.create_locked(site_root, inputs)?;
+                Ok(InitialSiteWriteOutcome::Published)
             }
-            Ok(_) => {
+            SiteTarget::Occupied => {
                 self.reject_input_symlinks(site_root)?;
                 let has_declarations = existing_runtime_declarations(site_root)?;
                 if has_declarations && !replace {
@@ -332,11 +323,6 @@ impl InitialSiteInputWriter {
                 self.replace_locked(site_root, inputs)?;
                 Ok(InitialSiteWriteOutcome::Published)
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                self.create_locked(site_root, inputs)?;
-                Ok(InitialSiteWriteOutcome::Published)
-            }
-            Err(error) => Err(storage_error("inspect site target", site_root, error)),
         }
     }
 
@@ -365,17 +351,10 @@ impl InitialSiteInputWriter {
         inputs: &InitialSiteInputs,
     ) -> Result<(), InitialSiteWriteError> {
         self.reject_recoverable_backup(site_root)?;
-        match fs::symlink_metadata(site_root) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                return Err(InitialSiteWriteError::Symlink {
-                    path: site_root.to_owned(),
-                });
-            }
-            Ok(_) => return Err(InitialSiteWriteError::TargetExists),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(storage_error("inspect site target", site_root, error)),
+        match inspect_site_target(site_root)? {
+            SiteTarget::Absent => self.create_locked(site_root, inputs),
+            SiteTarget::Occupied => Err(InitialSiteWriteError::TargetExists),
         }
-        self.create_locked(site_root, inputs)
     }
 
     fn create_locked(
@@ -384,6 +363,8 @@ impl InitialSiteInputWriter {
         inputs: &InitialSiteInputs,
     ) -> Result<(), InitialSiteWriteError> {
         let staging = self.stage_inputs(site_root, inputs, true)?;
+        // Renaming a directory replaces an empty one at the target, so an absent target and an
+        // empty folder publish the same way; a folder that gained an entry makes the rename fail.
         if let Err(error) = self.filesystem.rename(&staging, site_root) {
             let _ = self.filesystem.remove_directory_all(&staging);
             return Err(storage_error(
@@ -846,7 +827,7 @@ pub enum InitialSiteWriteError {
 /// Result of a read-only initialization-if-missing inspection.
 #[derive(Debug)]
 pub enum InitialSitePresence {
-    /// The site target does not exist and can enter guided initialization.
+    /// The site target is missing or an empty folder and can enter guided initialization.
     Missing,
 
     /// The site contains a complete valid operational input bundle.
@@ -874,11 +855,15 @@ fn prepare_lock_parent(site_root: &Path, create_missing: bool) -> anyhow::Result
     for component in parent.components() {
         current.push(component.as_os_str());
         match fs::symlink_metadata(&current) {
+            // Folders above the site may be links, such as a linked home or the system's
+            // temporary folder; only the site folder and its own files must not be.
             Ok(metadata) if metadata.file_type().is_symlink() => {
-                return Err(anyhow!(
-                    "Site input lock ancestor {} must not be a symbolic link",
-                    current.display()
-                ));
+                if !fs::metadata(&current).is_ok_and(|target| target.is_dir()) {
+                    return Err(anyhow!(
+                        "Site input lock ancestor {} must be a symbolic link to a directory",
+                        current.display()
+                    ));
+                }
             }
             Ok(metadata) if metadata.is_dir() => {}
             Ok(_) => {
@@ -929,6 +914,39 @@ fn prepare_lock_parent(site_root: &Path, create_missing: bool) -> anyhow::Result
         }
     }
     Ok(())
+}
+
+/// What a site target path holds: nothing to keep, or something that must be validated or kept.
+enum SiteTarget {
+    /// The path is missing or an empty folder, so a new site can be created there.
+    Absent,
+
+    /// The path holds a file or a folder with at least one entry.
+    Occupied,
+}
+
+/// Classifies the site target, refusing a symbolic link to it.
+fn inspect_site_target(site_root: &Path) -> Result<SiteTarget, InitialSiteWriteError> {
+    let metadata = match fs::symlink_metadata(site_root) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(SiteTarget::Absent),
+        Err(error) => return Err(storage_error("inspect site target", site_root, error)),
+    };
+    if metadata.file_type().is_symlink() {
+        return Err(InitialSiteWriteError::Symlink {
+            path: site_root.to_owned(),
+        });
+    }
+    if !metadata.is_dir() {
+        return Ok(SiteTarget::Occupied);
+    }
+    let mut entries = fs::read_dir(site_root)
+        .map_err(|error| storage_error("inspect site target", site_root, error))?;
+    Ok(if entries.next().is_none() {
+        SiteTarget::Absent
+    } else {
+        SiteTarget::Occupied
+    })
 }
 
 /// Reports whether a backend run left state beside the site inputs: owner state, the node store,

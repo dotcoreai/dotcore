@@ -336,9 +336,10 @@ mod tests {
     }
 
     #[test]
-    fn fake_driven_execution_creates_and_preserves_matching_site_inputs() {
+    fn fake_driven_execution_creates_site_inputs_in_an_empty_folder_and_preserves_them() {
         let fixture = SiteRoot::new();
         let site_dir = fixture.root.join("site");
+        fs::create_dir(&site_dir).expect("empty site folder");
         let arguments = init_arguments(ApplicationsChoice::Docker);
         let prober = InitialSiteProber::new(
             Box::new(FakeDocker),
