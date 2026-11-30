@@ -28,13 +28,6 @@ You get two commands:
 - `dotcore` runs the console, the API and your models.
 - `dotc` manages your site from the [command line](usage.md#command-line).
 
-If you'd rather skip the installer, enable flakes in Nix (`experimental-features = nix-command flakes` in `~/.config/nix/nix.conf`), then add Dotcore to your Nix profile yourself and start it. Before Nix 2.30, use `nix profile install`:
-
-```sh
-nix profile add github:dotcoreai/dotcore
-dotcore
-```
-
 ## First run
 
 Run `dotcore` to start. The first time, it sets up your site, which is the group of machines Dotcore manages. It also asks which address to listen on, so pick one on a network you trust (more in [Security](#security)).
@@ -51,10 +44,7 @@ Dotcore has no login yet. Anyone who can reach the address you picked during set
 
 ## Update
 
-> [!WARNING]
-> Dotcore is in alpha. Expect breaking changes in updates, including to saved sites, until the first stable release.
-
-To update, run the [install command](#install) again and choose to update. If you want a clean slate, choose to reinstall instead.
+To update, run the [install command](#install) again and choose to update. If you want a clean slate, choose to reinstall instead. Until the first stable release, an update can break your saved site.
 
 ## Data folders
 
@@ -71,6 +61,15 @@ Stop `dotcore`, then run:
 
 ```sh
 curl -fsSL https://dotcore.ai/install.sh | sh -s -- uninstall
+```
+
+## Install without the installer
+
+If you'd rather skip the installer, enable flakes in Nix (`experimental-features = nix-command flakes` in `~/.config/nix/nix.conf`), then add Dotcore to your Nix profile yourself and start it. Before Nix 2.30, use `nix profile install`:
+
+```sh
+nix profile add github:dotcoreai/dotcore
+dotcore
 ```
 
 ---

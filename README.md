@@ -45,7 +45,7 @@ See [docs/install.md](docs/install.md) for the full steps, then [Run your first 
 - **Windows support**
 - **More models, engines and apps** Grow what you can run.
 
-Dotcore is alpha, and performance is best effort for now. The goal is the best setup for each model and machine, but that takes real-world data, which is why crowdsourced sizing and performance data is on this list.
+Performance is best effort for now. The goal is the best setup for each model and machine, but that takes real-world data, which is why crowdsourced sizing and performance data is on this list.
 
 Have hardware Dotcore doesn't support yet? Get in touch through [Discussions](https://github.com/dotcoreai/dotcore/discussions) and we'll work with you to add it.
 
