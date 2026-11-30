@@ -1,5 +1,8 @@
 # Dotcore
 
+[![CI](https://github.com/dotcoreai/dotcore/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/dotcoreai/dotcore/actions/workflows/ci.yml)
+[![Discord](https://img.shields.io/badge/chat-on%20Discord-5865F2?logo=discord&logoColor=white)](https://discord.gg/5DejjWecd3)
+
 **Local AI, without the setup.**
 
 Dotcore runs AI on hardware you own. It loads models, fits them to your machines, and puts a single endpoint in front of everything.
