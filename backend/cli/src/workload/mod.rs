@@ -6,7 +6,6 @@
 //! the command output stays machine-readable.
 
 use std::{
-    collections::BTreeMap,
     io::Write,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -17,9 +16,9 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand, ValueEnum};
 use dotcore::{
     development::{
-        DevelopmentAcceleratorTransport, DevelopmentLaunchProgress, DevelopmentRuntimeChoice,
-        DevelopmentWorkloadProcessIdentity, DirectWorkloadFacade, DirectWorkloadFacadeConfig,
-        DirectWorkloadLaunchRequest, measurement_record,
+        DevelopmentAcceleratorTransport, DevelopmentLaunchParameters, DevelopmentLaunchProgress,
+        DevelopmentRuntimeChoice, DevelopmentWorkloadProcessIdentity, DirectWorkloadFacade,
+        DirectWorkloadFacadeConfig, DirectWorkloadLaunchRequest, measurement_record,
     },
     telemetry::FileTelemetrySink,
 };
@@ -30,17 +29,19 @@ use dotcore_node_hardware::vram::{
     sample_process,
 };
 use dotcore_proto::dotcore::{
-    catalog::v1::{
-        ModelOptionParameterValue, ModelOptionValues, ParameterValue, ParameterValues,
-        model_option_parameter_value, parameter_value,
-    },
+    catalog::v1::{ModelOptionValues, ParameterValue, ParameterValues},
+    model::v1::LocalModelDeploymentConfiguration,
     telemetry::v1::WorkloadResourceRecord,
 };
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use crate::RootPathArgs;
+use crate::{
+    RootPathArgs,
+    deploy::Setting,
+    model::payload::{self, ParameterSchema},
+};
 
 mod teardown_all;
 
@@ -131,14 +132,10 @@ struct LaunchArgs {
     node_id: String,
     #[arg(long, action = clap::ArgAction::Append)]
     device: Vec<String>,
-    #[arg(long, action = clap::ArgAction::Append, value_name = "ID=TYPE:VALUE")]
-    engine_parameter: Vec<String>,
-    #[arg(
-        long,
-        action = clap::ArgAction::Append,
-        value_name = "OPTION_ID.PARAMETER_ID=TYPE:VALUE"
-    )]
-    model_option: Vec<String>,
+    /// Set a parameter, or an option parameter as `option.<option-id>.<parameter-id>`, over the
+    /// profile's defaults.
+    #[arg(long = "set", value_name = "ID=VALUE", value_parser = Setting::parse)]
+    settings: Vec<Setting>,
     #[arg(long, action = clap::ArgAction::Append)]
     custom_argument_token: Vec<String>,
 }
@@ -276,7 +273,6 @@ impl WorkloadCommand {
 }
 
 async fn launch(paths: &RootPathArgs, args: LaunchArgs) -> Result<()> {
-    let option_overrides = parse_option_overrides(args.model_option)?;
     let facade = connect(paths, &args.common).await?;
     let handle_path = resolve_handle(paths, &args.common, &args.handle)?;
     let model_id = CatalogModelId(args.model_id);
@@ -287,17 +283,6 @@ async fn launch(paths: &RootPathArgs, args: LaunchArgs) -> Result<()> {
     if let Some(binding_id) = args.model_artifact_binding_id {
         configuration.model_artifact_binding_id = binding_id;
     }
-    merge_parameter_overrides(
-        configuration
-            .engine_parameter_values
-            .get_or_insert_with(ParameterValues::default),
-        args.engine_parameter
-            .into_iter()
-            .map(parse_parameter)
-            .collect::<Result<Vec<_>>>()?,
-    );
-    merge_option_overrides(&mut configuration.option_overrides, option_overrides);
-    configuration.custom_argument_tokens = args.custom_argument_token;
     let execution_target = dotcore_runtime::ExecutionTarget {
         managed_node_id: args
             .node_id
@@ -309,6 +294,19 @@ async fn launch(paths: &RootPathArgs, args: LaunchArgs) -> Result<()> {
             args.common.nvidia_transport,
         ),
     };
+    if !args.settings.is_empty() {
+        let parameters = facade
+            .local_launch_parameters(
+                &model_id,
+                &profile_id,
+                &configuration.model_artifact_binding_id,
+                &execution_target,
+            )
+            .await
+            .context("resolve workload launch parameters")?;
+        apply_settings(&mut configuration, &args.settings, &parameters)?;
+    }
+    configuration.custom_argument_tokens = args.custom_argument_token;
     facade
         .validate_local_launch_configuration(
             &model_id,
@@ -831,6 +829,37 @@ fn accelerator_device_ids(
     ]
 }
 
+/// Applies `--set` overrides over the profile's defaults, typed by the launch's parameters: an
+/// override replaces the default of its parameter and keeps the others.
+fn apply_settings(
+    configuration: &mut LocalModelDeploymentConfiguration,
+    settings: &[Setting],
+    parameters: &DevelopmentLaunchParameters,
+) -> Result<()> {
+    let overrides = payload::typed_settings(
+        settings,
+        &ParameterSchema {
+            parameters: &parameters.engine_parameters,
+            options: &parameters.options,
+        },
+    )
+    .map_err(|error| InvalidArguments(error.into()))?;
+    merge_parameter_overrides(
+        configuration
+            .engine_parameter_values
+            .get_or_insert_with(ParameterValues::default),
+        overrides
+            .engine_parameter_values
+            .map(|values| values.values)
+            .unwrap_or_default(),
+    );
+    merge_option_overrides(
+        &mut configuration.option_overrides,
+        overrides.option_overrides,
+    );
+    Ok(())
+}
+
 fn merge_parameter_overrides(defaults: &mut ParameterValues, overrides: Vec<ParameterValue>) {
     for parameter in overrides {
         match defaults
@@ -842,59 +871,6 @@ fn merge_parameter_overrides(defaults: &mut ParameterValues, overrides: Vec<Para
             None => defaults.values.push(parameter),
         }
     }
-}
-
-fn parse_option_overrides(values: Vec<String>) -> Result<Vec<ModelOptionValues>> {
-    let mut options = BTreeMap::<String, BTreeMap<String, ModelOptionParameterValue>>::new();
-    for value in values {
-        let (option_id, parameter) = parse_option_parameter(value)?;
-        let parameter_id = parameter.parameter_id.clone();
-        if options
-            .entry(option_id.clone())
-            .or_default()
-            .insert(parameter_id.clone(), parameter)
-            .is_some()
-        {
-            bail!("duplicate model option parameter: {option_id}.{parameter_id}");
-        }
-    }
-    Ok(options
-        .into_iter()
-        .map(|(option_id, values)| ModelOptionValues {
-            option_id,
-            values: values.into_values().collect(),
-        })
-        .collect())
-}
-
-fn parse_option_parameter(value: String) -> Result<(String, ModelOptionParameterValue)> {
-    let (path, typed) = value
-        .split_once('=')
-        .ok_or_else(|| anyhow::anyhow!("model option must be OPTION_ID.PARAMETER_ID=TYPE:VALUE"))?;
-    let (option_id, parameter_id) = path
-        .split_once('.')
-        .filter(|(option_id, parameter_id)| !option_id.is_empty() && !parameter_id.is_empty())
-        .ok_or_else(|| anyhow::anyhow!("model option must be OPTION_ID.PARAMETER_ID=TYPE:VALUE"))?;
-    let (kind, raw) = typed
-        .split_once(':')
-        .ok_or_else(|| anyhow::anyhow!("model option must be OPTION_ID.PARAMETER_ID=TYPE:VALUE"))?;
-    let value = match kind {
-        "boolean" => model_option_parameter_value::Value::Boolean(
-            raw.parse().context("invalid boolean model option")?,
-        ),
-        "unsigned" => model_option_parameter_value::Value::UnsignedInteger(
-            raw.parse().context("invalid unsigned model option")?,
-        ),
-        "string" => model_option_parameter_value::Value::String(raw.to_owned()),
-        _ => bail!("unsupported model option type: {kind}"),
-    };
-    Ok((
-        option_id.to_owned(),
-        ModelOptionParameterValue {
-            parameter_id: parameter_id.to_owned(),
-            value: Some(value),
-        },
-    ))
 }
 
 fn merge_option_overrides(
@@ -923,25 +899,6 @@ fn merge_option_overrides(
     }
 }
 
-fn parse_parameter(value: String) -> Result<ParameterValue> {
-    let (id, typed) = value
-        .split_once('=')
-        .ok_or_else(|| anyhow::anyhow!("engine parameter must be ID=TYPE:VALUE"))?;
-    let (kind, raw) = typed
-        .split_once(':')
-        .ok_or_else(|| anyhow::anyhow!("engine parameter must be ID=TYPE:VALUE"))?;
-    let value = match kind {
-        "unsigned" => parameter_value::Value::UnsignedInteger(
-            raw.parse().context("invalid unsigned parameter")?,
-        ),
-        _ => bail!("unsupported engine parameter type: {kind}"),
-    };
-    Ok(ParameterValue {
-        parameter_id: id.to_owned(),
-        value: Some(value),
-    })
-}
-
 fn absolute_path(value: &str) -> Result<PathBuf, String> {
     let path = PathBuf::from(value);
     if !path.is_absolute()
@@ -962,27 +919,32 @@ fn absolute_path(value: &str) -> Result<PathBuf, String> {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use dotcore::development::DevelopmentWorkloadProcessIdentity;
+    use dotcore::development::{DevelopmentLaunchParameters, DevelopmentWorkloadProcessIdentity};
     use dotcore_node_hardware::vram::{
         VramAccounting, VramAvailability, VramGpuIdentity, VramGpuMemory, VramObservation,
         VramOtherProcess, VramProcess, VramSample,
     };
     use dotcore_proto::dotcore::{
         catalog::v1::{
-            ModelOptionParameterValue, ModelOptionValues, ParameterValue, ParameterValues,
-            model_option_parameter_value, parameter_value,
+            BooleanModelOptionParameterSchema, BooleanParameterSchema, ModelConfigurationOption,
+            ModelOptionParameterDefinition, ModelOptionParameterValue, ModelOptionValues,
+            ParameterDefinition, ParameterValue, ParameterValues,
+            UnsignedIntegerModelOptionParameterSchema, UnsignedIntegerParameterSchema,
+            model_option_parameter_definition, model_option_parameter_value, parameter_definition,
+            parameter_value,
         },
+        model::v1::LocalModelDeploymentConfiguration,
         telemetry::v1::WorkloadResourceRecord,
     };
     use dotcore_runtime::WorkloadId;
 
     use super::{
-        CommonArgs, DevSubcommand, HandleArgs, Runtime, Transport, WorkloadAction,
-        accelerator_device_ids, accounting_payload, gpu_memory_payload, handle_root,
-        merge_option_overrides, merge_parameter_overrides, parse_option_overrides, parse_parameter,
-        record_measurement, resolve_handle, vram_payload, write_log_content_to,
+        CommonArgs, DevSubcommand, HandleArgs, InvalidArguments, Runtime, Transport,
+        WorkloadAction, accelerator_device_ids, accounting_payload, apply_settings,
+        gpu_memory_payload, handle_root, record_measurement, resolve_handle, vram_payload,
+        write_log_content_to,
     };
-    use crate::RootPathArgs;
+    use crate::{RootPathArgs, deploy::Setting};
 
     #[test]
     fn unified_gpu_memory_payload_reports_shared_host_memory() {
@@ -1030,101 +992,158 @@ mod tests {
         assert_eq!(args.profile_id, "profile-one");
         assert_eq!(args.model_artifact_binding_id, None);
         assert!(args.device.is_empty());
-        assert!(args.model_option.is_empty());
+        assert!(args.settings.is_empty());
         assert_eq!(args.handle.handle, None);
         assert_eq!(args.common.development_catalog, None);
     }
 
     #[test]
-    fn model_option_arguments_preserve_typed_values_and_reject_duplicates() {
-        let parsed = parse_option_overrides(vec![
-            "vision.enabled=boolean:false".to_owned(),
-            "vision.token-budget=unsigned:0".to_owned(),
-            "vision.projector=string:bf16".to_owned(),
-        ])
-        .expect("typed option overrides");
-        assert_eq!(
-            parsed,
-            vec![ModelOptionValues {
-                option_id: "vision".to_owned(),
+    fn settings_override_the_profile_defaults_with_their_parameter_types() {
+        let mut configuration = LocalModelDeploymentConfiguration {
+            engine_parameter_values: Some(ParameterValues {
                 values: vec![
-                    ModelOptionParameterValue {
-                        parameter_id: "enabled".to_owned(),
-                        value: Some(model_option_parameter_value::Value::Boolean(false)),
-                    },
-                    ModelOptionParameterValue {
-                        parameter_id: "projector".to_owned(),
-                        value: Some(model_option_parameter_value::Value::String(
-                            "bf16".to_owned()
-                        )),
-                    },
-                    ModelOptionParameterValue {
-                        parameter_id: "token-budget".to_owned(),
-                        value: Some(model_option_parameter_value::Value::UnsignedInteger(0)),
-                    },
+                    unsigned_parameter("context-per-request", 8_192),
+                    boolean_parameter("flash-attention", true),
                 ],
-            }]
-        );
-        assert_eq!(
-            parse_option_overrides(vec![
-                "vision.enabled=boolean:true".to_owned(),
-                "vision.enabled=boolean:false".to_owned(),
-            ])
-            .expect_err("duplicate parameter")
-            .to_string(),
-            "duplicate model option parameter: vision.enabled"
-        );
-        assert!(
-            parse_option_overrides(vec!["vision.enabled=boolean:not-a-boolean".to_owned()])
-                .expect_err("wrong value type")
-                .to_string()
-                .contains("invalid boolean model option")
-        );
-        assert_eq!(
-            parse_option_overrides(vec!["vision.enabled=object:true".to_owned()])
-                .expect_err("unknown value type")
-                .to_string(),
-            "unsupported model option type: object"
-        );
-    }
-
-    #[test]
-    fn model_option_overrides_replace_profile_values_without_dropping_siblings() {
-        let mut defaults = vec![ModelOptionValues {
-            option_id: "vision".to_owned(),
-            values: vec![
-                ModelOptionParameterValue {
-                    parameter_id: "enabled".to_owned(),
-                    value: Some(model_option_parameter_value::Value::Boolean(true)),
-                },
-                ModelOptionParameterValue {
-                    parameter_id: "token-budget".to_owned(),
-                    value: Some(model_option_parameter_value::Value::UnsignedInteger(1_024)),
-                },
-            ],
-        }];
-        merge_option_overrides(
-            &mut defaults,
-            parse_option_overrides(vec!["vision.enabled=boolean:false".to_owned()])
-                .expect("override"),
-        );
-
-        assert_eq!(
-            defaults,
-            vec![ModelOptionValues {
+            }),
+            option_overrides: vec![ModelOptionValues {
                 option_id: "vision".to_owned(),
                 values: vec![
-                    ModelOptionParameterValue {
-                        parameter_id: "enabled".to_owned(),
-                        value: Some(model_option_parameter_value::Value::Boolean(false)),
-                    },
+                    boolean_option("enabled", true),
                     ModelOptionParameterValue {
                         parameter_id: "token-budget".to_owned(),
                         value: Some(model_option_parameter_value::Value::UnsignedInteger(1_024)),
                     },
                 ],
-            }]
+            }],
+            ..LocalModelDeploymentConfiguration::default()
+        };
+
+        apply_settings(
+            &mut configuration,
+            &settings(&[
+                "context-per-request=32768",
+                "parallel-requests=2",
+                "option.vision.enabled=false",
+            ]),
+            &launch_parameters(),
+        )
+        .expect("settings");
+
+        assert_eq!(
+            configuration,
+            LocalModelDeploymentConfiguration {
+                engine_parameter_values: Some(ParameterValues {
+                    values: vec![
+                        unsigned_parameter("context-per-request", 32_768),
+                        boolean_parameter("flash-attention", true),
+                        unsigned_parameter("parallel-requests", 2),
+                    ],
+                }),
+                option_overrides: vec![ModelOptionValues {
+                    option_id: "vision".to_owned(),
+                    values: vec![
+                        boolean_option("enabled", false),
+                        ModelOptionParameterValue {
+                            parameter_id: "token-budget".to_owned(),
+                            value: Some(model_option_parameter_value::Value::UnsignedInteger(
+                                1_024
+                            )),
+                        },
+                    ],
+                }],
+                ..LocalModelDeploymentConfiguration::default()
+            }
         );
+    }
+
+    #[test]
+    fn unknown_or_mistyped_settings_are_argument_errors_naming_the_parameter() {
+        for (setting, message) in [
+            (
+                "total=1",
+                "unknown parameter \"total\"; this profile's parameters are: \
+                 context-per-request, flash-attention, parallel-requests",
+            ),
+            (
+                "flash-attention=yes",
+                "parameter \"flash-attention\" expects true or false",
+            ),
+            (
+                "option.vision.enabled=1",
+                "parameter \"vision.enabled\" expects true or false",
+            ),
+        ] {
+            let mut configuration = LocalModelDeploymentConfiguration::default();
+
+            let error = apply_settings(
+                &mut configuration,
+                &settings(&[setting]),
+                &launch_parameters(),
+            )
+            .expect_err(setting);
+
+            assert!(
+                error.downcast_ref::<InvalidArguments>().is_some(),
+                "{setting}"
+            );
+            assert_eq!(error.to_string(), message, "{setting}");
+            assert_eq!(configuration, LocalModelDeploymentConfiguration::default());
+        }
+    }
+
+    #[test]
+    fn launch_takes_set_and_no_longer_the_typed_parameter_flags() {
+        let launch = |extra: &[&str]| {
+            crate::Cli::try_parse_from(
+                [
+                    "dotc",
+                    "dev",
+                    "workload",
+                    "launch",
+                    "--model-id",
+                    "m",
+                    "--profile-id",
+                    "p",
+                ]
+                .iter()
+                .chain(extra),
+            )
+        };
+
+        let Some(crate::Command::Dev(command)) = launch(&[
+            "--set",
+            "context-per-request=32768",
+            "--set",
+            "option.vision.enabled=false",
+        ])
+        .expect("--set")
+        .command
+        else {
+            panic!("expected development command");
+        };
+        let Some(DevSubcommand::Workload(command)) = command.command else {
+            panic!("expected workload command");
+        };
+        let Some(WorkloadAction::Launch(args)) = command.command else {
+            panic!("expected launch action");
+        };
+        assert_eq!(
+            args.settings,
+            settings(&["context-per-request=32768", "option.vision.enabled=false"])
+        );
+
+        for flag in [
+            ["--engine-parameter", "total-context=unsigned:8192"],
+            ["--model-option", "vision.enabled=boolean:false"],
+        ] {
+            assert_eq!(
+                launch(&flag).expect_err(flag[0]).kind(),
+                clap::error::ErrorKind::UnknownArgument,
+                "{}",
+                flag[0]
+            );
+        }
     }
 
     #[test]
@@ -1504,29 +1523,6 @@ mod tests {
     }
 
     #[test]
-    fn explicit_parameter_values_override_profile_defaults() {
-        let mut values = ParameterValues {
-            values: vec![unsigned_parameter("total-context", 30_000)],
-        };
-
-        merge_parameter_overrides(
-            &mut values,
-            ["total-context=unsigned:8192", "new-parameter=unsigned:7"]
-                .into_iter()
-                .map(|flag| parse_parameter(flag.to_owned()).expect("engine parameter flag"))
-                .collect(),
-        );
-
-        assert_eq!(
-            values.values,
-            vec![
-                unsigned_parameter("total-context", 8_192),
-                unsigned_parameter("new-parameter", 7),
-            ]
-        );
-    }
-
-    #[test]
     fn a_missing_master_catalog_names_the_option_and_variable() {
         let paths = RootPathArgs::default();
 
@@ -1563,10 +1559,79 @@ mod tests {
         }
     }
 
+    fn settings(settings: &[&str]) -> Vec<Setting> {
+        settings
+            .iter()
+            .map(|setting| Setting::parse(setting).expect("setting"))
+            .collect()
+    }
+
+    fn launch_parameters() -> DevelopmentLaunchParameters {
+        let definition = |id: &str, kind| ParameterDefinition {
+            parameter_id: id.to_owned(),
+            parameter_type: Some(kind),
+            ..ParameterDefinition::default()
+        };
+        DevelopmentLaunchParameters {
+            engine_parameters: vec![
+                definition(
+                    "context-per-request",
+                    parameter_definition::ParameterType::UnsignedInteger(
+                        UnsignedIntegerParameterSchema::default(),
+                    ),
+                ),
+                definition(
+                    "flash-attention",
+                    parameter_definition::ParameterType::Boolean(BooleanParameterSchema::default()),
+                ),
+                definition(
+                    "parallel-requests",
+                    parameter_definition::ParameterType::UnsignedInteger(
+                        UnsignedIntegerParameterSchema::default(),
+                    ),
+                ),
+            ],
+            options: vec![ModelConfigurationOption {
+                option_id: "vision".to_owned(),
+                parameters: ["enabled", "token-budget"]
+                    .into_iter()
+                    .zip([
+                        model_option_parameter_definition::ParameterType::Boolean(
+                            BooleanModelOptionParameterSchema::default(),
+                        ),
+                        model_option_parameter_definition::ParameterType::UnsignedInteger(
+                            UnsignedIntegerModelOptionParameterSchema::default(),
+                        ),
+                    ])
+                    .map(|(id, kind)| ModelOptionParameterDefinition {
+                        parameter_id: id.to_owned(),
+                        parameter_type: Some(kind),
+                        ..ModelOptionParameterDefinition::default()
+                    })
+                    .collect(),
+                ..ModelConfigurationOption::default()
+            }],
+        }
+    }
+
     fn unsigned_parameter(id: &str, value: u64) -> ParameterValue {
         ParameterValue {
             parameter_id: id.to_owned(),
             value: Some(parameter_value::Value::UnsignedInteger(value)),
+        }
+    }
+
+    fn boolean_parameter(id: &str, value: bool) -> ParameterValue {
+        ParameterValue {
+            parameter_id: id.to_owned(),
+            value: Some(parameter_value::Value::Boolean(value)),
+        }
+    }
+
+    fn boolean_option(id: &str, value: bool) -> ModelOptionParameterValue {
+        ModelOptionParameterValue {
+            parameter_id: id.to_owned(),
+            value: Some(model_option_parameter_value::Value::Boolean(value)),
         }
     }
 }

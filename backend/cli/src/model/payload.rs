@@ -118,19 +118,30 @@ impl ModelPayload {
     }
 }
 
+/// The engine parameter and option values `--set` overrides ask for, typed by the schema. Values
+/// they leave out stay out.
+pub(crate) fn typed_settings(
+    settings: &[Setting],
+    schema: &ParameterSchema<'_>,
+) -> Result<LocalModelDeploymentConfiguration, PayloadError> {
+    let mut payload = ModelPayload::default();
+    payload.apply(settings)?;
+    payload.configuration(schema)
+}
+
 /// The parameters a payload's values are typed against: the profile's engine parameters and its
 /// configuration's options.
-pub(super) struct ParameterSchema<'a> {
+pub(crate) struct ParameterSchema<'a> {
     /// Engine parameters of the profile's engine configuration.
-    pub(super) parameters: &'a [ParameterDefinition],
+    pub(crate) parameters: &'a [ParameterDefinition],
 
     /// Options of the profile's engine configuration.
-    pub(super) options: &'a [ModelConfigurationOption],
+    pub(crate) options: &'a [ModelConfigurationOption],
 }
 
 /// Why a payload can't become a deployment request.
 #[derive(Debug, thiserror::Error)]
-pub(super) enum PayloadError {
+pub(crate) enum PayloadError {
     /// An option override doesn't name an option and one of its parameters.
     #[error("option override {0:?} must be option.<option-id>.<parameter-id>")]
     OptionKey(String),
@@ -151,13 +162,9 @@ pub(super) enum PayloadError {
         known: String,
     },
 
-    /// A value doesn't have its parameter's type.
-    #[error("parameter {id:?} {source}")]
-    Mistyped {
-        id: String,
-        #[source]
-        source: ValueError,
-    },
+    /// A value doesn't have its parameter's type; the message says what the type expects.
+    #[error("parameter {id:?} {expected}")]
+    Mistyped { id: String, expected: ValueError },
 }
 
 fn engine_value(
@@ -246,10 +253,12 @@ fn option_value(
 }
 
 fn typed(id: &str, value: &PlainValue, kind: ValueKind) -> Result<TypedValue, PayloadError> {
-    value.typed(kind).map_err(|source| PayloadError::Mistyped {
-        id: id.to_owned(),
-        source,
-    })
+    value
+        .typed(kind)
+        .map_err(|expected| PayloadError::Mistyped {
+            id: id.to_owned(),
+            expected,
+        })
 }
 
 /// The value type of an engine parameter; a definition without a type takes text, for the
