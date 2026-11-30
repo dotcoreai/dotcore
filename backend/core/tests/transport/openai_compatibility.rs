@@ -11,9 +11,14 @@ use std::{
 
 use dotcore::composition::model_service_for;
 use dotcore_proto::dotcore::{
-    catalog::v1::{UpstreamModelBoundary, UpstreamModelDataEgressClass, UpstreamModelLocality},
+    catalog::v1::{
+        ModelInputModality, UpstreamModelBoundary, UpstreamModelDataEgressClass,
+        UpstreamModelLocality,
+    },
     inference::v1::{
-        CreateRouteRequest, FallbackGroup, FallbackGroupSelection, ListRoutesRequest,
+        CreateRouteRequest, FallbackGroup, FallbackGroupAvailability, FallbackGroupSelection,
+        InferenceRouteAvailability, InferenceRouteMemberAvailability,
+        InferenceRouteMemberExclusionReason, InferenceRouteUnavailabilityReason, ListRoutesRequest,
         ReplaceRouteRequest,
     },
     model::v1::{
@@ -1576,6 +1581,72 @@ async fn a_paused_member_without_a_wake_rule_is_unavailable_at_once() {
     assert_eq!(
         route.lifecycle_generation(&deployment_id),
         paused_generation
+    );
+    route.backend.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sleeping_route_stays_discoverable_and_available_until_its_wake_rule_is_deleted() {
+    let route = SleepingRoute::start(1, |_| {}, false).await;
+    let deployment_id = route.deployment_id(0).to_owned();
+    route.route(SLEEPING_ROUTE, &[&deployment_id]).await;
+    let rule = route.rule(&[&deployment_id], true).await;
+    route.sleep(&deployment_id).await;
+    let availability = |available: bool,
+                        route_reasons: Vec<i32>,
+                        modalities: Vec<i32>,
+                        member_reason: InferenceRouteMemberExclusionReason| {
+        InferenceRouteAvailability {
+            available,
+            available_input_modalities: modalities,
+            exclusion_reasons: route_reasons,
+            fallback_groups: vec![FallbackGroupAvailability {
+                fallback_group_index: 0,
+                members: vec![InferenceRouteMemberAvailability {
+                    model_deployment_id: deployment_id.clone(),
+                    eligible: false,
+                    available_input_modalities: Vec::new(),
+                    exclusion_reasons: vec![member_reason as i32],
+                }],
+            }],
+        }
+    };
+
+    let sleeping = availability(
+        true,
+        Vec::new(),
+        vec![ModelInputModality::Text as i32],
+        InferenceRouteMemberExclusionReason::SleepingWakesOnRequest,
+    );
+    assert_eq!(
+        route
+            .until_route_availability(SLEEPING_ROUTE, |current| *current == sleeping)
+            .await,
+        sleeping
+    );
+    assert_eq!(route.models().await, [SLEEPING_ROUTE]);
+
+    route.delete_rule(&rule).await;
+    let not_ready = availability(
+        false,
+        vec![InferenceRouteUnavailabilityReason::NoEligibleTextMember as i32],
+        Vec::new(),
+        InferenceRouteMemberExclusionReason::ModelDeploymentNotReady,
+    );
+    assert_eq!(
+        route
+            .until_route_availability(SLEEPING_ROUTE, |current| *current == not_ready)
+            .await,
+        not_ready
+    );
+    assert_eq!(route.models().await, [] as [String; 0]);
+    assert_eq!(
+        route
+            .deployment(&deployment_id)
+            .await
+            .state
+            .map(|state| state.status),
+        Some(ModelDeploymentStatus::Paused as i32)
     );
     route.backend.stop().await;
 }

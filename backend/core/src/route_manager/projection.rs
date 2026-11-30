@@ -16,13 +16,16 @@ use dotcore_proto::dotcore::{
     model::v1::{ModelDeploymentDeclaration, model_deployment_snapshot::Source},
 };
 
-use crate::model::controller::serving_targets::{
-    ServingTarget, ServingTargetEligibility, ServingTargetsSource, declared_image_support,
-    declared_request_kinds,
+use crate::{
+    model::controller::serving_targets::{
+        ServingTarget, ServingTargetEligibility, ServingTargetsSource, declared_image_support,
+        declared_request_kinds, declared_text_support,
+    },
+    scheduler::WakeableDeployments,
 };
 
 /// One complete immutable set of compiled desired route declarations, with the request kinds,
-/// image support and context per request each route's members declare.
+/// input modalities and context per request each route's members declare.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct CompiledRouteSnapshot {
     routes: Arc<[InferenceRoute]>,
@@ -71,6 +74,7 @@ impl CompiledRouteSnapshot {
                     deployment.model_deployment_id.clone(),
                     DeclaredMember {
                         request_kinds: declared_request_kinds(deployment),
+                        supports_text: declared_text_support(deployment),
                         supports_image: declared_image_support(deployment),
                     },
                 );
@@ -136,12 +140,22 @@ impl CompiledRouteSnapshot {
     pub(crate) fn context_per_request(&self, inference_route_id: &str) -> Option<u64> {
         self.context_per_request.get(inference_route_id).copied()
     }
+
+    /// Returns the input modalities route member `deployment_id` declares, ready or not; empty for
+    /// a deployment no route names.
+    fn member_modalities(&self, deployment_id: &str) -> Vec<i32> {
+        self.members
+            .get(deployment_id)
+            .map(|member| modalities(member.supports_text, member.supports_image))
+            .unwrap_or_default()
+    }
 }
 
 /// What one route member's declaration says it serves.
 #[derive(Clone, Debug, PartialEq)]
 struct DeclaredMember {
     request_kinds: BTreeSet<InferenceRequestKind>,
+    supports_text: bool,
     supports_image: bool,
 }
 
@@ -161,33 +175,60 @@ fn declared_context_per_request(declaration: &ModelDeploymentDeclaration) -> Opt
     )
 }
 
-/// Private source for controller-published READY target capability evidence.
+/// Private source for controller-published READY target capability evidence, and for the
+/// sleeping members the model scheduler publishes.
 #[derive(Clone)]
 pub(crate) struct RouteAvailabilityTargetsSource {
     source: ServingTargetsSource,
+
+    /// Deployments a request still reaches by waking them, when the model scheduler runs.
+    sleeping: Option<WakeableDeployments>,
 }
 
 impl RouteAvailabilityTargetsSource {
     /// Creates a read-only target evidence source from the inference controller.
     pub(crate) fn new(source: ServingTargetsSource) -> Self {
-        Self { source }
+        Self {
+            source,
+            sleeping: None,
+        }
     }
 
-    /// Derives the current availability of one immutable desired route.
-    pub(crate) fn availability(&self, route: &InferenceRoute) -> InferenceRouteAvailability {
+    /// Shows members in `sleeping` that aren't ready as sleeping, waking on request.
+    pub(crate) fn with_sleeping_members(mut self, sleeping: WakeableDeployments) -> Self {
+        self.sleeping = Some(sleeping);
+        self
+    }
+
+    /// Derives the current availability of one immutable desired route, taking a sleeping
+    /// member's input modalities from what it declares in `routes`.
+    pub(crate) fn availability(
+        &self,
+        route: &InferenceRoute,
+        routes: &CompiledRouteSnapshot,
+    ) -> InferenceRouteAvailability {
         let snapshot = self.source.snapshot();
         let targets = snapshot
             .targets
             .iter()
             .map(ServingTarget::route_eligibility)
             .collect::<Vec<_>>();
-        availability_for_eligible_targets(route, &targets)
+        let sleeping = self
+            .sleeping
+            .as_ref()
+            .map(WakeableDeployments::current)
+            .unwrap_or_default();
+        availability_for_eligible_targets(route, &targets, &sleeping, routes)
     }
 }
 
+/// A route is available when it is enabled and a text-capable member is ready, or sleeps and wakes
+/// on request. Members report only what they serve now, so a sleeping member stays ineligible.
 fn availability_for_eligible_targets(
     route: &InferenceRoute,
     targets: &[ServingTargetEligibility],
+    sleeping: &BTreeSet<String>,
+    routes: &CompiledRouteSnapshot,
 ) -> InferenceRouteAvailability {
     let eligible = eligible_modalities(targets);
     let fallback_groups = route
@@ -201,12 +242,16 @@ fn availability_for_eligible_targets(
                 .model_deployment_ids
                 .iter()
                 .map(|model_deployment_id| {
-                    member_availability(model_deployment_id, eligible.get(model_deployment_id))
+                    member_availability(
+                        model_deployment_id,
+                        eligible.get(model_deployment_id),
+                        sleeping.contains(model_deployment_id),
+                    )
                 })
                 .collect(),
         })
         .collect::<Vec<_>>();
-    let available_input_modalities = available_modalities(&fallback_groups);
+    let available_input_modalities = route_modalities(route, &eligible, sleeping, routes);
     let has_text = available_input_modalities.contains(&(ModelInputModality::Text as i32));
     let exclusion_reasons = if !route.enabled {
         vec![InferenceRouteUnavailabilityReason::Disabled as i32]
@@ -236,9 +281,12 @@ fn eligible_modalities(targets: &[ServingTargetEligibility]) -> BTreeMap<String,
         .collect()
 }
 
+/// One member's availability: eligible when it has a ready target, otherwise excluded as sleeping
+/// when a request wakes it, or as not ready.
 fn member_availability(
     model_deployment_id: &str,
     modalities: Option<&Vec<i32>>,
+    sleeping: bool,
 ) -> InferenceRouteMemberAvailability {
     match modalities {
         Some(available_input_modalities) => InferenceRouteMemberAvailability {
@@ -251,19 +299,39 @@ fn member_availability(
             model_deployment_id: model_deployment_id.to_owned(),
             eligible: false,
             available_input_modalities: Vec::new(),
-            exclusion_reasons: vec![
-                InferenceRouteMemberExclusionReason::ModelDeploymentNotReady as i32,
-            ],
+            exclusion_reasons: vec![if sleeping {
+                InferenceRouteMemberExclusionReason::SleepingWakesOnRequest as i32
+            } else {
+                InferenceRouteMemberExclusionReason::ModelDeploymentNotReady as i32
+            }],
         },
     }
 }
 
-fn available_modalities(groups: &[FallbackGroupAvailability]) -> Vec<i32> {
+/// The input modalities the route serves now or by waking a member: what its ready members serve
+/// and what its sleeping members declare, in member order.
+fn route_modalities(
+    route: &InferenceRoute,
+    eligible: &BTreeMap<String, Vec<i32>>,
+    sleeping: &BTreeSet<String>,
+    routes: &CompiledRouteSnapshot,
+) -> Vec<i32> {
     let mut available = Vec::new();
-    for member in groups.iter().flat_map(|group| &group.members) {
-        for modality in &member.available_input_modalities {
-            if !available.contains(modality) {
-                available.push(*modality);
+    for model_deployment_id in route
+        .fallback_groups
+        .iter()
+        .flat_map(|group| &group.model_deployment_ids)
+    {
+        let member = match eligible.get(model_deployment_id) {
+            Some(modalities) => modalities.clone(),
+            None if sleeping.contains(model_deployment_id) => {
+                routes.member_modalities(model_deployment_id)
+            }
+            None => Vec::new(),
+        };
+        for modality in member {
+            if !available.contains(&modality) {
+                available.push(modality);
             }
         }
     }
@@ -286,7 +354,10 @@ mod tests {
     use dotcore_proto::dotcore::{
         catalog::v1::parameter_value,
         inference::v1::{FallbackGroup, FallbackGroupSelection, InferenceRoute},
-        model::v1::ModelDeploymentSnapshot,
+        model::v1::{
+            ModelDeploymentSnapshot, UpstreamModelDesiredConfiguration,
+            UpstreamModelInputCapabilities,
+        },
     };
     use dotcore_runtime::LoopbackEndpoint;
 
@@ -346,10 +417,185 @@ mod tests {
                 supports_text: true,
                 supports_image: true,
             }],
+            &BTreeSet::new(),
+            &CompiledRouteSnapshot::default(),
         );
 
         assert!(!availability.available);
         assert!(!availability.fallback_groups[0].members[0].eligible);
+    }
+
+    #[test]
+    fn members_that_wake_on_request_show_as_sleeping_until_ready() {
+        let route = route("route", &[&["ready", "sleeping"], &["stopped"]]);
+        let ready = ServingTargetEligibility {
+            deployment_id: ModelDeploymentId("ready".to_owned()),
+            ..ready_target()
+        };
+        let routes = snapshot(
+            &route,
+            [
+                local_deployment("ready", 4_096),
+                local_deployment("sleeping", 4_096),
+                local_deployment("stopped", 4_096),
+            ],
+        );
+        let sleeping = BTreeSet::from(["sleeping".to_owned(), "ready".to_owned()]);
+
+        let availability = availability_for_eligible_targets(&route, &[ready], &sleeping, &routes);
+
+        let text = vec![ModelInputModality::Text as i32];
+        assert_eq!(
+            availability,
+            InferenceRouteAvailability {
+                available: true,
+                available_input_modalities: text.clone(),
+                exclusion_reasons: Vec::new(),
+                fallback_groups: vec![
+                    FallbackGroupAvailability {
+                        fallback_group_index: 0,
+                        members: vec![
+                            InferenceRouteMemberAvailability {
+                                model_deployment_id: "ready".to_owned(),
+                                eligible: true,
+                                available_input_modalities: text,
+                                exclusion_reasons: Vec::new(),
+                            },
+                            excluded(
+                                "sleeping",
+                                InferenceRouteMemberExclusionReason::SleepingWakesOnRequest
+                            ),
+                        ],
+                    },
+                    FallbackGroupAvailability {
+                        fallback_group_index: 1,
+                        members: vec![excluded(
+                            "stopped",
+                            InferenceRouteMemberExclusionReason::ModelDeploymentNotReady
+                        )],
+                    },
+                ],
+            }
+        );
+    }
+
+    #[test]
+    fn a_route_whose_members_all_sleep_and_wake_on_request_is_available() {
+        let route = route("route", &[&["first", "second"]]);
+        let routes = snapshot(
+            &route,
+            [local_deployment("first", 4_096), image_deployment("second")],
+        );
+        let sleeping = BTreeSet::from(["first".to_owned(), "second".to_owned()]);
+
+        let availability = availability_for_eligible_targets(&route, &[], &sleeping, &routes);
+
+        assert_eq!(
+            availability,
+            InferenceRouteAvailability {
+                available: true,
+                available_input_modalities: vec![
+                    ModelInputModality::Text as i32,
+                    ModelInputModality::Image as i32,
+                ],
+                exclusion_reasons: Vec::new(),
+                fallback_groups: vec![FallbackGroupAvailability {
+                    fallback_group_index: 0,
+                    members: vec![
+                        excluded(
+                            "first",
+                            InferenceRouteMemberExclusionReason::SleepingWakesOnRequest
+                        ),
+                        excluded(
+                            "second",
+                            InferenceRouteMemberExclusionReason::SleepingWakesOnRequest
+                        ),
+                    ],
+                }],
+            }
+        );
+    }
+
+    #[test]
+    fn a_route_whose_members_sleep_without_a_wake_rule_is_unavailable() {
+        let route = route("route", &[&["paused"]]);
+        let routes = snapshot(&route, [local_deployment("paused", 4_096)]);
+
+        let availability =
+            availability_for_eligible_targets(&route, &[], &BTreeSet::new(), &routes);
+
+        assert_eq!(
+            availability,
+            InferenceRouteAvailability {
+                available: false,
+                available_input_modalities: Vec::new(),
+                exclusion_reasons: vec![
+                    InferenceRouteUnavailabilityReason::NoEligibleTextMember as i32
+                ],
+                fallback_groups: vec![FallbackGroupAvailability {
+                    fallback_group_index: 0,
+                    members: vec![excluded(
+                        "paused",
+                        InferenceRouteMemberExclusionReason::ModelDeploymentNotReady
+                    )],
+                }],
+            }
+        );
+    }
+
+    #[test]
+    fn a_disabled_route_with_a_member_that_wakes_on_request_stays_unavailable() {
+        let route = InferenceRoute {
+            enabled: false,
+            ..route("route", &[&["sleeping"]])
+        };
+        let routes = snapshot(&route, [local_deployment("sleeping", 4_096)]);
+        let sleeping = BTreeSet::from(["sleeping".to_owned()]);
+
+        let availability = availability_for_eligible_targets(&route, &[], &sleeping, &routes);
+
+        assert_eq!(
+            availability,
+            InferenceRouteAvailability {
+                available: false,
+                available_input_modalities: vec![ModelInputModality::Text as i32],
+                exclusion_reasons: vec![InferenceRouteUnavailabilityReason::Disabled as i32],
+                fallback_groups: vec![FallbackGroupAvailability {
+                    fallback_group_index: 0,
+                    members: vec![excluded(
+                        "sleeping",
+                        InferenceRouteMemberExclusionReason::SleepingWakesOnRequest
+                    )],
+                }],
+            }
+        );
+    }
+
+    #[test]
+    fn a_sleeping_member_without_text_input_leaves_the_route_unavailable() {
+        let route = route("route", &[&["images"]]);
+        let routes = snapshot(&route, [image_deployment("images")]);
+        let sleeping = BTreeSet::from(["images".to_owned()]);
+
+        let availability = availability_for_eligible_targets(&route, &[], &sleeping, &routes);
+
+        assert_eq!(
+            availability,
+            InferenceRouteAvailability {
+                available: false,
+                available_input_modalities: vec![ModelInputModality::Image as i32],
+                exclusion_reasons: vec![
+                    InferenceRouteUnavailabilityReason::NoEligibleTextMember as i32
+                ],
+                fallback_groups: vec![FallbackGroupAvailability {
+                    fallback_group_index: 0,
+                    members: vec![excluded(
+                        "images",
+                        InferenceRouteMemberExclusionReason::SleepingWakesOnRequest
+                    )],
+                }],
+            }
+        );
     }
 
     #[test]
@@ -390,6 +636,8 @@ mod tests {
                 .iter()
                 .map(|target| target.ready.clone())
                 .collect::<Vec<_>>(),
+            &BTreeSet::new(),
+            &CompiledRouteSnapshot::default(),
         )
     }
 
@@ -418,6 +666,27 @@ mod tests {
         }
     }
 
+    /// Compiles `route` with the declarations of its members.
+    fn snapshot<const N: usize>(
+        route: &InferenceRoute,
+        deployments: [ModelDeploymentDeclaration; N],
+    ) -> CompiledRouteSnapshot {
+        CompiledRouteSnapshot::new(vec![route.clone()], &deployments)
+    }
+
+    /// A member that isn't ready, excluded for `reason`.
+    fn excluded(
+        id: &str,
+        reason: InferenceRouteMemberExclusionReason,
+    ) -> InferenceRouteMemberAvailability {
+        InferenceRouteMemberAvailability {
+            model_deployment_id: id.to_owned(),
+            eligible: false,
+            available_input_modalities: Vec::new(),
+            exclusion_reasons: vec![reason as i32],
+        }
+    }
+
     /// A local deployment whose snapshot resolved `context` tokens of context per request.
     fn local_deployment(id: &str, context: u64) -> ModelDeploymentDeclaration {
         let mut snapshot = dotcore_domain::test_support::model::local_model_snapshot("model");
@@ -437,6 +706,20 @@ mod tests {
             model_deployment_id: id.to_owned(),
             snapshot: Some(snapshot),
             ..Default::default()
+        }
+    }
+
+    /// An upstream deployment that takes image input but no text.
+    fn image_deployment(id: &str) -> ModelDeploymentDeclaration {
+        ModelDeploymentDeclaration {
+            upstream_desired_configuration: Some(UpstreamModelDesiredConfiguration {
+                input_capabilities: Some(UpstreamModelInputCapabilities {
+                    supports_text: false,
+                    supports_image: true,
+                }),
+                ..Default::default()
+            }),
+            ..upstream_deployment(id)
         }
     }
 

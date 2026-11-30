@@ -693,9 +693,11 @@ fn routing_for(
     timing: SchedulingTiming,
 ) -> CompositionResult<ManagerRoutingComposition> {
     let serving_targets = model_service.serving_targets();
+    let (wake_signals, wakes) = wake_channel(Arc::clone(&clock), timing);
     let route_manager = RouteManager::new(
         RouteDeclarationRepository::new(site_repository.clone()),
-        RouteAvailabilityTargetsSource::new(serving_targets.clone()),
+        RouteAvailabilityTargetsSource::new(serving_targets.clone())
+            .with_sleeping_members(wake_signals.wakeable()),
     )
     .map_err(|error| {
         CompositionError::composition_with_source("Route-manager composition", error)
@@ -704,9 +706,8 @@ fn routing_for(
     serving_targets.register_change_observer(Arc::new(move || {
         target_change_manager.observe_serving_target_change();
     }));
-    let activity = ActivityTracker::new(Arc::clone(&clock));
+    let activity = ActivityTracker::new(clock);
     activity.follow_serving_targets(&serving_targets);
-    let (wake_signals, wakes) = wake_channel(clock, timing);
     let inference_router = InferenceRouter::new(serving_targets)
         .with_routes(route_manager.clone())
         .with_activity(activity.clone())

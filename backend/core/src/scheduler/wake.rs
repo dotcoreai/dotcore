@@ -5,10 +5,12 @@
 //! controller. The scheduler picks the member to wake and resumes it once however many signals
 //! name it; the handle ends when that member is ready, when the wake fails or is withdrawn, or
 //! when the wait limit passes. Held requests are bounded per deployment and in total, and a
-//! request over the bound is answered at once.
+//! request over the bound is answered at once. The scheduler also publishes which deployments a
+//! wake could bring back, so discovery and route availability can show sleeping models without
+//! reading rules.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     sync::{Arc, Mutex, MutexGuard},
 };
 
@@ -96,6 +98,38 @@ impl WakeSignals {
                 "background wake signal dropped while the scheduler is busy"
             );
         }
+    }
+
+    /// The deployments a wake signal may pick, as the model scheduler publishes them.
+    pub(crate) fn wakeable(&self) -> WakeableDeployments {
+        WakeableDeployments(self.board.wakeable.subscribe())
+    }
+}
+
+/// The deployments a request can still reach by waking them, as the model scheduler publishes
+/// them: paused, pausing or waking deployments that a rule wakes on request. Clones follow the
+/// same publication.
+#[derive(Clone)]
+pub(crate) struct WakeableDeployments(watch::Receiver<Arc<BTreeSet<String>>>);
+
+impl WakeableDeployments {
+    /// The deployments published now.
+    pub(crate) fn current(&self) -> Arc<BTreeSet<String>> {
+        Arc::clone(&self.0.borrow())
+    }
+
+    /// Waits until the published deployments satisfy `condition` and returns them; none once the
+    /// scheduler is gone.
+    #[cfg(test)]
+    pub(crate) async fn until(
+        &mut self,
+        mut condition: impl FnMut(&BTreeSet<String>) -> bool,
+    ) -> Option<Arc<BTreeSet<String>>> {
+        self.0
+            .wait_for(|current| condition(current))
+            .await
+            .ok()
+            .map(|current| Arc::clone(&current))
     }
 }
 
@@ -229,13 +263,27 @@ pub(super) enum WakeAnswer {
 }
 
 /// What is waking and how many requests wait, shared by the router's handles, the scheduler's
-/// decision task and its reads.
+/// decision task and its reads, with the deployments a wake could bring back.
 #[derive(Default)]
 pub(super) struct WakeBoard {
     state: Mutex<BoardState>,
+
+    /// The deployments a wake signal may pick, as the decision task last published them.
+    wakeable: watch::Sender<Arc<BTreeSet<String>>>,
 }
 
 impl WakeBoard {
+    /// Publishes the deployments a wake signal may pick, telling readers only when they changed.
+    pub(super) fn publish_wakeable(&self, deployment_ids: BTreeSet<String>) {
+        self.wakeable.send_if_modified(|current| {
+            if **current == deployment_ids {
+                return false;
+            }
+            *current = Arc::new(deployment_ids);
+            true
+        });
+    }
+
     /// Starts a wake of `deployment_id` and returns its outcome; a wake already in progress
     /// keeps its outcome.
     pub(super) fn begin(&self, deployment_id: &str) -> watch::Receiver<Option<WakeEnd>> {

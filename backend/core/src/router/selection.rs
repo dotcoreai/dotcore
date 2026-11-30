@@ -26,7 +26,7 @@ use crate::{
     },
     model::resolved::ResolvedModelImageInputCapacity,
     route_manager::{CompiledRouteSnapshot, RouteManager},
-    scheduler::WakeSignals,
+    scheduler::{WakeSignals, WakeableDeployments},
 };
 
 type RouteCounterKey = (String, u64, usize);
@@ -59,6 +59,9 @@ pub(super) struct RouterWakes {
     /// Marked changed whenever the serving targets change; every held request watches a clone,
     /// since one observer serves them all.
     pub(super) target_changes: watch::Receiver<()>,
+
+    /// The deployments a wake could bring back, which discovery lists like ready ones.
+    wakeable: WakeableDeployments,
 }
 
 /// A selected private target for a later serving adapter invocation.
@@ -157,6 +160,7 @@ impl InferenceRouter {
         self.source
             .register_change_observer(Arc::new(move || changed.send_replace(())));
         self.wakes = Some(RouterWakes {
+            wakeable: signals.wakeable(),
             signals,
             target_changes,
         });
@@ -199,8 +203,9 @@ impl InferenceRouter {
         self.routes.as_ref().map(RouteManager::shared_pointer)
     }
 
-    /// Lists enabled route names that have at least one eligible text target, with each route's
-    /// context per request when its members declare one.
+    /// Lists enabled route names that have at least one eligible text target open to requests, or
+    /// a member a request wakes, with each route's context per request when its members declare
+    /// one.
     pub(crate) fn available_models(&self) -> AvailableModels {
         let span = debug_span!(
             "inference_list_models",
@@ -208,7 +213,16 @@ impl InferenceRouter {
             model_count = field::Empty,
             outcome = field::Empty,
         );
-        let targets = self.router_targets();
+        let mut targets = self.router_targets();
+        if let Some(activity) = &self.activity {
+            let admission = activity.admission();
+            targets.retain(|target| admission.admits(&target.deployment_id));
+        }
+        let wakeable = self
+            .wakes
+            .as_ref()
+            .map(|wakes| wakes.wakeable.current())
+            .unwrap_or_default();
         let models = self
             .routes
             .as_ref()
@@ -218,7 +232,10 @@ impl InferenceRouter {
                     .routes()
                     .iter()
                     .filter(|route| route.enabled)
-                    .filter(|route| route_has_eligible_text_target(route, &targets))
+                    .filter(|route| {
+                        route_has_eligible_text_target(route, &targets)
+                            || route_has_wakeable_member(route, &wakeable)
+                    })
                     .map(|route| AvailableModel {
                         model_id: route.name.clone(),
                         context_per_request: snapshot
@@ -560,6 +577,14 @@ fn route_has_eligible_text_target(route: &InferenceRoute, targets: &[RouterTarge
                 .is_some_and(|target| target.reconcile_generation > 0)
         })
     })
+}
+
+fn route_has_wakeable_member(route: &InferenceRoute, wakeable: &BTreeSet<String>) -> bool {
+    route
+        .fallback_groups
+        .iter()
+        .flat_map(|group| &group.model_deployment_ids)
+        .any(|deployment_id| wakeable.contains(deployment_id))
 }
 
 fn synchronize_counters(counters: &mut RouteCounters, snapshot: &Arc<CompiledRouteSnapshot>) {
@@ -1296,6 +1321,38 @@ mod tests {
             &[target("deployment")]
         ));
         assert!(!route_has_eligible_text_target(&route, &[target("other")]));
+        assert!(route_has_wakeable_member(
+            &route,
+            &BTreeSet::from(["deployment".to_owned()])
+        ));
+        assert!(!route_has_wakeable_member(
+            &route,
+            &BTreeSet::from(["other".to_owned()])
+        ));
+    }
+
+    #[test]
+    fn a_fenced_deployment_drops_out_of_discovery() {
+        let routing = KindRouting::new();
+        routing
+            .publisher
+            .replace_node_targets(vec![node_target_for_test("chat-model", &"b".repeat(64))]);
+        let listed = || {
+            routing
+                .router
+                .available_models()
+                .models
+                .into_iter()
+                .map(|model| model.model_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(listed(), ["chat-only", "mixed"]);
+
+        routing.activity.try_fence("chat-model").expect("fence");
+        assert_eq!(listed(), [] as [String; 0]);
+
+        routing.activity.release_fence("chat-model");
+        assert_eq!(listed(), ["chat-only", "mixed"]);
     }
 
     fn peer_client() -> PeerInferenceClient {

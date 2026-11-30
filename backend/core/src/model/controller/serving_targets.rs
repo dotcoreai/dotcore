@@ -16,7 +16,9 @@ use dotcore_catalog::CatalogModelId;
 #[cfg(test)]
 use dotcore_proto::dotcore::engine::v1::EngineKind;
 use dotcore_proto::dotcore::{
-    catalog::v1::{InferenceRequestKind, UpstreamModelBoundary, UpstreamWireProtocol},
+    catalog::v1::{
+        InferenceRequestKind, ModelInputModality, UpstreamModelBoundary, UpstreamWireProtocol,
+    },
     model::v1::{
         ModelDeploymentDeclaration, UpstreamModelDeploymentSnapshot,
         UpstreamModelDesiredConfiguration, model_deployment_snapshot::Source,
@@ -737,6 +739,33 @@ pub(crate) fn declared_request_kinds(
             .collect(),
         Some(Source::Upstream(_)) => BTreeSet::from([InferenceRequestKind::Chat]),
         None => BTreeSet::new(),
+    }
+}
+
+/// Returns whether a model deployment declares text input: its snapshot's input modalities for a
+/// local deployment, and its configured input capabilities for an upstream one.
+pub(crate) fn declared_text_support(declaration: &ModelDeploymentDeclaration) -> bool {
+    match declaration
+        .snapshot
+        .as_ref()
+        .and_then(|snapshot| snapshot.source.as_ref())
+    {
+        Some(Source::Local(local)) => {
+            local
+                .input_capabilities
+                .as_ref()
+                .is_some_and(|capabilities| {
+                    capabilities
+                        .supported_modalities
+                        .contains(&(ModelInputModality::Text as i32))
+                })
+        }
+        Some(Source::Upstream(_)) => declaration
+            .upstream_desired_configuration
+            .as_ref()
+            .and_then(|configuration| configuration.input_capabilities.as_ref())
+            .is_some_and(|capabilities| capabilities.supports_text),
+        None => false,
     }
 }
 

@@ -120,10 +120,10 @@ message InferenceRoute {
 
 // Current availability derived from one desired inference route declaration.
 message InferenceRouteAvailability {
-  // Whether an enabled route has one eligible text-capable member.
+  // Whether an enabled route serves a text request now or by waking a sleeping text-capable member.
   bool available = 1;
 
-  // Input modalities currently available from eligible members.
+  // Input modalities served by eligible members or by waking sleeping members.
   repeated dotcore.catalog.v1.ModelInputModality available_input_modalities = 2;
 
   // Route-level reasons that the route is unavailable.

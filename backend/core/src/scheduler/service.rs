@@ -85,10 +85,9 @@ impl ModelScheduler {
         shared.repository.observe_changes(move |site| {
             if let Some(shared) = observed.upgrade() {
                 shared.publish_rules(&site.scheduling_rules);
-                // A teardown or a pause by hand ends a wake in progress.
-                if !shared.wakes.waking().is_empty() {
-                    shared.changes.notify_one();
-                }
+                // A teardown or a pause by hand ends a wake in progress and changes which
+                // deployments are wakeable.
+                shared.changes.notify_one();
             }
         });
         let observed = Arc::downgrade(&shared);

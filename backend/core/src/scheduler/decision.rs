@@ -5,9 +5,9 @@
 //! passes. It pauses every ready deployment whose idle time has ended, first closing it to new
 //! requests in the step that confirms none is in flight, so an idle pause never cuts off an
 //! admitted request. It wakes the deployment a signal picks, once however many signals name it,
-//! and ends each wake when the deployment is ready, fails or stops running by intent. Lifecycle
-//! requests run beside the task, one at a time per deployment, so a slow one never delays
-//! another decision.
+//! and ends each wake when the deployment is ready, fails or stops running by intent. After each
+//! decision it publishes which deployments a wake could bring back. Lifecycle requests run beside
+//! the task, one at a time per deployment, so a slow one never delays another decision.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -101,11 +101,12 @@ enum Settled {
 }
 
 impl DecisionTask {
-    /// Decides, then waits for the next idle deadline, a change, a wake signal, a settled
-    /// lifecycle request or the recheck bound.
+    /// Decides and publishes the wakeable deployments, then waits for the next idle deadline, a
+    /// change, a wake signal, a settled lifecycle request or the recheck bound.
     async fn run(mut self) {
         loop {
             let next_deadline = self.decide();
+            self.publish_wakeable();
             let bound = self.shared.clock.now() + self.shared.timing.recheck_interval;
             let wake_at = next_deadline.map_or(bound, |deadline| deadline.min(bound));
             tokio::select! {
@@ -311,6 +312,39 @@ impl DecisionTask {
         }
     }
 
+    /// Publishes the deployments a wake signal may pick now, for discovery and route
+    /// availability. Keeps the last publication while deployment states can't be read.
+    fn publish_wakeable(&self) {
+        let rules = self.shared.rules();
+        let targets = rules
+            .iter()
+            .flat_map(|rule| &rule.model_deployment_ids)
+            .filter(|deployment_id| wakes_on_request(&rules, deployment_id))
+            .collect::<BTreeSet<_>>();
+        if targets.is_empty() {
+            self.shared.wakes.publish_wakeable(BTreeSet::new());
+            return;
+        }
+
+        let states = match self.shared.lifecycle.deployment_states() {
+            Ok(states) => states,
+            Err(error) => {
+                debug!(
+                    event_kind = "scheduler_wakeable_publication_deferred",
+                    error = %diagnostic_chain(&error),
+                    "wakeable deployments wait for deployment states to be readable"
+                );
+                return;
+            }
+        };
+        let wakeable = targets
+            .into_iter()
+            .filter(|deployment_id| self.wakeable(deployment_id, &rules, &states))
+            .cloned()
+            .collect();
+        self.shared.wakes.publish_wakeable(wakeable);
+    }
+
     /// Whether a wake signal may pick `deployment_id`: an idle rule wakes it on request, and it
     /// is paused, pausing, or already waking.
     fn wakeable(
@@ -411,7 +445,8 @@ mod tests {
 
     use dotcore_domain::timing::{SchedulingTiming, Timing};
     use dotcore_proto::dotcore::scheduling::v1::{
-        ReplaceSchedulingRuleRequest, SchedulingRuleMemberStatus, replace_scheduling_rule_request,
+        DeleteSchedulingRuleRequest, ReplaceSchedulingRuleRequest, SchedulingRuleMemberStatus,
+        replace_scheduling_rule_request,
     };
     use tokio::task::JoinHandle;
 
@@ -873,6 +908,95 @@ mod tests {
         assert_eq!(fixture.lifecycle.resumes().len(), 1);
     }
 
+    #[tokio::test]
+    async fn the_published_wakeable_deployments_follow_rules_pauses_and_wakes() {
+        let fixture = SchedulerFixture::new(&["sleeping", "pause-only", "unruled", "idle"]);
+        let started = fixture.now();
+        fixture.lifecycle.set_all(
+            ["sleeping", "pause-only", "unruled"],
+            ModelDeploymentDesiredState::Paused,
+        );
+        fixture.ready(&["idle"]);
+        fixture.lifecycle.settle_pauses(false);
+        let scheduler = fixture.scheduler();
+        let wakes = scheduler
+            .create(idle_rule_request(
+                "Wakes",
+                &["sleeping", "idle"],
+                Some(IDLE),
+                true,
+            ))
+            .expect("rule")
+            .rule
+            .expect("declaration");
+        scheduler
+            .create(idle_rule_request(
+                "Pauses only",
+                &["pause-only"],
+                Some(IDLE),
+                false,
+            ))
+            .expect("rule");
+        let mut wakeable = fixture.signals.wakeable();
+        assert_eq!(*wakeable.current(), BTreeSet::new());
+        let _task = scheduler.start();
+
+        // A paused deployment that a rule wakes on request.
+        assert_eq!(
+            until_wakeable(&mut wakeable, &["sleeping"]).await,
+            ["sleeping"]
+        );
+
+        // A deployment closed to requests while its idle pause is in flight.
+        assert_eq!(
+            fixture.clock.advance_to_next_wake_within(IDLE).await,
+            started + IDLE
+        );
+        fixture.lifecycle.until_pauses(1).await;
+        assert_eq!(
+            until_wakeable(&mut wakeable, &["idle", "sleeping"]).await,
+            ["idle", "sleeping"]
+        );
+        fixture.lifecycle.settle_pauses(true);
+
+        // A waking deployment, running by intent and not ready yet; the rule added after its
+        // resume shows the set was decided again since.
+        let waiter = wait_in_background(fixture.signals.wake(candidates(&["sleeping"])));
+        fixture.lifecycle.until_resumes(1).await;
+        let unruled = scheduler
+            .create(idle_rule_request("Wakes too", &["unruled"], None, true))
+            .expect("rule")
+            .rule
+            .expect("declaration");
+        assert_eq!(
+            until_wakeable(&mut wakeable, &["idle", "sleeping", "unruled"]).await,
+            ["idle", "sleeping", "unruled"]
+        );
+        assert_eq!(
+            fixture.lifecycle.desired("sleeping"),
+            Some(ModelDeploymentDesiredState::Present)
+        );
+
+        // A woken deployment that is ready is no longer wakeable.
+        fixture.ready(&["sleeping"]);
+        assert_eq!(join(waiter).await, WakeEnd::Ready);
+        assert_eq!(
+            until_wakeable(&mut wakeable, &["idle", "unruled"]).await,
+            ["idle", "unruled"]
+        );
+
+        // Deleting a rule drops its members.
+        for rule in [wakes, unruled] {
+            scheduler
+                .delete(DeleteSchedulingRuleRequest {
+                    scheduling_rule_id: rule.scheduling_rule_id,
+                    expected_generation: rule.generation,
+                })
+                .expect("deleted rule");
+        }
+        assert_eq!(until_wakeable(&mut wakeable, &[]).await, [] as [&str; 0]);
+    }
+
     fn candidates(deployment_ids: &[&str]) -> Vec<String> {
         deployment_ids.iter().map(|id| (*id).to_owned()).collect()
     }
@@ -908,6 +1032,25 @@ mod tests {
             waking,
             waiting_requests,
             pauses_at: None,
+        }
+    }
+
+    /// Waits until the published wakeable deployments are exactly `expected`, and returns them.
+    async fn until_wakeable(
+        wakeable: &mut crate::scheduler::WakeableDeployments,
+        expected: &[&str],
+    ) -> Vec<String> {
+        let reached = tokio::time::timeout(
+            PROGRESS_DEADLINE,
+            wakeable.until(|current| current.iter().eq(expected.iter().copied())),
+        )
+        .await;
+        match reached {
+            Ok(Some(current)) => current.iter().cloned().collect(),
+            _ => panic!(
+                "wakeable deployments never were {expected:?}; last: {:?}",
+                wakeable.current()
+            ),
         }
     }
 

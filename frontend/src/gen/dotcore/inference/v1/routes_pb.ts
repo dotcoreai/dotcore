@@ -352,14 +352,14 @@ export const InferenceRouteSchema: GenMessage<InferenceRoute> = /*@__PURE__*/
  */
 export type InferenceRouteAvailability = Message<"dotcore.inference.v1.InferenceRouteAvailability"> & {
   /**
-   * Whether an enabled route has one eligible text-capable member.
+   * Whether an enabled route serves a text request now or by waking a sleeping text-capable member.
    *
    * @generated from field: bool available = 1;
    */
   available: boolean;
 
   /**
-   * Input modalities currently available from eligible members.
+   * Input modalities served by eligible members or by waking sleeping members.
    *
    * @generated from field: repeated dotcore.catalog.v1.ModelInputModality available_input_modalities = 2;
    */

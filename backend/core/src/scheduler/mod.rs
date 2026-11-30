@@ -19,4 +19,4 @@ mod wake;
 pub(crate) use decision::SchedulerTask;
 pub(crate) use lifecycle::ControllerLifecycle;
 pub(crate) use service::{ModelScheduler, SchedulingRuleService};
-pub(crate) use wake::{WakeEnd, WakeInbox, WakeSignals, wake_channel};
+pub(crate) use wake::{WakeEnd, WakeInbox, WakeSignals, WakeableDeployments, wake_channel};

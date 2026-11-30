@@ -14,15 +14,19 @@ use dotcore::{
 };
 use dotcore_proto::{
     dotcore::{
-        inference::v1::{CreateRouteRequest, FallbackGroup, FallbackGroupSelection},
+        inference::v1::{
+            CreateRouteRequest, FallbackGroup, FallbackGroupSelection, InferenceRouteAvailability,
+            ListRoutesRequest,
+        },
         model::v1::{
             CreateLocalModelDeploymentRequest, CreateModelDeploymentRequest,
             ListModelDeploymentsRequest, ModelDeployment, ModelDeploymentStatus, PauseModelRequest,
             create_model_deployment_request,
         },
         scheduling::v1::{
-            CreateSchedulingRuleRequest, IdleRule, ListSchedulingRulesRequest,
-            SchedulingRuleMemberStatus, create_scheduling_rule_request,
+            CreateSchedulingRuleRequest, DeleteSchedulingRuleRequest, IdleRule,
+            ListSchedulingRulesRequest, SchedulingRule, SchedulingRuleMemberStatus,
+            create_scheduling_rule_request,
         },
     },
     google::protobuf,
@@ -153,9 +157,9 @@ impl SleepingRoute {
         &self.deployments[index]
     }
 
-    /// Creates an idle rule over `deployment_ids` that wakes them on request when `wakes`; a
-    /// rule that doesn't wake pauses after an idle time the test never reaches.
-    pub async fn rule(&self, deployment_ids: &[&str], wakes: bool) {
+    /// Creates an idle rule over `deployment_ids` that wakes them on request when `wakes`, and
+    /// returns it; a rule that doesn't wake pauses after an idle time the test never reaches.
+    pub async fn rule(&self, deployment_ids: &[&str], wakes: bool) -> SchedulingRule {
         self.backend
             .scheduling_rule_client()
             .create_scheduling_rule(CreateSchedulingRuleRequest {
@@ -170,7 +174,23 @@ impl SleepingRoute {
                 })),
             })
             .await
-            .expect("create scheduling rule");
+            .expect("create scheduling rule")
+            .into_inner()
+            .rule
+            .and_then(|view| view.rule)
+            .expect("created scheduling rule")
+    }
+
+    /// Deletes `rule` at the generation it was read.
+    pub async fn delete_rule(&self, rule: &SchedulingRule) {
+        self.backend
+            .scheduling_rule_client()
+            .delete_scheduling_rule(DeleteSchedulingRuleRequest {
+                scheduling_rule_id: rule.scheduling_rule_id.clone(),
+                expected_generation: rule.generation,
+            })
+            .await
+            .expect("delete scheduling rule");
     }
 
     /// Pauses `deployment_id` by hand and closes the readiness gate, so its next load waits for
@@ -229,6 +249,25 @@ impl SleepingRoute {
             status,
             body: serde_json::from_str(body).unwrap_or(serde_json::Value::Null),
         }
+    }
+
+    /// The model names `/v1/models` lists now.
+    pub async fn models(&self) -> Vec<String> {
+        let mut stream = tokio::net::TcpStream::connect(self.backend.inference_address())
+            .await
+            .expect("inference connection");
+        stream
+            .write_all(b"GET /v1/models HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .expect("model list request");
+        let answer = Self::answer(stream).await;
+        assert_eq!(answer.status, 200, "{:?}", answer.body);
+        answer.body["data"]
+            .as_array()
+            .expect("listed models")
+            .iter()
+            .map(|model| model["id"].as_str().expect("model name").to_owned())
+            .collect()
     }
 
     /// Sends `body` and reads its answer.
@@ -322,6 +361,39 @@ impl SleepingRoute {
         })
         .await;
         reached.unwrap_or_else(|_| panic!("member status not reached; last: {last:?}"))
+    }
+
+    /// Waits until the availability of route `name`, as the route service lists it, satisfies
+    /// `expected`, and returns it.
+    pub async fn until_route_availability(
+        &self,
+        name: &str,
+        expected: impl Fn(&InferenceRouteAvailability) -> bool,
+    ) -> InferenceRouteAvailability {
+        let mut last = None;
+        let reached = tokio::time::timeout(CONVERGENCE_DEADLINE, async {
+            loop {
+                let availability = self
+                    .backend
+                    .route_client()
+                    .list_routes(ListRoutesRequest {})
+                    .await
+                    .expect("list routes")
+                    .into_inner()
+                    .routes
+                    .into_iter()
+                    .find(|view| view.route.as_ref().is_some_and(|route| route.name == name))
+                    .and_then(|view| view.availability)
+                    .expect("route availability");
+                if expected(&availability) {
+                    return availability;
+                }
+                last = Some(availability);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        reached.unwrap_or_else(|_| panic!("route availability not reached; last: {last:?}"))
     }
 
     /// Waits until the chat request `body` is answered.
