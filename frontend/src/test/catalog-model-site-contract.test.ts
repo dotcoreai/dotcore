@@ -399,6 +399,8 @@ describe("desired site and current-state contracts", () => {
       "hardware_observation",
       "deployment_identity_allocator",
       "console_settings",
+      "scheduling_rules",
+      "scheduling_rule_identity_allocator",
     ]);
     expect(fieldNames(executionTarget)).toEqual([
       "execution_target_id",
