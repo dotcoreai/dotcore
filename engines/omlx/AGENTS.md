@@ -12,6 +12,13 @@
 * The package builds with the repository flake's nixpkgs.
 * Nothing here is part of root `just build`, `test` or `check`.
 
+## Memory modes
+
+* oMLX takes a whole-process memory ceiling, not a context pool. By context it comes from the
+  catalog estimate, so a binding that isn't sized deploys only in full GPU, where it comes from the
+  whole-pool claim.
+* oMLX only caps each request's context, so both modes need a context per request.
+
 ## macOS floor
 
 * The pinned release is the macOS 26-27 build and the launcher refuses to start below macOS 26.

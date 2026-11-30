@@ -31,7 +31,7 @@ Sizing is optional. A configuration may merge not sized: its `hardwareSupport` e
 5. Validate the declaration and any list you changed with the catalog tests and the area gates.
 
 6. Smoke-test one tier per engine on the target hardware in full GPU with `dotc dev workload` (remote hardware follows `dev/AGENTS.md`; pass `--full-gpu` to `launch`).
-   * Set no context per request and no total context; ninfer needs a context per request, so give it the profile's default. Check a plain chat, a reasoning request and a tool call, and note the context the engine started with.
+   * Set no context per request and no total context; ninfer and oMLX need a context per request, so give them the profile's default. Check a plain chat, a reasoning request and a tool call, and note the context the engine started with.
    * A launch that fails because the engine refuses the free memory is a busy pool: free the hardware and relaunch, don't work around it.
    * A finished launch leaves its handle file behind; give each further launch a fresh handle path.
    * Stop and ask the user if the template, parser or load fails; do not improvise workarounds.

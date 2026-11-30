@@ -122,8 +122,11 @@ keeps the result as the deployment's snapshot.
 - Full GPU never keeps a total context, applies no default to an empty context per request, runs no
   sizing derivation, and rejects a value for a parameter the engine sizes itself. An empty context
   per request stays empty: the engine decides.
-- ninfer can't pick each request's context itself, so a full GPU deployment on it needs a context
-  per request, and is rejected without one.
+- ninfer and oMLX can't pick each request's context themselves, so a full GPU deployment on them
+  needs a context per request, and is rejected without one.
+- oMLX is given a memory limit, not a context pool. By context that limit comes from sizing, so a
+  binding that isn't sized is rejected by context and deploys in full GPU, where the limit comes
+  from the whole-pool claim.
 - In full GPU a set context per request caps each request where the engine can cap it while sizing
   its own pool. llama.cpp can't: there it is a floor the pool holds, and no request is capped. A
   hard cap on llama.cpp runs by context.
