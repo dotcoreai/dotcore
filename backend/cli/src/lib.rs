@@ -36,6 +36,7 @@ mod parameters;
 mod paths;
 mod reference;
 mod runtime_confirmation;
+mod scheduler;
 mod server;
 mod site;
 mod skill;
@@ -107,6 +108,10 @@ pub enum Command {
     #[command(visible_alias = "app", alias = "applications")]
     Application(application::ApplicationCommand),
 
+    /// Inspect and change the scheduling rules of the running site, which pause idle models and
+    /// wake them on request
+    Scheduler(scheduler::SchedulerCommand),
+
     /// Start a coding agent on a site's inference API
     Code(code::CodeArgs),
 
@@ -177,6 +182,7 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
         Command::Node(command) => command.dispatch(paths, format).await,
         Command::Model(command) => command.dispatch(format).await,
         Command::Application(command) => command.dispatch(format).await,
+        Command::Scheduler(command) => command.dispatch(format).await,
         Command::Code(command) => command.dispatch(paths).await,
         Command::Dev(command) => command.dispatch(paths).await,
         Command::Gc(command) => command.dispatch(paths, format).await,
@@ -296,7 +302,7 @@ fn quiet_by_default(words: &[String]) -> bool {
             Some("node"),
             Some("add" | "join" | "remove" | "leave" | "list")
         ) | (
-            Some("model" | "application" | "app" | "code" | "gc" | "hardware"),
+            Some("model" | "application" | "app" | "scheduler" | "code" | "gc" | "hardware"),
             _
         )
     )
@@ -320,6 +326,7 @@ impl Command {
             | Self::Node(_)
             | Self::Model(_)
             | Self::Application(_)
+            | Self::Scheduler(_)
             | Self::Gc(_)
             | Self::Hardware(_) => true,
             Self::Server(_) | Self::Code(_) | Self::Dev(_) => false,
@@ -495,6 +502,7 @@ impl Cli {
             Command::Node(command) => command.argument_contract_error(),
             Command::Model(command) => command.argument_contract_error(),
             Command::Application(command) => command.argument_contract_error(),
+            Command::Scheduler(command) => command.argument_contract_error(),
             Command::Config(_)
             | Command::Server(_)
             | Command::Code(_)
@@ -765,6 +773,11 @@ mod tests {
         "dotc application resume: Resume a paused application deployment, without waiting for it to resume",
         "dotc application teardown: Remove an application deployment and its workloads after confirmation",
         "dotc application logs: Print the recent log lines of an application deployment",
+        "dotc scheduler list: List the scheduling rules with their idle time and targets",
+        "dotc scheduler show: Show one scheduling rule by name or ID, with the live status of its targets",
+        "dotc scheduler create: Create an idle rule that pauses model deployments after an idle time",
+        "dotc scheduler edit: Change a scheduling rule's name, targets or idle settings",
+        "dotc scheduler delete: Delete a scheduling rule after confirmation",
         "dotc code: Start a coding agent on a site's inference API",
         "dotc dev workload launch: Resolve and launch a workload",
         "dotc dev workload inspect: Inspect an ownership handle and its runtime namespace",

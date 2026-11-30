@@ -83,6 +83,8 @@ pub(crate) fn resolve<'a, T: Referable>(
 pub(crate) enum ReferenceKind {
     Deployment(DeploymentGroup),
 
+    SchedulingRule,
+
     Node,
 
     Route,
@@ -101,6 +103,7 @@ impl ReferenceKind {
     pub(crate) fn noun(self) -> &'static str {
         match self {
             Self::Deployment(group) => group.noun(),
+            Self::SchedulingRule => "scheduling rule",
             Self::Node => "node",
             Self::Route => "inference route",
             Self::CatalogModel => "catalog model",

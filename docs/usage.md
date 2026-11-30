@@ -10,6 +10,17 @@ This guide takes you from your first model to a site spread over several machine
 
 Or run `dotc model deploy` from a terminal.
 
+## Pause idle models
+
+A scheduling rule pauses model deployments that have had no requests for a set time, and can wake them when a request arrives. A rule targets model deployments by name or id, and a deployment belongs to at most one idle rule.
+
+- To set one up, run `dotc scheduler create`, name the deployments, and say how long they stay idle and whether a request wakes them.
+- To see what each rule does and which of its deployments are sleeping or waking, run `dotc scheduler list` or `dotc scheduler show`.
+- To change a rule, run `dotc scheduler edit`. It refuses the change if someone else changed the rule since you read it; run the command again.
+- To remove a rule, run `dotc scheduler delete`. Its deployments keep running as they are.
+
+Run `dotc scheduler <command> --help` for the options.
+
 ## Use it from your tools
 
 Any tool that speaks the OpenAI API can use your models. Each model you deploy gets a name that your tool uses as its `model`. You'll find it under **Routes**, where **Connect** shows how to hook up a tool.
