@@ -28,10 +28,10 @@ import type {
 /** One pool to draw: what occupies it, and the deployments it holds without a size. */
 export interface DrawnPool {
   pool: MemoryPool;
-  unsized?: readonly MemoryOwner[];
+  unmeasured?: readonly MemoryOwner[];
 }
 
-/** A segment or unsized deployment's owner, as the capacity component names it. */
+/** A segment or unmeasured deployment's owner, as the capacity component names it. */
 export type PoolOwner = MemoryOwner["owner"];
 
 /** Names the deployments a machine's pools hold, as their cards do. */
@@ -55,15 +55,15 @@ export function poolSpans({
   pools,
   refs,
   stale,
-  unsizedReason = () => "notReady",
+  unmeasuredReason = () => "notReady",
 }: {
   machine: MemoryMachine;
   observedAt?: Timestamp;
   pools: readonly DrawnPool[];
   refs: DeploymentRefs;
   stale: boolean;
-  /** Why an unsized deployment has no drawn size. */
-  unsizedReason?: (owner: PoolOwner) => UnmeasuredReason;
+  /** Why an unmeasured deployment has no drawn size. */
+  unmeasuredReason?: (owner: PoolOwner) => UnmeasuredReason;
 }): MachineMemory {
   const deviceSpans = new Map<string, MemorySpan>();
   const spans: MemorySpan[] = [];
@@ -85,7 +85,7 @@ export function poolSpans({
     segments: mergedSegments(known, machine.machineId, refs),
     stale,
     totalBytes: sum(known.map(({ pool }) => pool.totalBytes)),
-    unmeasured: unsizedUsages(known, refs, unsizedReason),
+    unmeasured: unmeasuredUsages(known, refs, unmeasuredReason),
     usedBytes: sum(known.map(({ pool }) => drawnBytes(pool))),
   });
 
@@ -244,15 +244,15 @@ function mergedSegments(
   return [...merged.values()];
 }
 
-/** The deployments the pools list as unsized, once each in first-seen order. */
-function unsizedUsages(
+/** The deployments the pools list as unmeasured, once each in first-seen order. */
+function unmeasuredUsages(
   pools: readonly DrawnPool[],
   refs: DeploymentRefs,
   reason: (owner: PoolOwner) => UnmeasuredReason,
 ): UnmeasuredUsage[] {
   const usages = new Map<string, UnmeasuredUsage>();
 
-  for (const { owner } of pools.flatMap((entry) => entry.unsized ?? [])) {
+  for (const { owner } of pools.flatMap((entry) => entry.unmeasured ?? [])) {
     const ref = refs.ref(owner);
     if (ref && !usages.has(refKey(ref))) {
       usages.set(refKey(ref), { ...ref, reason: reason(owner) });
@@ -262,12 +262,12 @@ function unsizedUsages(
   return [...usages.values()];
 }
 
-/** The deployments pools of unknown size hold, by segment or unsized, once each. */
+/** The deployments pools of unknown size hold, by segment or unmeasured, once each. */
 function heldDeployments(pools: readonly DrawnPool[], refs: DeploymentRefs): MemoryDeploymentRef[] {
   const held = new Map<string, MemoryDeploymentRef>();
-  const refsOf = pools.flatMap(({ pool, unsized = [] }) => [
+  const refsOf = pools.flatMap(({ pool, unmeasured = [] }) => [
     ...pool.segments.map((segment) => segmentRef(segment, refs)),
-    ...unsized.map(({ owner }) => refs.ref(owner)),
+    ...unmeasured.map(({ owner }) => refs.ref(owner)),
   ]);
   for (const ref of refsOf) {
     if (ref && !held.has(refKey(ref))) held.set(refKey(ref), ref);

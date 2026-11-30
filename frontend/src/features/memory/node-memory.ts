@@ -17,7 +17,7 @@ import { measurementGap } from "./unavailable-memory-codes";
 export interface SiteMemoryInputs {
   /** Application deployments, which name application segments. */
   applications?: readonly ApplicationDeployment[];
-  /** Model deployments, which name model segments and say why a deployment is unsized. */
+  /** Model deployments, which name model segments and say why a deployment is unmeasured. */
   deployments: readonly ModelDeployment[];
   /** The machines to draw, with their names; a node not listed here is left out. */
   machines: readonly MemoryMachine[];
@@ -73,19 +73,19 @@ export function projectNodeMemory(
   return poolSpans({
     machine,
     observedAt: node.observedAt,
-    pools: node.pools.flatMap(({ pool, unsized }) => (pool ? [{ pool, unsized }] : [])),
+    pools: node.pools.flatMap(({ pool, unmeasured }) => (pool ? [{ pool, unmeasured }] : [])),
     refs: deploymentRefs({ applications, deployments }),
     stale: stale || readFailed,
-    unsizedReason: stale ? () => "stale" : unsizedReason(deployments, applications),
+    unmeasuredReason: stale ? () => "stale" : unmeasuredReason(deployments, applications),
   });
 }
 
 /**
- * Why an unsized deployment has no drawn size, from its own observation: a lifecycle not ready
+ * Why an unmeasured deployment has no drawn size, from its own observation: a lifecycle not ready
  * yet, or for a ready deployment, a measurement without a reading or without a result, or nothing
  * to size it. A deployment not listed yet has just been created, so it reads as not ready.
  */
-function unsizedReason(
+function unmeasuredReason(
   deployments: readonly ModelDeployment[],
   applications: readonly ApplicationDeployment[],
 ): (owner: PoolOwner) => UnmeasuredReason {

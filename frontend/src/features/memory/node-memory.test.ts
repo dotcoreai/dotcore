@@ -18,7 +18,7 @@ import {
   nodeMemory,
   other,
   runningDeployment,
-  unsized,
+  unmeasured,
 } from "./node-memory-test-support";
 import { pastTotalCapacity } from "./pool-spans";
 import { machineMemory } from "./site-memory";
@@ -146,7 +146,7 @@ describe("projectSiteMemory", () => {
       deployments: [runningDeployment("d-qwen", "Qwen3.5 4B")],
       nodes: [
         nodeMemory("node-a", [
-          devicePool(undefined, [], {}, [unsized({ modelDeploymentId: "d-qwen" })]),
+          devicePool(undefined, [], {}, [unmeasured({ modelDeploymentId: "d-qwen" })]),
           hostPool(64n * gib, [claimed("d-qwen", 256n * mib), other(4n * gib)]),
         ]),
       ],
@@ -191,7 +191,7 @@ describe("projectSiteMemory", () => {
     });
   });
 
-  it("lists unsized deployments with the reason their own observation gives", () => {
+  it("lists unmeasured deployments with the reason their own observation gives", () => {
     const notApplicable = create(AcceleratorMemoryObservationSchema, {
       result: { case: "notApplicable", value: {} },
     });
@@ -226,13 +226,13 @@ describe("projectSiteMemory", () => {
       nodes: [
         nodeMemory("node-a", [
           devicePool(32n * gib, [other(1n * gib)], {}, [
-            unsized({ modelDeploymentId: "d-starting" }),
-            unsized({ modelDeploymentId: "d-pending" }),
-            unsized({ modelDeploymentId: "d-ready" }),
-            unsized({ modelDeploymentId: "d-unread" }),
-            unsized({ modelDeploymentId: "d-loading" }),
-            unsized({ modelDeploymentId: "d-loading-pending" }),
-            unsized({ modelDeploymentId: "d-new" }),
+            unmeasured({ modelDeploymentId: "d-starting" }),
+            unmeasured({ modelDeploymentId: "d-pending" }),
+            unmeasured({ modelDeploymentId: "d-ready" }),
+            unmeasured({ modelDeploymentId: "d-unread" }),
+            unmeasured({ modelDeploymentId: "d-loading" }),
+            unmeasured({ modelDeploymentId: "d-loading-pending" }),
+            unmeasured({ modelDeploymentId: "d-new" }),
           ]),
         ]),
       ],
@@ -286,8 +286,8 @@ describe("projectSiteMemory", () => {
             [measured("shared", 4n * gib), appSegment("shared", 2n * gib)],
             {},
             [
-              unsized({ modelDeploymentId: "unsized" }),
-              unsized({ applicationDeploymentId: "unsized" }),
+              unmeasured({ modelDeploymentId: "unmeasured" }),
+              unmeasured({ applicationDeploymentId: "unmeasured" }),
             ],
           ),
         ]),
@@ -302,8 +302,8 @@ describe("projectSiteMemory", () => {
       ["application", "shared", 2n * gib],
     ]);
     expect(span.unmeasured.map((usage) => [usage.owner, usage.deploymentId])).toEqual([
-      [undefined, "unsized"],
-      ["application", "unsized"],
+      [undefined, "unmeasured"],
+      ["application", "unmeasured"],
     ]);
   });
 
@@ -323,13 +323,13 @@ describe("projectSiteMemory", () => {
     ).toEqual([["Open WebUI", "application"]]);
   });
 
-  it("marks a stale node's spans stale and its unsized deployments as lacking a reading", () => {
+  it("marks a stale node's spans stale and its unmeasured deployments as lacking a reading", () => {
     const memory = project({
       deployments: [runningDeployment("d-qwen", "Qwen3.5 4B")],
       nodes: [
         nodeMemory(
           "node-a",
-          [devicePool(32n * gib, [], {}, [unsized({ modelDeploymentId: "d-qwen" })])],
+          [devicePool(32n * gib, [], {}, [unmeasured({ modelDeploymentId: "d-qwen" })])],
           NodeMemoryState.STALE,
         ),
       ],

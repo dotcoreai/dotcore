@@ -30,7 +30,7 @@ type OwnerInit = Exclude<MessageInitShape<typeof MemoryOwnerSchema>, MemoryOwner
 /** One pool of a node with the deployments it can't size. */
 interface NodePoolInit {
   pool: PoolInit;
-  unsized: OwnerInit[];
+  unmeasured: OwnerInit[];
 }
 
 /** The node memory watch payload of the given nodes, in site order. */
@@ -60,7 +60,7 @@ export function devicePool(
   total: bigint | undefined,
   segments: SegmentInit[],
   pool: Partial<PoolInit> = {},
-  unsizedOwners: OwnerInit[] = [],
+  unmeasuredOwners: OwnerInit[] = [],
 ): NodePoolInit {
   return {
     pool: {
@@ -71,7 +71,7 @@ export function devicePool(
       totalBytes: total,
       ...pool,
     },
-    unsized: unsizedOwners,
+    unmeasured: unmeasuredOwners,
   };
 }
 
@@ -80,13 +80,13 @@ export function hostPool(
   total: bigint | undefined,
   segments: SegmentInit[],
   pool: Partial<PoolInit> = {},
-  unsizedOwners: OwnerInit[] = [],
+  unmeasuredOwners: OwnerInit[] = [],
 ): NodePoolInit {
   return devicePool(
     total,
     segments,
     { deviceId: "", deviceName: "", kind: MemoryPoolKind.HOST, ...pool },
-    unsizedOwners,
+    unmeasuredOwners,
   );
 }
 
@@ -115,8 +115,8 @@ export function other(bytes: bigint): SegmentInit {
   return { bytes, source: MemorySegmentSource.OTHER };
 }
 
-/** A deployment a pool lists as unsized. */
-export function unsized(
+/** A deployment a pool lists as unmeasured. */
+export function unmeasured(
   owner: { applicationDeploymentId: string } | { modelDeploymentId: string },
 ): OwnerInit {
   return {
