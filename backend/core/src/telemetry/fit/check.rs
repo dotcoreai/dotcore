@@ -84,7 +84,7 @@ pub fn check(
     let configuration = &selection.target.configuration;
 
     let mut points = Vec::new();
-    let mut skipped = Vec::new();
+    let mut skipped = selection.other_releases.clone();
     for record in selection.matching.iter().copied() {
         match admit(record, selection.grows_after_ready)
             .and_then(|()| check_point(model, configuration, &request.observed, record))

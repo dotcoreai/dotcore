@@ -1,9 +1,10 @@
 //! Fits a catalog sizing equation's constants from workload resource records, and checks stored
 //! constants against them, for development sizing work.
 //!
-//! Only records of the requested model configuration, hardware class, artifact binding, and the
-//! engine release the configuration resolves to count; a record that names no hardware class never does, since its
-//! sizing is unknown. Each realization contributes one fit point (its startup record, else its
+//! Only records of the requested model configuration, hardware class and artifact binding count,
+//! on the engine release the configuration runs or one its engine line says holds memory the same
+//! way for it; a record of another release is named with the reason. A record that names no
+//! hardware class never counts, since its sizing is unknown. Each realization contributes one fit point (its startup record, else its
 //! first measurement); later peaks count only toward the margin and the observational warm-up
 //! growth. A fit solves the estimate's measured equation, never its allowance: jointly over every
 //! point, and per group of points sharing the option choices the equation branches on. It then
@@ -574,6 +575,10 @@ struct Selection<'a> {
     target: SizingFitTarget,
     matching: Vec<&'a WorkloadResourceRecord>,
 
+    /// Records of the selection on an engine release that shares no sizing with the target's,
+    /// with the reason.
+    other_releases: Vec<SkippedRecord>,
+
     /// Whether the configuration's engine path takes more memory after it is ready.
     grows_after_ready: bool,
     series: SeriesReport,
@@ -581,7 +586,7 @@ struct Selection<'a> {
 }
 
 /// Resolves the request's catalog sizing, then keeps the records of its model configuration,
-/// hardware class, binding, engine release and selected series.
+/// hardware class, binding and selected series, on an engine release sharing the target's sizing.
 fn select<'a>(
     catalog: &Catalog,
     request: &FitRequest,
@@ -612,6 +617,7 @@ fn select<'a>(
     let mut unmatched_record_count = 0;
     let mut matching = Vec::new();
     let mut custom_argument_records = Vec::new();
+    let mut other_releases = Vec::new();
     for record in records {
         let Some(inputs) = record.inputs.as_ref() else {
             continue;
@@ -620,8 +626,22 @@ fn select<'a>(
             || inputs.configuration_id != request.configuration_id
             || inputs.hardware_class_id != request.hardware_class_id
             || inputs.model_artifact_id != target.binding.model_artifact_id
-            || inputs.engine_release_id != target.engine_release_id
         {
+            continue;
+        }
+        if !catalog.shares_sizing(
+            &request.model_id,
+            &request.configuration_id,
+            &target.engine_release_id,
+            &inputs.engine_release_id,
+        ) {
+            other_releases.push(SkippedRecord {
+                record_id: record.record_id.clone(),
+                reason: format!(
+                    "engine release {:?} shares no sizing with {:?} for this configuration",
+                    inputs.engine_release_id, target.engine_release_id
+                ),
+            });
             continue;
         }
         if !request.include_custom_argument_records && !inputs.custom_argument_tokens.is_empty() {
@@ -649,6 +669,11 @@ fn select<'a>(
             unmatched_record_count += 1;
         }
     }
+    if matching.is_empty() && !other_releases.is_empty() {
+        return Err(FitError::NoUsableRecords {
+            skipped: other_releases,
+        });
+    }
     if matching.is_empty() {
         return Err(FitError::NoMatchingRecords {
             selection: accepted_series_label(&accepted),
@@ -662,6 +687,7 @@ fn select<'a>(
         ),
         target,
         matching,
+        other_releases,
         series: SeriesReport {
             mode: request.series.mode(),
             read: series_records(resolved),
@@ -704,7 +730,7 @@ fn evaluate_records<'a>(
     Vec<SkippedRecord>,
 ) {
     let mut evaluated = Vec::new();
-    let mut skipped = Vec::new();
+    let mut skipped = selection.other_releases.clone();
     for record in selection.matching.iter().copied() {
         match admit(record, selection.grows_after_ready).and_then(|()| {
             evaluate(

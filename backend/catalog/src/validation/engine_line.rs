@@ -339,6 +339,46 @@ pub(crate) fn values_applying_to(
     }
 }
 
+/// Why a model can't run a release in place of the one it resolves to: no line its configurations
+/// name holds the release as its default, candidate or a pinned release.
+pub(crate) fn release_outside_model_lines(
+    engines: EngineCatalog<'_>,
+    model: &Model,
+    release_id: &str,
+) -> anyhow::Error {
+    let model_lines = model
+        .configurations
+        .iter()
+        .filter_map(|configuration| engines.line(configuration))
+        .collect::<Vec<_>>();
+    if let Some(line) = model_lines
+        .iter()
+        .find(|line| line.retired.iter().any(|retired| retired == release_id))
+    {
+        return anyhow::anyhow!(
+            "engine release {release_id:?} is retired from engine line {:?}; run its default, candidate or a pinned release",
+            line.engine_line_id
+        );
+    }
+    match engines
+        .lines
+        .values()
+        .find(|line| holds_release(line, release_id))
+    {
+        Some(line) => anyhow::anyhow!(
+            "engine release {release_id:?} belongs to engine line {:?}, which no configuration of model {:?} runs",
+            line.engine_line_id,
+            model.model_id
+        ),
+        None => anyhow::anyhow!("engine release {release_id:?} is not in the catalog"),
+    }
+}
+
+/// Whether the line holds a release as its default, candidate or a pinned release.
+pub(crate) fn holds_release(line: &EngineLine, release_id: &str) -> bool {
+    member_names(line).any(|name| name == release_id)
+}
+
 /// Whether a release name is one of the line's: its default, candidate, a pinned or a retired
 /// release.
 pub(super) fn is_line_name(line: &EngineLine, release_id: &str) -> bool {

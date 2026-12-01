@@ -14,7 +14,7 @@ use dotcore::telemetry::{
     WorkloadResourceRecords,
     fit::{FitEquation, FitRequest, ObservedQuantity, SeriesSelection, check, fit},
 };
-use dotcore_catalog::{Catalog, OciArtifactPolicy};
+use dotcore_catalog::{Catalog, CatalogModelId, OciArtifactPolicy};
 use serde_json::json;
 
 use crate::RootPathArgs;
@@ -74,6 +74,11 @@ struct SelectionArgs {
     hardware_class_id: String,
     #[arg(long)]
     binding_id: String,
+    /// Engine release of the configuration's line to fit or check on: its default, candidate or a
+    /// pinned release. Records count on it and on the releases its line says hold memory the same
+    /// way. Without it, the release the configuration resolves to.
+    #[arg(long)]
+    engine_release_id: Option<String>,
     /// Catalog estimate of the binding.
     #[arg(long, default_value = "acceleratorMemory")]
     estimate: String,
@@ -161,6 +166,16 @@ fn read_inputs(
         }
     }
     .context("load catalog for the telemetry read")?;
+    let catalog = match &selection.engine_release_id {
+        Some(engine_release_id) => catalog
+            .with_engine_release(
+                &CatalogModelId(selection.model_id.clone()),
+                engine_release_id,
+                validator,
+            )
+            .context("select the engine release for the telemetry read")?,
+        None => catalog,
+    };
     let records = WorkloadResourceRecords::read(&selection.telemetry_dirs)
         .context("read telemetry records")?;
     for malformed in &records.malformed {
@@ -190,4 +205,56 @@ fn print_envelope(operation: &str, records: &WorkloadResourceRecords, report: se
             "payload": payload,
         })
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::{TelemetryAction, TelemetryCommand};
+
+    #[derive(Parser)]
+    struct Telemetry {
+        #[command(flatten)]
+        command: TelemetryCommand,
+    }
+
+    #[test]
+    fn fit_and_check_take_an_engine_release_to_read_records_on() {
+        let engine_release_id = |arguments: &[&str]| {
+            let parsed = Telemetry::try_parse_from(
+                [
+                    "telemetry",
+                    arguments[0],
+                    "--telemetry-dir",
+                    "/telemetry",
+                    "--model-id",
+                    "model",
+                    "--configuration-id",
+                    "local",
+                    "--hardware-class-id",
+                    "nvidia",
+                    "--binding-id",
+                    "default",
+                ]
+                .into_iter()
+                .chain(arguments[1..].iter().copied()),
+            )
+            .expect("telemetry arguments");
+            match parsed.command.command {
+                Some(TelemetryAction::Fit(args)) => args.selection.engine_release_id,
+                Some(TelemetryAction::Check(args)) => args.selection.engine_release_id,
+                None => panic!("expected a telemetry action"),
+            }
+        };
+
+        for action in ["fit", "check"] {
+            assert_eq!(engine_release_id(&[action]), None, "{action}");
+            assert_eq!(
+                engine_release_id(&[action, "--engine-release-id", "release-two"]).as_deref(),
+                Some("release-two"),
+                "{action}"
+            );
+        }
+    }
 }

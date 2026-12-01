@@ -67,6 +67,10 @@ pub struct Catalog {
     upstream_model_templates: BTreeMap<String, UpstreamModelTemplate>,
     sizing: BTreeMap<SizingKey, CompiledSizing>,
     engine_defaults: validation::ConfigurationEngineDefaults,
+
+    /// Releases configurations run in place of the one they resolve to, keyed by model and
+    /// configuration id; empty outside development launches and fits.
+    engine_release_overrides: BTreeMap<(String, String), String>,
 }
 
 impl Catalog {
@@ -152,6 +156,74 @@ impl Catalog {
             OciArtifactPolicy::Development,
             engine_validator,
         )
+    }
+
+    /// Returns this catalog with one model running another release of its engine line, for
+    /// development launches and sizing fits. Each configuration of the model whose line holds the
+    /// release as its default, candidate or a pinned release runs it in place of the release it
+    /// resolves to. The model is checked against the release first, as loading checks it against
+    /// the releases it resolves to; a release no line of the model holds is rejected with the
+    /// reason.
+    pub fn with_engine_release(
+        &self,
+        model_id: &CatalogModelId,
+        engine_release_id: &str,
+        engine_validator: &dyn EngineDeclarationValidator,
+    ) -> Result<Self, CatalogError> {
+        let model = self.models.get(&model_id.0).ok_or_else(|| {
+            CatalogError::Invalid(anyhow::anyhow!(
+                "model {:?} is not in the catalog",
+                model_id.0
+            ))
+        })?;
+        let engines = self.engine_catalog();
+        let configurations = model
+            .configurations
+            .iter()
+            .filter(|configuration| {
+                engines
+                    .line(configuration)
+                    .is_some_and(|line| validation::holds_release(line, engine_release_id))
+            })
+            .collect::<Vec<_>>();
+        let Some(release) = self
+            .engines
+            .get(engine_release_id)
+            .filter(|_| !configurations.is_empty())
+        else {
+            return Err(CatalogError::Invalid(
+                validation::release_outside_model_lines(engines, model, engine_release_id),
+            ));
+        };
+
+        let mut diagnostics = validation::validate_release_override(
+            model,
+            engine_release_id,
+            engines,
+            &self.hardware_classes,
+            &self.sizing,
+            engine_validator,
+        );
+        if !diagnostics.is_empty() {
+            diagnostics.sort_by_key(|diagnostic| diagnostic.to_string());
+            return Err(CatalogError::diagnostics(diagnostics));
+        }
+
+        let mut catalog = self.clone();
+        for configuration in configurations {
+            let key = (
+                model.model_id.clone(),
+                configuration.configuration_id.clone(),
+            );
+            catalog.engine_defaults.insert(
+                key.clone(),
+                validation::release_engine_defaults(release, configuration),
+            );
+            catalog
+                .engine_release_overrides
+                .insert(key, engine_release_id.to_owned());
+        }
+        Ok(catalog)
     }
 
     /// Returns a protobuf-only declaration projection for read-only consumers.
@@ -245,8 +317,7 @@ impl Catalog {
             .iter()
             .find(|configuration| &configuration.configuration_id == configuration_id)
         {
-            let engines = self.engine_catalog();
-            let releases = engines.resolvable_releases(configuration);
+            let releases = self.configuration_releases(&model.model_id, configuration);
             if let Some(resolved) = releases.first() {
                 profile_defaults =
                     validation::values_applying_to(&profile_defaults, resolved, &releases);
@@ -270,7 +341,7 @@ impl Catalog {
 
     /// Returns the validated immutable declarations of one local selection, one per configuration
     /// of the profile that holds the binding, in profile order. Each has the engine release its
-    /// configuration resolves to and every supported hardware class. Choosing one configuration,
+    /// configuration runs and every supported hardware class. Choosing one configuration,
     /// one artifact of its release and one class for a target is the inference controller's
     /// selection.
     pub fn local_model_declarations(
@@ -502,11 +573,9 @@ impl Catalog {
             hardware_class_id: hardware_class_id.to_owned(),
             binding_id: binding_id.to_owned(),
         });
-        let engine_release =
-            validation::configuration_engine_release(configuration, self.engine_catalog())
-                .ok_or_else(|| {
-                    SizingError::evaluation("model configuration has no engine release")
-                })?;
+        let engine_release = self
+            .configuration_release(model_id, configuration)
+            .ok_or_else(|| SizingError::evaluation("model configuration has no engine release"))?;
 
         let model = match equation {
             SizingFitEquation::Estimate(resource) => compiled
@@ -608,6 +677,7 @@ impl Catalog {
                 upstream_model_templates: validated.upstream_model_templates,
                 sizing: validated.sizing,
                 engine_defaults: validated.engine_defaults,
+                engine_release_overrides: BTreeMap::new(),
             })
         } else {
             diagnostics.sort_by_key(|diagnostic| diagnostic.to_string());
@@ -647,6 +717,37 @@ impl Catalog {
         }
     }
 
+    /// The release a model configuration runs, narrowed to its engine parameters: its override,
+    /// else its pin, else its line's default.
+    fn configuration_release(
+        &self,
+        model_id: &str,
+        configuration: &ModelEngineConfiguration,
+    ) -> Option<std::borrow::Cow<'_, EngineRelease>> {
+        self.configuration_releases(model_id, configuration)
+            .first()
+            .map(|release| validation::release_for_configuration(release, configuration))
+    }
+
+    /// Every release a model configuration can run, the one it runs first: its override, then the
+    /// releases it resolves to without one.
+    fn configuration_releases(
+        &self,
+        model_id: &str,
+        configuration: &ModelEngineConfiguration,
+    ) -> Vec<&EngineRelease> {
+        let mut releases = self.engine_catalog().resolvable_releases(configuration);
+        if let Some(release) = self
+            .engine_release_overrides
+            .get(&(model_id.to_owned(), configuration.configuration_id.clone()))
+            .and_then(|release_id| self.engines.get(release_id))
+        {
+            releases.retain(|known| known.engine_release_id != release.engine_release_id);
+            releases.insert(0, release);
+        }
+        releases
+    }
+
     /// Reads the declarations of one configuration of a profile with one of its bindings.
     fn local_configuration_declarations(
         &self,
@@ -655,12 +756,12 @@ impl Catalog {
         configuration: &ModelEngineConfiguration,
         binding: &ModelArtifactBinding,
     ) -> Result<CatalogLocalModelDeclarations, CatalogError> {
-        let engine_release =
-            validation::configuration_engine_release(configuration, self.engine_catalog())
-                .ok_or_else(|| {
-                    CatalogError::Invalid(anyhow::anyhow!("selected engine release is stale"))
-                })?
-                .into_owned();
+        let engine_release = self
+            .configuration_release(&model.model_id, configuration)
+            .ok_or_else(|| {
+                CatalogError::Invalid(anyhow::anyhow!("selected engine release is stale"))
+            })?
+            .into_owned();
         let model_artifact = model
             .artifacts
             .iter()
@@ -770,7 +871,7 @@ impl fmt::Debug for Catalog {
 /// Immutable catalog declarations of one local selection on one of its profile's configurations,
 /// for controller-owned resolution.
 ///
-/// The engine release is the one the configuration resolves to, its pin or its line's default,
+/// The engine release is the one the configuration runs, its override, pin or line's default,
 /// narrowed to the configuration's engine parameters; every artifact of it is a candidate for the
 /// target. The supported hardware classes keep the configuration's order and are never empty.
 pub struct CatalogLocalModelDeclarations {
@@ -813,7 +914,8 @@ pub struct SizingFitTarget {
     pub binding: ModelArtifactBinding,
     pub configuration: ModelEngineConfiguration,
 
-    /// Engine release the configuration resolves to, whose telemetry records the fit admits.
+    /// Engine release the configuration runs, whose records the fit admits with those of the
+    /// releases its line says hold memory the same way.
     pub engine_release_id: String,
 
     /// Raw engine kind of the configuration's engine release.
@@ -982,6 +1084,7 @@ impl CatalogBuilder {
                 upstream_model_templates: validated.upstream_model_templates,
                 sizing: validated.sizing,
                 engine_defaults: validated.engine_defaults,
+                engine_release_overrides: BTreeMap::new(),
             })
         } else {
             diagnostics.sort_by_key(|diagnostic| diagnostic.to_string());
@@ -1191,23 +1294,9 @@ mod tests {
     }
 
     #[test]
-    fn a_configuration_runs_its_pin_else_its_line_default() {
-        let mut pinned = line_model(Some("second"));
-        pinned.model_id = "pinned-model".to_owned();
-        let catalog = builder_with_engines(&["second"])
-            .hardware_class(
-                "hardware-classes/nvidia.yaml",
-                super::test_support::vendor_hardware_class("nvidia"),
-            )
-            .model("models/default.yaml", line_model(None))
-            .model("models/pinned.yaml", pinned)
-            .build()
-            .expect("a line with a pinned release");
-
-        for (model_id, release_id, artifact_ids) in [
-            ("fixture-model", "linux", ["linux-artifact"]),
-            ("pinned-model", "second", ["second-artifact"]),
-        ] {
+    fn a_configuration_runs_its_override_else_its_pin_else_its_line_default() {
+        let catalog = override_fixture_catalog();
+        let run = |catalog: &Catalog, model_id: &str| {
             let declarations = catalog
                 .local_model_declarations(
                     &CatalogModelId(model_id.to_owned()),
@@ -1216,33 +1305,136 @@ mod tests {
                 )
                 .expect("local declarations")
                 .remove(0);
-            assert_eq!(
-                (
-                    declarations.engine_release.engine_release_id.as_str(),
-                    declarations.engine_release.engine_kind,
-                    declarations
-                        .engine_release
-                        .artifacts
-                        .iter()
-                        .map(|artifact| artifact.artifact_id.as_str())
-                        .collect::<Vec<_>>(),
-                ),
-                (
+            (
+                declarations.engine_release.engine_release_id,
+                declarations
+                    .engine_release
+                    .artifacts
+                    .iter()
+                    .map(|artifact| artifact.artifact_id.clone())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let overridden = |model_id: &str, release_id: &str| {
+            catalog
+                .with_engine_release(
+                    &CatalogModelId(model_id.to_owned()),
                     release_id,
-                    EngineKind::LlamaCpp as i32,
-                    artifact_ids.to_vec()
-                ),
-                "{model_id}"
+                    &ACCEPT_ENGINE_DECLARATIONS,
+                )
+                .expect("an override within the line")
+        };
+        let resolved = |release_id: &str| {
+            (
+                release_id.to_owned(),
+                vec![format!("{release_id}-artifact")],
+            )
+        };
+
+        assert_eq!(run(&catalog, "fixture-model"), resolved("linux"));
+        assert_eq!(run(&catalog, "pinned-model"), resolved("second"));
+        for (model_id, release_id) in [
+            ("fixture-model", "candidate"),
+            ("fixture-model", "second"),
+            ("pinned-model", "linux"),
+            ("pinned-model", "candidate"),
+        ] {
+            let overridden = overridden(model_id, release_id);
+            assert_eq!(
+                run(&overridden, model_id),
+                resolved(release_id),
+                "{model_id} on {release_id}"
             );
         }
+        // The override is the model's alone.
+        assert_eq!(
+            run(&overridden("fixture-model", "candidate"), "pinned-model"),
+            resolved("second")
+        );
         assert_eq!(
             catalog
                 .list_engine_lines()
                 .iter()
                 .map(|line| (line.engine_line_id.as_str(), line.default.as_str()))
                 .collect::<Vec<_>>(),
-            [("fixture-line", "linux")]
+            [("fixture-line", "linux"), ("other-line", "other")]
         );
+    }
+
+    #[test]
+    fn an_override_outside_the_models_lines_is_rejected_with_the_reason() {
+        let catalog = override_fixture_catalog();
+        let rejection = |release_id: &str| {
+            catalog
+                .with_engine_release(
+                    &CatalogModelId("fixture-model".to_owned()),
+                    release_id,
+                    &ACCEPT_ENGINE_DECLARATIONS,
+                )
+                .expect_err("an override outside the line")
+                .to_string()
+        };
+
+        assert_eq!(
+            rejection("retired"),
+            "Invalid catalog: engine release \"retired\" is retired from engine line \"fixture-line\"; run its default, candidate or a pinned release"
+        );
+        assert_eq!(
+            rejection("other"),
+            "Invalid catalog: engine release \"other\" belongs to engine line \"other-line\", which no configuration of model \"fixture-model\" runs"
+        );
+        assert_eq!(
+            rejection("unknown"),
+            "Invalid catalog: engine release \"unknown\" is not in the catalog"
+        );
+    }
+
+    #[test]
+    fn an_override_is_checked_against_the_model_before_it_runs() {
+        /// Rejects every configuration on release `second` only.
+        struct RejectSecond;
+
+        impl EngineDeclarationValidator for RejectSecond {
+            fn validate_engine_release(&self, _engine: &EngineRelease) -> Vec<anyhow::Error> {
+                Vec::new()
+            }
+
+            fn validate_model_configuration(
+                &self,
+                _model: &dotcore_proto::dotcore::catalog::v1::Model,
+                configuration: &dotcore_proto::dotcore::catalog::v1::ModelEngineConfiguration,
+                _hardware_classes: &[&dotcore_proto::dotcore::catalog::v1::HardwareClass],
+                engine: &EngineRelease,
+            ) -> Vec<anyhow::Error> {
+                (engine.engine_release_id == "second")
+                    .then(|| {
+                        anyhow!(
+                            "configuration {:?} can't run on {:?}",
+                            configuration.configuration_id,
+                            engine.engine_release_id
+                        )
+                    })
+                    .into_iter()
+                    .collect()
+            }
+        }
+
+        let catalog = override_fixture_catalog();
+        let override_on = |release_id: &str| {
+            catalog.with_engine_release(
+                &CatalogModelId("fixture-model".to_owned()),
+                release_id,
+                &RejectSecond,
+            )
+        };
+
+        assert_eq!(
+            override_on("second")
+                .expect_err("a release the model fails on")
+                .to_string(),
+            "Catalog diagnostics: model \"fixture-model\": configuration \"local\" can't run on \"second\""
+        );
+        assert!(override_on("candidate").is_ok());
     }
 
     #[test]
@@ -3725,6 +3917,41 @@ profiles:
                 .engine_line("engine-lines/fixture.yaml", fixture_line(pinned)),
             |builder, id| builder.engine_release(format!("engine/{id}"), fixture_release(id)),
         )
+    }
+
+    /// Engine line `fixture-line` with default `linux`, candidate `candidate`, release `second`
+    /// pinned by model `pinned-model` and release `retired` retired; engine line `other-line` holds
+    /// release `other`. Model `fixture-model` runs the line unpinned.
+    fn override_fixture_catalog() -> Catalog {
+        let mut line = fixture_line(&["second"]);
+        line.candidate = Some("candidate".to_owned());
+        line.retired = vec!["retired".to_owned()];
+        let mut pinned = line_model(Some("second"));
+        pinned.model_id = "pinned-model".to_owned();
+        ["linux", "candidate", "second", "other"]
+            .into_iter()
+            .fold(
+                CatalogBuilder::new()
+                    .engine_validator(&ACCEPT_ENGINE_DECLARATIONS)
+                    .engine_line("engine-lines/fixture.yaml", line)
+                    .engine_line(
+                        "engine-lines/other.yaml",
+                        dotcore_proto::dotcore::catalog::v1::EngineLine {
+                            engine_line_id: "other-line".to_owned(),
+                            default: "other".to_owned(),
+                            ..Default::default()
+                        },
+                    ),
+                |builder, id| builder.engine_release(format!("engine/{id}"), fixture_release(id)),
+            )
+            .hardware_class(
+                "hardware-classes/nvidia.yaml",
+                super::test_support::vendor_hardware_class("nvidia"),
+            )
+            .model("models/default.yaml", line_model(None))
+            .model("models/pinned.yaml", pinned)
+            .build()
+            .expect("lines with a candidate, a pinned and a retired release")
     }
 
     /// Builds the resolved snapshot fields sizing evaluation reads for the fixture model's

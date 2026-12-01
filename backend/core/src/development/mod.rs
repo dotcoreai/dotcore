@@ -211,6 +211,25 @@ impl DirectWorkloadFacade {
         }
     }
 
+    /// Makes this facade run one model on another release of its engine line: its line's default,
+    /// candidate or a pinned release, checked against the model first. Defaults, validation and
+    /// launch then all resolve the model on that release.
+    pub fn with_engine_release(
+        mut self,
+        model_id: &CatalogModelId,
+        engine_release_id: &str,
+    ) -> Result<Self, DirectWorkloadLaunchError> {
+        self.catalog = self
+            .catalog
+            .with_engine_release(
+                model_id,
+                engine_release_id,
+                crate::model::engine::declaration_validator(),
+            )
+            .map_err(DirectWorkloadLaunchError::catalog)?;
+        Ok(self)
+    }
+
     /// Resolves the selected profile's catalog defaults for a direct launch. Engine parameters
     /// the profile omits take their engine defaults; resolution fills or derives the rest.
     pub fn local_launch_defaults(

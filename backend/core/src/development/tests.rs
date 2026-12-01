@@ -334,9 +334,12 @@ async fn a_context_per_request_override_derives_the_launched_total_context() {
 }
 
 #[tokio::test]
-async fn a_full_gpu_launch_without_a_context_per_request_reaches_the_engine_with_none() {
+async fn a_full_gpu_launch_on_the_line_candidate_reaches_the_engine_with_no_context() {
     let runtime = Arc::new(RecordingDevelopmentRuntime::default());
     let (facade, mut request, root, handle_path) = direct_fixture(runtime, "full-gpu-launch", true);
+    let facade = facade
+        .with_engine_release(&request.model_id, "fixture-engine-candidate")
+        .expect("the line's candidate");
     request.configuration.memory_mode = Some(MemoryMode::FullGpu.to_proto());
 
     let facts = facade
@@ -348,6 +351,14 @@ async fn a_full_gpu_launch_without_a_context_per_request_reaches_the_engine_with
         .await
         .expect("full GPU development launch");
 
+    assert_eq!(
+        (
+            facts.engine_release_id.as_str(),
+            facts.engine_artifact_id.as_str(),
+            facts.engine_version.as_str(),
+        ),
+        ("fixture-engine-candidate", "fixture-linux-candidate", "2")
+    );
     let context_values = facts
         .engine_parameter_values
         .values
@@ -376,7 +387,19 @@ async fn a_full_gpu_launch_without_a_context_per_request_reaches_the_engine_with
         .launch_snapshot
         .expect("the handle keeps the resolved launch");
     assert_eq!(snapshot.memory_mode, Some(MemoryMode::FullGpu.to_proto()));
+    assert_eq!(
+        snapshot
+            .engine_artifact
+            .as_ref()
+            .map(|engine| engine.engine_release_id.as_str()),
+        Some("fixture-engine-candidate")
+    );
     assert!(snapshot.sizing.expect("sizing").whole_pool_claim);
+    // Telemetry records the release that ran.
+    assert_eq!(
+        inspection.handle.launch_inputs.engine_release_id,
+        "fixture-engine-candidate"
+    );
     std::fs::remove_dir_all(root).expect("cleanup");
 }
 

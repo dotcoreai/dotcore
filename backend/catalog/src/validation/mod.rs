@@ -25,7 +25,9 @@ use super::{
 pub use application::{
     valid_configuration_value, valid_environment_variable, validate_application_with_policy,
 };
-pub(crate) use engine_line::{EngineCatalog, values_applying_to};
+pub(crate) use engine_line::{
+    EngineCatalog, holds_release, release_outside_model_lines, values_applying_to,
+};
 pub use model::{
     overlay_parameter_defaults, valid_pinned_hugging_face_artifact, validate_parameter_values,
     validate_supplied_parameter_values,
@@ -525,8 +527,8 @@ fn configuration_engine_defaults(
                 .configurations
                 .iter()
                 .filter_map(move |configuration| {
-                    let engine = configuration_engine_release(configuration, engines)?;
-                    let defaults = model::engine_default_values(&engine);
+                    let release = engines.resolved_release(configuration)?;
+                    let defaults = release_engine_defaults(release, configuration);
                     Some((
                         (
                             model.model_id.clone(),
@@ -548,6 +550,60 @@ pub(crate) fn configuration_engine_release<'a>(
     engines
         .resolved_release(configuration)
         .map(|release| release_for_configuration(release, configuration))
+}
+
+/// Checks that a model runs another release of its engine line the way catalog loading checks it
+/// against the releases it resolves to: each configuration whose line holds the release is checked
+/// against it, with the profiles naming that configuration and its launch coverage. The sizing
+/// stays the one compiled for the release the configuration resolves to.
+pub(crate) fn validate_release_override(
+    model: &Model,
+    release_id: &str,
+    engines: EngineCatalog<'_>,
+    hardware_classes: &BTreeMap<String, HardwareClass>,
+    sizing: &BTreeMap<SizingKey, CompiledSizing>,
+    engine_validator: &dyn EngineDeclarationValidator,
+) -> Vec<CatalogDiagnostic> {
+    // The overriding release stands in as the line's default for unpinned copies of the
+    // configurations, so every existing check runs on it first.
+    let mut lines = engines.lines.clone();
+    let mut model = model.clone();
+    for configuration in &mut model.configurations {
+        let Some(line) = lines.get_mut(&configuration.engine_line_id) else {
+            continue;
+        };
+        if engine_line::holds_release(line, release_id) {
+            line.default = release_id.to_owned();
+            configuration.pinned_engine_release_id = None;
+        }
+    }
+    let engines = EngineCatalog {
+        releases: engines.releases,
+        lines: &lines,
+    };
+
+    let location = format!("model {:?}", model.model_id);
+    let mut diagnostics =
+        model::validate_model(&model, engines, hardware_classes, engine_validator)
+            .into_iter()
+            .map(|error| CatalogDiagnostic::new(&location, error))
+            .collect::<Vec<_>>();
+    validate_sizing_coverage(
+        &BTreeMap::from([(model.model_id.clone(), model)]),
+        engines,
+        sizing,
+        &mut diagnostics,
+    );
+    diagnostics
+}
+
+/// Returns the engine parameter defaults a configuration takes from a release, narrowed to the
+/// parameters it keeps.
+pub(crate) fn release_engine_defaults(
+    release: &EngineRelease,
+    configuration: &ModelEngineConfiguration,
+) -> ParameterValues {
+    model::engine_default_values(&release_for_configuration(release, configuration))
 }
 
 /// Returns `release` with only the engine parameters `configuration` keeps: its parameter schema

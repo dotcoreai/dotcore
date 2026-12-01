@@ -30,6 +30,13 @@ const VISION_BASE: u64 = 1_700_000;
 const VISION_GROWTH: u64 = 400;
 const VISION_PROJECTOR: &str = "vision-projector";
 const LINEAR_EQUATION: &str = "${base} + ${perToken} * ${total-context}";
+const FITTED_SIZING: &str = r#"        evidence: { level: FITTED }
+        bindingSizing:
+          - bindingId: "sized"
+            parameters: { base: 1, perToken: 1 }
+          - bindingId: "second"
+            parameters: { base: 1, perToken: 1 }
+"#;
 const PER_TOKEN_Q8: u64 = 19_584;
 const KV_CACHE_EQUATION: &str = r#"${base} + if(${options.kv-cache.precision} == \"q8_0\", 0, 1) * ${perToken} * ${total-context} + if(${options.kv-cache.precision} == \"q8_0\", 1, 0) * ${perTokenQ8} * ${total-context}"#;
 const Q8_OFFSET: u64 = 67_000_000;
@@ -1046,7 +1053,100 @@ fn ignores_other_bindings_engine_releases_and_unavailable_points() {
             .iter()
             .map(|skipped| skipped.record_id.as_str())
             .collect::<Vec<_>>(),
-        vec!["unavailable"]
+        vec!["other-engine", "unavailable"]
+    );
+    assert_eq!(
+        report.skipped[0].reason,
+        "engine release \"other-engine\" shares no sizing with \"fixture-engine\" for this configuration"
+    );
+}
+
+#[test]
+fn admits_records_of_a_release_its_line_says_holds_memory_the_same_way() {
+    let records = [
+        ("default", "fixture-engine", 8_192),
+        ("default-large", "fixture-engine", 24_576),
+        ("linked", "fixture-engine-next", 16_384),
+        ("unlinked", "fixture-engine-old", 32_768),
+    ]
+    .into_iter()
+    .map(|(record_id, release_id, context)| {
+        let mut record = record(
+            record_id,
+            record_id,
+            WorkloadResourceObservationKind::Startup,
+            context,
+            BASE + PER_TOKEN * context,
+        );
+        record.inputs.as_mut().expect("inputs").engine_release_id = release_id.to_owned();
+        record
+    })
+    .collect::<Vec<_>>();
+    let fitted = |catalog: &Catalog| {
+        let report = fit(catalog, &estimate_request(), &records).expect("fit");
+        (
+            fitted_record_ids(&report.joint.points)
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>(),
+            report
+                .skipped
+                .iter()
+                .map(|skipped| (skipped.record_id.clone(), skipped.reason.clone()))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let skipped = |record_id: &str, release_id: &str, target: &str| {
+        (
+            record_id.to_owned(),
+            format!(
+                "engine release {release_id:?} shares no sizing with {target:?} for this configuration"
+            ),
+        )
+    };
+
+    let ids = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+
+    let linked = line_catalog("");
+    assert_eq!(
+        fitted(&linked),
+        (
+            ids(&["default", "default-large", "linked"]),
+            vec![skipped("unlinked", "fixture-engine-old", "fixture-engine")]
+        )
+    );
+    // On the candidate, the link reads the other way.
+    let on_candidate = linked
+        .with_engine_release(
+            &dotcore_catalog::CatalogModelId("fixture-model".to_owned()),
+            "fixture-engine-next",
+            crate::model::engine::declaration_validator(),
+        )
+        .expect("the candidate as an override");
+    assert_eq!(
+        fitted(&on_candidate),
+        (
+            ids(&["default", "default-large", "linked"]),
+            vec![skipped(
+                "unlinked",
+                "fixture-engine-old",
+                "fixture-engine-next"
+            )]
+        )
+    );
+
+    let excepted = line_catalog(
+        "\n    except:\n      - { modelId: \"fixture-model\", configurationId: \"local\" }",
+    );
+    assert_eq!(
+        fitted(&excepted),
+        (
+            ids(&["default", "default-large"]),
+            vec![
+                skipped("linked", "fixture-engine-next", "fixture-engine"),
+                skipped("unlinked", "fixture-engine-old", "fixture-engine"),
+            ]
+        )
     );
 }
 
@@ -1564,13 +1664,7 @@ fn catalog(equation: &str, available_when: Option<&str>) -> Catalog {
           equation: "{equation}"{available_when}
 "#
         ),
-        r#"        evidence: { level: FITTED }
-        bindingSizing:
-          - bindingId: "sized"
-            parameters: { base: 1, perToken: 1 }
-          - bindingId: "second"
-            parameters: { base: 1, perToken: 1 }
-"#,
+        FITTED_SIZING,
         &format!("      values:\n{SIZING_ENGINE_CACHE_DEFAULT}"),
     );
     let catalog = Catalog::load_with_policy(
@@ -1579,6 +1673,57 @@ fn catalog(equation: &str, available_when: Option<&str>) -> Catalog {
         crate::model::engine::declaration_validator(),
     )
     .expect("fit fixture catalog");
+    std::fs::remove_dir_all(root).expect("remove fixture catalog");
+    catalog
+}
+
+/// The linear fixture on an engine line whose candidate `fixture-engine-next` holds memory the same
+/// way as the default `fixture-engine`, the same-sizing entry ending with `except`, and which
+/// retires `fixture-engine-old`.
+fn line_catalog(except: &str) -> Catalog {
+    let root = temporary_catalog_root();
+    create_empty_catalog_source(&root);
+    write_sizing_engine(&root);
+    let release = std::fs::read_to_string(root.join("engines/fixture.yaml")).expect("release");
+    std::fs::write(
+        root.join("engines/next.yaml"),
+        release.replace("\"fixture-engine\"", "\"fixture-engine-next\""),
+    )
+    .expect("candidate release");
+    std::fs::write(
+        root.join("engine-lines/fixture-engine.yaml"),
+        format!(
+            r#"engineLineId: "fixture-engine"
+default: "fixture-engine"
+candidate: "fixture-engine-next"
+retired: ["fixture-engine-old"]
+sameSizing:
+  - release: "fixture-engine-next"
+    as: "fixture-engine"{except}
+"#
+        ),
+    )
+    .expect("engine line");
+    write_sizing_model_with(
+        &root,
+        &format!(
+            r#"    sizing:
+      bindingParameters: ["base", "perToken"]
+      estimates:
+        acceleratorMemory:
+          unit: bytes
+          equation: "{LINEAR_EQUATION}"
+"#
+        ),
+        FITTED_SIZING,
+        &format!("      values:\n{SIZING_ENGINE_CACHE_DEFAULT}"),
+    );
+    let catalog = Catalog::load_with_policy(
+        &root,
+        dotcore_catalog::OciArtifactPolicy::Development,
+        crate::model::engine::declaration_validator(),
+    )
+    .expect("engine line fixture catalog");
     std::fs::remove_dir_all(root).expect("remove fixture catalog");
     catalog
 }

@@ -77,7 +77,7 @@ struct WorkloadCommand {
 #[derive(Debug, Subcommand)]
 enum WorkloadAction {
     /// Resolve and launch a workload
-    Launch(LaunchArgs),
+    Launch(Box<LaunchArgs>),
 
     /// Inspect an ownership handle and its runtime namespace
     Inspect(InspectArgs),
@@ -137,6 +137,11 @@ struct LaunchArgs {
     /// Without it the launch is sized by context where the model is sized, and full GPU where not.
     #[arg(long)]
     full_gpu: bool,
+
+    /// Run another release of the model's engine line: its default, candidate or a pinned release.
+    /// Without it the model runs the release it resolves to.
+    #[arg(long)]
+    engine_release_id: Option<String>,
     #[arg(long, default_value = "local-node")]
     node_id: String,
     #[arg(long, action = clap::ArgAction::Append)]
@@ -267,7 +272,7 @@ impl WorkloadCommand {
             ));
         }
         let (operation, result): (&str, Result<()>) = match self.command {
-            Some(WorkloadAction::Launch(args)) => ("launch", launch(paths, args).await),
+            Some(WorkloadAction::Launch(args)) => ("launch", launch(paths, *args).await),
             Some(WorkloadAction::Inspect(args)) => ("inspect", inspect(paths, args).await),
             Some(WorkloadAction::Teardown(args)) => ("teardown", teardown(paths, args).await),
             Some(WorkloadAction::Logs(args)) => ("logs", logs(paths, args).await),
@@ -282,9 +287,15 @@ impl WorkloadCommand {
 }
 
 async fn launch(paths: &RootPathArgs, args: LaunchArgs) -> Result<()> {
-    let facade = connect(paths, &args.common).await?;
-    let handle_path = resolve_handle(paths, &args.common, &args.handle)?;
     let model_id = CatalogModelId(args.model_id);
+    let facade = connect(paths, &args.common).await?;
+    let facade = match &args.engine_release_id {
+        Some(engine_release_id) => facade
+            .with_engine_release(&model_id, engine_release_id)
+            .context("select the workload engine release")?,
+        None => facade,
+    };
+    let handle_path = resolve_handle(paths, &args.common, &args.handle)?;
     let profile_id = args.profile_id;
     let mut configuration = facade
         .local_launch_defaults(&model_id, &profile_id)
@@ -1073,6 +1084,7 @@ mod tests {
         assert_eq!(args.profile_id, "profile-one");
         assert_eq!(args.model_artifact_binding_id, None);
         assert!(!args.full_gpu);
+        assert_eq!(args.engine_release_id, None);
         assert!(args.device.is_empty());
         assert!(args.settings.is_empty());
         assert_eq!(args.handle.handle, None);
@@ -1080,7 +1092,7 @@ mod tests {
     }
 
     #[test]
-    fn the_full_gpu_flag_is_a_launch_option() {
+    fn the_full_gpu_and_engine_release_flags_are_launch_options() {
         let cli = crate::Cli::try_parse_from([
             "dotc",
             "dev",
@@ -1091,6 +1103,8 @@ mod tests {
             "--profile-id",
             "profile-one",
             "--full-gpu",
+            "--engine-release-id",
+            "release-two",
         ])
         .expect("full GPU direct workload launch");
         let Some(crate::Command::Dev(command)) = cli.command else {
@@ -1104,6 +1118,7 @@ mod tests {
         };
 
         assert!(args.full_gpu);
+        assert_eq!(args.engine_release_id.as_deref(), Some("release-two"));
     }
 
     #[test]
