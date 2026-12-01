@@ -1,9 +1,9 @@
 # The CUDA artifact names a Docker image derivation package; the package pins the exact image.
 # NVIDIA host integration testing remains an explicit responsibility.
 # The Metal artifact is the official llama.cpp macOS arm64 release packaged in engines/llama-cpp and
-# exposed by the repository flake as `engines.llama-cpp.native`. The packaged master catalog rewrites
-# `self` to the locked Dotcore revision with precomputed store paths, and fails unless the version
-# equals the engine package version (checked by `checks.dotcore-catalog`).
+# exposed by the repository flake as `engines.llama-cpp-2026-11-26.native`. The packaged master
+# catalog rewrites `self` to the locked Dotcore revision with precomputed store paths, and fails
+# unless the version equals the engine package version (checked by `checks.dotcore-catalog`).
 engineReleaseId: "llama-cpp-2026-11-26"
 engineKind: "ENGINE_KIND_LLAMA_CPP"
 version: "b12774" # v1.1.0
@@ -69,12 +69,12 @@ parameterSchema:
         maximum: "2147483647"
         unit: "MiB"
         memoryPool: "MEMORY_POOL_HOST"
-# The image and its digests are pinned by `engines/llama-cpp/docker-image.nix`.
+# The image and its digests are pinned in `engines/llama-cpp/releases/2026-11-26/`.
 artifacts:
   - artifactId: "cuda13"
     nix:
       flake: "self"
-      package: "engines.llama-cpp.docker"
+      package: "engines.llama-cpp-2026-11-26.docker"
       dockerImage: {}
     # Each selector is one set of target facts this build runs on.
     selectors:
@@ -87,7 +87,7 @@ artifacts:
   - artifactId: "metal"
     nix:
       flake: "self"
-      package: "engines.llama-cpp.native"
+      package: "engines.llama-cpp-2026-11-26.native"
       executable: "llama-server"
     # Each selector is one set of target facts this build runs on.
     selectors:

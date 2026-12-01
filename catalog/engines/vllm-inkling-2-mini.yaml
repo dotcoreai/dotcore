@@ -1,8 +1,8 @@
 # Upstream's official vLLM nightly image (the plain `nightly-<commit>` tag), built before a stable
 # vLLM release carries Inkling support (the pull request merged on 2026-11-21), and pinned per
-# architecture by `engines/vllm/inkling-2-mini/docker-image.nix`. It is a CUDA 13.2.1 build.
+# architecture in `engines/vllm/releases/inkling-2-mini/`. It is a CUDA 13.2.1 build.
 # CHECK(https://github.com/vllm-project/vllm/pull/69028): in a stable vLLM release
-#   -> move Inkling-2-Mini to the stable vLLM engine and delete this release and its image folder.
+#   -> move Inkling-2-Mini to the stable vLLM engine and delete this release and its pin folder.
 engineReleaseId: "vllm-inkling-2-mini"
 engineKind: "ENGINE_KIND_VLLM"
 version: "0.34.1rc1.dev100+gc2cc003c5"
@@ -114,7 +114,7 @@ storageBindings:
       - { name: "VLLM_CACHE_ROOT", relativePath: "vllm" }
       - { name: "TRITON_CACHE_DIR", relativePath: "triton" }
       - { name: "FLASHINFER_WORKSPACE_BASE" }
-# The image and its digests are pinned by `engines/vllm/inkling-2-mini/docker-image.nix`.
+# The image and its digests are pinned in `engines/vllm/releases/inkling-2-mini/`.
 artifacts:
   - artifactId: "linux-amd64-cuda"
     nix:
