@@ -246,7 +246,9 @@ Typed engine adapters, one per engine kind.
   in the catalog.
 - App workloads are running instances of hosted apps.
 - Development tooling may run its own transient workload through the runtime. It creates no product
-  state or serving eligibility, and roots no artifacts.
+  state or serving eligibility, and roots no artifacts. It may run a model on a named release of the
+  configuration's engine line (its default, candidate or a pinned release) instead of the one
+  resolution picks, so a candidate is qualified before it becomes the default.
 
 #### Responsibilities
 

@@ -237,6 +237,10 @@ in the same change that adds, removes or renames a folder it lists.
 - **engine release**: one version of an engine (llama.cpp, vLLM), the parameters it exposes and
   its **context behavior**: how the engine uses total context. An **engine artifact** is one
   runnable build of it.
+- **engine line**: the releases of one engine that configurations run, each with a role: the
+  **default**, at most one **candidate** under evaluation, **pinned** releases kept for the
+  configurations that pin them, and **retired** names kept so old sizing marks still resolve. Its
+  **same-sizing** entries say two releases hold memory the same way.
 - **hardware class**: a kind of execution hardware, nothing model-specific. **Hardware support** is
   a configuration's memory minimums and sizing constants for one class.
 - **use case**: what an operator runs Dotcore for (chat assistant, coding, image generation); a

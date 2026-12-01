@@ -33,7 +33,8 @@
 3. `just image-store` on an x86_64 Linux host: it updates the `linux/amd64` entry of
    `docker-image.stored.json`; commit it.
 4. Set the release id (`ninfer-<short-sha>`) and version in the catalog declaration, and make it the
-   default of the `ninfer` engine line (`catalog/engine-lines/`).
+   candidate of the `ninfer` engine line (`catalog/engine-lines/`); the `bump-engines` skill
+   promotes it. This engine has no pin folders yet, so a release is not kept beside the default.
 
 ## Validate
 

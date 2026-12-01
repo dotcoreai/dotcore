@@ -13,7 +13,8 @@ Code: `backend/catalog/` (declarations, validation, sizing), `catalog/` (the mas
 - Discover catalog models with their compatible profiles, artifacts, capabilities and launch
   requirements.
 - Serve local models through catalog-selected engine profiles, such as llama.cpp, vLLM, ninfer and
-  Strata. You pick a profile, not an engine build.
+  Strata. You pick a profile, not an engine build; only
+  development tooling can name another release of the configuration's engine line.
 - Tell models you can discover or acquire from models you can deploy.
 - Set the same context parameters on every engine: context per request and parallel requests, with
   engine defaults, and a total context that follows them unless you set it. In full GPU the engine
@@ -235,6 +236,10 @@ one model.
   (measured on that class) or validated (checked at its engine release). It may name the engine
   release the sizing was established on: a name of the configuration's engine line, retired names
   included. Marks stay private with the constants.
+- A mark keeps its level on its own release, or on one linked to it by a same-sizing entry that
+  doesn't except the configuration. Otherwise the sizing is carried over: it still estimates, with
+  its level unchanged, and shows it was established elsewhere. A mark that names no release is
+  always carried over.
 - A binding with no mark is not sized. Its configuration still deploys, and it is never recommended
   ([recommendations](recommendations.md)). Sizing is added later as evidence arrives.
 - Sizing produces estimates only. The capacity component turns them into demands and verdicts

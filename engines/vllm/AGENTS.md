@@ -33,6 +33,11 @@
      "Update" steps 1 and 2 do, and audit the adapter and KV block layout as step 4 does.
   3. Set the release's `version` to that vLLM build, with the measured driver floors.
 
+## Release roles
+
+* Each release has a role in the `vllm` engine line (`catalog/engine-lines/vllm.yaml`, which owns the roles): default, candidate (under evaluation, nobody runs it by default), pinned (kept for the configurations that pin it) or retired (a name only, no folder). The `bump-engines` skill says how a release moves between roles.
+* A release in the default, candidate or pinned role has a pin folder; a retired one has none.
+
 ## Update
 
 1. Pick a stable release tag. Use the unsuffixed `v<version>` tag, a CUDA 13 build. Confirm from the
@@ -50,7 +55,7 @@
    holds, and upstream can change block sizes or per-request blocks without a flag change. A
    launch's logged KV capacity in tokens must match what the model's sizing equation predicts.
 5. Declare a new release `vllm-v<major>-<minor>-<patch>` with the new `version`, and make it the
-   default of the `vllm` engine line in `catalog/engine-lines/`.
+   candidate of the `vllm` engine line in `catalog/engine-lines/`; the `bump-engines` skill promotes it.
 
 ## Validate
 

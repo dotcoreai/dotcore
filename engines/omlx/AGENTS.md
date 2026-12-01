@@ -27,6 +27,11 @@
 * Moving the floor means a different upstream build: change the DMG name in `package.nix`, the
   launcher's default minimum, and every doc that names macOS 26.
 
+## Release roles
+
+* Each release has a role in the `omlx` engine line (`catalog/engine-lines/omlx.yaml`, which owns the roles): default, candidate (under evaluation, nobody runs it by default), pinned (kept for the configurations that pin it) or retired (a name only, no folder). The `bump-engines` skill says how a release moves between roles.
+* A release in the default, candidate or pinned role has a pin folder; a retired one has none.
+
 ## Update
 
 * Take upstream's newest stable release that still publishes a `macos26-27` DMG.
@@ -39,15 +44,19 @@
 * Check that the settings keys and server flags the launcher writes still exist in the new
   release, and that `ssd_cache_max_size` must still be positive.
 * Re-measure the memory overshoot: force a low ceiling under full load and compare peak
-  `phys_footprint` to it. The adapter divides its estimate by that constant (1.07 at 0.8.4); update
-  it when the measurement moves. Never run long full-load tests on a personal laptop.
-* Re-check the refusal margin: oMLX refuses a prompt that would cross 95% of the ceiling, so each
-  model's estimate must stay at least 1.126 times its engine memory plus 1.07 times its prompt
-  cache (1.07 / 0.95). Update the catalog sizing when the margin or the overshoot changes.
+  `phys_footprint` to it. The adapter divides its estimate by that constant; the constants are in
+  `backend/core/src/model/engine/omlx/plan.rs`. Never run long full-load tests on a personal laptop.
+* Re-check the refusal margin: oMLX refuses a prompt that would cross a share of its ceiling (an
+  upstream setting to re-check at the pinned release), and each model's estimate must still cover
+  its engine memory and prompt cache under that share and the overshoot.
+* A bump changes neither the adapter's overshoot nor any catalog sizing. A lower overshoot is
+  margin: leave it. A higher one, or a refusal margin that no longer holds, holds the candidate:
+  report the measurements, and a `model-sizing` task updates the overshoot and the sizing before the
+  release is promoted.
 * Re-check the memory guard's refusal forms (HTTP 400 and the in-stream error frame) and the
   adapter's error classification.
 * Releases are immutable: declare the new one in `catalog/engines/omlx.yaml` and make it the
-  default of the `omlx` engine line (`catalog/engine-lines/`).
+  candidate of the `omlx` engine line (`catalog/engine-lines/`); the `bump-engines` skill promotes it.
 
 ## Validate
 
