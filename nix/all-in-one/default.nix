@@ -254,7 +254,7 @@ let
       grep -qF -- "$expected" failure.log || { echo "unexpected failure: $(cat failure.log)" >&2; exit 1; }
     }
     expect_failure apps.missing.docker "the root flake has no package apps.missing.docker"
-    expect_failure engines.llama-cpp.native "package engines.llama-cpp.native provides \`executable\`, but the artifact declares \`dockerImage\`"
+    expect_failure engines.llama-cpp-2026-11-26.native "package engines.llama-cpp-2026-11-26.native provides \`executable\`, but the artifact declares \`dockerImage\`"
     jq '.["apps.n8n.docker"].systems["x86_64-linux"].mainProgram = "docker-image-other"' \
       ${masterCatalog.catalogArtifactsJson} > renamed-loader.json
     expect_failure apps.n8n.docker "runs docker-image-other (meta.mainProgram), but nodes run the loader its store entry names, docker-image-n8n" renamed-loader.json

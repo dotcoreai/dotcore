@@ -10,7 +10,7 @@ holds the build code. These rules cover what agents get wrong.
   master catalog build).
 - `backend.nix`, `frontend.nix`: each component's build; keep component code out of `all-in-one/`.
 - `ingress.nix`: the Caddy web server, shared by the package and the development stack.
-- `engines.nix`: builds each `engines/<name>/package.nix` on the systems its `meta.platforms`
+- `engines.nix`: builds each engine release's native package on the systems its `meta.platforms`
   lists, with the root nixpkgs. Engines are flake packages, not separate flakes.
 - `docker-images/`: the Docker image library that builds each folder's `docker-image.nix`.
 
@@ -41,10 +41,11 @@ holds the build code. These rules cover what agents get wrong.
 
 - Each image folder owns its recipes and its `AGENTS.md`. Use the `add-app` skill to add an image;
   [Images](../docs/development/images.md) explains loads, locks, store records and troubleshooting.
-- A variant of an image nests under that image's folder, as in `engines/<engine>/<variant>/`. Its
-  image name and `engineImages` key join the path segments under the area (`<engine>-<variant>`).
-  Register its Just module in the area's `Justfile`, not in the parent image's: a module nested in
-  another that imports the same image recipes resolves the parent's package.
+- An engine with releases keeps its build files (`package.nix`, `docker-image.nix`) in its folder,
+  each a function of one release's pin folder, `engines/<engine>/releases/<key>/`, which holds only
+  pins. `flake.nix` lists the pin folders: each release builds as `engines.<engine>-<key>`, also its
+  image name, with every kind its engine folder builds. Its Just module imports
+  `docker-images/releases.just`, whose recipes take the key.
 - Load, build and store catalog images only through their packages; recipes never run
   `docker build` or `docker pull`.
 - Change a registry lock only with that folder's `image-lock` recipe, never by hand.

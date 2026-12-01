@@ -1,4 +1,4 @@
-import '../../nix/docker-images/registry.just'
+import '../../nix/docker-images/releases.just'
 
 # List vLLM engine recipes.
 help:

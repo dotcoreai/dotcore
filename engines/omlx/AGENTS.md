@@ -2,6 +2,8 @@
 
 ## How it is built
 
+* Each release is a pin folder, `releases/<key>/`, named after its catalog release (`omlx-<key>`)
+  and built as `engines.omlx-<key>.native`. Its `package.lock.json` holds the version and DMG hash.
 * [`package.nix`](package.nix) installs upstream's macOS 26-27 release app unmodified; rewriting its
   Mach-O files would break their signatures. It is unpacked with `7zz`, since `undmg` can't read
   the image.
@@ -28,8 +30,8 @@
 ## Update
 
 * Take upstream's newest stable release that still publishes a `macos26-27` DMG.
-* Set `version` and the DMG `hash` in `package.nix`; the version must equal the catalog release's
-  version (the catalog check fails otherwise).
+* Add a release folder keyed like the release id (`0-8-4`) with the new `version` and DMG `hash`;
+  the version must equal the catalog release's version (the catalog check fails otherwise).
 * Rerun the phase checks on a Mac with the new build, under a cleared environment from an empty
   directory like Dotcore's launcher: the server starts and `/health` turns healthy, a chat request
   streams, a too-long prompt returns `context_length_exceeded`, and no file is written outside
@@ -49,6 +51,6 @@
 
 ## Validate
 
-* `just smoke` on a Mac checks the package version, the launcher's generated settings and its
+* `just smoke <key>` on a Mac checks the package version, the launcher's generated settings and its
   macOS refusal. It loads no model.
 * The backend's `test-apple` recipe on a Mac, in the root "Platform scope".

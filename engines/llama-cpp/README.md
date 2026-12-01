@@ -6,6 +6,7 @@ Macs.
 ## Good to know
 
 * On a Mac, models run directly on the GPU, outside Docker.
-* The Linux and Mac versions are updated separately, so they can differ.
+* Some models stay on an older release, such as Clef Flash on v1.0.0: newer releases need far more
+  memory for it at its usual contexts.
 
 Maintaining it: [`AGENTS.md`](AGENTS.md).

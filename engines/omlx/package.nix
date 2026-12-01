@@ -1,3 +1,8 @@
+# One oMLX release, from the version and DMG hash in the release's pin folder. Packages the upstream
+# macOS 26-27 release app untouched: rewriting its Mach-O files would invalidate their arm64
+# signatures, so the fixup phase is disabled. The package launcher runs with the bundle's own
+# Python.
+release:
 {
   lib,
   stdenvNoCC,
@@ -5,16 +10,16 @@
   _7zz,
 }:
 
-# Packages the upstream macOS 26-27 release app untouched: rewriting its Mach-O files would
-# invalidate their arm64 signatures, so the fixup phase is disabled. The package launcher runs with
-# the bundle's own Python.
+let
+  pin = lib.importJSON (release + "/package.lock.json");
+in
 stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "omlx";
-  version = "0.8.4";
+  inherit (pin) version;
 
   src = fetchurl {
     url = "https://github.com/jundot/omlx/releases/download/v${finalAttrs.version}/oMLX-${finalAttrs.version}-macos26-27.dmg";
-    hash = "sha256-RFw9QrGsXb3R2PHq3KCtTjXd7YRgJrPKPYU33Xzgigs=";
+    inherit (pin) hash;
   };
 
   nativeBuildInputs = [ _7zz ];

@@ -49,21 +49,15 @@
         };
         ingress = import ./nix/ingress.nix { inherit pkgs; };
 
-        # Engine and app builds by folder: native packages and Docker image derivations. They are
-        # exposed as `legacyPackages.<system>.<area>.<name>.<kind>`, the attribute path catalog Nix
-        # artifacts name as their package.
-        engineNatives = {
-          llama-cpp = ./engines/llama-cpp/package.nix;
-          llama-cpp-v1-0 = ./engines/llama-cpp/v1-0/package.nix;
-          omlx = ./engines/omlx/package.nix;
-        };
-        engineImages = {
-          llama-cpp = ./engines/llama-cpp/docker-image.nix;
-          llama-cpp-v1-0 = ./engines/llama-cpp/v1-0/docker-image.nix;
+        # Engine and app builds: native packages and Docker image derivations. They are exposed as
+        # `legacyPackages.<system>.<area>.<name>.<kind>`, the attribute path catalog Nix artifacts
+        # name as their package.
+        engineNatives = engineReleases "package.nix";
+        engineImages = engineReleases "docker-image.nix" // {
+          # TODO: give Strata and ninfer pin folders. Their stored images' store names embed the
+          # image name, so renaming them needs a new store build on each platform.
           ninfer = ./engines/ninfer/docker-image.nix;
           strata = ./engines/strata/docker-image.nix;
-          vllm = ./engines/vllm/docker-image.nix;
-          vllm-inkling-2-mini = ./engines/vllm/inkling-2-mini/docker-image.nix;
         };
         appImages = {
           comfyui = ./apps/comfyui/docker-image.nix;
@@ -71,6 +65,33 @@
           n8n = ./apps/n8n/docker-image.nix;
           open-webui = ./apps/open-webui/docker-image.nix;
         };
+
+        # Engine releases built by one of an engine folder's build files, keyed `<engine>-<key>`.
+        # Each release is a pin folder, `engines/<engine>/releases/<key>/`, holding only the pins
+        # that the build file, a function of that folder, reads. Every release gets every kind its
+        # engine folder builds, so a release keeps its package path whatever its role in its line.
+        engineReleases =
+          buildFile:
+          let
+            folders =
+              path: lib.attrNames (lib.filterAttrs (_: type: type == "directory") (builtins.readDir path));
+            releases =
+              engine:
+              let
+                folder = ./engines + "/${engine}";
+              in
+              lib.optionals
+                (builtins.pathExists (folder + "/releases") && builtins.pathExists (folder + "/${buildFile}"))
+                (
+                  map (
+                    key:
+                    lib.nameValuePair "${engine}-${key}" (
+                      import (folder + "/${buildFile}") (folder + "/releases/${key}")
+                    )
+                  ) (folders (folder + "/releases"))
+                );
+          in
+          lib.listToAttrs (lib.concatMap releases (folders ./engines));
 
         engines = import ./nix/engines.nix {
           inherit nixpkgs system;
