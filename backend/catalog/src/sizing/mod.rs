@@ -7,8 +7,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dotcore_proto::dotcore::catalog::v1::{
-    EngineParameterSchema, ModelEngineConfiguration, ModelOptionParameterValue, ModelOptionValues,
-    ParameterValues, model_option_parameter_definition::ParameterType as OptionParameterType,
+    EngineLine, EngineParameterSchema, ModelEngineConfiguration, ModelOptionParameterValue,
+    ModelOptionValues, ParameterValues,
+    model_option_parameter_definition::ParameterType as OptionParameterType,
     model_option_parameter_value::Value as OptionParameterValue,
     parameter_definition::ParameterType, parameter_value::Value as ParameterValueKind,
 };
@@ -16,8 +17,12 @@ use serde::Deserialize;
 
 mod expression;
 mod layers;
+mod status;
 
+pub use layers::SizingLevel;
 pub(super) use layers::{CatalogSizingSource, ConfigurationSizingSource, SupportSizingSource};
+pub use status::SizingStatus;
+pub(super) use status::shares_sizing;
 
 /// Canonical estimate naming a binding's total accelerator memory footprint.
 pub const ACCELERATOR_MEMORY_RESOURCE: &str = "acceleratorMemory";
@@ -31,10 +36,11 @@ const MAX_ESTIMATES: usize = 32;
 const MAX_NAME_BYTES: usize = 63;
 const OPTION_SYMBOL_PREFIX: &str = "options";
 
-/// Flat sizing of one hardware class and binding: every constant merged from its layers, the
-/// names of the binding constants, derived parameters and estimates.
+/// Flat sizing of one hardware class and binding: the evidence mark that covers it, every constant
+/// merged from its layers, the names of the binding constants, derived parameters and estimates.
 #[derive(Clone, Debug)]
 pub(super) struct SizingSource {
+    evidence: layers::SizingEvidence,
     parameters: BTreeMap<String, u64>,
     binding_parameters: BTreeSet<String>,
     derived_parameters: BTreeMap<String, String>,
@@ -66,6 +72,7 @@ pub(super) struct SizingKey {
 
 #[derive(Clone, Debug)]
 pub(super) struct CompiledSizing {
+    evidence: layers::SizingEvidence,
     parameters: BTreeMap<String, u64>,
     binding_parameters: BTreeSet<String>,
     derived_parameters: Vec<CompiledDerivedParameter>,
@@ -73,6 +80,24 @@ pub(super) struct CompiledSizing {
 }
 
 impl CompiledSizing {
+    /// How well this sizing is established for a configuration of `line` that runs
+    /// `engine_release_id`.
+    pub(super) fn status(
+        &self,
+        line: &EngineLine,
+        model_id: &str,
+        configuration_id: &str,
+        engine_release_id: &str,
+    ) -> SizingStatus {
+        status::sizing_status(
+            &self.evidence,
+            line,
+            model_id,
+            configuration_id,
+            engine_release_id,
+        )
+    }
+
     /// Evaluates derivations for the engine parameters absent from the supplied values, in
     /// parameter id order. Supplied values always take precedence over a derivation.
     pub(super) fn derive(
@@ -364,6 +389,7 @@ pub(super) fn compile(
     validate_memory_parameters(schema, &estimates)?;
 
     Ok(CompiledSizing {
+        evidence: source.evidence.clone(),
         parameters: source.parameters.clone(),
         binding_parameters: source.binding_parameters.clone(),
         derived_parameters,
@@ -956,7 +982,10 @@ mod tests {
         parameter_definition::ParameterType, parameter_value::Value as ParameterValueKind,
     };
 
-    use super::{EstimateSource, ScalarResourceEstimate, SizingSource, compile};
+    use super::{
+        EstimateSource, ScalarResourceEstimate, SizingLevel, SizingSource, compile,
+        layers::SizingEvidence,
+    };
 
     fn schema() -> EngineParameterSchema {
         EngineParameterSchema {
@@ -1025,6 +1054,7 @@ mod tests {
 
     fn source(equation: &str, available_when: Option<&str>) -> SizingSource {
         SizingSource {
+            evidence: SizingEvidence::new(SizingLevel::Fitted, None),
             parameters: BTreeMap::from([
                 ("baseVramBytes".to_owned(), 100),
                 ("vramBytesPerContextToken".to_owned(), 3),

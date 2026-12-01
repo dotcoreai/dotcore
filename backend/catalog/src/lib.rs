@@ -42,7 +42,7 @@ pub use selector::{SelectorRelation, selector_relation};
 pub use sensitive_names::{is_sensitive_name, may_carry_secret};
 pub use sizing::{
     ACCELERATOR_MEMORY_RESOURCE, HOST_MEMORY_RESOURCE, ScalarResourceEstimate, SizingError,
-    SizingFitModel,
+    SizingFitModel, SizingLevel, SizingStatus,
 };
 use sizing::{CompiledSizing, SizingKey};
 use source::{CatalogSourceRecords, CatalogSourceRole, load_catalog_source};
@@ -356,6 +356,55 @@ impl Catalog {
         self.sizing.contains_key(&key)
     }
 
+    /// How well a configuration's binding is sized on one hardware class when it runs an engine
+    /// release: the release it resolves to, or the one an override names.
+    pub fn sizing_status(
+        &self,
+        model_id: &str,
+        configuration_id: &str,
+        hardware_class_id: &str,
+        binding_id: &str,
+        engine_release_id: &str,
+    ) -> SizingStatus {
+        let key = SizingKey {
+            model_id: model_id.to_owned(),
+            configuration_id: configuration_id.to_owned(),
+            hardware_class_id: hardware_class_id.to_owned(),
+            binding_id: binding_id.to_owned(),
+        };
+        let Some(sizing) = self.sizing.get(&key) else {
+            return SizingStatus::NotSized;
+        };
+        // Sizing compiles only for a configuration whose engine line the catalog holds.
+        let Some(line) = self.configuration_line(model_id, configuration_id) else {
+            return SizingStatus::NotSized;
+        };
+        sizing.status(line, model_id, configuration_id, engine_release_id)
+    }
+
+    /// Whether two engine releases hold memory the same way for a configuration: they are the same
+    /// release, or its engine line links them by same-sizing entries that don't except it.
+    pub fn shares_sizing(
+        &self,
+        model_id: &str,
+        configuration_id: &str,
+        engine_release_id: &str,
+        other_engine_release_id: &str,
+    ) -> bool {
+        engine_release_id == other_engine_release_id
+            || self
+                .configuration_line(model_id, configuration_id)
+                .is_some_and(|line| {
+                    sizing::shares_sizing(
+                        line,
+                        model_id,
+                        configuration_id,
+                        engine_release_id,
+                        other_engine_release_id,
+                    )
+                })
+    }
+
     /// Evaluates private sizing from a concrete local selection on one hardware class and its
     /// normalized values.
     #[allow(clippy::too_many_arguments)]
@@ -577,6 +626,17 @@ impl Catalog {
             .iter()
             .find(|value| value.profile_id == profile_id)?;
         Some((model, profile))
+    }
+
+    /// The engine line a model configuration names, when the catalog holds both.
+    fn configuration_line(&self, model_id: &str, configuration_id: &str) -> Option<&EngineLine> {
+        let configuration = self
+            .models
+            .get(model_id)?
+            .configurations
+            .iter()
+            .find(|configuration| configuration.configuration_id == configuration_id)?;
+        self.engine_catalog().line(configuration)
     }
 
     /// The catalog's engine releases with the lines that give each its role.
@@ -1024,7 +1084,7 @@ mod tests {
 
     use super::{
         Catalog, CatalogBuilder, CatalogDiagnostics, CatalogError, CatalogModelId,
-        EngineDeclarationValidator, OciArtifactPolicy,
+        EngineDeclarationValidator, OciArtifactPolicy, SizingLevel, SizingStatus,
         test_support::{
             FITTED_BINDING_SIZING, SIZING_ENGINE_CACHE_DEFAULT, UNPARAMETERIZED_BINDING_SIZING,
             create_empty_catalog_source, sizing_not_linear_in_total_context,
@@ -1615,7 +1675,28 @@ mod tests {
             );
 
             match expected {
-                None => assert!(loaded.is_ok(), "{release}: {:?}", loaded.err()),
+                None => {
+                    let catalog = loaded.expect(release);
+                    let status = |hardware_class_id: &str| {
+                        catalog.sizing_status(
+                            "fixture-model",
+                            "local",
+                            hardware_class_id,
+                            "sized",
+                            "fixture-engine",
+                        )
+                    };
+                    let expected_status = if release == "fixture-engine" {
+                        SizingStatus::Sized(SizingLevel::Rough)
+                    } else {
+                        SizingStatus::CarriedOver {
+                            level: SizingLevel::Rough,
+                            established_on: Some(release.to_owned()),
+                        }
+                    };
+                    assert_eq!(status("nvidia"), expected_status, "{release}");
+                    assert_eq!(status("apple"), SizingStatus::NotSized, "{release}");
+                }
                 Some(expected) => assert_eq!(
                     loaded.expect_err(release).to_string(),
                     format!("Catalog diagnostics: {expected}"),

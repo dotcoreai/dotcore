@@ -63,14 +63,15 @@ impl CatalogSizingSource {
             let context = self.class_context(hardware_class_id);
             let class_errors = errors.len();
             let binding_sizing = support.binding_sizing_by_id(&context, binding_ids, &mut errors);
+            // Each covered binding with its mark: its own, else its class's.
             let covered = binding_ids
                 .iter()
-                .copied()
-                .filter(|binding_id| {
-                    support.evidence.is_some()
-                        || binding_sizing
-                            .get(binding_id)
-                            .is_some_and(|binding| binding.evidence.is_some())
+                .filter_map(|binding_id| {
+                    binding_sizing
+                        .get(binding_id)
+                        .and_then(|binding| binding.evidence.as_ref())
+                        .or(support.evidence.as_ref())
+                        .map(|evidence| (*binding_id, evidence))
                 })
                 .collect::<Vec<_>>();
             if covered.is_empty() {
@@ -86,14 +87,17 @@ impl CatalogSizingSource {
                 continue;
             }
             for binding_id in binding_sizing.keys() {
-                if !covered.contains(binding_id) {
+                if !covered
+                    .iter()
+                    .any(|(covered_id, _)| covered_id == binding_id)
+                {
                     errors.push(anyhow::anyhow!(
                         "{context} binding {binding_id:?} sets sizing constants that no evidence mark covers"
                     ));
                 }
             }
             declaration.check_class_constants(&context, &support.parameters, &mut errors);
-            for binding_id in covered {
+            for (binding_id, evidence) in covered {
                 let Some(binding) = binding_sizing.get(binding_id) else {
                     errors.push(anyhow::anyhow!(
                         "{context} has no sizing for binding {binding_id:?}"
@@ -110,7 +114,11 @@ impl CatalogSizingSource {
                     flattened.push(FlatSizing {
                         hardware_class_id: hardware_class_id.clone(),
                         binding_id: binding_id.to_owned(),
-                        source: declaration.merged(&support.parameters, &binding.parameters),
+                        source: declaration.merged(
+                            evidence,
+                            &support.parameters,
+                            &binding.parameters,
+                        ),
                     });
                 }
             }
@@ -249,6 +257,7 @@ impl ConfigurationSizingSource {
 
     fn merged(
         &self,
+        evidence: &SizingEvidence,
         class_values: &BTreeMap<String, u64>,
         binding_values: &BTreeMap<String, u64>,
     ) -> SizingSource {
@@ -256,6 +265,7 @@ impl ConfigurationSizingSource {
         parameters.extend(class_values.clone());
         parameters.extend(binding_values.clone());
         SizingSource {
+            evidence: evidence.clone(),
             parameters,
             binding_parameters: self.binding_parameters.iter().cloned().collect(),
             derived_parameters: self.derived_parameters.clone(),
@@ -318,31 +328,39 @@ struct BindingSizingSource {
     parameters: BTreeMap<String, u64>,
 }
 
-/// A sizing evidence mark: how well a class's or binding's sizing is established, and on which
-/// engine release. Dotcore reads only the release and whether a mark exists; the level and the
-/// reference are for sizing work.
+/// A sizing evidence mark: how well a class's or binding's sizing is established, and the engine
+/// release it was established on, when known. Dotcore derives the sizing status from the level and
+/// the release; the reference points sizing work at the measurements behind the mark.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct SizingEvidence {
-    #[expect(
-        dead_code,
-        reason = "sizing work reads the level from the catalog source"
-    )]
-    level: SizingLevel,
+    pub(crate) level: SizingLevel,
     #[serde(default)]
     pub(crate) engine_release_id: Option<String>,
     #[expect(
         dead_code,
-        reason = "sizing work reads the reference from the catalog source"
+        reason = "only people doing sizing work read the reference, in the catalog source"
     )]
     #[serde(default)]
     reference: Option<String>,
 }
 
-/// How well a sizing is established, from the least to the most: rough, fitted, validated.
-#[derive(Clone, Copy, Debug, Deserialize)]
+impl SizingEvidence {
+    #[cfg(test)]
+    pub(crate) fn new(level: SizingLevel, engine_release_id: Option<&str>) -> Self {
+        Self {
+            level,
+            engine_release_id: engine_release_id.map(str::to_owned),
+            reference: None,
+        }
+    }
+}
+
+/// How well a sizing is established, from the least to the most: rough (copied, derived or
+/// unclear), fitted (measured on its hardware class) or validated (checked on its engine release).
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-enum SizingLevel {
+pub enum SizingLevel {
     Rough,
     Fitted,
     Validated,
@@ -352,7 +370,10 @@ enum SizingLevel {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use super::{CatalogSizingSource, ConfigurationSizingSource, SupportSizingSource};
+    use super::{
+        CatalogSizingSource, ConfigurationSizingSource, SizingEvidence, SizingLevel,
+        SupportSizingSource,
+    };
 
     #[test]
     fn layers_merge_into_one_flat_sizing_per_class_and_binding() {
@@ -536,7 +557,7 @@ mod tests {
     }
 
     #[test]
-    fn a_class_or_binding_is_sized_only_where_an_evidence_mark_covers_it() {
+    fn a_class_or_binding_is_sized_only_where_an_evidence_mark_covers_it_and_a_binding_mark_wins() {
         let source = sizing_source(
             declaration(&["offset"], &["base"], &[]),
             vec![
@@ -552,22 +573,40 @@ mod tests {
                     marked_bindings(&[("offset", 2)], &[("a", &[("base", 30)])], &["a"]),
                 ),
                 ("not-sized", marked_bindings(&[], &[], &[])),
+                ("both-marked", {
+                    let mut support = support(
+                        &[("offset", 3)],
+                        &[("a", &[("base", 40)]), ("b", &[("base", 50)])],
+                    );
+                    support.binding_sizing[0].evidence =
+                        Some(SizingEvidence::new(SizingLevel::Validated, Some("release")));
+                    support
+                }),
             ],
         );
 
         let (flattened, errors) = source.flatten(&["a", "b"], |_| true);
 
         assert!(errors.is_empty(), "{errors:?}");
-        let keys = flattened
+        let marks = flattened
             .iter()
-            .map(|flat| (flat.hardware_class_id.as_str(), flat.binding_id.as_str()))
+            .map(|flat| {
+                (
+                    flat.hardware_class_id.as_str(),
+                    flat.binding_id.as_str(),
+                    flat.source.evidence.level,
+                    flat.source.evidence.engine_release_id.as_deref(),
+                )
+            })
             .collect::<Vec<_>>();
         assert_eq!(
-            keys,
+            marks,
             [
-                ("class-marked", "a"),
-                ("class-marked", "b"),
-                ("binding-marked", "a"),
+                ("class-marked", "a", SizingLevel::Fitted, None),
+                ("class-marked", "b", SizingLevel::Fitted, None),
+                ("binding-marked", "a", SizingLevel::Rough, None),
+                ("both-marked", "a", SizingLevel::Validated, Some("release")),
+                ("both-marked", "b", SizingLevel::Fitted, None),
             ]
         );
     }
