@@ -18,6 +18,7 @@ import {
   projectModelDeploymentStatus,
 } from "@/domain/model-projection";
 import { placementLabel } from "@/domain/placement";
+import type { DeploymentRuleSummary } from "@/domain/scheduling-rules";
 import {
   PanelMention,
   type RouteMention,
@@ -45,6 +46,11 @@ import {
 import { type ConfiguredExecutionTarget, type Machine } from "@/gen/dotcore/site/v1/service_pb";
 import { formatBytes, formatCompactCount, formatRelativeTime } from "@/lib/format";
 
+/** A scheduling rule the deployment inspector mentions, with the link to its panel. */
+export interface RuleMention extends DeploymentRuleSummary {
+  href: string;
+}
+
 /**
  * The model deployment inspector root. It answers whether the deployment is healthy, how it is
  * configured, what it is and what it uses, then how it serves requests, as a stack of titled
@@ -59,6 +65,7 @@ export function DeploymentOverview({
   logOpenerRef,
   memory,
   requests,
+  schedulingRules,
   onOpenConfiguration,
   onOpenLogs,
   placementMachine,
@@ -73,6 +80,8 @@ export function DeploymentOverview({
   logOpenerRef?: RefObject<HTMLButtonElement | null>;
   memory?: ReactNode;
   requests?: ReactNode;
+  /** The rules targeting the deployment; the section is hidden without any. */
+  schedulingRules?: readonly RuleMention[];
   onOpenConfiguration?: () => void;
   onOpenLogs?: () => void;
   placementMachine?: Machine;
@@ -226,8 +235,39 @@ export function DeploymentOverview({
         </DetailList>
         {memory}
       </section>
+      {schedulingRules?.length ? <SchedulingSection rules={schedulingRules} /> : null}
       {requests}
     </>
+  );
+}
+
+/** The rules targeting the deployment, read-only: what each does and the next event. */
+function SchedulingSection({ rules }: { rules: readonly RuleMention[] }) {
+  return (
+    <section aria-labelledby="deployment-scheduling-heading">
+      <InspectorSectionHeader headingId="deployment-scheduling-heading" title="Scheduling" />
+      {rules.map((rule) => (
+        <DetailList key={rule.ruleId}>
+          <Detail
+            label="Rule"
+            value={
+              <PanelMention colorKey={rule.ruleId} href={rule.href}>
+                {rule.name}
+              </PanelMention>
+            }
+          />
+          <Detail
+            label="Behavior"
+            value={rule.behavior.map((line) => (
+              <span className="block" key={line}>
+                {line}
+              </span>
+            ))}
+          />
+          {rule.next ? <Detail label="Next" value={rule.next} /> : null}
+        </DetailList>
+      ))}
+    </section>
   );
 }
 

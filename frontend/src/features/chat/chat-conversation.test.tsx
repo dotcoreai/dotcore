@@ -100,3 +100,37 @@ function metricItems(container: HTMLElement) {
     [...footer.children].map((item) => item.textContent),
   );
 }
+
+describe("ChatConversation waking hint", () => {
+  const pending: ChatTurn[] = [
+    { id: 1, role: "user", content: "hello" },
+    { id: 2, role: "assistant", content: "" },
+  ];
+
+  it("says the model is waking until the first token replaces it", () => {
+    const { rerender } = render(<ChatConversation messages={pending} streaming waking />);
+
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Waking the model. The first reply can take a while.",
+    );
+
+    rerender(
+      <ChatConversation
+        messages={[pending[0], { id: 2, role: "assistant", content: "Hi" }]}
+        streaming
+        waking
+      />,
+    );
+
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.getByText("Hi")).toBeVisible();
+  });
+
+  it("shows no hint for a route that is not waking, or once streaming ends", () => {
+    const { rerender } = render(<ChatConversation messages={pending} streaming />);
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+    rerender(<ChatConversation messages={pending} streaming={false} waking />);
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+});

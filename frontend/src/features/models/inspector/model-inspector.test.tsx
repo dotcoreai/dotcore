@@ -609,6 +609,40 @@ describe("model inspectors", () => {
     },
   );
 
+  it("places the Scheduling section after Deployment and before Requests", () => {
+    render(
+      <DeploymentModelInspector
+        deployment={readyDeployment}
+        memory={<p>Memory rows</p>}
+        onOpenChange={vi.fn()}
+        onUnload={vi.fn()}
+        open
+        openerRef={createRef<HTMLElement>()}
+        pending={false}
+        requests={
+          <section aria-labelledby="requests-heading">
+            <h2 id="requests-heading">Requests</h2>
+          </section>
+        }
+        schedulingRules={[
+          {
+            behavior: ["Pauses after 30 minutes idle", "Wakes on request"],
+            href: "/models/scheduling?panel=scheduling%2Frule%3Arule-1",
+            name: "Night saver",
+            ruleId: "rule-1",
+          },
+        ]}
+      />,
+    );
+
+    const panel = screen.getByRole("complementary", { name: "Test Model" });
+    expect(
+      within(panel)
+        .getAllByRole("region")
+        .map((section) => within(section).getByRole("heading", { level: 2 }).textContent),
+    ).toEqual(["Status", "Configuration", "Parameters", "Deployment", "Scheduling", "Requests"]);
+  });
+
   it("reports an absent execution target as unavailable and an empty route list in words", () => {
     render(
       <DeploymentModelInspector

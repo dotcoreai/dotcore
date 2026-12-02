@@ -14,10 +14,12 @@ import {
   projectModelDeploymentStatus,
 } from "@/domain/model-projection";
 import { placementMachine, placementMachineName } from "@/domain/placement";
+import { deploymentScheduleSummary } from "@/domain/scheduling-rules";
 import { upstreamLocalityLabel } from "@/domain/upstream-presentation";
 import type { InferenceRowValues } from "@/features/metrics/inference/use-inference-metrics";
 import { modelInspectorPanelId } from "@/features/models/inspector/model-inspector-panel";
 import type { ModelDeployment } from "@/gen/dotcore/model/v1/deployment_pb";
+import type { SchedulingRuleView } from "@/gen/dotcore/scheduling/v1/rules_pb";
 import type { Machine } from "@/gen/dotcore/site/v1/service_pb";
 import { formatBytes } from "@/lib/format";
 import type { StatusProjection } from "@/lib/status-projection";
@@ -26,6 +28,7 @@ import type { StatusProjection } from "@/lib/status-projection";
 export type ModelDeploymentColumnId =
   | "deployment"
   | "status"
+  | "scheduling"
   | "machine"
   | "requests"
   | "vram"
@@ -48,6 +51,8 @@ export interface ModelDeploymentRow {
   machineId?: string;
   /** The machine's name, or "Upstream" for an upstream deployment. */
   machineName?: string;
+  /** What scheduling does to the deployment: its next event or its rules' names. */
+  scheduling?: string;
   status: StatusProjection;
   /** Traffic over the page range; absent until the metrics are first read. */
   traffic?: InferenceRowValues;
@@ -58,6 +63,8 @@ export interface ModelDeploymentRow {
 /** What the models table combines with each deployment. */
 export interface ModelDeploymentRowSources {
   machines: readonly Machine[] | undefined;
+  /** The site's scheduling rules; absent until they are read. */
+  schedulingRules?: readonly SchedulingRuleView[];
   trafficOf: (deploymentId: string) => InferenceRowValues | undefined;
 }
 
@@ -85,6 +92,13 @@ export const modelDeploymentTableDefinition: DataTableDefinition<
       key: "status",
       label: "Status",
       sort: { kind: "text", value: (row) => row.status.label },
+    },
+    {
+      defaultVisible: true,
+      id: "scheduling",
+      key: "scheduling",
+      label: "Scheduling",
+      sort: { kind: "text", value: (row) => row.scheduling },
     },
     {
       defaultVisible: true,
@@ -175,6 +189,7 @@ export const modelDeploymentTableUi: DataTableUiDefinition<
       cell: ({ row }) => figure(row.traffic && formatChartValue("requests", row.traffic.requests)),
       showFrom: "34rem",
     },
+    scheduling: { cell: ({ row }) => schedulingCell(row), showFrom: "46rem" },
     status: { cell: ({ row }) => <StatusBadge status={row.status} /> },
     tokenGeneration: {
       cell: ({ row }) => figure(optional("tokensPerSecond", row.traffic?.tokenGeneration)),
@@ -199,7 +214,7 @@ export const modelDeploymentTableUi: DataTableUiDefinition<
 /** The table rows of the listed model deployments. */
 export function modelDeploymentRows(
   deployments: readonly ModelDeployment[],
-  { machines, trafficOf }: ModelDeploymentRowSources,
+  { machines, schedulingRules = [], trafficOf }: ModelDeploymentRowSources,
 ): ModelDeploymentRow[] {
   const names = new Map<string, number>();
   for (const deployment of deployments) {
@@ -210,6 +225,7 @@ export function modelDeploymentRows(
   return deployments.map((deployment) => {
     const displayName = modelDeploymentPresentationName(deployment);
     const upstream = deployment.snapshot?.source.case === "upstream";
+    const schedule = deploymentScheduleSummary(schedulingRules, deployment.modelDeploymentId);
     const siteNodeId = upstream ? undefined : deploymentSiteNodeId(deployment);
 
     return {
@@ -226,7 +242,10 @@ export function modelDeploymentRows(
         : siteNodeId
           ? placementMachineName(siteNodeId, placementMachine(machines, siteNodeId))
           : undefined,
-      status: projectModelDeploymentStatus(deployment),
+      scheduling: schedule.text,
+      status: schedule.waking
+        ? { label: schedule.waking, inProgress: true, tone: "info" }
+        : projectModelDeploymentStatus(deployment),
       traffic: trafficOf(deployment.modelDeploymentId),
       vramBytes: deploymentVramBytes(deployment),
     };
@@ -273,6 +292,10 @@ function machineCell(row: ModelDeploymentRow) {
       {row.machineName}
     </span>
   );
+}
+
+function schedulingCell(row: ModelDeploymentRow) {
+  return row.scheduling ? <span>{row.scheduling}</span> : dash;
 }
 
 function optional(unit: "seconds" | "tokensPerSecond", value: number | null | undefined) {

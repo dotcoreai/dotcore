@@ -1,4 +1,5 @@
-import { create } from "@bufbuild/protobuf";
+import { create, type MessageInitShape } from "@bufbuild/protobuf";
+import { TimestampSchema } from "@bufbuild/protobuf/wkt";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -40,7 +41,11 @@ import {
   ModelDeploymentStatus,
   ModelDeploymentStep,
 } from "@/gen/dotcore/model/v1/state_pb";
-import { SchedulingRuleViewSchema } from "@/gen/dotcore/scheduling/v1/rules_pb";
+import {
+  SchedulingRuleMemberStatusSchema,
+  type SchedulingRuleView,
+  SchedulingRuleViewSchema,
+} from "@/gen/dotcore/scheduling/v1/rules_pb";
 import { productionTiming, setTiming } from "@/lib/timing";
 import { expectHeadingOutline } from "@/test/heading-outline";
 import { chooseMoreAction } from "@/test/inspector-actions";
@@ -201,13 +206,20 @@ describe("ModelsPage table", () => {
     const table = await screen.findByRole("table", { name: "Running models" });
     await waitFor(() =>
       expect(rowTexts(table)).toEqual([
-        "Gemma / Gemma · Q8_0 | Ready | Workstation | 3 | 4 GiB",
-        "Gemma / Gemma · Q8_0 | Failed | — | 0 | —",
-        "Private model / External | Ready | Upstream | 1 | —",
-        "Qwen / Qwen · Q8_0 | Ready | Workstation | 0 | 3 GiB",
+        "Gemma / Gemma · Q8_0 | Ready | — | Workstation | 3 | 4 GiB",
+        "Gemma / Gemma · Q8_0 | Failed | — | — | 0 | —",
+        "Private model / External | Ready | — | Upstream | 1 | —",
+        "Qwen / Qwen · Q8_0 | Ready | — | Workstation | 0 | 3 GiB",
       ]),
     );
-    expect(headerTexts(table)).toEqual(["Deployment", "Status", "Machine", "Requests", "VRAM"]);
+    expect(headerTexts(table)).toEqual([
+      "Deployment",
+      "Status",
+      "Scheduling",
+      "Machine",
+      "Requests",
+      "VRAM",
+    ]);
     // Same-named deployments and upstream ones name their id, so each row reads apart.
     expect(screen.getByRole("row", { name: "Gemma (deployment-a)" })).toBeVisible();
     expect(screen.getByRole("row", { name: "Private model (upstream-new)" })).toBeVisible();
@@ -248,7 +260,7 @@ describe("ModelsPage table", () => {
     expect(headerTexts(table).slice(-3)).toEqual(hidden);
     await waitFor(() =>
       expect(rowTexts(table)).toEqual([
-        "Gemma / Gemma · Q8_0 | Ready | — | 3 | — | 30 | 50 tokens/s | 250 ms",
+        "Gemma / Gemma · Q8_0 | Ready | — | — | 3 | — | 30 | 50 tokens/s | 250 ms",
       ]),
     );
   });
@@ -451,6 +463,102 @@ describe("ModelsPage table", () => {
       expect(screen.queryByRole("dialog", { name: "Teardown Gemma?" })).not.toBeInTheDocument(),
     );
     expect(client.model.removeModelDeployment).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("ModelsPage scheduling", () => {
+  it("shows each deployment's next scheduling event, a wake in progress, and a dash without a rule", async () => {
+    const gemma = catalogModel("gemma", "Gemma", ["default"]);
+    const deployments = ["a", "b", "c", "d", "e"].map((id) =>
+      localDeployment(`deployment-${id}`, gemma, { status: ModelDeploymentStatus.READY }),
+    );
+    renderModelsSection({
+      deployments,
+      models: [gemma],
+      schedulingRules: [
+        ruleView("rule-1", "Night owls", true, [
+          {
+            modelDeploymentId: "deployment-a",
+            pausesAt: create(TimestampSchema, {
+              seconds: BigInt(Math.floor(Date.now() / 1000) + 18 * 60 + 20),
+            }),
+          },
+          { modelDeploymentId: "deployment-b", sleeping: true },
+          { modelDeploymentId: "deployment-c", waitingRequests: 2, waking: true },
+          { modelDeploymentId: "deployment-d" },
+        ]),
+      ],
+    });
+
+    const table = await screen.findByRole("table", { name: "Running models" });
+    await waitFor(() =>
+      expect(rowTexts(table)).toEqual([
+        "Gemma / Gemma | Ready | Pauses in 18 minutes | — | — | —",
+        "Gemma / Gemma | Ready | Wakes on request | — | — | —",
+        "Gemma / Gemma | Waking · 2 waiting | Night owls | — | — | —",
+        "Gemma / Gemma | Ready | Night owls | — | — | —",
+        "Gemma / Gemma | Ready | — | — | — | —",
+      ]),
+    );
+  });
+});
+
+describe("ModelsPage deployment inspector scheduling", () => {
+  it("lists the rules targeting the deployment, read-only, each linking to its rule panel", async () => {
+    const user = setupUser();
+    const gemma = catalogModel("gemma", "Gemma", ["default"]);
+    const { router } = renderModelsSection({
+      deployments: [
+        localDeployment("deployment-a", gemma, { status: ModelDeploymentStatus.READY }),
+        localDeployment("deployment-b", gemma, { status: ModelDeploymentStatus.READY }),
+      ],
+      models: [gemma],
+      schedulingRules: [
+        ruleView("rule-1", "Night owls", true, [
+          {
+            modelDeploymentId: "deployment-a",
+            pausesAt: create(TimestampSchema, {
+              seconds: BigInt(Math.floor(Date.now() / 1000) + 18 * 60 + 20),
+            }),
+          },
+        ]),
+        ruleView("rule-2", "Weekend pause", false, [{ modelDeploymentId: "deployment-a" }]),
+      ],
+    });
+
+    await user.click(await screen.findByRole("row", { name: "Gemma (deployment-a)" }));
+    const inspector = await screen.findByRole("complementary", { name: "Gemma" });
+    const section = await within(inspector).findByRole("region", { name: "Scheduling" });
+    expect(Array.from(section.querySelectorAll("dl")).map((list) => list.textContent)).toEqual([
+      "RuleNight owlsBehaviorPauses after 30 min idleWakes on requestNextPauses in 18 minutes",
+      "RuleWeekend pauseBehaviorPauses after 30 min idleStays paused until resumed",
+    ]);
+    expect(within(section).queryByRole("button")).not.toBeInTheDocument();
+    expect(within(section).queryByRole("textbox")).not.toBeInTheDocument();
+
+    await user.click(within(section).getByRole("link", { name: "Weekend pause" }));
+    expect(currentLocation(router)).toBe(
+      "/models/scheduling?panel=models%2Fdeployment%3Adeployment-a&panel=scheduling%2Frule%3Arule-2",
+    );
+  });
+
+  it("hides the Scheduling section when no rule targets the deployment", async () => {
+    const user = setupUser();
+    const gemma = catalogModel("gemma", "Gemma", ["default"]);
+    renderModelsSection({
+      deployments: [
+        localDeployment("deployment-a", gemma, { status: ModelDeploymentStatus.READY }),
+      ],
+      models: [gemma],
+      schedulingRules: [
+        ruleView("rule-1", "Night owls", true, [{ modelDeploymentId: "deployment-b" }]),
+      ],
+    });
+
+    await user.click(await screen.findByRole("row", { name: "Gemma" }));
+    const inspector = await screen.findByRole("complementary", { name: "Gemma" });
+    expect(await within(inspector).findByRole("region", { name: "Status" })).toBeVisible();
+    expect(within(inspector).queryByRole("region", { name: "Scheduling" })).not.toBeInTheDocument();
   });
 });
 
@@ -886,3 +994,22 @@ function headerTexts(table: HTMLElement): string[] {
 }
 
 const GiB = 1024n ** 3n;
+
+/** An idle rule pausing after 30 minutes, targeting the deployments its members name. */
+function ruleView(
+  ruleId: string,
+  displayName: string,
+  wakeOnRequest: boolean,
+  members: MessageInitShape<typeof SchedulingRuleMemberStatusSchema>[],
+): SchedulingRuleView {
+  return create(SchedulingRuleViewSchema, {
+    members,
+    rule: {
+      displayName,
+      generation: 1n,
+      kind: { case: "idle", value: { pauseAfterIdle: { seconds: 1800n }, wakeOnRequest } },
+      modelDeploymentIds: members.map((member) => member.modelDeploymentId ?? ""),
+      schedulingRuleId: ruleId,
+    },
+  });
+}

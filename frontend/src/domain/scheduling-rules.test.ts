@@ -9,6 +9,8 @@ import {
 } from "@/gen/dotcore/scheduling/v1/rules_pb";
 
 import {
+  deploymentRuleSummaries,
+  deploymentScheduleSummary,
   formatIdleTime,
   idleTimeInput,
   memberScheduleLabel,
@@ -118,5 +120,37 @@ describe("scheduling rules", () => {
     expect(wakesOnRequest(views, "d")).toBe(false);
     expect(wakesOnRequest(views, "e")).toBe(false);
     expect(sleepingMemberIds(views[0])).toEqual(["a", "c"]);
+  });
+
+  it("summarizes a deployment's rules and its list row from the server's member state", () => {
+    const now = new Date("2026-12-02T10:00:00Z");
+    const pausesAt = create(TimestampSchema, {
+      seconds: BigInt(Date.parse("2026-12-02T10:18:00Z") / 1000),
+    });
+    const views = [
+      create(SchedulingRuleViewSchema, {
+        members: [{ modelDeploymentId: "a", pausesAt }],
+        rule: idleRule("Night owls", ["a", "b", "c"], 1800n, true),
+      }),
+      create(SchedulingRuleViewSchema, { rule: idleRule("Weekend", ["a"], 60n, false) }),
+    ];
+
+    expect(deploymentRuleSummaries(views, "a", now)).toEqual([
+      {
+        behavior: ["Pauses after 30 min idle", "Wakes on request"],
+        name: "Night owls",
+        next: "Pauses in 18 minutes",
+        ruleId: "Night owls",
+      },
+      {
+        behavior: ["Pauses after 1 min idle", "Stays paused until resumed"],
+        name: "Weekend",
+        next: undefined,
+        ruleId: "Weekend",
+      },
+    ]);
+    expect(deploymentScheduleSummary(views, "a", now)).toEqual({ text: "Pauses in 18 minutes" });
+    expect(deploymentScheduleSummary(views, "b", now)).toEqual({ text: "Night owls" });
+    expect(deploymentScheduleSummary(views, "z", now)).toEqual({});
   });
 });

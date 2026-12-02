@@ -40,7 +40,7 @@ import {
 import { ModelDeploymentStatus } from "@/gen/dotcore/model/v1/state_pb";
 import { type ConfiguredExecutionTarget, type Machine } from "@/gen/dotcore/site/v1/service_pb";
 
-import { DeploymentOverview } from "./deployment-overview";
+import { DeploymentOverview, type RuleMention } from "./deployment-overview";
 import { modelInspectorPanelId } from "./model-inspector-panel";
 import { ResolvedDeploymentDetails } from "./resolved-deployment-details";
 
@@ -81,6 +81,7 @@ export function DeploymentModelInspector({
   placementMachineHref,
   screen = "overview",
   suspendDismissal = false,
+  schedulingRules,
   wakesOnRequest = false,
 }: DeploymentModelInspectorProps) {
   const [confirmingTeardown, setConfirmingTeardown] = useState(false);
@@ -115,6 +116,7 @@ export function DeploymentModelInspector({
                 onOpenConfiguration={onOpenConfiguration}
                 memory={memory}
                 requests={requests}
+                schedulingRules={schedulingRules}
                 onOpenLogs={onOpenLogs}
                 placementMachine={placementMachine}
                 placementMachineHref={placementMachineHref}
@@ -329,6 +331,8 @@ interface DeploymentModelInspectorProps {
   screen?: DeploymentModelInspectorScreen;
   suspendDismissal?: boolean;
   /** Whether a scheduling rule wakes the deployment on request, so pausing asks first. */
+  /** The rules targeting the deployment, shown read-only on the overview. */
+  schedulingRules?: readonly RuleMention[];
   wakesOnRequest?: boolean;
 }
 

@@ -70,6 +70,66 @@ export function wakesOnRequest(
   );
 }
 
+/** A rule targeting a model deployment, as the deployment's views word it. */
+export interface DeploymentRuleSummary {
+  /** What the rule does to its models. */
+  behavior: string[];
+  name: string;
+  /** What the server reports pending for the deployment, such as when it next pauses. */
+  next?: string;
+  ruleId: string;
+}
+
+/** The rules targeting a model deployment, each with its behavior and the deployment's next event. */
+export function deploymentRuleSummaries(
+  views: readonly SchedulingRuleView[],
+  modelDeploymentId: string,
+  now: Date = new Date(),
+): DeploymentRuleSummary[] {
+  return rulesTargeting(views, modelDeploymentId).flatMap((view) =>
+    view.rule
+      ? [
+          {
+            behavior: ruleBehaviorLabels(view.rule),
+            name: view.rule.displayName,
+            next: memberScheduleLabel(memberOf(view, modelDeploymentId), now),
+            ruleId: view.rule.schedulingRuleId,
+          },
+        ]
+      : [],
+  );
+}
+
+/** What the Models list shows of a deployment's scheduling. */
+export interface DeploymentScheduleSummary {
+  /** The server's wake state, such as "Waking · 2 waiting", while a wake is in progress. */
+  waking?: string;
+  /** The next event, or the names of the rules targeting the deployment; absent with no rule. */
+  text?: string;
+}
+
+/**
+ * The scheduling of a model deployment for a list row: the wake in progress, then the next pause
+ * or the wake-on-request state, else the names of its rules.
+ */
+export function deploymentScheduleSummary(
+  views: readonly SchedulingRuleView[],
+  modelDeploymentId: string,
+  now: Date = new Date(),
+): DeploymentScheduleSummary {
+  const targeting = rulesTargeting(views, modelDeploymentId);
+  const members = targeting.flatMap((view) => memberOf(view, modelDeploymentId) ?? []);
+  const names = targeting.flatMap((view) => view.rule?.displayName ?? []).join(", ");
+  const waking = members.find((member) => member.waking);
+  if (waking) return { text: names || undefined, waking: memberScheduleLabel(waking, now) };
+
+  const pausing = members.find((member) => member.pausesAt);
+  if (pausing) return { text: memberScheduleLabel(pausing, now) };
+  if (members.some((member) => member.sleeping)) return { text: "Wakes on request" };
+
+  return { text: names || undefined };
+}
+
 /** The members of a rule the server reports sleeping, by model deployment ID, in member order. */
 export function sleepingMemberIds(view: SchedulingRuleView | undefined): string[] {
   return (view?.members ?? [])
@@ -115,4 +175,11 @@ function durationParts(duration: Duration): { count: bigint; unit: string }[] {
     { count: (seconds % 3600n) / 60n, unit: "min" },
     { count: seconds % 60n, unit: "s" },
   ].filter(({ count }) => count > 0n);
+}
+
+function memberOf(
+  view: SchedulingRuleView,
+  modelDeploymentId: string,
+): SchedulingRuleMemberStatus | undefined {
+  return view.members.find((member) => member.modelDeploymentId === modelDeploymentId);
 }

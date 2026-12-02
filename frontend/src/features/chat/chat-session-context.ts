@@ -29,6 +29,8 @@ export interface ChatRouteSession {
   modeSwitchable: boolean;
   /** Switches the selected route's mode; it is kept for that route for the session. */
   selectMode: (mode: ChatMode) => void;
+  /** Whether the selected route is available only by waking a sleeping member. */
+  wakesOnRequest: boolean;
   /** Leaves the Chat page for the previous console page, with the chat panel open on the route. */
   showAsPanel: () => void;
 }

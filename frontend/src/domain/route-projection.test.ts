@@ -7,18 +7,27 @@ import {
   FallbackGroupSchema,
   InferenceRouteAvailabilitySchema,
   InferenceRouteMemberAvailabilitySchema,
+  InferenceRouteMemberExclusionReason,
   InferenceRouteSchema,
   InferenceRouteUnavailabilityReason,
   InferenceRouteViewSchema,
 } from "@/gen/dotcore/inference/v1/routes_pb";
+import { ModelDeploymentStatus } from "@/gen/dotcore/model/v1/state_pb";
 
-import { projectRouteHealth, selectionForMemberCount, selectionLabel } from "./route-projection";
+import {
+  projectMemberStatus,
+  projectRouteHealth,
+  projectTierStatus,
+  routeWakesOnRequest,
+  selectionForMemberCount,
+  selectionLabel,
+} from "./route-projection";
 
 const TEXT = [ModelInputModality.TEXT];
 const IMAGE = [ModelInputModality.IMAGE];
 
 /** A reported member: whether it is eligible and which input modalities it serves. */
-type Member = { eligible: boolean; modalities?: ModelInputModality[] };
+type Member = { eligible: boolean; modalities?: ModelInputModality[]; sleeping?: boolean };
 
 function view({
   availability,
@@ -41,6 +50,9 @@ function view({
                 create(InferenceRouteMemberAvailabilitySchema, {
                   availableInputModalities: member.eligible ? (member.modalities ?? TEXT) : [],
                   eligible: member.eligible,
+                  exclusionReasons: member.sleeping
+                    ? [InferenceRouteMemberExclusionReason.SLEEPING_WAKES_ON_REQUEST]
+                    : [],
                   modelDeploymentId: `deployment-${groupIndex}-${memberIndex}`,
                 }),
               ),
@@ -170,6 +182,62 @@ describe("route health projection", () => {
     ]) {
       expect(projected.status.tone).not.toBe("destructive");
     }
+  });
+});
+
+describe("a route available only by waking", () => {
+  const sleepingRoute = view({
+    availability: available,
+    groups: [[{ eligible: false, sleeping: true }]],
+  });
+
+  it("reads Wakes on request with no serving group, not Degraded", () => {
+    expect(routeWakesOnRequest(sleepingRoute)).toBe(true);
+    expect(projectRouteHealth(sleepingRoute)).toEqual({
+      status: { label: "Wakes on request", tone: "neutral" },
+    });
+  });
+
+  it("is not one when a member is ready, the route is disabled or nothing sleeps", () => {
+    const withReady = view({
+      availability: available,
+      groups: [[{ eligible: false, sleeping: true }, { eligible: true }]],
+    });
+    expect(routeWakesOnRequest(withReady)).toBe(false);
+    expect(projectRouteHealth(withReady).status.label).toBe("Available");
+    expect(
+      routeWakesOnRequest(
+        view({
+          availability: available,
+          enabled: false,
+          groups: [[{ eligible: false, sleeping: true }]],
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      routeWakesOnRequest(
+        view({
+          availability: { available: false },
+          groups: [[{ eligible: false, sleeping: true }]],
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      routeWakesOnRequest(view({ availability: available, groups: [[{ eligible: false }]] })),
+    ).toBe(false);
+  });
+
+  it("words a sleeping member and its tier as Wakes on request, even when its deployment is paused", () => {
+    const group = sleepingRoute.availability!.fallbackGroups[0];
+
+    expect(projectMemberStatus(group.members[0], ModelDeploymentStatus.PAUSED)).toEqual({
+      label: "Wakes on request",
+      tone: "neutral",
+    });
+    expect(projectTierStatus(group, false)).toEqual({
+      hollow: true,
+      status: { label: "Wakes on request", tone: "neutral" },
+    });
   });
 });
 
