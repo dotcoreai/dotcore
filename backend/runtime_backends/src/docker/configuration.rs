@@ -1,13 +1,15 @@
 //! Docker runtime configuration validation and backend construction.
 
-use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc};
+use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc, time::Duration};
 
-use dotcore_domain::{AcceleratorDeviceSelector, AcceleratorSelectionError, SiteNodeId};
+use dotcore_domain::{
+    AcceleratorDeviceSelector, AcceleratorSelectionError, SiteNodeId, clock::Clock,
+};
 use dotcore_proto::dotcore::site::v1::DockerRuntimeAdapter;
 use dotcore_runtime::{RuntimeBackend, RuntimeBackendError, WorkloadGroupBackend};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use super::adapter::DockerRuntimeBackend;
+use super::adapter::{DockerConnector, DockerRuntimeBackend, LocalDockerConnector};
 
 /// Site-local Docker settings that do not enter workload owner contracts.
 #[derive(Clone, Debug)]
@@ -74,6 +76,7 @@ pub type DockerBackendFuture<'a, T> =
 
 /// Construction-only port for the Docker backends selected by composition.
 pub trait DockerBackendFactory: Send + Sync {
+    /// Opens the backend of one model target, connected to its daemon.
     fn model_backend(
         &self,
         accelerator_transport: DockerAcceleratorTransport,
@@ -81,6 +84,7 @@ pub trait DockerBackendFactory: Send + Sync {
         execution_target_id: String,
     ) -> DockerBackendFuture<'_, Box<dyn RuntimeBackend>>;
 
+    /// Opens the backend of one application target, which connects to its daemon on first use.
     fn application_backend(
         &self,
         accelerator_transport: DockerAcceleratorTransport,
@@ -88,13 +92,23 @@ pub trait DockerBackendFactory: Send + Sync {
     ) -> DockerBackendFuture<'_, Box<dyn WorkloadGroupBackend>>;
 }
 
-/// Creates local Docker backends from already selected and validated configuration.
+/// Creates local Docker backends from already selected and validated configuration. A model
+/// backend connects to its daemon when created; an application backend connects on first use,
+/// so its target stays declared and unavailable while the daemon is down.
 pub struct DockerRuntimeFactory {
     site_id: String,
     approved_mount_root: PathBuf,
     application_data_root: PathBuf,
     workload_cache_root: PathBuf,
     source_stream_permits: DockerLogSourcePermits,
+    connector: Arc<dyn DockerConnector>,
+
+    /// Backend clock an application backend times its retry window on.
+    clock: Arc<dyn Clock>,
+
+    /// How long an application backend whose daemon connection failed waits before
+    /// connecting again.
+    reconnect_interval: Duration,
 }
 
 impl DockerRuntimeFactory {
@@ -103,6 +117,8 @@ impl DockerRuntimeFactory {
         approved_mount_root: PathBuf,
         application_data_root: PathBuf,
         workload_cache_root: PathBuf,
+        clock: Arc<dyn Clock>,
+        reconnect_interval: Duration,
     ) -> Self {
         Self {
             site_id: site_id.into(),
@@ -110,6 +126,9 @@ impl DockerRuntimeFactory {
             application_data_root,
             workload_cache_root,
             source_stream_permits: DockerLogSourcePermits::new(),
+            connector: Arc::new(LocalDockerConnector),
+            clock,
+            reconnect_interval,
         }
     }
 
@@ -118,12 +137,11 @@ impl DockerRuntimeFactory {
         self.source_stream_permits.clone()
     }
 
-    async fn connect(
+    fn config(
         &self,
         accelerator_transport: DockerAcceleratorTransport,
-        managed_node_id: Option<SiteNodeId>,
         execution_target_id: String,
-    ) -> Result<DockerRuntimeBackend, RuntimeBackendError> {
+    ) -> Result<DockerRuntimeConfig, RuntimeBackendError> {
         std::fs::create_dir_all(&self.application_data_root).map_err(|error| {
             RuntimeBackendError::docker_with_source(
                 "Application site-data root creation failed",
@@ -133,7 +151,7 @@ impl DockerRuntimeFactory {
         std::fs::create_dir_all(&self.workload_cache_root).map_err(|error| {
             RuntimeBackendError::docker_with_source("Workload cache root creation failed", error)
         })?;
-        let config = DockerRuntimeConfig {
+        Ok(DockerRuntimeConfig {
             site_id: self.site_id.clone(),
             execution_target_id,
             approved_mount_root: self.approved_mount_root.clone(),
@@ -141,13 +159,14 @@ impl DockerRuntimeFactory {
             workload_cache_root: self.workload_cache_root.clone(),
             accelerator_transport,
             source_stream_permits: self.source_stream_permits(),
-        };
-        match managed_node_id {
-            Some(managed_node_id) => {
-                DockerRuntimeBackend::connect_managed(config, managed_node_id).await
-            }
-            None => DockerRuntimeBackend::connect(config).await,
-        }
+        })
+    }
+
+    /// Replaces how backends reach their daemon, such as with a daemon a test controls.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_connector(mut self, connector: Arc<dyn DockerConnector>) -> Self {
+        self.connector = connector;
+        self
     }
 }
 
@@ -159,14 +178,11 @@ impl DockerBackendFactory for DockerRuntimeFactory {
         execution_target_id: String,
     ) -> DockerBackendFuture<'_, Box<dyn RuntimeBackend>> {
         Box::pin(async move {
-            Ok(Box::new(
-                self.connect(
-                    accelerator_transport,
-                    Some(managed_node_id),
-                    execution_target_id,
-                )
-                .await?,
-            ) as Box<dyn RuntimeBackend>)
+            let config = self.config(accelerator_transport, execution_target_id)?;
+            let backend =
+                DockerRuntimeBackend::connect(config, Some(managed_node_id), &*self.connector)
+                    .await?;
+            Ok(Box::new(backend) as Box<dyn RuntimeBackend>)
         })
     }
 
@@ -176,10 +192,13 @@ impl DockerBackendFactory for DockerRuntimeFactory {
         execution_target_id: String,
     ) -> DockerBackendFuture<'_, Box<dyn WorkloadGroupBackend>> {
         Box::pin(async move {
-            Ok(Box::new(
-                self.connect(accelerator_transport, None, execution_target_id)
-                    .await?,
-            ) as Box<dyn WorkloadGroupBackend>)
+            let config = self.config(accelerator_transport, execution_target_id)?;
+            Ok(Box::new(DockerRuntimeBackend::lazy(
+                config,
+                Arc::clone(&self.connector),
+                Arc::clone(&self.clock),
+                self.reconnect_interval,
+            )) as Box<dyn WorkloadGroupBackend>)
         })
     }
 }
@@ -255,6 +274,8 @@ mod tests {
             PathBuf::from("/artifacts"),
             PathBuf::from("/applications"),
             PathBuf::from("/workload-cache"),
+            Arc::new(dotcore_domain::clock::SystemClock),
+            Duration::from_secs(1),
         );
         let permits = factory.source_stream_permits();
         let mut held = Vec::new();

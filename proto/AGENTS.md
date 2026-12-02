@@ -13,7 +13,9 @@
 
 ## Writing contracts
 
-- Document each message in one or two lines and each field in one line.
+- Document each service and each message in one or two lines and each field in one line. A service
+  doc says what it is for and who calls it; errors, lifetimes and ordering go on the rpc or message
+  that owns them.
 - In each file, put services first, then messages from the ones callers use down to their
   dependencies, with enums and helper messages after the messages that use them.
 - Group fields by meaning, keep field numbers stable, and put one empty line between fields.

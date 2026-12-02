@@ -3,6 +3,7 @@
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 use dotcore_domain::{
@@ -50,7 +51,7 @@ const SIMULATED_ADAPTER_KEY: RuntimeAdapterKey = RuntimeAdapterKey::new("simulat
 /// Builds the runtime adapter registry of SiteNode `node_id`. The native factory resolves its
 /// launcher here, at `native_launcher` when given, but reports a missing launcher only when a
 /// native execution target is composed. Simulated model targets run on `declared_machine` and
-/// refuse to compose without one.
+/// refuse to compose without one. Docker targets open their backends through `docker_factory`.
 pub(super) fn runtime_adapter_registry_for_site_id(
     configuration: &SitePaths,
     site_id: &str,
@@ -58,11 +59,9 @@ pub(super) fn runtime_adapter_registry_for_site_id(
     native_launcher: Option<&Path>,
     native_timing: NativeTiming,
     simulated: SimulatedRuntimeInputs,
+    docker_factory: Arc<dyn DockerBackendFactory>,
 ) -> Result<RuntimeAdapterRegistry, CompositionError> {
-    let mut registry = runtime_adapter_registry_with_docker_factory(
-        Arc::new(docker_factory(configuration, site_id)),
-        simulated,
-    )?;
+    let mut registry = runtime_adapter_registry_with_docker_factory(docker_factory, simulated)?;
     registry
         .register_model(
             NATIVE_ADAPTER_KEY,
@@ -211,12 +210,21 @@ fn application_adapter_key(adapter: &application_runtime_binding::Adapter) -> Ru
     }
 }
 
-fn docker_factory(configuration: &SitePaths, site_id: &str) -> DockerRuntimeFactory {
+/// Builds the local Docker daemon's backend factory of the site, whose application backends
+/// time their reconnection on `clock`.
+pub(super) fn docker_factory(
+    configuration: &SitePaths,
+    site_id: &str,
+    clock: Arc<dyn Clock>,
+    reconnect_interval: Duration,
+) -> DockerRuntimeFactory {
     DockerRuntimeFactory::new(
         site_id.to_owned(),
         configuration.model_artifact_cache_root(),
         configuration.root.join("applications-data"),
         configuration.workload_cache_root(),
+        clock,
+        reconnect_interval,
     )
 }
 
@@ -611,26 +619,39 @@ fn simulated_runtime(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
 
+    use dotcore_domain::ExecutionPlatform;
     use dotcore_domain::{clock::SystemClock, timing::Timing};
     use dotcore_launcher::workload::Lifetime;
     use dotcore_proto::dotcore::{
         catalog::v1::OciPlatform,
         site::v1::{
-            ApplicationRuntimeBinding, ExecutionTarget, ModelRuntimeBinding, NativeRuntimeAdapter,
+            ApplicationRuntimeBinding, DockerApplicationRuntimeAdapter, ExecutionTarget,
+            ModelRuntimeBinding, NativeRuntimeAdapter,
             NativeWorkloadLifetime as NativeWorkloadLifetimeBinding,
             SimulatedApplicationRuntimeAdapter, SimulatedRuntimeAdapter, SimulatedRuntimeScenario,
             Site, SiteNode, application_runtime_binding, execution_target, model_runtime_binding,
         },
     };
-    use dotcore_runtime::{RuntimeBackend, WorkloadGroupBackend};
-    use dotcore_runtime_backends::docker::{
-        DockerAcceleratorTransport, DockerBackendFactory, DockerBackendFuture,
+    use dotcore_runtime::RuntimeBackendError;
+    use dotcore_runtime::{
+        RuntimeBackend, WorkloadCorrelation, WorkloadGroupBackend, WorkloadGroupId,
+        WorkloadGroupLaunch, WorkloadPublicationRequest, WorkloadUnitName,
     };
-    use dotcore_site::view::fencing::{AcceptedNodeViewAuthority, ManagerSession, NodeIncarnation};
+    use dotcore_runtime_backends::docker::{
+        DockerAcceleratorTransport, DockerBackendFuture, DockerConnection, DockerConnector,
+    };
+    use dotcore_site::view::fencing::{
+        AcceptedNodeViewAuthority, ActionAssignment, LifecycleOperationAttempt, ManagerSession,
+        NodeIncarnation, NodeViewProjection,
+    };
 
     use super::*;
+    use crate::dispatch::application::ApplicationRuntimeError;
 
     #[tokio::test]
     async fn composes_only_the_application_targets_among_the_node_targets() {
@@ -651,6 +672,147 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_unreachable_docker_application_target_stays_declared_and_reports_the_outage() {
+        let daemon = Arc::new(UnreachableDockerDaemon::default());
+        let registry = runtime_adapter_registry_with_docker_factory(
+            docker_factory_reaching(&daemon),
+            simulated_inputs(None),
+        )
+        .expect("runtime adapter registry");
+
+        let runtimes = node_application_runtimes_for(
+            &[
+                simulated_application_target("application-a"),
+                docker_application_target("docker-applications"),
+            ],
+            &registry,
+            view_authority(),
+        )
+        .await
+        .expect("node composed with an unreachable Docker application target");
+        assert_eq!(
+            runtimes.target_ids().collect::<Vec<_>>(),
+            ["application-a", "docker-applications"],
+            "the unreachable target stays declared in the node's application runtimes"
+        );
+        assert_eq!(
+            runtimes
+                .backend_id("docker-applications")
+                .expect("declared Docker runtime")
+                .0,
+            dotcore_runtime_backends::docker::BACKEND_ID,
+            "the unreachable target keeps reporting the Docker runtime it declares"
+        );
+        assert_eq!(
+            runtimes
+                .backend_id("application-a")
+                .expect("reachable application runtime")
+                .0,
+            dotcore_runtime_backends::simulated::BACKEND_ID,
+            "the Docker outage replaces no other target's runtime"
+        );
+        assert_eq!(
+            daemon.attempts(),
+            0,
+            "composition doesn't reach for the Docker daemon"
+        );
+
+        let error = runtimes
+            .inspect_workload_group("docker-applications", &group_launch("docker-applications"))
+            .await
+            .expect_err("an unreachable Docker daemon reports its outage");
+        assert_eq!(
+            format!("{:#}", anyhow::Error::from(error)),
+            "Application execution target \"docker-applications\" runtime failed: Docker runtime failure: Docker daemon connection failed: Docker runtime failure: Docker daemon connection failed: Docker daemon connection failed: docker daemon is not reachable"
+        );
+        assert_eq!(
+            daemon.attempts(),
+            1,
+            "the operation tried the Docker daemon"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_docker_application_target_still_acts_under_the_node_view_lease() {
+        let daemon = Arc::new(UnreachableDockerDaemon::default());
+        let registry = runtime_adapter_registry_with_docker_factory(
+            docker_factory_reaching(&daemon),
+            simulated_inputs(None),
+        )
+        .expect("runtime adapter registry");
+        let target = docker_application_target("docker-applications");
+        let assignment = application_assignment("docker-applications");
+        let view = view_authority();
+        view.install_for_test(
+            "site-one",
+            "manager-node",
+            1,
+            &NodeViewProjection::new(vec![target.clone()], Vec::new())
+                .expect("projection")
+                .with_application_assignments(vec![assignment.clone()])
+                .expect("application assignments"),
+        )
+        .expect("installed node view");
+
+        let runtimes = node_application_runtimes_for(&[target], &registry, view)
+            .await
+            .expect("node composed with an unavailable Docker application target");
+        let token = runtimes
+            .capture_operation(
+                &ActionAssignment::from(&assignment),
+                LifecycleOperationAttempt::Runtime {
+                    reconcile_generation: 1,
+                },
+            )
+            .expect("the node's action fence still admits the target");
+        let error = runtimes
+            .create_workload_group(
+                &token,
+                "docker-applications",
+                &group_launch("docker-applications"),
+            )
+            .await
+            .expect_err("the action fails on the daemon, not on the node's fence");
+        assert!(
+            matches!(
+                &error,
+                ApplicationRuntimeError::TargetAdapter {
+                    execution_target_id,
+                    source: RuntimeBackendError::Docker(_),
+                } if execution_target_id == "docker-applications"
+            ),
+            "an admitted action reaches the runtime: {error:?}"
+        );
+        assert_eq!(daemon.attempts(), 1, "the action tried the Docker daemon");
+    }
+
+    #[tokio::test]
+    async fn an_application_target_without_a_runtime_adapter_still_fails_the_node() {
+        let registry = runtime_adapter_registry_with_docker_factory(
+            Arc::new(PanicDockerFactory),
+            simulated_inputs(None),
+        )
+        .expect("runtime adapter registry");
+        let target = ExecutionTarget {
+            execution_target_id: "application-a".to_owned(),
+            site_node_id: "manager-node".to_owned(),
+            runtime_binding: Some(execution_target::RuntimeBinding::ApplicationRuntime(
+                ApplicationRuntimeBinding { adapter: None },
+            )),
+            ..Default::default()
+        };
+
+        let error = node_application_runtimes_for(&[target], &registry, view_authority())
+            .await
+            .err()
+            .expect("an adapter-less application target is invalid configuration");
+        assert_eq!(
+            format!("{:#}", anyhow::Error::from(error)),
+            "Backend composition failed: Application execution target requires one runtime adapter"
+        );
+    }
+
+    #[tokio::test]
     async fn native_targets_open_backends_with_their_binding_lifetime() {
         let site_root = crate::test_support::canonical_tempdir().expect("Site root");
         let paths = site_paths(site_root.path());
@@ -662,6 +824,7 @@ mod tests {
             Some(&launcher),
             Timing::test().native,
             simulated_inputs(None),
+            Arc::new(PanicDockerFactory),
         )
         .expect("registry");
 
@@ -720,6 +883,7 @@ mod tests {
             Some(&missing),
             Timing::test().native,
             simulated_inputs(Some(rtx_5090_desktop())),
+            Arc::new(PanicDockerFactory),
         )
         .expect("registry without a launcher");
 
@@ -903,6 +1067,86 @@ mod tests {
         }
     }
 
+    fn simulated_application_target(execution_target_id: &str) -> ExecutionTarget {
+        application_target(
+            execution_target_id,
+            application_runtime_binding::Adapter::SimulatedRuntime(
+                SimulatedApplicationRuntimeAdapter {},
+            ),
+        )
+    }
+
+    fn docker_application_target(execution_target_id: &str) -> ExecutionTarget {
+        application_target(
+            execution_target_id,
+            application_runtime_binding::Adapter::DockerRuntime(DockerApplicationRuntimeAdapter {}),
+        )
+    }
+
+    fn application_target(
+        execution_target_id: &str,
+        adapter: application_runtime_binding::Adapter,
+    ) -> ExecutionTarget {
+        ExecutionTarget {
+            execution_target_id: execution_target_id.to_owned(),
+            display_name: execution_target_id.to_owned(),
+            site_node_id: "manager-node".to_owned(),
+            platform: Some(platform()),
+            accelerator_device_ids: Vec::new(),
+            runtime_binding: Some(execution_target::RuntimeBinding::ApplicationRuntime(
+                ApplicationRuntimeBinding {
+                    adapter: Some(adapter),
+                },
+            )),
+        }
+    }
+
+    /// One application assignment placing a deployment on `execution_target_id` of this node, for
+    /// the runtime actions the node's fence admits.
+    fn application_assignment(
+        execution_target_id: &str,
+    ) -> dotcore_proto::dotcore::application::private::v1::ApplicationAssignment {
+        dotcore_proto::dotcore::application::private::v1::ApplicationAssignment {
+            declaration: Some(
+                dotcore_proto::dotcore::application::v1::ApplicationDeploymentDeclaration {
+                    application_deployment_id: "application-01".to_owned(),
+                    application_deployment_name: "application-01".to_owned(),
+                    placement: Some(dotcore_proto::dotcore::deployment::v1::ExactPlacement {
+                        site_node_id: "manager-node".to_owned(),
+                        execution_target_id: execution_target_id.to_owned(),
+                    }),
+                    lifecycle_generation: 1,
+                    ..Default::default()
+                },
+            ),
+            linked_route: None,
+        }
+    }
+
+    fn group_launch(execution_target_id: &str) -> WorkloadGroupLaunch {
+        WorkloadGroupLaunch {
+            group_id: WorkloadGroupId("application-01".to_owned()),
+            correlation: WorkloadCorrelation {
+                owner_id: "application-01".to_owned(),
+                reconcile_generation: 1,
+            },
+            execution_target: dotcore_runtime::ExecutionTarget {
+                managed_node_id: SiteNodeId::for_test("manager-node"),
+                accelerator_device_ids: Vec::new(),
+            },
+            execution_target_id: execution_target_id.to_owned(),
+            required_platform: ExecutionPlatform::linux_amd64(),
+            units: Default::default(),
+            publication: WorkloadPublicationRequest {
+                unit_name: WorkloadUnitName("web".to_owned()),
+                port_name: "http".to_owned(),
+                configured_host: std::net::Ipv4Addr::LOCALHOST,
+                host_port: std::num::NonZeroU16::new(30_000).expect("nonzero port"),
+            },
+            host_aliases: Default::default(),
+        }
+    }
+
     /// GPU of the named `rtx-5090` machine.
     const RTX_5090_GPU_ID: &str = "GPU-00000000-0000-0000-0000-000000005090";
 
@@ -960,6 +1204,48 @@ mod tests {
         ) -> DockerBackendFuture<'_, Box<dyn WorkloadGroupBackend>> {
             Box::pin(async { panic!("Docker factory must not be called") })
         }
+    }
+
+    /// The Docker daemon of a node whose daemon can't be reached: every connection attempt
+    /// reports the outage.
+    #[derive(Default)]
+    struct UnreachableDockerDaemon {
+        attempts: AtomicUsize,
+    }
+
+    impl UnreachableDockerDaemon {
+        fn attempts(&self) -> usize {
+            self.attempts.load(Ordering::SeqCst)
+        }
+    }
+
+    impl DockerConnector for UnreachableDockerDaemon {
+        fn connect(&self) -> DockerBackendFuture<'_, DockerConnection> {
+            self.attempts.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {
+                Err(RuntimeBackendError::Docker(anyhow::anyhow!(
+                    "docker daemon is not reachable"
+                )))
+            })
+        }
+    }
+
+    /// The node's Docker backend factory, reaching its daemon through `daemon`.
+    fn docker_factory_reaching(
+        daemon: &Arc<UnreachableDockerDaemon>,
+    ) -> Arc<dyn DockerBackendFactory> {
+        let root = dotcore_domain::test_support::canonical_temp_dir();
+        Arc::new(
+            DockerRuntimeFactory::new(
+                "site-one",
+                root.join("artifacts"),
+                root.join("applications-data"),
+                root.join("workload-cache"),
+                Arc::new(SystemClock),
+                Timing::test().application.docker_reconnect_interval,
+            )
+            .with_connector(daemon.clone()),
+        )
     }
 
     /// Simulated runtime inputs of a test node on `machine`, without test controls, on system

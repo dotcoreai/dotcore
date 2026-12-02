@@ -147,7 +147,7 @@ impl RejoiningNodeFolder {
 
 /// Replaces the `worker.yaml` of the node folder at `root` with `bootstrap` in one atomic rename.
 /// A failure before the rename leaves the previous manifest in place.
-pub(super) fn rewrite_bootstrap(
+pub(crate) fn rewrite_bootstrap(
     filesystem: &dyn FileSystem,
     root: &Path,
     bootstrap: &NodeFolderBootstrap,

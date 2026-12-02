@@ -9,10 +9,11 @@
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use dotcore_domain::ExecutionPlatform;
-use dotcore_domain::{HostResolver, SiteNodeId, SystemHostResolver};
+use dotcore_domain::{HostResolver, SiteNodeId, SystemHostResolver, clock::Clock};
 use dotcore_runtime::{
     LoopbackEndpoint, ObservedWorkload, ObservedWorkloadGroup, RuntimeBackend, RuntimeBackendError,
     RuntimeBackendId, RuntimeFuture, RuntimeGroupLogFollowQuery, RuntimeLogFuture,
@@ -22,10 +23,13 @@ use dotcore_runtime::{
     WorkloadId, WorkloadLaunch, WorkloadObservation, WorkloadServiceBinding, WorkloadStorageKey,
     WorkloadUnitName, WorkloadUnitResourceObservation,
 };
+use tokio::time::Instant;
+use tracing::warn;
 
 pub(super) use super::configuration::{DockerAcceleratorTransport, DockerRuntimeConfig};
 use super::{
     client::{DockerClient, LocalDockerClient},
+    configuration::DockerBackendFuture,
     request::{DockerPort, PreparedWorkload},
     site_data::remove_folder_tree,
     storage::{materialize_storage, retained_storage_folders, storage_key_path},
@@ -36,11 +40,68 @@ pub const BACKEND_ID: &str = "runtime/docker";
 /// Docker implementation of the runtime's owner-neutral workload and workload-group
 /// lifecycle contracts: it runs model workload containers on the local Docker host.
 ///
-/// Site composition and the development runtime each open their own connected backend.
+/// A backend either opens its daemon connection up front, failing when the daemon can't be
+/// reached, or opens it on the first call that needs the daemon. A lazily connected backend
+/// stays usable while its daemon is down: calls that need the daemon report the outage, try
+/// to connect again once a retry window has passed, and keep the connection once it is made.
+/// Removing a storage folder never needs the daemon.
 pub struct DockerRuntimeBackend {
-    inner: DockerAdapter<LocalDockerClient>,
+    config: DockerRuntimeConfig,
+    connection: DaemonConnection,
+}
+
+/// Opens connections to the Docker daemon a backend works through.
+pub trait DockerConnector: Send + Sync {
+    /// Connects to the daemon and reads the platform its containers run on.
+    fn connect(&self) -> DockerBackendFuture<'_, DockerConnection>;
+}
+
+/// An open connection to a Docker daemon and the platform its containers run on.
+pub struct DockerConnection {
+    client: LocalDockerClient,
     execution_platform: ExecutionPlatform,
 }
+
+/// Connects to the local Docker daemon the host configures.
+pub(super) struct LocalDockerConnector;
+
+/// How a backend reaches its daemon: already connected, or connecting on first use.
+enum DaemonConnection {
+    Open(ConnectedDaemon),
+
+    Lazy(LazyDaemonConnection),
+}
+
+struct ConnectedDaemon {
+    adapter: DockerAdapter<LocalDockerClient>,
+    execution_platform: ExecutionPlatform,
+}
+
+/// A daemon connection opened by the first call that needs it. After a failed attempt, calls
+/// within the retry window report that failure without connecting again.
+struct LazyDaemonConnection {
+    connector: Arc<dyn DockerConnector>,
+    daemon: tokio::sync::OnceCell<ConnectedDaemon>,
+    clock: Arc<dyn Clock>,
+    retry_interval: Duration,
+
+    /// When the last connection attempt failed and why.
+    last_failure: Mutex<Option<ConnectFailure>>,
+}
+
+struct ConnectFailure {
+    at: Instant,
+    cause: ConnectCause,
+}
+
+/// Why a daemon connection failed, shared by every call reporting that failure.
+type ConnectCause = Arc<dyn std::error::Error + Send + Sync>;
+
+/// A failed daemon connection, reported to the call that attempted it and to every call
+/// within the retry window after it.
+#[derive(Debug, thiserror::Error)]
+#[error("Docker daemon connection failed")]
+struct DaemonUnreachable(#[source] ConnectCause);
 
 pub(super) struct DockerAdapter<C> {
     pub(super) client: C,
@@ -53,45 +114,43 @@ pub(super) struct DockerAdapter<C> {
 }
 
 impl DockerRuntimeBackend {
-    pub async fn connect(config: DockerRuntimeConfig) -> Result<Self, RuntimeBackendError> {
-        Self::connect_with_node(config, None).await
-    }
-
-    pub async fn connect_managed(
-        config: DockerRuntimeConfig,
-        managed_node_id: SiteNodeId,
-    ) -> Result<Self, RuntimeBackendError> {
-        Self::connect_with_node(config, Some(managed_node_id)).await
-    }
-
-    async fn connect_with_node(
+    /// Opens a backend connected to its daemon through `connector`, failing when the daemon
+    /// can't be reached.
+    pub(super) async fn connect(
         config: DockerRuntimeConfig,
         managed_node_id: Option<SiteNodeId>,
+        connector: &dyn DockerConnector,
     ) -> Result<Self, RuntimeBackendError> {
-        let docker = LocalDockerClient::connect().map_err(|error| {
-            RuntimeBackendError::docker_with_source("Docker client connection failed", error)
-        })?;
-        let docker = docker.negotiate_version().await.map_err(|error| {
-            RuntimeBackendError::docker_with_source("Docker API version negotiation failed", error)
-        })?;
-        let execution_platform = super::capabilities::probe_connected_daemon(&docker)
-            .await
-            .map_err(|error| {
-                error
-                    .downcast_ref::<dotcore_domain::ExecutionPlatformError>()
-                    .cloned()
-                    .map(RuntimeBackendError::ExecutionPlatform)
-                    .unwrap_or_else(|| {
-                        RuntimeBackendError::Docker(
-                            error.context("Docker daemon capability probe failed"),
-                        )
-                    })
-            })?
-            .execution_platform;
+        let connection = connector.connect().await?;
         Ok(Self {
-            inner: DockerAdapter::new_with_node(docker, config, managed_node_id),
-            execution_platform,
+            connection: DaemonConnection::Open(ConnectedDaemon::new(
+                connection,
+                &config,
+                managed_node_id,
+            )),
+            config,
         })
+    }
+
+    /// Opens a backend that connects to its daemon through `connector` on the first call
+    /// needing it. After a failed attempt it connects again only once `retry_interval` has
+    /// passed on `clock`.
+    pub(super) fn lazy(
+        config: DockerRuntimeConfig,
+        connector: Arc<dyn DockerConnector>,
+        clock: Arc<dyn Clock>,
+        retry_interval: Duration,
+    ) -> Self {
+        Self {
+            config,
+            connection: DaemonConnection::Lazy(LazyDaemonConnection {
+                connector,
+                daemon: tokio::sync::OnceCell::new(),
+                clock,
+                retry_interval,
+                last_failure: Mutex::new(None),
+            }),
+        }
     }
 
     pub async fn connect_development(
@@ -112,21 +171,28 @@ impl DockerRuntimeBackend {
             std::fs::create_dir_all(root)
                 .map_err(|error| RuntimeBackendError::docker_with_source(context, error))?;
         }
-        Self::connect(DockerRuntimeConfig {
-            site_id: scope,
-            execution_target_id: "development-target".to_owned(),
-            approved_mount_root: cache.model_artifacts(),
-            application_data_root,
-            workload_cache_root,
-            accelerator_transport,
-            source_stream_permits: super::configuration::DockerLogSourcePermits::new(),
-        })
+        Self::connect(
+            DockerRuntimeConfig {
+                site_id: scope,
+                execution_target_id: "development-target".to_owned(),
+                approved_mount_root: cache.model_artifacts(),
+                application_data_root,
+                workload_cache_root,
+                accelerator_transport,
+                source_stream_permits: super::configuration::DockerLogSourcePermits::new(),
+            },
+            None,
+            &LocalDockerConnector,
+        )
         .await
     }
 
     /// Counts every Docker container carrying this reserved development scope.
     pub async fn development_namespace_evidence_count(&self) -> Result<usize, RuntimeBackendError> {
-        self.inner.development_namespace_evidence_count().await
+        self.adapter()
+            .await?
+            .development_namespace_evidence_count()
+            .await
     }
 
     /// Creates but does not start one workload for exact development recovery boundaries.
@@ -134,7 +200,10 @@ impl DockerRuntimeBackend {
         &self,
         workload: &WorkloadLaunch,
     ) -> Result<WorkloadObservation, RuntimeBackendError> {
-        self.inner.create_stopped_workload(workload).await
+        self.adapter()
+            .await?
+            .create_stopped_workload(workload)
+            .await
     }
 
     /// Inspects Docker-native facts for the private development workload facade.
@@ -142,64 +211,80 @@ impl DockerRuntimeBackend {
         &self,
         workload_id: &WorkloadId,
     ) -> Result<DockerDevelopmentProcess, RuntimeBackendError> {
-        self.inner.inspect_development_process(workload_id).await
+        self.adapter()
+            .await?
+            .inspect_development_process(workload_id)
+            .await
+    }
+
+    /// Returns the connected daemon, connecting a lazy backend on first use.
+    async fn connected(&self) -> Result<&ConnectedDaemon, RuntimeBackendError> {
+        match &self.connection {
+            DaemonConnection::Open(daemon) => Ok(daemon),
+            DaemonConnection::Lazy(lazy) => lazy.connected(&self.config).await,
+        }
+    }
+
+    async fn adapter(&self) -> Result<&DockerAdapter<LocalDockerClient>, RuntimeBackendError> {
+        Ok(&self.connected().await?.adapter)
     }
 }
 
 impl RuntimeBackend for DockerRuntimeBackend {
     fn backend_id(&self) -> RuntimeBackendId {
-        RuntimeBackend::backend_id(&self.inner)
+        RuntimeBackendId(BACKEND_ID.to_owned())
     }
 
     fn execution_platform<'a>(&'a self) -> RuntimeFuture<'a, ExecutionPlatform> {
-        Box::pin(std::future::ready(Ok(self.execution_platform.clone())))
+        Box::pin(async move { Ok(self.connected().await?.execution_platform.clone()) })
     }
 
+    // Docker shares the host IPC namespace with any container that asks for it.
     fn supports_host_shared_ipc(&self) -> bool {
-        RuntimeBackend::supports_host_shared_ipc(&self.inner)
+        true
     }
 
     fn discover_workloads<'a>(&'a self) -> RuntimeFuture<'a, Vec<WorkloadObservation>> {
-        Box::pin(self.inner.discover_workloads())
+        Box::pin(async move { self.adapter().await?.discover_workloads().await })
     }
 
     fn create_workload<'a>(
         &'a self,
         workload: &'a WorkloadLaunch,
     ) -> RuntimeFuture<'a, WorkloadObservation> {
-        if let Err(error) = workload
-            .spec
-            .validate_runtime_platform(&self.execution_platform)
-        {
-            return Box::pin(std::future::ready(Err(error)));
-        }
-        Box::pin(self.inner.create_workload(workload))
+        Box::pin(async move {
+            let daemon = self.connected().await?;
+            workload
+                .spec
+                .validate_runtime_platform(&daemon.execution_platform)?;
+            daemon.adapter.create_workload(workload).await
+        })
     }
 
     fn start_workload<'a>(
         &'a self,
         workload_id: &'a WorkloadId,
     ) -> RuntimeFuture<'a, WorkloadObservation> {
-        Box::pin(self.inner.start_workload(workload_id))
+        Box::pin(async move { self.adapter().await?.start_workload(workload_id).await })
     }
 
     fn inspect_workload<'a>(
         &'a self,
         workload_id: &'a WorkloadId,
     ) -> RuntimeFuture<'a, WorkloadObservation> {
-        Box::pin(self.inner.inspect_workload(workload_id))
+        Box::pin(async move { self.adapter().await?.inspect_workload(workload_id).await })
     }
 
     fn stop_workload<'a>(&'a self, workload_id: &'a WorkloadId) -> RuntimeFuture<'a, ()> {
-        Box::pin(self.inner.stop_workload(workload_id))
+        Box::pin(async move { self.adapter().await?.stop_workload(workload_id).await })
     }
 
     fn remove_workload<'a>(&'a self, workload_id: &'a WorkloadId) -> RuntimeFuture<'a, ()> {
-        Box::pin(self.inner.remove_workload(workload_id))
+        Box::pin(async move { self.adapter().await?.remove_workload(workload_id).await })
     }
 
     fn remove_storage<'a>(&'a self, storage: &'a WorkloadStorageKey) -> RuntimeFuture<'a, ()> {
-        RuntimeBackend::remove_storage(&self.inner, storage)
+        Box::pin(remove_storage_folder(&self.config, storage))
     }
 
     fn read_workload_logs<'a>(
@@ -207,7 +292,7 @@ impl RuntimeBackend for DockerRuntimeBackend {
         workload_id: &'a WorkloadId,
         query: &'a RuntimeWorkloadLogQuery,
     ) -> RuntimeLogFuture<'a, RuntimeLogHistory> {
-        Box::pin(self.inner.read_logs(workload_id, query))
+        Box::pin(async move { self.adapter().await?.read_logs(workload_id, query).await })
     }
 
     fn follow_workload_logs<'a>(
@@ -215,7 +300,7 @@ impl RuntimeBackend for DockerRuntimeBackend {
         workload_id: &'a WorkloadId,
         query: RuntimeWorkloadLogFollowQuery,
     ) -> RuntimeLogFuture<'a, RuntimeLogStream> {
-        Box::pin(self.inner.follow_logs(workload_id, query))
+        Box::pin(async move { self.adapter().await?.follow_logs(workload_id, query).await })
     }
 
     fn read_workload_logs_by_correlation<'a>(
@@ -223,8 +308,12 @@ impl RuntimeBackend for DockerRuntimeBackend {
         correlation: &'a WorkloadCorrelation,
         query: &'a RuntimeWorkloadLogQuery,
     ) -> RuntimeLogFuture<'a, RuntimeLogHistory> {
-        self.inner
-            .read_workload_logs_by_correlation(correlation, query)
+        Box::pin(async move {
+            self.adapter()
+                .await?
+                .read_workload_logs_by_correlation(correlation, query)
+                .await
+        })
     }
 
     fn follow_workload_logs_by_correlation<'a>(
@@ -232,30 +321,58 @@ impl RuntimeBackend for DockerRuntimeBackend {
         correlation: &'a WorkloadCorrelation,
         query: RuntimeWorkloadLogFollowQuery,
     ) -> RuntimeLogFuture<'a, RuntimeLogStream> {
-        self.inner
-            .follow_workload_logs_by_correlation(correlation, query)
+        Box::pin(async move {
+            self.adapter()
+                .await?
+                .follow_workload_logs_by_correlation(correlation, query)
+                .await
+        })
     }
 }
 
 impl WorkloadGroupBackend for DockerRuntimeBackend {
     fn backend_id(&self) -> RuntimeBackendId {
-        RuntimeBackend::backend_id(&self.inner)
+        RuntimeBackendId(BACKEND_ID.to_owned())
     }
 
     fn execution_platform<'a>(
         &'a self,
         _execution_target_id: &'a str,
     ) -> RuntimeFuture<'a, ExecutionPlatform> {
-        Box::pin(std::future::ready(Ok(self.execution_platform.clone())))
+        Box::pin(async move { Ok(self.connected().await?.execution_platform.clone()) })
     }
 
+    // Discovery runs over every application target of the node in one pass, so a daemon that
+    // can't be reached observes no groups here instead of failing the pass and stopping the
+    // node's other targets from reconciling. The empty answer is not evidence that groups are
+    // gone only because every call that would act on it fails with the outage too: lifecycle
+    // calls and the storage existence check that guards a first realization.
     fn discover_workload_groups<'a>(&'a self) -> RuntimeFuture<'a, Vec<WorkloadGroupObservation>> {
-        self.inner.discover_workload_groups()
+        Box::pin(async move {
+            let adapter = match self.adapter().await {
+                Ok(adapter) => adapter,
+                Err(error) => {
+                    warn!(
+                        event_kind = "runtime_target_unavailable",
+                        owner = "application",
+                        execution_target_id = %self.config.execution_target_id,
+                        error = %dotcore_domain::diagnostic::diagnostic_chain(&error),
+                        "Application target's Docker daemon connection failed during discovery; observing no workload groups"
+                    );
+                    return Ok(Vec::new());
+                }
+            };
+            adapter.discover_workload_groups().await
+        })
     }
 
+    // Existence alone needs no daemon, but a first realization reads existing data without an
+    // owned group as foreign. While the daemon is down discovery sees no groups, so the check
+    // fails with the outage rather than answer for data whose group it can't see.
     fn storage_exists<'a>(&'a self, storage: &'a WorkloadStorageKey) -> RuntimeFuture<'a, bool> {
         Box::pin(async move {
-            match std::fs::symlink_metadata(storage_key_path(&self.inner.config, storage)?) {
+            self.connected().await?;
+            match std::fs::symlink_metadata(storage_key_path(&self.config, storage)?) {
                 Ok(_) => Ok(true),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
                 Err(error) => Err(RuntimeBackendError::docker_with_source(
@@ -267,7 +384,7 @@ impl WorkloadGroupBackend for DockerRuntimeBackend {
     }
 
     fn remove_storage<'a>(&'a self, storage: &'a WorkloadStorageKey) -> RuntimeFuture<'a, ()> {
-        RuntimeBackend::remove_storage(&self.inner, storage)
+        Box::pin(remove_storage_folder(&self.config, storage))
     }
 
     fn ensure_workload_group_absent<'a>(
@@ -275,47 +392,58 @@ impl WorkloadGroupBackend for DockerRuntimeBackend {
         group_id: &'a WorkloadGroupId,
         owner_id: &'a str,
     ) -> RuntimeFuture<'a, ()> {
-        self.inner.ensure_workload_group_absent(group_id, owner_id)
+        Box::pin(async move {
+            self.adapter()
+                .await?
+                .ensure_workload_group_absent(group_id, owner_id)
+                .await
+        })
     }
 
     fn create_workload_group<'a>(
         &'a self,
         group: &'a WorkloadGroupLaunch,
     ) -> RuntimeFuture<'a, WorkloadGroupObservation> {
-        self.inner.create_workload_group(group)
+        Box::pin(async move { self.adapter().await?.create_workload_group(group).await })
     }
+
     fn start_workload_group<'a>(
         &'a self,
         group: &'a WorkloadGroupLaunch,
     ) -> RuntimeFuture<'a, WorkloadGroupObservation> {
-        self.inner.start_workload_group(group)
+        Box::pin(async move { self.adapter().await?.start_workload_group(group).await })
     }
+
     fn inspect_workload_group<'a>(
         &'a self,
         group: &'a WorkloadGroupLaunch,
     ) -> RuntimeFuture<'a, WorkloadGroupObservation> {
-        self.inner.inspect_workload_group(group)
+        Box::pin(async move { self.adapter().await?.inspect_workload_group(group).await })
     }
+
     fn observe_group_resources<'a>(
         &'a self,
         group: &'a WorkloadGroupLaunch,
     ) -> RuntimeFuture<'a, BTreeMap<WorkloadUnitName, WorkloadUnitResourceObservation>> {
-        self.inner.observe_group_resources(group)
+        Box::pin(async move { self.adapter().await?.observe_group_resources(group).await })
     }
+
     fn remove_workload_group<'a>(
         &'a self,
         group: &'a WorkloadGroupLaunch,
     ) -> RuntimeFuture<'a, ()> {
-        self.inner.remove_workload_group(group)
+        Box::pin(async move { self.adapter().await?.remove_workload_group(group).await })
     }
+
     fn remove_observed_workload_group<'a>(
         &'a self,
         group: &'a ObservedWorkloadGroup,
     ) -> RuntimeFuture<'a, ()> {
-        self.inner.remove_observed_group(group)
+        Box::pin(async move { self.adapter().await?.remove_observed_group(group).await })
     }
+
     fn stop_workload_group<'a>(&'a self, group: &'a WorkloadGroupLaunch) -> RuntimeFuture<'a, ()> {
-        self.inner.stop_workload_group(group)
+        Box::pin(async move { self.adapter().await?.stop_workload_group(group).await })
     }
 
     fn read_workload_group_logs<'a>(
@@ -324,7 +452,12 @@ impl WorkloadGroupBackend for DockerRuntimeBackend {
         sources: &'a RuntimeLogSourceSelection,
         query: &'a dotcore_runtime::RuntimeLogQuery,
     ) -> RuntimeLogFuture<'a, Vec<RuntimeLogSourceHistory>> {
-        self.inner.read_workload_group_logs(group, sources, query)
+        Box::pin(async move {
+            self.adapter()
+                .await?
+                .read_workload_group_logs(group, sources, query)
+                .await
+        })
     }
 
     fn follow_workload_group_logs<'a>(
@@ -333,8 +466,140 @@ impl WorkloadGroupBackend for DockerRuntimeBackend {
         sources: &'a RuntimeLogSourceSelection,
         query: RuntimeGroupLogFollowQuery,
     ) -> RuntimeLogFuture<'a, Vec<RuntimeLogSourceStream>> {
-        self.inner.follow_workload_group_logs(group, sources, query)
+        Box::pin(async move {
+            self.adapter()
+                .await?
+                .follow_workload_group_logs(group, sources, query)
+                .await
+        })
     }
+}
+
+impl DockerConnector for LocalDockerConnector {
+    fn connect(&self) -> DockerBackendFuture<'_, DockerConnection> {
+        Box::pin(async {
+            let docker = LocalDockerClient::connect().map_err(|error| {
+                RuntimeBackendError::docker_with_source("Docker client connection failed", error)
+            })?;
+            let docker = docker.negotiate_version().await.map_err(|error| {
+                RuntimeBackendError::docker_with_source(
+                    "Docker API version negotiation failed",
+                    error,
+                )
+            })?;
+            let execution_platform = super::capabilities::probe_connected_daemon(&docker)
+                .await
+                .map_err(|error| {
+                    error
+                        .downcast_ref::<dotcore_domain::ExecutionPlatformError>()
+                        .cloned()
+                        .map(RuntimeBackendError::ExecutionPlatform)
+                        .unwrap_or_else(|| {
+                            RuntimeBackendError::Docker(
+                                error.context("Docker daemon capability probe failed"),
+                            )
+                        })
+                })?
+                .execution_platform;
+            Ok(DockerConnection {
+                client: docker,
+                execution_platform,
+            })
+        })
+    }
+}
+
+impl ConnectedDaemon {
+    fn new(
+        connection: DockerConnection,
+        config: &DockerRuntimeConfig,
+        managed_node_id: Option<SiteNodeId>,
+    ) -> Self {
+        Self {
+            adapter: DockerAdapter::new_with_node(
+                connection.client,
+                config.clone(),
+                managed_node_id,
+            ),
+            execution_platform: connection.execution_platform,
+        }
+    }
+}
+
+impl LazyDaemonConnection {
+    /// Returns the connected daemon, connecting on the first attempt that reaches it and
+    /// keeping it for every later call. Within the retry window after a failed attempt it
+    /// reports that failure without connecting again.
+    async fn connected(
+        &self,
+        config: &DockerRuntimeConfig,
+    ) -> Result<&ConnectedDaemon, RuntimeBackendError> {
+        self.daemon
+            .get_or_try_init(|| async {
+                if let Some(cause) = self.recent_failure() {
+                    return Err(daemon_unreachable(cause));
+                }
+                match self.connector.connect().await {
+                    Ok(connection) => {
+                        *self
+                            .last_failure
+                            .lock()
+                            .expect("Docker connection failure lock") = None;
+                        Ok(ConnectedDaemon::new(connection, config, None))
+                    }
+                    Err(error) => {
+                        let cause = connect_cause(error);
+                        *self
+                            .last_failure
+                            .lock()
+                            .expect("Docker connection failure lock") = Some(ConnectFailure {
+                            at: self.clock.now(),
+                            cause: Arc::clone(&cause),
+                        });
+                        Err(daemon_unreachable(cause))
+                    }
+                }
+            })
+            .await
+    }
+
+    /// The last failed attempt's error while its retry window is still open.
+    fn recent_failure(&self) -> Option<ConnectCause> {
+        self.last_failure
+            .lock()
+            .expect("Docker connection failure lock")
+            .as_ref()
+            .filter(|failure| {
+                self.clock.now().saturating_duration_since(failure.at) < self.retry_interval
+            })
+            .map(|failure| Arc::clone(&failure.cause))
+    }
+}
+
+fn daemon_unreachable(cause: ConnectCause) -> RuntimeBackendError {
+    RuntimeBackendError::Docker(anyhow::Error::new(DaemonUnreachable(cause)))
+}
+
+/// The cause of a failed connection. A Docker failure gives its own cause, so the outage
+/// doesn't name the Docker runtime twice.
+fn connect_cause(error: RuntimeBackendError) -> ConnectCause {
+    match error {
+        RuntimeBackendError::Docker(cause) => {
+            Arc::from(Box::<dyn std::error::Error + Send + Sync>::from(cause))
+        }
+        other => Arc::new(other),
+    }
+}
+
+/// Removes the folder one storage key names under the backend's data root; it needs no daemon.
+async fn remove_storage_folder(
+    config: &DockerRuntimeConfig,
+    storage: &WorkloadStorageKey,
+) -> Result<(), RuntimeBackendError> {
+    let path = storage_key_path(config, storage)?;
+    remove_folder_tree(&path).await.map_err(|error| {
+        RuntimeBackendError::Docker(error.context("Workload storage removal failed"))
+    })
 }
 
 impl<C> DockerAdapter<C> {
@@ -580,12 +845,7 @@ impl<C: DockerClient> RuntimeBackend for DockerAdapter<C> {
     }
 
     fn remove_storage<'a>(&'a self, storage: &'a WorkloadStorageKey) -> RuntimeFuture<'a, ()> {
-        Box::pin(async move {
-            let path = storage_key_path(&self.config, storage)?;
-            remove_folder_tree(&path).await.map_err(|error| {
-                RuntimeBackendError::Docker(error.context("Workload storage removal failed"))
-            })
-        })
+        Box::pin(remove_storage_folder(&self.config, storage))
     }
 }
 
@@ -928,10 +1188,15 @@ mod tests {
     use std::{
         error::Error,
         future::ready,
-        sync::{Arc, Mutex},
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::UNIX_EPOCH,
     };
 
     use anyhow::anyhow;
+    use dotcore_domain::{clock::VirtualClock, timing::Timing};
     use dotcore_runtime::{
         RuntimeLogQuery, RuntimeLogSource, RuntimeWorkloadLogQuery, WorkloadArtifactBinding,
         WorkloadCorrelation, WorkloadExecutable, WorkloadExecutableArtifact, WorkloadPort,
@@ -967,21 +1232,16 @@ mod tests {
         let directory = tempfile::tempdir_in(dotcore_domain::test_support::canonical_temp_dir())
             .expect("data root");
         let data_root = directory.path().to_path_buf();
-        // The Docker client connects lazily and only checks that its socket path exists, so a
-        // placeholder file stands in for the daemon, which data removal never reaches.
-        let socket = directory.path().join("docker.sock");
-        std::fs::write(&socket, b"").expect("placeholder Docker socket");
-        let backend = DockerRuntimeBackend {
-            inner: DockerAdapter::new(
-                LocalDockerClient::connect_at(socket.to_str().expect("UTF-8 socket path"))
-                    .expect("Docker client"),
-                DockerRuntimeConfig {
-                    application_data_root: data_root.clone(),
-                    ..config()
-                },
-            ),
-            execution_platform: ExecutionPlatform::linux_amd64(),
-        };
+        let socket = PlaceholderSocket::new();
+        let daemon = Arc::new(ScriptedDaemon::answering_from_attempt(1, &socket));
+        let backend = lazy_backend(
+            DockerRuntimeConfig {
+                application_data_root: data_root.clone(),
+                ..config()
+            },
+            &daemon,
+            &Arc::new(VirtualClock::starting_at(UNIX_EPOCH)),
+        );
         let group = deployment_data("open-webui-1");
         let removed = data_root.join("deployment/open-webui-1/web-data");
         let kept = [
@@ -1005,15 +1265,214 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn storage_removal_needs_no_daemon_and_an_existence_check_reports_the_outage() {
+        let directory = tempfile::tempdir_in(dotcore_domain::test_support::canonical_temp_dir())
+            .expect("data root");
+        let data_root = directory.path().to_path_buf();
+        let daemon = Arc::new(ScriptedDaemon::unreachable());
+        let backend = lazy_backend(
+            DockerRuntimeConfig {
+                application_data_root: data_root.clone(),
+                ..config()
+            },
+            &daemon,
+            &Arc::new(VirtualClock::starting_at(UNIX_EPOCH)),
+        );
+        let group = deployment_data("open-webui-1");
+        let data = data_root.join("deployment/open-webui-1/web-data");
+        std::fs::create_dir_all(&data).expect("data folder");
+
+        WorkloadGroupBackend::remove_storage(&backend, &group)
+            .await
+            .expect("data removal while the daemon is down");
+        assert!(!data_root.join("deployment/open-webui-1").exists());
+        assert_eq!(daemon.attempts(), 0, "removal never reaches the daemon");
+
+        let error = backend
+            .storage_exists(&group)
+            .await
+            .expect_err("existence can't be answered while the daemon is down");
+        assert_eq!(
+            format!("{:#}", anyhow::Error::from(error)),
+            UNREACHABLE_CHAIN
+        );
+        assert_eq!(daemon.attempts(), 1, "the existence check tried the daemon");
+    }
+
+    #[tokio::test]
+    async fn a_lazy_backend_opens_without_its_daemon_and_reports_the_outage_on_calls() {
+        let daemon = Arc::new(ScriptedDaemon::unreachable());
+        let backend = lazy_backend(
+            config(),
+            &daemon,
+            &Arc::new(VirtualClock::starting_at(UNIX_EPOCH)),
+        );
+        assert_eq!(
+            daemon.attempts(),
+            0,
+            "opening the backend reaches no daemon"
+        );
+        assert_eq!(WorkloadGroupBackend::backend_id(&backend).0, BACKEND_ID);
+
+        let error = backend
+            .ensure_workload_group_absent(&group_id(), "deployment-one")
+            .await
+            .expect_err("an unreachable daemon reports its outage");
+        assert_eq!(
+            format!("{:#}", anyhow::Error::from(error)),
+            UNREACHABLE_CHAIN
+        );
+        assert_eq!(daemon.attempts(), 1, "the call tried the daemon");
+    }
+
+    #[tokio::test]
+    async fn a_lazy_backend_serves_once_its_daemon_answers_and_keeps_the_connection() {
+        let clock = Arc::new(VirtualClock::starting_at(UNIX_EPOCH));
+        let socket = PlaceholderSocket::new();
+        let daemon = Arc::new(ScriptedDaemon::answering_from_attempt(2, &socket));
+        let backend = lazy_backend(config(), &daemon, &clock);
+
+        WorkloadGroupBackend::execution_platform(&backend, "test-target")
+            .await
+            .expect_err("the backend is unavailable while the daemon is down");
+        clock.advance(Timing::test().application.docker_reconnect_interval);
+        assert_eq!(
+            WorkloadGroupBackend::execution_platform(&backend, "test-target")
+                .await
+                .expect("the backend recovered with its daemon"),
+            ExecutionPlatform::linux_arm64()
+        );
+        assert_eq!(daemon.attempts(), 2, "one reconnect served again");
+
+        clock.advance(Timing::test().application.docker_reconnect_interval);
+        assert_eq!(
+            WorkloadGroupBackend::execution_platform(&backend, "test-target")
+                .await
+                .expect("the recovered connection is kept"),
+            ExecutionPlatform::linux_arm64()
+        );
+        assert_eq!(
+            daemon.attempts(),
+            2,
+            "a connected backend stops reopening its connection"
+        );
+    }
+
+    #[tokio::test]
+    async fn calls_within_the_retry_window_fail_fast_and_a_call_after_it_reconnects() {
+        let clock = Arc::new(VirtualClock::starting_at(UNIX_EPOCH));
+        let interval = Timing::test().application.docker_reconnect_interval;
+        let socket = PlaceholderSocket::new();
+        let daemon = Arc::new(ScriptedDaemon::answering_from_attempt(3, &socket));
+        let backend = lazy_backend(config(), &daemon, &clock);
+
+        let first = backend
+            .ensure_workload_group_absent(&group_id(), "deployment-one")
+            .await
+            .expect_err("the first call reaches the outage");
+        assert_eq!(
+            format!("{:#}", anyhow::Error::from(first)),
+            UNREACHABLE_CHAIN
+        );
+        assert_eq!(daemon.attempts(), 1);
+
+        // Within the window, calls report the same outage without reconnecting.
+        clock.advance(interval - Duration::from_millis(1));
+        for _ in 0..3 {
+            let error = backend
+                .ensure_workload_group_absent(&group_id(), "deployment-one")
+                .await
+                .expect_err("the outage is reported inside the retry window");
+            assert_eq!(
+                format!("{:#}", anyhow::Error::from(error)),
+                UNREACHABLE_CHAIN
+            );
+        }
+        assert_eq!(
+            daemon.attempts(),
+            1,
+            "calls inside the window do not reconnect"
+        );
+
+        // After the window, one call reconnects; it fails again and opens a new window.
+        clock.advance(Duration::from_millis(1));
+        WorkloadGroupBackend::execution_platform(&backend, "test-target")
+            .await
+            .expect_err("the daemon is still down");
+        assert_eq!(daemon.attempts(), 2);
+        WorkloadGroupBackend::execution_platform(&backend, "test-target")
+            .await
+            .expect_err("a failed reconnect opens a new window");
+        assert_eq!(daemon.attempts(), 2);
+
+        // After the next window the daemon answers and the backend serves again.
+        clock.advance(interval);
+        assert_eq!(
+            WorkloadGroupBackend::execution_platform(&backend, "test-target")
+                .await
+                .expect("the backend recovered with its daemon"),
+            ExecutionPlatform::linux_arm64()
+        );
+        assert_eq!(daemon.attempts(), 3);
+    }
+
+    #[tokio::test]
+    async fn discovery_observes_no_groups_while_the_daemon_is_unreachable() {
+        let daemon = Arc::new(ScriptedDaemon::unreachable());
+        let backend = lazy_backend(
+            config(),
+            &daemon,
+            &Arc::new(VirtualClock::starting_at(UNIX_EPOCH)),
+        );
+
+        assert_eq!(
+            backend
+                .discover_workload_groups()
+                .await
+                .expect("discovery answers through the outage"),
+            Vec::new()
+        );
+        assert_eq!(daemon.attempts(), 1, "discovery tried the daemon");
+        let error = backend
+            .ensure_workload_group_absent(&group_id(), "deployment-one")
+            .await
+            .expect_err("lifecycle calls still report the outage");
+        assert_eq!(
+            format!("{:#}", anyhow::Error::from(error)),
+            UNREACHABLE_CHAIN
+        );
+    }
+
+    #[tokio::test]
+    async fn a_connected_backend_fails_to_open_with_the_daemon_error() {
+        let daemon = ScriptedDaemon::unreachable();
+
+        let error = DockerRuntimeBackend::connect(config(), None, &daemon)
+            .await
+            .err()
+            .expect("an unreachable daemon fails a connected backend");
+
+        assert_eq!(
+            format!("{:#}", anyhow::Error::from(error)),
+            "Docker runtime failure: Docker client connection failed: Docker client connection failed: docker socket is not listening"
+        );
+        assert_eq!(daemon.attempts(), 1);
+    }
+
+    #[tokio::test]
     #[ignore = "hardware: just backend::test-docker"]
     async fn hw_docker_storage_removal_deletes_root_owned_content_and_tolerates_absence() {
         let directory = tempfile::tempdir_in(dotcore_domain::test_support::canonical_temp_dir())
             .expect("data root");
         let data_root = directory.path().join("applications-data");
-        let backend = DockerRuntimeBackend::connect(DockerRuntimeConfig {
-            application_data_root: data_root.clone(),
-            ..config()
-        })
+        let backend = DockerRuntimeBackend::connect(
+            DockerRuntimeConfig {
+                application_data_root: data_root.clone(),
+                ..config()
+            },
+            None,
+            &LocalDockerConnector,
+        )
         .await
         .expect("Docker runtime");
         let group = deployment_data("worker-app-1");
@@ -1997,6 +2456,99 @@ mod tests {
                 (LABEL_PORTS.to_owned(), "http=8080".to_owned()),
                 (LABEL_LAUNCH_FINGERPRINT.to_owned(), "a".repeat(64)),
             ]),
+        }
+    }
+    /// Error chain of a call on a lazy backend whose daemon could not be reached.
+    const UNREACHABLE_CHAIN: &str = "Docker runtime failure: Docker daemon connection failed: Docker daemon connection failed: Docker client connection failed: docker socket is not listening";
+
+    fn lazy_backend(
+        config: DockerRuntimeConfig,
+        daemon: &Arc<ScriptedDaemon>,
+        clock: &Arc<VirtualClock>,
+    ) -> DockerRuntimeBackend {
+        DockerRuntimeBackend::lazy(
+            config,
+            daemon.clone(),
+            clock.clone(),
+            Timing::test().application.docker_reconnect_interval,
+        )
+    }
+
+    fn group_id() -> WorkloadGroupId {
+        WorkloadGroupId("deployment-one".to_owned())
+    }
+
+    /// A Docker daemon that can't be reached until a chosen connection attempt, from which on
+    /// every attempt connects.
+    struct ScriptedDaemon {
+        attempts: AtomicUsize,
+        answers: Option<(usize, String)>,
+    }
+
+    impl ScriptedDaemon {
+        fn unreachable() -> Self {
+            Self {
+                attempts: AtomicUsize::new(0),
+                answers: None,
+            }
+        }
+
+        /// Answers from attempt `attempt` on, counting attempts from one, through `socket`.
+        fn answering_from_attempt(attempt: usize, socket: &PlaceholderSocket) -> Self {
+            Self {
+                attempts: AtomicUsize::new(0),
+                answers: Some((attempt, socket.path())),
+            }
+        }
+
+        fn attempts(&self) -> usize {
+            self.attempts.load(Ordering::SeqCst)
+        }
+    }
+
+    impl DockerConnector for ScriptedDaemon {
+        fn connect(&self) -> DockerBackendFuture<'_, DockerConnection> {
+            let attempt = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
+            let result = match &self.answers {
+                Some((answers_from, socket)) if attempt >= *answers_from => Ok(DockerConnection {
+                    client: LocalDockerClient::connect_at(socket).expect("Docker client"),
+                    execution_platform: ExecutionPlatform::linux_arm64(),
+                }),
+                _ => Err(RuntimeBackendError::docker_with_source(
+                    "Docker client connection failed",
+                    std::io::Error::new(
+                        std::io::ErrorKind::ConnectionRefused,
+                        "docker socket is not listening",
+                    ),
+                )),
+            };
+            Box::pin(ready(result))
+        }
+    }
+
+    /// A file standing in for the daemon socket: the Docker client connects lazily and only
+    /// checks that its socket path exists, so calls that never reach the daemon work through it.
+    struct PlaceholderSocket {
+        directory: tempfile::TempDir,
+    }
+
+    impl PlaceholderSocket {
+        fn new() -> Self {
+            let directory =
+                tempfile::tempdir_in(dotcore_domain::test_support::canonical_temp_dir())
+                    .expect("socket directory");
+            std::fs::write(directory.path().join("docker.sock"), b"")
+                .expect("placeholder Docker socket");
+            Self { directory }
+        }
+
+        fn path(&self) -> String {
+            self.directory
+                .path()
+                .join("docker.sock")
+                .to_str()
+                .expect("UTF-8 socket path")
+                .to_owned()
         }
     }
 }

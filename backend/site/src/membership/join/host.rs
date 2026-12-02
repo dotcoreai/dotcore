@@ -844,7 +844,7 @@ fn connection_info<T>(request: &Request<T>) -> Result<PrivateConnectionInfo, Sta
 }
 
 /// Returns a random identity for a join, a proposal or an offer.
-pub(super) fn random_id() -> Result<String, getrandom::Error> {
+pub(crate) fn random_id() -> Result<String, getrandom::Error> {
     let mut bytes = [0_u8; 16];
     getrandom::fill(&mut bytes)?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())

@@ -235,6 +235,7 @@
 
               flock
               buf
+              curl # installer tests
               jq
               grpcurl
               shellcheck
@@ -244,6 +245,7 @@
               protoc-gen-es
               gitleaks
               trufflehog
+              python3 # installer tests
             ]
 
             # macOS: put the unwrapped cargo first in the dev shell. rust-overlay wraps cargo to

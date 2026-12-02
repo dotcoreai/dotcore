@@ -4,9 +4,8 @@ package dotcore.diagnostic.v1;
 
 import "google/protobuf/timestamp.proto";
 
-// Trusted-local management projection of the retained backend diagnostics of every SiteNode.
-// The site manager reads each machine on demand from that machine; nothing is retained by the
-// manager. One machine failing never fails the call: it is reported unavailable instead.
+// Trusted-local management view of the retained backend diagnostics of every SiteNode, read from
+// each machine on demand; a machine that fails is reported unavailable, not as a call failure.
 service DiagnosticService {
   // Reads one bounded chronological page merged across machines, at most 4 MiB encoded. Each
   // call reads at most 16 MiB of retained source per machine, and the manager admits at most 4

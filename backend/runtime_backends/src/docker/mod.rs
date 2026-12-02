@@ -27,6 +27,8 @@ use anyhow::anyhow;
 pub use adapter::DockerRuntimeBackend;
 pub use adapter::{BACKEND_ID, DockerDevelopmentProcess};
 #[cfg(any(test, feature = "test-support"))]
+pub use adapter::{DockerConnection, DockerConnector};
+#[cfg(any(test, feature = "test-support"))]
 pub use configuration::DockerBackendFuture;
 #[cfg(any(test, feature = "test-support"))]
 pub use configuration::DockerRuntimeConfig;

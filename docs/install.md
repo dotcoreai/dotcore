@@ -11,8 +11,8 @@ Dotcore needs Nix and Docker. Here's what to have ready:
   - [Docker Engine](https://docs.docker.com/engine/install/).
   - For NVIDIA GPUs, the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).
 - macOS on Apple Silicon:
-  - [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-install/), with the default Docker socket allowed in its advanced settings.
-  - Models run on the Mac's GPU directly. Docker is used for apps.
+  - Models run on the Mac's GPU directly.
+  - [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-install/) is optional and only needed for apps. In its Settings > Advanced, allow the default Docker socket. Installed it later? [Re-scan the machine](usage.md#re-scan-a-machines-targets).
 - OrbStack and Colima aren't supported yet.
 
 ## Install

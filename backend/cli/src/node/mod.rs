@@ -1,6 +1,7 @@
 //! The commands that change and inspect a site's membership without copying files between
 //! machines: `dotc node add` starts a join on the running manager, `dotc node join` on the new
 //! machine reaches it with the one-time token and installs the node's folder,
+//! `dotc node rescan` replaces one node's whole target set after its machine changed, and
 //! `dotc node remove` takes a worker out of the site, through the running manager or from the
 //! stopped site, `dotc node leave` cleans up the removed machine, and `dotc node list` shows the
 //! nodes.
@@ -14,6 +15,7 @@ mod join;
 mod leave;
 mod list;
 mod remove;
+mod rescan;
 
 use std::io::Write;
 
@@ -36,6 +38,7 @@ use join::{NodeJoinArgs, node_join};
 use leave::{NodeLeaveArgs, node_leave};
 use list::{NodeListArgs, node_list};
 use remove::{NodeRemoveArgs, node_remove};
+use rescan::{NodeRescanArgs, node_rescan};
 
 /// Commands that manage the nodes of a site and this machine's membership in one.
 #[derive(Debug, Args)]
@@ -73,6 +76,14 @@ enum NodeSubcommand {
     /// Runs on the manager's machine, whether or not the manager is running.
     #[command(alias = "ls")]
     List(NodeListArgs),
+
+    /// Re-scan this machine and replace its node's whole target set
+    ///
+    /// Runs on the node whose hardware or runtimes changed, with its server stopped. In a joined
+    /// node folder the site manager records the replacement once its operator approves it, and the
+    /// node then installs it; in a site folder the site records its manager node's replacement
+    /// itself. Both report the restart the replacement needs.
+    Rescan(NodeRescanArgs),
 }
 
 impl NodeCommand {
@@ -87,6 +98,7 @@ impl NodeCommand {
             Some(NodeSubcommand::Remove(arguments)) => node_remove(paths, arguments, format).await,
             Some(NodeSubcommand::Leave(arguments)) => node_leave(paths, arguments, format).await,
             Some(NodeSubcommand::List(arguments)) => node_list(paths, arguments, format),
+            Some(NodeSubcommand::Rescan(arguments)) => node_rescan(paths, arguments, format).await,
             None => anyhow::bail!("node command requires an action"),
         }
     }
@@ -98,7 +110,8 @@ impl NodeCommand {
                 NodeSubcommand::Add(_)
                 | NodeSubcommand::Remove(_)
                 | NodeSubcommand::Leave(_)
-                | NodeSubcommand::List(_),
+                | NodeSubcommand::List(_)
+                | NodeSubcommand::Rescan(_),
             )
             | None => None,
         }

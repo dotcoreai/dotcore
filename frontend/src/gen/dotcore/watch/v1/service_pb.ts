@@ -288,8 +288,7 @@ export const KeyedResourceSchema: GenMessage<KeyedResource> = /*@__PURE__*/
   messageDesc(file_dotcore_watch_v1_service, 3);
 
 /**
- * Management watch API streaming owner reads as they change. Each watched kind is read once per
- * tick whatever the number of watchers, and each changed kind is sent stamped with the aligned
+ * Management watch API streaming owner reads as they change, each stamped with the aligned
  * interval it belongs to; the API owns no state.
  *
  * @generated from service dotcore.watch.v1.ResourceWatchService

@@ -14,6 +14,7 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -1409,6 +1410,10 @@ async fn hw_docker_group_units_report_growing_cpu_time_and_memory_until_stopped(
             resources.root.clone(),
             resources.root.join("resources-data"),
             resources.root.join("resources-cache"),
+            Arc::new(dotcore_domain::clock::SystemClock),
+            dotcore_domain::timing::Timing::test()
+                .application
+                .docker_reconnect_interval,
         )
         .application_backend(
             DockerAcceleratorTransport::Cdi,

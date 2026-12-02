@@ -3268,7 +3268,7 @@ fn logs_help_names_the_deployment_kind_and_every_manager_flag_comes_last() {
 }
 
 #[test]
-fn node_remove_leave_and_list_help_describe_their_arguments() {
+fn node_remove_leave_list_and_rescan_help_describe_their_arguments() {
     let help = |action: &str| {
         let output = dotc()
             .args(["node", action, "-h"])
@@ -3292,6 +3292,49 @@ fn node_remove_leave_and_list_help_describe_their_arguments() {
         help("list"),
         "List the site's nodes with their addresses and deployments\n\nUsage: dotc node list [OPTIONS]\n\nOptions:\n      --details             Also show the address each node uses to reach the manager and whether the manager trusts the node's certificate\n      --verbose             Show the complete cause chain of a failure on a terminal\n      --execution-targets   Also list each node's execution targets\n      --yaml                Print the result as YAML on stdout, for scripts and agents; the command never asks a question\n      --site-dir <PATH>     Absolute site or node folder; defaults to $XDG_STATE_HOME/dotcore/site, else ~/.local/state/dotcore/site [env: DOTCORE_SITE_DIR]\n      --catalog-dir <PATH>  Absolute master catalog folder [env: DOTCORE_CATALOG_DIR]\n      --cache-dir <PATH>    Absolute root of the recreatable caches; defaults to $XDG_CACHE_HOME/dotcore, else ~/.cache/dotcore [env: DOTCORE_CACHE_DIR]\n  -h, --help                Print help (see more with '--help')\n"
     );
+    assert_eq!(
+        help("rescan"),
+        "Re-scan this machine and replace its node's whole target set\n\nUsage: dotc node rescan [OPTIONS]\n\nOptions:\n      --verbose             Show the complete cause chain of a failure on a terminal\n      --yes                 Replace the targets without showing and confirming them first\n      --yaml                Print the result as YAML on stdout, for scripts and agents; the command never asks a question\n      --site-dir <PATH>     Absolute site or node folder; defaults to $XDG_STATE_HOME/dotcore/site, else ~/.local/state/dotcore/site [env: DOTCORE_SITE_DIR]\n      --catalog-dir <PATH>  Absolute master catalog folder [env: DOTCORE_CATALOG_DIR]\n      --cache-dir <PATH>    Absolute root of the recreatable caches; defaults to $XDG_CACHE_HOME/dotcore, else ~/.cache/dotcore [env: DOTCORE_CACHE_DIR]\n  -h, --help                Print help (see more with '--help')\n"
+    );
+}
+
+/// A re-scan of a site folder re-scans that site's manager node, so it refuses while the manager
+/// runs the site: the replacement holds the site folder while it plans and writes.
+#[test]
+fn node_rescan_of_a_site_folder_re_scans_that_site_s_manager_node() {
+    let fixture = TemporarySite::new();
+    let lock = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(format!("{}.lock", fixture.site_path().display()))
+        .expect("site lock");
+    // SAFETY: flock is called with a valid owned file descriptor and released when the file closes.
+    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_SH) }, 0);
+
+    let output = dotc()
+        .args(["node", "rescan", "--yes", "--site-dir"])
+        .arg(fixture.site_path())
+        .clear_test_environment()
+        .output()
+        .expect("node rescan of a site folder");
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.contains(&format!(
+            "the site at {} is running or locked",
+            fixture.site_path().display()
+        )),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("stop this machine's site before re-scanning its manager node's targets"),
+        "{stderr}"
+    );
+    drop(lock);
 }
 
 #[test]
@@ -4596,7 +4639,7 @@ fn yaml_node_leave_prints_the_site_and_node_that_left() {
 fn yaml_commands_that_would_ask_fail_naming_the_flag_that_answers_without_asking() {
     let nodes = TemporarySite::empty();
     let site = nodes.root.join("site");
-    let cases: [(&[&str], &str); 5] = [
+    let cases: [(&[&str], &str); 6] = [
         (
             &["node", "add", "--manager", "127.0.0.1:1"],
             "allowing a node needs confirmation, which --yaml never asks for; pass --yes to allow the node that presents the token",
@@ -4612,6 +4655,10 @@ fn yaml_commands_that_would_ask_fail_naming_the_flag_that_answers_without_asking
         (
             &["node", "leave"],
             "leaving the site needs confirmation, which --yaml never asks for; pass --yes to stop the node's workloads and delete its folder",
+        ),
+        (
+            &["node", "rescan"],
+            "re-scanning a node's targets needs confirmation, which --yaml never asks for; pass --yes to replace them without confirmation",
         ),
         (
             &["site", "init"],

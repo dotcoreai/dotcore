@@ -4,9 +4,8 @@ package dotcore.diagnostic.private.v1;
 
 import "dotcore/diagnostic/v1/service.proto";
 
-// Node-local retained backend diagnostic reads for the authenticated site manager. Each node
-// reads only its own retained files, removes filesystem paths, and bounds every response; the
-// manager merges machines and retains nothing.
+// Node-local retained backend diagnostic reads for the authenticated site manager; each node reads
+// only its own files and the manager retains nothing.
 service NodeDiagnosticService {
   // Reads one bounded chronological page of the node's retained diagnostics. Each call reads at
   // most 16 MiB of retained source and returns at most 4 MiB of encoded events.

@@ -34,6 +34,10 @@ Prefer a terminal, or want to script things? `dotc` manages your site from the c
 
 Using a coding agent? Tell it to run `dotc --skill` first. It prints instructions for every command, matching the `dotc` you have installed.
 
+### Re-scan a machine's targets
+
+After installing Docker or changing GPUs, re-scan the machine so Dotcore uses them: open **Machines**, select it and pick **Re-scan targets**, then follow the steps. For the manager machine, run `dotc node rescan` in the site folder with Dotcore stopped.
+
 ## Free disk space
 
 Models, engines and images add up fast. When you need space back:

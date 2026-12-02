@@ -12,6 +12,10 @@ use std::{
     net::SocketAddr,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -55,6 +59,9 @@ use dotcore_proto::dotcore::{
 };
 use dotcore_proto::google::protobuf::FieldMask;
 use dotcore_runtime::test_support::exposed_environment;
+use dotcore_runtime_backends::docker::{
+    DockerBackendFuture, DockerConnection, DockerConnector, DockerRuntimeFactory,
+};
 use dotcore_runtime_backends::simulated::{
     SimulatedRuntimeCallCounts, SimulatedRuntimeGroupCall, SimulatedRuntimeGroupDrift,
     SimulatedRuntimeTestSupport,
@@ -160,6 +167,92 @@ async fn simulated_download_progress_precedes_runtime_loading_through_management
     .state
     .expect("ready state");
     assert_eq!(ready.status, ModelDeploymentStatus::Ready as i32);
+}
+
+#[tokio::test]
+async fn node_startup_and_model_serving_continue_with_an_unreachable_docker_app_target() {
+    let root = support::temporary_simulated_docker_fixture();
+    let site_path = root.join("site.yaml");
+    let declared: Site = dotcore_proto::yaml::from_file(&site_path).expect("declared fixture site");
+    let docker = Arc::new(UnreachableDockerDaemon::default());
+    let test_support = BackendTestSupport {
+        timing: support::instant_startup_timing(),
+        ..BackendTestSupport::test()
+    };
+    let factory = DockerRuntimeFactory::new(
+        declared.site_id.clone(),
+        root.join("artifacts"),
+        root.join("applications-data"),
+        root.join("workload-cache"),
+        test_support.clock.clone().expect("test clock"),
+        test_support.timing.application.docker_reconnect_interval,
+    )
+    .with_connector(docker.clone());
+
+    // The whole node composes and starts although its Docker application target has no daemon.
+    let backend = support::RunningBackend::start_with_test_support(
+        support::configuration(&root),
+        BackendTestSupport {
+            docker_factory: Some(Arc::new(factory)),
+            ..test_support
+        },
+    )
+    .await;
+
+    // Its model target still realizes and serves a deployment through the node's action fence.
+    let mut client = backend.model_client();
+    let loaded = client
+        .create_model_deployment(CreateModelDeploymentRequest {
+            source: Some(
+                dotcore_proto::dotcore::model::v1::create_model_deployment_request::Source::Local(
+                    dotcore_proto::dotcore::model::v1::CreateLocalModelDeploymentRequest {
+                        model_id: "fixture-model".to_owned(),
+                        profile_id: "fixture-profile".to_owned(),
+                        placement: Some(support::exact_placement(
+                            "simulated-docker-docker",
+                            "simulated-docker-target",
+                        )),
+                        configuration: Some(support::local_model_configuration(
+                            "fixture-artifact",
+                            32_768,
+                        )),
+                    },
+                ),
+            ),
+            exposure: Some(support::hidden_model_exposure()),
+            model_deployment_name: None,
+        })
+        .await
+        .expect("load model while Docker is unavailable")
+        .into_inner()
+        .deployment
+        .expect("loaded model deployment");
+    let ready = wait_for_lifecycle_client(
+        &mut client,
+        &loaded.model_deployment_id,
+        ModelDeploymentStatus::Ready,
+    )
+    .await;
+    assert_eq!(
+        ready.state.expect("ready state").status,
+        ModelDeploymentStatus::Ready as i32
+    );
+
+    // The application target's own discovery reaches for the daemon and observes the outage.
+    tokio::time::timeout(support::CONVERGENCE_DEADLINE, async {
+        while docker.attempts() == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the node reached for its Docker daemon");
+    let started: Site =
+        dotcore_proto::yaml::from_file(&site_path).expect("site after node startup");
+    assert_eq!(
+        started.execution_targets, declared.execution_targets,
+        "an unreachable Docker application target removes, re-parents or replaces no target"
+    );
+    backend.stop().await;
 }
 
 #[tokio::test]
@@ -5354,4 +5447,32 @@ async fn rejected_local_configurations_return_their_reason_through_the_model_ser
     )
     .await
     .expect("the maximum total context");
+}
+
+/// The Docker daemon of a node whose daemon can't be reached: every connection attempt
+/// reports the outage, so the node's Docker application target stays declared and unavailable.
+#[derive(Default)]
+struct UnreachableDockerDaemon {
+    attempts: AtomicUsize,
+}
+
+impl UnreachableDockerDaemon {
+    fn attempts(&self) -> usize {
+        self.attempts.load(Ordering::SeqCst)
+    }
+}
+
+impl DockerConnector for UnreachableDockerDaemon {
+    fn connect(&self) -> DockerBackendFuture<'_, DockerConnection> {
+        self.attempts.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {
+            Err(dotcore_runtime::RuntimeBackendError::docker_with_source(
+                "Docker client connection failed",
+                std::io::Error::new(
+                    std::io::ErrorKind::ConnectionRefused,
+                    "docker socket is not listening",
+                ),
+            ))
+        })
+    }
 }

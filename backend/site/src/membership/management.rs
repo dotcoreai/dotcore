@@ -475,7 +475,7 @@ fn registry_status(error: JoinRegistryError) -> Status {
     }
 }
 
-fn timestamp(time: std::time::SystemTime) -> Timestamp {
+pub(super) fn timestamp(time: std::time::SystemTime) -> Timestamp {
     let since_epoch = time
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();

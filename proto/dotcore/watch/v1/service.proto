@@ -9,8 +9,7 @@ import "dotcore/model/v1/service.proto";
 import "dotcore/site/v1/service.proto";
 import "google/protobuf/empty.proto";
 
-// Management watch API streaming owner reads as they change. Each watched kind is read once per
-// tick whatever the number of watchers, and each changed kind is sent stamped with the aligned
+// Management watch API streaming owner reads as they change, each stamped with the aligned
 // interval it belongs to; the API owns no state.
 service ResourceWatchService {
   // Streams 1 to 16 keyed subscriptions. Each receives its owner's full read on open (the latest

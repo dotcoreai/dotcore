@@ -189,6 +189,10 @@ Each backend realizes workloads for one kind of target:
 - Never hand host paths to owners. Owners name storage, and the backend maps it.
 - May expose infrastructure diagnostics, but never collect or retain telemetry.
 - Controllers never select or list backends.
+- An unreachable Docker daemon makes only Docker-backed app targets unavailable: their workloads
+  don't start and they can't be deployed. The target stays declared with its recorded endpoint
+  configuration, reports unavailable and recovers when Docker returns. Native model targets keep
+  serving, even when a server starts while Docker is down, and their action fence is untouched. The outage never removes or replaces a target or blocks a node's restart.
 - A runtime that launches from artifact references alone, like the simulated one, follows the
   synthetic launch identity rules in [storage](storage.md#launch-identity).
 - Simulation isn't a catalog engine kind, a routing authority or a product-state owner.

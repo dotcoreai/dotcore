@@ -4,9 +4,8 @@ package dotcore.deployment.private.v1;
 
 import "google/protobuf/timestamp.proto";
 
-// Node-hosted runtime log reads for the authenticated site manager, for any deployment owner.
-// The node resolves its own workload from the named deployment and bounds every response;
-// results mirror its local per-source runtime outcomes, with typed codes and no runtime diagnostics.
+// Node-hosted runtime log reads for the authenticated site manager, for any deployment owner,
+// bounded and without runtime diagnostics.
 service DeploymentLogService {
   // Reads one bounded history page per selected source of one deployment installed on the node.
   rpc ReadDeploymentLogs(ReadDeploymentLogsRequest) returns (ReadDeploymentLogsResponse);
