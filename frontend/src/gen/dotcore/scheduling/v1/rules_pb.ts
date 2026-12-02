@@ -2,8 +2,8 @@
 // @generated from file dotcore/scheduling/v1/rules.proto (package dotcore.scheduling.v1, syntax proto3)
 /* eslint-disable */
 
-import type { GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
-import { fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
+import type { GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
+import { fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
 import type { Duration, Timestamp } from "@bufbuild/protobuf/wkt";
 import { file_google_protobuf_duration, file_google_protobuf_timestamp } from "@bufbuild/protobuf/wkt";
 import type { Message } from "@bufbuild/protobuf";
@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file dotcore/scheduling/v1/rules.proto.
  */
 export const file_dotcore_scheduling_v1_rules: GenFile = /*@__PURE__*/
-  fileDesc("CiFkb3Rjb3JlL3NjaGVkdWxpbmcvdjEvcnVsZXMucHJvdG8SFWRvdGNvcmUuc2NoZWR1bGluZy52MSIcChpMaXN0U2NoZWR1bGluZ1J1bGVzUmVxdWVzdCJXChtMaXN0U2NoZWR1bGluZ1J1bGVzUmVzcG9uc2USOAoFcnVsZXMYASADKAsyKS5kb3Rjb3JlLnNjaGVkdWxpbmcudjEuU2NoZWR1bGluZ1J1bGVWaWV3Io0BChJTY2hlZHVsaW5nUnVsZVZpZXcSMwoEcnVsZRgBIAEoCzIlLmRvdGNvcmUuc2NoZWR1bGluZy52MS5TY2hlZHVsaW5nUnVsZRJCCgdtZW1iZXJzGAIgAygLMjEuZG90Y29yZS5zY2hlZHVsaW5nLnYxLlNjaGVkdWxpbmdSdWxlTWVtYmVyU3RhdHVzIq0BCg5TY2hlZHVsaW5nUnVsZRIaChJzY2hlZHVsaW5nX3J1bGVfaWQYASABKAkSFAoMZGlzcGxheV9uYW1lGAIgASgJEhwKFG1vZGVsX2RlcGxveW1lbnRfaWRzGAMgAygJEi8KBGlkbGUYBCABKAsyHy5kb3Rjb3JlLnNjaGVkdWxpbmcudjEuSWRsZVJ1bGVIABISCgpnZW5lcmF0aW9uGAUgASgEQgYKBGtpbmQicgoISWRsZVJ1bGUSOAoQcGF1c2VfYWZ0ZXJfaWRsZRgBIAEoCzIZLmdvb2dsZS5wcm90b2J1Zi5EdXJhdGlvbkgAiAEBEhcKD3dha2Vfb25fcmVxdWVzdBgCIAEoCEITChFfcGF1c2VfYWZ0ZXJfaWRsZSK3AQoaU2NoZWR1bGluZ1J1bGVNZW1iZXJTdGF0dXMSGwoTbW9kZWxfZGVwbG95bWVudF9pZBgBIAEoCRIQCghzbGVlcGluZxgCIAEoCBIOCgZ3YWtpbmcYAyABKAgSGAoQd2FpdGluZ19yZXF1ZXN0cxgEIAEoDRIyCglwYXVzZXNfYXQYBSABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wSACIAQFCDAoKX3BhdXNlc19hdGIGcHJvdG8z", [file_google_protobuf_duration, file_google_protobuf_timestamp]);
+  fileDesc("CiFkb3Rjb3JlL3NjaGVkdWxpbmcvdjEvcnVsZXMucHJvdG8SFWRvdGNvcmUuc2NoZWR1bGluZy52MSIcChpMaXN0U2NoZWR1bGluZ1J1bGVzUmVxdWVzdCJXChtMaXN0U2NoZWR1bGluZ1J1bGVzUmVzcG9uc2USOAoFcnVsZXMYASADKAsyKS5kb3Rjb3JlLnNjaGVkdWxpbmcudjEuU2NoZWR1bGluZ1J1bGVWaWV3IjYKGEdldFNjaGVkdWxpbmdSdWxlUmVxdWVzdBIaChJzY2hlZHVsaW5nX3J1bGVfaWQYASABKAkiVAoZR2V0U2NoZWR1bGluZ1J1bGVSZXNwb25zZRI3CgRydWxlGAEgASgLMikuZG90Y29yZS5zY2hlZHVsaW5nLnYxLlNjaGVkdWxpbmdSdWxlVmlldyKKAQobQ3JlYXRlU2NoZWR1bGluZ1J1bGVSZXF1ZXN0EhQKDGRpc3BsYXlfbmFtZRgBIAEoCRIcChRtb2RlbF9kZXBsb3ltZW50X2lkcxgCIAMoCRIvCgRpZGxlGAMgASgLMh8uZG90Y29yZS5zY2hlZHVsaW5nLnYxLklkbGVSdWxlSABCBgoEa2luZCJXChxDcmVhdGVTY2hlZHVsaW5nUnVsZVJlc3BvbnNlEjcKBHJ1bGUYASABKAsyKS5kb3Rjb3JlLnNjaGVkdWxpbmcudjEuU2NoZWR1bGluZ1J1bGVWaWV3IsQBChxSZXBsYWNlU2NoZWR1bGluZ1J1bGVSZXF1ZXN0EhoKEnNjaGVkdWxpbmdfcnVsZV9pZBgBIAEoCRIbChNleHBlY3RlZF9nZW5lcmF0aW9uGAIgASgEEhQKDGRpc3BsYXlfbmFtZRgDIAEoCRIcChRtb2RlbF9kZXBsb3ltZW50X2lkcxgEIAMoCRIvCgRpZGxlGAUgASgLMh8uZG90Y29yZS5zY2hlZHVsaW5nLnYxLklkbGVSdWxlSABCBgoEa2luZCJYCh1SZXBsYWNlU2NoZWR1bGluZ1J1bGVSZXNwb25zZRI3CgRydWxlGAEgASgLMikuZG90Y29yZS5zY2hlZHVsaW5nLnYxLlNjaGVkdWxpbmdSdWxlVmlldyJWChtEZWxldGVTY2hlZHVsaW5nUnVsZVJlcXVlc3QSGgoSc2NoZWR1bGluZ19ydWxlX2lkGAEgASgJEhsKE2V4cGVjdGVkX2dlbmVyYXRpb24YAiABKAQiHgocRGVsZXRlU2NoZWR1bGluZ1J1bGVSZXNwb25zZSKNAQoSU2NoZWR1bGluZ1J1bGVWaWV3EjMKBHJ1bGUYASABKAsyJS5kb3Rjb3JlLnNjaGVkdWxpbmcudjEuU2NoZWR1bGluZ1J1bGUSQgoHbWVtYmVycxgCIAMoCzIxLmRvdGNvcmUuc2NoZWR1bGluZy52MS5TY2hlZHVsaW5nUnVsZU1lbWJlclN0YXR1cyKtAQoOU2NoZWR1bGluZ1J1bGUSGgoSc2NoZWR1bGluZ19ydWxlX2lkGAEgASgJEhQKDGRpc3BsYXlfbmFtZRgCIAEoCRIcChRtb2RlbF9kZXBsb3ltZW50X2lkcxgDIAMoCRIvCgRpZGxlGAQgASgLMh8uZG90Y29yZS5zY2hlZHVsaW5nLnYxLklkbGVSdWxlSAASEgoKZ2VuZXJhdGlvbhgFIAEoBEIGCgRraW5kInIKCElkbGVSdWxlEjgKEHBhdXNlX2FmdGVyX2lkbGUYASABKAsyGS5nb29nbGUucHJvdG9idWYuRHVyYXRpb25IAIgBARIXCg93YWtlX29uX3JlcXVlc3QYAiABKAhCEwoRX3BhdXNlX2FmdGVyX2lkbGUitwEKGlNjaGVkdWxpbmdSdWxlTWVtYmVyU3RhdHVzEhsKE21vZGVsX2RlcGxveW1lbnRfaWQYASABKAkSEAoIc2xlZXBpbmcYAiABKAgSDgoGd2FraW5nGAMgASgIEhgKEHdhaXRpbmdfcmVxdWVzdHMYBCABKA0SMgoJcGF1c2VzX2F0GAUgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcEgAiAEBQgwKCl9wYXVzZXNfYXQylAUKFVNjaGVkdWxpbmdSdWxlU2VydmljZRJ8ChNMaXN0U2NoZWR1bGluZ1J1bGVzEjEuZG90Y29yZS5zY2hlZHVsaW5nLnYxLkxpc3RTY2hlZHVsaW5nUnVsZXNSZXF1ZXN0GjIuZG90Y29yZS5zY2hlZHVsaW5nLnYxLkxpc3RTY2hlZHVsaW5nUnVsZXNSZXNwb25zZRJ2ChFHZXRTY2hlZHVsaW5nUnVsZRIvLmRvdGNvcmUuc2NoZWR1bGluZy52MS5HZXRTY2hlZHVsaW5nUnVsZVJlcXVlc3QaMC5kb3Rjb3JlLnNjaGVkdWxpbmcudjEuR2V0U2NoZWR1bGluZ1J1bGVSZXNwb25zZRJ/ChRDcmVhdGVTY2hlZHVsaW5nUnVsZRIyLmRvdGNvcmUuc2NoZWR1bGluZy52MS5DcmVhdGVTY2hlZHVsaW5nUnVsZVJlcXVlc3QaMy5kb3Rjb3JlLnNjaGVkdWxpbmcudjEuQ3JlYXRlU2NoZWR1bGluZ1J1bGVSZXNwb25zZRKCAQoVUmVwbGFjZVNjaGVkdWxpbmdSdWxlEjMuZG90Y29yZS5zY2hlZHVsaW5nLnYxLlJlcGxhY2VTY2hlZHVsaW5nUnVsZVJlcXVlc3QaNC5kb3Rjb3JlLnNjaGVkdWxpbmcudjEuUmVwbGFjZVNjaGVkdWxpbmdSdWxlUmVzcG9uc2USfwoURGVsZXRlU2NoZWR1bGluZ1J1bGUSMi5kb3Rjb3JlLnNjaGVkdWxpbmcudjEuRGVsZXRlU2NoZWR1bGluZ1J1bGVSZXF1ZXN0GjMuZG90Y29yZS5zY2hlZHVsaW5nLnYxLkRlbGV0ZVNjaGVkdWxpbmdSdWxlUmVzcG9uc2ViBnByb3RvMw", [file_google_protobuf_duration, file_google_protobuf_timestamp]);
 
 /**
  * Requests every scheduling rule sorted by display name, then identity.
@@ -51,6 +51,233 @@ export const ListSchedulingRulesResponseSchema: GenMessage<ListSchedulingRulesRe
   messageDesc(file_dotcore_scheduling_v1_rules, 1);
 
 /**
+ * Requests one scheduling rule by its opaque management identity.
+ *
+ * @generated from message dotcore.scheduling.v1.GetSchedulingRuleRequest
+ */
+export type GetSchedulingRuleRequest = Message<"dotcore.scheduling.v1.GetSchedulingRuleRequest"> & {
+  /**
+   * The stable opaque management identity for the scheduling rule.
+   *
+   * @generated from field: string scheduling_rule_id = 1;
+   */
+  schedulingRuleId: string;
+};
+
+/**
+ * Describes the message dotcore.scheduling.v1.GetSchedulingRuleRequest.
+ * Use `create(GetSchedulingRuleRequestSchema)` to create a new message.
+ */
+export const GetSchedulingRuleRequestSchema: GenMessage<GetSchedulingRuleRequest> = /*@__PURE__*/
+  messageDesc(file_dotcore_scheduling_v1_rules, 2);
+
+/**
+ * Returns one scheduling rule with its members' live status.
+ *
+ * @generated from message dotcore.scheduling.v1.GetSchedulingRuleResponse
+ */
+export type GetSchedulingRuleResponse = Message<"dotcore.scheduling.v1.GetSchedulingRuleResponse"> & {
+  /**
+   * The requested scheduling rule.
+   *
+   * @generated from field: dotcore.scheduling.v1.SchedulingRuleView rule = 1;
+   */
+  rule?: SchedulingRuleView;
+};
+
+/**
+ * Describes the message dotcore.scheduling.v1.GetSchedulingRuleResponse.
+ * Use `create(GetSchedulingRuleResponseSchema)` to create a new message.
+ */
+export const GetSchedulingRuleResponseSchema: GenMessage<GetSchedulingRuleResponse> = /*@__PURE__*/
+  messageDesc(file_dotcore_scheduling_v1_rules, 3);
+
+/**
+ * Creates one complete desired scheduling rule declaration.
+ *
+ * @generated from message dotcore.scheduling.v1.CreateSchedulingRuleRequest
+ */
+export type CreateSchedulingRuleRequest = Message<"dotcore.scheduling.v1.CreateSchedulingRuleRequest"> & {
+  /**
+   * The display name shown to operators.
+   *
+   * @generated from field: string display_name = 1;
+   */
+  displayName: string;
+
+  /**
+   * The local model deployments the new rule targets, by identity.
+   *
+   * @generated from field: repeated string model_deployment_ids = 2;
+   */
+  modelDeploymentIds: string[];
+
+  /**
+   * The kind of rule and its settings.
+   *
+   * @generated from oneof dotcore.scheduling.v1.CreateSchedulingRuleRequest.kind
+   */
+  kind: {
+    /**
+     * Pauses idle deployments and wakes them on request.
+     *
+     * @generated from field: dotcore.scheduling.v1.IdleRule idle = 3;
+     */
+    value: IdleRule;
+    case: "idle";
+  } | { case: undefined; value?: undefined };
+};
+
+/**
+ * Describes the message dotcore.scheduling.v1.CreateSchedulingRuleRequest.
+ * Use `create(CreateSchedulingRuleRequestSchema)` to create a new message.
+ */
+export const CreateSchedulingRuleRequestSchema: GenMessage<CreateSchedulingRuleRequest> = /*@__PURE__*/
+  messageDesc(file_dotcore_scheduling_v1_rules, 4);
+
+/**
+ * Returns the server-created scheduling rule with generation one.
+ *
+ * @generated from message dotcore.scheduling.v1.CreateSchedulingRuleResponse
+ */
+export type CreateSchedulingRuleResponse = Message<"dotcore.scheduling.v1.CreateSchedulingRuleResponse"> & {
+  /**
+   * The server-created scheduling rule.
+   *
+   * @generated from field: dotcore.scheduling.v1.SchedulingRuleView rule = 1;
+   */
+  rule?: SchedulingRuleView;
+};
+
+/**
+ * Describes the message dotcore.scheduling.v1.CreateSchedulingRuleResponse.
+ * Use `create(CreateSchedulingRuleResponseSchema)` to create a new message.
+ */
+export const CreateSchedulingRuleResponseSchema: GenMessage<CreateSchedulingRuleResponse> = /*@__PURE__*/
+  messageDesc(file_dotcore_scheduling_v1_rules, 5);
+
+/**
+ * Replaces the mutable parts of one scheduling rule; its kind cannot change.
+ *
+ * @generated from message dotcore.scheduling.v1.ReplaceSchedulingRuleRequest
+ */
+export type ReplaceSchedulingRuleRequest = Message<"dotcore.scheduling.v1.ReplaceSchedulingRuleRequest"> & {
+  /**
+   * The stable opaque management identity for the scheduling rule.
+   *
+   * @generated from field: string scheduling_rule_id = 1;
+   */
+  schedulingRuleId: string;
+
+  /**
+   * The exact positive desired generation required for replacement.
+   *
+   * @generated from field: uint64 expected_generation = 2;
+   */
+  expectedGeneration: bigint;
+
+  /**
+   * The replacement display name shown to operators.
+   *
+   * @generated from field: string display_name = 3;
+   */
+  displayName: string;
+
+  /**
+   * The replacement local model deployments the rule targets, by identity.
+   *
+   * @generated from field: repeated string model_deployment_ids = 4;
+   */
+  modelDeploymentIds: string[];
+
+  /**
+   * The replacement settings, of the same kind as the existing rule.
+   *
+   * @generated from oneof dotcore.scheduling.v1.ReplaceSchedulingRuleRequest.kind
+   */
+  kind: {
+    /**
+     * Pauses idle deployments and wakes them on request.
+     *
+     * @generated from field: dotcore.scheduling.v1.IdleRule idle = 5;
+     */
+    value: IdleRule;
+    case: "idle";
+  } | { case: undefined; value?: undefined };
+};
+
+/**
+ * Describes the message dotcore.scheduling.v1.ReplaceSchedulingRuleRequest.
+ * Use `create(ReplaceSchedulingRuleRequestSchema)` to create a new message.
+ */
+export const ReplaceSchedulingRuleRequestSchema: GenMessage<ReplaceSchedulingRuleRequest> = /*@__PURE__*/
+  messageDesc(file_dotcore_scheduling_v1_rules, 6);
+
+/**
+ * Returns the replaced scheduling rule with its incremented generation.
+ *
+ * @generated from message dotcore.scheduling.v1.ReplaceSchedulingRuleResponse
+ */
+export type ReplaceSchedulingRuleResponse = Message<"dotcore.scheduling.v1.ReplaceSchedulingRuleResponse"> & {
+  /**
+   * The replaced scheduling rule.
+   *
+   * @generated from field: dotcore.scheduling.v1.SchedulingRuleView rule = 1;
+   */
+  rule?: SchedulingRuleView;
+};
+
+/**
+ * Describes the message dotcore.scheduling.v1.ReplaceSchedulingRuleResponse.
+ * Use `create(ReplaceSchedulingRuleResponseSchema)` to create a new message.
+ */
+export const ReplaceSchedulingRuleResponseSchema: GenMessage<ReplaceSchedulingRuleResponse> = /*@__PURE__*/
+  messageDesc(file_dotcore_scheduling_v1_rules, 7);
+
+/**
+ * Deletes one scheduling rule at an exact desired generation.
+ *
+ * @generated from message dotcore.scheduling.v1.DeleteSchedulingRuleRequest
+ */
+export type DeleteSchedulingRuleRequest = Message<"dotcore.scheduling.v1.DeleteSchedulingRuleRequest"> & {
+  /**
+   * The stable opaque management identity for the scheduling rule.
+   *
+   * @generated from field: string scheduling_rule_id = 1;
+   */
+  schedulingRuleId: string;
+
+  /**
+   * The exact positive desired generation required for deletion.
+   *
+   * @generated from field: uint64 expected_generation = 2;
+   */
+  expectedGeneration: bigint;
+};
+
+/**
+ * Describes the message dotcore.scheduling.v1.DeleteSchedulingRuleRequest.
+ * Use `create(DeleteSchedulingRuleRequestSchema)` to create a new message.
+ */
+export const DeleteSchedulingRuleRequestSchema: GenMessage<DeleteSchedulingRuleRequest> = /*@__PURE__*/
+  messageDesc(file_dotcore_scheduling_v1_rules, 8);
+
+/**
+ * Returns after one scheduling rule is deleted.
+ *
+ * @generated from message dotcore.scheduling.v1.DeleteSchedulingRuleResponse
+ */
+export type DeleteSchedulingRuleResponse = Message<"dotcore.scheduling.v1.DeleteSchedulingRuleResponse"> & {
+};
+
+/**
+ * Describes the message dotcore.scheduling.v1.DeleteSchedulingRuleResponse.
+ * Use `create(DeleteSchedulingRuleResponseSchema)` to create a new message.
+ */
+export const DeleteSchedulingRuleResponseSchema: GenMessage<DeleteSchedulingRuleResponse> = /*@__PURE__*/
+  messageDesc(file_dotcore_scheduling_v1_rules, 9);
+
+/**
  * Desired scheduling rule declaration with the live status of each target.
  *
  * @generated from message dotcore.scheduling.v1.SchedulingRuleView
@@ -76,7 +303,7 @@ export type SchedulingRuleView = Message<"dotcore.scheduling.v1.SchedulingRuleVi
  * Use `create(SchedulingRuleViewSchema)` to create a new message.
  */
 export const SchedulingRuleViewSchema: GenMessage<SchedulingRuleView> = /*@__PURE__*/
-  messageDesc(file_dotcore_scheduling_v1_rules, 2);
+  messageDesc(file_dotcore_scheduling_v1_rules, 10);
 
 /**
  * One durable scheduling rule declaration managed outside the inference data path.
@@ -133,7 +360,7 @@ export type SchedulingRule = Message<"dotcore.scheduling.v1.SchedulingRule"> & {
  * Use `create(SchedulingRuleSchema)` to create a new message.
  */
 export const SchedulingRuleSchema: GenMessage<SchedulingRule> = /*@__PURE__*/
-  messageDesc(file_dotcore_scheduling_v1_rules, 3);
+  messageDesc(file_dotcore_scheduling_v1_rules, 11);
 
 /**
  * Pauses a deployment after it has been idle and wakes it when a request reaches one of its routes.
@@ -161,7 +388,7 @@ export type IdleRule = Message<"dotcore.scheduling.v1.IdleRule"> & {
  * Use `create(IdleRuleSchema)` to create a new message.
  */
 export const IdleRuleSchema: GenMessage<IdleRule> = /*@__PURE__*/
-  messageDesc(file_dotcore_scheduling_v1_rules, 4);
+  messageDesc(file_dotcore_scheduling_v1_rules, 12);
 
 /**
  * Live scheduler status of one targeted model deployment.
@@ -210,5 +437,55 @@ export type SchedulingRuleMemberStatus = Message<"dotcore.scheduling.v1.Scheduli
  * Use `create(SchedulingRuleMemberStatusSchema)` to create a new message.
  */
 export const SchedulingRuleMemberStatusSchema: GenMessage<SchedulingRuleMemberStatus> = /*@__PURE__*/
-  messageDesc(file_dotcore_scheduling_v1_rules, 5);
+  messageDesc(file_dotcore_scheduling_v1_rules, 13);
+
+/**
+ * Management API for model-scheduler-owned scheduling rules. Reads are served from memory with no
+ * calls to nodes; each view's member status reflects the scheduler's live state when it is read.
+ *
+ * @generated from service dotcore.scheduling.v1.SchedulingRuleService
+ */
+export const SchedulingRuleService: GenService<{
+  /**
+   * @generated from rpc dotcore.scheduling.v1.SchedulingRuleService.ListSchedulingRules
+   */
+  listSchedulingRules: {
+    methodKind: "unary";
+    input: typeof ListSchedulingRulesRequestSchema;
+    output: typeof ListSchedulingRulesResponseSchema;
+  },
+  /**
+   * @generated from rpc dotcore.scheduling.v1.SchedulingRuleService.GetSchedulingRule
+   */
+  getSchedulingRule: {
+    methodKind: "unary";
+    input: typeof GetSchedulingRuleRequestSchema;
+    output: typeof GetSchedulingRuleResponseSchema;
+  },
+  /**
+   * @generated from rpc dotcore.scheduling.v1.SchedulingRuleService.CreateSchedulingRule
+   */
+  createSchedulingRule: {
+    methodKind: "unary";
+    input: typeof CreateSchedulingRuleRequestSchema;
+    output: typeof CreateSchedulingRuleResponseSchema;
+  },
+  /**
+   * @generated from rpc dotcore.scheduling.v1.SchedulingRuleService.ReplaceSchedulingRule
+   */
+  replaceSchedulingRule: {
+    methodKind: "unary";
+    input: typeof ReplaceSchedulingRuleRequestSchema;
+    output: typeof ReplaceSchedulingRuleResponseSchema;
+  },
+  /**
+   * @generated from rpc dotcore.scheduling.v1.SchedulingRuleService.DeleteSchedulingRule
+   */
+  deleteSchedulingRule: {
+    methodKind: "unary";
+    input: typeof DeleteSchedulingRuleRequestSchema;
+    output: typeof DeleteSchedulingRuleResponseSchema;
+  },
+}> = /*@__PURE__*/
+  serviceDesc(file_dotcore_scheduling_v1_rules, 0);
 
