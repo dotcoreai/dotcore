@@ -47,7 +47,8 @@ import { ResolvedDeploymentDetails } from "./resolved-deployment-details";
 /**
  * The local model deployment panel: its overview and its resolved configuration screen, with
  * Chat or Resume as the primary action, Edit, Pause and Teardown in the menu, and the teardown
- * confirmation.
+ * confirmation. Pausing a deployment that a scheduling rule wakes on request asks first, since the
+ * next request resumes it.
  */
 export function DeploymentModelInspector({
   catalogModel,
@@ -80,8 +81,12 @@ export function DeploymentModelInspector({
   placementMachineHref,
   screen = "overview",
   suspendDismissal = false,
+  wakesOnRequest = false,
 }: DeploymentModelInspectorProps) {
   const [confirmingTeardown, setConfirmingTeardown] = useState(false);
+  const [confirmingPause, setConfirmingPause] = useState(false);
+  const cancelPauseRef = useRef<HTMLButtonElement>(null);
+  const pauseButtonRef = useRef<HTMLElement>(null);
   const teardownError = error?.action === "Teardown" ? error.message : undefined;
   const cancelTeardownRef = useRef<HTMLButtonElement>(null);
   const teardownButtonRef = useRef<HTMLElement>(null);
@@ -138,9 +143,10 @@ export function DeploymentModelInspector({
                 ? [
                     {
                       disabled: pauseDisabled,
+                      focusRef: pauseButtonRef,
                       icon: Pause,
                       label: "Pause",
-                      onSelect: () => onPause?.(),
+                      onSelect: () => (wakesOnRequest ? setConfirmingPause(true) : onPause?.()),
                       pending: pendingAction === "pause",
                       pendingLabel: "Pausing…",
                     },
@@ -190,8 +196,42 @@ export function DeploymentModelInspector({
             screen={screenTitle}
           />
         }
-        suspendDismissal={confirmingTeardown || suspendDismissal}
+        suspendDismissal={confirmingTeardown || confirmingPause || suspendDismissal}
       />
+      <Dialog modal onOpenChange={setConfirmingPause} open={confirmingPause}>
+        <DialogContent
+          aria-describedby="pause-deployment-description"
+          finalFocus={pauseButtonRef}
+          initialFocus={cancelPauseRef}
+          showCloseButton={false}
+        >
+          <DialogHeader>
+            <DialogTitle>Pause {presentationName}?</DialogTitle>
+            <DialogDescription id="pause-deployment-description">
+              A scheduling rule wakes it on the next request to one of its routes.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              onClick={() => setConfirmingPause(false)}
+              ref={cancelPauseRef}
+              type="button"
+              variant="outline"
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={() => {
+                setConfirmingPause(false);
+                onPause?.();
+              }}
+              type="button"
+            >
+              Pause
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <Dialog
         open={confirmingTeardown}
         modal
@@ -288,6 +328,8 @@ interface DeploymentModelInspectorProps {
   placementMachineHref?: string;
   screen?: DeploymentModelInspectorScreen;
   suspendDismissal?: boolean;
+  /** Whether a scheduling rule wakes the deployment on request, so pausing asks first. */
+  wakesOnRequest?: boolean;
 }
 
 function deploymentScreenTitle(screen: DeploymentModelInspectorScreen): string | undefined {

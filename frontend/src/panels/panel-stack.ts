@@ -1,4 +1,5 @@
-export type PanelPage = "app-catalog" | "apps" | "machines" | "model-catalog" | "models" | "routes";
+export type PanelPage =
+  "app-catalog" | "apps" | "machines" | "model-catalog" | "models" | "routes" | "scheduling";
 
 export type PanelScreen =
   | "catalog"
@@ -11,7 +12,8 @@ export type PanelScreen =
   | "execution-target"
   | "machine"
   | "logs"
-  | "route";
+  | "route"
+  | "rule";
 
 export interface PanelEntry {
   page: PanelPage;
@@ -85,6 +87,7 @@ const screens: Record<PanelPage, readonly PanelScreen[]> = {
   "model-catalog": ["catalog", "catalog-profile"],
   models: ["configuration", "deployment", "edit", "logs"],
   routes: ["connect", "create", "edit", "route"],
+  scheduling: ["create", "edit", "rule"],
 };
 
 /** Screens that only exist beneath a parent panel, never as the first entry of a stack. */
@@ -301,6 +304,7 @@ export function panelPagePath(page: PanelPage): string {
     "model-catalog": "/models/catalog",
     models: "/models",
     routes: "/routes",
+    scheduling: "/models/scheduling",
   }[page];
 }
 
@@ -499,6 +503,9 @@ function impliedParent(entry: PanelEntry): PanelEntry | undefined {
   if (entry.page === "routes" && (entry.screen === "connect" || entry.screen === "edit")) {
     return { page: "routes", resourceId: entry.resourceId, screen: "route" };
   }
+  if (entry.page === "scheduling" && entry.screen === "edit") {
+    return { page: "scheduling", resourceId: entry.resourceId, screen: "rule" };
+  }
   if (
     deploymentChildScreens.has(entry.screen) &&
     (entry.page === "apps" || entry.page === "models")
@@ -521,6 +528,13 @@ function isChildOf(parent: PanelEntry, entry: PanelEntry): boolean {
     return (
       parent.page === "routes" &&
       parent.screen === "route" &&
+      parent.resourceId === entry.resourceId
+    );
+  }
+  if (entry.page === "scheduling" && entry.screen === "edit") {
+    return (
+      parent.page === "scheduling" &&
+      parent.screen === "rule" &&
       parent.resourceId === entry.resourceId
     );
   }

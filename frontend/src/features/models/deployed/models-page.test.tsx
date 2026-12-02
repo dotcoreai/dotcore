@@ -40,6 +40,7 @@ import {
   ModelDeploymentStatus,
   ModelDeploymentStep,
 } from "@/gen/dotcore/model/v1/state_pb";
+import { SchedulingRuleViewSchema } from "@/gen/dotcore/scheduling/v1/rules_pb";
 import { productionTiming, setTiming } from "@/lib/timing";
 import { expectHeadingOutline } from "@/test/heading-outline";
 import { chooseMoreAction } from "@/test/inspector-actions";
@@ -454,6 +455,56 @@ describe("ModelsPage table", () => {
 });
 
 describe("ModelsPage deployment inspector", () => {
+  it("asks before pausing a deployment a rule wakes on request, and pauses at once otherwise", async () => {
+    const user = setupUser();
+    const gemma = catalogModel("gemma", "Gemma", ["default"]);
+    const qwen = catalogModel("qwen", "Qwen", ["default"]);
+    const ready = { status: ModelDeploymentStatus.READY };
+    const { client } = renderModelsSection({
+      models: [gemma, qwen],
+      deployments: [
+        localDeployment("deployment-a", gemma, ready),
+        localDeployment("deployment-b", qwen, ready),
+      ],
+      schedulingRules: [
+        create(SchedulingRuleViewSchema, {
+          rule: {
+            displayName: "Night owls",
+            generation: 1n,
+            kind: { case: "idle", value: { wakeOnRequest: true } },
+            modelDeploymentIds: ["deployment-a"],
+            schedulingRuleId: "rule-a",
+          },
+        }),
+      ],
+    });
+
+    await user.click(await screen.findByRole("row", { name: "Gemma" }));
+    let inspector = await screen.findByRole("complementary", { name: "Gemma" });
+    await chooseMoreAction(user, "Pause", inspector);
+    const confirmation = await screen.findByRole("dialog", { name: "Pause Gemma?" });
+    expect(confirmation).toHaveAccessibleDescription(
+      "A scheduling rule wakes it on the next request to one of its routes.",
+    );
+    expect(client.model.pauseModel).not.toHaveBeenCalled();
+
+    await user.click(within(confirmation).getByRole("button", { name: "Pause" }));
+    await waitFor(() =>
+      expect(client.model.pauseModel).toHaveBeenCalledWith({ modelDeploymentId: "deployment-a" }),
+    );
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("row", { name: "Qwen" }));
+    inspector = await screen.findByRole("complementary", { name: "Qwen" });
+    await chooseMoreAction(user, "Pause", inspector);
+    await waitFor(() =>
+      expect(client.model.pauseModel).toHaveBeenLastCalledWith({
+        modelDeploymentId: "deployment-b",
+      }),
+    );
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
   it("enables Chat once the launching deployment comes online and its route becomes available", async () => {
     setTiming(productionTiming);
     vi.useFakeTimers();

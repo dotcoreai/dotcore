@@ -41,6 +41,10 @@ function renderNavigation(initialEntry = "/models", pending = false) {
         children: [
           { path: "/models", element: <NavigationPage title="Models page" pending={pending} /> },
           {
+            path: "/models/scheduling",
+            element: <NavigationPage title="Scheduling page" pending={pending} />,
+          },
+          {
             path: "/models/catalog",
             element: <NavigationPage title="Catalog page" pending={pending} />,
           },
@@ -101,7 +105,7 @@ async function openMobileNavigation(user: UserEvent) {
 }
 
 describe("ConsoleSidebar primary destinations", () => {
-  it("groups the Models and Catalog links under Models, followed by Routes", async () => {
+  it("groups the Models, Catalog and Scheduling links under Models, followed by Routes", async () => {
     setViewportWidth(1280);
     renderNavigation();
     await screen.findByRole("link", { name: "Get started" });
@@ -121,12 +125,21 @@ describe("ConsoleSidebar primary destinations", () => {
     ).toEqual([
       ["Models", "/models"],
       ["Catalog", "/models/catalog"],
+      ["Scheduling", "/models/scheduling"],
     ]);
     expect(
       within(groupRow.parentElement as HTMLElement)
         .getAllByRole("link")
         .map((link) => link.getAttribute("href")),
-    ).toEqual(["/get-started", "/overview", "/machines", "/models", "/models/catalog", "/routes"]);
+    ).toEqual([
+      "/get-started",
+      "/overview",
+      "/machines",
+      "/models",
+      "/models/catalog",
+      "/models/scheduling",
+      "/routes",
+    ]);
   });
 
   it("groups the Apps and Catalog links under Apps, open on the Apps pages", () => {
@@ -150,6 +163,8 @@ describe("ConsoleSidebar primary destinations", () => {
   it.each([
     ["/models", "Models"],
     ["/models?panel=models%2Fdeployment%3Adeployment-a", "Models"],
+    ["/models/scheduling", "Scheduling"],
+    ["/models/scheduling?panel=scheduling%2Frule%3Arule-a", "Scheduling"],
     ["/models/catalog", "Catalog"],
     ["/models/catalog?panel=model-catalog%2Fcatalog%3Agemma", "Catalog"],
     ["/routes", "Routes"],

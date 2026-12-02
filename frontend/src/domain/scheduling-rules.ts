@@ -1,0 +1,118 @@
+import type { Duration } from "@bufbuild/protobuf/wkt";
+
+import type {
+  IdleRule,
+  SchedulingRule,
+  SchedulingRuleMemberStatus,
+  SchedulingRuleView,
+} from "@/gen/dotcore/scheduling/v1/rules_pb";
+import { formatRelativeTime } from "@/lib/format";
+
+/** The idle settings of a rule, or undefined for a rule of another kind. */
+export function idleRuleOf(rule: SchedulingRule | undefined): IdleRule | undefined {
+  return rule?.kind.case === "idle" ? rule.kind.value : undefined;
+}
+
+/** The short name of a rule's kind, such as "Idle". */
+export function ruleKindLabel(rule: SchedulingRule): string {
+  return rule.kind.case === "idle" ? "Idle" : "Unknown";
+}
+
+/**
+ * What a rule does to its models, one phrase per effect: when it pauses them and whether a request
+ * wakes them.
+ */
+export function ruleBehaviorLabels(rule: SchedulingRule): string[] {
+  const idle = idleRuleOf(rule);
+  if (!idle) return [];
+
+  return [
+    idle.pauseAfterIdle
+      ? `Pauses after ${formatIdleTime(idle.pauseAfterIdle)} idle`
+      : "Never pauses on its own",
+    idle.wakeOnRequest ? "Wakes on request" : "Stays paused until resumed",
+  ];
+}
+
+/**
+ * A member's scheduling state as the server reports it: waking with the requests it holds,
+ * sleeping, or when it next pauses. Undefined when the scheduler reports nothing pending.
+ */
+export function memberScheduleLabel(
+  member: SchedulingRuleMemberStatus | undefined,
+  now: Date = new Date(),
+): string | undefined {
+  if (!member) return undefined;
+  if (member.waking) {
+    return member.waitingRequests > 0 ? `Waking · ${member.waitingRequests} waiting` : "Waking";
+  }
+  if (member.sleeping) return "Sleeping";
+  if (member.pausesAt) return `Pauses ${formatRelativeTime(member.pausesAt, now).text}`;
+
+  return undefined;
+}
+
+/** The rules that target a model deployment, in listed order. */
+export function rulesTargeting(
+  views: readonly SchedulingRuleView[],
+  modelDeploymentId: string,
+): SchedulingRuleView[] {
+  return views.filter((view) => view.rule?.modelDeploymentIds.includes(modelDeploymentId));
+}
+
+/** Whether a rule targeting the model deployment wakes it when a request reaches one of its routes. */
+export function wakesOnRequest(
+  views: readonly SchedulingRuleView[],
+  modelDeploymentId: string,
+): boolean {
+  return rulesTargeting(views, modelDeploymentId).some(
+    (view) => idleRuleOf(view.rule)?.wakeOnRequest,
+  );
+}
+
+/** The members of a rule the server reports sleeping, by model deployment ID, in member order. */
+export function sleepingMemberIds(view: SchedulingRuleView | undefined): string[] {
+  return (view?.members ?? [])
+    .filter((member) => member.sleeping)
+    .map((member) => member.modelDeploymentId);
+}
+
+/** An idle time for reading, such as "30 min" or "1 h 30 min". */
+export function formatIdleTime(duration: Duration): string {
+  const parts = durationParts(duration).map(({ count, unit }) => `${count} ${unit}`);
+
+  return parts.length ? parts.join(" ") : "0 s";
+}
+
+/** An idle time as the operator types it, such as "30m" or "1h30m". */
+export function idleTimeInput(duration: Duration): string {
+  return durationParts(duration)
+    .map(({ count, unit }) => `${count}${inputUnits[unit]}`)
+    .join("");
+}
+
+/**
+ * Reads an idle time typed as hours, minutes and seconds, such as "30m", "1h30m" or "90s", as a
+ * whole number of seconds. Undefined when the text is not one, or is zero.
+ */
+export function parseIdleTime(text: string): bigint | undefined {
+  const match = /^\s*(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?\s*(?:(\d+)\s*s)?\s*$/i.exec(text);
+  if (!match || !text.trim()) return undefined;
+
+  const [hours, minutes, seconds] = match.slice(1).map((part) => BigInt(part ?? 0));
+  const total = hours * 3600n + minutes * 60n + seconds;
+
+  return total > 0n ? total : undefined;
+}
+
+const inputUnits: Record<string, string> = { h: "h", min: "m", s: "s" };
+
+function durationParts(duration: Duration): { count: bigint; unit: string }[] {
+  const seconds = duration.seconds;
+
+  return [
+    { count: seconds / 3600n, unit: "h" },
+    { count: (seconds % 3600n) / 60n, unit: "min" },
+    { count: seconds % 60n, unit: "s" },
+  ].filter(({ count }) => count > 0n);
+}

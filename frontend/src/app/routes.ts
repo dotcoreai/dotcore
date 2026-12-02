@@ -13,6 +13,7 @@ import { ModelCatalogPage } from "@/features/models/catalog/model-catalog-page";
 import { ModelsPage } from "@/features/models/deployed/models-page";
 import { OverviewPage } from "@/features/overview/overview-page";
 import { PreferencesPage } from "@/features/preferences/preferences-page";
+import { SchedulingPage } from "@/features/scheduling/scheduling-page";
 
 /** The console's route table: the console layout around every feature page. */
 export const routes = [
@@ -37,6 +38,10 @@ export const routes = [
           {
             index: true,
             element: createElement(ModelsPage),
+          },
+          {
+            path: "scheduling",
+            element: createElement(SchedulingPage),
           },
           {
             path: "catalog",

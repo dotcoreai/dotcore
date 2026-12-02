@@ -136,6 +136,50 @@ describe("panel stack", () => {
     },
   );
 
+  it.each<[string, PanelEntry]>([
+    ["scheduling/create", { page: "scheduling", screen: "create" }],
+    ["scheduling/rule:rule-1", { page: "scheduling", resourceId: "rule-1", screen: "rule" }],
+    ["scheduling/edit:rule-1", { page: "scheduling", resourceId: "rule-1", screen: "edit" }],
+  ])("parses the Scheduling entry %s", (value, entry) => {
+    expect(parsePanelEntry(value)).toEqual(entry);
+    expect(serializePanelEntry(entry)).toBe(value);
+  });
+
+  it("restores the rule parent for a direct rule edit link", () => {
+    expect(
+      canonicalizePanelLocation({
+        pathname: "/models/scheduling",
+        search: "?panel=scheduling%2Fedit%3Arule-1",
+      }),
+    ).toEqual({
+      pathname: "/models/scheduling",
+      recovered: true,
+      search: "?panel=scheduling%2Frule%3Arule-1&panel=scheduling%2Fedit%3Arule-1",
+      stack: [
+        { page: "scheduling", resourceId: "rule-1", screen: "rule" },
+        { page: "scheduling", resourceId: "rule-1", screen: "edit" },
+      ],
+    });
+  });
+
+  it("links a model deployment to its rule on the Scheduling page and closes back to Models", () => {
+    const rule: PanelEntry = { page: "scheduling", resourceId: "rule-1", screen: "rule" };
+    const linked = appendPanelLocation(
+      { pathname: "/models", search: "?panel=models%2Fdeployment%3Adeployment-1" },
+      rule,
+    );
+
+    expect(linked).toEqual({
+      pathname: "/models/scheduling",
+      search: "?panel=models%2Fdeployment%3Adeployment-1&panel=scheduling%2Frule%3Arule-1",
+    });
+    expect(popPanelLocation(linked.pathname, linked.search)).toEqual({
+      pathname: "/models",
+      search: "?panel=models%2Fdeployment%3Adeployment-1",
+    });
+    expect(closePanelLocation(linked)).toEqual({ pathname: "/models", search: "" });
+  });
+
   it("accepts a route's connect page directly above a model deployment", () => {
     expect(
       parsePanelStack("panel=models%2Fdeployment%3Adeployment-1&panel=routes%2Fconnect%3Aroute-1"),

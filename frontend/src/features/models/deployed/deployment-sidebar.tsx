@@ -6,6 +6,7 @@ import type { InspectorActionError } from "@/components/inspector-actions/inspec
 import { InspectorPlaceholder } from "@/components/ui/inspector-placeholder";
 import { localModelSnapshot, modelDeploymentPresentationName } from "@/domain/model-projection";
 import { placementMachine } from "@/domain/placement";
+import { wakesOnRequest } from "@/domain/scheduling-rules";
 import { deploymentChatTarget, deploymentConnectTarget } from "@/features/chat/chattable-route";
 import { DeploymentLogViewer } from "@/features/deployment-logs/deployment-log-viewer";
 import { DeploymentEditor } from "@/features/deployments/deployment-editor";
@@ -33,6 +34,7 @@ import {
   useWatchedExecutionTargets,
   useWatchedMachines,
   useWatchedRoutes,
+  useWatchedSchedulingRules,
 } from "@/resource-watch/resource-watch";
 
 import {
@@ -183,6 +185,9 @@ export function DeploymentSidebar({
     machineList,
     selectedDeployment?.intent?.placement?.siteNodeId,
   );
+  const schedulingRules = useWatchedSchedulingRules({
+    enabled: selectedDeployment?.snapshot?.source.case === "local",
+  })?.value?.rules;
   const executionTargets = useWatchedExecutionTargets({
     enabled: Boolean(selectedDeployment?.intent?.placement),
   });
@@ -373,6 +378,10 @@ export function DeploymentSidebar({
             )}
             screen={deploymentScreen}
             suspendDismissal={viewingLogs}
+            wakesOnRequest={wakesOnRequest(
+              schedulingRules ?? [],
+              selectedDeployment.modelDeploymentId,
+            )}
           />
         </DeploymentMetricsProvider>
       ) : null}

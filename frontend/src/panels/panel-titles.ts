@@ -45,6 +45,8 @@ export function panelKindLabel(entry: PanelEntry): string {
       return "model deployment";
     case "routes":
       return "route";
+    case "scheduling":
+      return "scheduling rule";
   }
 }
 

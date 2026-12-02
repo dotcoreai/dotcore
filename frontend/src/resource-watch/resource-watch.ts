@@ -71,6 +71,11 @@ export function useWatchedRoutes(options?: WatchOptions) {
   return useWatchedResource("routes", options);
 }
 
+/** Scheduling rules with their members' live status, watched while mounted and `enabled`. */
+export function useWatchedSchedulingRules(options?: WatchOptions) {
+  return useWatchedResource("schedulingRules", options);
+}
+
 /** Configured execution targets, watched while mounted and `enabled`. */
 export function useWatchedExecutionTargets(options?: WatchOptions) {
   return useWatchedResource("executionTargets", options);
