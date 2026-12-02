@@ -8,13 +8,14 @@
 //! manager's own message instead.
 
 mod catalog;
+mod command;
 mod context;
 mod deploy;
 mod estimate;
 mod list;
 mod memory;
 mod parameters;
-mod payload;
+pub(crate) mod payload;
 mod projection;
 mod selection;
 mod show;

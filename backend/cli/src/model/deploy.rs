@@ -170,15 +170,23 @@ pub(super) fn create_request(
 ) -> Result<CreateModelDeploymentRequest, PayloadError> {
     Ok(CreateModelDeploymentRequest {
         source: Some(create_model_deployment_request::Source::Local(
-            CreateLocalModelDeploymentRequest {
-                model_id: selection.model.model_id.clone(),
-                profile_id: selection.profile.profile_id.clone(),
-                placement: Some(selection.placement.clone()),
-                configuration: Some(payload.configuration(&selection.schema())?),
-            },
+            local_request(selection, payload)?,
         )),
         exposure: Some(payload.exposure()),
         model_deployment_name: payload.name.clone(),
+    })
+}
+
+/// What to run where: the selection's model, profile and target with the payload's values.
+pub(super) fn local_request(
+    selection: &Selection,
+    payload: &ModelPayload,
+) -> Result<CreateLocalModelDeploymentRequest, PayloadError> {
+    Ok(CreateLocalModelDeploymentRequest {
+        model_id: selection.model.model_id.clone(),
+        profile_id: selection.profile.profile_id.clone(),
+        placement: Some(selection.placement.clone()),
+        configuration: Some(payload.configuration(&selection.schema())?),
     })
 }
 

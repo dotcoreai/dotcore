@@ -18,7 +18,7 @@ For coding, `dotc code` starts a coding agent already set up with your models (i
 
 ## Add apps
 
-Apps like Open WebUI and ComfyUI run next to your models and use them. Find them under **Apps**, then **Catalog**.
+Apps like Open WebUI and ComfyUI run next to your models and use them. Find them under **Apps**, then **Catalog**, or deploy one from a terminal with `dotc app deploy`.
 
 ## Add more machines
 

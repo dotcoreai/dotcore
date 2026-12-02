@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use dotcore::testing::Timing;
 use support::{canonical_temp_dir, manager_server::ManagerServer};
 
 mod support;
@@ -429,7 +430,11 @@ impl NodeLeaveFixture {
     /// Joins the worker through the real `node add` and `node join` commands, against the site's
     /// manager running for the join and stopped once it is recorded.
     fn join_worker(&self) {
-        let manager = ManagerServer::start(&self.root, SocketAddr::from(([127, 0, 0, 2], 0)));
+        let manager = ManagerServer::start(
+            &self.root,
+            SocketAddr::from(([127, 0, 0, 2], 0)),
+            &Timing::production(),
+        );
         let token_file = self.root.join("join.token");
         let mut add = self
             .dotc()

@@ -32,6 +32,10 @@ use dotcore_proto::dotcore::{
         catalog_service_server::{CatalogService, CatalogServiceServer},
     },
     deployment::v1::ExactPlacement,
+    inference::v1::{
+        self as inference,
+        route_service_server::{RouteService, RouteServiceServer},
+    },
     model::v1::{
         self as model, CreateModelDeploymentRequest, CreateModelDeploymentResponse,
         EstimateLocalModelResourcesRequest, EstimateLocalModelResourcesResponse,
@@ -129,6 +133,9 @@ impl FakeManager {
                         state: Arc::clone(&served),
                     }))
                     .add_service(SiteServiceServer::new(FakeSite {
+                        state: Arc::clone(&served),
+                    }))
+                    .add_service(RouteServiceServer::new(FakeRoutes {
                         state: Arc::clone(&served),
                     }))
                     .add_service(SiteMembershipServiceServer::new(FakeMembership {
@@ -284,6 +291,18 @@ pub struct FakeCatalog {
 
     /// Create requests received, oldest first.
     pub create_requests: Vec<CreateModelDeploymentRequest>,
+
+    /// Catalog applications.
+    pub applications: Vec<catalog::Application>,
+
+    /// The targets every application can take now, best first.
+    pub application_targets: Vec<application::ApplicationTargetOption>,
+
+    /// The site's inference routes.
+    pub routes: Vec<inference::InferenceRouteView>,
+
+    /// Application create requests received, in order.
+    pub application_create_requests: Vec<application::CreateApplicationDeploymentRequest>,
 }
 
 /// A faked management call.
@@ -333,6 +352,14 @@ pub enum Rpc {
     EstimateLocalModelResources,
 
     CreateModelDeployment,
+
+    ListApplications,
+
+    ListApplicationTargets,
+
+    CreateApplicationDeployment,
+
+    ListRoutes,
 }
 
 /// One machine of the fake site and the deployments placed on it.
@@ -832,9 +859,34 @@ impl ApplicationDeploymentService for FakeApplications {
 
     async fn create_application_deployment(
         &self,
-        _request: Request<application::CreateApplicationDeploymentRequest>,
+        request: Request<application::CreateApplicationDeploymentRequest>,
     ) -> Result<Response<application::CreateApplicationDeploymentResponse>, Status> {
-        Err(not_faked())
+        let mut state = self.state.lock().expect("fake manager state");
+        record(&mut state, Rpc::CreateApplicationDeployment, None)?;
+        let request = request.into_inner();
+        state
+            .catalog
+            .application_create_requests
+            .push(request.clone());
+        let deployment = ApplicationDeployment {
+            application_deployment_id: format!(
+                "app-created-{}",
+                state.catalog.application_create_requests.len()
+            ),
+            application_deployment_name: request
+                .application_deployment_name
+                .clone()
+                .unwrap_or_default(),
+            placement: request.placement.clone(),
+            desired_state: ApplicationDeploymentDesiredState::Present as i32,
+            ..ApplicationDeployment::default()
+        };
+        state.application_deployments.push(deployment.clone());
+        Ok(Response::new(
+            application::CreateApplicationDeploymentResponse {
+                deployment: Some(deployment),
+            },
+        ))
     }
 
     async fn read_deployment_logs(
@@ -871,9 +923,17 @@ impl ApplicationDeploymentService for FakeApplications {
 
     async fn list_application_targets(
         &self,
-        _request: Request<application::ListApplicationTargetsRequest>,
+        request: Request<application::ListApplicationTargetsRequest>,
     ) -> Result<Response<application::ListApplicationTargetsResponse>, Status> {
-        Err(not_faked())
+        let mut state = self.state.lock().expect("fake manager state");
+        record(
+            &mut state,
+            Rpc::ListApplicationTargets,
+            Some(&request.into_inner().application_id),
+        )?;
+        Ok(Response::new(application::ListApplicationTargetsResponse {
+            targets: state.catalog.application_targets.clone(),
+        }))
     }
 
     async fn update_application_deployment_metadata(
@@ -917,7 +977,11 @@ impl CatalogService for FakeCatalogService {
         &self,
         _request: Request<catalog::ListApplicationsRequest>,
     ) -> Result<Response<catalog::ListApplicationsResponse>, Status> {
-        Err(not_faked())
+        let mut state = self.state.lock().expect("fake manager state");
+        record(&mut state, Rpc::ListApplications, None)?;
+        Ok(Response::new(catalog::ListApplicationsResponse {
+            applications: state.catalog.applications.clone(),
+        }))
     }
 
     async fn list_upstream_model_templates(
@@ -986,6 +1050,53 @@ impl SiteService for FakeSite {
         &self,
         _request: Request<UpdateConsoleSettingsRequest>,
     ) -> Result<Response<UpdateConsoleSettingsResponse>, Status> {
+        Err(not_faked())
+    }
+}
+
+/// The route service over the shared state; only the listing is faked.
+struct FakeRoutes {
+    state: Arc<Mutex<FakeState>>,
+}
+
+#[tonic::async_trait]
+impl RouteService for FakeRoutes {
+    async fn list_routes(
+        &self,
+        _request: Request<inference::ListRoutesRequest>,
+    ) -> Result<Response<inference::ListRoutesResponse>, Status> {
+        let mut state = self.state.lock().expect("fake manager state");
+        record(&mut state, Rpc::ListRoutes, None)?;
+        Ok(Response::new(inference::ListRoutesResponse {
+            routes: state.catalog.routes.clone(),
+        }))
+    }
+
+    async fn get_route(
+        &self,
+        _request: Request<inference::GetRouteRequest>,
+    ) -> Result<Response<inference::GetRouteResponse>, Status> {
+        Err(not_faked())
+    }
+
+    async fn create_route(
+        &self,
+        _request: Request<inference::CreateRouteRequest>,
+    ) -> Result<Response<inference::CreateRouteResponse>, Status> {
+        Err(not_faked())
+    }
+
+    async fn replace_route(
+        &self,
+        _request: Request<inference::ReplaceRouteRequest>,
+    ) -> Result<Response<inference::ReplaceRouteResponse>, Status> {
+        Err(not_faked())
+    }
+
+    async fn delete_route(
+        &self,
+        _request: Request<inference::DeleteRouteRequest>,
+    ) -> Result<Response<inference::DeleteRouteResponse>, Status> {
         Err(not_faked())
     }
 }

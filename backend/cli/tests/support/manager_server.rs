@@ -14,6 +14,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use dotcore::testing::{TEST_TIMING_ENVIRONMENT, Timing};
+
 use super::command::isolated_dotc;
 
 /// How long the server may take to print its startup protocol.
@@ -35,8 +37,8 @@ pub struct ManagerServer {
 impl ManagerServer {
     /// Starts the manager of the site under `root`, laid out as `site/`, `master-catalog/` and
     /// `cache/`, with its management and inference APIs on free loopback ports and its private
-    /// listener, the one joining nodes dial, at `private_address`.
-    pub fn start(root: &Path, private_address: SocketAddr) -> Self {
+    /// listener, the one joining nodes dial, at `private_address`. The manager runs on `timing`.
+    pub fn start(root: &Path, private_address: SocketAddr, timing: &Timing) -> Self {
         for directory in ["models", "engines", "applications"] {
             std::fs::create_dir_all(root.join("master-catalog").join(directory))
                 .expect("catalog directory");
@@ -53,6 +55,7 @@ impl ManagerServer {
             .env("DOTCORE_PRIVATE_ADDR", private_address.to_string())
             .env("DOTCORE_FRONTEND_ORIGIN", "http://127.0.0.1:5173")
             .env("RUST_LOG", "warn")
+            .env(TEST_TIMING_ENVIRONMENT, timing.to_environment())
             .stdout(Stdio::piped())
             .stderr(std::fs::File::create(&stderr).expect("server stderr file"))
             .spawn()

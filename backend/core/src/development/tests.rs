@@ -1501,6 +1501,52 @@ async fn launch_preflight_rejects_unknown_and_wrongly_typed_model_options() {
     assert!(runtime.launches().is_empty());
 }
 
+#[tokio::test]
+async fn launch_parameters_are_the_selected_engine_release_and_configuration_options() {
+    let runtime = Arc::new(RecordingDevelopmentRuntime::default());
+    let (facade, request, _, _) = direct_fixture(runtime.clone(), "launch-parameters", false);
+
+    let parameters = facade
+        .local_launch_parameters(
+            &request.model_id,
+            &request.profile_id,
+            &request.configuration.model_artifact_binding_id,
+            &request.execution_target,
+        )
+        .await
+        .expect("launch parameters");
+
+    assert_eq!(
+        parameters
+            .engine_parameters
+            .iter()
+            .map(|parameter| parameter.parameter_id.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "total-context",
+            "context-per-request",
+            "parallel-requests",
+            "prompt-cache-memory-mib",
+        ]
+    );
+    assert_eq!(
+        parameters
+            .options
+            .iter()
+            .map(|option| (
+                option.option_id.as_str(),
+                option
+                    .parameters
+                    .iter()
+                    .map(|parameter| parameter.parameter_id.as_str())
+                    .collect::<Vec<_>>(),
+            ))
+            .collect::<Vec<_>>(),
+        [("vision", vec!["enabled"]), ("mtp", vec!["token-count"])]
+    );
+    assert!(runtime.launches().is_empty());
+}
+
 fn direct_fixture(
     runtime: Arc<RecordingDevelopmentRuntime>,
     case: &str,

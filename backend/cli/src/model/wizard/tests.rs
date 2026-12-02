@@ -14,7 +14,8 @@ use dotcore_proto::dotcore::{
         CreateLocalModelDeploymentRequest, CreateModelDeploymentRequest, DirectRouteExposure,
         EstimateLocalModelResourcesRequest, EstimateLocalModelResourcesResponse, LaunchRejection,
         LaunchRejectionReason, LocalModelDeploymentConfiguration, ModelDeploymentExposure,
-        create_model_deployment_request, model_deployment_exposure,
+        PreviewLocalModelDeploymentRequest, create_model_deployment_request,
+        model_deployment_exposure,
     },
 };
 use tonic::Status;
@@ -66,8 +67,8 @@ async fn the_basic_path_shows_each_step_as_a_form_and_deploys_what_was_reviewed(
             "select Profile",
             "select Profile",
             "form Capabilities: Vision enabled",
-            "form Context: Total context, Parallel requests, Context per request, Batch size",
-            "form Context: Total context, Parallel requests, Context per request, Batch size",
+            "form Context: Total context, Parallel requests, Context per request, Batch size, Advanced settings",
+            "form Context: Total context, Parallel requests, Context per request, Batch size, Advanced settings",
             "form Review & deploy: Deployment name, Route name",
         ]
     );
@@ -113,6 +114,7 @@ async fn the_basic_path_shows_each_step_as_a_form_and_deploys_what_was_reviewed(
             "Parallel requests = [4] (1-64) What parallel requests does.",
             "Context per request = [32768] (4096-262144 tokens) What context per request does.",
             "Batch size = [512] (1-8192 tokens) What batch size does.",
+            "Advanced settings = no[] () Adds the performance and memory settings and the launch command.",
         ]
     );
     let review = form(&terminal, 8);
@@ -183,7 +185,7 @@ async fn a_single_target_and_no_basic_option_skip_the_machine_and_capabilities()
         titles(&terminal),
         [
             "select Profile",
-            "form Context: Total context, Parallel requests, Context per request, Batch size",
+            "form Context: Total context, Parallel requests, Context per request, Batch size, Advanced settings",
             "form Review & deploy: Deployment name, Route name",
         ]
     );
@@ -235,7 +237,7 @@ async fn command_line_choices_answer_their_fields_without_asking() {
     assert_eq!(
         titles(&terminal),
         [
-            "form Context: Total context, Context per request, Batch size",
+            "form Context: Total context, Context per request, Batch size, Advanced settings",
             "form Review & deploy: ",
         ]
     );
@@ -277,15 +279,15 @@ async fn going_back_reopens_the_previous_step_with_its_values() {
         titles(&terminal)[8..],
         [
             "form Review & deploy: Deployment name, Route name",
-            "form Context: Total context, Parallel requests, Context per request, Batch size",
+            "form Context: Total context, Parallel requests, Context per request, Batch size, Advanced settings",
             "form Capabilities: Vision enabled",
-            "form Context: Total context, Parallel requests, Context per request, Batch size",
+            "form Context: Total context, Parallel requests, Context per request, Batch size, Advanced settings",
             "form Review & deploy: Deployment name, Route name",
         ]
     );
     assert_eq!(
         values(form(&terminal, 9)),
-        ["", "2", "", "1024"],
+        ["", "2", "", "1024", "no"],
         "the context reopens with the values typed"
     );
     assert_eq!(values(form(&terminal, 10)), ["true"]);
@@ -330,7 +332,7 @@ async fn going_back_from_the_first_form_asks_the_model_and_machine_again() {
         titles(&terminal)[..3],
         [
             "select Profile",
-            "form Context: Total context, Parallel requests, Context per request, Batch size",
+            "form Context: Total context, Parallel requests, Context per request, Batch size, Advanced settings",
             "select Profile",
         ]
     );
@@ -432,7 +434,9 @@ async fn going_back_with_nothing_to_ask_before_cancels() {
 async fn a_line_terminal_asks_each_field_and_states_the_memory_twice() {
     let site = FakeSite::one_machine();
     let mut answers = vec![ScriptedAnswer::SelectDefault];
-    answers.extend((0..6).map(|_| ScriptedAnswer::Input(String::new())));
+    answers.extend((0..4).map(|_| ScriptedAnswer::Input(String::new())));
+    answers.push(ScriptedAnswer::SelectDefault);
+    answers.extend((0..2).map(|_| ScriptedAnswer::Input(String::new())));
     answers.push(ScriptedAnswer::SelectDefault);
     let mut terminal = ScriptedTerminal::interactive(answers).without_live_footer();
 
@@ -448,6 +452,7 @@ async fn a_line_terminal_asks_each_field_and_states_the_memory_twice() {
             "input Parallel requests (1-64) [4]",
             "input Context per request (4096-262144 tokens) [32768]",
             "input Batch size (1-8192 tokens) [512]",
+            "select Advanced settings",
             "input Deployment name [Qwen 3.8 27B]",
             "input Route name (follows the name) [qwen-3.8-27b]",
             "select Deploy?",
@@ -467,6 +472,7 @@ async fn a_line_terminal_asks_each_field_and_states_the_memory_twice() {
         "What parallel requests does.",
         "What context per request does.",
         "What batch size does.",
+        "Adds the performance and memory settings and the launch command.",
         "✔ Context: 131072 total · 4 parallel · 32768 per request",
     ]);
     expected.extend(memory());
@@ -483,6 +489,212 @@ async fn a_line_terminal_asks_each_field_and_states_the_memory_twice() {
         "✔ Memory on gpu1 CUDA: GPU 0 16.0 GiB of 24.0 GiB · fits",
     ]));
     assert_eq!(terminal.lines(), expected);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_advanced_path_asks_performance_and_the_command_and_deploys_them() {
+    let site = FakeSite::one_machine();
+    let mut terminal = ScriptedTerminal::interactive([
+        ScriptedAnswer::SelectDefault,
+        next(&[("Advanced settings", "yes")]),
+        next(&[("Flash attention", "false"), ("Vision enabled", "true")]),
+        next(&[("Custom arguments", "--temp 0.7 --stop 'a b'")]),
+        next(&[]),
+    ]);
+
+    run(&site, &mut terminal, named("qwen"))
+        .await
+        .expect("deployed");
+
+    assert_eq!(
+        titles(&terminal),
+        [
+            "select Profile",
+            "form Context: Total context, Parallel requests, Context per request, Batch size, \
+             Advanced settings",
+            "form Performance & memory: Flash attention, Vision enabled",
+            "form Command: Custom arguments",
+            "form Review & deploy: Deployment name, Route name",
+        ]
+    );
+    let performance = form(&terminal, 2);
+    assert_eq!(
+        performance.steps,
+        [
+            "Model & machine",
+            "Context",
+            "Performance & memory",
+            "Command",
+            "Review & deploy"
+        ]
+    );
+    assert_eq!(
+        fields(performance),
+        [
+            "Flash attention = [true] (true or false) What flash attention does.",
+            "Vision enabled = [] (true or false) Reads images in requests.",
+        ]
+    );
+    let command = form(&terminal, 3);
+    assert_eq!(
+        fields(command),
+        [
+            "Custom arguments = [] () Arguments added at the end of the launch command, as a \
+          command line."
+        ]
+    );
+    assert_eq!(
+        command
+            .notes
+            .iter()
+            .flat_map(Message::plain_lines)
+            .collect::<Vec<_>>(),
+        [
+            "Launch command",
+            "  {engine.executable} \\",
+            "  --model {artifact:weights} \\",
+            "  --flash-attn",
+        ]
+    );
+    assert_eq!(
+        terminal.lines()[2..5],
+        [
+            "✔ Context: 131072 total · 4 parallel · 32768 per request",
+            "✔ Performance & memory: Flash attention false · Vision enabled true",
+            "✔ Command: custom arguments --temp 0.7 --stop 'a b'",
+        ]
+    );
+    let review = form(&terminal, 4);
+    assert_eq!(
+        review
+            .notes
+            .iter()
+            .flat_map(Message::plain_lines)
+            .collect::<Vec<_>>(),
+        [
+            "  Machine           gpu1 CUDA",
+            "  Profile           balanced",
+            "  Weights           Q4_K_M",
+            "  Context           131072 total · 4 parallel · 32768 per request",
+            "  Flash attention   false",
+            "  Vision enabled    true",
+            "  Custom arguments  --temp 0.7 --stop 'a b'",
+        ]
+    );
+
+    let requests = site.requests();
+    let tokens = ["--temp", "0.7", "--stop", "a b"]
+        .map(str::to_owned)
+        .to_vec();
+    assert_eq!(
+        requests.previews.len(),
+        3,
+        "the selection, the command step opening, then its custom arguments"
+    );
+    assert_eq!(custom_arguments(&requests.previews[2]), tokens);
+    let mut expected = create(
+        gpu1(),
+        vec![value(
+            "flash-attention",
+            parameter_value::Value::Boolean(false),
+        )],
+        vec![vision(true)],
+        "Qwen 3.8 27B",
+        "qwen-3.8-27b",
+    );
+    if let Some(create_model_deployment_request::Source::Local(local)) = &mut expected.source {
+        local
+            .configuration
+            .as_mut()
+            .expect("configuration")
+            .custom_argument_tokens = tokens;
+    }
+    assert_eq!(requests.creates, [expected]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rejected_command_keeps_the_command_step_open_with_the_reason() {
+    let mut site = FakeSite::one_machine();
+    site.preview_rejection = |request| {
+        custom_arguments(request)
+            .contains(&"--bad".to_owned())
+            .then(|| Status::invalid_argument("custom argument --bad is not allowed"))
+    };
+    let mut terminal = ScriptedTerminal::interactive([
+        ScriptedAnswer::SelectDefault,
+        next(&[("Advanced settings", "yes")]),
+        next(&[]),
+        next(&[("Custom arguments", "--bad")]),
+        next(&[("Custom arguments", "")]),
+        next(&[]),
+    ]);
+
+    run(&site, &mut terminal, named("qwen"))
+        .await
+        .expect("deployed");
+
+    let reopened = form(&terminal, 4);
+    assert_eq!(reopened.title, "Command");
+    assert_eq!(values(reopened), ["--bad"]);
+    assert_eq!(
+        reopened
+            .notes
+            .iter()
+            .flat_map(Message::plain_lines)
+            .collect::<Vec<_>>(),
+        ["✘ The command was rejected: custom argument --bad is not allowed"]
+    );
+    assert_eq!(
+        site.requests().creates,
+        [create(
+            gpu1(),
+            Vec::new(),
+            Vec::new(),
+            "Qwen 3.8 27B",
+            "qwen-3.8-27b"
+        )]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn turning_advanced_settings_off_returns_their_values_to_the_profile() {
+    let site = FakeSite::one_machine();
+    let mut terminal = ScriptedTerminal::interactive([
+        ScriptedAnswer::SelectDefault,
+        next(&[("Advanced settings", "yes")]),
+        next(&[("Flash attention", "false")]),
+        ScriptedAnswer::Form(
+            vec![("Custom arguments".to_owned(), "--temp 0.7".to_owned())],
+            FormAnswer::Back,
+        ),
+        back(),
+        next(&[("Advanced settings", "no")]),
+        next(&[]),
+    ]);
+
+    run(&site, &mut terminal, named("qwen"))
+        .await
+        .expect("deployed");
+
+    assert_eq!(
+        titles(&terminal)[4..],
+        [
+            "form Performance & memory: Flash attention, Vision enabled",
+            "form Context: Total context, Parallel requests, Context per request, Batch size, \
+             Advanced settings",
+            "form Review & deploy: Deployment name, Route name",
+        ]
+    );
+    assert_eq!(
+        site.requests().creates,
+        [create(
+            gpu1(),
+            Vec::new(),
+            Vec::new(),
+            "Qwen 3.8 27B",
+            "qwen-3.8-27b"
+        )]
+    );
 }
 
 #[test]
@@ -629,8 +841,8 @@ async fn a_launch_rejection_keeps_the_step_open_on_the_field_it_names() {
     assert_eq!(
         titles(&terminal)[1..],
         [
-            "form Context: Total context, Parallel requests, Context per request, Batch size",
-            "form Context: Total context, Parallel requests, Context per request, Batch size",
+            "form Context: Total context, Parallel requests, Context per request, Batch size, Advanced settings",
+            "form Context: Total context, Parallel requests, Context per request, Batch size, Advanced settings",
             "form Review & deploy: Deployment name, Route name",
         ],
         "the step stays open until the value is fixed"
@@ -648,6 +860,7 @@ async fn a_line_terminal_clears_a_set_total_with_a_dash() {
         ScriptedAnswer::Input("2".to_owned()),
         ScriptedAnswer::Input(String::new()),
         ScriptedAnswer::Input(String::new()),
+        ScriptedAnswer::SelectDefault,
         ScriptedAnswer::Input(String::new()),
         ScriptedAnswer::Input(String::new()),
         ScriptedAnswer::Select(1),
@@ -655,6 +868,7 @@ async fn a_line_terminal_clears_a_set_total_with_a_dash() {
         ScriptedAnswer::Input(String::new()),
         ScriptedAnswer::Input(String::new()),
         ScriptedAnswer::Input(String::new()),
+        ScriptedAnswer::SelectDefault,
         ScriptedAnswer::Input(String::new()),
         ScriptedAnswer::Input(String::new()),
         ScriptedAnswer::SelectDefault,
@@ -666,7 +880,7 @@ async fn a_line_terminal_clears_a_set_total_with_a_dash() {
         .expect("deployed");
 
     assert_eq!(
-        titles(&terminal)[8],
+        titles(&terminal)[9],
         "input Total context (overcommitted · up to 98304 · the largest that fits · empty \
          follows, - clears) [50000]"
     );
@@ -896,6 +1110,15 @@ fn context_rule(
 }
 
 /// The total context an estimate request sets, if any.
+fn custom_arguments(request: &PreviewLocalModelDeploymentRequest) -> Vec<String> {
+    request
+        .local
+        .as_ref()
+        .and_then(|local| local.configuration.as_ref())
+        .map(|configuration| configuration.custom_argument_tokens.clone())
+        .unwrap_or_default()
+}
+
 fn total(request: &EstimateLocalModelResourcesRequest) -> Option<u64> {
     engine_value(request, "total-context")
 }

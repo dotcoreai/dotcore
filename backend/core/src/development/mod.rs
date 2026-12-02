@@ -36,7 +36,10 @@ use dotcore_domain::{
 };
 use dotcore_node_hardware::hardware::SystemHardwareSnapshotCollector;
 use dotcore_proto::dotcore::{
-    catalog::v1::{ParameterValues, engine_artifact::Kind as EngineArtifactKind},
+    catalog::v1::{
+        ModelConfigurationOption, ParameterDefinition, ParameterValues,
+        engine_artifact::Kind as EngineArtifactKind,
+    },
     engine::v1::EngineKind,
     model::v1::{
         LocalModelDeploymentConfiguration, PortableModelLaunchPlan,
@@ -68,7 +71,7 @@ use crate::model::{
     engine::{self, EngineIntegrationRegistry},
     resolution::{
         apply_profile_defaults, resolve_local_launch, resolve_local_values_on_target,
-        select_engine_artifact,
+        select_engine_artifact, select_local_model_on_target,
     },
     resolved::ResolvedModelLaunch,
 };
@@ -223,6 +226,38 @@ impl DirectWorkloadFacade {
         };
         apply_profile_defaults(&self.catalog, model_id, profile_id, &configuration)
             .map_err(DirectWorkloadLaunchError::resolution)
+    }
+
+    /// Lists the engine parameters and model options the selected profile takes on one execution
+    /// target, whose observed facts pick the engine, so callers can give override values their
+    /// types before validating a launch.
+    pub async fn local_launch_parameters(
+        &self,
+        model_id: &CatalogModelId,
+        profile_id: &str,
+        model_artifact_binding_id: &str,
+        execution_target: &ExecutionTarget,
+    ) -> Result<DevelopmentLaunchParameters, DirectWorkloadLaunchError> {
+        let (configured_target, target_inventory) = self
+            .observe_direct_target_capabilities(execution_target)
+            .await?;
+        let selection = select_local_model_on_target(
+            &self.catalog,
+            model_id,
+            profile_id,
+            model_artifact_binding_id,
+            &configured_target,
+            &target_inventory,
+        )
+        .map_err(DirectWorkloadLaunchError::resolution)?;
+        Ok(DevelopmentLaunchParameters {
+            engine_parameters: selection
+                .engine_release
+                .parameter_schema
+                .map(|schema| schema.parameters)
+                .unwrap_or_default(),
+            options: selection.configuration.options,
+        })
     }
 
     /// Validates one complete local launch request on its execution target without preparing
@@ -1276,6 +1311,16 @@ pub struct DirectWorkloadLaunchRequest {
     pub profile_id: String,
     pub configuration: LocalModelDeploymentConfiguration,
     pub execution_target: ExecutionTarget,
+}
+
+/// Engine parameters and model options one local launch takes, as its catalog declares them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DevelopmentLaunchParameters {
+    /// Engine parameters of the selected engine release.
+    pub engine_parameters: Vec<ParameterDefinition>,
+
+    /// Options of the selected engine configuration.
+    pub options: Vec<ModelConfigurationOption>,
 }
 
 /// Private construction inputs for a local development facade.

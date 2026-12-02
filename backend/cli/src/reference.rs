@@ -89,6 +89,8 @@ pub(crate) enum ReferenceKind {
 
     CatalogModel,
 
+    CatalogApplication,
+
     Profile,
 
     ExecutionTarget,
@@ -102,6 +104,7 @@ impl ReferenceKind {
             Self::Node => "node",
             Self::Route => "inference route",
             Self::CatalogModel => "catalog model",
+            Self::CatalogApplication => "catalog application",
             Self::Profile => "profile",
             Self::ExecutionTarget => "execution target",
         }

@@ -61,11 +61,16 @@ impl<'a> FormView<'a> {
         settle: Duration,
         refresh: Duration,
     ) -> Self {
+        let focus = prompt
+            .fields
+            .iter()
+            .position(|field| !field.hidden)
+            .unwrap_or(0);
         Self {
             prompt,
             session,
             symbols,
-            focus: 0,
+            focus,
             settle,
             refresh,
             settle_at: None,
@@ -118,7 +123,7 @@ impl<'a> FormView<'a> {
             .prompt
             .fields
             .iter()
-            .position(|field| field.error.is_some())
+            .position(|field| !field.hidden && field.error.is_some())
         {
             Some(index) => {
                 self.focus = index;
@@ -128,20 +133,35 @@ impl<'a> FormView<'a> {
         }
     }
 
+    /// Moves the focus `step` shown fields along, wrapping around and stepping over the fields
+    /// left out.
     fn move_focus(&mut self, step: isize, now: Instant) {
-        if self.prompt.fields.is_empty() {
+        if self.prompt.fields.iter().all(|field| field.hidden) {
             return;
         }
         // Leaving a field reports its edit right away.
         if self.settle_at.is_some() {
             self.report(now);
         }
-        let count = self.prompt.fields.len();
-        self.focus = (self.focus as isize + step).rem_euclid(count as isize) as usize;
+        let count = self.prompt.fields.len() as isize;
+        let mut focus = self.focus as isize;
+        loop {
+            focus = (focus + step).rem_euclid(count);
+            if !self.prompt.fields[focus as usize].hidden {
+                break;
+            }
+        }
+        self.focus = focus as usize;
     }
 
     fn edit(&mut self, now: Instant, change: impl FnOnce(&mut FormField)) {
-        let Some(field) = self.prompt.fields.get_mut(self.focus) else {
+        // A field left out takes no edit, even when it holds the focus with nothing else shown.
+        let Some(field) = self
+            .prompt
+            .fields
+            .get_mut(self.focus)
+            .filter(|field| !field.hidden)
+        else {
             return;
         };
         change(field);
@@ -172,7 +192,7 @@ impl<'a> FormView<'a> {
     fn layout(&self, rows: u16, width: u16, theme: &Theme) -> (Vec<Line<'static>>, usize) {
         let rows = usize::from(rows);
         let mut top = vec![self.progress_line(theme)];
-        let fields = self.field_lines(width, theme);
+        let (fields, focus_row) = self.field_lines(width, theme);
         let notes = self.note_lines(theme);
         let help = self.help_line(theme);
         let keys = self.keys_line(theme);
@@ -198,9 +218,9 @@ impl<'a> FormView<'a> {
         }
 
         let room = rows.saturating_sub(fixed + bottom.len() + extra.iter().flatten().count());
-        let start = scroll_start(fields.len(), self.focus, room);
+        let start = scroll_start(fields.len(), focus_row, room);
         // The focused field's row, below the progress line.
-        let cursor_row = 1 + self.focus.saturating_sub(start);
+        let cursor_row = 1 + focus_row.saturating_sub(start);
         top.extend(fields.into_iter().skip(start).take(room));
         top.extend(notes);
         // The gap is one of the blank rows filling the space above the footer.
@@ -235,11 +255,25 @@ impl<'a> FormView<'a> {
         Line::from(spans)
     }
 
-    /// Each field's row, then under the focused one its error or its hint.
-    fn field_lines(&self, width: u16, theme: &Theme) -> Vec<Line<'static>> {
+    /// Each shown field's row after its heading, then under the focused one its error or its
+    /// hint; with the row of the focused field.
+    fn field_lines(&self, width: u16, theme: &Theme) -> (Vec<Line<'static>>, usize) {
         let mut lines = Vec::new();
+        let mut focus_row = 0;
         for (index, field) in self.prompt.fields.iter().enumerate() {
+            if field.hidden {
+                continue;
+            }
+            if let Some(heading) = &field.heading {
+                lines.push(Line::from(vec![
+                    Span::raw(" "),
+                    Span::styled(heading.clone(), theme.heading()),
+                ]));
+            }
             let focused = index == self.focus;
+            if focused {
+                focus_row = lines.len();
+            }
             lines.push(self.field_line(field, focused, width, theme));
             if !focused {
                 continue;
@@ -256,7 +290,7 @@ impl<'a> FormView<'a> {
                 ]));
             }
         }
-        lines
+        (lines, focus_row)
     }
 
     fn field_line(
@@ -331,7 +365,14 @@ impl<'a> FormView<'a> {
         if self.focused().is_some_and(|field| field.hint.is_some()) {
             keys.push("⇥ use hint");
         }
-        if self.prompt.fields.len() > 1 {
+        if self
+            .prompt
+            .fields
+            .iter()
+            .filter(|field| !field.hidden)
+            .count()
+            > 1
+        {
             keys.push("↑/↓ field");
         }
         if self
@@ -407,9 +448,16 @@ impl View for FormView<'_> {
             .map(|note| note.render(self.symbols).lines.len())
             .sum::<usize>()
             + usize::from(self.prompt.action.is_some());
-        // The progress line, each field, one row under the focused field, the notes, the help
-        // line, the footer with the blank line above it and the key hints.
-        let wanted = 1 + self.prompt.fields.len() + 1 + notes + 1 + footer + 1;
+        let fields: usize = self
+            .prompt
+            .fields
+            .iter()
+            .filter(|field| !field.hidden)
+            .map(|field| 1 + usize::from(field.heading.is_some()))
+            .sum();
+        // The progress line, each shown field and its heading, one row under the focused field,
+        // the notes, the help line, the footer with the blank line above it and the key hints.
+        let wanted = 1 + fields + 1 + notes + 1 + footer + 1;
         u16::try_from(wanted).unwrap_or(u16::MAX).min(rows)
     }
 
@@ -523,6 +571,7 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend};
 
     use super::FormView;
+    use crate::terminal::form::tests::{SwitchSession, switch_prompt};
     use crate::terminal::{
         FieldHint, Footer, FormAnswer, FormField, FormPrompt, FormSession, Message,
         render::Symbols,
@@ -774,6 +823,46 @@ mod tests {
 
     /// The context step of a deploy: parallel requests, context per request with a hint, and a
     /// total context that follows them.
+    #[test]
+    fn a_switched_off_field_is_skipped_until_its_switch_is_on_and_headings_are_shown() {
+        let mut prompt = switch_prompt();
+        let mut session = SwitchSession;
+        let mut view = FormView::new(&mut prompt, &mut session, Symbols::UNICODE, SETTLE, REFRESH);
+        let now = Instant::now();
+        let shown = |view: &FormView<'_>| {
+            let (lines, _) = view.field_lines(40, &Theme::new(false));
+            lines
+                .iter()
+                .map(|line| line.to_string().trim_end().to_owned())
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            shown(&view),
+            [
+                " ❯ Web search            off",
+                " Advanced",
+                "   Workers               2            1-8"
+            ]
+        );
+        view.press(press(KeyCode::Down), now);
+        assert_eq!(view.focus, 2, "the switched off field is stepped over");
+
+        view.press(press(KeyCode::Up), now);
+        view.press(press(KeyCode::Char(' ')), now);
+        view.press(press(KeyCode::Down), now);
+        assert_eq!(view.focus, 1, "the switch turned on shows its field");
+        assert_eq!(
+            shown(&view),
+            [
+                "   Web search            on",
+                " ❯ Search engine         duckduckgo",
+                " Advanced",
+                "   Workers               2            1-8",
+            ]
+        );
+    }
+
     fn context_prompt() -> FormPrompt {
         FormPrompt {
             title: "Context".to_owned(),

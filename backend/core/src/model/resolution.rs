@@ -736,6 +736,21 @@ pub(crate) fn resolve_local_values_on_target(
     )
 }
 
+/// Selects the engine configuration and release one local selection launches with on one
+/// configured execution target, whose observed facts pick them, before any value is evaluated.
+pub(crate) fn select_local_model_on_target(
+    catalog: &Catalog,
+    model_id: &CatalogModelId,
+    profile_id: &str,
+    binding_id: &str,
+    target: &dotcore_proto::dotcore::site::v1::ExecutionTarget,
+    target_inventory: &TargetCapabilityInventory,
+) -> Result<LocalModelSelection, ModelLaunchResolutionError> {
+    let selected_target = select_target_capabilities(target, target_inventory)
+        .map_err(ModelLaunchResolutionError::TargetCapability)?;
+    select_local_model(catalog, model_id, profile_id, binding_id, &selected_target)
+}
+
 /// Evaluates values for resource estimates on target capabilities the caller already selected,
 /// like [`resolve_local_values_for_target`], keeping the estimates of values a launch would
 /// reject, with the reason.

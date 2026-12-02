@@ -64,6 +64,14 @@ pub struct FormField {
 
     /// Whether the value is hidden as it is typed, such as a credential.
     pub secret: bool,
+
+    /// Whether the field is left out of the form for now, such as a setting another field
+    /// switches off; the session sets it as the values change, and a left out field is neither
+    /// shown, asked nor checked.
+    pub hidden: bool,
+
+    /// A heading shown above the field while it is shown, such as the name of the group it opens.
+    pub heading: Option<String>,
 }
 
 impl FormField {
@@ -142,6 +150,13 @@ pub(super) fn ask_each_field(
         terminal.prompt_context(note)?;
     }
     for index in 0..prompt.fields.len() {
+        // A field an earlier answer switched off is skipped.
+        if prompt.fields[index].hidden {
+            continue;
+        }
+        if let Some(heading) = &prompt.fields[index].heading {
+            terminal.prompt_context(&Message::Heading(heading.clone()))?;
+        }
         loop {
             ask_field(terminal, &mut prompt.fields[index])?;
             session.edited(&mut prompt.fields);
@@ -236,4 +251,115 @@ fn ask_field(terminal: &mut dyn Terminal, field: &mut FormField) -> Result<(), P
         field.value = typed;
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::terminal::scripted::{ScriptedAnswer, ScriptedPrompt, ScriptedTerminal};
+
+    #[test]
+    fn a_line_terminal_asks_a_switched_off_field_only_once_its_switch_is_on() {
+        let asked = |answers: Vec<ScriptedAnswer>| {
+            let mut terminal = ScriptedTerminal::interactive(answers).without_live_footer();
+            let mut prompt = switch_prompt();
+
+            let answer = ask_each_field(&mut terminal, &mut prompt, &mut SwitchSession)
+                .expect("form answered");
+
+            let titles = terminal
+                .prompts()
+                .iter()
+                .map(|prompt| match prompt {
+                    ScriptedPrompt::Select(select) => select.title.clone(),
+                    ScriptedPrompt::Input(input) => input.title.clone(),
+                    other => panic!("unexpected prompt {other:?}"),
+                })
+                .collect::<Vec<_>>();
+            let values = prompt
+                .fields
+                .iter()
+                .map(|field| field.effective().to_owned())
+                .collect::<Vec<_>>();
+            (answer, titles, values)
+        };
+
+        assert_eq!(
+            asked(vec![
+                ScriptedAnswer::Select(1),
+                ScriptedAnswer::Input("searxng".to_owned()),
+                ScriptedAnswer::Input(String::new()),
+            ]),
+            (
+                FormAnswer::Next,
+                vec![
+                    "Web search".to_owned(),
+                    "Search engine".to_owned(),
+                    "Workers (1-8)".to_owned()
+                ],
+                vec!["on".to_owned(), "searxng".to_owned(), "2".to_owned()],
+            )
+        );
+        assert_eq!(
+            asked(vec![
+                ScriptedAnswer::Select(0),
+                ScriptedAnswer::Input(String::new()),
+            ]),
+            (
+                FormAnswer::Next,
+                vec!["Web search".to_owned(), "Workers (1-8)".to_owned()],
+                vec!["off".to_owned(), "duckduckgo".to_owned(), "2".to_owned()],
+            )
+        );
+    }
+
+    /// A switch, a field it switches on, and a field under a heading of its own.
+    pub(crate) fn switch_prompt() -> FormPrompt {
+        FormPrompt {
+            title: "Settings".to_owned(),
+            fields: vec![
+                FormField {
+                    label: "Web search".to_owned(),
+                    value: "off".to_owned(),
+                    choices: vec!["off".to_owned(), "on".to_owned()],
+                    ..FormField::default()
+                },
+                FormField {
+                    label: "Search engine".to_owned(),
+                    placeholder: Some("duckduckgo".to_owned()),
+                    hidden: true,
+                    ..FormField::default()
+                },
+                FormField {
+                    label: "Workers".to_owned(),
+                    placeholder: Some("2".to_owned()),
+                    accepts: "1-8".to_owned(),
+                    heading: Some("Advanced".to_owned()),
+                    ..FormField::default()
+                },
+            ],
+            ..FormPrompt::default()
+        }
+    }
+
+    /// A session showing the search engine only while web search is on.
+    pub(crate) struct SwitchSession;
+
+    impl FormSession for SwitchSession {
+        fn edited(&mut self, fields: &mut [FormField]) {
+            fields[1].hidden = fields[0].effective() != "on";
+        }
+
+        fn refresh(&mut self, _fields: &mut [FormField], _wait: bool) -> bool {
+            false
+        }
+
+        fn pending(&self) -> bool {
+            false
+        }
+
+        fn footer(&self) -> Option<Footer> {
+            None
+        }
+    }
 }

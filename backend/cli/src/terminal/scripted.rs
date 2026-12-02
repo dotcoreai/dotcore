@@ -216,8 +216,8 @@ impl Terminal for ScriptedTerminal {
                 let field = prompt
                     .fields
                     .iter_mut()
-                    .find(|field| field.label == label)
-                    .unwrap_or_else(|| panic!("form {:?} has no field {label:?}", prompt.title));
+                    .find(|field| field.label == label && !field.hidden)
+                    .unwrap_or_else(|| panic!("form {:?} shows no field {label:?}", prompt.title));
                 field.value = value;
                 session.edited(&mut prompt.fields);
                 settle(session, &mut prompt.fields);
@@ -229,6 +229,7 @@ impl Terminal for ScriptedTerminal {
             let errors = prompt
                 .fields
                 .iter()
+                .filter(|field| !field.hidden)
                 .filter_map(|field| field.error.as_ref())
                 .map(|error| format!("✘ {error}"))
                 .collect::<Vec<_>>();

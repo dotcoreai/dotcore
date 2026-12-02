@@ -23,10 +23,16 @@ const COMPATIBILITY: &str =
 const FLAGS_HINT: &str = "Run `dotc <command> --help` for flags.\n";
 
 /// The command groups that have an agent guide, keyed by their canonical command name.
-pub(crate) const GROUP_GUIDES: &[GroupGuide] = &[GroupGuide {
-    group: "model",
-    text: include_str!("model.md"),
-}];
+pub(crate) const GROUP_GUIDES: &[GroupGuide] = &[
+    GroupGuide {
+        group: "model",
+        text: include_str!("model.md"),
+    },
+    GroupGuide {
+        group: "application",
+        text: include_str!("application.md"),
+    },
+];
 
 /// The agent guide of one command group: how to use the group's commands together.
 #[derive(Debug)]
