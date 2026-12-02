@@ -14,12 +14,11 @@ Or run `dotc model deploy` from a terminal.
 
 A scheduling rule pauses model deployments that have had no requests for a set time, and can wake them when a request arrives. A rule targets model deployments by name or id, and a deployment belongs to at most one idle rule.
 
-- To set one up, run `dotc scheduler create`, name the deployments, and say how long they stay idle and whether a request wakes them.
-- To see what each rule does and which of its deployments are sleeping or waking, run `dotc scheduler list` or `dotc scheduler show`.
-- To change a rule, run `dotc scheduler edit`. It refuses the change if someone else changed the rule since you read it; run the command again.
-- To remove a rule, run `dotc scheduler delete`. Its deployments keep running as they are.
+- To set one up, open **Scheduling** under **Models** and use **New rule**, or run `dotc scheduler create`. Pick the deployments, how long they stay idle and whether a request wakes them.
+- To see what each rule does and which of its deployments are sleeping or waking, look at the **Scheduling** page, or run `dotc scheduler list` or `dotc scheduler show`.
+- To change or remove a rule, select it on the **Scheduling** page, or run `dotc scheduler edit` or `dotc scheduler delete`. A change is refused if someone else changed the rule since you read it; reopen the rule or run the command again. Removing a rule leaves its deployments running as they are.
 
-Run `dotc scheduler <command> --help` for the options.
+In the terminal, run `dotc scheduler <command> --help` for the options.
 
 ## Use it from your tools
 
