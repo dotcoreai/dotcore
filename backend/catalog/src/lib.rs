@@ -3648,6 +3648,27 @@ useCases:
     }
 
     #[test]
+    fn model_source_names_the_replaced_engine_artifacts_field() {
+        let root = temporary_catalog_root();
+        create_empty_catalog_source(&root);
+        fs::write(
+            root.join("models/legacy.yaml"),
+            "modelId: legacy\nconfigurations:\n  - configurationId: legacy-config\n    engineArtifacts: []\n",
+        )
+        .expect("legacy model");
+
+        let error = Catalog::load(&root, &ACCEPT_ENGINE_DECLARATIONS)
+            .expect_err("legacy engine artifacts must fail")
+            .to_string();
+
+        assert_eq!(
+            error,
+            "Catalog diagnostics: models/legacy.yaml: configuration \"legacy-config\": `engineArtifacts` was replaced by `engineLineId`; name the engine line this configuration runs on, and give each sized hardware class an `evidence` mark"
+        );
+        fs::remove_dir_all(root).expect("Catalog fixture cleanup");
+    }
+
+    #[test]
     fn upstream_model_template_source_rejects_non_yaml_entries() {
         let root = temporary_catalog_root();
         create_empty_catalog_source(&root);

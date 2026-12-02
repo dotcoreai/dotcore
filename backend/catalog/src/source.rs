@@ -146,9 +146,33 @@ fn load_model(path: &Path) -> Result<(Model, Vec<CatalogSizingSource>), anyhow::
         .and_then(JsonValue::as_str)
         .unwrap_or_default()
         .to_owned();
+    reject_replaced_engine_artifacts(&value)?;
     let sizing = extract_sizing(&model_id, &mut value)?;
     let model = yaml::from_value::<Model>(value).map_err(anyhow::Error::new)?;
     Ok((model, sizing))
+}
+
+/// Fails a model that still declares a configuration's approved engine artifacts, which an engine
+/// line replaced, so the load error says what to change instead of reporting an unknown field.
+fn reject_replaced_engine_artifacts(value: &JsonValue) -> Result<(), anyhow::Error> {
+    let configurations = value
+        .get("configurations")
+        .and_then(JsonValue::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(JsonValue::as_object);
+    for configuration in configurations {
+        if configuration.contains_key("engineArtifacts")
+            || configuration.contains_key("engine_artifacts")
+        {
+            let configuration_id =
+                string_field(configuration, "configurationId", "configuration_id");
+            anyhow::bail!(
+                "configuration {configuration_id:?}: `engineArtifacts` was replaced by `engineLineId`; name the engine line this configuration runs on, and give each sized hardware class an `evidence` mark"
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Removes every configuration's private sizing layers from the model YAML before it is decoded:
