@@ -569,7 +569,7 @@ describe("SchedulingPage", () => {
         .map((item) => item.textContent),
     ).toEqual([
       "GemmaWaking · 2 waiting",
-      "QwenSleeping",
+      "QwenWakes on request",
       "FluxIn no route, so it never wakesReady",
     ]);
     expect(within(models).getByRole("link", { name: "Flux" })).toHaveAttribute(

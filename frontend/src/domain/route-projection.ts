@@ -12,6 +12,8 @@ import type { ModelDeployment } from "@/gen/dotcore/model/v1/deployment_pb";
 import { ModelDeploymentStatus } from "@/gen/dotcore/model/v1/state_pb";
 import type { StatusProjection } from "@/lib/status-projection";
 
+import { wakesOnRequestLabel } from "./scheduling-rules";
+
 /** A route's projected status and the fallback group the console shows as serving, if any. */
 export interface RouteHealth {
   status: StatusProjection;
@@ -178,8 +180,6 @@ function hasTextEligibleMember(group: FallbackGroupAvailability | undefined): bo
     ),
   );
 }
-
-const wakesOnRequestLabel = "Wakes on request";
 
 /** Whether the route manager reports a member asleep with a rule that wakes it on request. */
 function sleepsWakingOnRequest(member: InferenceRouteMemberAvailability): boolean {

@@ -22,6 +22,9 @@ export function ruleKindLabel(rule: SchedulingRule): string {
  * What a rule does to its models, one phrase per effect: when it pauses them and whether a request
  * wakes them.
  */
+/** Wording for a deployment that is paused and wakes when a request arrives. */
+export const wakesOnRequestLabel = "Wakes on request";
+
 export function ruleBehaviorLabels(rule: SchedulingRule): string[] {
   const idle = idleRuleOf(rule);
   if (!idle) return [];
@@ -30,7 +33,7 @@ export function ruleBehaviorLabels(rule: SchedulingRule): string[] {
     idle.pauseAfterIdle
       ? `Pauses after ${formatIdleTime(idle.pauseAfterIdle)} idle`
       : "Never pauses on its own",
-    idle.wakeOnRequest ? "Wakes on request" : "Stays paused until resumed",
+    idle.wakeOnRequest ? wakesOnRequestLabel : "Stays paused until resumed",
   ];
 }
 
@@ -46,7 +49,7 @@ export function memberScheduleLabel(
   if (member.waking) {
     return member.waitingRequests > 0 ? `Waking · ${member.waitingRequests} waiting` : "Waking";
   }
-  if (member.sleeping) return "Sleeping";
+  if (member.sleeping) return wakesOnRequestLabel;
   if (member.pausesAt) return `Pauses ${formatRelativeTime(member.pausesAt, now).text}`;
 
   return undefined;
@@ -125,7 +128,7 @@ export function deploymentScheduleSummary(
 
   const pausing = members.find((member) => member.pausesAt);
   if (pausing) return { text: memberScheduleLabel(pausing, now) };
-  if (members.some((member) => member.sleeping)) return { text: "Wakes on request" };
+  if (members.some((member) => member.sleeping)) return { text: wakesOnRequestLabel };
 
   return { text: names || undefined };
 }

@@ -94,7 +94,6 @@ export const modelDeploymentTableDefinition: DataTableDefinition<
       sort: { kind: "text", value: (row) => row.status.label },
     },
     {
-      defaultVisible: true,
       id: "scheduling",
       key: "scheduling",
       label: "Scheduling",

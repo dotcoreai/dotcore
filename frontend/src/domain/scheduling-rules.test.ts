@@ -89,7 +89,7 @@ describe("scheduling rules", () => {
       "Waking · 2 waiting",
     );
     expect(memberScheduleLabel(member({ waking: true }), now)).toBe("Waking");
-    expect(memberScheduleLabel(member({ sleeping: true }), now)).toBe("Sleeping");
+    expect(memberScheduleLabel(member({ sleeping: true }), now)).toBe("Wakes on request");
     expect(
       memberScheduleLabel(
         member({

@@ -206,20 +206,13 @@ describe("ModelsPage table", () => {
     const table = await screen.findByRole("table", { name: "Running models" });
     await waitFor(() =>
       expect(rowTexts(table)).toEqual([
-        "Gemma / Gemma · Q8_0 | Ready | — | Workstation | 3 | 4 GiB",
-        "Gemma / Gemma · Q8_0 | Failed | — | — | 0 | —",
-        "Private model / External | Ready | — | Upstream | 1 | —",
-        "Qwen / Qwen · Q8_0 | Ready | — | Workstation | 0 | 3 GiB",
+        "Gemma / Gemma · Q8_0 | Ready | Workstation | 3 | 4 GiB",
+        "Gemma / Gemma · Q8_0 | Failed | — | 0 | —",
+        "Private model / External | Ready | Upstream | 1 | —",
+        "Qwen / Qwen · Q8_0 | Ready | Workstation | 0 | 3 GiB",
       ]),
     );
-    expect(headerTexts(table)).toEqual([
-      "Deployment",
-      "Status",
-      "Scheduling",
-      "Machine",
-      "Requests",
-      "VRAM",
-    ]);
+    expect(headerTexts(table)).toEqual(["Deployment", "Status", "Machine", "Requests", "VRAM"]);
     // Same-named deployments and upstream ones name their id, so each row reads apart.
     expect(screen.getByRole("row", { name: "Gemma (deployment-a)" })).toBeVisible();
     expect(screen.getByRole("row", { name: "Private model (upstream-new)" })).toBeVisible();
@@ -260,7 +253,7 @@ describe("ModelsPage table", () => {
     expect(headerTexts(table).slice(-3)).toEqual(hidden);
     await waitFor(() =>
       expect(rowTexts(table)).toEqual([
-        "Gemma / Gemma · Q8_0 | Ready | — | — | 3 | — | 30 | 50 tokens/s | 250 ms",
+        "Gemma / Gemma · Q8_0 | Ready | — | 3 | — | 30 | 50 tokens/s | 250 ms",
       ]),
     );
   });
@@ -468,6 +461,7 @@ describe("ModelsPage table", () => {
 
 describe("ModelsPage scheduling", () => {
   it("shows each deployment's next scheduling event, a wake in progress, and a dash without a rule", async () => {
+    const user = setupUser();
     const gemma = catalogModel("gemma", "Gemma", ["default"]);
     const deployments = ["a", "b", "c", "d", "e"].map((id) =>
       localDeployment(`deployment-${id}`, gemma, { status: ModelDeploymentStatus.READY }),
@@ -491,6 +485,13 @@ describe("ModelsPage scheduling", () => {
     });
 
     const table = await screen.findByRole("table", { name: "Running models" });
+    expect(headerTexts(table)).not.toContain("Scheduling");
+    await user.click(screen.getByRole("button", { name: "View" }));
+    await user.click(
+      within(await screen.findByRole("menu")).getByRole("menuitemcheckbox", { name: "Scheduling" }),
+    );
+    await user.keyboard("{Escape}");
+
     await waitFor(() =>
       expect(rowTexts(table)).toEqual([
         "Gemma / Gemma | Ready | Pauses in 18 minutes | — | — | —",
