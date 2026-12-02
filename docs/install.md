@@ -12,7 +12,7 @@ Dotcore needs Nix and Docker. Here's what to have ready:
   - For NVIDIA GPUs, the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).
 - macOS on Apple Silicon:
   - Models run on the Mac's GPU directly.
-  - [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-install/) is optional. It's used for apps only: without it, models still run, but no app can be deployed. If you install it after setting up the machine, re-scan the machine to add apps ([re-scan a machine's targets](usage.md#re-scan-a-machines-targets)). In its Settings > Advanced, allow the default Docker socket (`/var/run/docker.sock`), which Dotcore talks to.
+  - [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-install/) is optional and only needed for apps. In its Settings > Advanced, allow the default Docker socket. Installed it later? [Re-scan the machine](usage.md#re-scan-a-machines-targets).
 - OrbStack and Colima aren't supported yet.
 
 ## Install
@@ -33,8 +33,6 @@ You get two commands:
 Run `dotcore` to start. The first time, it sets up your site, which is the group of machines Dotcore manages. It also asks which address to listen on, so pick one on a network you trust (more in [Security](#security)).
 
 Once it's up, open the console at the address it prints. **Get started** is the quickest way to your first model.
-
-If this machine's hardware or runtimes change later — a GPU replaced, a runtime installed or swapped — the targets it runs go stale, and you can replace them with a re-scan ([re-scan a machine's targets](usage.md#re-scan-a-machines-targets)).
 
 ## Add this machine to a site
 

@@ -36,14 +36,7 @@ Using a coding agent? Tell it to run `dotc --skill` first. It prints instruction
 
 ### Re-scan a machine's targets
 
-When a machine's hardware or runtimes change, such as GPUs replaced or Docker installed, its targets go stale. A re-scan replaces one machine's whole target set; the machine keeps its identity and its place in the site.
-
-1. In the console, open **Machines**, select the machine and pick **Re-scan targets**. The console shows the command to run on that machine.
-2. Stop Dotcore on that machine and run `dotc node rescan` in its terminal. It re-checks the machine's own hardware and runtimes, asks which NVIDIA GPUs run models when the machine has several (the ones it already uses start checked) and proposes the replacement.
-3. Back in the console, review what is added, changed or removed and approve. The re-scan is refused, naming the deployments, when it would remove or change a target they use, which includes changing the GPU set while an app runs there. A runtime the machine no longer offers keeps its targets, reported unavailable.
-4. Start Dotcore on the machine again. It serves nothing until you do.
-
-To re-scan the manager machine itself, run the same command in the site folder with Dotcore stopped, confirm the change in the terminal and start Dotcore again. `dotc node rescan --help` has the details.
+After installing Docker or changing GPUs, re-scan the machine so Dotcore uses them: open **Machines**, select it and pick **Re-scan targets**, then follow the steps. For the manager machine, run `dotc node rescan` in the site folder with Dotcore stopped.
 
 ## Free disk space
 
