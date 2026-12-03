@@ -108,8 +108,8 @@ pub enum Command {
     #[command(visible_alias = "app", alias = "applications")]
     Application(application::ApplicationCommand),
 
-    /// Inspect and change the scheduling rules of the running site, which pause idle models and
-    /// wake them on request
+    /// Inspect and change the scheduling rules of the running site, which pause and wake model
+    /// deployments automatically
     Scheduler(scheduler::SchedulerCommand),
 
     /// Start a coding agent on a site's inference API

@@ -10,9 +10,11 @@ This guide takes you from your first model to a site spread over several machine
 
 Or run `dotc model deploy` from a terminal.
 
-## Pause idle models
+## Schedule models
 
-A scheduling rule pauses model deployments that have had no requests for a set time, and can wake them when a request arrives. A rule targets model deployments by name or id, and a deployment belongs to at most one idle rule.
+Scheduling rules pause and wake model deployments for you, so models you aren't using give their memory back. A rule targets model deployments by name or id and never changes their configuration.
+
+An idle rule pauses its deployments after they have had no requests for a set time, and can wake them when a request arrives; the request waits until the model is ready. A deployment belongs to at most one idle rule.
 
 - To set one up, open **Scheduling** under **Models** and use **New rule**, or run `dotc scheduler create`. Pick the deployments, how long they stay idle and whether a request wakes them.
 - To see what each rule does and which of its deployments are sleeping or waking, look at the **Scheduling** page, or run `dotc scheduler list` or `dotc scheduler show`.
