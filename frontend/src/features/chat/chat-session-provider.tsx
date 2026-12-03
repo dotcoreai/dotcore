@@ -4,6 +4,7 @@ import type { ChatClient } from "@/api/chat-client";
 import type { DecisionClient } from "@/api/decision-client";
 import type { ComboboxOption } from "@/components/ui/combobox";
 import { requestKindsLabel, servesChat } from "@/domain/request-kinds";
+import { routeWakesOnRequest } from "@/domain/route-projection";
 import type { ChatMode } from "@/features/chat/chat-opener";
 import {
   ChatConversationContext,
@@ -76,7 +77,9 @@ export function ChatSessionProvider({
     [chosenRoute, chosenUnavailable, options],
   );
   const selectedRoute = chosenRoute ?? route;
-  const kinds = views.find((view) => view.route?.name === selectedRoute)?.requestKinds ?? [];
+  const selectedView = views.find((view) => view.route?.name === selectedRoute);
+  const kinds = selectedView?.requestKinds ?? [];
+  const wakesOnRequest = selectedView !== undefined && routeWakesOnRequest(selectedView);
   const modeSwitchable = servesChat(kinds) && kinds.includes(InferenceRequestKind.DECISION);
   const mode =
     modeSwitchable && selectedRoute !== undefined
@@ -101,6 +104,7 @@ export function ChatSessionProvider({
       selectMode,
       selectRoute: onRouteChange,
       showAsPanel: onShowAsPanel,
+      wakesOnRequest,
     }),
     [
       chosenRoute,
@@ -113,6 +117,7 @@ export function ChatSessionProvider({
       pickerOptions,
       route,
       selectMode,
+      wakesOnRequest,
     ],
   );
 

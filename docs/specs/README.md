@@ -15,6 +15,7 @@ Read this page first, then the page for the subject you work on. Terms from the
 | [Catalog](catalog.md) | Models, engines, apps, hardware classes, sizing | Artifact manager (declarations) |
 | [Recommendations](recommendations.md) | What to run for each use case on your machines | Artifact manager (lists), inference controller, apps controller, capacity component |
 | [Models](models.md) | Model deployments, local or upstream | Inference controller |
+| [Scheduling](scheduling.md) | Pausing and waking model deployments automatically, by rules | Model scheduler |
 | [Apps](apps.md) | Application deployments and how users reach them | Apps controller, app proxy |
 | [Runtime](runtime.md) | Starting and stopping workloads on one machine | Runtime backends, engine integration registry |
 | [Inference](inference.md) | Routes and serving requests | Route manager, inference router |
@@ -127,10 +128,12 @@ flowchart TB
   end
   subgraph Serving["Workload management and serving"]
     CTRL["Inference and apps controllers"]
+    SCH["Model scheduler"]
     RM["Route manager"]
     IR["Inference router"]
     PX["App proxy"]
     CTRL ~~~ IR
+    SCH ~~~ RM
     RM ~~~ PX
   end
   Control ~~~ Serving
@@ -140,8 +143,8 @@ flowchart TB
   ([machines](machines.md)), decides identity and access, and carries controlled remote management
   ([access](access.md)).
 - Workload management and serving holds the controllers that own deployments ([models](models.md),
-  [apps](apps.md)), route management and the serving components ([inference](inference.md),
-  [apps](apps.md)).
+  [apps](apps.md)), the model scheduler that pauses and wakes models ([scheduling](scheduling.md)),
+  route management and the serving components ([inference](inference.md), [apps](apps.md)).
 
 ### On every node
 
@@ -230,7 +233,8 @@ it, accepts it, and drives reality toward it. Observations flow back to the owne
 
 1. A client calls the inference API with a route name.
 2. The router picks an eligible deployment in the route and invokes it on its hosting node, or calls
-   its upstream endpoint ([inference](inference.md#serving-a-request)).
+   its upstream endpoint ([inference](inference.md#serving-a-request)). When the route's models
+   sleep, it holds the request while one wakes ([inference](inference.md#waking-a-sleeping-route)).
 3. The answer streams back, and the router records request metrics.
 
 ## Future direction

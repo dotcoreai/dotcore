@@ -1,6 +1,10 @@
 //! Inference HTTP connection routing and request lifecycle coordination.
+//!
+//! Reading a request and any hold while a sleeping route member wakes share one timeout from
+//! the connection's start; generating the answer gets the same timeout again from admission, so
+//! a hold never shortens it.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::Duration};
 
 use tokio::sync::{OwnedSemaphorePermit, watch};
 use tracing::{Instrument, Span, debug, field, info, warn};
@@ -15,18 +19,23 @@ use super::{
     stream::{StreamWriteOutcome, write_openai_stream, write_responses_stream},
     watchers::RequestWatchers,
 };
-use crate::{inference::InferenceRequest, router::metrics::RequestOutcome};
+use crate::{
+    inference::InferenceRequest,
+    router::{hold::Admission, metrics::RequestOutcome},
+};
 
+/// Serves one inference connection: reads its request, routes it and writes the answer, each
+/// phase bounded by `timeout` as the module describes.
 pub(crate) async fn handle_inference_connection(
     stream: tokio::net::TcpStream,
     router: crate::router::selection::InferenceRouter,
     _request_permit: OwnedSemaphorePermit,
-    deadline: tokio::time::Instant,
+    timeout: Duration,
 ) -> Result<(), ConnectionError> {
     let (mut reader, mut writer) = stream.into_split();
     let mut watchers = RequestWatchers::new();
     let mut cancellation = watchers.subscribe();
-    watchers.start_timeout(deadline);
+    watchers.start_timeout(timeout);
     let head = match read_openai_request_head(&mut reader, &mut cancellation).await {
         Ok(head) => head,
         Err(error @ OpenAiBodyReadError::Io(_)) => return Err(ConnectionError::Request(error)),
@@ -69,7 +78,7 @@ pub(crate) async fn handle_inference_connection(
                 InferenceRequest::Chat(request),
                 cancellation,
                 &span,
-                &watchers,
+                &mut watchers,
             )
             .await;
         }
@@ -81,7 +90,7 @@ pub(crate) async fn handle_inference_connection(
                 InferenceRequest::Chat(request),
                 cancellation,
                 &span,
-                &watchers,
+                &mut watchers,
             )
             .await;
         }
@@ -93,7 +102,7 @@ pub(crate) async fn handle_inference_connection(
                 InferenceRequest::Decision(request),
                 cancellation,
                 &span,
-                &watchers,
+                &mut watchers,
             )
             .await;
         }
@@ -113,9 +122,11 @@ async fn serve_route(
     writer: &mut tokio::net::tcp::OwnedWriteHalf,
     router: &crate::router::selection::InferenceRouter,
     request: InferenceRequest,
-    cancellation: watch::Receiver<Option<crate::router::cancellation::RequestCancellationReason>>,
+    mut cancellation: watch::Receiver<
+        Option<crate::router::cancellation::RequestCancellationReason>,
+    >,
     span: &Span,
-    watchers: &RequestWatchers,
+    watchers: &mut RequestWatchers,
 ) -> Result<(), ConnectionError> {
     span.record("model_id", request.model_id());
     // Engines always report streamed usage; only a client that asked for it receives it.
@@ -124,14 +135,19 @@ async fn serve_route(
         InferenceRequest::Decision(_) => false,
     };
     let mut meter = router.meter(request.kind());
-    let admission = span.in_scope(|| {
-        let (routes, route) = router.resolve_route(&request)?;
-        meter.resolved(&route.inference_route_id);
-        router.admit_route(routes, route, &request)
-    });
+    let admission = match span.in_scope(|| router.resolve_route(&request)) {
+        Ok((routes, resolved)) => {
+            meter.resolved(&resolved.inference_route_id);
+            router
+                .admit_or_hold(routes, resolved, &request, &mut cancellation, &mut meter)
+                .instrument(span.clone())
+                .await
+        }
+        Err(error) => Admission::Refused(error),
+    };
     let mut lease = match admission {
-        Ok(lease) => lease,
-        Err(error) => {
+        Admission::Admitted(lease) => *lease,
+        Admission::Refused(error) => {
             warn!(
                 parent: span,
                 event_kind = "inference_admission_rejected",
@@ -143,9 +159,36 @@ async fn serve_route(
             meter.finish(RequestOutcome::Rejected);
             return watchers.finish_write(result);
         }
+        Admission::NotReady(end) => {
+            warn!(
+                parent: span,
+                event_kind = "inference_admission_rejected",
+                route = %request.model_id(),
+                error_kind = "target_unavailable",
+                wake_end = end.as_str(),
+                "inference request admission rejected after its hold",
+            );
+            let result =
+                write_openai_response(writer, crate::router::openai::no_ready_target()).await;
+            meter.finish(match end {
+                crate::scheduler::WakeEnd::WaitLimit => RequestOutcome::TimedOutWaiting,
+                _ => RequestOutcome::Rejected,
+            });
+            return watchers.finish_write(result);
+        }
+        Admission::Cancelled(reason) => {
+            let result = write_cancelled_before_headers(writer, reason).await;
+            meter.finish(RequestOutcome::Cancelled);
+            return watchers.finish_write(result);
+        }
     };
+    // Generation gets its whole timeout from admission, whatever the hold took.
+    watchers.restart_timeout();
     meter.admitted();
     let mut attempted_deployments = BTreeSet::new();
+    // The request counts in flight on the deployment of its current attempt until the response
+    // ends; it lives until the function returns, after the response is written.
+    let mut _activity = None;
     let (response, response_cancellation, known_cancellation) = loop {
         let route_snapshot = lease.route_snapshot();
         let admitted_route = lease.route();
@@ -162,7 +205,9 @@ async fn serve_route(
             attempt_index,
         );
         meter.start_attempt(lease.target());
-        let (target, target_cancellation) = lease.into_request(cancellation.clone());
+        let (target, target_cancellation, activity) = lease.into_request(cancellation.clone());
+        // Replacing the previous attempt's claim ends the request on that deployment.
+        _activity = activity;
         let attempt = crate::router::adapters::invoke(
             target,
             request.clone(),

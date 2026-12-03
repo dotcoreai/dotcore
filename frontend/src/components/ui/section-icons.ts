@@ -13,5 +13,6 @@ export {
   LayoutDashboard as OverviewSectionIcon,
   SlidersHorizontal as PreferencesSectionIcon,
   Route as RoutesSectionIcon,
+  CalendarClock as SchedulingSectionIcon,
   Settings as SettingsSectionIcon,
 } from "lucide-react";

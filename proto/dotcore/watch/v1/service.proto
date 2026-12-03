@@ -6,6 +6,7 @@ import "dotcore/application/v1/service.proto";
 import "dotcore/capacity/v1/service.proto";
 import "dotcore/inference/v1/routes.proto";
 import "dotcore/model/v1/service.proto";
+import "dotcore/scheduling/v1/rules.proto";
 import "dotcore/site/v1/service.proto";
 import "google/protobuf/empty.proto";
 
@@ -77,6 +78,9 @@ message ResourceSubscription {
 
     // Site-wide console settings, as GetConsoleSettings answers.
     dotcore.site.v1.GetConsoleSettingsRequest console_settings = 9;
+
+    // Scheduling rules with live member status, as ListSchedulingRules answers.
+    dotcore.scheduling.v1.ListSchedulingRulesRequest scheduling_rules = 10;
   }
 }
 
@@ -111,5 +115,8 @@ message KeyedResource {
 
     // Site-wide console settings.
     dotcore.site.v1.GetConsoleSettingsResponse console_settings = 9;
+
+    // Scheduling rules with live member status.
+    dotcore.scheduling.v1.ListSchedulingRulesResponse scheduling_rules = 10;
   }
 }

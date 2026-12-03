@@ -27,7 +27,7 @@ use dotcore_domain::{
     SitePaths,
     clock::{Clock, SystemClock},
     hardware_observation::HardwareSnapshotSource,
-    timing::{ModelTiming, Timing},
+    timing::{ModelTiming, SchedulingTiming, Timing},
 };
 use dotcore_observability::{
     InMemoryMetricStore, InMemoryStoreConfig, InProcessBucketTransport, MetricBucketIngest,
@@ -65,7 +65,11 @@ use crate::{
     route_manager::{
         RouteAvailabilityTargetsSource, RouteDeclarationRepository, RouteManager, RouteService,
     },
-    router::InferenceRouter,
+    router::{InferenceRouter, activity::ActivityTracker},
+    scheduler::{
+        ControllerLifecycle, ModelScheduler, SchedulerTask, SchedulingRuleService, WakeInbox,
+        wake_channel,
+    },
 };
 use backend::ObserverStarters;
 pub use backend::{Backend, BackendTestSupport};
@@ -109,6 +113,10 @@ struct BackendServices {
 struct ManagerBackendServices {
     catalog_service: SelectedCatalogService,
     route_service: SelectedRouteService,
+    scheduling_rule_service: SchedulingRuleService,
+
+    /// The model scheduler's decision task, stopped with this composition.
+    scheduler_task: SchedulerTask,
     inference_router: InferenceRouter,
     site_service: Arc<SiteService>,
     diagnostic_service: crate::diagnostic::SiteDiagnosticService,
@@ -366,7 +374,12 @@ where
             &dotcore_domain::SystemHostResolver,
         )
         .await?;
-        let routing = routing_for(&inputs.site_repository, &model_service)?;
+        let routing = routing_for(
+            &inputs.site_repository,
+            &model_service,
+            Arc::clone(&clock),
+            timing.scheduling,
+        )?;
         let application_service = application_owner_for(
             &inputs,
             ApplicationControllerConfiguration {
@@ -481,6 +494,21 @@ where
                 manager_node.exact_target_admission(),
             ))
             .with_metrics(metric_store.recorder(), Arc::clone(&clock));
+        let scheduler = ModelScheduler::new(
+            inputs.site_repository.clone(),
+            &model_service.serving_targets(),
+            routing.activity,
+            routing.wakes,
+            Arc::new(ControllerLifecycle::new(
+                model_controller.clone(),
+                model_controller.deployment_projection(),
+            )),
+            Arc::clone(&clock),
+            timing.scheduling,
+        )
+        .map_err(|error| {
+            CompositionError::composition_with_source("Model scheduler composition", error)
+        })?;
         let resource_watch = crate::resource_watch::ResourceWatchHub::new(
             manager_node_control.manager_session().as_str().to_owned(),
             crate::resource_watch::owner_reads(
@@ -488,6 +516,7 @@ where
                 model_controller.clone(),
                 application_service.observer_controller(),
                 routing.route_manager.clone(),
+                scheduler.clone(),
                 Arc::clone(&node_memory),
             ),
             clock,
@@ -496,6 +525,8 @@ where
         let manager = ManagerBackendServices {
             catalog_service: CatalogService::new(Arc::clone(&inputs.catalog)),
             route_service: routing.route_service,
+            scheduling_rule_service: SchedulingRuleService::new(scheduler.clone()),
+            scheduler_task: scheduler.start(),
             inference_router,
             site_service,
             diagnostic_service,
@@ -541,6 +572,12 @@ struct ManagerRoutingComposition {
     route_manager: RouteManager,
     route_service: SelectedRouteService,
     inference_router: InferenceRouter,
+
+    /// Request activity the router records and the model scheduler reads.
+    activity: ActivityTracker,
+
+    /// The model scheduler's end of the wake channel whose other end the router signals.
+    wakes: WakeInbox,
 }
 
 fn complete_inputs(
@@ -583,10 +620,14 @@ fn metric_catalog(refresh_interval: Duration) -> Vec<MetricDescriptor> {
     descriptors
 }
 
-/// The backend's timing policy, once its relations hold, so a policy that would let a live node
-/// lapse fails composition instead of misbehaving at run time.
+/// The backend's timing policy, once its relations hold, including those with the inference
+/// listener's own bounds, so a policy that would let a live node lapse or held requests crowd out
+/// ready models fails composition instead of misbehaving at run time.
 fn checked_timing(test_support: &BackendTestSupport) -> CompositionResult<Timing> {
     test_support.timing.check().map_err(|error| {
+        CompositionError::composition_with_source("check the backend timing policy", error)
+    })?;
+    crate::server::check_hold_bounds(&test_support.timing.scheduling).map_err(|error| {
         CompositionError::composition_with_source("check the backend timing policy", error)
     })?;
     Ok(test_support.timing)
@@ -648,11 +689,15 @@ fn manager_node_targets(
 fn routing_for(
     site_repository: &SiteRepository,
     model_service: &SelectedModelService,
+    clock: Arc<dyn Clock>,
+    timing: SchedulingTiming,
 ) -> CompositionResult<ManagerRoutingComposition> {
     let serving_targets = model_service.serving_targets();
+    let (wake_signals, wakes) = wake_channel(Arc::clone(&clock), timing);
     let route_manager = RouteManager::new(
         RouteDeclarationRepository::new(site_repository.clone()),
-        RouteAvailabilityTargetsSource::new(serving_targets.clone()),
+        RouteAvailabilityTargetsSource::new(serving_targets.clone())
+            .with_sleeping_members(wake_signals.wakeable()),
     )
     .map_err(|error| {
         CompositionError::composition_with_source("Route-manager composition", error)
@@ -661,12 +706,19 @@ fn routing_for(
     serving_targets.register_change_observer(Arc::new(move || {
         target_change_manager.observe_serving_target_change();
     }));
-    let inference_router = InferenceRouter::new(serving_targets).with_routes(route_manager.clone());
+    let activity = ActivityTracker::new(clock);
+    activity.follow_serving_targets(&serving_targets);
+    let inference_router = InferenceRouter::new(serving_targets)
+        .with_routes(route_manager.clone())
+        .with_activity(activity.clone())
+        .with_wakes(wake_signals);
     let route_service = RouteService::new(route_manager.clone());
     Ok(ManagerRoutingComposition {
         route_manager,
         route_service,
         inference_router,
+        activity,
+        wakes,
     })
 }
 

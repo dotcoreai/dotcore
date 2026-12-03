@@ -863,7 +863,7 @@ impl LocalNodeHarness {
         .await
         .expect("an eligible manager-node target");
         let (_client, client_cancellation) = tokio::sync::watch::channel(None);
-        let (target, cancellation) = lease.into_request(client_cancellation);
+        let (target, cancellation, _activity) = lease.into_request(client_cancellation);
         assert!(matches!(
             &target,
             SelectedInferenceTarget::Peer(peer)

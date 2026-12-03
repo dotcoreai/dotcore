@@ -56,6 +56,10 @@ import {
   HardwareSnapshotSchema,
 } from "@/gen/dotcore/observation/v1/observation_pb";
 import {
+  ListSchedulingRulesResponseSchema,
+  type SchedulingRuleView,
+} from "@/gen/dotcore/scheduling/v1/rules_pb";
+import {
   type ConfiguredExecutionTarget,
   ConfiguredExecutionTargetSchema,
   ExecutionTargetWorkloadKind,
@@ -95,6 +99,7 @@ export function renderModelsSection({
   modelsResponse,
   nodeMemory,
   overview,
+  schedulingRules = [],
   snapshots = {},
   templates = [],
 }: {
@@ -124,6 +129,8 @@ export function renderModelsSection({
   nodeMemory?: NodeMemory[];
   /** The overview page to mount at `/overview`, reading the section's clients. */
   overview?: ReactNode;
+  /** The site's scheduling rules; defaults to none. */
+  schedulingRules?: SchedulingRuleView[];
   snapshots?: Record<string, HardwareSnapshot>;
   templates?: UpstreamModelTemplate[];
 }) {
@@ -182,6 +189,7 @@ export function renderModelsSection({
     site: siteClient,
     machines,
     nodeMemory,
+    schedulingRules,
     snapshots,
   });
   const router = createMemoryRouter(
@@ -245,6 +253,7 @@ export function modelsResourceWatch({
   model,
   nodeMemory,
   route,
+  schedulingRules,
   site,
   snapshots = {},
 }: {
@@ -257,6 +266,8 @@ export function modelsResourceWatch({
    */
   nodeMemory?: NodeMemory[];
   route?: RouteClient;
+  /** The site's scheduling rules; absent leaves them unanswered. */
+  schedulingRules?: SchedulingRuleView[];
   site?: SiteClient;
   /** The hardware snapshot of each machine id. */
   snapshots?: Record<string, HardwareSnapshot>;
@@ -265,6 +276,10 @@ export function modelsResourceWatch({
     sources: {
       modelDeployments: () => model.model.listModelDeployments({}),
       ...(route && { routes: () => route.route.listRoutes({}) }),
+      ...(schedulingRules && {
+        schedulingRules: () =>
+          Promise.resolve(create(ListSchedulingRulesResponseSchema, { rules: schedulingRules })),
+      }),
       ...(site && { executionTargets: () => site.listConfiguredExecutionTargets({}) }),
       ...(machines && {
         hardwareSnapshots: () =>

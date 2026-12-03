@@ -1,12 +1,13 @@
 //! An in-process stand-in for the running site manager's management API, which `dotc model`,
-//! `dotc application` and `dotc code` contract tests start on a free loopback port and pass to
+//! `dotc application`, `dotc scheduler` and `dotc code` contract tests start on a free loopback port and pass to
 //! `dotc` through `DOTCORE_MANAGEMENT_ADDR`, for example seeded with one ready and one paused
 //! deployment.
 //!
 //! It keeps deployments and inference routes in memory and changes deployments the way the manager
 //! accepts a lifecycle request, without reconciling afterwards, so a test can seed state, run
 //! `dotc`, and compare the state before and after. Every call is recorded, and a test can script one call to fail with a
-//! chosen status or to answer without changing anything.
+//! chosen status or to answer without changing anything. Scheduling rules follow the manager's
+//! rule changes: known target deployments, the exact generation, and a generation raised by one.
 
 use std::{
     collections::HashMap,
@@ -53,6 +54,16 @@ use dotcore_proto::dotcore::{
         UpdateModelDeploymentRequest, UpdateModelDeploymentResponse,
         model_deployment_service_server::{ModelDeploymentService, ModelDeploymentServiceServer},
         model_deployment_snapshot,
+    },
+    scheduling::v1::{
+        CreateSchedulingRuleRequest, CreateSchedulingRuleResponse, DeleteSchedulingRuleRequest,
+        DeleteSchedulingRuleResponse, GetSchedulingRuleRequest, GetSchedulingRuleResponse,
+        IdleRule, ListSchedulingRulesRequest, ListSchedulingRulesResponse,
+        ReplaceSchedulingRuleRequest, ReplaceSchedulingRuleResponse, SchedulingRule,
+        SchedulingRuleMemberStatus, SchedulingRuleView, create_scheduling_rule_request,
+        replace_scheduling_rule_request,
+        scheduling_rule::Kind as RuleKind,
+        scheduling_rule_service_server::{SchedulingRuleService, SchedulingRuleServiceServer},
     },
     site::v1::{
         ApproveJoinRequest, ApproveJoinResponse, CancelJoinRequest, CancelJoinResponse,
@@ -130,6 +141,9 @@ impl FakeManager {
                         state: Arc::clone(&served),
                     }))
                     .add_service(CatalogServiceServer::new(FakeCatalogService {
+                        state: Arc::clone(&served),
+                    }))
+                    .add_service(SchedulingRuleServiceServer::new(FakeScheduling {
                         state: Arc::clone(&served),
                     }))
                     .add_service(SiteServiceServer::new(FakeSite {
@@ -231,6 +245,9 @@ pub struct FakeState {
     /// The model catalog, what the deploy reads answer, and the deploy requests received.
     pub catalog: FakeCatalog,
 
+    /// Scheduling rules in list order, and the rule changes received.
+    pub scheduling: FakeSchedulingRules,
+
     /// Scripted answers that replace the normal behavior of one call.
     pub scripted: HashMap<Rpc, Scripted>,
 
@@ -328,6 +345,14 @@ pub enum Rpc {
 
     ListConfiguredExecutionTargets,
 
+    ListSchedulingRules,
+
+    CreateSchedulingRule,
+
+    ReplaceSchedulingRule,
+
+    DeleteSchedulingRule,
+
     ReadModelLogs,
 
     FollowModelLogs,
@@ -360,6 +385,25 @@ pub enum Rpc {
     CreateApplicationDeployment,
 
     ListRoutes,
+}
+
+/// The scheduling rules the rule service holds, and the rule changes it received.
+#[derive(Debug, Default)]
+pub struct FakeSchedulingRules {
+    /// Rules with their targets' live status, in list order.
+    pub rules: Vec<SchedulingRuleView>,
+
+    /// Accepted creations.
+    pub created: Vec<CreateSchedulingRuleRequest>,
+
+    /// Every replacement received, refused ones included.
+    pub replaced: Vec<ReplaceSchedulingRuleRequest>,
+
+    /// Every deletion received, refused ones included.
+    pub deleted: Vec<DeleteSchedulingRuleRequest>,
+
+    /// Creations accepted so far, which numbers the ids of new rules.
+    created_count: usize,
 }
 
 /// One machine of the fake site and the deployments placed on it.
@@ -500,6 +544,32 @@ pub fn local_application_deployment(
             ..Default::default()
         }),
         ..Default::default()
+    }
+}
+
+/// An idle rule at generation `generation` targeting `deployments`, with every target awake.
+pub fn idle_rule_view(
+    id: &str,
+    name: &str,
+    generation: u64,
+    deployments: &[&str],
+    idle: IdleRule,
+) -> SchedulingRuleView {
+    SchedulingRuleView {
+        rule: Some(SchedulingRule {
+            scheduling_rule_id: id.to_owned(),
+            display_name: name.to_owned(),
+            model_deployment_ids: deployments.iter().map(|id| (*id).to_owned()).collect(),
+            kind: Some(RuleKind::Idle(idle)),
+            generation,
+        }),
+        members: deployments
+            .iter()
+            .map(|id| SchedulingRuleMemberStatus {
+                model_deployment_id: (*id).to_owned(),
+                ..Default::default()
+            })
+            .collect(),
     }
 }
 
@@ -730,6 +800,169 @@ impl ModelDeploymentService for FakeModels {
         _request: Request<UpdateModelDeploymentMetadataRequest>,
     ) -> Result<Response<UpdateModelDeploymentMetadataResponse>, Status> {
         Err(not_faked())
+    }
+}
+
+/// The scheduling rule service over the shared state, which accepts changes the way the manager
+/// does: known target deployments, the exact generation, and a generation raised by one.
+struct FakeScheduling {
+    state: Arc<Mutex<FakeState>>,
+}
+
+impl FakeScheduling {
+    /// Fails with the manager's refusal when a target is not a model deployment.
+    fn check_targets(state: &FakeState, ids: &[String]) -> Result<(), Status> {
+        match ids.iter().find(|id| {
+            !state
+                .model_deployments
+                .iter()
+                .any(|deployment| &deployment.model_deployment_id == *id)
+        }) {
+            Some(id) => Err(Status::invalid_argument(format!(
+                "model deployment {id:?} does not exist; target an existing local model deployment"
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    /// Finds the rule at the exact generation, failing as the manager does when it moved on.
+    fn rule_at<'a>(
+        state: &'a mut FakeState,
+        id: &str,
+        expected: u64,
+    ) -> Result<&'a mut SchedulingRuleView, Status> {
+        let view = state
+            .scheduling
+            .rules
+            .iter_mut()
+            .find(|view| {
+                view.rule
+                    .as_ref()
+                    .is_some_and(|rule| rule.scheduling_rule_id == id)
+            })
+            .ok_or_else(|| Status::not_found(format!("scheduling rule {id:?} was not found")))?;
+        let current = view.rule.as_ref().map_or(0, |rule| rule.generation);
+        if current != expected {
+            return Err(Status::failed_precondition(format!(
+                "scheduling rule {id:?} is at generation {current}, not {expected}; read it again and retry"
+            )));
+        }
+        Ok(view)
+    }
+}
+
+#[tonic::async_trait]
+impl SchedulingRuleService for FakeScheduling {
+    async fn list_scheduling_rules(
+        &self,
+        _request: Request<ListSchedulingRulesRequest>,
+    ) -> Result<Response<ListSchedulingRulesResponse>, Status> {
+        let mut state = self.state.lock().expect("fake manager state");
+        record(&mut state, Rpc::ListSchedulingRules, None)?;
+        Ok(Response::new(ListSchedulingRulesResponse {
+            rules: state.scheduling.rules.clone(),
+        }))
+    }
+
+    async fn get_scheduling_rule(
+        &self,
+        _request: Request<GetSchedulingRuleRequest>,
+    ) -> Result<Response<GetSchedulingRuleResponse>, Status> {
+        Err(not_faked())
+    }
+
+    async fn create_scheduling_rule(
+        &self,
+        request: Request<CreateSchedulingRuleRequest>,
+    ) -> Result<Response<CreateSchedulingRuleResponse>, Status> {
+        let request = request.into_inner();
+        let mut state = self.state.lock().expect("fake manager state");
+        record(&mut state, Rpc::CreateSchedulingRule, None)?;
+        Self::check_targets(&state, &request.model_deployment_ids)?;
+        state.scheduling.created.push(request.clone());
+        state.scheduling.created_count += 1;
+        let Some(create_scheduling_rule_request::Kind::Idle(idle)) = request.kind else {
+            return Err(Status::invalid_argument("scheduling rule needs a kind"));
+        };
+        let ids = request
+            .model_deployment_ids
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        let id = format!("rule-{}", state.scheduling.created_count);
+        let view = idle_rule_view(&id, &request.display_name, 1, &ids, idle);
+        state.scheduling.rules.push(view.clone());
+        Ok(Response::new(CreateSchedulingRuleResponse {
+            rule: Some(view),
+        }))
+    }
+
+    async fn replace_scheduling_rule(
+        &self,
+        request: Request<ReplaceSchedulingRuleRequest>,
+    ) -> Result<Response<ReplaceSchedulingRuleResponse>, Status> {
+        let request = request.into_inner();
+        let mut state = self.state.lock().expect("fake manager state");
+        state.scheduling.replaced.push(request.clone());
+        record(
+            &mut state,
+            Rpc::ReplaceSchedulingRule,
+            Some(&request.scheduling_rule_id),
+        )?;
+        Self::rule_at(
+            &mut state,
+            &request.scheduling_rule_id,
+            request.expected_generation,
+        )?;
+        Self::check_targets(&state, &request.model_deployment_ids)?;
+        let Some(replace_scheduling_rule_request::Kind::Idle(idle)) = request.kind else {
+            return Err(Status::invalid_argument("scheduling rule needs a kind"));
+        };
+        let ids = request
+            .model_deployment_ids
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        let replaced = idle_rule_view(
+            &request.scheduling_rule_id,
+            &request.display_name,
+            request.expected_generation + 1,
+            &ids,
+            idle,
+        );
+        *Self::rule_at(
+            &mut state,
+            &request.scheduling_rule_id,
+            request.expected_generation,
+        )? = replaced.clone();
+        Ok(Response::new(ReplaceSchedulingRuleResponse {
+            rule: Some(replaced),
+        }))
+    }
+
+    async fn delete_scheduling_rule(
+        &self,
+        request: Request<DeleteSchedulingRuleRequest>,
+    ) -> Result<Response<DeleteSchedulingRuleResponse>, Status> {
+        let request = request.into_inner();
+        let mut state = self.state.lock().expect("fake manager state");
+        state.scheduling.deleted.push(request.clone());
+        record(
+            &mut state,
+            Rpc::DeleteSchedulingRule,
+            Some(&request.scheduling_rule_id),
+        )?;
+        Self::rule_at(
+            &mut state,
+            &request.scheduling_rule_id,
+            request.expected_generation,
+        )?;
+        state.scheduling.rules.retain(|view| {
+            view.rule
+                .as_ref()
+                .is_none_or(|rule| rule.scheduling_rule_id != request.scheduling_rule_id)
+        });
+        Ok(Response::new(DeleteSchedulingRuleResponse {}))
     }
 }
 

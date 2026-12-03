@@ -14,6 +14,7 @@ import {
   ModelsSectionIcon,
   OverviewSectionIcon,
   RoutesSectionIcon,
+  SchedulingSectionIcon,
   SettingsSectionIcon,
 } from "@/components/ui/section-icons";
 import {
@@ -67,6 +68,7 @@ const primaryNavItems: NavItem[] = [
     children: [
       { icon: ModelsSectionIcon, label: "Models", path: "/models" },
       { icon: CatalogSectionIcon, label: "Catalog", path: "/models/catalog" },
+      { icon: SchedulingSectionIcon, label: "Scheduling", path: "/models/scheduling" },
     ],
   },
   { icon: RoutesSectionIcon, label: "Routes", path: "/routes" },

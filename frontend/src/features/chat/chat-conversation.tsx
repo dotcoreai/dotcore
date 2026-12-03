@@ -8,13 +8,17 @@ import { cn } from "@/lib/utils";
 /**
  * Scrolling list of turns as plain text, each assistant reply with its time, tokens and speed. The
  * newest content stays in view while streaming. A message that got no reply shows as not sent.
+ * While the newest reply has no text yet and the route is waking a sleeping model (`waking`), the
+ * reply says so, until the first token replaces it.
  */
 export function ChatConversation({
   messages,
   streaming,
+  waking = false,
 }: {
   messages: ChatTurn[];
   streaming: boolean;
+  waking?: boolean;
 }) {
   const endRef = useRef<HTMLDivElement>(null);
 
@@ -33,6 +37,13 @@ export function ChatConversation({
         // Models stream blank lines around the reasoning and the answer; pre-wrap would render them as a gap.
         const reasoning = turn.reasoning?.trim();
         const content = turn.content.trim();
+        const awaitingFirstToken =
+          streaming &&
+          waking &&
+          index === messages.length - 1 &&
+          turn.role === "assistant" &&
+          !reasoning &&
+          !content;
 
         return (
           <div
@@ -59,6 +70,11 @@ export function ChatConversation({
                 <p className="mt-1 break-words whitespace-pre-wrap">{reasoning}</p>
               </details>
             ) : null}
+            {awaitingFirstToken ? (
+              <p className="text-xs text-muted-foreground" role="status">
+                {wakingMessage}
+              </p>
+            ) : null}
             {content ? <p className="break-words whitespace-pre-wrap">{content}</p> : null}
             {turn.role === "assistant" && turn.metrics ? (
               <ReplyMetrics
@@ -73,6 +89,8 @@ export function ChatConversation({
     </div>
   );
 }
+
+const wakingMessage = "Waking the model. The first reply can take a while.";
 
 const unsentMessage = {
   tag: "Not sent",

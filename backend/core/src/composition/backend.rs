@@ -585,6 +585,7 @@ pub(super) enum BackendLifecycleHandles {
     Manager {
         _nodes: ManagerNodeControlCoordinator,
         _node_targets: crate::model::controller::NodeTargetProjectorTask,
+        _scheduler: crate::scheduler::SchedulerTask,
         _node: super::node::NodeLifecycle,
     },
     Worker {

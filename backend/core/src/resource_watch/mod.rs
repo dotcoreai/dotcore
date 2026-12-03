@@ -256,6 +256,9 @@ fn subscriptions(request: WatchResourcesRequest) -> Result<Vec<(String, Resource
                 Some(resource_subscription::Kind::ConsoleSettings(_)) => {
                     ResourceKind::ConsoleSettings
                 }
+                Some(resource_subscription::Kind::SchedulingRules(_)) => {
+                    ResourceKind::SchedulingRules
+                }
                 None => {
                     return Err(Status::invalid_argument(
                         "Resource watch subscription kind is required",
@@ -534,6 +537,9 @@ mod tests {
                     }
                     ResourceKind::Routes => {
                         resource_subscription::Kind::Routes(ListRoutesRequest {})
+                    }
+                    ResourceKind::SchedulingRules => {
+                        resource_subscription::Kind::SchedulingRules(Default::default())
                     }
                     ResourceKind::ExecutionTargets => {
                         resource_subscription::Kind::ExecutionTargets(Default::default())

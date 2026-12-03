@@ -31,7 +31,7 @@ import {
   panelPagePath,
   selectPanelLocation,
 } from "@/panels/panel-stack";
-import { useWatchedMachines } from "@/resource-watch/resource-watch";
+import { useWatchedMachines, useWatchedSchedulingRules } from "@/resource-watch/resource-watch";
 
 import { DeploymentSidebar } from "./deployment-sidebar";
 import {
@@ -60,10 +60,12 @@ export function ModelsPage() {
   const loadingFeedbackVisible = useDelayedLoading(!snapshot);
   const metrics = useInferenceMetrics(metricsClient, "deployments");
   const machines = useWatchedMachines()?.value?.machines;
+  const schedulingRules = useWatchedSchedulingRules()?.value?.rules;
   const runningModels = snapshot?.runningModels ?? noDeployments;
   const view = useDataTableView(modelDeploymentViewCodec);
   const deploymentRows = modelDeploymentRows(runningModels, {
     machines,
+    schedulingRules,
     trafficOf: metrics.rowValues,
   });
   // Rows read the traffic of the latest metrics, so they are built on every render.

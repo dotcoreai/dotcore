@@ -22,6 +22,9 @@ pub(super) struct RequestWatchers {
     sender: watch::Sender<Option<RequestCancellationReason>>,
     client: Option<tokio::task::JoinHandle<()>>,
     timeout: Option<tokio::task::JoinHandle<()>>,
+
+    /// How long each phase of the request may take before it times out.
+    phase_timeout: std::time::Duration,
 }
 
 impl RequestWatchers {
@@ -31,6 +34,7 @@ impl RequestWatchers {
             sender,
             client: None,
             timeout: None,
+            phase_timeout: std::time::Duration::ZERO,
         }
     }
 
@@ -51,7 +55,21 @@ impl RequestWatchers {
         self.sender.subscribe()
     }
 
-    pub(super) fn start_timeout(&mut self, deadline: tokio::time::Instant) {
+    /// Times the request out once `phase_timeout` passes from now, and again from each restart.
+    pub(super) fn start_timeout(&mut self, phase_timeout: std::time::Duration) {
+        self.phase_timeout = phase_timeout;
+        self.spawn_timeout(tokio::time::Instant::now() + phase_timeout);
+    }
+
+    /// Restarts the request's timeout from now; a timeout that already fired stays fired.
+    pub(super) fn restart_timeout(&mut self) {
+        if let Some(timeout) = self.timeout.take() {
+            timeout.abort();
+        }
+        self.spawn_timeout(tokio::time::Instant::now() + self.phase_timeout);
+    }
+
+    fn spawn_timeout(&mut self, deadline: tokio::time::Instant) {
         let sender = self.sender.clone();
         self.timeout = Some(tokio::spawn(
             async move {

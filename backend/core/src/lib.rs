@@ -36,6 +36,7 @@ pub(crate) mod node_memory;
 pub(crate) mod resource_watch;
 pub(crate) mod route_manager;
 pub(crate) mod router;
+pub(crate) mod scheduler;
 mod secret_generator;
 pub(crate) mod storage;
 

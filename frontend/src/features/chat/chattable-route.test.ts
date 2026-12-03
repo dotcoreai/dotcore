@@ -4,11 +4,17 @@ import { describe, expect, it } from "vitest";
 import { InferenceRequestKind } from "@/gen/dotcore/catalog/v1/model_capabilities_pb";
 import {
   InferenceRouteAvailabilitySchema,
+  InferenceRouteMemberExclusionReason,
   InferenceRouteSchema,
   InferenceRouteViewSchema,
 } from "@/gen/dotcore/inference/v1/routes_pb";
 
-import { deploymentChatTarget, deploymentConnectTarget, routeChatTarget } from "./chattable-route";
+import {
+  deploymentChatTarget,
+  deploymentConnectTarget,
+  isChattableRoute,
+  routeChatTarget,
+} from "./chattable-route";
 
 const { CHAT, DECISION } = InferenceRequestKind;
 
@@ -166,5 +172,43 @@ describe("deploymentConnectTarget", () => {
         "deployment-a",
       ),
     ).toEqual({ unavailableReason: "None of the deployment's routes is available." });
+  });
+});
+
+describe("a route available only by waking", () => {
+  const sleeping = create(InferenceRouteViewSchema, {
+    availability: create(InferenceRouteAvailabilitySchema, {
+      available: true,
+      fallbackGroups: [
+        {
+          fallbackGroupIndex: 0,
+          members: [
+            {
+              eligible: false,
+              exclusionReasons: [InferenceRouteMemberExclusionReason.SLEEPING_WAKES_ON_REQUEST],
+              modelDeploymentId: "dep-1",
+            },
+          ],
+        },
+      ],
+    }),
+    requestKinds: [CHAT],
+    route: create(InferenceRouteSchema, {
+      enabled: true,
+      fallbackGroups: [{ modelDeploymentIds: ["dep-1"] }],
+      inferenceRouteId: "id-sleepy",
+      name: "sleepy",
+    }),
+  });
+
+  it("is offered to chat and Connect like a ready route", () => {
+    expect(isChattableRoute(sleeping)).toBe(true);
+    expect(routeChatTarget(sleeping)).toEqual({ label: "Chat", mode: "chat", route: "sleepy" });
+    expect(deploymentChatTarget([sleeping], "dep-1", [CHAT])).toEqual({
+      label: "Chat",
+      mode: "chat",
+      route: "sleepy",
+    });
+    expect(deploymentConnectTarget([sleeping], "dep-1")).toEqual({ routeId: "id-sleepy" });
   });
 });

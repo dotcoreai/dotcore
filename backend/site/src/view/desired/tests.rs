@@ -8,6 +8,7 @@ use dotcore_proto::dotcore::{
     model::v1::{
         ModelDeploymentDeclaration, ModelDeploymentDesiredState, ModelDeploymentLifecycleTransition,
     },
+    scheduling::v1::{IdleRule, SchedulingRule, scheduling_rule},
     site::{
         private::v1::{
             ControllerStatusSection, DesiredViewSectionKind, NodeViewReference,
@@ -62,6 +63,54 @@ fn recovered_resume_publishes_its_declaration_without_resume_authorization() {
         [ModelAssignment {
             declaration: Some(resume),
         }]
+    );
+}
+
+#[test]
+fn scheduling_rules_never_reach_a_node_desired_view() {
+    let mut without_rules = site();
+    without_rules.model_deployments.push(assigned(
+        "model-a",
+        ModelDeploymentDesiredState::Paused,
+        2,
+    ));
+    let mut with_rules = without_rules.clone();
+    with_rules.scheduling_rules = vec![SchedulingRule {
+        scheduling_rule_id: "rule-7".to_owned(),
+        display_name: "Idle model-a".to_owned(),
+        model_deployment_ids: vec!["model-a".to_owned()],
+        kind: Some(scheduling_rule::Kind::Idle(IdleRule {
+            pause_after_idle: None,
+            wake_on_request: true,
+        })),
+        generation: 3,
+    }];
+
+    let view_of = |site: &Site| {
+        let projection = project_complete_snapshot(site)
+            .expect("every node projects")
+            .remove("worker-one")
+            .expect("node projection");
+        node_desired_view(
+            &ManagerSession::parse("a".repeat(32)).expect("manager session"),
+            &NodeIncarnation::parse("1".repeat(32)).expect("node incarnation"),
+            1,
+            1,
+            &projection,
+            "site-one",
+            "worker-one",
+        )
+    };
+
+    let view = view_of(&with_rules);
+
+    assert_eq!(view, view_of(&without_rules));
+    assert!(
+        !view
+            .encode_to_vec()
+            .windows(6)
+            .any(|bytes| bytes == b"rule-7"),
+        "the encoded view names no rule"
     );
 }
 

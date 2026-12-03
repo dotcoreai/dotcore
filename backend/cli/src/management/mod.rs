@@ -17,6 +17,7 @@ use dotcore_proto::dotcore::{
     catalog::v1::catalog_service_client::CatalogServiceClient,
     inference::v1::route_service_client::RouteServiceClient,
     model::v1::model_deployment_service_client::ModelDeploymentServiceClient,
+    scheduling::v1::scheduling_rule_service_client::SchedulingRuleServiceClient,
     site::v1::{
         ConfiguredExecutionTarget, ListConfiguredExecutionTargetsRequest,
         site_membership_service_client::SiteMembershipServiceClient,
@@ -174,6 +175,11 @@ impl Manager {
         RouteServiceClient::new(self.channel.clone())
     }
 
+    /// Returns a client of the scheduling rule service.
+    pub(crate) fn scheduling(&self) -> SchedulingRuleServiceClient<Channel> {
+        SchedulingRuleServiceClient::new(self.channel.clone())
+    }
+
     /// Reads the node display names from the site's execution targets. Names only decorate the
     /// output, so a failed read is logged and leaves every node shown by its id.
     pub(crate) async fn node_names(&self) -> NodeNames {
@@ -259,13 +265,15 @@ impl NodeNames {
     }
 }
 
-/// Which deployment command group a reference or request belongs to, which picks its wording and
-/// the command that lists its deployments.
+/// Which command group a reference or request belongs to, which picks its wording and the
+/// command that lists its items: model or application deployments, or scheduling rules.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DeploymentGroup {
     Model,
 
     Application,
+
+    Rule,
 }
 
 impl DeploymentGroup {
@@ -274,6 +282,7 @@ impl DeploymentGroup {
         match self {
             Self::Model => "model deployment",
             Self::Application => "application deployment",
+            Self::Rule => "scheduling rule",
         }
     }
 
@@ -282,6 +291,7 @@ impl DeploymentGroup {
         match self {
             Self::Model => "a model deployment",
             Self::Application => "an application deployment",
+            Self::Rule => "a scheduling rule",
         }
     }
 
@@ -290,6 +300,7 @@ impl DeploymentGroup {
         match self {
             Self::Model => "dotc model list",
             Self::Application => "dotc application list",
+            Self::Rule => "dotc scheduler list",
         }
     }
 }

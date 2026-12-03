@@ -46,6 +46,8 @@ pub(crate) enum ResourceKind {
 
     Routes,
 
+    SchedulingRules,
+
     ExecutionTargets,
 
     NodeMemory,
@@ -62,6 +64,7 @@ impl ResourceKind {
             Self::ModelDeployments => "model deployments",
             Self::ApplicationDeployments => "application deployments",
             Self::Routes => "routes",
+            Self::SchedulingRules => "scheduling rules",
             Self::ExecutionTargets => "execution targets",
             Self::NodeMemory => "node memory",
             Self::ConsoleSettings => "console settings",
@@ -104,6 +107,8 @@ pub(crate) struct ResourceReads {
 
     pub(crate) routes: Arc<dyn ResourceRead>,
 
+    pub(crate) scheduling_rules: Arc<dyn ResourceRead>,
+
     pub(crate) execution_targets: Arc<dyn ResourceRead>,
 
     pub(crate) node_memory: Arc<dyn ResourceRead>,
@@ -119,6 +124,7 @@ impl ResourceReads {
             ResourceKind::ModelDeployments => &self.model_deployments,
             ResourceKind::ApplicationDeployments => &self.application_deployments,
             ResourceKind::Routes => &self.routes,
+            ResourceKind::SchedulingRules => &self.scheduling_rules,
             ResourceKind::ExecutionTargets => &self.execution_targets,
             ResourceKind::NodeMemory => &self.node_memory,
             ResourceKind::ConsoleSettings => &self.console_settings,
@@ -942,6 +948,7 @@ pub(super) mod test_support {
         capacity::v1::ListNodeMemoryResponse,
         inference::v1::ListRoutesResponse,
         model::v1::ListModelDeploymentsResponse,
+        scheduling::v1::ListSchedulingRulesResponse,
         site::v1::{
             ConsoleSettings, GetConsoleSettingsResponse, ListConfiguredExecutionTargetsResponse,
             ListHardwareSnapshotsResponse, ListMachinesResponse,
@@ -962,12 +969,13 @@ pub(super) mod test_support {
     /// Real-time bound for progress the test waits on; never reached when the hub works.
     const PROGRESS_DEADLINE: Duration = Duration::from_secs(10);
 
-    pub(crate) const ALL_KINDS: [ResourceKind; 8] = [
+    pub(crate) const ALL_KINDS: [ResourceKind; 9] = [
         ResourceKind::Machines,
         ResourceKind::HardwareSnapshots,
         ResourceKind::ModelDeployments,
         ResourceKind::ApplicationDeployments,
         ResourceKind::Routes,
+        ResourceKind::SchedulingRules,
         ResourceKind::ExecutionTargets,
         ResourceKind::NodeMemory,
         ResourceKind::ConsoleSettings,
@@ -1022,6 +1030,7 @@ pub(super) mod test_support {
                 model_deployments: read(ResourceKind::ModelDeployments),
                 application_deployments: read(ResourceKind::ApplicationDeployments),
                 routes: read(ResourceKind::Routes),
+                scheduling_rules: read(ResourceKind::SchedulingRules),
                 execution_targets: read(ResourceKind::ExecutionTargets),
                 node_memory: read(ResourceKind::NodeMemory),
                 console_settings: read(ResourceKind::ConsoleSettings),
@@ -1147,6 +1156,11 @@ pub(super) mod test_support {
             ResourceKind::Routes => Payload::Routes(ListRoutesResponse {
                 routes: vec![Default::default(); version],
             }),
+            ResourceKind::SchedulingRules => {
+                Payload::SchedulingRules(ListSchedulingRulesResponse {
+                    rules: vec![Default::default(); version],
+                })
+            }
             ResourceKind::ExecutionTargets => {
                 Payload::ExecutionTargets(ListConfiguredExecutionTargetsResponse {
                     execution_targets: vec![Default::default(); version],
@@ -1173,6 +1187,7 @@ pub(super) mod test_support {
             Payload::Routes(response) => response.routes.len(),
             Payload::ExecutionTargets(response) => response.execution_targets.len(),
             Payload::NodeMemory(response) => response.nodes.len(),
+            Payload::SchedulingRules(response) => response.rules.len(),
             Payload::ConsoleSettings(response) => usize::from(
                 response
                     .settings

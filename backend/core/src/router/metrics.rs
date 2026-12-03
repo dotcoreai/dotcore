@@ -1,7 +1,8 @@
 //! Measures the public inference requests the site manager routes, per inference route and
 //! request kind: how many end in each outcome, how many are in progress, total duration, and
 //! fallbacks to a later group. Time to first token is per route only, since only streamed chat
-//! has a first token. Each dispatch of a request to a model deployment is also measured as an
+//! has a first token. A request held while a sleeping route member wakes has its hold measured
+//! apart, and its duration and time to first token start once the hold ends. Each dispatch of a request to a model deployment is also measured as an
 //! attempt of that deployment, with its token usage and its decode and prefill speeds; a
 //! decision's input tokens count as prompt tokens.
 //!
@@ -39,13 +40,17 @@ pub(crate) const REQUESTS: &str = "router.requests";
 /// Admitted requests in progress per route, sampled every second.
 pub(crate) const REQUEST_IN_FLIGHT: &str = "router.request.in_flight";
 
-/// Time from the start of route handling, once the request is read, to the first text, reasoning
-/// or tool-call delta of its stream, including any failed attempt before a fallback.
+/// Time from the start of route handling, once the request is read and any hold ended, to the
+/// first text, reasoning or tool-call delta of its stream, including any failed attempt before a
+/// fallback.
 pub(crate) const REQUEST_TTFT: &str = "router.request.ttft";
 
-/// Time from the start of route handling, once the request is read, until its response ends, by
-/// route and outcome.
+/// Time from the start of route handling, once the request is read and any hold ended, until its
+/// response ends, by route and outcome.
 pub(crate) const REQUEST_DURATION: &str = "router.request.duration";
+
+/// Time a request was held while a sleeping route member woke, by route and how the hold ended.
+pub(crate) const REQUEST_WAIT: &str = "router.request.wait";
 
 /// Fallbacks to a later group of the route after a target refused before dispatch.
 pub(crate) const REQUEST_FALLBACKS: &str = "router.request.fallbacks";
@@ -127,6 +132,7 @@ impl RouterMetrics {
             shared: Some(Arc::clone(&self.shared)),
             kind,
             route: None,
+            held: None,
             admitted: false,
             first_content: None,
             fallbacks: 0,
@@ -144,6 +150,9 @@ pub(crate) struct RequestMeter {
     started: Instant,
     kind: InferenceRequestKind,
     route: Option<String>,
+
+    /// When the request's hold for a waking route member started, while it lasts.
+    held: Option<Instant>,
     admitted: bool,
     first_content: Option<Instant>,
     fallbacks: u64,
@@ -159,6 +168,7 @@ impl RequestMeter {
             started: Instant::now(),
             kind,
             route: None,
+            held: None,
             admitted: false,
             first_content: None,
             fallbacks: 0,
@@ -170,6 +180,36 @@ impl RequestMeter {
     /// Labels the request with the inference route it resolved to.
     pub(crate) fn resolved(&mut self, route_id: &str) {
         self.route = Some(route_id.to_owned());
+    }
+
+    /// Starts measuring the request's hold while a sleeping member of its resolved route wakes.
+    pub(crate) fn hold_started(&mut self) {
+        if let Some(shared) = &self.shared {
+            self.held = Some(shared.clock.now());
+        }
+    }
+
+    /// Records the request's hold, which ended with `outcome`; the request's duration and time
+    /// to first token start now.
+    pub(crate) fn hold_ended(&mut self, outcome: HoldOutcome) {
+        let (Some(shared), Some(held)) = (&self.shared, self.held.take()) else {
+            return;
+        };
+        let now = shared.clock.now();
+        self.started = now;
+        let labels = self
+            .route
+            .as_ref()
+            .map(|route| LabelSet::new().with(labels::ROUTE, route.clone()))
+            .unwrap_or_default()
+            .with(REQUEST_KIND, kind_label(self.kind))
+            .with(OUTCOME, outcome.as_str());
+        shared.recorder.record(vec![MetricRecord::distribution(
+            REQUEST_WAIT,
+            labels,
+            shared.clock.wall_now(),
+            now.saturating_duration_since(held).as_secs_f64(),
+        )]);
     }
 
     /// Counts the request in progress on its resolved route until it finishes.
@@ -287,6 +327,7 @@ impl RequestMeter {
             return;
         }
         self.finished = true;
+        self.hold_ended(HoldOutcome::Cancelled);
         self.end_attempt(outcome, None);
         let Some(shared) = &self.shared else {
             return;
@@ -363,6 +404,9 @@ pub(crate) enum RequestOutcome {
 
     /// Refused at admission: an invalid request, an unknown route, or no eligible target.
     Rejected,
+
+    /// Held while a sleeping route member woke until the wait limit passed.
+    TimedOutWaiting,
 }
 
 impl RequestOutcome {
@@ -372,6 +416,34 @@ impl RequestOutcome {
             Self::Failed => "failed",
             Self::Cancelled => "cancelled",
             Self::Rejected => "rejected",
+            Self::TimedOutWaiting => "timed_out_waiting",
+        }
+    }
+}
+
+/// How a request's hold for a waking route member ended, the `outcome` label of its hold time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HoldOutcome {
+    /// A member became ready and the request was admitted.
+    Admitted,
+
+    /// The wake ended without a ready member, or the request was refused once one was ready.
+    Unavailable,
+
+    /// The wait limit passed.
+    TimedOut,
+
+    /// The client went away or the request ran out of time while held.
+    Cancelled,
+}
+
+impl HoldOutcome {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Admitted => "admitted",
+            Self::Unavailable => "unavailable",
+            Self::TimedOut => "timed_out",
+            Self::Cancelled => "cancelled",
         }
     }
 }
@@ -560,6 +632,12 @@ pub(crate) fn router_metric_descriptors() -> Vec<MetricDescriptor> {
         descriptor(REQUEST_TTFT, latency, MetricUnit::Seconds, vec![route()]),
         descriptor(
             REQUEST_DURATION,
+            latency,
+            MetricUnit::Seconds,
+            vec![route(), kind(), outcome()],
+        ),
+        descriptor(
+            REQUEST_WAIT,
             latency,
             MetricUnit::Seconds,
             vec![route(), kind(), outcome()],
@@ -836,6 +914,79 @@ mod tests {
                 sample(TOKENS_COMPLETION, &attempt, false, Some(0.0)),
                 sample(REQUESTS, &request, true, Some(1.0)),
                 sample(REQUEST_DURATION, &request, true, None),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_hold_is_measured_apart_from_request_duration_and_first_token_time() {
+        let clock = VirtualClock::starting_at(std::time::UNIX_EPOCH);
+        let recorder = Arc::new(CapturingRecorder::default());
+        let metrics = RouterMetrics::start(
+            Arc::clone(&recorder) as Arc<dyn MetricRecorder>,
+            Arc::new(clock.clone()),
+            None,
+        );
+        let mut held = metrics.meter(InferenceRequestKind::Chat);
+        held.resolved("route-id");
+        held.hold_started();
+        clock.advance(Duration::from_secs(30));
+        held.hold_ended(HoldOutcome::Admitted);
+        held.admitted();
+        held.start_attempt(&SelectedInferenceTarget::Peer(node_target_for_test(
+            "deployment",
+            &"b".repeat(64),
+        )));
+        clock.advance(Duration::from_secs(1));
+        held.observe(&ChatStreamEvent {
+            event: Some(Event::TextDelta(ChatTextDelta {
+                content: Some(chat_text_delta::Content::TextContent("Hi".to_owned())),
+                ..Default::default()
+            })),
+        });
+        clock.advance(Duration::from_secs(1));
+        held.finish(RequestOutcome::Success);
+        let mut timed_out = metrics.meter(InferenceRequestKind::Chat);
+        timed_out.resolved("route-id");
+        timed_out.hold_started();
+        clock.advance(Duration::from_secs(20));
+        timed_out.hold_ended(HoldOutcome::TimedOut);
+        timed_out.finish(RequestOutcome::TimedOutWaiting);
+
+        let request = |metric: &str| {
+            recorder
+                .records()
+                .iter()
+                .filter(|record| record.metric == metric)
+                .map(|record| {
+                    (
+                        record.labels.get("outcome").map(str::to_owned),
+                        record.value.clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let outcome = |outcome: &str| Some(outcome.to_owned());
+        assert_eq!(
+            request(REQUEST_WAIT),
+            [
+                (outcome("admitted"), RecordValue::Distribution(30.0)),
+                (outcome("timed_out"), RecordValue::Distribution(20.0)),
+            ]
+        );
+        assert_eq!(
+            request(REQUEST_TTFT),
+            [(None, RecordValue::Distribution(1.0))]
+        );
+        assert_eq!(
+            request(REQUEST_DURATION),
+            [(outcome("success"), RecordValue::Distribution(2.0))]
+        );
+        assert_eq!(
+            request(REQUESTS),
+            [
+                (outcome("success"), RecordValue::Counter(1.0)),
+                (outcome("timed_out_waiting"), RecordValue::Counter(1.0)),
             ]
         );
     }

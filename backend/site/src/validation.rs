@@ -13,7 +13,9 @@ use dotcore_domain::SiteNodeHost;
 use dotcore_domain::{
     APPLE_GPU_DEVICE_ID, AcceleratorDeviceSelector, ExecutionPlatform,
     inference_route::{is_valid_route_name, validate_route_shape},
-    names_every_cdi_device, valid_id,
+    names_every_cdi_device,
+    scheduling_rule::validate_rule_shape,
+    valid_id,
 };
 use dotcore_proto::dotcore::{
     catalog::v1::{
@@ -27,6 +29,7 @@ use dotcore_proto::dotcore::{
         ModelDeploymentLifecycleTransition,
         model_deployment_snapshot::Source as ModelDeploymentSnapshotSource,
     },
+    scheduling::v1::SchedulingRule,
     site::v1::{
         ExecutionTarget, NativeRuntimeAdapter, NativeWorkloadLifetime, Site, SiteNode,
         application_runtime_binding, execution_target, model_runtime_binding,
@@ -105,6 +108,7 @@ pub fn validate_site(site: &Site, rules: &SiteDeclarationRules) -> Result<(), Si
     let execution_targets = validate_execution_targets(&site.execution_targets, &node_ids)?;
     let mut deployment_ids = BTreeSet::new();
     let mut route_deployments = BTreeMap::new();
+    let mut local_deployments = BTreeMap::new();
     for deployment in &site.model_deployments {
         if !valid_id(&deployment.model_deployment_id) {
             return invalid_site("site.yaml active deployment has an invalid identifier");
@@ -223,6 +227,10 @@ pub fn validate_site(site: &Site, rules: &SiteDeclarationRules) -> Result<(), Si
                 deployment.model_deployment_id
             ));
         }
+        local_deployments.insert(
+            deployment.model_deployment_id.clone(),
+            deployment.desired_state,
+        );
         route_deployments.insert(
             deployment.model_deployment_id.clone(),
             RouteDeployment {
@@ -232,7 +240,69 @@ pub fn validate_site(site: &Site, rules: &SiteDeclarationRules) -> Result<(), Si
     }
     validate_application_deployments(&site.application_deployments, &execution_targets)?;
     validate_inference_routes(&site.inference_routes, &route_deployments)?;
-    validate_application_route_bindings(&site.application_deployments, &site.inference_routes)
+    validate_application_route_bindings(&site.application_deployments, &site.inference_routes)?;
+    validate_scheduling_rules(site, &local_deployments)
+}
+
+fn validate_scheduling_rules(
+    site: &Site,
+    local_deployments: &BTreeMap<String, i32>,
+) -> Result<(), SiteRepositoryError> {
+    let next_sequence = site
+        .scheduling_rule_identity_allocator
+        .as_ref()
+        .map_or(1, |allocator| allocator.next_sequence);
+    if next_sequence == 0 {
+        return invalid_site("site.yaml scheduling rule identity allocator is invalid");
+    }
+
+    let mut rule_ids = BTreeSet::new();
+    for rule in &site.scheduling_rules {
+        validate_rule_shape(rule).map_err(|error| {
+            SiteRepositoryError::invalid_site_with_source(
+                format!(
+                    "site.yaml scheduling rule {:?} is invalid",
+                    rule.scheduling_rule_id
+                ),
+                error,
+            )
+        })?;
+        if !rule_ids.insert(&rule.scheduling_rule_id) {
+            return invalid_site(format!(
+                "site.yaml has duplicate scheduling rule id {:?}",
+                rule.scheduling_rule_id
+            ));
+        }
+        if rule_sequence(rule).is_some_and(|sequence| sequence >= next_sequence) {
+            return invalid_site(format!(
+                "site.yaml scheduling rule {:?} is beyond the identity allocator",
+                rule.scheduling_rule_id
+            ));
+        }
+        for deployment_id in &rule.model_deployment_ids {
+            match local_deployments.get(deployment_id) {
+                None => {
+                    return invalid_site(format!(
+                        "site.yaml scheduling rule {:?} references missing local model deployment {:?}",
+                        rule.scheduling_rule_id, deployment_id
+                    ));
+                }
+                Some(state) if *state == ModelDeploymentDesiredState::Teardown as i32 => {
+                    return invalid_site(format!(
+                        "site.yaml scheduling rule {:?} references tearing-down model deployment {:?}",
+                        rule.scheduling_rule_id, deployment_id
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Reads the allocator sequence out of a `rule-<n>` identity, the form the scheduler allocates.
+fn rule_sequence(rule: &SchedulingRule) -> Option<u64> {
+    rule.scheduling_rule_id.strip_prefix("rule-")?.parse().ok()
 }
 
 fn validate_deployment_identity_allocator(site: &Site) -> Result<(), SiteRepositoryError> {

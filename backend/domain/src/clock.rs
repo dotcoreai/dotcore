@@ -302,6 +302,26 @@ mod virtual_time {
             self.advance_to_next_wake_within(Duration::MAX).await
         }
 
+        /// Waits until some wait is pending past the current time and returns the earliest such
+        /// deadline, without advancing; a wait registered there shows its owner reached it.
+        pub async fn next_wake(&self) -> Instant {
+            let mut state = self.state.subscribe();
+            let base = self.base;
+            let time = state
+                .wait_for(|time| {
+                    let now = base + time.offset;
+                    time.sleepers.keys().any(|deadline| *deadline > now)
+                })
+                .await
+                .expect("the clock owns its sender");
+            let now = base + time.offset;
+            *time
+                .sleepers
+                .keys()
+                .find(|deadline| **deadline > now)
+                .expect("a pending wait")
+        }
+
         /// Like [`Self::advance_to_next_wake`], but only considers waits due within `window` of
         /// the current time, so far-off safety bounds are never the wake that gets advanced to.
         pub async fn advance_to_next_wake_within(&self, window: Duration) -> Instant {

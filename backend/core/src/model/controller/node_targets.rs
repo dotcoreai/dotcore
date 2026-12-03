@@ -382,7 +382,7 @@ mod tests {
         model::controller::serving_targets::{
             ServingTarget, ServingTargetsRevocationReason, ServingTargetsSource,
         },
-        route_manager::RouteAvailabilityTargetsSource,
+        route_manager::{CompiledRouteSnapshot, RouteAvailabilityTargetsSource},
     };
 
     #[test]
@@ -867,7 +867,11 @@ mod tests {
         let route = manager.site_route("route-one");
         manager.register("worker-one", '1', 1, Some(47_123));
         let _task = manager.projector.clone().start();
-        assert!(!routes.availability(&route).available);
+        assert!(
+            !routes
+                .availability(&route, &CompiledRouteSnapshot::default())
+                .available
+        );
 
         manager.report(
             "worker-one",
@@ -881,7 +885,11 @@ mod tests {
         manager
             .settle(|ids| ids == ["model-one", "model-two"])
             .await;
-        assert!(routes.availability(&route).available);
+        assert!(
+            routes
+                .availability(&route, &CompiledRouteSnapshot::default())
+                .available
+        );
 
         manager.transition("model-two", ModelDeploymentDesiredState::Paused);
         manager.settle(|ids| ids == ["model-one"]).await;
@@ -889,7 +897,11 @@ mod tests {
         tokio::time::sleep(Timing::test().node_control.node_silence + Duration::from_millis(1))
             .await;
         manager.settle(|ids| ids.is_empty()).await;
-        assert!(!routes.availability(&route).available);
+        assert!(
+            !routes
+                .availability(&route, &CompiledRouteSnapshot::default())
+                .available
+        );
     }
 
     #[tokio::test(start_paused = true)]

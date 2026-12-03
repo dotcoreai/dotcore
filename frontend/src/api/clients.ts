@@ -11,6 +11,7 @@ import { createMetricsClient, type MetricsClient } from "@/api/metrics-client";
 import { createModelClient, type ModelClient } from "@/api/model-client";
 import { createResourceWatchClient, type ResourceWatchClient } from "@/api/resource-watch-client";
 import { createRouteClient, type RouteClient } from "@/api/route-client";
+import { createSchedulingClient, type SchedulingClient } from "@/api/scheduling-client";
 import { createSiteClient, type SiteClient } from "@/api/site-client";
 import {
   createSiteMembershipClient,
@@ -31,6 +32,7 @@ export interface ConsoleClients {
   modelClient: ModelClient;
   resourceWatchClient: ResourceWatchClient;
   routeClient: RouteClient;
+  schedulingClient: SchedulingClient;
   siteClient: SiteClient;
   siteMembershipClient: SiteMembershipClient;
   siteRescanClient: SiteRescanClient;
@@ -49,6 +51,7 @@ export function createConsoleClients(): ConsoleClients {
     modelClient: createModelClient(),
     resourceWatchClient: createResourceWatchClient(),
     routeClient: createRouteClient(),
+    schedulingClient: createSchedulingClient(),
     siteClient: createSiteClient(),
     siteMembershipClient: createSiteMembershipClient(),
     siteRescanClient: createSiteRescanClient(),

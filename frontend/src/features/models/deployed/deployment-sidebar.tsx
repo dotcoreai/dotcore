@@ -6,6 +6,7 @@ import type { InspectorActionError } from "@/components/inspector-actions/inspec
 import { InspectorPlaceholder } from "@/components/ui/inspector-placeholder";
 import { localModelSnapshot, modelDeploymentPresentationName } from "@/domain/model-projection";
 import { placementMachine } from "@/domain/placement";
+import { deploymentRuleSummaries, wakesOnRequest } from "@/domain/scheduling-rules";
 import { deploymentChatTarget, deploymentConnectTarget } from "@/features/chat/chattable-route";
 import { DeploymentLogViewer } from "@/features/deployment-logs/deployment-log-viewer";
 import { DeploymentEditor } from "@/features/deployments/deployment-editor";
@@ -26,13 +27,14 @@ import {
 import type { Machine } from "@/gen/dotcore/site/v1/service_pb";
 import { usePanelNavigation } from "@/panels/panel-navigation";
 import { usePanelPendingNavigation } from "@/panels/panel-navigation-pending";
-import { appendPanelLocation, type PanelEntry } from "@/panels/panel-stack";
+import { appendPanelHref, appendPanelLocation, type PanelEntry } from "@/panels/panel-stack";
 import { panelTitle } from "@/panels/panel-titles";
 import { usePublishPanelTitles } from "@/panels/panel-titles-context";
 import {
   useWatchedExecutionTargets,
   useWatchedMachines,
   useWatchedRoutes,
+  useWatchedSchedulingRules,
 } from "@/resource-watch/resource-watch";
 
 import {
@@ -183,6 +185,9 @@ export function DeploymentSidebar({
     machineList,
     selectedDeployment?.intent?.placement?.siteNodeId,
   );
+  const schedulingRules = useWatchedSchedulingRules({
+    enabled: selectedDeployment?.snapshot?.source.case === "local",
+  })?.value?.rules;
   const executionTargets = useWatchedExecutionTargets({
     enabled: Boolean(selectedDeployment?.intent?.placement),
   });
@@ -371,8 +376,23 @@ export function DeploymentSidebar({
               selectedPlacementMachine,
               location,
             )}
+            schedulingRules={deploymentRuleSummaries(
+              schedulingRules ?? [],
+              selectedDeployment.modelDeploymentId,
+            ).map((rule) => ({
+              ...rule,
+              href: appendPanelHref(location, {
+                page: "scheduling",
+                resourceId: rule.ruleId,
+                screen: "rule",
+              }),
+            }))}
             screen={deploymentScreen}
             suspendDismissal={viewingLogs}
+            wakesOnRequest={wakesOnRequest(
+              schedulingRules ?? [],
+              selectedDeployment.modelDeploymentId,
+            )}
           />
         </DeploymentMetricsProvider>
       ) : null}

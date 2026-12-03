@@ -12,7 +12,7 @@ machines), its nodes, and its model and application deployments.
   `--yaml` never prompts; pass `--yes` where it would ask for a confirmation.
 - `--yaml` is the API's proto JSON mapping: keys are lowerCamelCase, 64-bit numbers are quoted
   strings, absent fields mean zero, false or empty, and enums use their full names.
-- A deployment, node or route reference is its ID, its name, a unique part of its ID (`3cfmn`) or
+- A deployment, node, route or scheduling rule reference is its ID, its name, a unique part of its ID (`3cfmn`) or
   a unique word or prefix of its name (`27b`). An ambiguous reference fails and lists the
   candidates; pick one by ID. Deployment IDs look like `<slug>-<5 chars>`.
 - Command groups marked `(guide: dotc <group> --skill)` below have a guide to their workflow.

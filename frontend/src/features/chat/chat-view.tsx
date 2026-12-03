@@ -137,7 +137,11 @@ export function ChatSessionBody({
       {session.noRoute ? (
         <NoRoute onNavigate={onNavigateAway} />
       ) : conversation ? (
-        <ChatConversation messages={chat.messages} streaming={chat.streaming} />
+        <ChatConversation
+          messages={chat.messages}
+          streaming={chat.streaming}
+          waking={session.wakesOnRequest}
+        />
       ) : page ? (
         <DecisionWorkspace />
       ) : (

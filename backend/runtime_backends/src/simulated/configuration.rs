@@ -316,6 +316,15 @@ impl SimulatedRuntimeTestSupport {
             .release();
     }
 
+    /// Closes the readiness gate again, so the next workload to load waits for a new release,
+    /// such as a deployment resumed after the test released its first start.
+    pub fn close_readiness_gate(&self) {
+        self.readiness_gate
+            .as_ref()
+            .expect("model readiness gate is not enabled")
+            .close();
+    }
+
     /// Enables a retained gate that holds stopping individual workloads before they stop.
     pub fn with_stop_gate(mut self) -> Self {
         self.stop_gate = Some(Arc::new(RetainedGate::default()));
@@ -641,6 +650,10 @@ impl RetainedGate {
 
     fn release(&self) {
         self.state.send_modify(|state| state.released = true);
+    }
+
+    fn close(&self) {
+        self.state.send_replace(RetainedGateState::default());
     }
 }
 

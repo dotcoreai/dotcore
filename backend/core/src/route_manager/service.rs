@@ -203,7 +203,7 @@ impl RouteManager {
     /// Projects one route with its availability and the request kinds its members declare in
     /// `snapshot`.
     fn view(&self, snapshot: &CompiledRouteSnapshot, route: &InferenceRoute) -> InferenceRouteView {
-        let availability = self.shared.targets.availability(route);
+        let availability = self.shared.targets.availability(route, snapshot);
         let previous = self
             .shared
             .availability

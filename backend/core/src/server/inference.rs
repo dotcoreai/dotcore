@@ -2,14 +2,52 @@
 
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
-use dotcore_domain::real_time;
+use dotcore_domain::{real_time, timing::SchedulingTiming};
 use tracing::{Instrument, field, info_span, warn};
 
 use super::{ServerError, ServerResult};
 use crate::router::InferenceRouter;
 
-const MAX_CONCURRENT_CONNECTIONS: usize = 4;
-const CONNECTION_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+// Bounds the connection tasks the server holds at once; engines queue their own requests.
+const MAX_CONCURRENT_CONNECTIONS: usize = 64;
+
+// Bounds reading a request with any hold while a sleeping model wakes, and again generating its
+// answer from admission on.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+// Time past both request timeouts for a timed-out request to write its timeout answer before the
+// connection is cut.
+const TIMEOUT_ANSWER_GRACE: Duration = Duration::from_secs(30);
+
+// Hard bound on one connection: both request timeouts, then the grace to answer.
+const CONNECTION_BOUND: Duration = REQUEST_TIMEOUT
+    .saturating_mul(2)
+    .saturating_add(TIMEOUT_ANSWER_GRACE);
+
+/// Checks that requests held while a sleeping model wakes fit the listener's own bounds: they
+/// never take every connection, and the wait limit ends a hold before the request times out.
+pub(crate) fn check_hold_bounds(timing: &SchedulingTiming) -> Result<(), HoldBoundsError> {
+    if timing.waiting_requests_total >= MAX_CONCURRENT_CONNECTIONS {
+        return Err(HoldBoundsError::WaitingRequests);
+    }
+    if timing.wait_limit >= REQUEST_TIMEOUT {
+        return Err(HoldBoundsError::WaitLimit);
+    }
+    Ok(())
+}
+
+/// A bound on held requests that the inference listener can't honor.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum HoldBoundsError {
+    #[error(
+        "fewer requests may wait for waking models than the inference listener serves at once, \
+         so ready models are still served"
+    )]
+    WaitingRequests,
+
+    #[error("the wait limit for a waking model must end before an inference request times out")]
+    WaitLimit,
+}
 
 pub(super) fn prepare<F>(
     listener: tokio::net::TcpListener,
@@ -48,12 +86,12 @@ where
                     }
                     let parent = span.clone();
                     let router = router.clone();
-                    let deadline = tokio::time::Instant::now() + CONNECTION_TIMEOUT;
+                    let deadline = tokio::time::Instant::now() + CONNECTION_BOUND;
                     connections.spawn(async move {
                         let result = real_time::bound_until(
                             deadline,
                             crate::router::http::handle_inference_connection(
-                                stream, router, permit, deadline,
+                                stream, router, permit, REQUEST_TIMEOUT,
                             ),
                         )
                         .await;
@@ -98,15 +136,47 @@ async fn stop(
 
 #[cfg(test)]
 mod tests {
-
-    use dotcore_domain::test_support::tracing::capture_records_async;
+    use dotcore_domain::{
+        test_support::tracing::capture_records_async,
+        timing::{SchedulingTiming, Timing},
+    };
 
     #[test]
     fn private_inference_limits_remain_pinned() {
-        assert_eq!(super::MAX_CONCURRENT_CONNECTIONS, 4);
+        assert_eq!(super::MAX_CONCURRENT_CONNECTIONS, 64);
+        assert_eq!(super::REQUEST_TIMEOUT, std::time::Duration::from_secs(600));
+    }
+
+    #[test]
+    fn a_connection_outlasts_both_request_timeouts_by_the_grace_to_answer() {
         assert_eq!(
-            super::CONNECTION_TIMEOUT,
-            std::time::Duration::from_secs(600)
+            super::CONNECTION_BOUND,
+            2 * super::REQUEST_TIMEOUT + super::TIMEOUT_ANSWER_GRACE
+        );
+        assert!(super::TIMEOUT_ANSWER_GRACE > std::time::Duration::ZERO);
+    }
+
+    #[test]
+    fn held_requests_must_leave_connections_and_end_before_the_request_timeout() {
+        let production = Timing::production().scheduling;
+        let crowding = SchedulingTiming {
+            waiting_requests_total: super::MAX_CONCURRENT_CONNECTIONS,
+            ..production
+        };
+        let outlasting = SchedulingTiming {
+            wait_limit: super::REQUEST_TIMEOUT,
+            ..production
+        };
+
+        assert_eq!(super::check_hold_bounds(&production), Ok(()));
+        assert_eq!(super::check_hold_bounds(&Timing::test().scheduling), Ok(()));
+        assert_eq!(
+            super::check_hold_bounds(&crowding),
+            Err(super::HoldBoundsError::WaitingRequests)
+        );
+        assert_eq!(
+            super::check_hold_bounds(&outlasting),
+            Err(super::HoldBoundsError::WaitLimit)
         );
     }
 

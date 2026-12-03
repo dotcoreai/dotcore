@@ -11,14 +11,19 @@ use std::{
 
 use dotcore::composition::model_service_for;
 use dotcore_proto::dotcore::{
-    catalog::v1::{UpstreamModelBoundary, UpstreamModelDataEgressClass, UpstreamModelLocality},
+    catalog::v1::{
+        ModelInputModality, UpstreamModelBoundary, UpstreamModelDataEgressClass,
+        UpstreamModelLocality,
+    },
     inference::v1::{
-        CreateRouteRequest, FallbackGroup, FallbackGroupSelection, ListRoutesRequest,
+        CreateRouteRequest, DeleteRouteRequest, FallbackGroup, FallbackGroupAvailability,
+        FallbackGroupSelection, InferenceRouteAvailability, InferenceRouteMemberAvailability,
+        InferenceRouteMemberExclusionReason, InferenceRouteUnavailabilityReason, ListRoutesRequest,
         ReplaceRouteRequest,
     },
     model::v1::{
         CreateModelDeploymentRequest, CreateUpstreamModelDeploymentRequest, DirectRouteExposure,
-        ModelDeploymentExposure, OpenAiCompatibleEndpointConfiguration,
+        ModelDeploymentExposure, ModelDeploymentStatus, OpenAiCompatibleEndpointConfiguration,
         UpstreamModelDesiredConfiguration, UpstreamModelInputCapabilities,
         model_deployment_exposure,
         model_deployment_service_server::ModelDeploymentService as ModelServiceContract,
@@ -31,7 +36,10 @@ use tokio::{
 };
 use tracing_subscriber::{Layer, layer::SubscriberExt, util::SubscriberInitExt};
 
-use crate::support;
+use crate::support::{
+    self,
+    sleeping_route::{SLEEPING_ROUTE, SleepingRoute, chat},
+};
 
 const PRIVATE_FIELD_NAMES: &[&str] = &[
     "deployment_id",
@@ -1392,6 +1400,374 @@ async fn refused_controls_never_reach_the_engine_or_leak_their_values() {
     engine.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn more_requests_than_the_old_limit_are_in_flight_at_once() {
+    const IN_FLIGHT: usize = 8;
+    let engine = EngineRouter::start("concurrent-route").await;
+    let request = br#"{"model":"concurrent-route","messages":[{"role":"user","content":"hello"}]}"#;
+    let answer = br#"{"id":"c","model":"engine-private-model","created":1,"choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
+    for _ in 0..IN_FLIGHT {
+        engine.script(200, "application/json", answer);
+    }
+
+    // The engine holds every answer until the gate opens, so all requests stay in flight.
+    engine.engine.gate.send_replace(false);
+    let attempts = engine.chat_attempts();
+    let mut streams = Vec::new();
+    for _ in 0..IN_FLIGHT {
+        streams.push(
+            engine
+                .send_request("POST", "/v1/chat/completions", request)
+                .await,
+        );
+    }
+    tokio::time::timeout(support::CONVERGENCE_DEADLINE, async {
+        while engine.chat_attempts() < attempts + IN_FLIGHT {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "engine reached {} of {IN_FLIGHT} concurrent requests",
+            engine.chat_attempts() - attempts
+        )
+    });
+
+    engine.engine.gate.send_replace(true);
+    for stream in streams {
+        let response = EngineRouter::read_response(stream).await;
+        assert_eq!(response.status, 200);
+        assert_eq!(
+            json_body(&response)["choices"][0]["message"]["content"],
+            "done"
+        );
+    }
+
+    engine.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn requests_to_a_sleeping_route_are_held_until_one_resume_makes_it_ready() {
+    let route = SleepingRoute::start(1, |_| {}, false).await;
+    let deployment_id = route.deployment_id(0).to_owned();
+    route.route(SLEEPING_ROUTE, &[&deployment_id]).await;
+    route.rule(&[&deployment_id], true).await;
+    route.sleep(&deployment_id).await;
+    let paused_generation = route.lifecycle_generation(&deployment_id);
+
+    let mut held = Vec::new();
+    for _ in 0..3 {
+        held.push(route.send(&chat(SLEEPING_ROUTE)).await);
+    }
+    route
+        .until_member(&deployment_id, |member| member.waiting_requests == 3)
+        .await;
+    tokio::time::timeout(
+        support::DIAGNOSTIC_DEADLOCK_WATCHDOG,
+        route.runtime.wait_for_readiness_gate(),
+    )
+    .await
+    .expect("woken deployment loading");
+    for stream in &held {
+        SleepingRoute::assert_unanswered(stream);
+    }
+
+    route.runtime.release_readiness_gate();
+    for stream in held {
+        let answer = SleepingRoute::answer(stream).await;
+        assert_eq!(answer.status, 200, "{:?}", answer.body);
+        assert_eq!(answer.body["model"], SLEEPING_ROUTE);
+    }
+    assert_eq!(
+        route.lifecycle_generation(&deployment_id),
+        paused_generation + 1
+    );
+    assert_eq!(
+        route
+            .until_member(&deployment_id, |member| !member.waking)
+            .await
+            .waiting_requests,
+        0
+    );
+    route.backend.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wait_past_the_limit_is_unavailable_and_a_cancelled_wait_leaves_the_wake_going() {
+    let route = SleepingRoute::start(1, |_| {}, false).await;
+    let deployment_id = route.deployment_id(0).to_owned();
+    route.route(SLEEPING_ROUTE, &[&deployment_id]).await;
+    route.rule(&[&deployment_id], true).await;
+    route.sleep(&deployment_id).await;
+    let held = route.send(&chat(SLEEPING_ROUTE)).await;
+    let cancelled = route.send(&chat(SLEEPING_ROUTE)).await;
+    route
+        .until_member(&deployment_id, |member| member.waiting_requests == 2)
+        .await;
+
+    drop(cancelled);
+    route
+        .until_member(&deployment_id, |member| member.waiting_requests == 1)
+        .await;
+    route.clock.advance(route.timing.scheduling.wait_limit);
+    let answer = SleepingRoute::answer(held).await;
+
+    assert_eq!(answer.status, 503);
+    assert_eq!(answer.body["error"]["code"], "model_not_ready");
+    let member = route
+        .until_member(&deployment_id, |member| member.waiting_requests == 0)
+        .await;
+    assert!(member.waking, "the wake goes on without waiting requests");
+    route.runtime.release_readiness_gate();
+    route
+        .until_status(&deployment_id, ModelDeploymentStatus::Ready)
+        .await;
+    route
+        .until_member(&deployment_id, |member| !member.waking)
+        .await;
+    assert_eq!(route.request(&chat(SLEEPING_ROUTE)).await.status, 200);
+    route.backend.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn requests_beyond_the_waiting_bound_are_unavailable_at_once_while_ready_routes_serve() {
+    let route = SleepingRoute::start(
+        2,
+        |timing| {
+            timing.scheduling.waiting_requests_per_deployment = 1;
+            timing.scheduling.waiting_requests_total = 1;
+        },
+        false,
+    )
+    .await;
+    let (sleeping, ready) = (route.deployment_id(0), route.deployment_id(1));
+    route.route(SLEEPING_ROUTE, &[sleeping]).await;
+    route.route("ready-route", &[ready]).await;
+    route.rule(&[sleeping], true).await;
+    route.sleep(sleeping).await;
+    let held = route.send(&chat(SLEEPING_ROUTE)).await;
+    route
+        .until_member(sleeping, |member| member.waiting_requests == 1)
+        .await;
+
+    let beyond = route.request(&chat(SLEEPING_ROUTE)).await;
+    let served = route.request(&chat("ready-route")).await;
+
+    assert_eq!(beyond.status, 503);
+    assert_eq!(beyond.body["error"]["code"], "model_not_ready");
+    assert_eq!(served.status, 200, "{:?}", served.body);
+    SleepingRoute::assert_unanswered(&held);
+    route.runtime.release_readiness_gate();
+    assert_eq!(SleepingRoute::answer(held).await.status, 200);
+    route.backend.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paused_member_without_a_wake_rule_is_unavailable_at_once() {
+    let route = SleepingRoute::start(1, |_| {}, false).await;
+    let deployment_id = route.deployment_id(0).to_owned();
+    route.route(SLEEPING_ROUTE, &[&deployment_id]).await;
+    route.rule(&[&deployment_id], false).await;
+    route.sleep(&deployment_id).await;
+    let paused_generation = route.lifecycle_generation(&deployment_id);
+
+    let answer = route.request(&chat(SLEEPING_ROUTE)).await;
+
+    assert_eq!(answer.status, 503);
+    assert_eq!(answer.body["error"]["code"], "model_not_ready");
+    let member = route.until_member(&deployment_id, |_| true).await;
+    assert!(!member.sleeping && !member.waking, "{member:?}");
+    assert_eq!(
+        route.lifecycle_generation(&deployment_id),
+        paused_generation
+    );
+    route.backend.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sleeping_route_stays_discoverable_and_available_until_its_wake_rule_is_deleted() {
+    let route = SleepingRoute::start(1, |_| {}, false).await;
+    let deployment_id = route.deployment_id(0).to_owned();
+    route.route(SLEEPING_ROUTE, &[&deployment_id]).await;
+    let rule = route.rule(&[&deployment_id], true).await;
+    route.sleep(&deployment_id).await;
+    let availability = |available: bool,
+                        route_reasons: Vec<i32>,
+                        modalities: Vec<i32>,
+                        member_reason: InferenceRouteMemberExclusionReason| {
+        InferenceRouteAvailability {
+            available,
+            available_input_modalities: modalities,
+            exclusion_reasons: route_reasons,
+            fallback_groups: vec![FallbackGroupAvailability {
+                fallback_group_index: 0,
+                members: vec![InferenceRouteMemberAvailability {
+                    model_deployment_id: deployment_id.clone(),
+                    eligible: false,
+                    available_input_modalities: Vec::new(),
+                    exclusion_reasons: vec![member_reason as i32],
+                }],
+            }],
+        }
+    };
+
+    let sleeping = availability(
+        true,
+        Vec::new(),
+        vec![ModelInputModality::Text as i32],
+        InferenceRouteMemberExclusionReason::SleepingWakesOnRequest,
+    );
+    assert_eq!(
+        route
+            .until_route_availability(SLEEPING_ROUTE, |current| *current == sleeping)
+            .await,
+        sleeping
+    );
+    assert_eq!(route.models().await, [SLEEPING_ROUTE]);
+
+    route.delete_rule(&rule).await;
+    let not_ready = availability(
+        false,
+        vec![InferenceRouteUnavailabilityReason::NoEligibleTextMember as i32],
+        Vec::new(),
+        InferenceRouteMemberExclusionReason::ModelDeploymentNotReady,
+    );
+    assert_eq!(
+        route
+            .until_route_availability(SLEEPING_ROUTE, |current| *current == not_ready)
+            .await,
+        not_ready
+    );
+    assert_eq!(route.models().await, [] as [String; 0]);
+    assert_eq!(
+        route
+            .deployment(&deployment_id)
+            .await
+            .state
+            .map(|state| state.status),
+        Some(ModelDeploymentStatus::Paused as i32)
+    );
+    route.backend.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ready_fallback_serves_at_once_while_the_sleeping_primary_wakes() {
+    let route = SleepingRoute::start(2, |_| {}, false).await;
+    let (primary, fallback) = (route.deployment_id(0), route.deployment_id(1));
+    route.route(SLEEPING_ROUTE, &[primary, fallback]).await;
+    route.rule(&[primary], true).await;
+    route.sleep(primary).await;
+
+    let answer = route.request(&chat(SLEEPING_ROUTE)).await;
+
+    assert_eq!(answer.status, 200, "{:?}", answer.body);
+    let member = route.until_member(primary, |member| member.waking).await;
+    assert_eq!(member.waiting_requests, 0);
+    tokio::time::timeout(
+        support::DIAGNOSTIC_DEADLOCK_WATCHDOG,
+        route.runtime.wait_for_readiness_gate(),
+    )
+    .await
+    .expect("woken primary loading");
+    route.runtime.release_readiness_gate();
+    route
+        .until_status(primary, ModelDeploymentStatus::Ready)
+        .await;
+    route.backend.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_request_whose_route_is_deleted_is_not_admitted_when_its_member_wakes() {
+    let route = SleepingRoute::start(1, |_| {}, false).await;
+    let deployment_id = route.deployment_id(0).to_owned();
+    route.route(SLEEPING_ROUTE, &[&deployment_id]).await;
+    route.rule(&[&deployment_id], true).await;
+    route.sleep(&deployment_id).await;
+    let held = route.send(&chat(SLEEPING_ROUTE)).await;
+    route
+        .until_member(&deployment_id, |member| member.waiting_requests == 1)
+        .await;
+    tokio::time::timeout(
+        support::DIAGNOSTIC_DEADLOCK_WATCHDOG,
+        route.runtime.wait_for_readiness_gate(),
+    )
+    .await
+    .expect("woken deployment loading");
+
+    let declared = route
+        .backend
+        .route_client()
+        .list_routes(ListRoutesRequest {})
+        .await
+        .expect("list routes")
+        .into_inner()
+        .routes
+        .into_iter()
+        .filter_map(|view| view.route)
+        .find(|declared| declared.name == SLEEPING_ROUTE)
+        .expect("sleeping route");
+    route
+        .backend
+        .route_client()
+        .delete_route(DeleteRouteRequest {
+            inference_route_id: declared.inference_route_id,
+            expected_generation: declared.generation,
+        })
+        .await
+        .expect("delete route");
+    route.runtime.release_readiness_gate();
+    route
+        .until_status(&deployment_id, ModelDeploymentStatus::Ready)
+        .await;
+    let answer = SleepingRoute::answer(held).await;
+
+    assert_eq!(answer.status, 404, "{:?}", answer.body);
+    assert_eq!(answer.body["error"]["code"], "model_not_found");
+    route.backend.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_flood_of_fallback_requests_for_a_down_primary_leaves_room_for_held_requests() {
+    const FLOOD: usize = 20;
+    let route = SleepingRoute::start(
+        3,
+        |timing| {
+            timing.scheduling.waiting_requests_per_deployment = 1;
+            timing.scheduling.waiting_requests_total = 1;
+        },
+        false,
+    )
+    .await;
+    let (down, fallback, sleeping) = (
+        route.deployment_id(0),
+        route.deployment_id(1),
+        route.deployment_id(2),
+    );
+    route.route("fallback-route", &[down, fallback]).await;
+    route.route(SLEEPING_ROUTE, &[sleeping]).await;
+    route.rule(&[sleeping], true).await;
+    route.sleep(down).await;
+    route.sleep(sleeping).await;
+
+    let mut flood = Vec::new();
+    for _ in 0..FLOOD {
+        flood.push(route.send(&chat("fallback-route")).await);
+    }
+    let held = route.send(&chat(SLEEPING_ROUTE)).await;
+    route
+        .until_member(sleeping, |member| member.waiting_requests == 1)
+        .await;
+
+    for stream in flood {
+        assert_eq!(SleepingRoute::answer(stream).await.status, 200);
+    }
+    route.runtime.release_readiness_gate();
+    let answer = SleepingRoute::answer(held).await;
+    assert_eq!(answer.status, 200, "{:?}", answer.body);
+    route.backend.stop().await;
+}
+
 #[tokio::test]
 async fn engine_stream_failures_are_terminal_attributable_and_never_retried() {
     let engine = EngineRouter::start("failure-route").await;
@@ -2118,6 +2494,12 @@ impl EngineRouter {
     }
 
     async fn request_raw(&self, method: &str, path: &str, body: &[u8]) -> HttpResponse {
+        let stream = self.send_request(method, path, body).await;
+        Self::read_response(stream).await
+    }
+
+    /// Opens an inference connection and sends the whole request without reading the answer.
+    async fn send_request(&self, method: &str, path: &str, body: &[u8]) -> tokio::net::TcpStream {
         let mut stream = tokio::net::TcpStream::connect(self.backend.inference_address())
             .await
             .expect("inference connection");
@@ -2130,6 +2512,10 @@ impl EngineRouter {
             .await
             .expect("request head");
         stream.write_all(body).await.expect("request body");
+        stream
+    }
+
+    async fn read_response(mut stream: tokio::net::TcpStream) -> HttpResponse {
         let mut bytes = Vec::new();
         tokio::time::timeout(
             support::CONVERGENCE_DEADLINE,
@@ -2212,6 +2598,8 @@ struct FakeEngine {
     address: SocketAddr,
     requests: Arc<Mutex<Vec<Vec<u8>>>>,
     responses: ScriptedAnswers,
+    /// Chat requests are answered only while the gate is open; it starts open.
+    gate: tokio::sync::watch::Sender<bool>,
     task: JoinHandle<()>,
 }
 
@@ -2223,6 +2611,7 @@ impl FakeEngine {
         let address = listener.local_addr().expect("engine address");
         let requests = Arc::new(Mutex::new(Vec::new()));
         let responses = Arc::new(Mutex::new(VecDeque::new()));
+        let (gate, gate_receiver) = tokio::sync::watch::channel(true);
         let task = tokio::spawn({
             let requests = Arc::clone(&requests);
             let responses = Arc::clone(&responses);
@@ -2232,6 +2621,7 @@ impl FakeEngine {
                         stream,
                         Arc::clone(&requests),
                         Arc::clone(&responses),
+                        gate_receiver.clone(),
                     ));
                 }
             }
@@ -2240,6 +2630,7 @@ impl FakeEngine {
             address,
             requests,
             responses,
+            gate,
             task,
         }
     }
@@ -2252,6 +2643,7 @@ async fn serve_engine_request(
     mut stream: tokio::net::TcpStream,
     requests: Arc<Mutex<Vec<Vec<u8>>>>,
     responses: ScriptedAnswers,
+    mut gate: tokio::sync::watch::Receiver<bool>,
 ) {
     let mut bytes = Vec::new();
     let mut buffer = [0_u8; 8192];
@@ -2293,6 +2685,9 @@ async fn serve_engine_request(
             .lock()
             .expect("engine requests")
             .push(bytes[header_end..header_end + length].to_vec());
+        if gate.wait_for(|open| *open).await.is_err() {
+            return;
+        }
         responses
             .lock()
             .expect("engine responses")

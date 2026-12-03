@@ -76,8 +76,8 @@ Each node installs its view and reconciles toward it.
 - Distribution, acknowledgement and fencing are generic control-plane capabilities. Typed owner
   sections inside a view keep each controller's authority.
 - A node view holds only the destination node's realization configuration and typed owner intent.
-  Unrelated topology, route policy, trust custody, upstream credentials, artifact bytes and mutable
-  cache state stay out of it.
+  Unrelated topology, route policy, scheduling rules, trust custody, upstream credentials, artifact
+  bytes and mutable cache state stay out of it.
 - An app's owner section carries a linked route's identity and name as part of its launch, never
   route policy or live availability.
 - A node installs each view atomically and reports typed controller status without becoming a
@@ -189,8 +189,8 @@ sequenceDiagram
   or as an administrative action on a stopped site, to recover a site whose manager can't start.
 - It refuses while deployments are placed on the node, tearing down included.
 - When the operator forces it for a node that isn't connected, it withdraws those deployments and
-  the routes they alone serve in the same revision, without their owners' teardown and without
-  cleanup evidence.
+  the routes they alone serve, and removes those deployments from scheduling rules, in the same
+  revision, without their owners' teardown and without cleanup evidence.
 - It withdraws the node's membership and identity pin together, and is persist-or-reject
   ([invariants](#invariants)). [Access](access.md#joining-a-node) owns its trust effects.
 - Only the removed node cleans up what remains on its machine, using exact site and
@@ -249,7 +249,8 @@ What tells one server process which declared node it is.
 #### Boundaries
 
 - Doesn't place or operate workloads. Workload controllers and their node-local reconciliation do.
-- Workload controllers and the route manager keep authority over their own configuration records.
+- Workload controllers, the route manager and the model scheduler keep authority over their own
+  configuration records.
 - Node observations feed only the current-observation view, admission, liveness and freshness.
   Metric timestamps never set freshness.
 
@@ -323,9 +324,9 @@ The node that hosts the site manager process.
   the node's trust only once it's persisted.
 - Desired configuration stays apart from observations, progress and history.
 - Operations spanning owners go through each owner's acceptance boundary. Creating a deployment with
-  its direct-exposure route, and tearing down a deployment with the routes only it serves, are each
-  all-or-nothing in site authority. A forced node removal is the exception
-  ([removing a node](#removing-a-node)).
+  its direct-exposure route, and tearing down a deployment with the routes only it serves and its
+  place in every scheduling rule, are each all-or-nothing in site authority. A forced node removal
+  is the exception ([removing a node](#removing-a-node)).
 - Resource identities are portable and independent of runtime-native identities.
 - The accepting owner keeps the audit of accepted changes and the status of operations.
 - Resetting or deleting a site is an exclusive administrative action on a stopped site, not

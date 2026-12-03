@@ -22,17 +22,20 @@ use dotcore_proto::dotcore::{
         ModelDeploymentDeclaration, ModelDeploymentDesiredState, ModelDeploymentSnapshot,
         model_deployment_snapshot,
     },
+    scheduling::v1::{IdleRule, SchedulingRule, scheduling_rule},
     site::v1::{
         ApplicationRuntimeBinding, ConsoleSettings, ExecutionTarget, ModelRuntimeBinding,
-        SimulatedApplicationRuntimeAdapter, SimulatedRuntimeAdapter, SimulatedRuntimeScenario,
-        Site, SiteManagerRole, SiteNode, application_runtime_binding, execution_target,
-        model_runtime_binding,
+        SchedulingRuleIdentityAllocator, SimulatedApplicationRuntimeAdapter,
+        SimulatedRuntimeAdapter, SimulatedRuntimeScenario, Site, SiteManagerRole, SiteNode,
+        application_runtime_binding, execution_target, model_runtime_binding,
     },
 };
 use dotcore_proto::yaml;
 use futures_util::FutureExt;
 
-use super::{SiteFileWriter, SiteRepository, SiteRepositoryError, SiteWriteFault};
+use super::{
+    ScopedSiteMutationError, SiteFileWriter, SiteRepository, SiteRepositoryError, SiteWriteFault,
+};
 use crate::{
     console_settings::ConsoleSettingsStore,
     persistence::SiteStorageError,
@@ -455,6 +458,152 @@ fn route_conflict_rolls_back_both_owner_sections() {
 
     assert!(matches!(conflict, Err(SiteRepositoryError::InvalidSite(_))));
     assert_eq!(after, before);
+}
+
+#[test]
+fn scheduling_rules_round_trip_through_site_yaml_and_never_reuse_identities() {
+    let directory = test_directory();
+    let path = directory.join("site.yaml");
+    fs::write(
+        &path,
+        yaml::to_string(&site_with_deployments()).expect("desired site YAML"),
+    )
+    .expect("desired site fixture");
+    let site = SiteRepository::load(&path, crate::test_support::site_declaration_rules())
+        .expect("desired site");
+
+    let create = |targets: &[&str]| {
+        site.mutate_scheduling_rules(|transaction| {
+            let id = transaction.allocate_rule_id();
+            transaction.rules.push(idle_rule(&id, targets));
+            Ok::<String, std::convert::Infallible>(id)
+        })
+        .expect("accepted scheduler mutation")
+    };
+    assert_eq!(create(&["deployment-one"]), "rule-1");
+    assert_eq!(create(&["deployment-two"]), "rule-2");
+    site.mutate_scheduling_rules(|transaction| {
+        transaction
+            .rules
+            .retain(|rule| rule.scheduling_rule_id != "rule-2");
+        Ok::<(), std::convert::Infallible>(())
+    })
+    .expect("deleted rule");
+    assert_eq!(create(&["deployment-two"]), "rule-3");
+
+    let reopened = SiteRepository::load(&path, crate::test_support::site_declaration_rules())
+        .expect("reopened desired site")
+        .snapshot()
+        .expect("reopened snapshot");
+    fs::remove_dir_all(directory).expect("fixture cleanup");
+
+    assert_eq!(
+        reopened.scheduling_rules,
+        [
+            idle_rule("rule-1", &["deployment-one"]),
+            idle_rule("rule-3", &["deployment-two"]),
+        ]
+    );
+    assert_eq!(
+        reopened
+            .scheduling_rule_identity_allocator
+            .expect("persisted allocator")
+            .next_sequence,
+        4
+    );
+    assert_eq!(
+        reopened.model_deployments,
+        site_with_deployments().model_deployments
+    );
+}
+
+#[test]
+fn scheduling_rule_naming_an_unknown_or_tearing_down_deployment_is_rejected_without_change() {
+    let directory = test_directory();
+    let path = directory.join("site.yaml");
+    let mut original = site_with_deployments();
+    original.scheduling_rules = vec![idle_rule("rule-1", &["deployment-one"])];
+    original.scheduling_rule_identity_allocator =
+        Some(SchedulingRuleIdentityAllocator { next_sequence: 2 });
+    fs::write(
+        &path,
+        yaml::to_string(&original).expect("desired site YAML"),
+    )
+    .expect("desired site fixture");
+    let site = SiteRepository::load(&path, crate::test_support::site_declaration_rules())
+        .expect("desired site");
+
+    let error = site
+        .mutate_scheduling_rules(|transaction| {
+            let id = transaction.allocate_rule_id();
+            transaction.rules.push(idle_rule(&id, &["missing-model"]));
+            Ok::<(), std::convert::Infallible>(())
+        })
+        .expect_err("unknown target");
+    let ScopedSiteMutationError::Repository(error) = error;
+    let after = site.snapshot().expect("site after rejection");
+
+    let mut tearing_down = original.clone();
+    tearing_down.model_deployments[0].desired_state = ModelDeploymentDesiredState::Teardown as i32;
+    tearing_down.model_deployments[0].lifecycle_transition =
+        dotcore_proto::dotcore::model::v1::ModelDeploymentLifecycleTransition::Teardown as i32;
+    fs::write(
+        &path,
+        yaml::to_string(&tearing_down).expect("desired site YAML"),
+    )
+    .expect("tearing-down fixture");
+    let load_error =
+        SiteRepository::load(&path, crate::test_support::site_declaration_rules()).err();
+    fs::remove_dir_all(directory).expect("fixture cleanup");
+
+    assert_eq!(
+        error.to_string(),
+        "Invalid desired site: site.yaml scheduling rule \"rule-2\" references missing local model deployment \"missing-model\""
+    );
+    assert_eq!(after, original);
+    assert_eq!(
+        load_error.expect("rejected site").to_string(),
+        "Invalid desired site: site.yaml scheduling rule \"rule-1\" references tearing-down model deployment \"deployment-one\""
+    );
+}
+
+#[test]
+fn deployment_unload_removes_the_deployment_from_every_rule_and_keeps_the_rules() {
+    let directory = test_directory();
+    let path = directory.join("site.yaml");
+    let mut original = site_with_deployments();
+    original.scheduling_rule_identity_allocator =
+        Some(SchedulingRuleIdentityAllocator { next_sequence: 4 });
+    original.scheduling_rules = vec![
+        idle_rule("rule-1", &["deployment-one", "deployment-two"]),
+        idle_rule("rule-2", &["deployment-one"]),
+        idle_rule("rule-3", &["deployment-three"]),
+    ];
+    fs::write(
+        &path,
+        yaml::to_string(&original).expect("desired site YAML"),
+    )
+    .expect("desired site fixture");
+    let site = SiteRepository::load(&path, crate::test_support::site_declaration_rules())
+        .expect("desired site");
+
+    site.accept_model_deployment_unload("deployment-one", 2)
+        .expect("model teardown");
+    let after = site.snapshot().expect("Site after accepted unload");
+    fs::remove_dir_all(directory).expect("fixture cleanup");
+
+    let mut shrunk = idle_rule("rule-1", &["deployment-two"]);
+    shrunk.generation = 2;
+    let mut emptied = idle_rule("rule-2", &[]);
+    emptied.generation = 2;
+    assert_eq!(
+        after.scheduling_rules,
+        [shrunk, emptied, idle_rule("rule-3", &["deployment-three"])]
+    );
+    assert_eq!(
+        after.scheduling_rule_identity_allocator,
+        original.scheduling_rule_identity_allocator
+    );
 }
 
 #[tokio::test]
@@ -1455,6 +1604,22 @@ fn valid_site() -> Site {
             },
         ],
         ..Default::default()
+    }
+}
+
+fn idle_rule(id: &str, targets: &[&str]) -> SchedulingRule {
+    SchedulingRule {
+        scheduling_rule_id: id.to_owned(),
+        display_name: format!("Idle {id}"),
+        model_deployment_ids: targets.iter().map(|id| (*id).to_owned()).collect(),
+        kind: Some(scheduling_rule::Kind::Idle(IdleRule {
+            pause_after_idle: Some(dotcore_proto::google::protobuf::Duration {
+                seconds: 600,
+                nanos: 0,
+            }),
+            wake_on_request: true,
+        })),
+        generation: 1,
     }
 }
 

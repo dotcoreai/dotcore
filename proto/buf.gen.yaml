@@ -12,6 +12,7 @@ inputs:
       - dotcore.model.v1.ModelDeploymentService
       - dotcore.inference.v1.RouteService
       - dotcore.metrics.v1.MetricsService
+      - dotcore.scheduling.v1.SchedulingRuleService
       - dotcore.site.v1.Site
       - dotcore.site.v1.SiteService
       - dotcore.site.v1.SiteMembershipService

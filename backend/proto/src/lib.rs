@@ -222,6 +222,13 @@ pub mod dotcore {
         }
     }
 
+    pub mod scheduling {
+        pub mod v1 {
+            tonic::include_proto!("dotcore.scheduling.v1");
+            include!(concat!(env!("OUT_DIR"), "/dotcore.scheduling.v1.serde.rs"));
+        }
+    }
+
     pub mod site {
         pub mod private {
             pub mod v1 {

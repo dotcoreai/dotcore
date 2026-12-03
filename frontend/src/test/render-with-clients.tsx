@@ -36,6 +36,7 @@ export function testClients(clients: Partial<ConsoleClients> = {}): ConsoleClien
     modelClient: clients.modelClient ?? unfakedClient("modelClient"),
     resourceWatchClient: clients.resourceWatchClient ?? unfakedClient("resourceWatchClient"),
     routeClient: clients.routeClient ?? unfakedClient("routeClient"),
+    schedulingClient: clients.schedulingClient ?? unfakedClient("schedulingClient"),
     siteClient: clients.siteClient ?? unfakedClient("siteClient"),
     siteMembershipClient: clients.siteMembershipClient ?? unfakedClient("siteMembershipClient"),
     siteRescanClient: clients.siteRescanClient ?? unfakedClient("siteRescanClient"),
