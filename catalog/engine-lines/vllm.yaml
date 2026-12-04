@@ -6,4 +6,7 @@ pinned:
   # CHECK(https://github.com/vllm-project/vllm/pull/69028): in a stable vLLM release
   #   -> unpin Inkling-2-Mini, re-qualify it and retire this release.
   - "vllm-inkling-2-mini"
+  # CHECK(https://github.com/vllm-project/vllm/pull/71659): in a stable vLLM release
+  #   -> unpin Qwen4 35B A3B, re-qualify it and retire this release.
+  - "vllm-qwen4"
 retired: ["vllm-v0-32-0"]
