@@ -59,6 +59,9 @@ pub(super) struct ModelPayload {
 
     /// Asks for full GPU; otherwise no mode is named and the server picks.
     pub(super) full_gpu: bool,
+
+    /// Engine release to run instead of the one the server picks; none leaves it to the server.
+    pub(super) engine_release: Option<String>,
 }
 
 impl ModelPayload {
@@ -86,6 +89,22 @@ impl ModelPayload {
         Ok(())
     }
 
+    /// Drops the engine parameter values the schema doesn't declare, returning their IDs.
+    pub(super) fn drop_undeclared(&mut self, schema: &ParameterSchema<'_>) -> Vec<String> {
+        let mut dropped = Vec::new();
+        self.parameters.retain(|id, _| {
+            let declared = schema
+                .parameters
+                .iter()
+                .any(|definition| definition.parameter_id == *id);
+            if !declared {
+                dropped.push(id.clone());
+            }
+            declared
+        });
+        dropped
+    }
+
     /// The configuration the payload asks for, typed by the profile's schema. Values it leaves out
     /// stay out, for the server to fill.
     pub(super) fn configuration(
@@ -110,7 +129,7 @@ impl ModelPayload {
             memory_mode: self.full_gpu.then_some(DeploymentMemoryMode {
                 mode: Some(deployment_memory_mode::Mode::FullGpu(FullGpuMemoryMode {})),
             }),
-            engine_release_id: String::new(),
+            engine_release_id: self.engine_release.clone().unwrap_or_default(),
         })
     }
 
@@ -399,6 +418,49 @@ mod tests {
             let error = payload.configuration(&schema()).expect_err(setting);
             assert_eq!(error.to_string(), message, "{setting}");
         }
+    }
+
+    #[test]
+    fn a_named_engine_release_is_carried_in_the_configuration() {
+        let payload = ModelPayload {
+            engine_release: Some("2026-11-13".into()),
+            ..ModelPayload::default()
+        };
+
+        assert_eq!(
+            payload.configuration(&schema()).expect("configuration"),
+            LocalModelDeploymentConfiguration {
+                engine_release_id: "2026-11-13".into(),
+                ..LocalModelDeploymentConfiguration::default()
+            }
+        );
+    }
+
+    #[test]
+    fn values_the_schema_does_not_declare_are_dropped_and_named() {
+        let mut payload = ModelPayload::default();
+        payload
+            .apply(&[
+                Setting::parse("context-per-request=8192").expect("setting"),
+                Setting::parse("cache-type=q8_0").expect("setting"),
+                Setting::parse("option.speculative.token-count=3").expect("setting"),
+            ])
+            .expect("apply");
+        let mut schema = schema();
+        let parameters = schema
+            .parameters
+            .iter()
+            .filter(|definition| definition.parameter_id != "cache-type")
+            .cloned()
+            .collect::<Vec<_>>();
+        schema.parameters = &parameters;
+
+        assert_eq!(payload.drop_undeclared(&schema), ["cache-type"]);
+        assert_eq!(
+            payload.parameters.keys().collect::<Vec<_>>(),
+            ["context-per-request"]
+        );
+        assert_eq!(payload.options.len(), 1);
     }
 
     #[test]

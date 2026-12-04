@@ -328,6 +328,10 @@ pub struct FakeCatalog {
     /// The answer of every deployment preview.
     pub preview: PreviewLocalModelDeploymentResponse,
 
+    /// The answer of a deployment preview that names an engine release, by release ID, in place of
+    /// `preview`; an `Err` is the manager's refusal of that release.
+    pub release_previews: HashMap<String, Result<PreviewLocalModelDeploymentResponse, Status>>,
+
     /// The answer of every resource estimate.
     pub estimate: EstimateLocalModelResourcesResponse,
 
@@ -850,8 +854,18 @@ impl ModelDeploymentService for FakeModels {
     ) -> Result<Response<PreviewLocalModelDeploymentResponse>, Status> {
         let mut state = self.state.lock().expect("fake manager state");
         record(&mut state, Rpc::PreviewLocalModelDeployment, None)?;
-        state.catalog.preview_requests.push(request.into_inner());
-        Ok(Response::new(state.catalog.preview.clone()))
+        let request = request.into_inner();
+        let release = request
+            .local
+            .as_ref()
+            .and_then(|local| local.configuration.as_ref())
+            .map(|configuration| configuration.engine_release_id.clone())
+            .unwrap_or_default();
+        state.catalog.preview_requests.push(request);
+        match state.catalog.release_previews.get(&release) {
+            Some(answer) => answer.clone().map(Response::new),
+            None => Ok(Response::new(state.catalog.preview.clone())),
+        }
     }
 
     async fn estimate_local_model_resources(

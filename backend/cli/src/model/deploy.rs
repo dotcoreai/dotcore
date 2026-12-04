@@ -28,6 +28,7 @@ use super::{
     estimate::estimate,
     memory::{engine_decided, memory_block, memory_mode_line},
     payload::{ModelPayload, PayloadError},
+    release::{self, release_messages},
     selection::{Choices, Selection, select},
     site::DeploySite,
     view::{ParameterView, ViewParameter},
@@ -67,6 +68,11 @@ pub struct ModelDeployArgs {
     /// lists them.
     #[arg(long = "set", value_name = "ID=VALUE", value_parser = Setting::parse)]
     settings: Vec<Setting>,
+
+    /// Engine release to run instead of the one the server picks; a dry run lists the releases to
+    /// choose from.
+    #[arg(long, value_name = "RELEASE")]
+    engine_release: Option<String>,
 
     /// Let the engine size itself to the whole memory pool. Without it the server picks the
     /// mode; the dry run says which.
@@ -122,6 +128,7 @@ pub(crate) async fn model_deploy(
                 route: arguments.route,
                 settings: arguments.settings,
                 full_gpu: arguments.full_gpu,
+                engine_release: arguments.engine_release,
             },
         )
         .await?;
@@ -256,7 +263,7 @@ async fn starting_selection(
     site: &dyn DeploySite,
     arguments: &ModelDeployArgs,
 ) -> anyhow::Result<(Selection, ModelPayload)> {
-    let selection = select(
+    let mut selection = select(
         site,
         &Choices {
             model: arguments.model.as_deref().unwrap_or_default(),
@@ -274,9 +281,28 @@ async fn starting_selection(
         payload.route.clone_from(&arguments.route);
     }
     payload.full_gpu = arguments.full_gpu;
+    // The release comes first: the parameters the overrides name are the chosen release's.
+    if let Some(release) = &arguments.engine_release {
+        payload.engine_release = override_of(site, &selection, &payload, release).await?;
+        if let Some(release) = &payload.engine_release {
+            selection = selection.on_release(site, Some(release)).await?;
+        }
+    }
     payload.apply(&arguments.settings)?;
     payload.configuration(&selection.schema())?;
     Ok((selection, payload))
+}
+
+/// The release to send for a named one: none when it is the release the server picks anyway,
+/// which is no override.
+async fn override_of(
+    site: &dyn DeploySite,
+    selection: &Selection,
+    payload: &ModelPayload,
+    release: &str,
+) -> anyhow::Result<Option<String>> {
+    let estimate = estimate(site, selection, payload).await?;
+    Ok((release::picked(&estimate) != Some(release)).then(|| release.to_owned()))
 }
 
 /// Whether the deploy is asked for step by step: on a terminal, without `--yes` or a dry run.
@@ -377,12 +403,8 @@ fn report_dry_run(
             advisories,
         })?;
     } else {
-        let mut messages = dry_run_messages(
-            selection,
-            &estimate,
-            payload.full_gpu,
-            &advisories_words(selection),
-        );
+        let mut messages =
+            dry_run_messages(selection, &estimate, payload, &advisories_words(selection));
         messages.extend(parameter_table(
             selection,
             payload,
@@ -476,7 +498,7 @@ fn parameter_accepts(parameter: &ViewParameter) -> String {
 fn dry_run_messages(
     selection: &Selection,
     estimate: &EstimateLocalModelResourcesResponse,
-    full_gpu: bool,
+    payload: &ModelPayload,
     advisories: &[&str],
 ) -> Vec<Message> {
     use dotcore_proto::dotcore::deployment::v1::MemoryFit;
@@ -497,8 +519,9 @@ fn dry_run_messages(
         Some(MemoryFit::Exceeds) => Message::Warning(format!("{place} exceeds the free memory")),
         _ => Message::Info(format!("{place}: fit unknown")),
     }];
-    messages.extend(memory_mode_line(estimate, full_gpu));
+    messages.extend(memory_mode_line(estimate, payload.full_gpu));
     messages.extend(memory_block(estimate));
+    messages.extend(release_messages(estimate));
     messages.extend(
         advisories
             .iter()

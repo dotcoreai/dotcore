@@ -17,6 +17,7 @@ mod memory;
 mod parameters;
 pub(crate) mod payload;
 mod projection;
+mod release;
 mod selection;
 mod show;
 mod site;

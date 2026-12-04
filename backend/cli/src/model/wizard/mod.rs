@@ -67,6 +67,9 @@ pub(super) struct WizardDefaults {
 
     /// Whether the command line asked for full GPU; the wizard carries it without asking.
     pub(super) full_gpu: bool,
+
+    /// Engine release the command line named; the wizard carries it without asking.
+    pub(super) engine_release: Option<String>,
 }
 
 /// Walks the operator through the steps on `terminal` and creates the deployment they review.
@@ -81,6 +84,7 @@ pub(super) async fn run(
         bail!("the site's catalog has no model to deploy");
     }
     let selection = choose(site, terminal, &catalog, &defaults, None).await?;
+    let selection = on_named_release(site, selection, &defaults).await?;
     let draft = Draft::new(selection, &defaults)?;
     let mut wizard = Wizard {
         site,
@@ -91,13 +95,18 @@ pub(super) async fn run(
         refusal: None,
         command: None,
     };
+    wizard.apply_release().await?;
     wizard.summarize(Step::ModelAndMachine)?;
 
     let mut position = 0;
     loop {
         let steps = wizard.form_steps();
         let step = steps[position.min(steps.len() - 1)];
-        match wizard.form(step).await? {
+        let answer = wizard.form(step).await?;
+        if step == Step::Context {
+            wizard.apply_release().await?;
+        }
+        match answer {
             FormAnswer::Back if position == 0 => wizard.choose_again().await?,
             FormAnswer::Back => position -= 1,
             // A command the server rejects keeps the step open with the reason.
@@ -128,6 +137,9 @@ pub(super) async fn run(
 // - After the review, the wizard waits for the deployment to run or fail, as `deploy --wait`
 //   does, showing its start steps; the console dialog closes after create and its inspector shows
 //   the step bar.
+// - The engine release is the Context form's field after Advanced settings, shown with the
+//   advanced steps and only when the server offers more than one release; the console shows it
+//   as a select on its Model & machine step.
 // - The memory mode is not asked: the server's pick stands unless the command line names full GPU,
 //   and the fields leave out what the first estimate's mode leaves to the engine.
 /// One step of the wizard. Advanced steps go between the context and the review.
@@ -260,9 +272,38 @@ impl Wizard<'_> {
         )
         .await?;
         if !same_choice(&selection, &self.draft.selection) {
+            let selection = on_named_release(self.site, selection, &self.defaults).await?;
             self.draft.select(selection, &self.defaults)?;
+            self.apply_release().await?;
         }
         self.summarize(Step::ModelAndMachine)?;
+        Ok(())
+    }
+
+    /// Previews the profile for the engine release the payload names, when the preview shown is
+    /// for another, so the fields and starting values are the release's. Says which values the
+    /// release doesn't declare and so were dropped.
+    async fn apply_release(&mut self) -> anyhow::Result<()> {
+        let release = self.draft.payload.engine_release.clone();
+        if release == self.draft.selection.engine_release {
+            return Ok(());
+        }
+        let selection = self
+            .draft
+            .selection
+            .on_release(self.site, release.as_deref())
+            .await?;
+        let dropped = self.draft.change_release(selection);
+        if !dropped.is_empty() {
+            self.terminal.prompt_context(&Message::Warning(format!(
+                "Dropped {}: {} doesn't declare {}",
+                dropped.join(", "),
+                release
+                    .as_deref()
+                    .unwrap_or("the engine release the server picks"),
+                if dropped.len() == 1 { "it" } else { "them" }
+            )))?;
+        }
         Ok(())
     }
 
@@ -418,6 +459,21 @@ impl Wizard<'_> {
         let summary = self.draft.summary(step);
         self.terminal
             .prompt_context(&Message::Success(format!("{}: {summary}", step.title())))
+    }
+}
+
+/// The selection previewed for the release the command line named, so the command line's values
+/// are checked against that release's parameters as the flags' path does.
+async fn on_named_release(
+    site: &dyn DeploySite,
+    selection: Selection,
+    defaults: &WizardDefaults,
+) -> anyhow::Result<Selection> {
+    match &defaults.engine_release {
+        Some(release) if selection.engine_release.as_ref() != Some(release) => {
+            selection.on_release(site, Some(release)).await
+        }
+        _ => Ok(selection),
     }
 }
 

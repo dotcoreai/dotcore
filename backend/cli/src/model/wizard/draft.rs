@@ -21,6 +21,7 @@ use super::{
         estimate::{estimate_request, fit_hints},
         memory::engine_decided,
         payload::ModelPayload,
+        release::{self, Releases},
         selection::Selection,
         view::{
             CONTEXT_PER_REQUEST, PARALLEL_REQUESTS, ParameterView, TOTAL_CONTEXT, ViewParameter,
@@ -111,6 +112,9 @@ pub(super) enum FieldKey {
 
     /// Engine arguments added at the end of the launch command.
     CustomArguments,
+
+    /// The engine release to run, among the ones the estimate offers.
+    EngineRelease,
 }
 
 impl Draft {
@@ -138,6 +142,20 @@ impl Draft {
         Ok(draft)
     }
 
+    /// Moves to the same machine and profile previewed for another engine release: the parameters
+    /// and starting values become the release's, and the values it doesn't declare are dropped,
+    /// their IDs returned. The estimates answered for the old release are forgotten.
+    pub(super) fn change_release(&mut self, selection: Selection) -> Vec<String> {
+        self.selection = selection;
+        let dropped = self.payload.drop_undeclared(&self.selection.schema());
+        self.estimates.clear();
+        self.estimate = None;
+        (self.following, self.capped) = (None, false);
+        self.show_parameters(Vec::new());
+        self.engine_decided = None;
+        dropped
+    }
+
     /// Starts the values over for a new selection, keeping the name and route.
     pub(super) fn select(
         &mut self,
@@ -162,6 +180,9 @@ impl Draft {
             route
         };
         self.payload.full_gpu = defaults.full_gpu;
+        self.payload
+            .engine_release
+            .clone_from(&defaults.engine_release);
         self.payload.apply(&defaults.settings)?;
         self.payload.configuration(&self.selection.schema())?;
 
@@ -250,10 +271,19 @@ impl Draft {
 
     /// The payload to deploy: the values set, with a following total capped as estimated.
     pub(super) fn launch_payload(&self) -> ModelPayload {
-        match self.following {
+        let mut payload = match self.following {
             Some(total) if self.total_follows => self.with_total(total),
             _ => self.payload.clone(),
+        };
+        // Naming the release the server picks anyway is no override.
+        let picked = self
+            .estimate
+            .as_ref()
+            .and_then(|(_, estimate)| release::picked(estimate));
+        if payload.engine_release.as_deref() == picked {
+            payload.engine_release = None;
         }
+        payload
     }
 
     /// A kept estimate answering `request`, if any.
@@ -290,6 +320,9 @@ impl Draft {
             Step::Context => {
                 let mut keys = self.context_keys(defaults);
                 keys.push(FieldKey::Advanced);
+                if defaults.engine_release.is_none() && self.releases().is_some() {
+                    keys.push(FieldKey::EngineRelease);
+                }
                 keys
             }
             Step::Performance => self.performance_keys(defaults),
@@ -327,6 +360,11 @@ impl Draft {
                     self.payload.route = Some(field.effective().to_owned());
                 }
                 FieldKey::Advanced => self.advanced = field.value == YES,
+                FieldKey::EngineRelease => {
+                    let picked = self.releases().map(|releases| releases.picked);
+                    self.payload.engine_release = Some(field.value.clone())
+                        .filter(|release| self.advanced && Some(release.as_str()) != picked);
+                }
                 FieldKey::CustomArguments => {
                     self.payload.custom_arguments = split_arguments(&field.value);
                 }
@@ -389,6 +427,17 @@ impl Draft {
                     };
                 }
                 FieldKey::Advanced | FieldKey::CustomArguments => {}
+                FieldKey::EngineRelease => {
+                    field.hidden = !self.advanced;
+                    field.accepts = self
+                        .releases()
+                        .and_then(|releases| {
+                            releases
+                                .choice(&field.value)
+                                .map(|choice| releases.describe(choice))
+                        })
+                        .unwrap_or_default();
+                }
                 FieldKey::Parameter(key) => {
                     let Some(parameter) = self.parameter(key) else {
                         continue;
@@ -542,6 +591,9 @@ impl Draft {
             facts.push(("Weights".to_owned(), weights));
         }
         facts.push(("Context".to_owned(), self.context_summary()));
+        if let Some(release) = self.launch_payload().engine_release {
+            facts.push(("Engine release".to_owned(), release));
+        }
         let changed = self.view.parameters.iter().filter(|parameter| {
             !parameter.option
                 && !is_context(&parameter.key)
@@ -579,6 +631,9 @@ impl Draft {
             self.record(&parameter, None);
         }
         self.payload.custom_arguments.clear();
+        self.payload
+            .engine_release
+            .clone_from(&defaults.engine_release);
     }
 
     /// Whether the Capabilities step has a basic option to ask.
@@ -644,6 +699,27 @@ impl Draft {
                 choices: vec![NO.to_owned(), YES.to_owned()],
                 ..FormField::default()
             },
+            FieldKey::EngineRelease => {
+                let releases = self.releases();
+                FormField {
+                    label: "Engine release".to_owned(),
+                    value: self
+                        .payload
+                        .engine_release
+                        .clone()
+                        .or_else(|| releases.as_ref().map(|releases| releases.picked.to_owned()))
+                        .unwrap_or_default(),
+                    summary: "The engine release to run; it starts on the one Dotcore picks."
+                        .to_owned(),
+                    choices: releases
+                        .iter()
+                        .flat_map(|releases| releases.choices)
+                        .map(|choice| choice.engine_release_id.clone())
+                        .collect(),
+                    hidden: !self.advanced,
+                    ..FormField::default()
+                }
+            }
             FieldKey::CustomArguments => FormField {
                 label: "Custom arguments".to_owned(),
                 value: join_arguments(&self.payload.custom_arguments),
@@ -803,6 +879,13 @@ impl Draft {
             .filter(|parameter| !preanswered(defaults, parameter))
             .map(|parameter| FieldKey::Parameter(parameter.key.clone()))
             .collect()
+    }
+
+    /// The releases the shown estimate offers, when there is more than one.
+    fn releases(&self) -> Option<Releases<'_>> {
+        self.estimate
+            .as_ref()
+            .and_then(|(_, estimate)| Releases::of(estimate))
     }
 
     fn parameter(&self, key: &str) -> Option<&ViewParameter> {

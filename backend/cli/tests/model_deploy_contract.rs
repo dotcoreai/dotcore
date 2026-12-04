@@ -26,9 +26,9 @@ use dotcore_proto::{
             ByContextMemoryMode, ByContextMemoryModeOffer, ContextBound, ContextBoundReason,
             ContextOvercommit, ContextOvercommitConsequence, CreateLocalModelDeploymentRequest,
             CreateModelDeploymentRequest, DeploymentMemoryMode, DirectRouteExposure,
-            EstimateLocalModelResourcesResponse, FullGpuMemoryMode, FullGpuMemoryModeOffer,
-            HardwareClassResourceEstimate, HiddenDeploymentExposure, LaunchRejection,
-            LaunchRejectionReason, ListModelProfileCompatibilityRequest,
+            EngineReleaseChoice, EstimateLocalModelResourcesResponse, FullGpuMemoryMode,
+            FullGpuMemoryModeOffer, HardwareClassResourceEstimate, HiddenDeploymentExposure,
+            LaunchRejection, LaunchRejectionReason, ListModelProfileCompatibilityRequest,
             ListModelProfileCompatibilityResponse, LocalModelDeploymentConfiguration,
             MemoryModeUnavailableReason, MemoryModes, ModelCompatibilityStatus, ModelDeployment,
             ModelDeploymentDesiredState, ModelDeploymentExposure, ModelDeploymentFailure,
@@ -36,8 +36,9 @@ use dotcore_proto::{
             ModelDeploymentStatus, ModelDeploymentStep, ModelDeploymentSteps,
             ModelProfileCompatibility, PreviewLocalModelDeploymentRequest,
             PreviewLocalModelDeploymentResponse, ResolvedLocalModelDeploymentSnapshot,
-            ResolvedModelOption, StartingTotalContextSource, TargetCompatibility,
-            create_model_deployment_request, deployment_memory_mode, model_deployment_exposure,
+            ResolvedModelOption, SizingLevel, SizingStatus, StartingTotalContextSource,
+            TargetCompatibility, create_model_deployment_request, deployment_memory_mode,
+            model_deployment_exposure,
         },
     },
     google::protobuf::Timestamp,
@@ -300,6 +301,205 @@ fn deploy_with_flags_sends_the_choices_and_values_they_name() {
             "Qwen",
         )]
     );
+}
+
+#[test]
+fn a_dry_run_lists_the_engine_releases_and_marks_the_release_used_without_the_flag() {
+    let manager = FakeManager::start(releases_site());
+
+    let output = run(&manager, &["deploy", "qwen", "--dry-run"]);
+
+    assert_eq!(text(&output.stderr), "");
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = text(&output.stdout);
+    let lines = stdout.lines().collect::<Vec<_>>();
+    let start = lines
+        .iter()
+        .position(|line| line.starts_with("Engine releases"))
+        .expect("the releases are listed");
+    assert_eq!(
+        lines[start..start + 4],
+        [
+            "Engine releases, set with --engine-release <release>",
+            "  Release     Version  Released    Sizing",
+            "  2026-11-13  b7120    2026-11-12  unsized",
+            "  2026-10-02  b7001    2026-10-01           (used without the flag)",
+        ]
+    );
+    assert_eq!(manager.state().catalog.estimate_requests.len(), 1);
+}
+
+#[test]
+fn a_dry_run_estimates_the_release_the_operator_names() {
+    let manager = FakeManager::start(releases_site());
+
+    let output = run(
+        &manager,
+        &[
+            "deploy",
+            "qwen",
+            "--dry-run",
+            "--engine-release",
+            "2026-11-13",
+        ],
+    );
+
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = text(&output.stdout);
+    assert!(!stdout.contains("your choice"), "{stdout}");
+    assert!(stdout.contains("(used without the flag)"), "{stdout}");
+    // The first estimate finds the server's pick; the second carries the choice.
+    assert_eq!(
+        manager
+            .state()
+            .catalog
+            .estimate_requests
+            .iter()
+            .map(|request| {
+                request
+                    .configuration
+                    .as_ref()
+                    .map(|configuration| configuration.engine_release_id.clone())
+            })
+            .collect::<Vec<_>>(),
+        [Some(String::new()), Some("2026-11-13".to_owned())]
+    );
+}
+
+#[test]
+fn deploying_sends_a_release_only_when_it_differs_from_the_servers_pick() {
+    for (named, sent) in [("2026-11-13", "2026-11-13"), ("2026-10-02", "")] {
+        let manager = FakeManager::start(releases_site());
+
+        let output = run(
+            &manager,
+            &["deploy", "qwen", "--yes", "--engine-release", named],
+        );
+
+        assert_eq!(text(&output.stderr), "");
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(
+            manager.state().catalog.create_requests,
+            [create_request(
+                LocalModelDeploymentConfiguration {
+                    engine_release_id: sent.to_owned(),
+                    ..LocalModelDeploymentConfiguration::default()
+                },
+                Some("qwen3-8-27b"),
+                "Qwen 3.8 27B",
+            )],
+            "{named}"
+        );
+    }
+}
+
+#[test]
+fn naming_a_release_the_server_refuses_fails_with_its_message_and_creates_nothing() {
+    let message = "engine release \"2026-09-01\" is not one profile \"balanced\" of model \
+                   \"qwen3-8-27b\" can run: it is retired from engine line \"llama-cpp\"; it runs \
+                   \"2026-10-02\", \"2026-11-13\"";
+    let mut state = releases_site();
+    state.catalog.release_previews.insert(
+        "2026-09-01".to_owned(),
+        Err(Status::invalid_argument(message)),
+    );
+    let manager = FakeManager::start(state);
+
+    let output = run(
+        &manager,
+        &["deploy", "qwen", "--yes", "--engine-release", "2026-09-01"],
+    );
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(text(&output.stdout), "");
+    let stderr = text(&output.stderr);
+    assert!(stderr.contains(message), "{stderr}");
+    assert_eq!(manager.state().catalog.create_requests, []);
+}
+
+#[test]
+fn a_release_shows_and_sends_the_parameters_it_declares() {
+    let mut state = releases_site();
+    // The candidate has no flash attention and starts at 16384 tokens per request.
+    let mut preview = state.catalog.preview.clone();
+    let snapshot = preview.resolved_snapshot.as_mut().expect("snapshot");
+    snapshot
+        .engine_parameter_schema
+        .as_mut()
+        .expect("schema")
+        .parameters
+        .retain(|parameter| parameter.parameter_id != "flash-attention");
+    for value in &mut snapshot
+        .engine_parameter_values
+        .as_mut()
+        .expect("values")
+        .values
+    {
+        if value.parameter_id == "context-per-request" {
+            value.value = Some(parameter_value::Value::UnsignedInteger(16384));
+        }
+    }
+    snapshot
+        .engine_parameter_values
+        .as_mut()
+        .expect("values")
+        .values
+        .retain(|value| value.parameter_id != "flash-attention");
+    state
+        .catalog
+        .release_previews
+        .insert("2026-11-13".to_owned(), Ok(preview));
+    let manager = FakeManager::start(state);
+
+    let output = run(
+        &manager,
+        &[
+            "deploy",
+            "qwen",
+            "--dry-run",
+            "--engine-release",
+            "2026-11-13",
+        ],
+    );
+
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = text(&output.stdout);
+    let table = stdout
+        .lines()
+        .skip_while(|line| !line.starts_with("Parameters"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        table,
+        [
+            "Parameters, set with --set <parameter>=<value>",
+            "  Parameter                            Value    Accepts",
+            "  context-per-request                  16384    4096-262144 tokens",
+            "  parallel-requests                    4        1-64",
+            "  total-context                        follows  4096 or more tokens",
+            "  api-key                              secret   secret, generated when left out, advanced",
+            "  option.kv-cache-precision.precision  f16      one of f16 | q8_0",
+        ]
+    );
+    // A value only the server's pick declares is refused before anything is estimated or sent.
+    let refused = run(
+        &manager,
+        &[
+            "deploy",
+            "qwen",
+            "--dry-run",
+            "--engine-release",
+            "2026-11-13",
+            "--set",
+            "flash-attention=false",
+        ],
+    );
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        text(&refused.stderr).starts_with("unknown parameter \"flash-attention\""),
+        "{}",
+        text(&refused.stderr)
+    );
+    assert_eq!(manager.state().catalog.create_requests, []);
 }
 
 #[test]
@@ -1502,6 +1702,38 @@ fn modes_site(default: DeploymentMemoryMode) -> FakeState {
         }),
         ..MemoryModes::default()
     });
+    state
+}
+
+/// The deploy site whose estimate offers the configuration's pin, which the server picks, and
+/// the line's default.
+fn releases_site() -> FakeState {
+    let mut state = deploy_site();
+    let sizing = |level: SizingLevel, carried_over: bool| {
+        Some(SizingStatus {
+            level: level.into(),
+            carried_over,
+            ..SizingStatus::default()
+        })
+    };
+    state.catalog.estimate.hardware_class_estimates = vec![HardwareClassResourceEstimate {
+        resolved_engine_release_id: "2026-10-02".to_owned(),
+        engine_release_choices: vec![
+            EngineReleaseChoice {
+                engine_release_id: "2026-11-13".to_owned(),
+                engine_version: "b7120".to_owned(),
+                released_on: "2026-11-12".to_owned(),
+                sizing_status: sizing(SizingLevel::Fitted, true),
+            },
+            EngineReleaseChoice {
+                engine_release_id: "2026-10-02".to_owned(),
+                engine_version: "b7001".to_owned(),
+                released_on: "2026-10-01".to_owned(),
+                sizing_status: sizing(SizingLevel::Validated, false),
+            },
+        ],
+        ..HardwareClassResourceEstimate::default()
+    }];
     state
 }
 
