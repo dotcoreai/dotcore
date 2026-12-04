@@ -15,8 +15,9 @@ use std::{
 };
 
 use super::{
-    ConfirmPrompt, CountdownPrompt, FormAnswer, FormPrompt, FormSession, InputPrompt, Message,
-    MultiSelectPrompt, PromptError, SelectItem, SelectPrompt, Terminal, TerminalCondition, form,
+    ConfirmPrompt, CountdownPrompt, FormAnswer, FormPrompt, FormSession, InputPrompt, LiveBlock,
+    Message, MultiSelectPrompt, PromptError, SelectItem, SelectPrompt, Terminal, TerminalCondition,
+    form, open_live_block,
     output::Output,
     render::{LastOutput, Symbols, plain_text},
 };
@@ -293,6 +294,10 @@ impl Terminal for LineTerminal {
             self.write_line(&plain_text(line))?;
         }
         Ok(())
+    }
+
+    fn live_block(&mut self, title: &str) -> Box<dyn LiveBlock + '_> {
+        open_live_block(title)
     }
 }
 

@@ -14,9 +14,9 @@ use anyhow::Context;
 use serde::Serialize;
 
 use crate::terminal::{
-    ConfirmPrompt, CountdownPrompt, FormAnswer, FormPrompt, FormSession, InputPrompt, Message,
-    MultiSelectPrompt, PromptError, SelectPrompt, Terminal, TerminalCondition,
-    controlling_terminal_condition, open_terminal,
+    ConfirmPrompt, CountdownPrompt, FormAnswer, FormPrompt, FormSession, InputPrompt, LiveBlock,
+    Message, MultiSelectPrompt, PromptError, SelectPrompt, Terminal, TerminalCondition,
+    controlling_terminal_condition, open_live_block, open_terminal,
 };
 
 /// How a command presents its result on stdout.
@@ -96,6 +96,11 @@ impl Terminal for LazyTerminal {
 
     fn prompt_context(&mut self, message: &Message) -> Result<(), PromptError> {
         self.terminal().prompt_context(message)
+    }
+
+    fn live_block(&mut self, title: &str) -> Box<dyn LiveBlock + '_> {
+        // The block follows stderr, so the controlling terminal stays unopened.
+        open_live_block(title)
     }
 }
 

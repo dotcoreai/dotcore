@@ -6,6 +6,8 @@
 //! anything. Applications have no preview: ranges, choices and which parameters are switched on are
 //! the server's to check when the deployment is created, and the dry run says so.
 
+use std::io::{self, Write};
+
 use clap::Args;
 use dotcore_catalog::{
     parameter_groups::{enabled_parameters, enabler},
@@ -26,8 +28,10 @@ use super::{
 };
 use crate::{
     deploy::{Setting, parameter_accepts},
-    management::{DeploymentGroup, Manager, ManagerArgs, call_failed, single_line},
-    output::{OutputFormat, present, write_yaml},
+    management::{
+        DeploymentGroup, Manager, ManagerArgs, WaitTimeout, call_failed, single_line, wait_for,
+    },
+    output::{LazyTerminal, OutputFormat, present, write_yaml},
     parameters::{SECRET_MASK, mask_secret_values},
     terminal::{Message, TerminalCondition, controlling_terminal_condition, open_terminal},
 };
@@ -65,6 +69,15 @@ pub struct ApplicationDeployArgs {
     #[arg(long)]
     dry_run: bool,
 
+    /// Wait until the deployment is ready or fails, showing its start steps, as `wait` does.
+    #[arg(long, conflicts_with = "dry_run")]
+    wait: bool,
+
+    /// With `--wait`, stop waiting after this long, such as 90s, 30m or 2h, and exit with code
+    /// 124.
+    #[arg(long, value_name = "DURATION", requires = "wait")]
+    timeout: Option<WaitTimeout>,
+
     /// Deploy without asking for confirmation.
     #[arg(long)]
     yes: bool,
@@ -81,7 +94,7 @@ pub(crate) async fn application_deploy(
 ) -> anyhow::Result<()> {
     if guided(&arguments, format, controlling_terminal_condition())? {
         let manager = arguments.manager.connect().await?;
-        let (deployment, name) = wizard::run(
+        let deployment = wizard::run(
             &manager,
             open_terminal().as_mut(),
             WizardDefaults {
@@ -94,7 +107,16 @@ pub(crate) async fn application_deploy(
             },
         )
         .await?;
-        return report_deployed(&manager, deployment, &name, format).await;
+        // Separates the wizard's answers from the wait that follows.
+        let _ = writeln!(io::stderr().lock());
+        return wait_for(
+            &manager,
+            &mut LazyTerminal::new(),
+            deployment,
+            arguments.timeout.as_ref(),
+            format,
+        )
+        .await;
     }
 
     let Some(application) = arguments.application.as_deref() else {
@@ -126,6 +148,16 @@ pub(crate) async fn application_deploy(
             DeploymentGroup::Application,
             format!("deploy {name}"),
         ))?;
+    if arguments.wait {
+        return wait_for(
+            &manager,
+            &mut LazyTerminal::new(),
+            deployment,
+            arguments.timeout.as_ref(),
+            format,
+        )
+        .await;
+    }
     report_deployed(&manager, deployment, &name, format).await
 }
 

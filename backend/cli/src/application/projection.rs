@@ -6,11 +6,15 @@
 //! before the workloads catch up. The words are copied from the console and can drift from it.
 
 use dotcore_proto::dotcore::application::v1::{
-    ApplicationDeployment, ApplicationDeploymentDesiredState, ApplicationLifecycleState,
-    ApplicationReadinessState, ApplicationServiceLifecycleState,
+    ApplicationDeployment, ApplicationDeploymentDesiredState, ApplicationDeploymentStep,
+    ApplicationLifecycleState, ApplicationReadinessState, ApplicationServiceLifecycleState,
 };
 
-use crate::reference::Referable;
+use crate::{
+    management::{DeploymentFailure, WaitState, WaitView, elapsed},
+    reference::Referable,
+    terminal::BlockContent,
+};
 
 /// The state word of the deployment, for example `Pausing`. A requested teardown reads
 /// `Tearing down`, a requested pause reads `Pausing` until the workloads are paused or
@@ -33,6 +37,60 @@ pub(crate) fn state_label(deployment: &ApplicationDeployment) -> &'static str {
     }
 
     lifecycle_label(lifecycle)
+}
+
+/// What a wait shows of the deployment and where it stands: ready once it serves, which a stale
+/// observation can't confirm, failed when its lifecycle failed, ended by a requested pause or
+/// teardown, and starting otherwise, including while running or unavailable.
+pub(crate) fn wait_view(deployment: &ApplicationDeployment) -> WaitView {
+    let state = deployment.state.as_ref();
+    let wait_state = match deployment.desired_state() {
+        ApplicationDeploymentDesiredState::Teardown => WaitState::TornDown,
+        ApplicationDeploymentDesiredState::Paused => WaitState::Paused,
+        _ if effective_lifecycle(deployment) == ApplicationLifecycleState::Failed => {
+            let failure = state.and_then(|state| state.failure.as_ref());
+            WaitState::Failed(failure.map_or_else(
+                || DeploymentFailure::new("", "", &[]),
+                |failure| {
+                    DeploymentFailure::new(&failure.code, &failure.message, &failure.diagnostics)
+                },
+            ))
+        }
+        _ if serving(deployment) => WaitState::Ready,
+        _ => WaitState::Starting,
+    };
+    let steps = state
+        .and_then(|state| state.steps.as_ref())
+        .filter(|steps| !steps.steps.is_empty());
+    let content = match steps {
+        Some(steps) => BlockContent::Steps {
+            labels: steps
+                .steps()
+                .map(|step| step_label(step).to_owned())
+                .collect(),
+            current: usize::try_from(steps.current).unwrap_or(usize::MAX),
+            progress: None,
+        },
+        None if observation_stale(deployment) => {
+            BlockContent::Status(format!("{} (stale)", state_label(deployment)))
+        }
+        None => BlockContent::Status(state_label(deployment).to_owned()),
+    };
+
+    WaitView {
+        content,
+        state: wait_state,
+        elapsed: state
+            .and_then(|state| elapsed(state.started_at.as_ref(), state.updated_at.as_ref())),
+    }
+}
+
+/// Whether the deployment serves: its lifecycle is ready, the manager can confirm it, and its
+/// readiness check doesn't say otherwise.
+pub(crate) fn serving(deployment: &ApplicationDeployment) -> bool {
+    effective_lifecycle(deployment) == ApplicationLifecycleState::Ready
+        && !observation_stale(deployment)
+        && readiness(deployment) != ApplicationReadinessState::NotReady
 }
 
 /// Whether a requested teardown or pause replaces the observed lifecycle, so text the workloads
@@ -184,6 +242,15 @@ fn lifecycle_label(state: ApplicationLifecycleState) -> &'static str {
     }
 }
 
+/// The console's word for one start step.
+fn step_label(step: ApplicationDeploymentStep) -> &'static str {
+    match step {
+        ApplicationDeploymentStep::PreparingImage => "Preparing image",
+        ApplicationDeploymentStep::WaitingForEndpoint => "Waiting for endpoint",
+        ApplicationDeploymentStep::Starting | ApplicationDeploymentStep::Unspecified => "Starting",
+    }
+}
+
 impl Referable for ApplicationDeployment {
     fn id(&self) -> &str {
         &self.application_deployment_id
@@ -203,7 +270,8 @@ mod tests {
     use ApplicationDeploymentDesiredState::{Paused, Present, Teardown};
     use ApplicationLifecycleState::{Pausing, Ready, Running, Unavailable};
     use dotcore_proto::dotcore::application::v1::{
-        ApplicationDeploymentState, ApplicationEndpoint, ResolvedApplicationDeploymentSnapshot,
+        ApplicationDeploymentState, ApplicationDeploymentSteps, ApplicationEndpoint,
+        ResolvedApplicationDeploymentSnapshot,
     };
 
     use super::*;
@@ -419,5 +487,42 @@ mod tests {
         assert_eq!(named("open-webui-1").name(), "Open WebUI");
         assert_eq!(named("Chat").id(), "app-dep-1");
         assert_eq!(ApplicationDeployment::default().name(), "Application");
+    }
+
+    #[test]
+    fn a_starting_deployment_shows_the_consoles_step_labels() {
+        let starting = ApplicationDeployment {
+            desired_state: Present as i32,
+            state: Some(ApplicationDeploymentState {
+                lifecycle_state: ApplicationLifecycleState::Starting as i32,
+                steps: Some(ApplicationDeploymentSteps {
+                    steps: [
+                        ApplicationDeploymentStep::PreparingImage,
+                        ApplicationDeploymentStep::Starting,
+                        ApplicationDeploymentStep::WaitingForEndpoint,
+                    ]
+                    .map(|step| step as i32)
+                    .to_vec(),
+                    current: 2,
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            wait_view(&starting),
+            WaitView {
+                content: BlockContent::Steps {
+                    labels: ["Preparing image", "Starting", "Waiting for endpoint"]
+                        .map(str::to_owned)
+                        .to_vec(),
+                    current: 2,
+                    progress: None,
+                },
+                state: WaitState::Starting,
+                elapsed: None,
+            }
+        );
     }
 }

@@ -1,12 +1,19 @@
-//! Process contract of `dotc application catalog` and `dotc application deploy` against a fake
-//! manager: the catalog listing, the exact create request a deploy from flags sends, the dry run,
-//! and the server's rejections.
+//! Process contract of `dotc application catalog`, `deploy` and `wait` against a fake manager: the
+//! catalog listing, the exact create request a deploy from flags sends, the dry run, the server's
+//! rejections, and following a deployment until it is ready or fails.
 
-use std::process::{Command, Output};
+use std::{
+    process::{Child, Command, Output, Stdio},
+    thread,
+};
 
+use dotcore::testing::{TEST_TIMING_ENVIRONMENT, Timing};
 use dotcore_proto::dotcore::{
     application::v1::{
-        ApplicationStorageChoice, ApplicationTargetOption, CreateApplicationDeploymentRequest,
+        ApplicationDeployment, ApplicationDeploymentDesiredState, ApplicationDeploymentFailure,
+        ApplicationDeploymentStep, ApplicationDeploymentSteps, ApplicationEndpoint,
+        ApplicationLifecycleState, ApplicationReadinessState, ApplicationStorageChoice,
+        ApplicationTargetOption, CreateApplicationDeploymentRequest,
     },
     catalog::v1::{
         Application, ApplicationConfigurationBinding, ApplicationDeploymentInput, ApplicationGraph,
@@ -28,7 +35,7 @@ use support::{
     command::{dotc_at, isolated_dotc},
     fake_manager::{
         APPLICATION_TARGET_ID, FakeManager, FakeState, NODE_ID, Rpc, Scripted,
-        application_execution_target,
+        application_execution_target, local_application_deployment,
     },
     pty::{Session, Step, run_in_pty},
     yaml_documents,
@@ -305,6 +312,15 @@ fn deploy_shows_the_reason_the_server_rejects_the_deployment() {
 #[test]
 fn deploy_on_a_line_terminal_asks_each_step_and_creates_what_was_reviewed() {
     let manager = FakeManager::start(app_site());
+    let watch = manager.script_watch();
+    let driver = thread::spawn(move || {
+        watch.wait_subscribed();
+        watch.push_applications(vec![created(ApplicationLifecycleState::Starting)]);
+        let mut ready = created(ApplicationLifecycleState::Ready);
+        ready.state.as_mut().expect("state").readiness_state =
+            ApplicationReadinessState::Ready as i32;
+        watch.push_applications(vec![ready]);
+    });
 
     let Some(run) = run_in_pty(
         terminal_command(&manager, &["deploy", "webui"]),
@@ -331,8 +347,12 @@ fn deploy_on_a_line_terminal_asks_each_step_and_creates_what_was_reviewed() {
     };
 
     assert_eq!(run.code(), Some(0), "screen:\n{}", run.session());
-    assert_eq!(run.stdout(), "OK Deploying Open WebUI (app-created-1)\n");
-    assert_eq!(run.stderr(), "");
+    driver.join().expect("watch driver");
+    assert_eq!(run.stdout(), "OK Open WebUI is ready\n");
+    assert_eq!(
+        run.stderr(),
+        "\nWaiting for Open WebUI (app-created-1) on gb10-host\nStarting\nReady\n"
+    );
     for expected in [
         "OK Inference route: qwen",
         "OK Settings: defaults",
@@ -361,6 +381,69 @@ fn deploy_on_a_line_terminal_asks_each_step_and_creates_what_was_reviewed() {
 }
 
 /// The create request of Open WebUI on the fake site's application target.
+#[test]
+fn wait_follows_the_start_steps_and_names_the_endpoint_once_ready() {
+    let manager = FakeManager::start(FakeState::with_applications(vec![chat(
+        ApplicationLifecycleState::Queued,
+    )]));
+    let watch = manager.script_watch();
+
+    let child = spawn_application(&manager, &["wait", "chat"]);
+    watch.wait_subscribed();
+    let mut ready = chat(ApplicationLifecycleState::Ready);
+    let state = ready.state.as_mut().expect("state");
+    state.readiness_state = ApplicationReadinessState::Ready as i32;
+    state.endpoint = Some(ApplicationEndpoint {
+        url: "http://127.0.0.1:8080/".to_owned(),
+    });
+    for deployment in [
+        starting(ApplicationLifecycleState::Preparing, 0),
+        starting(ApplicationLifecycleState::Starting, 2),
+        chat(ApplicationLifecycleState::Running),
+        ready,
+    ] {
+        watch.push_applications(vec![deployment]);
+    }
+    let output = child.wait_with_output().expect("dotc application wait");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stderr),
+        "Waiting for Chat (chat-1) on gb10-host\nPreparing image\nWaiting for endpoint\nRunning\nReady\n"
+    );
+    assert_eq!(
+        text(&output.stdout),
+        "✔ Chat is ready · endpoint http://127.0.0.1:8080/\n"
+    );
+}
+
+#[test]
+fn wait_on_a_failed_application_names_the_failure_and_its_logs_command() {
+    let manager = FakeManager::start(FakeState::with_applications(vec![chat(
+        ApplicationLifecycleState::Queued,
+    )]));
+    let watch = manager.script_watch();
+
+    let child = spawn_application(&manager, &["wait", "chat-1"]);
+    watch.wait_subscribed();
+    let mut failed = chat(ApplicationLifecycleState::Failed);
+    failed.state.as_mut().expect("state").failure = Some(ApplicationDeploymentFailure {
+        code: "image_pull_failed".to_owned(),
+        message: "the image pull failed".to_owned(),
+        diagnostics: vec!["manifest unknown".to_owned()],
+    });
+    watch.push_applications(vec![failed]);
+    let output = child.wait_with_output().expect("dotc application wait");
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(text(&output.stdout), "");
+    assert_eq!(
+        text(&output.stderr),
+        "application deployment Chat (chat-1) failed: the image pull failed (manifest unknown); \
+         see `dotc application logs chat-1`\n"
+    );
+}
+
 fn create_request(
     name: Option<&str>,
     parameter_values: Vec<ParameterValue>,
@@ -533,6 +616,52 @@ fn value(id: &str, value: parameter_value::Value) -> ParameterValue {
 }
 
 /// Runs `dotc application <arguments>` against the manager without any terminal.
+/// The application deployment `Chat` (`chat-1`) in `lifecycle`, with nothing else reported.
+fn chat(lifecycle: ApplicationLifecycleState) -> ApplicationDeployment {
+    local_application_deployment(
+        "chat-1",
+        "Chat",
+        lifecycle,
+        ApplicationDeploymentDesiredState::Present,
+    )
+}
+
+/// The deployment the guided flow creates (`app-created-1`) in `lifecycle`.
+fn created(lifecycle: ApplicationLifecycleState) -> ApplicationDeployment {
+    ApplicationDeployment {
+        application_deployment_id: "app-created-1".to_owned(),
+        application_deployment_name: "Open WebUI".to_owned(),
+        ..chat(lifecycle)
+    }
+}
+
+/// `Chat` starting with every step, on the step at `current`.
+fn starting(lifecycle: ApplicationLifecycleState, current: u32) -> ApplicationDeployment {
+    let mut deployment = chat(lifecycle);
+    deployment.state.as_mut().expect("state").steps = Some(ApplicationDeploymentSteps {
+        steps: [
+            ApplicationDeploymentStep::PreparingImage,
+            ApplicationDeploymentStep::Starting,
+            ApplicationDeploymentStep::WaitingForEndpoint,
+        ]
+        .map(|step| step as i32)
+        .to_vec(),
+        current,
+    });
+    deployment
+}
+
+/// Starts `dotc application <arguments>` against the manager without a terminal, on the test
+/// timing, with its output piped for the test to read once it exits.
+fn spawn_application(manager: &FakeManager, arguments: &[&str]) -> Child {
+    dotc_at("application", &manager.address().to_string(), arguments)
+        .env(TEST_TIMING_ENVIRONMENT, Timing::test().to_environment())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start dotc application")
+}
+
 fn run(manager: &FakeManager, arguments: &[&str]) -> Output {
     let (global, rest): (Vec<&str>, Vec<&str>) = arguments
         .iter()

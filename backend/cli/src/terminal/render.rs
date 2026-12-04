@@ -135,11 +135,11 @@ impl Symbols {
         }
     }
 
-    fn success(self) -> &'static str {
+    pub(super) fn success(self) -> &'static str {
         if self.unicode { "✔ " } else { "OK " }
     }
 
-    fn error(self) -> &'static str {
+    pub(super) fn error(self) -> &'static str {
         if self.unicode { "✘ " } else { "x " }
     }
 
@@ -147,7 +147,7 @@ impl Symbols {
         "! "
     }
 
-    fn step(self) -> &'static str {
+    pub(super) fn step(self) -> &'static str {
         if self.unicode { "› " } else { "> " }
     }
 
@@ -262,15 +262,20 @@ fn ansi_text(messages: &[Message], symbols: Symbols, colors: bool) -> String {
             text.push('\n');
         }
         for line in &rendered.lines {
-            for piece in line {
-                match (colors, ansi_code(piece.role)) {
-                    (true, Some(code)) => {
-                        text.push_str(&format!("\x1b[{code}m{}\x1b[0m", piece.text));
-                    }
-                    _ => text.push_str(&piece.text),
-                }
-            }
+            text.push_str(&ansi_line(line, colors));
             text.push('\n');
+        }
+    }
+    text
+}
+
+/// Joins the pieces of a line, styling each with ANSI codes when `colors` is set.
+pub(super) fn ansi_line(line: &RenderedLine, colors: bool) -> String {
+    let mut text = String::new();
+    for piece in line {
+        match (colors, ansi_code(piece.role)) {
+            (true, Some(code)) => text.push_str(&format!("\x1b[{code}m{}\x1b[0m", piece.text)),
+            _ => text.push_str(&piece.text),
         }
     }
     text

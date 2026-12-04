@@ -41,7 +41,7 @@ async fn the_basic_path_shows_each_step_as_a_form_and_deploys_what_was_reviewed(
         .await
         .expect("deployed");
 
-    assert_eq!(deployed.deployment.model_deployment_id, "created-1");
+    assert_eq!(deployed.model_deployment_id, "created-1");
     assert_eq!(terminal.remaining_answers(), 0);
     assert_eq!(
         terminal.lines(),

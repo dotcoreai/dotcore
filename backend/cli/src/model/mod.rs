@@ -26,12 +26,14 @@ mod wizard;
 use clap::{Args, Subcommand};
 use dotcore_proto::dotcore::{
     deployment::v1::ExactPlacement,
+    inference::v1::ListRoutesRequest,
     model::v1::{
         DeploymentLogEntry, DeploymentLogResumePosition, DeploymentLogSourceState,
         FollowDeploymentLogsRequest, ListModelDeploymentsRequest, ModelDeployment,
         ModelDeploymentDesiredState, PauseModelRequest, ReadDeploymentLogsRequest,
         RemoveModelDeploymentRequest, ResumeModelRequest, follow_deployment_logs_response,
     },
+    watch::v1::{keyed_resource, resource_subscription},
 };
 use futures_util::StreamExt;
 use tonic::Status;
@@ -40,7 +42,8 @@ use crate::{
     management::{
         DeploymentDocument, DeploymentGroup, Lifecycle, LogEntry, LogEvent, LogEvents, LogPage,
         LogPosition, LogSource, LogSourceState, LoggedDeployment, LogsArgs, ManagedDeployment,
-        Manager, ManagerArgs, NodeNames, change_lifecycle, deployment_logs, teardown,
+        Manager, ManagerArgs, NodeNames, WaitArgs, WaitView, WaitedDeployment, change_lifecycle,
+        deployment_logs, deployment_wait, single_line, teardown,
     },
     output::OutputFormat,
 };
@@ -95,6 +98,14 @@ enum ModelSubcommand {
     /// source states to stderr.
     #[command(mut_arg("reference", |argument| argument.help("Name or ID of the model deployment")))]
     Logs(LogsArgs),
+
+    /// Wait for a model deployment to be ready or to fail
+    ///
+    /// Shows its start steps while it starts. Exits 0 once it is ready, 1 when it fails, is
+    /// paused, torn down or removed, or the manager is lost, and 124 when `--timeout` passes
+    /// first. Right after a resume, it can end at once on the failure from before the resume.
+    #[command(mut_arg("reference", |argument| argument.help("Name or ID of the model deployment")))]
+    Wait(WaitArgs),
 }
 
 impl ModelCommand {
@@ -134,6 +145,9 @@ impl ModelCommand {
             }
             Some(ModelSubcommand::Logs(arguments)) => {
                 deployment_logs::<ModelDeployment>(arguments, format).await
+            }
+            Some(ModelSubcommand::Wait(arguments)) => {
+                deployment_wait::<ModelDeployment>(arguments, format).await
             }
             None => anyhow::bail!("model command requires an action"),
         }
@@ -317,6 +331,56 @@ impl LoggedDeployment for ModelDeployment {
                 Err(status) => Some(Err(status)),
             }
         })))
+    }
+}
+
+impl WaitedDeployment for ModelDeployment {
+    fn subscription() -> resource_subscription::Kind {
+        resource_subscription::Kind::ModelDeployments(ListModelDeploymentsRequest {})
+    }
+
+    fn deployments(payload: keyed_resource::Payload) -> Option<Vec<Self>> {
+        match payload {
+            keyed_resource::Payload::ModelDeployments(read) => Some(read.deployments),
+            _ => None,
+        }
+    }
+
+    fn wait_view(&self) -> WaitView {
+        projection::wait_view(self)
+    }
+
+    /// The routes that name the deployment as a member. Routes only decorate the ready line, so
+    /// a failed read is logged and names none.
+    async fn ready_detail(&self, manager: &Manager) -> Option<String> {
+        let routes = match manager.routes().list_routes(ListRoutesRequest {}).await {
+            Ok(response) => response.into_inner().routes,
+            Err(status) => {
+                tracing::debug!(
+                    code = ?status.code(),
+                    message = status.message(),
+                    "routes unavailable; the ready line names none"
+                );
+                return None;
+            }
+        };
+        let names = routes
+            .iter()
+            .filter_map(|view| view.route.as_ref())
+            .filter(|route| {
+                route.fallback_groups.iter().any(|group| {
+                    group
+                        .model_deployment_ids
+                        .contains(&self.model_deployment_id)
+                })
+            })
+            .map(|route| single_line(&route.name))
+            .collect::<Vec<_>>();
+        match names.as_slice() {
+            [] => None,
+            [name] => Some(format!("route {name}")),
+            names => Some(format!("routes {}", names.join(", "))),
+        }
     }
 }
 

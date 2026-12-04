@@ -77,7 +77,7 @@ pub(super) async fn run(
     site: &dyn AppSite,
     terminal: &mut dyn Terminal,
     defaults: WizardDefaults,
-) -> anyhow::Result<(ApplicationDeployment, String)> {
+) -> anyhow::Result<ApplicationDeployment> {
     let application = match &defaults.application {
         Some(reference) => reference.clone(),
         None => choose_application(site, terminal).await?,
@@ -114,8 +114,7 @@ pub(super) async fn run(
             },
             FormAnswer::Next if step == Step::Deploy => match wizard.create().await? {
                 Created::Deployed(deployment) => {
-                    let name = wizard.draft.name();
-                    return Ok((*deployment, name));
+                    return Ok(*deployment);
                 }
                 Created::Refused => {}
                 Created::Reopen(reopened) => step = reopened,
@@ -151,6 +150,9 @@ fn next_step(steps: &[Step], step: Step) -> Step {
 // - Secrets are typed masked and shown masked in the summary.
 // - A refused deployment returns to Deploy with the server's reason; a machine or route gone
 //   since it was chosen returns to its step.
+// - After Deploy, the wizard waits for the deployment to run or fail, as `deploy --wait` does,
+//   showing its start steps; the console dialog closes after create and its inspector shows the
+//   step bar.
 /// One step of the wizard, in the console's order.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Step {

@@ -9,6 +9,8 @@
 //! can set with its value and what it accepts, and any reason a launch would reject the values.
 //! Only an invalid override or a launch rejection fails it.
 
+use std::io::{self, Write};
+
 use clap::Args;
 use dotcore_proto::dotcore::{
     catalog::v1::ParameterValues,
@@ -33,8 +35,8 @@ use super::{
 };
 use crate::{
     deploy::{PlainValue, Setting},
-    management::{DeploymentGroup, Manager, ManagerArgs, call_failed},
-    output::{OutputFormat, present, require_consent, write_yaml},
+    management::{DeploymentGroup, Manager, ManagerArgs, WaitTimeout, call_failed, wait_for},
+    output::{LazyTerminal, OutputFormat, present, require_consent, write_yaml},
     terminal::{
         ConfirmPrompt, Message, PromptError, TerminalCondition, controlling_terminal_condition,
         open_terminal,
@@ -78,6 +80,15 @@ pub struct ModelDeployArgs {
     #[arg(long)]
     dry_run: bool,
 
+    /// Wait until the deployment is ready or fails, showing its start steps, as `wait` does.
+    #[arg(long, conflicts_with = "dry_run")]
+    wait: bool,
+
+    /// With `--wait`, stop waiting after this long, such as 90s, 30m or 2h, and exit with code
+    /// 124.
+    #[arg(long, value_name = "DURATION", requires = "wait")]
+    timeout: Option<WaitTimeout>,
+
     /// Deploy without asking for confirmation.
     #[arg(long)]
     yes: bool,
@@ -108,8 +119,16 @@ pub(crate) async fn model_deploy(
             },
         )
         .await?;
-        let name = deployed.payload.name.clone().unwrap_or_default();
-        return report_deployed(&manager, deployed.deployment, &name, format).await;
+        // Separates the wizard's answers from the wait that follows.
+        let _ = writeln!(io::stderr().lock());
+        return wait_for(
+            &manager,
+            &mut LazyTerminal::new(),
+            deployed,
+            arguments.timeout.as_ref(),
+            format,
+        )
+        .await;
     }
 
     let manager = arguments.manager.connect().await?;
@@ -144,6 +163,16 @@ pub(crate) async fn model_deploy(
             DeploymentGroup::Model,
             format!("deploy {name}"),
         ))?;
+    if arguments.wait {
+        return wait_for(
+            &manager,
+            &mut LazyTerminal::new(),
+            deployment,
+            arguments.timeout.as_ref(),
+            format,
+        )
+        .await;
+    }
     report_deployed(&manager, deployment, &name, format).await
 }
 

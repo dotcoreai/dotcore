@@ -29,7 +29,6 @@ use super::{
     context::rejected,
     deploy::{advisories_words, create_request, deployment_name, local_request},
     memory::{memory_block, memory_line, verdict},
-    payload::ModelPayload,
     selection::{Selection, Target, default_profile, default_target, entry, preview, targets},
     site::DeploySite,
 };
@@ -67,23 +66,13 @@ pub(super) struct WizardDefaults {
     pub(super) settings: Vec<Setting>,
 }
 
-/// A deployment the wizard created, with the payload it was created from.
-#[derive(Debug)]
-pub(super) struct Deployed {
-    /// The deployment as the manager accepted it.
-    pub(super) deployment: ModelDeployment,
-
-    /// The payload the operator built.
-    pub(super) payload: ModelPayload,
-}
-
 /// Walks the operator through the steps on `terminal` and creates the deployment they review.
-/// Cancelling at any step creates nothing.
+/// Returns it as the manager accepted it; cancelling at any step creates nothing.
 pub(super) async fn run(
     site: &dyn DeploySite,
     terminal: &mut dyn Terminal,
     defaults: WizardDefaults,
-) -> anyhow::Result<Deployed> {
+) -> anyhow::Result<ModelDeployment> {
     let catalog = SiteCatalog::read(site, defaults.model.as_deref()).await?;
     if catalog.models.is_empty() {
         bail!("the site's catalog has no model to deploy");
@@ -133,6 +122,9 @@ pub(super) async fn run(
 // - Custom arguments are one line, a pasted command line, not a multi-line box.
 // - A context per request above the set total is lowered to it after the estimate rejects it; there
 //   is no Max chip or capped slider.
+// - After the review, the wizard waits for the deployment to run or fail, as `deploy --wait`
+//   does, showing its start steps; the console dialog closes after create and its inspector shows
+//   the step bar.
 /// One step of the wizard. Advanced steps go between the context and the review.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Step {
@@ -271,7 +263,7 @@ impl Wizard<'_> {
 
     /// Creates the deployment and leaves the review and memory lines, or keeps why the manager
     /// refused it for the review and returns none.
-    async fn create(&mut self) -> anyhow::Result<Option<Deployed>> {
+    async fn create(&mut self) -> anyhow::Result<Option<ModelDeployment>> {
         let payload = self.draft.launch_payload();
         let request = create_request(&self.draft.selection, &payload)?;
         match self.site.create(request).await {
@@ -285,10 +277,7 @@ impl Wizard<'_> {
                     self.terminal
                         .prompt_context(&memory_line(estimate, &machine))?;
                 }
-                Ok(Some(Deployed {
-                    deployment,
-                    payload,
-                }))
+                Ok(Some(deployment))
             }
             Err(status) if matches!(status.code(), Code::InvalidArgument | Code::AlreadyExists) => {
                 self.refusal = Some(format!(

@@ -16,6 +16,7 @@
 mod bars;
 mod form;
 mod line;
+mod live;
 mod output;
 mod render;
 mod rich;
@@ -27,6 +28,7 @@ pub use bars::{BarChart, BarFill, BarRow, BarSegment, BarTone};
 use dotcore_domain::timing::Timing;
 pub use form::{FieldHint, Footer, FormAnswer, FormField, FormPrompt, FormSession};
 use line::LineTerminal;
+pub use live::{BlockContent, BlockEnd, LiveBlock, StepProgress, open_live_block};
 pub use scripted::{ScriptedAnswer, ScriptedPrompt, ScriptedTerminal};
 
 /// Guided operator interaction without exposing a terminal implementation to site authoring.
@@ -74,6 +76,10 @@ pub trait Terminal {
     /// Displays one styled message next to the prompts, as context the operator needs to answer
     /// or act, such as a review before a confirmation or a command to run on another machine.
     fn prompt_context(&mut self, message: &Message) -> Result<(), PromptError>;
+
+    /// Opens a block titled `title` that follows long-running work as progress on stderr, kept
+    /// current until its owner finishes it.
+    fn live_block(&mut self, title: &str) -> Box<dyn LiveBlock + '_>;
 }
 
 /// Opens the process terminal: rich prompts on a capable controlling terminal, plain line

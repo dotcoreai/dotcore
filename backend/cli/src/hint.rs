@@ -20,7 +20,7 @@ use dotcore_site::{
 use tonic::Code;
 
 use crate::{
-    management::{DeploymentGroup, ManagementError},
+    management::{DeploymentGroup, ManagementError, WaitError},
     reference::{ReferenceError, ReferenceKind},
 };
 
@@ -146,6 +146,21 @@ fn deployment_hint(error: &(dyn Error + 'static)) -> Option<String> {
             ReferenceError::Ambiguous { kind, .. } => {
                 Some(format!("; pass one of the {} instead", identifiers(*kind)))
             }
+        };
+    }
+    if let Some(error) = error.downcast_ref::<WaitError>() {
+        let subject = error.subject();
+        return match error {
+            WaitError::Failed { .. } => Some(format!(
+                "; see `{}`",
+                subject.group.command("logs", &subject.id)
+            )),
+            WaitError::Removed { .. } => Some(see_list(subject.group)),
+            WaitError::TimedOut { .. } | WaitError::Lost { .. } => Some(format!(
+                "; wait again with `{}`",
+                subject.group.command("wait", &subject.id)
+            )),
+            WaitError::Paused { .. } | WaitError::TornDown { .. } => None,
         };
     }
     None

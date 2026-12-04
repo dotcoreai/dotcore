@@ -25,7 +25,7 @@ use tonic::Code;
 use crate::{
     code::{CodeError, CodingAgent},
     hint,
-    management::{DeploymentGroup, ManagementError},
+    management::{DeploymentGroup, ManagementError, WaitError},
     node::RejoinNameMismatch,
     reference::{Candidate, ReferenceError, ReferenceKind},
     terminal::{Message, NextStep},
@@ -38,6 +38,9 @@ pub(crate) struct Failure {
     facts: Vec<Message>,
     next: Vec<NextStep>,
     causes: Vec<String>,
+
+    /// The process exit code the failure asks for, when it has one of its own.
+    exit_code: Option<u8>,
 }
 
 impl Failure {
@@ -45,15 +48,28 @@ impl Failure {
     pub(crate) fn from_error(error: &anyhow::Error) -> Self {
         let causes = cause_messages(error);
         let mapped = error.chain().find_map(typed_failure);
-        match mapped {
+        let exit_code = error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<WaitError>()?.exit_code());
+        let failure = match mapped {
             Some((verdict, facts, next)) => Self {
                 verdict,
                 facts,
                 next,
                 causes,
+                exit_code: None,
             },
             None => Self::unmapped(causes),
+        };
+        Self {
+            exit_code,
+            ..failure
         }
+    }
+
+    /// The process exit code: the failure's own, else 1.
+    pub(crate) fn exit_code(&self) -> u8 {
+        self.exit_code.unwrap_or(1)
     }
 
     /// Lays the failure out as messages; `verbose` adds the cause chain.
@@ -93,6 +109,7 @@ impl Failure {
             facts,
             next,
             causes,
+            exit_code: None,
         }
     }
 }
@@ -418,6 +435,9 @@ fn typed_failure(cause: &(dyn Error + 'static)) -> Option<Typed> {
     if let Some(error) = cause.downcast_ref::<ReferenceError>() {
         return Some(reference_failure(error));
     }
+    if let Some(error) = cause.downcast_ref::<WaitError>() {
+        return Some(wait_failure(error));
+    }
     if let Some(error) = cause.downcast_ref::<CodeError>() {
         return Some(code_failure(error));
     }
@@ -568,6 +588,55 @@ fn manager_message(message: &str) -> Vec<Message> {
         Vec::new()
     } else {
         vec![Message::Info(format!("  {message}"))]
+    }
+}
+
+fn wait_failure(error: &WaitError) -> Typed {
+    let subject = error.subject();
+    let name = &subject.name;
+    let wait_again =
+        |text: &str| NextStep::new(text).with_command(subject.group.command("wait", &subject.id));
+    match error {
+        WaitError::Failed { failure, .. } => {
+            let mut facts = manager_message(&failure.message);
+            facts.extend(
+                failure
+                    .diagnostics
+                    .iter()
+                    .map(|diagnostic| Message::Info(format!("  {diagnostic}"))),
+            );
+            (
+                format!("{name} failed"),
+                facts,
+                vec![
+                    NextStep::new("See its logs:")
+                        .with_command(subject.group.command("logs", &subject.id)),
+                ],
+            )
+        }
+        WaitError::Paused { .. } => (
+            format!("{name} was paused before it was ready"),
+            Vec::new(),
+            Vec::new(),
+        ),
+        WaitError::TornDown { .. } => {
+            (format!("{name} is being torn down"), Vec::new(), Vec::new())
+        }
+        WaitError::Removed { .. } => (
+            format!("{name} was removed"),
+            Vec::new(),
+            vec![list_step(subject.group)],
+        ),
+        WaitError::TimedOut { timeout, last, .. } => (
+            format!("{name} is not ready after {timeout}"),
+            vec![Message::Info(format!("  Last state: {last}"))],
+            vec![wait_again("Keep waiting:")],
+        ),
+        WaitError::Lost { reason, .. } => (
+            format!("Lost the site manager while waiting for {name}"),
+            vec![Message::Info(format!("  {reason}"))],
+            vec![wait_again("Wait again:")],
+        ),
     }
 }
 

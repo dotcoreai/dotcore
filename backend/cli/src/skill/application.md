@@ -14,6 +14,14 @@ site. The group also answers to `app`, as in the commands below.
    run. It takes the machine the site suggests unless you name one with `--node` or `--target`.
 4. Follow it: `dotc app list`, `dotc app show <deployment>`, `dotc app logs <deployment>`.
 
+## Wait for it
+
+- Deploy and wait in one call: `dotc app deploy <app> --yes --wait --timeout 30m`. Always pass
+  `--timeout`; large downloads can take hours.
+- Follow an existing deployment: `dotc app wait <deployment> --timeout 30m`.
+- Read the exit code: 0 ready, 1 failed, paused, being torn down or removed (stderr says why),
+  124 timed out. After 124 the deployment keeps starting; run `wait` again.
+
 Without a terminal, `deploy` needs `--yes`; it never opens its step-by-step prompts.
 
 ## Change settings

@@ -32,9 +32,10 @@ use ratatui::{
 };
 
 use super::{
-    ConfirmPrompt, CountdownPrompt, FormAnswer, FormPrompt, FormSession, InputPrompt, Message,
-    MultiSelectPrompt, PromptError, SelectPrompt, Terminal, TerminalCondition,
+    ConfirmPrompt, CountdownPrompt, FormAnswer, FormPrompt, FormSession, InputPrompt, LiveBlock,
+    Message, MultiSelectPrompt, PromptError, SelectPrompt, Terminal, TerminalCondition,
     line::LineTerminal,
+    open_live_block,
     output::Output,
     render::{LastOutput, Symbols, colors_enabled},
 };
@@ -291,6 +292,10 @@ impl Terminal for RichTerminal {
     fn prompt_context(&mut self, message: &Message) -> Result<(), PromptError> {
         self.ensure_interactive()?;
         self.show(message, false)
+    }
+
+    fn live_block(&mut self, title: &str) -> Box<dyn LiveBlock + '_> {
+        open_live_block(title)
     }
 }
 

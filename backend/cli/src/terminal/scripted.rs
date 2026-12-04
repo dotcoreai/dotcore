@@ -5,13 +5,17 @@
 //! or a yes/no decision, and a test fails immediately when the flow asks a
 //! different kind of question than the script expects. Every prompt and the
 //! plain text of every message, output or prompt context, are recorded in order for
-//! assertions.
+//! assertions, as is every content a live block showed.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::{
+    collections::{BTreeSet, VecDeque},
+    io,
+};
 
 use super::{
-    ConfirmPrompt, CountdownPrompt, FormAnswer, FormPrompt, FormSession, InputPrompt, Message,
-    MultiSelectPrompt, PromptError, SelectPrompt, Terminal, TerminalCondition, form::settle,
+    BlockContent, BlockEnd, ConfirmPrompt, CountdownPrompt, FormAnswer, FormPrompt, FormSession,
+    InputPrompt, LiveBlock, Message, MultiSelectPrompt, PromptError, SelectPrompt, Terminal,
+    TerminalCondition, form::settle, live::plain_block_lines,
 };
 
 /// A terminal that replays scripted answers and records what the flow presented.
@@ -27,6 +31,9 @@ pub struct ScriptedTerminal {
 
     /// Every footer the open forms showed, as plain lines, each recorded when it changed.
     footers: Vec<Vec<String>>,
+
+    /// Every content the live blocks showed, as plain lines.
+    live_blocks: Vec<Vec<String>>,
 }
 
 impl ScriptedTerminal {
@@ -43,6 +50,7 @@ impl ScriptedTerminal {
             lines: Vec::new(),
             live_footer: true,
             footers: Vec::new(),
+            live_blocks: Vec::new(),
         }
     }
 
@@ -80,6 +88,12 @@ impl ScriptedTerminal {
     /// Returns every footer the forms showed, as plain lines, each recorded when it changed.
     pub fn footers(&self) -> &[Vec<String>] {
         &self.footers
+    }
+
+    /// Returns every content the live blocks showed, as plain lines, in order; the settled block
+    /// a finished one leaves is in [`Self::lines`].
+    pub fn live_blocks(&self) -> &[Vec<String>] {
+        &self.live_blocks
     }
 
     /// Records the session's footer when it differs from the last one recorded.
@@ -254,6 +268,38 @@ impl Terminal for ScriptedTerminal {
     fn prompt_context(&mut self, message: &Message) -> Result<(), PromptError> {
         self.message(message)
     }
+
+    fn live_block(&mut self, title: &str) -> Box<dyn LiveBlock + '_> {
+        Box::new(RecordedBlock {
+            terminal: self,
+            title: title.to_owned(),
+            content: None,
+        })
+    }
+}
+
+/// A live block of a scripted terminal, recording each content it shows and the block it leaves.
+struct RecordedBlock<'a> {
+    terminal: &'a mut ScriptedTerminal,
+    title: String,
+    content: Option<BlockContent>,
+}
+
+impl LiveBlock for RecordedBlock<'_> {
+    fn show(&mut self, content: &BlockContent) -> io::Result<()> {
+        let lines = plain_block_lines(&self.title, content, None);
+        self.terminal.live_blocks.push(lines);
+        self.content = Some(content.clone());
+        Ok(())
+    }
+
+    fn finish(&mut self, end: BlockEnd) -> io::Result<()> {
+        if let Some(content) = self.content.take() {
+            let lines = plain_block_lines(&self.title, &content, Some(end));
+            self.terminal.lines.extend(lines);
+        }
+        Ok(())
+    }
 }
 
 /// A prompt presented to a scripted terminal.
@@ -324,8 +370,8 @@ pub enum ScriptedAnswer {
 mod tests {
     use super::{ScriptedAnswer, ScriptedPrompt, ScriptedTerminal};
     use crate::terminal::{
-        ConfirmPrompt, InputPrompt, Message, PromptError, SelectItem, SelectPrompt, Terminal,
-        TerminalCondition,
+        BlockContent, BlockEnd, ConfirmPrompt, InputPrompt, Message, PromptError, SelectItem,
+        SelectPrompt, StepProgress, Terminal, TerminalCondition,
     };
 
     #[test]
@@ -422,6 +468,58 @@ mod tests {
         assert_eq!(
             terminal.lines(),
             ["Initial site plan:", "  host  127.0.0.1"]
+        );
+    }
+
+    #[test]
+    fn records_each_live_block_content_and_the_block_it_leaves() {
+        let mut terminal = ScriptedTerminal::interactive([]);
+        let steps = |current, progress: Option<(&str, u8)>| BlockContent::Steps {
+            labels: vec![
+                "Checking artifacts".to_owned(),
+                "Downloading artifacts".to_owned(),
+            ],
+            current,
+            progress: progress.map(|(text, percent)| StepProgress {
+                text: text.to_owned(),
+                percent: Some(percent),
+            }),
+        };
+
+        terminal
+            .message(&Message::Info("Deploying Qwen".to_owned()))
+            .expect("message");
+        let mut block = terminal.live_block("Waiting for Qwen");
+        block.show(&steps(0, None)).expect("checking");
+        block
+            .show(&steps(1, Some(("0 B / 4 GB downloaded · 0%", 0))))
+            .expect("downloading");
+        block.finish(BlockEnd::Done).expect("finish");
+        drop(block);
+
+        assert_eq!(
+            terminal.live_blocks(),
+            [
+                vec![
+                    "Waiting for Qwen",
+                    "  › Checking artifacts",
+                    "    Downloading artifacts",
+                ],
+                vec![
+                    "Waiting for Qwen",
+                    "  ✔ Checking artifacts",
+                    "  › Downloading artifacts  0 B / 4 GB downloaded · 0%  ░░░░░░░░░░░░░░░░░░░░░░░░",
+                ],
+            ]
+        );
+        assert_eq!(
+            terminal.lines(),
+            [
+                "Deploying Qwen",
+                "Waiting for Qwen",
+                "  ✔ Checking artifacts",
+                "  ✔ Downloading artifacts",
+            ]
         );
     }
 
