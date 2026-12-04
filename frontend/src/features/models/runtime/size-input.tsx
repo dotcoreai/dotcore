@@ -26,6 +26,11 @@ interface SizeInputProps {
    * placeholder and the slider sits at it.
    */
   emptyValue?: number;
+  /**
+   * A named value offered as a last chip beside the size chips, such as the total a value is capped
+   * at; clicking it writes the value.
+   */
+  equals?: { label: string; value: number };
   /** Whether the value follows other values, which draws it muted until the operator sets it. */
   following?: boolean;
   /** The box's id, which the caller's label names. */
@@ -76,6 +81,7 @@ export function SizeInput({
   describedBy,
   disabled = false,
   emptyValue,
+  equals,
   following = false,
   id,
   inputRef,
@@ -153,7 +159,7 @@ export function SizeInput({
           value={text}
         />
       </div>
-      {chips.length ? (
+      {chips.length || equals ? (
         <div aria-label={`${label} presets`} className="flex flex-wrap gap-1.5" role="group">
           {chips.map((chip) => (
             <SizeChip
@@ -164,6 +170,14 @@ export function SizeInput({
               pressed={pressed === chip && value === chip}
             />
           ))}
+          {equals ? (
+            <SizeChip
+              disabled={disabled}
+              label={equals.label}
+              onClick={() => choose(equals.value)}
+              pressed={pressed === equals.value && value === equals.value}
+            />
+          ) : null}
         </div>
       ) : null}
     </>

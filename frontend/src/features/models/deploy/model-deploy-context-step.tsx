@@ -101,16 +101,37 @@ export function ModelDeployContextStep({
     maximum: Math.max(ends.perRequest, ends.total),
     minimum: ends.minimum,
   };
+  // The operator's own total context caps the context per request; a following total never does,
+  // since it starts from that value times the parallel requests.
+  const ownTotal =
+    totalContext && !totalFollows
+      ? parseSafeInteger(inputs.get(totalContext.parameterId)?.trim() ?? "")
+      : undefined;
+  const perRequestMinimum =
+    contextPerRequest?.parameterType.case === "unsignedInteger"
+      ? Number(contextPerRequest.parameterType.value.minimum)
+      : 0;
+  const perRequestEnd =
+    ends && ownTotal !== undefined && ownTotal < ends.perRequest
+      ? Math.max(perRequestMinimum, ownTotal)
+      : ends?.perRequest;
   const contextField = (
     parameter: ParameterDefinition,
     end: number | undefined,
     view: ContextFieldView,
-    field: { emptyValue?: number; following?: boolean; linked?: boolean } = {},
+    field: {
+      emptyValue?: number;
+      equals?: { label: string; value: number };
+      following?: boolean;
+      linked?: boolean;
+    } = {},
   ) => (
     <SizeField
-      bounded={view.end !== undefined}
+      // A range cut at the total offers the total as the pill, not as a second chip.
+      bounded={view.end !== undefined && !(end !== undefined && view.end > end)}
       disabled={disabled}
       emptyValue={field.emptyValue}
+      equals={field.equals}
       error={view.error}
       following={field.following}
       help={parameter.description}
@@ -162,8 +183,15 @@ export function ModelDeployContextStep({
         />
       ) : null}
       {contextPerRequest
-        ? contextField(contextPerRequest, ends?.perRequest, contextFields.perRequest, {
+        ? contextField(contextPerRequest, perRequestEnd, contextFields.perRequest, {
             emptyValue: filledContextPerRequest,
+            equals:
+              ownTotal !== undefined &&
+              ends &&
+              ownTotal >= perRequestMinimum &&
+              ownTotal <= ends.perRequest
+                ? { label: "Max", value: ownTotal }
+                : undefined,
           })
         : null}
       {parameters.shown.length ? (

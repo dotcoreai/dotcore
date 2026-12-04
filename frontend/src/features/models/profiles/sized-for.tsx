@@ -13,6 +13,7 @@ import type { ContextSliderEnds } from "@/features/models/runtime/context-slider
 import { SizeInput } from "@/features/models/runtime/size-input";
 import { useDirtyFields } from "@/hooks/use-dirty-fields";
 import type { FieldMessage } from "@/lib/field-message";
+import { parseSafeInteger } from "@/lib/safe-integer";
 import { timing } from "@/lib/timing";
 
 import type { MemoryBasis } from "./profile-compatibility";
@@ -78,7 +79,9 @@ export function CatalogSizedFor({
   useEffect(() => {
     if (!pendingKey) return;
     const timer = setTimeout(() => {
-      if (pendingRef.current) onChangeRef.current(pendingRef.current);
+      if (!pendingRef.current) return;
+      onChangeRef.current(pendingRef.current);
+      setInputs(cappedInputs);
     }, timing().scenarioInputMs);
     return () => clearTimeout(timer);
   }, [pendingKey]);
@@ -96,7 +99,9 @@ export function CatalogSizedFor({
   // right after can't drop it; typing waits for a pause or for the input to lose focus.
   const change = (input: ScenarioInput, value: string, settled?: boolean) => {
     dirtyFields.markDirty(input);
-    const next = { ...inputs, [input]: value };
+    const typedInputs = { ...inputs, [input]: value };
+    // A settled change shows the context per request as capped at the total.
+    const next = settled ? cappedInputs(typedInputs) : typedInputs;
     setInputs(next);
     const nextTyped = scenarioFromInputs(next);
     if (settled && nextTyped && !sameSizingScenario(nextTyped, scenario)) onChange(nextTyped);
@@ -107,6 +112,7 @@ export function CatalogSizedFor({
   // lands after the menu unmounts.
   const blur = (input: ScenarioInput) => {
     if (pending) onChange(pending);
+    setInputs(cappedInputs);
     if (dirtyFields.isDirty(input))
       setErrors((current) => ({ ...current, [input]: scenarioInputErrors(inputs)[input] }));
   };
@@ -121,6 +127,17 @@ export function CatalogSizedFor({
     perRequest !== undefined && parallel !== undefined ? perRequest * parallel : undefined;
   // Both sliders share one scale, so the total context lines up under the context per request.
   const sliderRange = { maximum: Math.max(ends.perRequest, ends.total), minimum: ends.minimum };
+  // The operator's own total caps the context per request; a following total never does, since it
+  // is that value times the parallel requests.
+  const ownTotal = totalFollows ? undefined : whole(inputs.total);
+  const perRequestMaximum =
+    ownTotal === undefined
+      ? ends.perRequest
+      : Math.max(ends.minimum, Math.min(ends.perRequest, ownTotal));
+  const equalsTotal =
+    ownTotal !== undefined && ownTotal >= ends.minimum && ownTotal <= ends.perRequest
+      ? { label: "Max", value: ownTotal }
+      : undefined;
 
   return (
     <DropdownMenuGroup>
@@ -145,8 +162,9 @@ export function CatalogSizedFor({
                 describedBy={control["aria-describedby"]}
                 id={control.id}
                 invalid={control["aria-invalid"] === "true"}
+                equals={equalsTotal}
                 label="Context per request"
-                range={{ maximum: ends.perRequest, minimum: ends.minimum }}
+                range={{ maximum: perRequestMaximum, minimum: ends.minimum }}
                 onBlur={() => blur("perRequest")}
                 onChange={(value) => change("perRequest", value)}
                 onKeyDown={keepKeys}
@@ -262,6 +280,15 @@ const initialCustomScenario: SizingScenario = { contextTokensPerRequest: 32768 }
 // still closes the menu.
 function keepKeys(event: KeyboardEvent) {
   if (event.key !== "Escape") event.stopPropagation();
+}
+
+// The inputs with the context per request lowered to the own total when above it; the total, when
+// empty or not a whole number, caps nothing.
+function cappedInputs(inputs: Record<ScenarioInput, string>): Record<ScenarioInput, string> {
+  const perRequest = parseSafeInteger(inputs.perRequest.trim());
+  const total = parseSafeInteger(inputs.total.trim());
+  if (perRequest === undefined || total === undefined || perRequest <= total) return inputs;
+  return { ...inputs, perRequest: String(total) };
 }
 
 // The errors of the inputs that show one, re-validated against the inputs.

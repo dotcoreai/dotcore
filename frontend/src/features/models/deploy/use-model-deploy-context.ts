@@ -18,15 +18,14 @@ import type { ExactPlacement } from "@/gen/dotcore/deployment/v1/placement_pb";
 import type { DirtyFields } from "@/hooks/use-dirty-fields";
 import type { FieldMessage } from "@/lib/field-message";
 import type { FieldErrors } from "@/lib/form-validation";
-import { formatCompactCount } from "@/lib/format";
 import { parseSafeInteger } from "@/lib/safe-integer";
 
 import {
+  cappedPerRequestContext,
   customTotalContext,
   followingContext,
   type LaunchContext,
   type ModelDeployField,
-  raisedTotalContext,
   scenarioInput,
   settledContext,
   totalFollows,
@@ -107,14 +106,6 @@ export function useModelDeployContext({
           total: shownTotal,
         });
   const unused = unusedTotalMessage(answers?.totalContextBound, shownTotal);
-  const raised: FieldMessage | undefined =
-    context.totalRaised && shownTotal !== undefined
-      ? {
-          tag: "Raised to fit",
-          text: `Raised to ${formatCompactCount(shownTotal)} so one request at the new context per request fits.`,
-          tone: "note",
-        }
-      : undefined;
   const field = (parameterId: string, bound: ContextFieldBound | undefined): ContextFieldView => {
     return {
       end: bound?.tokens,
@@ -133,21 +124,17 @@ export function useModelDeployContext({
           engineParameterError(shownParameter, nextInputs, derivedParameterIds),
         );
   };
-  // A settled context per request above the operator's total context raises the total to it.
-  const settle = (next: LaunchContext, parameterId: string, shownPerRequest: string) => {
-    const raisedNext =
-      parameterId === CONTEXT_PER_REQUEST_PARAMETER_ID
-        ? raisedTotalContext(next, next.edits.perRequest ?? shownPerRequest)
-        : next;
-    return settledContext(raisedNext, shownPerRequest);
-  };
+  // A settled context per request above the operator's total context, from an edit of either, is
+  // lowered to the total.
+  const settle = (next: LaunchContext, shownPerRequest: string) =>
+    settledContext(cappedPerRequestContext(next, shownPerRequest), shownPerRequest);
 
   return {
     // A typed context settles once left, as a settled change does.
     blurContext: (parameter: ParameterDefinition) => {
       if (!dirtyFields.isDirty(parameter.parameterId)) return;
       const shownPerRequest = engineParameterInputs.get(CONTEXT_PER_REQUEST_PARAMETER_ID) ?? "";
-      setContext((previous) => settle(previous, parameter.parameterId, shownPerRequest));
+      setContext((previous) => settle(previous, shownPerRequest));
       // Runs after a change the blur preceded, such as a total context preset clicked while the
       // context per request had focus, and re-validates any context field the settling moved.
       setTimeout(() =>
@@ -181,9 +168,8 @@ export function useModelDeployContext({
         const next: LaunchContext = {
           ...previous,
           edits: { ...previous.edits, [edited]: nextInput },
-          totalRaised: edited === "total" ? undefined : previous.totalRaised,
         };
-        return settled ? settle(next, parameter.parameterId, shownPerRequest) : next;
+        return settled ? settle(next, shownPerRequest) : next;
       });
       // A shown error re-validates, including one the changed value clears on another field.
       revalidate(new Map(engineParameterInputs).set(parameter.parameterId, nextInput));
@@ -205,11 +191,7 @@ export function useModelDeployContext({
       perRequest: field(CONTEXT_PER_REQUEST_PARAMETER_ID, answers?.contextPerRequestBound),
       total: {
         ...field(TOTAL_CONTEXT_PARAMETER_ID, answers?.totalContextBound),
-        // A raise the console made still says so inside a warning that takes its place.
-        message:
-          overcommit && raised
-            ? { ...overcommit, text: `${raised.text} ${overcommit.text}` }
-            : (overcommit ?? unused ?? raised),
+        message: overcommit ?? unused,
         tone: overcommit ? ("warning" as const) : undefined,
       },
     },

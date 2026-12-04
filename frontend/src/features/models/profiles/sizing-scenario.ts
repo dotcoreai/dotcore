@@ -96,12 +96,23 @@ export function sizingScenarioKey(scenario: SizingScenario | undefined): string 
     : "";
 }
 
-/** The compatibility read's scenario for the catalog's one. */
-export function sizingScenarioRequest({
-  contextTokensPerRequest,
-  parallelRequests,
-  totalContextTokens,
-}: SizingScenario): MessageInitShape<typeof SizingScenarioSchema> {
+/**
+ * The scenario with its context per request lowered to its total context when it is above it: a
+ * request never uses more context than the total they share. A scenario without a total, or within
+ * it, is returned as is.
+ */
+export function capScenario(scenario: SizingScenario): SizingScenario {
+  const { contextTokensPerRequest, totalContextTokens } = scenario;
+  if (totalContextTokens === undefined || contextTokensPerRequest <= totalContextTokens)
+    return scenario;
+  return { ...scenario, contextTokensPerRequest: totalContextTokens };
+}
+
+/** The compatibility read's scenario for the catalog's one, never above its total context. */
+export function sizingScenarioRequest(
+  scenario: SizingScenario,
+): MessageInitShape<typeof SizingScenarioSchema> {
+  const { contextTokensPerRequest, parallelRequests, totalContextTokens } = capScenario(scenario);
   return {
     contextTokensPerRequest: BigInt(contextTokensPerRequest),
     ...(parallelRequests === undefined ? {} : { parallelRequests }),
@@ -155,8 +166,9 @@ export type ScenarioInput = "parallel" | "perRequest" | "total";
 /**
  * Why the scenario inputs are invalid, by input. The context per request is a whole number of
  * tokens; the parallel requests are empty or a whole number of at least one; the total context is
- * empty or a whole number of tokens; a total below the context per request is no error, since sizing
- * raises it to fit. Each profile checks the values against its own engine's ranges.
+ * empty or a whole number of tokens. A context per request above the total is no input error:
+ * `scenarioFromInputs` lowers it to the total. Each profile checks the values against its own
+ * engine's ranges.
  */
 export function scenarioInputErrors(
   inputs: Record<ScenarioInput, string>,
@@ -185,7 +197,7 @@ export function scenarioInputs(scenario: SizingScenario): Record<ScenarioInput, 
   };
 }
 
-/** The scenario the inputs describe, when they are valid. */
+/** The scenario the inputs describe, when they are valid, with its context per request capped. */
 export function scenarioFromInputs(
   inputs: Record<ScenarioInput, string>,
 ): SizingScenario | undefined {
@@ -194,11 +206,11 @@ export function scenarioFromInputs(
 
   const parallel = inputs.parallel.trim();
   const total = inputs.total.trim();
-  return {
+  return capScenario({
     contextTokensPerRequest: Number(inputs.perRequest.trim()),
     ...(parallel ? { parallelRequests: Number(parallel) } : {}),
     ...(total ? { totalContextTokens: Number(total) } : {}),
-  };
+  });
 }
 
 // The URL keys of the scenario inputs, beside the catalog table view.

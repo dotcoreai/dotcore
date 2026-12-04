@@ -14,6 +14,8 @@ interface SizeFieldProps {
   disabled?: boolean;
   /** The value an empty box stands for, for an optional parameter resolution fills in. */
   emptyValue?: number;
+  /** A named value offered as a last chip, such as the total a value is capped at. */
+  equals?: { label: string; value: number };
   error?: FieldMessage;
   /** Whether the value follows other values until the operator sets it. */
   following?: boolean;
@@ -52,6 +54,7 @@ export function SizeField({
   bounded,
   disabled = false,
   emptyValue,
+  equals,
   error,
   following,
   help,
@@ -91,6 +94,7 @@ export function SizeField({
           describedBy={control["aria-describedby"]}
           disabled={disabled}
           emptyValue={emptyValue}
+          equals={equals}
           following={following}
           id={control.id}
           inputRef={(element) => {

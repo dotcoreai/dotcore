@@ -597,26 +597,27 @@ describe("ModelCatalogPage Runs on sized for", () => {
     );
   });
 
-  it("applies a context per request above a chosen total, which sizing raises to fit", async () => {
+  it("caps the context per request at a chosen total: its chips stop there, a pill sets it, and a lower total lowers it", async () => {
     const { compatibility, router, user } = renderCatalog("/models/catalog?f=runs&runs=node%3Amac");
     await waitFor(() => expect(modelRows()).toEqual(["Alpha 7B"]));
 
     const menu = await openRunsOn(user);
     await user.click(within(menu).getByRole("menuitemradio", { name: "Custom" }));
-    const total = within(menu).getByRole("textbox", { name: "Total context" });
-    const perRequest = within(menu).getByRole("textbox", { name: "Context per request" });
-    await user.click(
-      within(within(menu).getByRole("group", { name: "Total context presets" })).getByRole(
-        "button",
-        { name: "64k" },
-      ),
-    );
+    const perRequestChips = () =>
+      within(within(menu).getByRole("group", { name: "Context per request presets" }));
+    const totalChips = () =>
+      within(within(menu).getByRole("group", { name: "Total context presets" }));
+
+    // A total that follows the other two caps nothing and offers no pill.
+    expect(perRequestChips().getByRole("button", { name: "256k" })).toBeInTheDocument();
+    expect(perRequestChips().queryByRole("button", { name: "Max" })).not.toBeInTheDocument();
+
+    await user.click(totalChips().getByRole("button", { name: "64k" }));
     await waitFor(() =>
       expect(currentLocation(router)).toBe(
         "/models/catalog?f=runs&runs=node%3Amac&req=32768&ctx=65536",
       ),
     );
-
     // The scenario's read lands before the next edit.
     await waitFor(() =>
       expect(compatibility).toHaveBeenLastCalledWith({
@@ -627,23 +628,43 @@ describe("ModelCatalogPage Runs on sized for", () => {
       await Promise.resolve();
     });
 
-    // A chip sets the value at once, so no smaller value typed on the way applies.
-    await user.click(
-      within(within(menu).getByRole("group", { name: "Context per request presets" })).getByRole(
-        "button",
-        { name: "256k" },
-      ),
-    );
-    await user.click(perRequest);
-    await user.click(total);
-
-    expect(within(menu).queryByRole("button", { name: /^Above total/ })).not.toBeInTheDocument();
-    expect(perRequest).not.toHaveAttribute("aria-invalid");
+    // The chips stop at the total, and the pill sets the context per request to exactly it.
+    expect(perRequestChips().queryByRole("button", { name: "128k" })).not.toBeInTheDocument();
+    expect(perRequestChips().queryByRole("button", { name: "256k" })).not.toBeInTheDocument();
+    await user.click(perRequestChips().getByRole("button", { name: "Max" }));
     await waitFor(() =>
       expect(currentLocation(router)).toBe(
-        "/models/catalog?f=runs&runs=node%3Amac&req=262144&ctx=65536",
+        "/models/catalog?f=runs&runs=node%3Amac&req=65536&ctx=65536",
       ),
     );
+    expect(perRequestChips().getByRole("button", { name: "Max" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(within(menu).getByRole("textbox", { name: "Context per request" })).toHaveValue("64k");
+
+    // A total set below the context per request lowers it.
+    await user.click(totalChips().getByRole("button", { name: "32k" }));
+    await waitFor(() =>
+      expect(currentLocation(router)).toBe(
+        "/models/catalog?f=runs&runs=node%3Amac&req=32768&ctx=32768",
+      ),
+    );
+    expect(within(menu).getByRole("textbox", { name: "Context per request" })).toHaveValue("32k");
+  });
+
+  it("caps the scenario of a location at its total, so the profiles still load", async () => {
+    const { compatibility } = renderCatalog(
+      "/models/catalog?f=runs&runs=node%3Amac&req=131072&ctx=65536",
+    );
+    await waitFor(() => expect(modelRows()).toEqual(["Alpha 7B"]));
+
+    await waitFor(() =>
+      expect(compatibility).toHaveBeenLastCalledWith({
+        scenario: { contextTokensPerRequest: 65536n, totalContextTokens: 65536n },
+      }),
+    );
+    expect(screen.queryByText(/Couldn't check which profiles/)).not.toBeInTheDocument();
   });
 
   it("flags a total that isn't a whole number once left, leaves the context per request, and doesn't apply it", async () => {

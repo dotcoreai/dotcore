@@ -243,7 +243,7 @@ describe("ModelDeployDialog Settings step", () => {
       expect(submittedValues(onSubmit)).toEqual([...defaults, ["total-context", 131072n]]);
     });
 
-    it("follows the context per request and parallel requests with the total until it is edited, raises it to fit, and relinks it", async () => {
+    it("follows the context per request and parallel requests with the total until it is edited, caps the context per request at it, and relinks it", async () => {
       const user = setupUser();
       const onSubmit = vi.fn();
       renderDialog({ initialProfileId: profileId, onSubmit });
@@ -274,28 +274,33 @@ describe("ModelDeployDialog Settings step", () => {
       await user.tab();
       expect(total).toHaveValue("32k");
 
-      // A context per request above it raises it to fit, and it stays the operator's.
+      // A context per request above it is lowered to it, and the total stays the operator's.
       await user.clear(perRequest);
       await user.type(perRequest, "48k");
       await user.tab();
-      expect(total).toHaveValue("48k");
+      expect(perRequest).toHaveValue("32k");
+      expect(total).toHaveValue("32k");
       expect(followToggle()).toHaveAttribute("aria-pressed", "false");
-      expect(
-        screen.getByRole("button", {
-          name: "Raised to fit: Raised to 48k so one request at the new context per request fits.",
-        }),
-      ).toBeVisible();
-      // Below it, nothing is raised.
+      // Below it, nothing is lowered; the pill sets it to exactly the total.
       await user.clear(perRequest);
       await user.type(perRequest, "16k");
       await user.tab();
-      expect(total).toHaveValue("48k");
+      expect(perRequest).toHaveValue("16k");
+      await user.click(screen.getByRole("button", { name: "Max" }));
+      expect(perRequest).toHaveValue("32k");
+      expect(total).toHaveValue("32k");
+      // A total set below it lowers it.
+      await user.clear(total);
+      await user.type(total, "16k");
+      await user.tab();
+      expect(total).toHaveValue("16k");
+      expect(perRequest).toHaveValue("16k");
 
       // The link makes it follow again.
       await user.click(followToggle());
       expect(total).toHaveValue("64k");
       expect(followToggle()).toHaveAttribute("aria-pressed", "true");
-      expect(screen.queryByRole("button", { name: /^Raised to fit/ })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Max" })).toBeNull();
 
       await deployFromSettings(user);
       await user.click(screen.getByRole("button", { name: "Deploy" }));
