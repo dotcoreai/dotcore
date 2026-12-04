@@ -48,9 +48,8 @@ fn the_advanced_path_asks_every_step_and_deploys_what_was_reviewed() {
         form(&[("Deployment name", "Team chat")]),
     ]);
 
-    let (deployment, name) = deploy(&site, &mut terminal, WizardDefaults::default());
+    let deployment = deploy(&site, &mut terminal, WizardDefaults::default());
 
-    assert_eq!(name, "Team chat");
     assert_eq!(deployment.application_deployment_id, "app-1");
     assert_eq!(
         forms(&terminal),
@@ -167,9 +166,8 @@ fn an_app_with_only_advanced_settings_on_one_machine_asks_settings_then_deploy()
     let site = FakeSite::new(vec![notebook()], one_target());
     let mut terminal = ScriptedTerminal::interactive([form(&[]), form(&[])]);
 
-    let (_, name) = deploy(&site, &mut terminal, WizardDefaults::default());
+    deploy(&site, &mut terminal, WizardDefaults::default());
 
-    assert_eq!(name, "Notebook");
     assert_eq!(
         forms(&terminal),
         [
@@ -432,7 +430,7 @@ fn deploy(
     site: &FakeSite,
     terminal: &mut ScriptedTerminal,
     mut defaults: WizardDefaults,
-) -> (ApplicationDeployment, String) {
+) -> ApplicationDeployment {
     if defaults.application.is_none() {
         defaults.application = Some(site.applications[0].application_id.clone());
     }

@@ -6,6 +6,8 @@
 //! anything. Applications have no preview: ranges, choices and which parameters are switched on are
 //! the server's to check when the deployment is created, and the dry run says so.
 
+use std::io::{self, Write};
+
 use clap::Args;
 use dotcore_catalog::{
     parameter_groups::{enabled_parameters, enabler},
@@ -92,7 +94,7 @@ pub(crate) async fn application_deploy(
 ) -> anyhow::Result<()> {
     if guided(&arguments, format, controlling_terminal_condition())? {
         let manager = arguments.manager.connect().await?;
-        let (deployment, name) = wizard::run(
+        let deployment = wizard::run(
             &manager,
             open_terminal().as_mut(),
             WizardDefaults {
@@ -105,7 +107,16 @@ pub(crate) async fn application_deploy(
             },
         )
         .await?;
-        return report_deployed(&manager, deployment, &name, format).await;
+        // Separates the wizard's answers from the wait that follows.
+        let _ = writeln!(io::stderr().lock());
+        return wait_for(
+            &manager,
+            &mut LazyTerminal::new(),
+            deployment,
+            arguments.timeout.as_ref(),
+            format,
+        )
+        .await;
     }
 
     let Some(application) = arguments.application.as_deref() else {

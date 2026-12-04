@@ -2,7 +2,10 @@
 //! catalog listing, the exact create request a deploy from flags sends, the dry run, the server's
 //! rejections, and following a deployment until it is ready or fails.
 
-use std::process::{Child, Command, Output, Stdio};
+use std::{
+    process::{Child, Command, Output, Stdio},
+    thread,
+};
 
 use dotcore::testing::{TEST_TIMING_ENVIRONMENT, Timing};
 use dotcore_proto::dotcore::{
@@ -309,6 +312,15 @@ fn deploy_shows_the_reason_the_server_rejects_the_deployment() {
 #[test]
 fn deploy_on_a_line_terminal_asks_each_step_and_creates_what_was_reviewed() {
     let manager = FakeManager::start(app_site());
+    let watch = manager.script_watch();
+    let driver = thread::spawn(move || {
+        watch.wait_subscribed();
+        watch.push_applications(vec![created(ApplicationLifecycleState::Starting)]);
+        let mut ready = created(ApplicationLifecycleState::Ready);
+        ready.state.as_mut().expect("state").readiness_state =
+            ApplicationReadinessState::Ready as i32;
+        watch.push_applications(vec![ready]);
+    });
 
     let Some(run) = run_in_pty(
         terminal_command(&manager, &["deploy", "webui"]),
@@ -335,8 +347,12 @@ fn deploy_on_a_line_terminal_asks_each_step_and_creates_what_was_reviewed() {
     };
 
     assert_eq!(run.code(), Some(0), "screen:\n{}", run.session());
-    assert_eq!(run.stdout(), "OK Deploying Open WebUI (app-created-1)\n");
-    assert_eq!(run.stderr(), "");
+    driver.join().expect("watch driver");
+    assert_eq!(run.stdout(), "OK Open WebUI is ready\n");
+    assert_eq!(
+        run.stderr(),
+        "\nWaiting for Open WebUI (app-created-1) on gb10-host\nStarting\nReady\n"
+    );
     for expected in [
         "OK Inference route: qwen",
         "OK Settings: defaults",
@@ -393,7 +409,7 @@ fn wait_follows_the_start_steps_and_names_the_endpoint_once_ready() {
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(
         text(&output.stderr),
-        "Waiting for Chat (chat-1) on gb10-host\nPreparing image\nWaiting for endpoint\nRunning\n"
+        "Waiting for Chat (chat-1) on gb10-host\nPreparing image\nWaiting for endpoint\nRunning\nReady\n"
     );
     assert_eq!(
         text(&output.stdout),
@@ -608,6 +624,15 @@ fn chat(lifecycle: ApplicationLifecycleState) -> ApplicationDeployment {
         lifecycle,
         ApplicationDeploymentDesiredState::Present,
     )
+}
+
+/// The deployment the guided flow creates (`app-created-1`) in `lifecycle`.
+fn created(lifecycle: ApplicationLifecycleState) -> ApplicationDeployment {
+    ApplicationDeployment {
+        application_deployment_id: "app-created-1".to_owned(),
+        application_deployment_name: "Open WebUI".to_owned(),
+        ..chat(lifecycle)
+    }
 }
 
 /// `Chat` starting with every step, on the step at `current`.

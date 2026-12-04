@@ -461,6 +461,12 @@ fn deploy_on_a_line_terminal_asks_each_field_and_creates_what_was_reviewed() {
         ..Model::default()
     });
     let manager = FakeManager::start(state);
+    let watch = manager.script_watch();
+    let driver = thread::spawn(move || {
+        watch.wait_subscribed();
+        watch.push_models(vec![created_starting()]);
+        watch.push_models(vec![created_ready()]);
+    });
 
     let Some(run) = run_in_pty(
         terminal_command(&manager, &["deploy"]),
@@ -494,8 +500,12 @@ fn deploy_on_a_line_terminal_asks_each_field_and_creates_what_was_reviewed() {
     };
 
     assert_eq!(run.code(), Some(0), "screen:\n{}", run.session());
-    assert_eq!(run.stdout(), "OK Deploying Qwen 3.8 27B (created-1)\n");
-    assert_eq!(run.stderr(), "");
+    driver.join().expect("watch driver");
+    assert_eq!(run.stdout(), "OK Qwen 3.8 27B is ready (4m12s)\n");
+    assert_eq!(
+        run.stderr(),
+        "\nWaiting for Qwen 3.8 27B (created-1) on gb10-host\nLoading model\n"
+    );
     let session = run.session();
     let model = session
         .lines()
@@ -566,6 +576,12 @@ fn deploy_on_a_line_terminal_asks_each_field_and_creates_what_was_reviewed() {
 #[test]
 fn deploy_on_a_rich_terminal_shows_forms_and_leaves_one_line_per_step() {
     let manager = FakeManager::start(deploy_site());
+    let watch = manager.script_watch();
+    let driver = thread::spawn(move || {
+        watch.wait_subscribed();
+        watch.push_models(vec![created_starting()]);
+        watch.push_models(vec![created_ready()]);
+    });
 
     let Some(run) = run_in_pty(
         rich_terminal_command(&manager, &["deploy", "qwen"]),
@@ -580,11 +596,14 @@ fn deploy_on_a_rich_terminal_shows_forms_and_leaves_one_line_per_step() {
             Step::Send(b"\x1b[B\x7f2\r"),
             Step::Wait("[ Deploy ]"),
             Step::Send(b"\r"),
+            Step::Wait("is ready"),
         ])
-        .with_stdout_on_terminal(),
+        .with_stdout_on_terminal()
+        .with_stderr_on_terminal(),
     ) else {
         return;
     };
+    driver.join().expect("watch driver");
 
     assert_eq!(run.code(), Some(0), "screen:\n{}", run.session());
     let session = run.session();
@@ -594,22 +613,75 @@ fn deploy_on_a_rich_terminal_shows_forms_and_leaves_one_line_per_step() {
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>();
     assert_eq!(
-        lines[lines.len() - 6..],
+        lines[lines.len() - 12..],
         [
             "OK Model & machine: Qwen 3.8 27B · balanced on gb10-host Simulated models",
             "OK Capabilities: KV cache Precision q8_0",
             "OK Context: 131072 total · 2 parallel · 32768 per request",
             "OK Review & deploy: Qwen 3.8 27B · route qwen-3.8-27b",
             "OK Memory on gb10-host Simulated models: fit unknown",
-            "OK Deploying Qwen 3.8 27B (created-1)",
+            "Waiting for Qwen 3.8 27B (created-1) on gb10-host",
+            "  OK Checking artifacts",
+            "  OK Downloading artifacts",
+            "  OK Preparing engine",
+            "  OK Starting",
+            "  OK Loading model",
+            "OK Qwen 3.8 27B is ready (4m12s)",
         ],
         "{session}"
+    );
+    let screen = session.lines().map(str::trim_end).collect::<Vec<_>>();
+    let title = screen
+        .iter()
+        .position(|line| *line == "Waiting for Qwen 3.8 27B (created-1) on gb10-host")
+        .expect("the wait title");
+    assert_eq!(
+        screen[title - 1],
+        "",
+        "a blank line separates the answers from the wait:\n{session}"
     );
     assert!(
         !session.contains("this deployment"),
         "no memory block is left behind:\n{session}"
     );
     assert_eq!(manager.state().catalog.create_requests.len(), 1);
+}
+
+#[test]
+fn ctrl_c_while_the_wizard_waits_exits_130_and_leaves_the_deployment_created() {
+    let manager = FakeManager::start(deploy_site());
+    let watch = manager.script_watch();
+    let driver = thread::spawn(move || {
+        watch.wait_subscribed();
+        watch.push_models(vec![created_starting()]);
+        // The stream stays open until the test ends.
+        watch
+    });
+
+    let Some(run) = run_in_pty(
+        rich_terminal_command(&manager, &["deploy", "qwen"]),
+        Session::new([
+            Step::Wait("Profile"),
+            Step::Send(b"\r"),
+            Step::Wait("KV cache Precision"),
+            Step::Send(b"\r"),
+            Step::Wait("Parallel requests"),
+            Step::Send(b"\r"),
+            Step::Wait("[ Deploy ]"),
+            Step::Send(b"\r"),
+            Step::Wait("Loading model"),
+            Step::Send(b"\x03"),
+        ])
+        .with_stderr_on_terminal(),
+    ) else {
+        return;
+    };
+    let watch = driver.join().expect("watch driver");
+
+    assert_eq!(run.code(), Some(130), "screen:\n{}", run.session());
+    assert_eq!(run.stdout(), "");
+    assert_eq!(manager.state().catalog.create_requests.len(), 1);
+    drop(watch);
 }
 
 #[test]
@@ -1545,6 +1617,23 @@ fn ready() -> ModelDeployment {
         nanos: 0,
     });
     deployment
+}
+
+/// The deployment the guided flows create (`created-1`), starting on its last step.
+fn created_starting() -> ModelDeployment {
+    let mut deployment = starting(ModelDeploymentStatus::Loading, 4, None);
+    deployment.model_deployment_id = "created-1".to_owned();
+    deployment.model_deployment_name = "Qwen 3.8 27B".to_owned();
+    deployment
+}
+
+/// The created deployment ready 4 minutes 12 seconds after it started.
+fn created_ready() -> ModelDeployment {
+    ModelDeployment {
+        model_deployment_id: "created-1".to_owned(),
+        model_deployment_name: "Qwen 3.8 27B".to_owned(),
+        ..ready()
+    }
 }
 
 fn bytes(completed: u64, total: u64, percent: u32) -> ModelDeploymentProgress {

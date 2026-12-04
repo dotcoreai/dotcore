@@ -9,6 +9,8 @@
 //! can set with its value and what it accepts, and any reason a launch would reject the values.
 //! Only an invalid override or a launch rejection fails it.
 
+use std::io::{self, Write};
+
 use clap::Args;
 use dotcore_proto::dotcore::{
     catalog::v1::ParameterValues,
@@ -117,8 +119,16 @@ pub(crate) async fn model_deploy(
             },
         )
         .await?;
-        let name = deployed.payload.name.clone().unwrap_or_default();
-        return report_deployed(&manager, deployed.deployment, &name, format).await;
+        // Separates the wizard's answers from the wait that follows.
+        let _ = writeln!(io::stderr().lock());
+        return wait_for(
+            &manager,
+            &mut LazyTerminal::new(),
+            deployed,
+            arguments.timeout.as_ref(),
+            format,
+        )
+        .await;
     }
 
     let manager = arguments.manager.connect().await?;
