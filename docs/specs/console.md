@@ -121,8 +121,9 @@ flowchart LR
 - Explain the impact of actions, confirm destructive ones, and show actionable failures
   ([README](README.md#principles)).
 - Show how well the catalog sizes each model profile, as the server answers it: a badge on weak or
-  carried-over profiles, a per-model roll-up, a Sizing filter with a sized-only preset, and where
-  each engine release stands.
+  carried-over profiles, a per-model roll-up and a Sizing filter with a sized-only preset.
+- Show where each engine release stands on a maintainer page under Models. A per-browser developer
+  preference shows the page and its menu entry; it is off by default.
 
 #### Boundaries
 

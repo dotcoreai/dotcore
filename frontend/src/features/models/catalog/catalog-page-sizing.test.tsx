@@ -99,18 +99,10 @@ describe("Catalog sizing status", () => {
     ).toEqual(["Alpha 7B", "Alpha 7B · Fast", "Alpha 7B · Quality", "Alpha 7B · Sized"]);
   });
 
-  it("shows where each engine release stands under the table", async () => {
+  it("does not show the engine release standing", async () => {
     await renderCatalog();
 
-    const standing = screen.getByRole("region", { name: "Engine releases" });
-    const rows = within(standing)
-      .getAllByRole("row")
-      .map((row) => [...row.querySelectorAll("th, td")].map((cell) => cell.textContent));
-
-    expect(rows).toEqual([
-      ["Release", "Role", "Models", "Sized", "Carried over", "Not sized", "Pinned"],
-      ["llama-1", "Default", "1", "2", "0", "1", "0"],
-      ["vllm-1", "Default", "2", "0", "1", "1", "0"],
-    ]);
+    expect(screen.queryByRole("region", { name: "Engine releases" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Engine releases")).not.toBeInTheDocument();
   });
 });

@@ -33,6 +33,34 @@ describe("Preferences developer section", () => {
     expect(screen.getByRole("spinbutton", { name: "Maximum delay (ms)" })).toHaveValue(0);
   });
 
+  it("starts with the maintainer view off and persists a toggle without touching latency", async () => {
+    const user = setupUser();
+    renderPage();
+    const maintainerSwitch = screen.getByRole("switch", { name: "Show maintainer view" });
+
+    expect(maintainerSwitch).toHaveAttribute("aria-checked", "false");
+    expect(readDeveloperSettings()).toEqual({
+      latencyEnabled: false,
+      latencyMinMs: 0,
+      latencyMaxMs: 0,
+      maintainerViewEnabled: false,
+    });
+
+    await user.click(maintainerSwitch);
+
+    expect(maintainerSwitch).toHaveAttribute("aria-checked", "true");
+    expect(readDeveloperSettings()).toEqual({
+      latencyEnabled: false,
+      latencyMinMs: 0,
+      latencyMaxMs: 0,
+      maintainerViewEnabled: true,
+    });
+
+    await user.click(maintainerSwitch);
+
+    expect(readDeveloperSettings().maintainerViewEnabled).toBe(false);
+  });
+
   it("enables with a suggested range and persists it", async () => {
     const user = setupUser();
     renderPage();
@@ -43,6 +71,7 @@ describe("Preferences developer section", () => {
       latencyEnabled: true,
       latencyMinMs: 500,
       latencyMaxMs: 2_000,
+      maintainerViewEnabled: false,
     });
     expect(screen.getByRole("spinbutton", { name: "Minimum delay (ms)" })).toHaveValue(500);
     expect(screen.getByRole("spinbutton", { name: "Maximum delay (ms)" })).toHaveValue(2_000);
@@ -53,6 +82,7 @@ describe("Preferences developer section", () => {
       latencyEnabled: false,
       latencyMinMs: 500,
       latencyMaxMs: 2_000,
+      maintainerViewEnabled: false,
     });
   });
 
@@ -62,6 +92,7 @@ describe("Preferences developer section", () => {
       latencyEnabled: true,
       latencyMinMs: 100,
       latencyMaxMs: 200,
+      maintainerViewEnabled: false,
     });
     const { unmount } = renderPage();
 
@@ -75,6 +106,7 @@ describe("Preferences developer section", () => {
       latencyEnabled: true,
       latencyMinMs: 100,
       latencyMaxMs: 3_000,
+      maintainerViewEnabled: false,
     });
 
     unmount();
@@ -88,6 +120,7 @@ describe("Preferences developer section", () => {
       latencyEnabled: true,
       latencyMinMs: 100,
       latencyMaxMs: 200,
+      maintainerViewEnabled: false,
     });
     renderPage();
 
@@ -103,6 +136,7 @@ describe("Preferences developer section", () => {
       latencyEnabled: true,
       latencyMinMs: 100,
       latencyMaxMs: 200,
+      maintainerViewEnabled: false,
     });
 
     const maximum = screen.getByRole("spinbutton", { name: "Maximum delay (ms)" });
@@ -114,6 +148,7 @@ describe("Preferences developer section", () => {
       latencyEnabled: true,
       latencyMinMs: 900,
       latencyMaxMs: 1_000,
+      maintainerViewEnabled: false,
     });
   });
 
@@ -122,6 +157,7 @@ describe("Preferences developer section", () => {
       latencyEnabled: true,
       latencyMinMs: 0,
       latencyMaxMs: 500,
+      maintainerViewEnabled: false,
     });
     renderPage();
 

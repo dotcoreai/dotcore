@@ -11,7 +11,7 @@ import {
 import type { EngineReleaseRole, EngineStandingRow } from "./engine-standing";
 
 /**
- * The engines' standing on the catalog page: each live engine release with its role in its line
+ * The engines' standing on the Maintainer page: each live engine release with its role in its line
  * and how many catalog profiles run it, by how well the catalog sizes them.
  */
 export function EngineStandingTable({ rows }: { rows: readonly EngineStandingRow[] }) {

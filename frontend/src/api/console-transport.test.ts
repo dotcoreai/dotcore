@@ -4,7 +4,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createLatencyInterceptor } from "@/api/console-transport";
 import type { DeveloperSettings } from "@/lib/console-preferences";
 
-const enabled: DeveloperSettings = { latencyEnabled: true, latencyMinMs: 200, latencyMaxMs: 1_000 };
+const enabled: DeveloperSettings = {
+  latencyEnabled: true,
+  latencyMinMs: 200,
+  latencyMaxMs: 1_000,
+  maintainerViewEnabled: false,
+};
 
 function invoke(
   interceptor: ReturnType<typeof createLatencyInterceptor>,
@@ -60,7 +65,12 @@ describe("latency interceptor", () => {
     );
     const interceptor = createLatencyInterceptor({
       random: () => 0.7,
-      readSettings: () => ({ latencyEnabled: true, latencyMinMs: 350, latencyMaxMs: 350 }),
+      readSettings: () => ({
+        latencyEnabled: true,
+        latencyMinMs: 350,
+        latencyMaxMs: 350,
+        maintainerViewEnabled: false,
+      }),
       sleep,
     });
 
@@ -97,7 +107,12 @@ describe("latency interceptor", () => {
     await invoke(interceptor, () => Promise.resolve("first"));
     settings = { ...enabled, latencyEnabled: false };
     await invoke(interceptor, () => Promise.resolve("second"));
-    settings = { latencyEnabled: true, latencyMinMs: 5, latencyMaxMs: 5 };
+    settings = {
+      latencyEnabled: true,
+      latencyMinMs: 5,
+      latencyMaxMs: 5,
+      maintainerViewEnabled: false,
+    };
     await invoke(interceptor, () => Promise.resolve("third"));
 
     expect(sleep.mock.calls.map(([delay]) => delay)).toEqual([200, 5]);

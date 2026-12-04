@@ -11,6 +11,7 @@ import { RoutesPage } from "@/features/inference-routes/routes-page";
 import { MachinesPage } from "@/features/machines/machines-page";
 import { ModelCatalogPage } from "@/features/models/catalog/model-catalog-page";
 import { ModelsPage } from "@/features/models/deployed/models-page";
+import { MaintainerPage } from "@/features/models/maintainer/maintainer-page";
 import { OverviewPage } from "@/features/overview/overview-page";
 import { PreferencesPage } from "@/features/preferences/preferences-page";
 import { SchedulingPage } from "@/features/scheduling/scheduling-page";
@@ -46,6 +47,10 @@ export const routes = [
           {
             path: "catalog",
             element: createElement(ModelCatalogPage),
+          },
+          {
+            path: "maintainer",
+            element: createElement(MaintainerPage),
           },
         ],
       },

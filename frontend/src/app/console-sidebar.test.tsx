@@ -4,6 +4,7 @@ import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ConsoleLayout } from "@/app/console-layout";
+import { DEFAULT_DEVELOPER_SETTINGS, writeDeveloperSettings } from "@/lib/console-preferences";
 import { productionTiming, setTiming } from "@/lib/timing";
 import { usePanelPendingNavigation } from "@/panels/panel-navigation-pending";
 import { FakeConsoleSettings } from "@/test/fake-console-settings";
@@ -47,6 +48,10 @@ function renderNavigation(initialEntry = "/models", pending = false) {
           {
             path: "/models/catalog",
             element: <NavigationPage title="Catalog page" pending={pending} />,
+          },
+          {
+            path: "/models/maintainer",
+            element: <NavigationPage title="Maintainer page" pending={pending} />,
           },
           {
             path: "/routes",
@@ -140,6 +145,36 @@ describe("ConsoleSidebar primary destinations", () => {
       "/models/scheduling",
       "/routes",
     ]);
+  });
+
+  it("adds the Maintainer link after Scheduling only while the maintainer view is on", async () => {
+    setViewportWidth(1280);
+    const modelsLinks = () =>
+      within(
+        screen.getByRole("button", { name: "Models" }).closest('[data-slot="sidebar-menu-item"]')!,
+      )
+        .getAllByRole("link")
+        .map((link) => [link.textContent, link.getAttribute("href")]);
+
+    writeDeveloperSettings(window.localStorage, {
+      ...DEFAULT_DEVELOPER_SETTINGS,
+      maintainerViewEnabled: true,
+    });
+    renderNavigation();
+    await screen.findByRole("link", { name: "Get started" });
+
+    expect(modelsLinks()).toEqual([
+      ["Models", "/models"],
+      ["Catalog", "/models/catalog"],
+      ["Scheduling", "/models/scheduling"],
+      ["Maintainer", "/models/maintainer"],
+    ]);
+
+    act(() => {
+      writeDeveloperSettings(window.localStorage, DEFAULT_DEVELOPER_SETTINGS);
+    });
+
+    expect(modelsLinks().map(([label]) => label)).toEqual(["Models", "Catalog", "Scheduling"]);
   });
 
   it("groups the Apps and Catalog links under Apps, open on the Apps pages", () => {

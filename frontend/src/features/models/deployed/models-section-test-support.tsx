@@ -17,6 +17,7 @@ import {
 } from "@/features/memory/node-memory-test-support";
 import { idleMetricsClient } from "@/features/metrics/metric-test-support";
 import { ModelCatalogPage } from "@/features/models/catalog/model-catalog-page";
+import { MaintainerPage } from "@/features/models/maintainer/maintainer-page";
 import { ModelsPollingProvider } from "@/features/models/polling/models-polling-provider";
 import { type NodeMemory, NodeMemoryState } from "@/gen/dotcore/capacity/v1/memory_pb";
 import {
@@ -80,7 +81,7 @@ import { renderWithClients } from "@/test/render-with-clients";
 import { ModelsPage } from "./models-page";
 
 /**
- * Renders the Models page, the Catalog page and, when given, the overview under one shared models
+ * Renders the Models, Catalog and Maintainer pages and, when given, the overview under one shared models
  * polling instance, as the console layout holds it, with fake clients answering from the given
  * catalog and deployments.
  */
@@ -225,6 +226,10 @@ export function renderModelsSection({
               {
                 path: "catalog",
                 element: <ModelCatalogPage />,
+              },
+              {
+                path: "maintainer",
+                element: <MaintainerPage />,
               },
             ],
           },

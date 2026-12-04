@@ -9,6 +9,7 @@ export {
   MessageSquare as ChatSectionIcon,
   Compass as GetStartedSectionIcon,
   Server as MachinesSectionIcon,
+  Wrench as MaintainerSectionIcon,
   Boxes as ModelsSectionIcon,
   LayoutDashboard as OverviewSectionIcon,
   SlidersHorizontal as PreferencesSectionIcon,
