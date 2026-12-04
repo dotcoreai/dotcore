@@ -131,6 +131,8 @@ pub(super) async fn run(
 // - Performance & memory lists its fields flat, without the engine's parameter groups.
 // - The command is previewed when its step opens and when it finishes, not while typing.
 // - Custom arguments are one line, a pasted command line, not a multi-line box.
+// - A context per request above the set total is lowered to it after the estimate rejects it; there
+//   is no Max chip or capped slider.
 /// One step of the wizard. Advanced steps go between the context and the review.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Step {

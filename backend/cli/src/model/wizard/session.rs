@@ -91,13 +91,13 @@ impl<'a> DraftSession<'a> {
     }
 
     /// Shows the kept estimate of the values as they stand, or asks the worker for what it still
-    /// needs. A set total one request can't fit in is raised, then estimated again.
+    /// needs. A context per request above a set total is lowered to it, then estimated again.
     fn settle(&mut self) {
         loop {
             match self.draft.settle() {
                 Ok(Settled::Shown) => {
                     self.wanted = None;
-                    if !self.draft.raise_total() {
+                    if !self.draft.cap_per_request() {
                         return;
                     }
                 }

@@ -791,7 +791,7 @@ async fn a_total_follows_below_the_cap_unlinks_when_set_and_follows_again_when_c
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_context_per_request_above_a_set_total_raises_the_total_to_fit() {
+async fn a_context_per_request_above_a_set_total_is_lowered_to_it() {
     let mut site = FakeSite::one_machine();
     site.answer = context_rule;
     let mut terminal = ScriptedTerminal::interactive([
@@ -806,12 +806,21 @@ async fn a_context_per_request_above_a_set_total_raises_the_total_to_fit() {
         .await
         .expect("deployed");
 
-    assert_eq!(
-        fields(form(&terminal, 3))[0],
-        "Total context = 65536[98304] (raised to fit · overcommitted · up to 98304 · the largest \
-         that fits · empty follows) What total context does."
+    let form_fields = fields(form(&terminal, 3));
+    assert!(
+        form_fields[0].starts_with("Total context = 40000["),
+        "the total stays the operator's: {}",
+        form_fields[0]
     );
-    assert_eq!(created_total(&site.requests().creates), Some(65_536));
+    assert!(
+        form_fields[2].starts_with("Context per request = 40000[")
+            && form_fields[2].contains("lowered to the total context"),
+        "the context per request is lowered to the total: {}",
+        form_fields[2]
+    );
+    let requests = site.requests();
+    assert_eq!(created_total(&requests.creates), Some(40_000));
+    assert_eq!(created_per_request(&requests.creates), Some(40_000));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1127,15 +1136,25 @@ fn engine_value(request: &EstimateLocalModelResourcesRequest, id: &str) -> Optio
     unsigned(request.configuration.as_ref()?, id)
 }
 
+/// The context per request the one created deployment sets, if any.
+fn created_per_request(creates: &[CreateModelDeploymentRequest]) -> Option<u64> {
+    created_value(creates, "context-per-request")
+}
+
 /// The total context the one created deployment sets, if any.
 fn created_total(creates: &[CreateModelDeploymentRequest]) -> Option<u64> {
+    created_value(creates, "total-context")
+}
+
+/// One engine parameter the one created deployment sets, if any.
+fn created_value(creates: &[CreateModelDeploymentRequest], id: &str) -> Option<u64> {
     let [create] = creates else {
         panic!("one deployment created, not {}", creates.len());
     };
     let Some(create_model_deployment_request::Source::Local(local)) = &create.source else {
         panic!("a local deployment");
     };
-    unsigned(local.configuration.as_ref()?, "total-context")
+    unsigned(local.configuration.as_ref()?, id)
 }
 
 fn unsigned(configuration: &LocalModelDeploymentConfiguration, id: &str) -> Option<u64> {
