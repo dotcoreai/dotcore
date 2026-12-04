@@ -3,6 +3,7 @@ import { profileConfiguration } from "@/domain/profile-configuration";
 import type { EngineRelease } from "@/gen/dotcore/catalog/v1/engine_release_pb";
 import type { Model, ModelOptionValues, ModelProfile } from "@/gen/dotcore/catalog/v1/model_pb";
 import type { ParameterDefinition, ParameterValues } from "@/gen/dotcore/catalog/v1/parameter_pb";
+import type { DeploymentMemoryMode } from "@/gen/dotcore/model/v1/deployment_pb";
 import { formatQuantity } from "@/lib/format";
 
 import {
@@ -18,6 +19,8 @@ import {
 export interface LocalDeploymentConfigurationValues {
   customArgumentTokens: string[];
   engineParameterValues: ParameterValues;
+  /** How the deployment's memory is decided; absent leaves the pick to the server. */
+  memoryMode?: DeploymentMemoryMode;
   modelArtifactBindingId: string;
   /** Sparse option values layered over the profile's option defaults. */
   optionOverrides: ModelOptionValues[];

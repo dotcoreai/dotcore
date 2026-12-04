@@ -6,11 +6,15 @@ import {
   previewMemory,
 } from "@/features/models/deploy/memory/model-deploy-memory";
 import type { ProfileCompatibility } from "@/features/models/profiles/profile-compatibility";
-import { localDeploymentConfiguration } from "@/features/models/runtime/local-deployment-configuration";
+import {
+  CONTEXT_PER_REQUEST_PARAMETER_ID,
+  TOTAL_CONTEXT_PARAMETER_ID,
+} from "@/features/models/runtime/engine-parameter-values";
+import type { LocalDeploymentConfigurationValues } from "@/features/models/runtime/local-deployment-configuration";
+import { deploymentMemoryMode, type MemoryModeKind } from "@/features/models/runtime/memory-mode";
 import type { ApplicationDeployment } from "@/gen/dotcore/application/v1/deployment_pb";
-import { type EngineRelease } from "@/gen/dotcore/catalog/v1/engine_release_pb";
 import type { Model, ModelOptionValues, ModelProfile } from "@/gen/dotcore/catalog/v1/model_pb";
-import type { ParameterDefinition, ParameterValues } from "@/gen/dotcore/catalog/v1/parameter_pb";
+import type { ParameterValues } from "@/gen/dotcore/catalog/v1/parameter_pb";
 import type { ExactPlacement } from "@/gen/dotcore/deployment/v1/placement_pb";
 import type { ModelDeployment } from "@/gen/dotcore/model/v1/deployment_pb";
 import { LocalModelDeploymentAdvisory } from "@/gen/dotcore/model/v1/service_pb";
@@ -21,6 +25,7 @@ import type { FieldMessage } from "@/lib/field-message";
 import { formatBytes } from "@/lib/format";
 
 import {
+  estimateFor,
   type LocalResourceEstimateValues,
   type ResourceEstimateLoader,
   useResourceEstimate,
@@ -28,20 +33,17 @@ import {
 
 /**
  * The deploy dialog's memory picture of the launch: the resource estimate of the configuration on
- * the selected target, the memory strip's prediction built on it, and a background deployment
- * preview that names the target's memory architecture, advisories and selected engine release.
+ * the selected target, the memory strip's prediction built on it, what full GPU claims there, and a
+ * background deployment preview that names the target's memory architecture, advisories and
+ * selected engine release.
  */
 export function useModelDeployMemoryPreview({
   applications,
   compatibilityRead,
   customArgumentTokens,
-  declaredValues,
   deployments,
-  derivedParameterIds,
-  engineParameterInputs,
-  engineRelease,
-  exposedParameters,
   launchValuesPending,
+  memoryMode,
   model,
   name,
   onEstimate,
@@ -53,35 +55,45 @@ export function useModelDeployMemoryPreview({
   selectedExecutionTarget,
   targetsLoading,
   targetsLoadingPresentation,
+  totalFollows,
   values,
 }: ModelDeployMemoryPreviewOptions) {
   const placementNodeId = placement?.siteNodeId;
   const placementTargetId = placement?.executionTargetId;
 
-  const estimateConfiguration = profile
-    ? localDeploymentConfiguration(profile, engineRelease, {
-        customArgumentTokens,
-        declaredValues,
-        derivedParameterIds,
-        inputs: engineParameterInputs,
-        optionOverrides,
-      })
-    : undefined;
+  // Until the server names the mode, a total that only follows the context per request isn't the
+  // operator's, so the estimate leaves it out and the server picks the mode it would without it.
+  const totalOnlyFollows =
+    totalFollows &&
+    values?.values.some(({ parameterId }) => parameterId === CONTEXT_PER_REQUEST_PARAMETER_ID);
+  const estimateValues =
+    values && memoryMode === undefined && totalOnlyFollows
+      ? {
+          ...values,
+          values: values.values.filter((value) => value.parameterId !== TOTAL_CONTEXT_PARAMETER_ID),
+        }
+      : values;
+  const estimateConfiguration: LocalDeploymentConfigurationValues | undefined =
+    profile && estimateValues
+      ? {
+          customArgumentTokens,
+          engineParameterValues: estimateValues,
+          memoryMode: memoryMode && deploymentMemoryMode(memoryMode),
+          // Left unset, so resolution takes the profile's weights.
+          modelArtifactBindingId: "",
+          optionOverrides: optionOverrides ?? [],
+        }
+      : undefined;
   const estimateKey =
     // The selected target decides the estimate of a profile supporting several hardware classes,
     // so the estimate waits for the targets instead of asking twice.
-    profile && values && optionOverrides && !targetsLoading && !launchValuesPending
+    profile && estimateValues && optionOverrides && !targetsLoading && !launchValuesPending
       ? [
           profileId,
-          exposedParameters
-            .map(
-              (parameter) =>
-                `${parameter.parameterId}=${engineParameterInputs.get(parameter.parameterId) ?? ""}`,
-            )
-            .join("|"),
-          declaredValues?.values
+          estimateValues.values
             .map((value) => `${value.parameterId}=${String(value.value.value)}`)
-            .join("|") ?? "",
+            .join("|"),
+          memoryMode ?? "",
           JSON.stringify(customArgumentTokens),
           optionOverrides
             .map(
@@ -138,8 +150,13 @@ export function useModelDeployMemoryPreview({
         targetsLoading: targetsLoadingPresentation,
       })
     : undefined;
-  // One preview runs per distinct configuration and target.
-  const previewKey = estimateKey && placement ? estimateKey : undefined;
+  // One preview runs per distinct configuration and target. It reads the launch in the mode it
+  // deploys in, so it waits while the estimate is about to name that mode.
+  const modeComing =
+    memoryMode === undefined &&
+    !estimate.error &&
+    (estimate.pending || estimate.memoryModes?.defaultMode !== undefined);
+  const previewKey = estimateKey && placement && !modeComing ? estimateKey : undefined;
   const previewRead = useKeyedRead<MemoryPreviewResult>(
     previewKey && onPreviewMemory && estimateConfiguration && placement
       ? {
@@ -173,6 +190,18 @@ export function useModelDeployMemoryPreview({
     ),
   );
   const capacity = predictedMemory && memoryCapacityMessage(predictedMemory);
+  const claimBytes =
+    memoryMode === "fullGpu"
+      ? estimateFor(estimate, profileId, placement)?.memoryModes?.fullGpuClaimBytes
+      : undefined;
+  const claim: FieldMessage | undefined =
+    claimBytes !== undefined && predictedMemory?.targetName
+      ? {
+          tag: "Claims free memory",
+          text: `Full GPU claims ${formatBytes(claimBytes)} on ${predictedMemory.targetName}, all the memory free there less headroom, and holds it while the deployment runs.`,
+          tone: "note",
+        }
+      : undefined;
   const memoryWarnings: FieldMessage[] = [
     ...(capacity ? [capacity] : []),
     ...(poolBelowDeviceMinimum && memoryPreview
@@ -195,6 +224,8 @@ export function useModelDeployMemoryPreview({
       : []),
   ];
   return {
+    /** What full GPU claims on the target, for the memory strip; absent in by context. */
+    claim,
     estimate,
     memoryPreview,
     /** The launch's memory warnings tied to no field, for the memory strip and the review step. */
@@ -208,14 +239,10 @@ export interface ModelDeployMemoryPreviewOptions {
   /** The dialog's latest compatibility read; each new one refreshes the estimate. */
   compatibilityRead?: ProfileCompatibility;
   customArgumentTokens: string[];
-  declaredValues?: ParameterValues;
   deployments?: readonly ModelDeployment[];
-  /** Parameters catalog sizing derives for the profile, which an empty input leaves to it. */
-  derivedParameterIds: ReadonlySet<string>;
-  engineParameterInputs: ReadonlyMap<string, string>;
-  engineRelease?: EngineRelease;
-  exposedParameters: readonly ParameterDefinition[];
   launchValuesPending: boolean;
+  /** The launch's memory mode; undefined leaves the pick to the server. */
+  memoryMode?: MemoryModeKind;
   model: Model;
   name: string;
   onEstimate?: ResourceEstimateLoader;
@@ -227,6 +254,9 @@ export interface ModelDeployMemoryPreviewOptions {
   selectedExecutionTarget?: ConfiguredExecutionTarget;
   targetsLoading: boolean;
   targetsLoadingPresentation: boolean;
+  /** Whether the total context follows the context per request and parallel requests. */
+  totalFollows: boolean;
+  /** The engine parameter values the launch submits; undefined while one is invalid. */
   values?: ParameterValues;
 }
 

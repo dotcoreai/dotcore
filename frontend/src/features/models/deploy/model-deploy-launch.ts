@@ -29,6 +29,7 @@ import {
   type LocalDeploymentConfigurationValues,
   profileEngineRelease,
 } from "@/features/models/runtime/local-deployment-configuration";
+import type { MemoryModeKind } from "@/features/models/runtime/memory-mode";
 import {
   defaultSpeculativeChoice,
   overriddenSpeculativeChoice,
@@ -127,7 +128,9 @@ export const launchRejectionField = "launchRejection";
  * context behavior. The inputs overlay them with the operator's parameter edits, then the launch's
  * context: each value the operator chose, else the target's starting value, else the scenario's,
  * else the read's. A shown total context known from none of them is the context per request times
- * the parallel requests until a read answers.
+ * the parallel requests until a read answers. In full GPU the engine sizes itself: the launch
+ * holds no total context and none of the values sizing derives unless the operator set them, and
+ * a context per request only the operator or the scenario chose.
  */
 export function useLaunchEngineValues(
   scenarioValues: ParameterValues | undefined,
@@ -136,25 +139,42 @@ export function useLaunchEngineValues(
   edits: ReadonlyMap<string, string>,
   context: LaunchContext,
   start: ContextStart | undefined,
+  memoryMode: MemoryModeKind | undefined,
+  derivedParameterIds: ReadonlySet<string>,
 ) {
   return useMemo(() => {
     const read = scenarioValues ?? profileStartingValues(engineRelease, profile);
     const totalShown = effectiveEngineParameters(engineRelease, profile).some(
       (parameter) => parameter.parameterId === TOTAL_CONTEXT_PARAMETER_ID,
     );
+    const fullGpu = memoryMode === "fullGpu";
+    const leftToEngine = (parameterId: string) =>
+      fullGpu && derivedParameterIds.has(parameterId) && !edits.has(parameterId);
     const startingValues =
-      read && !totalShown
+      read && (!totalShown || fullGpu)
         ? {
             ...read,
-            values: read.values.filter((value) => value.parameterId !== TOTAL_CONTEXT_PARAMETER_ID),
+            values: read.values.filter(
+              (value) =>
+                value.parameterId !== TOTAL_CONTEXT_PARAMETER_ID &&
+                !leftToEngine(value.parameterId),
+            ),
           }
         : read;
-    const inputs = new Map([...engineParameterInputsOf(read), ...edits]);
+    const inputs = new Map([...engineParameterInputsOf(startingValues), ...edits]);
     const set = (parameterId: string, input: string | undefined) => {
       if (input !== undefined) inputs.set(parameterId, input);
     };
     const { edits: chosen, scenario } = context;
     set(PARALLEL_REQUESTS_PARAMETER_ID, chosen.parallel ?? tokenInput(scenario?.parallelRequests));
+    if (fullGpu) {
+      inputs.set(
+        CONTEXT_PER_REQUEST_PARAMETER_ID,
+        chosen.perRequest ?? tokenInput(scenario?.contextTokensPerRequest) ?? "",
+      );
+      return { declaredValues: startingValues, engineParameterInputs: inputs };
+    }
+
     const ownTotal = chosen.total ?? tokenInput(scenario?.totalContextTokens);
     set(
       CONTEXT_PER_REQUEST_PARAMETER_ID,
@@ -185,7 +205,16 @@ export function useLaunchEngineValues(
         ),
     );
     return { declaredValues: startingValues, engineParameterInputs: inputs };
-  }, [context, edits, engineRelease, profile, scenarioValues, start]);
+  }, [
+    context,
+    derivedParameterIds,
+    edits,
+    engineRelease,
+    memoryMode,
+    profile,
+    scenarioValues,
+    start,
+  ]);
 }
 
 /** The context a scenario chooses, or the default context without one. */

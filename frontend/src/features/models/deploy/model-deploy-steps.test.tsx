@@ -12,6 +12,7 @@ import {
   compatibilityLoader,
   targetCompatibility,
 } from "@/features/models/profiles/profile-compatibility-test-support";
+import type { MemoryModeOffers } from "@/features/models/runtime/memory-mode";
 import {
   modelWithKvCachePrecision,
   modelWithStrata,
@@ -46,6 +47,8 @@ import { ModelDeployDialog } from "./model-deploy-dialog";
 import type { LocalDeploymentValues } from "./model-deploy-launch";
 import { goToStep, openAdvancedStep } from "./model-deploy-test-steps";
 import { answeringEstimate, sharedContextEstimate } from "./resource-estimate-test-support";
+
+const gib = 1024n ** 3n;
 
 const poolPlacement = { executionTargetId: "pool", siteNodeId: "node" };
 
@@ -551,6 +554,185 @@ describe("ModelDeployDialog Settings step", () => {
     await waitFor(() =>
       expect(estimatedContext(onEstimate)).toEqual([["context-per-request", 262144n]]),
     );
+  });
+});
+
+describe("ModelDeployDialog memory mode", () => {
+  it("preselects the server's full GPU pick, leaves the total and an empty context per request to the engine, and deploys in full GPU", async () => {
+    const user = setupUser();
+    const onSubmit = vi.fn();
+    const onEstimate = vi.fn(
+      answeringEstimate(runtimeSchemaModel, {
+        memoryModes: { byContext: true, defaultMode: "fullGpu", fullGpuClaimBytes: 24n * gib },
+      }),
+    );
+    renderDialog({ deployments: [], initialProfileId: "q4-xl", onEstimate, onSubmit });
+
+    await openAdvancedSettings(user);
+    const fullGpu = screen.getByRole("radio", { name: "Full GPU" });
+    await waitFor(() => expect(fullGpu).toBeChecked());
+    expect(screen.getByRole("radio", { name: "By context" })).not.toHaveAttribute("aria-disabled");
+    // The mode comes first, then the context fields.
+    expect(
+      screen
+        .getByRole("radiogroup", { name: "Memory mode" })
+        .compareDocumentPosition(screen.getByRole("textbox", { name: "Total context" })),
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+
+    // The engine decides the total context, in the total context's own field.
+    const total = screen.getByRole("textbox", { name: "Total context" });
+    expect(total).toBeDisabled();
+    expect(total).toHaveValue("");
+    expect(total).toHaveAttribute("placeholder", "Auto");
+    expect(total.closest("[data-slot=field]")).toContainElement(
+      screen.getByRole("button", {
+        name: "Engine decides: In full GPU the engine sizes its total context to the memory it claims when it starts.",
+      }),
+    );
+    expect(screen.queryByRole("button", { name: "Follow the other context fields" })).toBeNull();
+    const perRequest = screen.getByRole("textbox", { name: "Context per request" });
+    expect(perRequest).toHaveValue("");
+    expect(perRequest).toHaveAttribute("placeholder", "Auto");
+
+    // The estimate asks for full GPU with neither context value; the strip names the claim.
+    await waitFor(() =>
+      expect(onEstimate.mock.lastCall?.[0].configuration.memoryMode?.mode.case).toBe("fullGpu"),
+    );
+    expect(estimatedContext(onEstimate)).toEqual([]);
+    expect(
+      await within(screen.getByRole("region", { name: "Predicted memory" })).findByRole("button", {
+        name: "Claims free memory: Full GPU claims 24 GiB on node / pool, all the memory free there less headroom, and holds it while the deployment runs.",
+      }),
+    ).toBeVisible();
+
+    // An empty context per request is no error: Next moves on.
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    expect(perRequest).not.toBeInTheDocument();
+    await deployFromAdvanced(user);
+    expect(
+      within(screen.getByRole("region", { name: "Summary" })).getByText("Full GPU"),
+    ).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Deploy" }));
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+    const [launch] = onSubmit.mock.calls[0] as [LocalDeploymentValues];
+    expect(launch.configuration.memoryMode?.mode.case).toBe("fullGpu");
+    expect(submittedValues(onSubmit)).toEqual([
+      ["prompt-cache-memory-mib", 8192n],
+      ["parallel-requests", 4n],
+    ]);
+  });
+
+  it("switches between the offered modes, sending the total context only by context", async () => {
+    const user = setupUser();
+    const onEstimate = vi.fn(sharedContextEstimate(runtimeSchemaModel));
+    renderDialog({ initialProfileId: "q4-xl", onEstimate });
+
+    await openAdvancedSettings(user);
+    await waitFor(() => expect(screen.getByRole("radio", { name: "By context" })).toBeChecked());
+    // The first request leaves the pick to the server, without the total that only follows.
+    const [first] = onEstimate.mock.calls[0];
+    expect(first.configuration.memoryMode).toBeUndefined();
+    expect(
+      first.configuration.engineParameterValues.values.map(({ parameterId }) => parameterId),
+    ).toEqual(["prompt-cache-memory-mib", "context-per-request", "parallel-requests"]);
+    await waitFor(() =>
+      expect(estimatedContext(onEstimate)).toContainEqual(["total-context", 131072n]),
+    );
+
+    await user.click(screen.getByRole("radio", { name: "Full GPU" }));
+    expect(screen.getByRole("textbox", { name: "Total context" })).toBeDisabled();
+    await waitFor(() =>
+      expect(onEstimate.mock.lastCall?.[0].configuration.memoryMode?.mode.case).toBe("fullGpu"),
+    );
+    expect(estimatedContext(onEstimate)).toEqual([]);
+
+    await user.click(screen.getByRole("radio", { name: "By context" }));
+    expect(screen.getByRole("textbox", { name: "Total context" })).toBeEnabled();
+    await waitFor(() =>
+      expect(onEstimate.mock.lastCall?.[0].configuration.memoryMode?.mode.case).toBe("byContext"),
+    );
+    expect(estimatedContext(onEstimate)).toEqual([
+      ["context-per-request", 32768n],
+      ["total-context", 131072n],
+    ]);
+  });
+
+  it("caps the context per request at a set total only by context, not at the engine's in full GPU", async () => {
+    const user = setupUser();
+    const onEstimate = vi.fn(sharedContextEstimate(runtimeSchemaModel));
+    renderDialog({ initialProfileId: "q4-xl", onEstimate });
+
+    await openAdvancedSettings(user);
+    await waitFor(() => expect(screen.getByRole("radio", { name: "By context" })).toBeChecked());
+    const total = screen.getByRole("textbox", { name: "Total context" });
+    const perRequest = screen.getByRole("textbox", { name: "Context per request" });
+    await user.clear(total);
+    await user.type(total, "32k");
+    await user.tab();
+
+    // In full GPU the set total caps nothing and offers no Max chip.
+    await user.click(screen.getByRole("radio", { name: "Full GPU" }));
+    await user.clear(perRequest);
+    await user.type(perRequest, "64k");
+    await user.tab();
+    expect(perRequest).toHaveValue("64k");
+    expect(screen.queryByRole("button", { name: "Max" })).toBeNull();
+    await waitFor(() =>
+      expect(estimatedContext(onEstimate)).toEqual([["context-per-request", 65536n]]),
+    );
+
+    // Back by context, the set total caps it again.
+    await user.click(screen.getByRole("radio", { name: "By context" }));
+    expect(perRequest).toHaveValue("32k");
+    await waitFor(() =>
+      expect(estimatedContext(onEstimate)).toEqual([
+        ["context-per-request", 32768n],
+        ["total-context", 32768n],
+      ]),
+    );
+  });
+
+  it("offers only the modes the estimate offers, and falls back to the server's pick when one goes", async () => {
+    const user = setupUser();
+    let offers: MemoryModeOffers = {
+      byContext: true,
+      defaultMode: "byContext",
+      fullGpuClaimBytes: 24n * gib,
+    };
+    const onEstimate = vi.fn(
+      answeringEstimate(runtimeSchemaModel, () => ({ memoryModes: offers })),
+    );
+    renderDialog({ initialProfileId: "q4-xl", onEstimate });
+
+    await openAdvancedSettings(user);
+    await user.click(screen.getByRole("radio", { name: "Full GPU" }));
+    await waitFor(() =>
+      expect(onEstimate.mock.lastCall?.[0].configuration.memoryMode?.mode.case).toBe("fullGpu"),
+    );
+
+    // The target fills up: full GPU is no longer offered, so the server picks the mode again.
+    offers = { byContext: true, defaultMode: "byContext" };
+    const parallel = screen.getByRole("textbox", { name: "Parallel requests" });
+    await user.clear(parallel);
+    await user.type(parallel, "2");
+    await user.tab();
+    await waitFor(() => expect(screen.getByRole("radio", { name: "By context" })).toBeChecked());
+    expect(screen.getByRole("radio", { name: "Full GPU" })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    expect(
+      screen.getByRole("button", {
+        name: "No free memory: Full GPU needs free memory to claim, and this machine has none free, or its free memory is unknown.",
+      }),
+    ).toBeVisible();
+    await waitFor(() =>
+      expect(onEstimate.mock.lastCall?.[0].configuration.memoryMode?.mode.case).toBe("byContext"),
+    );
+    expect(
+      onEstimate.mock.calls.map(([values]) => values.configuration.memoryMode?.mode.case),
+    ).toEqual([undefined, "byContext", "fullGpu", "fullGpu", undefined, "byContext"]);
   });
 });
 

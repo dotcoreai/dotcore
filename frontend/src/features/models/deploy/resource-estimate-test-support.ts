@@ -1,5 +1,6 @@
 import type { ProfileCompatibilityLoader } from "@/features/models/profiles/use-profile-compatibility";
 import { maximumContext } from "@/features/models/runtime/engine-parameter-values";
+import type { MemoryModeOffers } from "@/features/models/runtime/memory-mode";
 import type { Model } from "@/gen/dotcore/catalog/v1/model_pb";
 import {
   ContextBoundReason,
@@ -7,7 +8,7 @@ import {
 } from "@/gen/dotcore/model/v1/service_pb";
 
 import type {
-  ContextAnswers,
+  LocalResourceEstimate,
   LocalResourceEstimateValues,
   ResourceEstimateLoader,
 } from "./use-resource-estimate";
@@ -15,7 +16,8 @@ import type {
 /**
  * An estimate loader for `model` that answers with the context per request the backend fills for
  * engines whose requests share the total context: the total context, capped by the maximum context,
- * when the configuration leaves the context per request out.
+ * when the configuration leaves the context per request out. It offers both memory modes and picks
+ * by context, as for a sized profile.
  */
 export function sharedContextEstimate(model: Model): ResourceEstimateLoader {
   return ({ configuration, profileId }) => {
@@ -34,7 +36,7 @@ export function sharedContextEstimate(model: Model): ResourceEstimateLoader {
       total === undefined || unsigned("context-per-request") !== undefined
         ? undefined
         : Math.min(total, maximum ?? total);
-    return Promise.resolve({ filledContextPerRequest: filled });
+    return Promise.resolve({ filledContextPerRequest: filled, memoryModes: sizedMemoryModes });
   };
 }
 
@@ -85,13 +87,13 @@ export function compatibilityFitEstimates(
 
 /**
  * An estimate loader for `model` that fills the context per request like `sharedContextEstimate`
- * and answers capacity's context answers as given, for every configuration or per configuration.
+ * and answers capacity's context answers and memory modes as given, for every configuration or per configuration.
  * The answers need not follow any engine's rule, so a test shows the console draws them as they
  * come.
  */
 export function answeringEstimate(
   model: Model,
-  answers: ContextAnswers | ((values: LocalResourceEstimateValues) => ContextAnswers),
+  answers: LocalResourceEstimate | ((values: LocalResourceEstimateValues) => LocalResourceEstimate),
 ): ResourceEstimateLoader {
   const filled = sharedContextEstimate(model);
   return async (values) => ({
@@ -99,3 +101,10 @@ export function answeringEstimate(
     ...(typeof answers === "function" ? answers(values) : answers),
   });
 }
+
+/** The memory modes a sized profile offers on a target with free memory: both, by context first. */
+export const sizedMemoryModes: MemoryModeOffers = {
+  byContext: true,
+  defaultMode: "byContext",
+  fullGpuClaimBytes: 30n * 1024n ** 3n,
+};

@@ -10,6 +10,7 @@ import {
   changedEngineParameters,
   runtimeCustomizations,
 } from "@/features/models/runtime/local-deployment-configuration";
+import type { MemoryModeKind } from "@/features/models/runtime/memory-mode";
 import type { EngineRelease } from "@/gen/dotcore/catalog/v1/engine_release_pb";
 import type { ModelProfile } from "@/gen/dotcore/catalog/v1/model_pb";
 import {
@@ -43,6 +44,7 @@ export function useModelDeployParameters({
   engineRelease,
   exposedParameters,
   fieldErrors,
+  memoryMode,
   profile,
   scenarioValues,
   selection,
@@ -56,6 +58,8 @@ export function useModelDeployParameters({
   engineRelease?: EngineRelease;
   exposedParameters: readonly ParameterDefinition[];
   fieldErrors: FieldErrors;
+  /** The launch's memory mode; undefined until the server's answer names it. */
+  memoryMode?: MemoryModeKind;
   profile?: ModelProfile;
   /** The context's read of the profile's values, which replace its defaults. */
   scenarioValues?: ParameterValues;
@@ -81,6 +85,8 @@ export function useModelDeployParameters({
     editedInputs,
     context,
     contextStart,
+    memoryMode,
+    derivedParameterIds,
   );
   // The latest inputs, for a deferred blur check that runs after a change the blur preceded, such
   // as a total context preset clicked while the context per request had focus.

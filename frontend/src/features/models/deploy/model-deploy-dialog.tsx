@@ -87,7 +87,9 @@ export function ModelDeployDialog(props: ModelDeployDialogProps) {
         memory.predictedMemory ? (
           <ModelDeployMemoryStrip
             memory={memory.predictedMemory}
-            warnings={memory.memoryWarnings}
+            warnings={
+              memory.claim ? [...memory.memoryWarnings, memory.claim] : memory.memoryWarnings
+            }
           />
         ) : undefined
       }
@@ -199,6 +201,11 @@ export function ModelDeployDialog(props: ModelDeployDialogProps) {
           fieldErrors={fieldErrors}
           filledContextPerRequest={memory.estimate.filledContextPerRequest}
           inputs={parameters.engineParameterInputs}
+          memoryMode={{
+            mode: form.memoryMode.mode,
+            offers: form.memoryMode.offers,
+            onChange: form.memoryMode.choose,
+          }}
           memoryParameterSizes={memory.estimate.memoryParameterSizes}
           model={model}
           onCustomizeTotal={context.customizeTotal}
@@ -281,6 +288,7 @@ export function ModelDeployDialog(props: ModelDeployDialogProps) {
           filledContextPerRequest={memory.estimate.filledContextPerRequest}
           inputs={parameters.engineParameterInputs}
           launchValuesLoadingVisible={machine.launchValuesLoadingVisible}
+          memoryMode={form.memoryMode.mode}
           name={form.name}
           nameError={fieldErrors.get("name")}
           nameRef={form.nameRef}

@@ -18,6 +18,7 @@ import {
 } from "@/features/models/deployment-exposure";
 import { defaultMemoryBasis } from "@/features/models/profiles/profile-compatibility";
 import { defaultCatalogChips } from "@/features/models/profiles/profile-table-seed";
+import { deploymentMemoryMode } from "@/features/models/runtime/memory-mode";
 import { ParameterVisibility } from "@/gen/dotcore/catalog/v1/parameter_pb";
 import type { ExactPlacement } from "@/gen/dotcore/deployment/v1/placement_pb";
 import { ExecutionTargetWorkloadKind } from "@/gen/dotcore/site/v1/service_pb";
@@ -35,10 +36,12 @@ import {
   type ModelDeployField,
   type ModelDeployStep,
   scenarioContext,
+  totalFollows,
 } from "./model-deploy-launch";
 import { useModelDeployContext } from "./use-model-deploy-context";
 import { useCustomArguments, useLiveCommandPreview } from "./use-model-deploy-engine";
 import { useModelDeployMachine } from "./use-model-deploy-machine";
+import { useModelDeployMemoryMode } from "./use-model-deploy-memory-mode";
 import { useModelDeployMemoryPreview } from "./use-model-deploy-memory-preview";
 import { useModelDeployOptions } from "./use-model-deploy-options";
 import { useModelDeployParameters } from "./use-model-deploy-parameters";
@@ -105,6 +108,7 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
     setReplacedPlacement(undefined);
     setFieldError("placement", undefined);
   }
+  const memoryMode = useModelDeployMemoryMode(profileId, placement);
   const parameters = useModelDeployParameters({
     context,
     contextStart: machine.start,
@@ -113,6 +117,7 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
     engineRelease: machine.engineRelease,
     exposedParameters: machine.exposedParameters,
     fieldErrors,
+    memoryMode: memoryMode.mode,
     profile,
     scenarioValues: machine.scenarioValues,
     selection,
@@ -136,13 +141,9 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
     applications,
     compatibilityRead: machine.tableRead.compatibility,
     customArgumentTokens,
-    declaredValues: parameters.declaredValues,
     deployments,
-    derivedParameterIds: machine.derivedParameterIds,
-    engineParameterInputs,
-    engineRelease: machine.engineRelease,
-    exposedParameters: machine.exposedParameters,
     launchValuesPending: machine.launchValuesPending,
+    memoryMode: memoryMode.mode,
     model,
     name,
     onEstimate,
@@ -154,8 +155,10 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
     selectedExecutionTarget: machine.selectedExecutionTarget,
     targetsLoading: machine.targetsLoading,
     targetsLoadingPresentation: machine.targetsLoadingPresentation,
+    totalFollows: totalFollows(context),
     values,
   });
+  const memoryModeOffers = memoryMode.follow(memory.estimate);
   const contextStep = useModelDeployContext({
     context,
     contextParameters: parameters.contextParameters,
@@ -166,6 +169,7 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
     estimate: memory.estimate,
     exposedParameters: machine.exposedParameters,
     fieldErrors,
+    memoryMode: memoryMode.mode,
     placement,
     profileId,
     setContext,
@@ -206,6 +210,7 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
           configuration: {
             customArgumentTokens,
             engineParameterValues: values,
+            memoryMode: memoryMode.mode && deploymentMemoryMode(memoryMode.mode),
             // Left unset, so resolution takes the profile's weights.
             modelArtifactBindingId: "",
             optionOverrides,
@@ -392,6 +397,12 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
     following,
     machine,
     memory,
+    /** The launch's memory mode, the modes offered for it, and the operator's choice of one. */
+    memoryMode: {
+      choose: memoryMode.choose,
+      mode: memoryMode.mode,
+      offers: memoryModeOffers,
+    },
     modelOptions,
     name,
     nameRef,
