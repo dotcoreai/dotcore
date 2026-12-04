@@ -17,6 +17,7 @@ fn descriptors_keep_engine_payloads_out_of_catalog_and_deployment_contracts() {
     let ninfer = descriptor_file(&descriptor, "dotcore/engine/ninfer/v1/model.proto");
     let omlx = descriptor_file(&descriptor, "dotcore/engine/omlx/v1/model.proto");
     let strata = descriptor_file(&descriptor, "dotcore/engine/strata/v1/model.proto");
+    let basalt = descriptor_file(&descriptor, "dotcore/engine/basalt/v1/model.proto");
     let catalog = descriptor_file(&descriptor, "dotcore/catalog/v1/model.proto");
     let deployment = descriptor_file(&descriptor, "dotcore/model/v1/deployment.proto");
 
@@ -42,6 +43,11 @@ fn descriptors_keep_engine_payloads_out_of_catalog_and_deployment_contracts() {
                 ".dotcore.engine.strata.v1.StrataModelConfiguration",
             ),
             ("omlx", 6, ".dotcore.engine.omlx.v1.OmlxModelConfiguration"),
+            (
+                "basalt",
+                7,
+                ".dotcore.engine.basalt.v1.BasaltModelConfiguration",
+            ),
         ]
     );
     assert_eq!(
@@ -66,6 +72,11 @@ fn descriptors_keep_engine_payloads_out_of_catalog_and_deployment_contracts() {
                 ".dotcore.engine.strata.v1.StrataResolvedModelState",
             ),
             ("omlx", 7, ".dotcore.engine.omlx.v1.OmlxResolvedModelState"),
+            (
+                "basalt",
+                8,
+                ".dotcore.engine.basalt.v1.BasaltResolvedModelState",
+            ),
         ]
     );
     assert_eq!(
@@ -165,6 +176,48 @@ fn descriptors_keep_engine_payloads_out_of_catalog_and_deployment_contracts() {
     assert_eq!(
         field_layout(omlx, "OmlxFixedModelSettings"),
         [("prompt_cache_mib_parameter_id", 1, "TYPE_STRING")]
+    );
+    assert_eq!(
+        field_numbers(basalt, "BasaltModelConfiguration"),
+        [("fixed_settings", 1), ("option_realizations", 2)]
+    );
+    assert_eq!(
+        field_numbers(basalt, "BasaltResolvedModelState"),
+        [("fixed_settings", 1), ("option_realizations", 2)]
+    );
+    assert_eq!(
+        field_layout(basalt, "BasaltFixedModelSettings"),
+        [("pack_path", 1, "TYPE_STRING")]
+    );
+    assert_eq!(
+        field_layout(basalt, "BasaltOptionRealization"),
+        [
+            ("option_id", 1, "TYPE_STRING"),
+            (
+                "vision",
+                2,
+                ".dotcore.engine.basalt.v1.BasaltVisionOptionRealization",
+            ),
+            (
+                "drafting",
+                3,
+                ".dotcore.engine.basalt.v1.BasaltDraftingOptionRealization",
+            ),
+            (
+                "kv_cache_precision",
+                4,
+                ".dotcore.engine.basalt.v1.BasaltKvCachePrecisionOptionRealization",
+            ),
+        ]
+    );
+    assert_eq!(
+        field_numbers(basalt, "BasaltVisionOptionRealization"),
+        [("enabled_parameter_id", 1)]
+    );
+    assert_eq!(field_numbers(basalt, "BasaltDraftingOptionRealization"), []);
+    assert_eq!(
+        field_numbers(basalt, "BasaltKvCachePrecisionOptionRealization"),
+        []
     );
     assert_eq!(
         field_numbers(strata, "StrataModelConfiguration"),
@@ -328,6 +381,7 @@ fn descriptors_keep_engine_payloads_out_of_catalog_and_deployment_contracts() {
                 && !name.contains("Ninfer")
                 && !name.contains("Strata")
                 && !name.contains("Omlx")
+                && !name.contains("Basalt")
         }),
         "Catalog messages must not define engine-owned payloads"
     );

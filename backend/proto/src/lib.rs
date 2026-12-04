@@ -66,6 +66,16 @@ pub mod dotcore {
         }
     }
     pub mod engine {
+        pub mod basalt {
+            pub mod v1 {
+                tonic::include_proto!("dotcore.engine.basalt.v1");
+                include!(concat!(
+                    env!("OUT_DIR"),
+                    "/dotcore.engine.basalt.v1.serde.rs"
+                ));
+            }
+        }
+
         pub mod llama_cpp {
             pub mod v1 {
                 tonic::include_proto!("dotcore.engine.llama_cpp.v1");

@@ -1,0 +1,58 @@
+syntax = "proto3";
+
+package dotcore.engine.basalt.v1;
+
+// Engine-owned Basalt configuration embedded in one catalog model
+// configuration. Generic catalog code treats this payload as opaque typed data.
+message BasaltModelConfiguration {
+  // Fixed Basalt settings shared by every selection of this configuration.
+  BasaltFixedModelSettings fixed_settings = 1;
+
+  // Option realizations keyed by generic model option identity.
+  repeated BasaltOptionRealization option_realizations = 2;
+}
+
+// Concrete Basalt state retained in a resolved deployment snapshot.
+message BasaltResolvedModelState {
+  // Fixed settings copied from the selected configuration.
+  BasaltFixedModelSettings fixed_settings = 1;
+
+  // Selected realization evidence keyed by generic model option identity.
+  repeated BasaltOptionRealization option_realizations = 2;
+}
+
+// Maps one generic model option to its Basalt realization.
+message BasaltOptionRealization {
+  // Stable model-local option identifier.
+  string option_id = 1;
+
+  oneof realization {
+    // Basalt realization of a vision option.
+    BasaltVisionOptionRealization vision = 2;
+
+    // Basalt realization of a speculative drafting option.
+    BasaltDraftingOptionRealization drafting = 3;
+
+    // Basalt realization of a KV cache precision option.
+    BasaltKvCachePrecisionOptionRealization kv_cache_precision = 4;
+  }
+}
+
+// Realizes one vision option by switching the engine's dynamic vision on or off.
+message BasaltVisionOptionRealization {
+  // Boolean parameter controlling whether vision is on.
+  string enabled_parameter_id = 1;
+}
+
+// Realizes one drafting option by passing the selected drafter, or none, to the engine.
+message BasaltDraftingOptionRealization {}
+
+// Realizes one KV cache precision option by passing its precision as the engine's KV cache type.
+message BasaltKvCachePrecisionOptionRealization {}
+
+// Fixed Basalt launch inputs. Editable values use generic engine parameter schema and value
+// contracts.
+message BasaltFixedModelSettings {
+  // Path of the single pack file within the model artifact.
+  string pack_path = 1;
+}
