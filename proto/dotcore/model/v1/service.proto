@@ -539,6 +539,12 @@ message ModelProfileSizing {
   // Profile and engine parameter defaults with the scenario's values and the derived context values, without sizing-derived values; absent when unsupported.
   dotcore.catalog.v1.ParameterValues engine_parameter_values = 3;
 
+  // Total context in tokens the engine release's context behavior derives from those values' context per request and parallel requests, not capped by memory; absent when unsupported or the release has no total context.
+  optional uint64 derived_total_context_tokens = 7;
+
+  // Upper bound of the total context with those values' other context values, from the model and engine alone, and what sets it; absent when unsupported or nothing bounds it.
+  ContextBound total_context_bound = 8;
+
   // Estimates per supported hardware class in declaration order, omitting unsupported classes and
   // sized classes whose sizing fails; a class without sizing is listed with its sizing status only.
   repeated HardwareClassResourceEstimate hardware_class_estimates = 4;
