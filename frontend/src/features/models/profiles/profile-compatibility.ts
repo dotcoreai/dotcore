@@ -13,6 +13,7 @@ import {
 import { safeNumber } from "@/lib/safe-integer";
 
 import { type HardwareClassEstimate, profileEstimateKey, type ProfileEstimates } from "./model-row";
+import { type SizingStatusView, sizingStatusView } from "./sizing-status";
 
 /** One configured execution target, identified across the site. */
 export interface TargetIdentity {
@@ -111,6 +112,11 @@ export interface ProfileCompatibility {
    * not any target reports. A profile without such a class has no entry.
    */
   estimates: ProfileEstimates;
+  /**
+   * How well the catalog sizes each profile's default binding on each of its supported hardware
+   * classes, keyed like estimates, then by class. A class the catalog doesn't size reads not sized.
+   */
+  sizingStatuses: ReadonlyMap<string, ReadonlyMap<string, SizingStatusView>>;
   targetVerdicts: ReadonlyMap<string, CompatibilityVerdict>;
   /** Why each profile the scenario can't serve on any hardware class can't, keyed like estimates. */
   unsupported: ReadonlyMap<string, SizingScenarioUnsupportedReason>;
@@ -172,6 +178,17 @@ export function indexProfileCompatibility(
     ),
     entries,
     estimates: profileEstimates(response.profiles),
+    sizingStatuses: new Map(
+      response.profiles.flatMap(({ hardwareClassEstimates, modelId, profileId }) => {
+        const classes = hardwareClassEstimates.flatMap(({ hardwareClassId, sizingStatus }) => {
+          const status = sizingStatusView(sizingStatus);
+          return status ? [[hardwareClassId, status] as const] : [];
+        });
+        return classes.length
+          ? [[profileEstimateKey(modelId, profileId), new Map(classes)] as const]
+          : [];
+      }),
+    ),
     targetVerdicts,
     targets,
     unsupportedClasses: new Map(

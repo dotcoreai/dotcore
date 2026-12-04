@@ -28,6 +28,7 @@ import type { StatusProjection } from "@/lib/status-projection";
 
 import type { MemoryBasis, MemoryFit } from "./profile-compatibility";
 import { sizingUnsupportedText } from "./sizing-scenario";
+import { type ClassSizingStatus, type SizingStatusView, weakestSizing } from "./sizing-status";
 
 /** Where a profile's accelerator memory value comes from. */
 export type AcceleratorMemoryKind = "estimate" | "minimum" | "system-ram";
@@ -47,6 +48,8 @@ export interface ModelRow {
   requestKinds: InferenceRequestKind[];
   runningCount: number;
   runningStatus: StatusProjection | undefined;
+  /** How many of the model's profiles the catalog sizes at any level, when a sizing read landed. */
+  sizedProfileCount?: number;
   /** Display names of the speculative decoding methods the model offers, in declaration order. */
   speculativeMethods: string[];
   supportsVision: boolean;
@@ -92,6 +95,11 @@ export interface ProfileRow {
   fitsPerRequest?: ProfileFitsPerRequest;
   /** The default binding's weight quantization label. */
   quantization?: string;
+  /**
+   * How well the catalog sizes the profile on the hardware classes at the catalog's location: the
+   * weakest status among them, and each class's own. Absent until a sizing read lands.
+   */
+  sizing?: ProfileSizing;
   /** The model's reference score, carried by each profile because the table sorts on profiles. */
   referenceScore?: number;
   /** Why the profile can't serve the sizing scenario on any hardware class. */
@@ -105,6 +113,13 @@ export interface ProfileRow {
    * from on the location's machines that run it. Absent when unknown.
    */
   totalContext?: number;
+}
+
+/** A profile's sizing status over the hardware classes in view, as the server answered it. */
+export interface ProfileSizing {
+  classes: ClassSizingStatus[];
+  /** The least established status among the classes. */
+  status: SizingStatusView;
 }
 
 /** The largest context per request a profile fits on a target, at a number of parallel requests. */
@@ -204,6 +219,11 @@ export interface ProfileSizingView {
   ) => { fit: MemoryFit; unsupportedReason?: SizingScenarioUnsupportedReason } | undefined;
   /** The location within a sentence, such as "this site". */
   location: string;
+  /** The sizing status of a profile on each hardware class at the location, absent when unknown. */
+  sizingStatuses: (
+    modelId: string,
+    profileId: string,
+  ) => ReadonlyMap<string, SizingStatusView> | undefined;
   /** The total context a profile is shown at, absent when unknown. */
   totalContext: (modelId: string, profileId: string) => number | undefined;
   /** The supported hardware classes a profile can't serve the scenario on. */
@@ -373,6 +393,9 @@ function projectModelRow(model: Model, input: ModelRowInput): ModelRow {
     requestKinds: mergeRequestKinds(model.configurations.map((c) => c.requestKinds)),
     runningCount,
     runningStatus: projectCatalogModelStatus(runningCount),
+    sizedProfileCount: profiles.some(({ sizing }) => sizing)
+      ? profiles.filter(({ sizing }) => sizing && sizing.status.level !== "not-sized").length
+      : undefined,
     speculativeMethods: modelSpeculativeOptions(model).map((option) => option.displayName),
     supportsVision:
       model.options.some((option) => option.kind.case === "vision") ||
@@ -508,9 +531,33 @@ function projectProfileRow(
       displayName: classDisplayName(hardwareClassId),
       hardwareClassId,
     })),
+    sizing: profileSizing(
+      sizing?.sizingStatuses(model.modelId, profile.profileId),
+      locationClasses,
+      classDisplayName,
+    ),
     speculativeOptions: configurationSpeculativeOptions(model, configuration, profile),
     totalContext: sizing?.totalContext(model.modelId, profile.profileId),
   };
+}
+
+// The statuses of the classes at the location, or of every class without one, weakest among them.
+function profileSizing(
+  statuses: ReadonlyMap<string, SizingStatusView> | undefined,
+  locationClasses: readonly string[],
+  displayName: (hardwareClassId: string) => string,
+): ProfileSizing | undefined {
+  const classes = [...(statuses ?? [])]
+    .filter(
+      ([hardwareClassId]) => !locationClasses.length || locationClasses.includes(hardwareClassId),
+    )
+    .map(([hardwareClassId, status]) => ({
+      displayName: displayName(hardwareClassId),
+      hardwareClassId,
+      status,
+    }));
+  const status = weakestSizing(classes.map((entry) => entry.status));
+  return status && { classes, status };
 }
 
 function formatTokens(count: number): string {

@@ -1,5 +1,5 @@
 import { create } from "@bufbuild/protobuf";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 
 import { useClients } from "@/api/clients";
@@ -37,6 +37,8 @@ import {
 
 import { catalogViewCodec } from "./catalog-view-state";
 import { ConnectUpstreamModelAction } from "./connect-upstream-model-action";
+import { engineStanding } from "./engine-standing";
+import { EngineStandingTable } from "./engine-standing-table";
 import { modelDeployRequests, useCatalogDeploy } from "./use-catalog-deploy";
 import { useCatalogPanelSizing } from "./use-catalog-panel-sizing";
 import {
@@ -99,6 +101,16 @@ export function ModelCatalogPage() {
     viewState: view.state,
   });
   const deployDialogOpenerRef = useRef<HTMLButtonElement>(null);
+
+  const standing = useMemo(
+    () =>
+      engineStanding(
+        engines ?? EMPTY_ENGINE_CATALOG,
+        snapshot?.availableModels ?? [],
+        catalog.modelRows,
+      ),
+    [catalog.modelRows, engines, snapshot?.availableModels],
+  );
 
   const noneRunEmpty =
     catalogRunsOnFilter && catalogTable.noneRun && !catalogTable.rows.length ? (
@@ -257,6 +269,10 @@ export function ModelCatalogPage() {
           ) : (
             <Notice role="status">No models are available to deploy.</Notice>
           )
+        ) : null}
+
+        {snapshot && !loadingFeedbackVisible && standing.length ? (
+          <EngineStandingTable rows={standing} />
         ) : null}
 
         {(selection?.kind === "catalog" || selection?.kind === "catalog-profile") &&

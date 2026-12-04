@@ -19,7 +19,7 @@ export const defaultCatalogChips: CatalogChips = catalogViewCodec.defaultView.pr
 /**
  * The chips a profile table of one model starts with and returns to on Reset: the catalog's
  * profile chips and, once the table's read offers the Runs on field, its Runs on chip, leading the
- * others. Runs on keeps the scopes the field offers, else falls back to this site. The catalog's
+ * others, less the Sizing chip, which only the catalog has. Runs on keeps the scopes the field offers, else falls back to this site. The catalog's
  * search, sort and columns stay behind, since its search matches models rather than profiles. A
  * chip that would hide the named profile, such as one a dialog opens for, is left out.
  */
@@ -33,9 +33,9 @@ export function profileTableStart(
     ...(runsOn && runsOnChip
       ? [{ field: "runsOn" as const, values: offered(runsOn, runsOnChip.values) }]
       : []),
-    ...chips
-      .filter(({ field }) => field !== "runsOn")
-      .map(({ field, values }) => ({ field, values: [...values] })),
+    ...chips.flatMap(({ field, values }) =>
+      field === "runsOn" || field === "sizing" ? [] : [{ field, values: [...values] }],
+    ),
   ];
   return named ? start.filter((chip) => chipShows(chip, named, runsOn)) : start;
 }

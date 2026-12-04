@@ -117,6 +117,9 @@ flowchart LR
   setting, read from and updated through the site manager ([sites](sites.md#site-manager)).
 - Explain the impact of actions, confirm destructive ones, and show actionable failures
   ([README](README.md#principles)).
+- Show how well the catalog sizes each model profile, as the server answers it: a badge on weak or
+  carried-over profiles, a per-model roll-up, a Sizing filter with a sized-only preset, and where
+  each engine release stands.
 
 #### Boundaries
 

@@ -26,6 +26,7 @@ import {
   profileFieldUi,
   type ProfileStatus,
   runsOnFieldUi,
+  sizingFieldUi,
 } from "@/features/models/profiles/profile-fields";
 import { formatCount } from "@/lib/format";
 
@@ -80,6 +81,7 @@ export const catalogTableUi: DataTableUiDefinition<
           fit={table.showFit ? profile.fit : undefined}
           memory={profile.memory}
           pending={table.memoryPending}
+          sizing={profile.sizing?.status}
           unsupported={Boolean(profile.scenarioUnsupported)}
         />
       ),
@@ -109,7 +111,7 @@ export const catalogTableUi: DataTableUiDefinition<
     },
   },
   definition: catalogTableDefinition,
-  fields: { ...profileFieldUi, runsOn: runsOnFieldUi },
+  fields: { ...profileFieldUi, runsOn: runsOnFieldUi, sizing: sizingFieldUi },
   label: "Model catalog",
   noun: { one: "model", other: "models" },
   panelId: modelInspectorPanelId,
@@ -131,6 +133,11 @@ function modelCell(row: TableModelRow): ReactNode {
   const profiles = row.hiddenChildCount
     ? `${row.children.length} of ${formatCount(model.profileCount, "profile")}`
     : formatCount(model.profileCount, "profile");
+  // The roll-up counts the model's profiles the catalog sizes at any level, whatever the filters.
+  const sized =
+    model.sizedProfileCount === undefined
+      ? ""
+      : `${model.sizedProfileCount} of ${model.profileCount} sized`;
   return (
     <>
       <div className="flex flex-wrap items-center gap-1.5 text-sm font-semibold">
@@ -141,7 +148,12 @@ function modelCell(row: TableModelRow): ReactNode {
         {model.runningStatus ? <StatusBadge status={model.runningStatus} /> : null}
       </div>
       <div className="mt-0.5 text-xs text-muted-foreground">
-        {[model.supportsVision ? "Vision" : "", requestKindsLabel(model.requestKinds), profiles]
+        {[
+          model.supportsVision ? "Vision" : "",
+          requestKindsLabel(model.requestKinds),
+          profiles,
+          sized,
+        ]
           .filter(Boolean)
           .join(" · ")}
       </div>

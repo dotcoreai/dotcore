@@ -218,6 +218,8 @@ export function catalogSizingView(
       );
     },
     location: location.name,
+    sizingStatuses: (modelId, profileId) =>
+      compatibility.sizingStatuses.get(profileEstimateKey(modelId, profileId)),
     totalContext: (modelId, profileId) =>
       profileTotalContext(compatibility, modelId, profileId, location.scopes, scenario),
     unsupportedClassIds: (modelId, profileId) =>

@@ -98,6 +98,11 @@ export interface DataTableChildUi<T extends ResultRows> {
 export interface DataTableFieldUi {
   icon: LucideIcon;
   /**
+   * Named value sets the field's menu offers above its values: choosing one selects exactly those
+   * values, and a chip holding exactly them reads by the preset's label.
+   */
+  presets?: readonly { label: string; values: readonly string[] }[];
+  /**
    * Makes a plain click on a value select only that value, for a field whose values are
    * alternatives rather than parts of a set. Shift-click still adds or removes a value.
    */

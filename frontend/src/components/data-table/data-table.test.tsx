@@ -353,7 +353,13 @@ describe("DataTableToolbar chip settings", () => {
 });
 
 describe("DataTableToolbar chip value menu", () => {
-  function StatefulToolbar({ replaceOnSelect }: { replaceOnSelect: boolean }) {
+  function StatefulToolbar({
+    presets,
+    replaceOnSelect,
+  }: {
+    presets?: { label: string; values: string[] }[];
+    replaceOnSelect: boolean;
+  }) {
     const [view, setView] = useState<DataTableView<FlatColumn, FlatField>>({
       ...flatUi.codec.defaultView,
       predicates: [{ field: "genre", values: ["jazz"] }],
@@ -362,7 +368,7 @@ describe("DataTableToolbar chip value menu", () => {
       <DataTableToolbar
         facets={buildDataTable(flatAlbums, syntheticAlbums(), view).facets}
         onViewChange={setView}
-        ui={{ ...flatUi, fields: { genre: { icon: ListMusicIcon, replaceOnSelect } } }}
+        ui={{ ...flatUi, fields: { genre: { icon: ListMusicIcon, presets, replaceOnSelect } } }}
         view={view}
       />
     );
@@ -415,6 +421,24 @@ describe("DataTableToolbar chip value menu", () => {
     await openGenreMenu(false);
     await screen.findByRole("menuitemcheckbox", { name: /^rock/ });
     expect(screen.queryByText("Shift-click to select more than one")).not.toBeInTheDocument();
+  });
+
+  it("selects a preset's values at once and names the chip by the preset while they hold", async () => {
+    const user = setupUser();
+    render(
+      <StatefulToolbar
+        presets={[{ label: "Loud", values: ["rock", "metal"] }]}
+        replaceOnSelect={false}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: /^Genre filter/ }));
+
+    await user.click(await screen.findByRole("menuitem", { name: "Loud" }));
+    expect(chipSummary()).toBe("GenreLoud");
+
+    await user.click(screen.getByRole("button", { name: /^Genre filter/ }));
+    await user.click(await screen.findByRole("menuitemcheckbox", { name: /^metal/ }));
+    expect(chipSummary()).toBe("Genrerock");
   });
 
   it("clears the chip when the only selected value is clicked", async () => {
