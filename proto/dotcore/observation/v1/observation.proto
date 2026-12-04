@@ -144,7 +144,7 @@ message AcceleratorFacts {
   // Raw device-wide used dedicated accelerator memory in bytes, absent for unified devices or when unavailable.
   optional uint64 used_memory_bytes = 6;
 
-  // The vendor-recommended maximum working-set size in bytes, for display only, absent when the vendor reports none.
+  // The vendor-recommended maximum working-set size in bytes, which bounds the memory one deployment on a unified device may claim, absent when the vendor reports none.
   optional uint64 working_set_limit_bytes = 8;
 
   // The sampled signals this device can measure, decided once at discovery; a signal not listed is unsupported, and a listed one missing from metric history is currently unavailable.

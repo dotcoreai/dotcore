@@ -368,7 +368,7 @@ export type AcceleratorFacts = Message<"dotcore.observation.v1.AcceleratorFacts"
   usedMemoryBytes?: bigint;
 
   /**
-   * The vendor-recommended maximum working-set size in bytes, for display only, absent when the vendor reports none.
+   * The vendor-recommended maximum working-set size in bytes, which bounds the memory one deployment on a unified device may claim, absent when the vendor reports none.
    *
    * @generated from field: optional uint64 working_set_limit_bytes = 8;
    */
