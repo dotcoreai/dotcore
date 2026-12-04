@@ -247,6 +247,9 @@ flowchart LR
   context) and report estimates per configuration and hardware class and the capacity component's
   two fits per target: on free memory and on total memory. Declared memory minimums always compare
   with the total.
+- For each profile, before any target, it reports the scenario's derived total and the total
+  context's bound from the model and engine alone, so a client sizing one scenario across profiles
+  holds no context rule.
 - For each running target, it reports the capacity component's largest fitting total context, the
   context per request every one of the scenario's parallel requests can use at once, and the
   starting context values with whether they're overcommitted. Narrowing by scenario uses the fit.

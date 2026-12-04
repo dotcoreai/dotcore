@@ -705,10 +705,11 @@ mod tests {
         catalog::v1::{OciPlatform, Selector},
         deployment::v1::{ExactPlacement, MemoryFit},
         model::v1::{
-            HardwareClassResourceEstimate, ListModelProfileCompatibilityResponse,
-            LocalModelDeploymentAdvisory, ModelCompatibilityReason, ModelCompatibilityReasonCode,
-            ModelCompatibilityStatus, ModelProfileCompatibility, ModelProfileSizing,
-            SizingScenarioUnsupportedReason, TargetCompatibility,
+            ContextBound, ContextBoundReason, HardwareClassResourceEstimate,
+            ListModelProfileCompatibilityResponse, LocalModelDeploymentAdvisory,
+            ModelCompatibilityReason, ModelCompatibilityReasonCode, ModelCompatibilityStatus,
+            ModelProfileCompatibility, ModelProfileSizing, SizingScenarioUnsupportedReason,
+            TargetCompatibility,
         },
         site::v1::{
             ExecutionTarget, ModelRuntimeBinding, execution_target::RuntimeBinding,
@@ -1825,8 +1826,8 @@ mod tests {
     }
 
     /// Sizing of a fixture profile at its defaults: the given prompt cache, then the engine default
-    /// parallel requests, context per request and the total context derived from them, on the
-    /// fixture class, which declares no sizing.
+    /// parallel requests, context per request and the total context derived from them, which also
+    /// bounds the total, on the fixture class, which declares no sizing.
     fn unsized_profile(profile_id: &str, prompt_cache_mib: u64) -> ModelProfileSizing {
         ModelProfileSizing {
             model_id: "fixture-model".to_owned(),
@@ -1837,6 +1838,11 @@ mod tests {
                 ("context-per-request", 8192),
                 ("total-context", 32_768),
             ])),
+            derived_total_context_tokens: Some(32_768),
+            total_context_bound: Some(ContextBound {
+                tokens: 32_768,
+                reason: ContextBoundReason::EngineCannotUseMore as i32,
+            }),
             hardware_class_estimates: vec![HardwareClassResourceEstimate {
                 hardware_class_id: "fixture-nvidia".to_owned(),
                 estimates: Vec::new(),

@@ -2239,6 +2239,12 @@ mod tests {
                     model_id: "fixture-model".to_owned(),
                     profile_id: "fixture-profile".to_owned(),
                     engine_parameter_values: Some(resolved_values(profile_default_values())),
+                    derived_total_context_tokens: Some(32_768),
+                    total_context_bound: Some(dotcore_proto::dotcore::model::v1::ContextBound {
+                        tokens: 32_768,
+                        reason: dotcore_proto::dotcore::model::v1::ContextBoundReason::EngineCannotUseMore
+                            as i32,
+                    }),
                     hardware_class_estimates: vec![
                         dotcore_proto::dotcore::model::v1::HardwareClassResourceEstimate {
                             hardware_class_id: "fixture-nvidia".to_owned(),

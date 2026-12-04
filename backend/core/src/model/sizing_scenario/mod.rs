@@ -36,6 +36,7 @@ use tracing::debug;
 
 mod context_bounds;
 
+use context_bounds::values_context_answers;
 pub(crate) use context_bounds::{context_answers, overcommit_message};
 
 use crate::{
@@ -314,13 +315,26 @@ pub(crate) fn size_profile(
     if scenario.is_some() && sized_classes > 0 && out_of_range_classes.len() == sized_classes {
         sizing.set_unsupported_reason(SizingScenarioUnsupportedReason::DerivedParameterOutOfRange);
     } else {
-        sizing.engine_parameter_values = Some(with_derived_context_values(
+        let values = with_derived_context_values(
             shared,
             configuration
                 .engine_parameter_values
                 .clone()
                 .unwrap_or_default(),
-        ));
+        );
+        // Sizing is by context and machine-free here, so the total's bound holds no largest fit.
+        if let Some(schema) = engine_parameter_schema(shared) {
+            let answers = values_context_answers(
+                &shared.context,
+                schema,
+                &values,
+                MemoryMode::ByContext,
+                &LargestContexts::default(),
+            );
+            sizing.derived_total_context_tokens = answers.derived_total_context_tokens;
+            sizing.total_context_bound = answers.total_context_bound;
+        }
+        sizing.engine_parameter_values = Some(values);
     }
     if scenario.is_some() {
         sizing.unsupported_hardware_class_ids = out_of_range_classes;

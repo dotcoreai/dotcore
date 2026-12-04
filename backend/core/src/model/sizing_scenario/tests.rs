@@ -6,11 +6,11 @@ use dotcore_proto::dotcore::{
     catalog::v1::Model,
     deployment::v1::{ExactPlacement, MemoryFit},
     model::v1::{
-        HardwareClassResourceEstimate, ListModelProfileCompatibilityResponse,
-        LocalModelDeploymentAdvisory, LocalModelDeploymentConfiguration, ModelCompatibilityReason,
-        ModelCompatibilityReasonCode, ModelCompatibilityStatus, ModelProfileCompatibility,
-        ModelProfileSizing, ScalarResourceEstimate, SizingScenarioUnsupportedReason,
-        StartingTotalContextSource,
+        ContextBound, ContextBoundReason, HardwareClassResourceEstimate,
+        ListModelProfileCompatibilityResponse, LocalModelDeploymentAdvisory,
+        LocalModelDeploymentConfiguration, ModelCompatibilityReason, ModelCompatibilityReasonCode,
+        ModelCompatibilityStatus, ModelProfileCompatibility, ModelProfileSizing,
+        ScalarResourceEstimate, SizingScenarioUnsupportedReason, StartingTotalContextSource,
     },
     site::v1::ExecutionTarget,
 };
@@ -79,6 +79,7 @@ fn each_engine_sets_the_scenario_on_its_profile_values() {
                 ("total-context", 65_536),
                 ("context-per-request", 16_384),
             ],
+            bounded_total(65_536),
             llama_estimates(&[]),
         )]
     );
@@ -93,6 +94,7 @@ fn each_engine_sets_the_scenario_on_its_profile_values() {
                 ("total-context", 65_536),
                 ("context-per-request", 65_536),
             ],
+            bounded_total(262_144),
             llama_estimates(&[("context-per-request", 65_536)]),
         )]
     );
@@ -128,6 +130,7 @@ fn each_engine_sets_the_scenario_on_its_profile_values() {
             VLLM_MODEL,
             "text",
             vllm_values(32_768),
+            open_total(131_072),
             vllm_estimates(None)
         )]
     );
@@ -137,6 +140,7 @@ fn each_engine_sets_the_scenario_on_its_profile_values() {
             VLLM_MODEL,
             "text",
             vllm_values(131_072),
+            open_total(524_288),
             vllm_estimates(Some(131_072))
         )]
     );
@@ -147,6 +151,7 @@ fn each_engine_sets_the_scenario_on_its_profile_values() {
             VLLM_CAPPED_MODEL,
             "text",
             vllm_values(65_536),
+            open_total(262_144),
             vllm_estimates(Some(65_536))
         )]
     );
@@ -162,6 +167,11 @@ fn each_engine_sets_the_scenario_on_its_profile_values() {
                 Some(20_480 * MIB),
                 filled.map(|value| ("context-per-request", value)),
             )]
+        };
+        // ninfer keeps prompt prefixes above the derived total, up to its own maximum.
+        let total = || TotalContextAnswers {
+            derived: 4 * context_per_request.or(filled).expect("context per request"),
+            bound: Some((2_097_152, ContextBoundReason::EngineMaximum)),
         };
         let values = [
             ("parallel-requests", 4),
@@ -179,8 +189,8 @@ fn each_engine_sets_the_scenario_on_its_profile_values() {
                 Some(scenario(131_072, context_per_request))
             ),
             [
-                supported(NINFER_MODEL, "mtp", values, estimate(1_574_764)),
-                supported(NINFER_MODEL, "no-mtp", values, estimate(1_312_120)),
+                supported(NINFER_MODEL, "mtp", values, total(), estimate(1_574_764)),
+                supported(NINFER_MODEL, "no-mtp", values, total(), estimate(1_312_120)),
             ],
             "context per request {context_per_request:?}"
         );
@@ -337,6 +347,8 @@ fn a_derived_value_out_of_range_on_one_class_marks_only_that_class() {
                     ("total-context", 786_432),
                     ("context-per-request", 131_072),
                 ],
+                // The scenario's total sits above the derived total, kept for prompt prefixes.
+                open_total(524_288),
                 vec![class_estimate(
                     "dedicated",
                     56_039_607_552,
@@ -847,6 +859,7 @@ fn a_single_micro_batch_profile_sizes_and_fits_within_its_configuration_maximum(
                 ("context-per-request", 8192),
                 ("total-context", 16_384),
             ],
+            bounded_total(16_384),
             ["dedicated", "unified"]
                 .map(|class| class_estimate(
                     class,
@@ -1275,6 +1288,7 @@ fn without_a_scenario_out_of_range_classes_are_left_out_without_a_reason() {
                 ("context-per-request", 8192),
                 ("total-context", 32_768),
             ],
+            open_total(32_768),
             vec![class_estimate(
                 "dedicated",
                 6_647_483_648,
@@ -1305,6 +1319,8 @@ fn classes_whose_sizing_fails_dont_keep_a_scenario_supported() {
             model_id: VLLM_OVERFLOW_MODEL.to_owned(),
             profile_id: "text".to_owned(),
             engine_parameter_values: None,
+            derived_total_context_tokens: None,
+            total_context_bound: None,
             hardware_class_estimates: Vec::new(),
             unsupported_reason: SizingScenarioUnsupportedReason::DerivedParameterOutOfRange as i32,
             unsupported_hardware_class_ids: vec!["dedicated".to_owned()],
@@ -1877,15 +1893,49 @@ fn supported<const N: usize>(
     model_id: &str,
     profile_id: &str,
     values: [(&str, u64); N],
+    total: TotalContextAnswers,
     hardware_class_estimates: Vec<HardwareClassResourceEstimate>,
 ) -> ModelProfileSizing {
     ModelProfileSizing {
         model_id: model_id.to_owned(),
         profile_id: profile_id.to_owned(),
         engine_parameter_values: Some(unsigned_parameter_values(values)),
+        derived_total_context_tokens: Some(total.derived),
+        total_context_bound: total.bound.map(|(tokens, reason)| {
+            let mut bound = ContextBound {
+                tokens,
+                ..Default::default()
+            };
+            bound.set_reason(reason);
+            bound
+        }),
         hardware_class_estimates,
         unsupported_reason: SizingScenarioUnsupportedReason::Unspecified as i32,
         unsupported_hardware_class_ids: Vec::new(),
+    }
+}
+
+/// A supported profile's derived total context, and the bound of its total context with what sets
+/// it.
+struct TotalContextAnswers {
+    derived: u64,
+    bound: Option<(u64, ContextBoundReason)>,
+}
+
+/// A derived total context the engine can use no more than.
+fn bounded_total(derived: u64) -> TotalContextAnswers {
+    TotalContextAnswers {
+        derived,
+        bound: Some((derived, ContextBoundReason::EngineCannotUseMore)),
+    }
+}
+
+/// A derived total context with no bound, where the engine keeps a larger total busy with prompt
+/// prefixes and declares no maximum.
+fn open_total(derived: u64) -> TotalContextAnswers {
+    TotalContextAnswers {
+        derived,
+        bound: None,
     }
 }
 

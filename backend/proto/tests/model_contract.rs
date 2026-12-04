@@ -1854,6 +1854,8 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
                 3,
                 ".dotcore.catalog.v1.ParameterValues"
             ),
+            ("derived_total_context_tokens", 7, "TYPE_UINT64"),
+            ("total_context_bound", 8, ".dotcore.model.v1.ContextBound"),
             (
                 "hardware_class_estimates",
                 4,
