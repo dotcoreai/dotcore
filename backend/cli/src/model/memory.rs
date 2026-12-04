@@ -10,7 +10,7 @@ use dotcore_catalog::typed_parameters::canonical_text;
 use dotcore_proto::dotcore::{
     capacity::v1::{MemoryPoolKind, MemoryPoolPreview, MemorySegmentSource},
     deployment::v1::MemoryFit,
-    model::v1::EstimateLocalModelResourcesResponse,
+    model::v1::{EstimateLocalModelResourcesResponse, deployment_memory_mode},
 };
 
 use super::{
@@ -33,6 +33,29 @@ pub(super) fn verdict(estimate: &EstimateLocalModelResourcesResponse) -> Message
         Some(MemoryFit::Exceeds) => Message::Warning("Memory: exceeds the free memory".to_owned()),
         _ => Message::Info("Memory: fit unknown".to_owned()),
     }
+}
+
+/// The memory mode the deployment gets, as the estimate's offers say it: full GPU when asked for,
+/// else the mode the server picks for a request that names none. None without a target to offer
+/// modes on.
+pub(super) fn memory_mode_line(
+    estimate: &EstimateLocalModelResourcesResponse,
+    full_gpu: bool,
+) -> Option<Message> {
+    let modes = estimate.memory_modes.as_ref()?;
+    let full = full_gpu
+        || matches!(
+            modes.default_mode.as_ref()?.mode,
+            Some(deployment_memory_mode::Mode::FullGpu(_))
+        );
+    Some(Message::Info(match (full, modes.full_gpu.as_ref()) {
+        (true, Some(offer)) => format!(
+            "Memory mode: full GPU, claims {}",
+            gib(offer.whole_pool_claim_bytes)
+        ),
+        (true, None) => "Memory mode: full GPU".to_owned(),
+        (false, _) => "Memory mode: by context".to_owned(),
+    }))
 }
 
 /// The pools' bars, then the context bounds, the largest fits and the derived values, then the

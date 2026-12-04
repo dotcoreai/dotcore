@@ -154,6 +154,7 @@ impl Draft {
         } else {
             route
         };
+        self.payload.full_gpu = defaults.full_gpu;
         self.payload.apply(&defaults.settings)?;
         self.payload.configuration(&self.selection.schema())?;
 

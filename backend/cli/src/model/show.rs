@@ -5,15 +5,19 @@
 //! for YAML, it prints the deployment as the manager returns it, with secret values masked unless revealed.
 
 use clap::Args;
-use dotcore_proto::dotcore::model::v1::{ModelDeployment, model_deployment_snapshot};
+use dotcore_proto::dotcore::model::v1::{
+    ModelDeployment, deployment_memory_mode, model_deployment_snapshot,
+};
 
 use super::{
+    context::overcommit_label,
     document, node_of, parameters,
     projection::{
         desired_state_label, model_display_name, presentation_name, state_label, state_overridden,
     },
 };
 use crate::{
+    hardware::gib,
     management::{ManagedDeployment, ManagerArgs, NodeNames, find_deployment, single_line},
     output::{OutputFormat, present, write_yaml},
     parameters::{ParameterRow, parameter_messages},
@@ -70,6 +74,13 @@ struct Details {
     model: String,
     profile: String,
     engine: String,
+    memory_mode: &'static str,
+    memory_label: &'static str,
+    memory: String,
+    total_context: String,
+    context_per_request: String,
+    overcommit: String,
+    advisory: String,
     progress: String,
     failure: String,
     message: String,
@@ -94,6 +105,25 @@ impl Details {
             ),
             _ => ("", ""),
         };
+        let local = match deployment
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.source.as_ref())
+        {
+            Some(model_deployment_snapshot::Source::Local(local)) => Some(local),
+            _ => None,
+        };
+        let memory_mode = match local
+            .and_then(|local| local.memory_mode.as_ref())
+            .and_then(|mode| mode.mode.as_ref())
+        {
+            Some(deployment_memory_mode::Mode::ByContext(_)) => "by context",
+            Some(deployment_memory_mode::Mode::FullGpu(_)) => "full GPU",
+            None => "",
+        };
+        let sizing = local.and_then(|local| local.sizing.as_ref());
+        let started = deployment.started_context.as_ref();
+        let tokens = |value: Option<u64>| value.map_or_else(String::new, |value| value.to_string());
         let failure = observed
             .and_then(|state| state.failure.as_ref())
             .map_or_else(String::new, |failure| {
@@ -138,6 +168,34 @@ impl Details {
             model: single_line(model_display_name(deployment)),
             profile: single_line(profile),
             engine: single_line(engine),
+            memory_mode,
+            memory_label: if sizing.is_some_and(|sizing| sizing.whole_pool_claim) {
+                "memory claim"
+            } else {
+                "memory estimate"
+            },
+            memory: sizing
+                .and_then(|sizing| sizing.accelerator_memory_bytes)
+                .map_or_else(String::new, gib),
+            total_context: tokens(started.and_then(|started| started.total_context_tokens)),
+            context_per_request: tokens(
+                started.and_then(|started| started.context_tokens_per_request),
+            ),
+            overcommit: started
+                .and_then(|started| started.overcommit.as_ref())
+                .and_then(overcommit_label)
+                .map_or_else(String::new, |label| {
+                    format!("once the total context is full, {label}")
+                }),
+            advisory: deployment.started_context_advisory.as_ref().map_or_else(
+                String::new,
+                |advisory| {
+                    format!(
+                        "started with less total context than the {} tokens resolved",
+                        advisory.resolved_total_context_tokens
+                    )
+                },
+            ),
             progress,
             failure,
             message,
@@ -158,6 +216,12 @@ impl Details {
             ("model", &self.model),
             ("profile", &self.profile),
             ("engine", &self.engine),
+            ("memory mode", self.memory_mode),
+            (self.memory_label, &self.memory),
+            ("total context", &self.total_context),
+            ("context per request", &self.context_per_request),
+            ("overcommitted", &self.overcommit),
+            ("advisory", &self.advisory),
             ("progress", &self.progress),
             ("failure", &self.failure),
             ("message", &self.message),
