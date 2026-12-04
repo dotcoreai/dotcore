@@ -62,8 +62,8 @@ use crate::{
     deployment_logs::PreparationOwner,
     dispatch::model::{RuntimeTargetError, RuntimeTargetMap, TargetObservation},
     model::{
-        domain::ModelDeploymentId, resolved::ResolvedModelLaunch,
-        selection::RetainedTargetCapabilityError,
+        domain::ModelDeploymentId, engine::started_context::StartedContextRead,
+        resolved::ResolvedModelLaunch, selection::RetainedTargetCapabilityError,
     },
 };
 
@@ -1688,9 +1688,10 @@ where
         )
     }
 
-    /// Records a terminal `Failed` state for a deployment whose engine started but fails readiness
-    /// for good because it started with less context than the deployment resolved, so it stops
-    /// retrying and is never served. Its workload is left running until the deployment is paused or torn down.
+    /// Records a terminal `Failed` state for a deployment whose engine started but can never serve
+    /// it, such as with less context per request than the deployment sets, so it stops retrying
+    /// and is never served. Its workload is left running until the deployment is paused or torn
+    /// down.
     fn record_readiness_failure(
         &self,
         desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
@@ -2028,6 +2029,9 @@ where
             RegisteredObservationStatus::Immediate(_) => None,
         };
         let result = resolve_observation_status(registered).await?;
+        let result = self
+            .read_started_context(desired, observation, result)
+            .await?;
         let committed = {
             let _transition = if transition_held {
                 None
@@ -2044,6 +2048,77 @@ where
             return Err(error);
         }
         Ok((result.0, result.1, token, attempt_binding))
+    }
+
+    /// Reads the context a ready engine started with before its deployment is recorded Ready, once
+    /// per realization: later passes keep what the binding holds. A report the engine needs that
+    /// can't be read yet keeps the deployment loading, so the next pass reads again; an engine that
+    /// started below the deployment's context per request fails the deployment.
+    async fn read_started_context(
+        &self,
+        desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+        observation: &WorkloadObservation,
+        (status, binding): (
+            ModelDeploymentStatus,
+            Option<crate::inference::EngineBinding>,
+        ),
+    ) -> Result<
+        (
+            ModelDeploymentStatus,
+            Option<crate::inference::EngineBinding>,
+        ),
+        ModelLifecycleError,
+    > {
+        let (ModelDeploymentStatus::Ready, Some(ready), WorkloadObservation::Running(workload)) =
+            (status, binding.as_ref(), observation)
+        else {
+            return Ok((status, binding));
+        };
+        if ready.started_context().is_some() {
+            return Ok((status, binding));
+        }
+        let service = crate::model::engine::http_service(workload)
+            .ok_or_else(|| configuration("Runtime returned no http service binding"))?;
+        let output = super::resource_telemetry::WorkloadOutput {
+            runtimes: self.runtimes.clone(),
+            execution_target_id: desired
+                .placement
+                .as_ref()
+                .ok_or_else(|| configuration("local model deployment has no exact placement"))?
+                .execution_target_id
+                .clone(),
+            workload_id: workload.workload_id.clone(),
+        };
+        let resolved = resolved_launch(desired)?;
+        let started = crate::model::engine::started_context::read_started_context(
+            &self.engine_integrations,
+            &resolved.snapshot,
+            &service.access,
+            &output,
+        )
+        .await
+        .map_err(|error| ModelLifecycleError::EngineReadiness(error.into()))?;
+        let started = match started {
+            StartedContextRead::Started(started) => started,
+            StartedContextRead::Pending(reason) => {
+                debug!(
+                    event_kind = "model_started_context_pending",
+                    deployment_id = %desired.model_deployment_id,
+                    reason = %format!("{reason:#}"),
+                    "engine started context the engine needs isn't readable yet; keeping the deployment loading",
+                );
+                return Ok((ModelDeploymentStatus::Loading, None));
+            }
+        };
+        ready.record_started_context(started);
+        info!(
+            event_kind = "model_started_context_read",
+            deployment_id = %desired.model_deployment_id,
+            total_context_tokens = ?started.and_then(|started| started.total_context_tokens),
+            context_tokens_per_request = ?started.and_then(|started| started.context_tokens_per_request),
+            "engine started context read",
+        );
+        Ok((status, binding))
     }
 
     /// Revalidates a retained launch against its target's current capabilities and returns the
@@ -2737,7 +2812,16 @@ where
             })?;
             self.crashes
                 .record_ready(&desired.model_deployment_id, desired.lifecycle_generation);
-            self.start_resource_telemetry(site, desired, target, workload, ready_transition);
+            self.start_resource_telemetry(
+                site,
+                desired,
+                target,
+                workload,
+                binding
+                    .as_ref()
+                    .and_then(|binding| binding.started_context().flatten()),
+                ready_transition,
+            );
             Some(ReadyServingTarget {
                 deployment: desired,
                 target,
@@ -2761,14 +2845,15 @@ where
     }
 
     /// Starts resource telemetry for a ready Docker or native realization, or a simulated one with
-    /// a simulated process; a realization first seen already ready, such as after a backend
-    /// restart, records no startup record.
+    /// a simulated process, whose records carry the context its engine started with; a realization
+    /// first seen already ready, such as after a backend restart, records no startup record.
     fn start_resource_telemetry(
         &self,
         site: &dotcore_proto::dotcore::site::v1::Site,
         desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
         target: &dotcore_proto::dotcore::site::v1::ExecutionTarget,
         workload: &dotcore_runtime::ObservedWorkload,
+        started_context: Option<dotcore_proto::dotcore::model::v1::StartedContext>,
         first_ready: bool,
     ) {
         let Some(attribution) = &self.accelerator_attribution else {
@@ -2801,6 +2886,7 @@ where
                     target: target.clone(),
                     generation: workload.correlation.reconcile_generation,
                     inputs: launch.telemetry_inputs(),
+                    started_context,
                     ready_at: self.clock.wall_now(),
                     first_ready,
                     interval: hardware_refresh_interval(site),

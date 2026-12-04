@@ -1,0 +1,11 @@
+# The llama.cpp releases models run. Configurations name this line and run its default unless they
+# pin another release.
+engineLineId: "llama-cpp"
+default: "llama-cpp-2026-11-26"
+pinned:
+  # CHECK(https://github.com/ggml-org/llama.cpp/pull/32754): a llama.cpp release sizes clef's decision
+  #   head by its spans again, not the micro-batch maximum -> unpin Clef Flash, re-check its sizing and
+  #   retire this release.
+  # CHECK(llama-cpp-2026-11-26): Bonsai 2.5 27B's sizing re-checked on the default -> unpin it.
+  - "llama-cpp-2026-11-13"
+retired: ["llama-cpp-2026-10-19"]

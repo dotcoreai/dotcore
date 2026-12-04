@@ -1,21 +1,21 @@
 mod llama-cpp 'llama-cpp/Justfile'
-mod llama-cpp-v1-0 'llama-cpp/v1-0/Justfile'
 mod ninfer 'ninfer/Justfile'
 mod omlx 'omlx/Justfile'
 mod strata 'strata/Justfile'
 mod vllm 'vllm/Justfile'
-mod vllm-inkling-2-mini 'vllm/inkling-2-mini/Justfile'
 
 # List engine modules.
 help:
   @just --list
 
-# Load every engine image into the current Docker daemon.
+# Load every engine image into the current Docker daemon: each release's registry image, then the Dockerfile images.
 image-load:
-  just llama-cpp image-load
-  just llama-cpp-v1-0 image-load
-  just vllm image-load
-  just vllm-inkling-2-mini image-load
+  #!/usr/bin/env sh
+  set -eu
+  for lock in */releases/*/docker-image.lock.json; do
+    release=${lock%/docker-image.lock.json}
+    just "${lock%%/*}" image-load "${release##*/}"
+  done
   just strata image-load
   just ninfer image-load
 

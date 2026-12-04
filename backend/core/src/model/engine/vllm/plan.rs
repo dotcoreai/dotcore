@@ -3,7 +3,9 @@
 //! From a resolved deployment snapshot it builds the canonical `vllm serve` command line from the fixed
 //! settings and option realizations (a KV cache precision option sets the KV-cache element type),
 //! resolves each engine parameter value, binds the model, chat-template
-//! and MTP draft artifacts, and rejects custom arguments that overlap the flags the adapter owns. It also checks that a
+//! and MTP draft artifacts, and rejects custom arguments that overlap the flags the adapter owns. By
+//! context, sizing sets the KV cache size; in full GPU mode vLLM sizes the cache from its memory
+//! share and, without a context per request, picks the longest one that fits. It also checks that a
 //! retained plan exactly matches the plan its resolved state would produce.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,9 +32,13 @@ use dotcore_proto::dotcore::{
         portable_model_artifact_binding::Artifact as BoundArtifact,
         portable_model_launch_argument_token::Value as ArgumentValue,
     },
+    observation::v1::AcceleratorMemoryArchitecture,
 };
 
-use crate::model::engine::speculative_draft::{self, SpeculativeDraft};
+use crate::model::{
+    engine::speculative_draft::{self, SpeculativeDraft},
+    memory_mode::MemoryMode,
+};
 
 /// Version of the symbolic plan; plans retained in an older format must be recreated.
 pub(super) const PLAN_FORMAT_VERSION: u32 = 3;
@@ -45,6 +51,13 @@ const UTILIZATION_SCALE: u128 = 10_000;
 /// context. Model estimates count it, so the share leaves it out; it stays at or below what vLLM
 /// holds so the check still refuses a crowded device.
 const STARTUP_HELD_BYTES: u64 = 512 * 1024 * 1024;
+/// Host memory vLLM's own processes take on unified memory beside the share it sizes: its API
+/// server, engine core and their Python heaps sit outside the device memory it accounts for, yet
+/// draw from the same pool.
+/// Source: GB10 full GPU runs on vLLM 0.34.0 (daisy-rose-27b) and the Inkling build, with the
+/// share at the whole claim, took up to 3 GiB of host memory above the share; this adds a GiB of
+/// room.
+const UNIFIED_HOST_PROCESS_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 /// KV cache precisions a KV cache precision option may offer, as vLLM names its KV-cache element
 /// types. FP16 is left out: vLLM refuses it for Inkling while speculative decoding is on.
 pub(super) const KV_CACHE_PRECISIONS: [&str; 2] = ["bfloat16", "fp8"];
@@ -230,12 +243,20 @@ pub(crate) fn translate(
     arguments.extend(literals(["--chat-template"]));
     arguments.push(binding(TEMPLATE_BINDING_ID));
 
-    // The total context reaches vLLM through the KV cache memory sizing derives from it.
-    arguments.extend(parameter_arguments(
-        snapshot,
-        "--max-model-len",
-        CONTEXT_PER_REQUEST_PARAMETER_ID,
-    )?);
+    let mode = MemoryMode::of_snapshot(snapshot)?;
+    // By context, the total context reaches vLLM through the KV cache memory sizing derives from
+    // it. In full GPU, an empty context per request leaves vLLM the longest one that fits.
+    if mode == MemoryMode::FullGpu
+        && optional_parameter(snapshot, CONTEXT_PER_REQUEST_PARAMETER_ID).is_none()
+    {
+        arguments.extend(literals(["--max-model-len", "auto"]));
+    } else {
+        arguments.extend(parameter_arguments(
+            snapshot,
+            "--max-model-len",
+            CONTEXT_PER_REQUEST_PARAMETER_ID,
+        )?);
+    }
     arguments.extend(parameter_arguments(
         snapshot,
         "--max-num-seqs",
@@ -268,15 +289,16 @@ pub(crate) fn translate(
     };
     arguments.extend(literals(["--kv-cache-dtype", kv_cache_dtype]));
     arguments.extend(literals(["--block-size", KV_BLOCK_SIZE_TOKENS]));
-    arguments.extend(parameter_arguments(
-        snapshot,
-        "--kv-cache-memory-bytes",
-        &fixed.kv_cache_memory_bytes_parameter_id,
-    )?);
-    arguments.extend(literals([
-        "--gpu-memory-utilization",
-        &memory_utilization(snapshot)?,
-    ]));
+    if mode == MemoryMode::ByContext {
+        arguments.extend(parameter_arguments(
+            snapshot,
+            "--kv-cache-memory-bytes",
+            &fixed.kv_cache_memory_bytes_parameter_id,
+        )?);
+    }
+    if let Some(utilization) = memory_utilization(snapshot, mode)? {
+        arguments.extend(literals(["--gpu-memory-utilization", &utilization]));
+    }
     // KV offloading is the host cache the release's context behavior names; without one, vLLM
     // keeps the KV cache on the accelerator.
     let kv_offloading_size = match host_cache_parameter_id(snapshot)? {
@@ -348,14 +370,35 @@ enum Speculative<'a> {
     Dspark(u64),
 }
 
-/// Renders the retained footprint, less the memory vLLM holds before its startup check, over the
-/// retained memory-pool total, rounded up to four decimals and kept between 0.0001 and 1. The
-/// explicit KV size governs the KV pool, so this share only gates that check: it asks for the
-/// room the footprint still needs once vLLM has started, on dedicated and unified memory alike.
-/// vLLM scales the share by its own device total, which is at most the retained one.
+/// The share of the retained memory-pool total vLLM may use, rendered to four decimals and kept
+/// between 0.0001 and 1; none when vLLM takes its default share. vLLM scales the share by its own
+/// device total, which is at most the retained one.
+///
+/// - By context: the retained footprint less the memory vLLM holds before its startup check,
+///   rounded up. The explicit KV size governs the KV pool, so this share only gates that check: it
+///   asks for the room the footprint still needs once vLLM has started.
+/// - Full GPU on dedicated memory: none, so vLLM sizes its cache from the memory it finds free.
+/// - Full GPU on unified memory: the whole-pool claim less the host memory vLLM's own processes
+///   take, rounded down, so the deployment stays within its claim and vLLM leaves the host the
+///   memory the claim keeps free. A claim that leaves nothing beside those processes fails.
 fn memory_utilization(
     snapshot: &ResolvedLocalModelDeploymentSnapshot,
-) -> Result<String, VllmPlanError> {
+    mode: MemoryMode,
+) -> Result<Option<String>, VllmPlanError> {
+    let unified = match mode {
+        MemoryMode::ByContext => false,
+        MemoryMode::FullGpu => match snapshot
+            .selected_target
+            .as_ref()
+            .map(|target| target.accelerator_memory_architecture())
+        {
+            Some(AcceleratorMemoryArchitecture::Dedicated) => return Ok(None),
+            Some(AcceleratorMemoryArchitecture::Unified) => true,
+            Some(AcceleratorMemoryArchitecture::Unspecified) | None => {
+                return Err(VllmPlanError::NoMemoryArchitecture);
+            }
+        },
+    };
     let footprint = snapshot
         .sizing
         .as_ref()
@@ -367,15 +410,24 @@ fn memory_utilization(
         .and_then(|target| target.accelerator_memory_pool_total_bytes)
         .filter(|total| *total > 0)
         .ok_or(VllmPlanError::MemoryPoolTotalUnavailable)?;
-    let needed = footprint.saturating_sub(STARTUP_HELD_BYTES);
-    let scaled = (u128::from(needed) * UTILIZATION_SCALE)
-        .div_ceil(u128::from(total))
-        .clamp(1, UTILIZATION_SCALE);
-    Ok(format!(
+    let scaled = if unified {
+        let share = footprint
+            .checked_sub(UNIFIED_HOST_PROCESS_BYTES)
+            .filter(|share| *share > 0)
+            .ok_or(VllmPlanError::ClaimWithinHostProcesses {
+                claim_bytes: footprint,
+            })?;
+        u128::from(share) * UTILIZATION_SCALE / u128::from(total)
+    } else {
+        (u128::from(footprint.saturating_sub(STARTUP_HELD_BYTES)) * UTILIZATION_SCALE)
+            .div_ceil(u128::from(total))
+    }
+    .clamp(1, UTILIZATION_SCALE);
+    Ok(Some(format!(
         "{}.{:04}",
         scaled / UTILIZATION_SCALE,
         scaled % UTILIZATION_SCALE
-    ))
+    )))
 }
 
 fn resolved_state(
@@ -510,6 +562,15 @@ fn unsigned_integer_parameter(
     snapshot: &ResolvedLocalModelDeploymentSnapshot,
     parameter_id: &str,
 ) -> Result<u64, VllmPlanError> {
+    optional_parameter(snapshot, parameter_id)
+        .ok_or_else(|| VllmPlanError::ParameterNotConfigured(parameter_id.to_owned()))
+}
+
+/// The unsigned value the snapshot resolves for a parameter, none when it resolves none.
+fn optional_parameter(
+    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    parameter_id: &str,
+) -> Option<u64> {
     snapshot
         .engine_parameter_values
         .as_ref()
@@ -523,7 +584,6 @@ fn unsigned_integer_parameter(
             Some(EngineParameterValueKind::UnsignedInteger(value)) => Some(*value),
             _ => None,
         })
-        .ok_or_else(|| VllmPlanError::ParameterNotConfigured(parameter_id.to_owned()))
 }
 
 fn validate_custom_argument_tokens(tokens: &[String]) -> Result<(), VllmPlanError> {
@@ -681,6 +741,18 @@ pub(crate) enum VllmPlanError {
         "vLLM launch plan has no target memory-pool total; every target in the pool must report one, so recreate the deployment once they do"
     )]
     MemoryPoolTotalUnavailable,
+
+    #[error("vLLM launch plan has no selected target memory architecture")]
+    NoMemoryArchitecture,
+
+    #[error(
+        "vLLM in full GPU mode on unified memory claims {claim_bytes} bytes, no more than the \
+         {UNIFIED_HOST_PROCESS_BYTES} bytes its own host processes take beside its share; free \
+         memory on the target"
+    )]
+    ClaimWithinHostProcesses { claim_bytes: u64 },
+    #[error(transparent)]
+    MemoryMode(#[from] crate::model::memory_mode::NoMemoryMode),
 }
 
 #[cfg(test)]
@@ -769,10 +841,14 @@ mod tests {
                 accelerator_memory_pool_total_bytes: Some(DEDICATED_TOTAL_BYTES),
                 ..Default::default()
             }),
+            memory_mode: Some(MemoryMode::ByContext.to_proto()),
             sizing: Some(ResolvedSizing {
                 accelerator_memory_bytes: Some(FOOTPRINT_BYTES),
                 derived_engine_parameter_ids: vec!["bytes".to_owned()],
                 host_memory_bytes: None,
+                claim_while_running: false,
+                engine_margin_bytes: None,
+                whole_pool_claim: false,
             }),
             engine_parameter_schema: Some(
                 dotcore_proto::dotcore::catalog::v1::EngineParameterSchema {
@@ -1441,6 +1517,168 @@ mod tests {
 
         assert_eq!(plan.format_version, PLAN_FORMAT_VERSION);
         assert_eq!(materialized.command.len(), plan.arguments.len());
+    }
+
+    #[test]
+    fn full_gpu_leaves_the_kv_cache_and_a_dedicated_share_to_vllm() {
+        let tail = |fixture: &ResolvedLocalModelDeploymentSnapshot| {
+            let literals = literal_values(&translate(fixture).expect("full GPU plan"));
+            let start = literals
+                .iter()
+                .position(|literal| literal == "--max-model-len")
+                .expect("maximum model length");
+            literals[start..].to_vec()
+        };
+
+        let mut fixture = full_gpu(
+            AcceleratorMemoryArchitecture::Dedicated,
+            DEDICATED_TOTAL_BYTES,
+        );
+        assert_eq!(
+            tail(&fixture),
+            [
+                "--max-model-len",
+                "32768",
+                "--max-num-seqs",
+                "8",
+                "--max-num-batched-tokens",
+                "4096",
+                "--max-cudagraph-capture-size",
+                "2048",
+                "--trust-remote-code",
+                "--enable-log-requests",
+                "--kv-cache-dtype",
+                "fp8",
+                "--block-size",
+                "64",
+                "--kv-offloading-size",
+                "16",
+                "--kv-offloading-backend",
+                "native",
+            ]
+        );
+
+        // Without a context per request, vLLM picks the longest one that fits.
+        leave_out(&mut fixture, CONTEXT_PER_REQUEST_PARAMETER_ID);
+        assert_eq!(
+            tail(&fixture)[..4],
+            ["--max-model-len", "auto", "--max-num-seqs", "8"]
+        );
+        validate_snapshot(&with_plan(fixture)).expect("canonical full GPU plan");
+    }
+
+    #[test]
+    fn full_gpu_on_unified_memory_shares_the_claim_less_vllms_host_processes_rounded_down() {
+        // 100 GB less 4 GiB of a 121.63 GiB pool is 0.73283..., which by context would round up.
+        let mut fixture = full_gpu(AcceleratorMemoryArchitecture::Unified, UNIFIED_TOTAL_BYTES);
+        fixture
+            .sizing
+            .as_mut()
+            .expect("sizing")
+            .accelerator_memory_bytes = Some(100_000_000_000);
+        leave_out(&mut fixture, CONTEXT_PER_REQUEST_PARAMETER_ID);
+
+        let literals = literal_values(&translate(&fixture).expect("full GPU plan"));
+
+        assert!(
+            literals
+                .windows(2)
+                .any(|pair| pair == ["--gpu-memory-utilization", "0.7328"]),
+            "{literals:?}"
+        );
+        assert!(
+            literals
+                .windows(2)
+                .any(|pair| pair == ["--max-model-len", "auto"]),
+            "{literals:?}"
+        );
+        assert!(
+            !literals
+                .iter()
+                .any(|literal| literal == "--kv-cache-memory-bytes")
+        );
+
+        fixture
+            .selected_target
+            .as_mut()
+            .expect("selected target")
+            .accelerator_memory_architecture = AcceleratorMemoryArchitecture::Unspecified as i32;
+        assert_eq!(
+            translate(&fixture)
+                .expect_err("no memory architecture")
+                .to_string(),
+            "vLLM launch plan has no selected target memory architecture"
+        );
+    }
+
+    #[test]
+    fn full_gpu_on_unified_memory_refuses_a_claim_vllms_own_processes_fill() {
+        let mut fixture = full_gpu(AcceleratorMemoryArchitecture::Unified, UNIFIED_TOTAL_BYTES);
+        fixture
+            .sizing
+            .as_mut()
+            .expect("sizing")
+            .accelerator_memory_bytes = Some(4 * 1024 * 1024 * 1024);
+
+        assert_eq!(
+            translate(&fixture)
+                .expect_err("a claim no larger than vLLM's own processes")
+                .to_string(),
+            "vLLM in full GPU mode on unified memory claims 4294967296 bytes, no more than the \
+             4294967296 bytes its own host processes take beside its share; free memory on the \
+             target"
+        );
+    }
+
+    /// The fixture resolved in full GPU on a target with `architecture` and a pool of
+    /// `total` bytes, whose whole-pool claim is its accelerator estimate and which leaves the KV
+    /// cache size to vLLM.
+    fn full_gpu(
+        architecture: AcceleratorMemoryArchitecture,
+        total: u64,
+    ) -> ResolvedLocalModelDeploymentSnapshot {
+        let mut fixture = snapshot();
+        fixture.memory_mode = Some(MemoryMode::FullGpu.to_proto());
+        fixture.selected_target = Some(ResolvedSelectedTarget {
+            accelerator_memory_pool_total_bytes: Some(total),
+            accelerator_memory_architecture: architecture as i32,
+        });
+        fixture.sizing = Some(ResolvedSizing {
+            accelerator_memory_bytes: Some(total),
+            derived_engine_parameter_ids: Vec::new(),
+            host_memory_bytes: None,
+            claim_while_running: true,
+            engine_margin_bytes: None,
+            whole_pool_claim: true,
+        });
+        leave_out(&mut fixture, "bytes");
+        fixture
+    }
+
+    fn leave_out(fixture: &mut ResolvedLocalModelDeploymentSnapshot, parameter_id: &str) {
+        fixture
+            .engine_parameter_values
+            .as_mut()
+            .expect("values")
+            .values
+            .retain(|value| value.parameter_id != parameter_id);
+    }
+
+    fn with_plan(
+        mut fixture: ResolvedLocalModelDeploymentSnapshot,
+    ) -> ResolvedLocalModelDeploymentSnapshot {
+        fixture.desired_launch_plan = Some(translate(&fixture).expect("plan"));
+        fixture
+    }
+
+    fn literal_values(plan: &PortableModelLaunchPlan) -> Vec<String> {
+        plan.arguments
+            .iter()
+            .filter_map(|token| match token.value.as_ref() {
+                Some(ArgumentValue::Literal(value)) => Some(value.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     fn argument_values(plan: &PortableModelLaunchPlan) -> Vec<ArgumentValue> {

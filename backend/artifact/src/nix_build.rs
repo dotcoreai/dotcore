@@ -1208,10 +1208,15 @@ mod tests {
             .output()
             .step(PreparationStep::EngineBuild, STORE_PATH);
 
-        // A development-source request on a node with no development source.
+        // A development-source request on a node with no development source, naming the package
+        // of a release the catalog no longer holds.
+        let retired = NixPreparationRequest {
+            package: "engines.llama-cpp-retired.native".to_owned(),
+            ..request(DEVELOPMENT_FLAKE)
+        };
         let result = preparer
             .prepare(
-                &request(DEVELOPMENT_FLAKE),
+                &retired,
                 &DotcoreSources::default(),
                 CancellationToken::new(),
                 &step,
@@ -1403,19 +1408,16 @@ mod tests {
         }
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let development_source = format!("git+file://{}", repository.display());
+        let package = "engines.llama-cpp-2026-11-26.native";
         let evaluation = runtime
             .block_on(CommandNixEvaluator::default().evaluate(
-                &dotcore_domain::nix::installable(
-                    &development_source,
-                    "aarch64-darwin",
-                    "engines.llama-cpp.native",
-                ),
+                &dotcore_domain::nix::installable(&development_source, "aarch64-darwin", package),
                 tokio_util::sync::CancellationToken::new(),
             ))
             .expect("host evaluation");
         let cache = tempfile::tempdir().expect("cache");
         let request = NixPreparationRequest {
-            package: "engines.llama-cpp.native".to_owned(),
+            package: package.to_owned(),
             store_path: evaluation.store_path.clone(),
             ..request(DEVELOPMENT_FLAKE)
         };

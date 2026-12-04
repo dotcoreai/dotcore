@@ -662,9 +662,9 @@ function reasonText(
 }
 
 function profile(values: Partial<ProfileRow> = {}): ProfileRow {
-  const { engineReleases, hardwareClasses, models } = syntheticCatalog();
+  const { engines, hardwareClasses, models } = syntheticCatalog();
   return {
-    ...projectProfileRows(models[0], { engineReleases, estimates: new Map(), hardwareClasses })[0],
+    ...projectProfileRows(models[0], { engines, estimates: new Map(), hardwareClasses })[0],
     ...values,
   };
 }

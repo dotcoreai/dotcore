@@ -1,8 +1,8 @@
 //! Reads the typed catalog declarations out of a catalog root's YAML files and records
 //! where each problem came from.
 //!
-//! It walks the model, engine, hardware class, recommendation, application, and upstream-template
-//! directories and parses every file into a typed record, extracting each configuration's private
+//! It walks the model, engine, engine line, hardware class, recommendation, application, and
+//! upstream-template directories and parses every file into a typed record, extracting each configuration's private
 //! sizing layers along the way. Only the master catalog may declare model recommendations and the
 //! use cases applications serve.
 //! A file that cannot be read or parsed is reported as a located diagnostic rather than
@@ -15,7 +15,7 @@ use std::{
 
 use dotcore_proto::{
     dotcore::catalog::v1::{
-        Application, EngineRelease, HardwareClass, HardwareClassRecommendations, Model,
+        Application, EngineLine, EngineRelease, HardwareClass, HardwareClassRecommendations, Model,
         UpstreamModelTemplate,
     },
     yaml,
@@ -45,6 +45,7 @@ pub(super) fn load_catalog_source(
         diagnostics,
     );
     load_engines(catalog_root, source, &mut records.engines, diagnostics);
+    load_engine_lines(catalog_root, source, &mut records.engine_lines, diagnostics);
     load_hardware_classes(
         catalog_root,
         source,
@@ -86,6 +87,7 @@ pub(super) struct CatalogSourceRecords {
     pub(super) models: Vec<(String, Model)>,
     pub(super) sizing_sources: Vec<(String, CatalogSizingSource)>,
     pub(super) engines: Vec<(String, EngineRelease)>,
+    pub(super) engine_lines: Vec<(String, EngineLine)>,
     pub(super) hardware_classes: Vec<(String, HardwareClass)>,
     pub(super) recommendations: Vec<(String, HardwareClassRecommendations)>,
     pub(super) applications: Vec<(String, Application)>,
@@ -94,6 +96,7 @@ pub(super) struct CatalogSourceRecords {
 
 pub(super) const MODEL_DIRECTORY: &str = "models";
 pub(super) const ENGINE_DIRECTORY: &str = "engines";
+pub(super) const ENGINE_LINE_DIRECTORY: &str = "engine-lines";
 pub(super) const HARDWARE_CLASS_DIRECTORY: &str = "hardware-classes";
 pub(super) const RECOMMENDATION_DIRECTORY: &str = "recommendations";
 pub(super) const APPLICATION_DIRECTORY: &str = "applications";
@@ -143,15 +146,40 @@ fn load_model(path: &Path) -> Result<(Model, Vec<CatalogSizingSource>), anyhow::
         .and_then(JsonValue::as_str)
         .unwrap_or_default()
         .to_owned();
+    reject_replaced_engine_artifacts(&value)?;
     let sizing = extract_sizing(&model_id, &mut value)?;
     let model = yaml::from_value::<Model>(value).map_err(anyhow::Error::new)?;
     Ok((model, sizing))
 }
 
+/// Fails a model that still declares a configuration's approved engine artifacts, which an engine
+/// line replaced, so the load error says what to change instead of reporting an unknown field.
+fn reject_replaced_engine_artifacts(value: &JsonValue) -> Result<(), anyhow::Error> {
+    let configurations = value
+        .get("configurations")
+        .and_then(JsonValue::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(JsonValue::as_object);
+    for configuration in configurations {
+        if configuration.contains_key("engineArtifacts")
+            || configuration.contains_key("engine_artifacts")
+        {
+            let configuration_id =
+                string_field(configuration, "configurationId", "configuration_id");
+            anyhow::bail!(
+                "configuration {configuration_id:?}: `engineArtifacts` was replaced by `engineLineId`; name the engine line this configuration runs on, and give each sized hardware class an `evidence` mark"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Removes every configuration's private sizing layers from the model YAML before it is decoded:
-/// the configuration-level `sizing` block and each hardware support entry's class and binding
-/// constants. Every support entry joins the source, including one without constants, so merging
-/// reports the constants it misses. Configurations without any sizing yield no sizing source.
+/// the configuration-level `sizing` block and each hardware support entry's evidence mark, class
+/// and binding constants. Every support entry joins the source, including one without constants,
+/// so merging reports the constants it misses. Configurations without any sizing yield no sizing
+/// source.
 fn extract_sizing(
     model_id: &str,
     value: &mut JsonValue,
@@ -175,7 +203,7 @@ fn extract_sizing(
             .transpose()
             .map_err(|error| anyhow::Error::new(error).context("invalid catalog sizing block"))?;
         let mut support = Vec::new();
-        let mut sets_constants = false;
+        let mut sets_sizing = false;
         let support_key = field_key(configuration, "hardwareSupport", "hardware_support");
         if let Some(entries) = configuration
             .get_mut(support_key)
@@ -186,23 +214,23 @@ fn extract_sizing(
                     continue;
                 };
                 let hardware_class_id = string_field(entry, "hardwareClassId", "hardware_class_id");
-                let mut constants = JsonMap::new();
-                for key in ["parameters", "bindingSizing"] {
-                    if let Some(constants_value) = entry.remove(key) {
-                        constants.insert(key.to_owned(), constants_value);
+                let mut entry_sizing = JsonMap::new();
+                for key in ["evidence", "parameters", "bindingSizing"] {
+                    if let Some(value) = entry.remove(key) {
+                        entry_sizing.insert(key.to_owned(), value);
                     }
                 }
-                sets_constants |= !constants.is_empty();
-                let constants =
-                    serde_json::from_value::<SupportSizingSource>(JsonValue::Object(constants))
+                sets_sizing |= !entry_sizing.is_empty();
+                let entry_sizing =
+                    serde_json::from_value::<SupportSizingSource>(JsonValue::Object(entry_sizing))
                         .map_err(|error| {
                             anyhow::Error::new(error)
                                 .context("invalid catalog hardware support sizing")
                         })?;
-                support.push((hardware_class_id, constants));
+                support.push((hardware_class_id, entry_sizing));
             }
         }
-        if declaration.is_some() || sets_constants {
+        if declaration.is_some() || sets_sizing {
             sizing.push(CatalogSizingSource {
                 model_id: model_id.to_owned(),
                 configuration_id,
@@ -248,6 +276,23 @@ fn load_engines(
     for file in catalog_files(catalog_root, source, ENGINE_DIRECTORY, None, diagnostics) {
         match yaml::from_file(&file.path) {
             Ok(engine) => engines.push((file.location, engine)),
+            Err(error) => diagnostics.push(CatalogDiagnostic::new(
+                file.location,
+                anyhow::Error::new(error),
+            )),
+        }
+    }
+}
+
+fn load_engine_lines(
+    catalog_root: &Path,
+    source: &str,
+    engine_lines: &mut Vec<(String, EngineLine)>,
+    diagnostics: &mut Vec<CatalogDiagnostic>,
+) {
+    for file in optional_catalog_files(catalog_root, source, ENGINE_LINE_DIRECTORY, diagnostics) {
+        match yaml::from_file(&file.path) {
+            Ok(line) => engine_lines.push((file.location, line)),
             Err(error) => diagnostics.push(CatalogDiagnostic::new(
                 file.location,
                 anyhow::Error::new(error),
@@ -405,6 +450,7 @@ fn validate_catalog_root(
                         name.as_str(),
                         MODEL_DIRECTORY
                             | ENGINE_DIRECTORY
+                            | ENGINE_LINE_DIRECTORY
                             | HARDWARE_CLASS_DIRECTORY
                             | RECOMMENDATION_DIRECTORY
                             | APPLICATION_DIRECTORY
@@ -414,7 +460,7 @@ fn validate_catalog_root(
             Ok(kind) if kind.is_file() && name == INSTRUCTIONS_FILE => {}
             Ok(_) => diagnostics.push(CatalogDiagnostic::new(
                 catalog_location(source, name),
-                anyhow::anyhow!("unexpected catalog root entry; expected \"models\", \"engines\", \"hardware-classes\", \"recommendations\", or \"applications\" directory"),
+                anyhow::anyhow!("unexpected catalog root entry; expected \"models\", \"engines\", \"engine-lines\", \"hardware-classes\", \"recommendations\", or \"applications\" directory"),
             )),
             Err(error) => diagnostics.push(CatalogDiagnostic::new(
                 catalog_location(source, name),

@@ -151,7 +151,7 @@ fn memory_ceiling_gib(
     let sizing = snapshot.sizing.as_ref();
     let accelerator = sizing
         .and_then(|sizing| sizing.accelerator_memory_bytes)
-        .ok_or(OmlxPlanError::SizingUnavailable)?;
+        .ok_or(OmlxPlanError::NoMemoryEstimate)?;
     let host = sizing
         .and_then(|sizing| sizing.host_memory_bytes)
         .unwrap_or_default();
@@ -255,11 +255,10 @@ pub(crate) enum OmlxPlanError {
     #[error("oMLX launch plan has no valid value for engine parameter {0:?}")]
     ParameterNotConfigured(String),
 
-    #[error(
-        "oMLX launch plan has no accelerator memory footprint; the catalog binding must declare \
-         an acceleratorMemory estimate"
-    )]
-    SizingUnavailable,
+    /// Resolution always gives oMLX an accelerator estimate: from sizing by context, the
+    /// whole-pool claim in full GPU.
+    #[error("oMLX launch plan has no accelerator memory estimate to set its memory ceiling from")]
+    NoMemoryEstimate,
 
     #[error("oMLX launch plan has a memory estimate too small to set a memory ceiling")]
     EstimateBelowCeilingPrecision,
@@ -360,11 +359,15 @@ mod tests {
                     .to_owned()
             )
         );
+        // In full GPU the accelerator estimate is the whole-pool claim, with no host estimate.
+        assert_eq!(
+            ceiling(Some(48 * 1024 * 1024 * 1024), None),
+            Ok("44.859".to_owned())
+        );
         assert_eq!(
             ceiling(None, Some(1_000_000_000)),
             Err(
-                "oMLX launch plan has no accelerator memory footprint; the catalog binding must \
-                 declare an acceleratorMemory estimate"
+                "oMLX launch plan has no accelerator memory estimate to set its memory ceiling from"
                     .to_owned()
             )
         );

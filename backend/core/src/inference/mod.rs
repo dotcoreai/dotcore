@@ -11,7 +11,7 @@ use std::{
     fmt,
     future::Future,
     pin::Pin,
-    sync::{Arc, RwLock},
+    sync::{Arc, OnceLock, RwLock},
 };
 
 use dotcore_proto::dotcore::catalog::v1::InferenceRequestKind;
@@ -19,6 +19,7 @@ use dotcore_proto::dotcore::engine::v1::ResolvedEngineModelState;
 use dotcore_proto::dotcore::inference::v1::{
     ChatCompletionResult, ChatRequest, ChatStreamEvent, DecisionRequest, DecisionResult,
 };
+use dotcore_proto::dotcore::model::v1::{ResolvedLocalModelDeploymentSnapshot, StartedContext};
 use tokio::sync::{mpsc, watch};
 
 /// Boxed future returned by one engine probe or invocation operation.
@@ -112,8 +113,6 @@ pub(crate) struct EngineBindingRequest {
     pub identity: EngineBindingIdentity,
     pub served_model_id: String,
     pub resolved_engine_state: ResolvedEngineModelState,
-    /// The deployment's resolved context per request, when its launch sets one.
-    pub context_per_request: Option<u64>,
     pub access: EngineServiceAccess,
 }
 
@@ -129,6 +128,15 @@ pub(crate) trait NativeInferenceProvider: Send + Sync {
         identity: EngineBindingIdentity,
         served_model_id: String,
     ) -> Result<EngineBinding, EngineBindingError>;
+
+    /// What the provider's engine reports about the context it started a deployment with; it
+    /// reports nothing unless it says otherwise.
+    fn started_context(
+        &self,
+        _snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    ) -> Result<ReportedContext, StartedContextReadError> {
+        Ok(ReportedContext::default())
+    }
 }
 
 /// Resolves exact service identity to transport or a retained native provider.
@@ -326,6 +334,10 @@ pub(crate) struct EngineBinding {
     probe: Arc<dyn EngineReadinessProbe>,
     invoker: Arc<dyn EngineInvoker>,
     revocation: Option<watch::Sender<Option<InferenceCancellationReason>>>,
+
+    /// The context the engine started with, read once for the realization and shared by every
+    /// clone of the binding.
+    started_context: Arc<OnceLock<Option<StartedContext>>>,
 }
 
 impl EngineBinding {
@@ -339,6 +351,7 @@ impl EngineBinding {
             probe,
             invoker,
             revocation: None,
+            started_context: Arc::default(),
         }
     }
 
@@ -373,6 +386,17 @@ impl EngineBinding {
     pub(crate) fn invoker(&self) -> &Arc<dyn EngineInvoker> {
         &self.invoker
     }
+
+    /// The context the engine started with: none until it is read, then what the read found,
+    /// which is none when the engine reported nothing.
+    pub(crate) fn started_context(&self) -> Option<Option<StartedContext>> {
+        self.started_context.get().copied()
+    }
+
+    /// Keeps the context the engine started with; the first read of a realization stays.
+    pub(crate) fn record_started_context(&self, context: Option<StartedContext>) {
+        let _ = self.started_context.set(context);
+    }
 }
 
 /// Bounded engine-health evidence interpreted by the owning controller.
@@ -381,6 +405,29 @@ pub(crate) enum EngineReadiness {
     Loading,
 
     Ready { served_model_id: String },
+}
+
+/// The context figures one started engine reports about itself, each absent when the engine
+/// doesn't report it. They are never derived from one another here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ReportedContext {
+    /// Context pool the engine holds for its parallel requests.
+    pub(crate) total_context_tokens: Option<u64>,
+
+    /// Largest context one request can use.
+    pub(crate) context_tokens_per_request: Option<u64>,
+}
+
+/// Why an engine's report of the context it started with could not be read.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum StartedContextReadError {
+    /// The engine can't be served correctly without its report, so the read runs again.
+    #[error("engine started context is unavailable and the engine needs it to serve")]
+    Required(#[source] anyhow::Error),
+
+    /// The report is missing or unreadable; the deployment serves without a started context.
+    #[error("engine started context is unavailable")]
+    Unavailable(#[source] anyhow::Error),
 }
 
 /// Produces engine-health evidence without publishing product state.
@@ -587,11 +634,6 @@ pub(crate) enum EngineProbeError {
     /// controller retries.
     #[error("engine readiness probe failed: {0}")]
     Unexpected(#[source] anyhow::Error),
-
-    /// The engine runs but can never serve the deployment, such as with less context than it
-    /// resolved. The controller fails the deployment instead of retrying.
-    #[error("engine cannot serve the deployment: {0}")]
-    ContextBelowDeployment(#[source] anyhow::Error),
 }
 
 /// Cancellation reason shared by request routing and engine providers.
@@ -870,7 +912,6 @@ mod tests {
                     .expect("alpha identity"),
                 served_model_id: "model-a".to_owned(),
                 resolved_engine_state: ResolvedEngineModelState::default(),
-                context_per_request: None,
                 access: EngineServiceAccess::Loopback {
                     host: std::net::Ipv4Addr::LOCALHOST,
                     port: 8080,
@@ -883,7 +924,6 @@ mod tests {
                     .expect("beta identity"),
                 served_model_id: "model-a".to_owned(),
                 resolved_engine_state: ResolvedEngineModelState::default(),
-                context_per_request: None,
                 access: EngineServiceAccess::Native(Arc::new(TestNativeProvider)),
             })
             .expect("beta binding");
@@ -908,7 +948,6 @@ mod tests {
                     .expect("binding identity"),
                     served_model_id: "model-a".to_owned(),
                     resolved_engine_state: ResolvedEngineModelState::default(),
-                    context_per_request: None,
                     access,
                 })
                 .expect("engine binding")
@@ -987,7 +1026,6 @@ mod tests {
                     identity: identity.clone(),
                     served_model_id: "model-a".to_owned(),
                     resolved_engine_state: ResolvedEngineModelState::default(),
-                    context_per_request: None,
                     access: EngineServiceAccess::Native(Arc::new(TestNativeProvider)),
                 },
             )
@@ -1039,7 +1077,6 @@ mod tests {
                     identity: identity.clone(),
                     served_model_id: "model-a".to_owned(),
                     resolved_engine_state: ResolvedEngineModelState::default(),
-                    context_per_request: None,
                     access: EngineServiceAccess::Loopback {
                         host: std::net::Ipv4Addr::LOCALHOST,
                         port,
@@ -1084,7 +1121,6 @@ mod tests {
                         identity,
                         served_model_id: "model-a".to_owned(),
                         resolved_engine_state: ResolvedEngineModelState::default(),
-                        context_per_request: None,
                         access: EngineServiceAccess::Native(Arc::new(TestNativeProvider)),
                     },
                 )

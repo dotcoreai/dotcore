@@ -26,7 +26,7 @@ use dotcore_proto::dotcore::{
     deployment::v1::{
         ExactPlacement, NodeResolvedLaunchIdentity,
         {
-            AcceleratorMemoryDeviceUsage, AcceleratorMemoryObservation, AcceleratorMemoryUsageSet,
+            AcceleratorMemoryDeviceUsage, AcceleratorMemoryUsageSet,
             accelerator_memory_observation, accelerator_memory_refresh_state,
         },
     },
@@ -198,17 +198,19 @@ async fn manager_created_model_is_realized_only_by_the_provisioned_worker_proces
         manager_ready.desired_state,
         ModelDeploymentDesiredState::Present as i32
     );
-    // The simulated worker target has no Docker runtime or accelerator, so memory does not apply;
-    // in particular it never sits at a pending node observation.
-    assert_eq!(
-        manager_ready.accelerator_memory,
-        Some(AcceleratorMemoryObservation {
-            observed_at: None,
-            refresh: None,
-            result: Some(accelerator_memory_observation::Result::NotApplicable(
-                dotcore_proto::google::protobuf::Empty {}
-            )),
-        })
+    // The fixture model isn't sized, so the worker's simulated process takes part of its
+    // whole-pool claim; its memory is a measurement or a typed reason, never a pending node
+    // observation.
+    let memory = manager_ready
+        .accelerator_memory
+        .as_ref()
+        .expect("listed accelerator memory");
+    assert!(
+        !memory.refresh.as_ref().is_some_and(|refresh| matches!(
+            refresh.outcome,
+            Some(accelerator_memory_refresh_state::Outcome::Pending(_))
+        )),
+        "worker-hosted memory is never a pending refresh: {memory:?}"
     );
     let manager_ready_state = manager_ready.state.expect("manager Ready state");
     assert_eq!(manager_ready_state.status_message, "Ready");
@@ -1636,12 +1638,15 @@ fn worker_engine_pins(
 /// Manager site catalog additions: an engine release declared by tag only, and a model using it.
 const DEVELOPMENT_ENGINE_CATALOG: &[(&str, &str)] = &[
     (
+        "engine-lines/fixture-dev-engine.yaml",
+        "engineLineId: \"fixture-dev-engine\"\ndefault: \"fixture-dev-engine\"\n",
+    ),
+    (
         "engines/fixture-dev.yaml",
         r#"engineReleaseId: "fixture-dev-engine"
 engineKind: "ENGINE_KIND_LLAMA_CPP"
 version: "1"
 parameterSchema:
-  schemaId: "fixture-dev-schema"
   contextBehavior:
     shared:
       aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_UNUSED"
@@ -1700,7 +1705,7 @@ artifacts:
         provenanceDigest: "0000000000000000000000000000000000000000000000000000000000000000"
 configurations:
   - configurationId: "fixture-configuration"
-    engineArtifacts: [{ engineReleaseId: "fixture-dev-engine", engineArtifactId: "fixture-dev-linux" }]
+    engineLineId: "fixture-dev-engine"
     artifactBindings: [{ bindingId: "fixture-artifact", modelArtifactId: "fixture-artifact" }]
     hardwareSupport:
       - hardwareClassId: "nvidia"

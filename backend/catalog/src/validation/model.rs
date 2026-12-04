@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dotcore_domain::valid_id;
 use dotcore_proto::dotcore::catalog::v1::{
-    EngineArtifact, EngineRelease, HardwareClass, HuggingFaceArtifactSource, InferenceRequestKind,
+    EngineRelease, HardwareClass, HuggingFaceArtifactSource, InferenceRequestKind,
     IntelligenceScore, Model, ModelArtifact, ModelConfigurationOption, ModelEngineConfiguration,
     ModelImageInputCapacity, ModelInputCapabilities, ModelInputModality,
     ModelOptionParameterDefinition, ModelOptionValues, ModelProfile, ParameterValue,
@@ -24,7 +24,6 @@ use dotcore_proto::dotcore::catalog::v1::{
 };
 
 use super::common::{lower_hex, validate_license};
-use super::same_parameter_schema;
 use crate::{
     context_behavior::ContextBehavior,
     options::{
@@ -42,7 +41,9 @@ use crate::{
         unsigned_range_contains, unsigned_range_text,
     },
     validation::{
-        EngineDeclarationValidator, configuration_engine_release, release_for_configuration,
+        EngineCatalog, EngineDeclarationValidator, configuration_engine_release,
+        engine_line::{check_resolvable_releases, declares, validate_configuration_line},
+        release_for_configuration, values_applying_to,
     },
 };
 
@@ -56,7 +57,7 @@ const SWITCH_SPECULATIVE_METHODS: [SpeculativeDecodingMethod; 2] = [
 
 pub fn validate_model(
     model: &Model,
-    engines: &BTreeMap<String, EngineRelease>,
+    engines: EngineCatalog<'_>,
     hardware_classes: &BTreeMap<String, HardwareClass>,
     engine_validator: &dyn EngineDeclarationValidator,
 ) -> Vec<anyhow::Error> {
@@ -207,7 +208,7 @@ fn validate_configurations(
     model: &Model,
     artifacts: &BTreeSet<String>,
     auxiliary: &BTreeSet<String>,
-    engines: &BTreeMap<String, EngineRelease>,
+    engines: EngineCatalog<'_>,
     hardware_classes: &BTreeMap<String, HardwareClass>,
     engine_validator: &dyn EngineDeclarationValidator,
     errors: &mut Vec<anyhow::Error>,
@@ -246,66 +247,19 @@ fn validate_configuration(
     configuration: &ModelEngineConfiguration,
     artifacts: &BTreeSet<String>,
     auxiliary: &BTreeSet<String>,
-    engines: &BTreeMap<String, EngineRelease>,
+    engines: EngineCatalog<'_>,
     hardware_classes: &BTreeMap<String, HardwareClass>,
     engine_validator: &dyn EngineDeclarationValidator,
     errors: &mut Vec<anyhow::Error>,
 ) {
-    if configuration.engine_artifacts.is_empty() {
-        errors.push(anyhow::anyhow!(
-            "configuration {:?} requires at least one approved engine artifact",
-            configuration.configuration_id
-        ));
-        return;
-    }
-
-    let mut references = BTreeSet::new();
-    if configuration.engine_artifacts.iter().any(|reference| {
-        !valid_id(&reference.engine_artifact_id)
-            || !references.insert((
-                reference.engine_release_id.as_str(),
-                reference.engine_artifact_id.as_str(),
-            ))
-    }) {
-        errors.push(anyhow::anyhow!(
-            "configuration {:?} has an invalid or duplicate approved engine artifact",
-            configuration.configuration_id
-        ));
-    }
-
-    let Some(engine) = validate_approved_engine_releases(configuration, engines, errors) else {
+    let Some(releases) = validate_configuration_line(configuration, engines, errors) else {
         return;
     };
-    validate_excluded_engine_parameters(configuration, engine, errors);
-    let selected_artifacts = configuration
-        .engine_artifacts
-        .iter()
-        .filter_map(|reference| {
-            engines
-                .get(&reference.engine_release_id)?
-                .artifacts
-                .iter()
-                .find(|artifact| artifact.artifact_id == reference.engine_artifact_id)
-        })
-        .collect::<Vec<_>>();
-    if selected_artifacts.len() != configuration.engine_artifacts.len() {
-        errors.push(anyhow::anyhow!(
-            "configuration {:?} references a missing engine artifact",
-            configuration.configuration_id
-        ));
-    }
-    if let Some((first, second)) = overlapping_artifacts(&selected_artifacts) {
-        errors.push(anyhow::anyhow!(
-            "configuration {:?} approves engine artifacts {:?} and {:?} whose selectors can match the same target",
-            configuration.configuration_id,
-            first,
-            second
-        ));
-    }
+    validate_excluded_engine_parameters(configuration, &releases, errors);
     if configuration
         .engine_configuration
         .as_ref()
-        .is_none_or(|payload| payload.engine_kind != engine.engine_kind)
+        .is_none_or(|payload| payload.engine_kind != releases[0].engine_kind)
     {
         errors.push(anyhow::anyhow!(
             "configuration {:?} references an incompatible engine payload",
@@ -362,104 +316,62 @@ fn validate_configuration(
     }
     let supported_classes =
         validate_hardware_support(model, configuration, hardware_classes, errors);
-    validate_class_artifact_coverage(
-        model,
-        configuration,
-        &supported_classes,
-        &selected_artifacts,
-        errors,
-    );
     validate_configuration_options(model, configuration, &binding_ids, errors);
-    errors.extend(engine_validator.validate_model_configuration(
-        model,
-        configuration,
-        &supported_classes,
-        &release_for_configuration(engine, configuration),
-    ));
+    errors.extend(check_resolvable_releases(&releases, |release| {
+        let mut errors = Vec::new();
+        validate_class_artifact_coverage(
+            model,
+            configuration,
+            &supported_classes,
+            release,
+            &mut errors,
+        );
+        errors.extend(engine_validator.validate_model_configuration(
+            model,
+            configuration,
+            &supported_classes,
+            &release_for_configuration(release, configuration),
+        ));
+        errors
+    }));
 }
 
-/// Checks that a configuration's approved releases exist and share one engine kind and one
-/// parameter schema with identical definitions, then returns the release standing for all of
-/// them. Engine payload, profile and sizing rules read only the kind and the parameters, so they
-/// apply equally to every approved release.
-fn validate_approved_engine_releases<'a>(
-    configuration: &ModelEngineConfiguration,
-    engines: &'a BTreeMap<String, EngineRelease>,
-    errors: &mut Vec<anyhow::Error>,
-) -> Option<&'a EngineRelease> {
-    let mut releases: Vec<&EngineRelease> = Vec::new();
-    let mut consistent = true;
-    for reference in &configuration.engine_artifacts {
-        let release_id = reference.engine_release_id.as_str();
-        if releases
-            .iter()
-            .any(|release| release.engine_release_id == release_id)
-        {
-            continue;
-        }
-        let Some(release) = engines.get(release_id) else {
-            consistent = false;
-            errors.push(anyhow::anyhow!(
-                "configuration {:?} references a missing engine release {release_id:?}",
-                configuration.configuration_id
-            ));
-            continue;
-        };
-        if let Some(first) = releases.first() {
-            if release.engine_kind != first.engine_kind {
-                consistent = false;
-                errors.push(anyhow::anyhow!(
-                    "configuration {:?} approves engine releases {:?} and {:?} of different engine kinds",
-                    configuration.configuration_id,
-                    first.engine_release_id,
-                    release.engine_release_id
-                ));
-            } else if !same_parameter_schema(first, release) {
-                consistent = false;
-                errors.push(anyhow::anyhow!(
-                    "configuration {:?} approves engine releases {:?} and {:?} with different parameter schemas",
-                    configuration.configuration_id,
-                    first.engine_release_id,
-                    release.engine_release_id
-                ));
-            }
-        }
-        releases.push(release);
-    }
-    releases.first().copied().filter(|_| consistent)
-}
-
-/// Checks that a configuration excludes each engine parameter at most once, only parameters its
-/// release declares, and never a shared engine parameter, which every configuration keeps, nor the
-/// host cache its release's context behavior reads.
+/// Checks that a configuration excludes each engine parameter at most once, only parameters one
+/// of its releases declares, and never a shared engine parameter, which every configuration keeps,
+/// nor the host cache the context behavior of any of its releases reads.
 fn validate_excluded_engine_parameters(
     configuration: &ModelEngineConfiguration,
-    engine: &EngineRelease,
+    releases: &[&EngineRelease],
     errors: &mut Vec<anyhow::Error>,
 ) {
-    let declared = engine
-        .parameter_schema
+    let host_caches = releases
         .iter()
-        .flat_map(|schema| &schema.parameters)
-        .map(|parameter| parameter.parameter_id.as_str())
-        .collect::<BTreeSet<_>>();
-    let behavior = engine
-        .parameter_schema
-        .as_ref()
-        .and_then(|schema| ContextBehavior::from_schema(schema).ok());
-    let host_cache = behavior
-        .as_ref()
-        .and_then(ContextBehavior::host_cache_parameter_id);
+        .filter_map(|release| {
+            let behavior = ContextBehavior::from_schema(release.parameter_schema.as_ref()?).ok()?;
+            Some((
+                release.engine_release_id.as_str(),
+                behavior.host_cache_parameter_id()?.to_owned(),
+            ))
+        })
+        .collect::<Vec<_>>();
     let mut excluded = BTreeSet::new();
     for parameter_id in &configuration.excluded_engine_parameter_ids {
         let problem = if !excluded.insert(parameter_id.as_str()) {
-            "more than once"
-        } else if !declared.contains(parameter_id.as_str()) {
-            "which its engine release doesn't declare"
+            "more than once".to_owned()
+        } else if !releases
+            .iter()
+            .any(|release| declares(release, parameter_id))
+        {
+            "which its engine releases don't declare".to_owned()
         } else if is_shared_parameter(parameter_id) {
-            "which every configuration keeps"
-        } else if host_cache == Some(parameter_id.as_str()) {
-            "which its engine release's context behavior names as its host cache"
+            "which every configuration keeps".to_owned()
+        } else if let Some((release_id, _)) = host_caches
+            .iter()
+            .find(|(_, host_cache)| host_cache == parameter_id)
+        {
+            format!(
+                "which engine release {release_id:?} names as its host cache in its context behavior"
+            )
         } else {
             continue;
         };
@@ -468,25 +380,6 @@ fn validate_excluded_engine_parameters(
             configuration.configuration_id
         ));
     }
-}
-
-/// Returns the first two approved artifacts whose selectors can match the same target. Artifact
-/// selection requires exactly one match, so even nested selectors conflict.
-fn overlapping_artifacts<'a>(artifacts: &[&'a EngineArtifact]) -> Option<(&'a str, &'a str)> {
-    artifacts.iter().enumerate().find_map(|(index, first)| {
-        artifacts[index + 1..].iter().find_map(|second| {
-            first
-                .selectors
-                .iter()
-                .any(|left| {
-                    second
-                        .selectors
-                        .iter()
-                        .any(|right| selector_relation(left, right).can_match_same_target())
-                })
-                .then_some((first.artifact_id.as_str(), second.artifact_id.as_str()))
-        })
-    })
 }
 
 /// Validates a configuration's hardware support and returns the classes it references, in entry
@@ -532,61 +425,31 @@ fn validate_hardware_support<'a>(
     supported
 }
 
-/// Checks that a configuration's supported hardware classes and approved artifacts cover each
-/// other: every class can match a target some approved artifact runs on, and every approved
-/// artifact can run on a target some class describes. A class without an artifact could never be
-/// launched, and an artifact without a class could never be sized or admitted.
+/// Checks that a release can run on every hardware class a configuration supports: some artifact of
+/// the release can match a target the class describes. A class without an artifact could never be
+/// launched.
 fn validate_class_artifact_coverage(
     model: &Model,
     configuration: &ModelEngineConfiguration,
     classes: &[&HardwareClass],
-    artifacts: &[&EngineArtifact],
+    release: &EngineRelease,
     errors: &mut Vec<anyhow::Error>,
 ) {
-    // A configuration without supported classes is already rejected for incomplete launch inputs.
-    if classes.is_empty() {
-        return;
-    }
-
-    let can_match_same_target = |class: &HardwareClass, artifact: &EngineArtifact| {
-        class.selector.as_ref().is_some_and(|class_selector| {
+    for class in classes {
+        let Some(class_selector) = class.selector.as_ref() else {
+            continue;
+        };
+        if !release.artifacts.iter().any(|artifact| {
             artifact.selectors.iter().any(|artifact_selector| {
                 selector_relation(class_selector, artifact_selector).can_match_same_target()
             })
-        })
-    };
-    let artifact_ids = artifacts
-        .iter()
-        .map(|artifact| artifact.artifact_id.as_str())
-        .collect::<Vec<_>>();
-    let class_ids = classes
-        .iter()
-        .map(|class| class.hardware_class_id.as_str())
-        .collect::<Vec<_>>();
-
-    for class in classes.iter().filter(|class| class.selector.is_some()) {
-        if !artifacts
-            .iter()
-            .any(|artifact| can_match_same_target(class, artifact))
-        {
+        }) {
             errors.push(anyhow::anyhow!(
-                "model {:?} configuration {:?} supports hardware class {:?}, which no approved engine artifact {artifact_ids:?} can run on",
+                "model {:?} configuration {:?} supports hardware class {:?}, which no artifact of engine release {:?} can run on",
                 model.model_id,
                 configuration.configuration_id,
-                class.hardware_class_id
-            ));
-        }
-    }
-    for artifact in artifacts {
-        if !classes
-            .iter()
-            .any(|class| can_match_same_target(class, artifact))
-        {
-            errors.push(anyhow::anyhow!(
-                "model {:?} configuration {:?} approves engine artifact {:?}, which no supported hardware class {class_ids:?} describes",
-                model.model_id,
-                configuration.configuration_id,
-                artifact.artifact_id
+                class.hardware_class_id,
+                release.engine_release_id
             ));
         }
     }
@@ -801,7 +664,7 @@ fn valid_option_parameter(parameter: &ModelOptionParameterDefinition) -> bool {
 fn validate_profiles(
     model: &Model,
     configurations: &BTreeSet<String>,
-    engines: &BTreeMap<String, EngineRelease>,
+    engines: EngineCatalog<'_>,
     hardware_classes: &BTreeMap<String, HardwareClass>,
     errors: &mut Vec<anyhow::Error>,
 ) {
@@ -851,13 +714,14 @@ fn validate_profiles(
     }
 }
 
-/// Validates one profile against one configuration it names: its default binding, visibility
-/// overrides, engine parameter defaults and option defaults.
+/// Validates one profile against one configuration it names: its default binding, option defaults,
+/// and its visibility overrides and engine parameter defaults on every release the configuration
+/// can resolve to.
 fn validate_profile_configuration(
     model: &Model,
     profile: &ModelProfile,
     configuration: &ModelEngineConfiguration,
-    engines: &BTreeMap<String, EngineRelease>,
+    engines: EngineCatalog<'_>,
     errors: &mut Vec<anyhow::Error>,
 ) {
     if !configuration
@@ -871,37 +735,47 @@ fn validate_profile_configuration(
             configuration.configuration_id
         ));
     }
-    let Some(engine) = configuration_engine_release(configuration, engines) else {
-        return;
-    };
-    let engine = &*engine;
-    validate_visibility_overrides(profile, engine, errors);
-    if let Some(values) = profile.engine_parameter_defaults.as_ref() {
-        validate_supplied_parameter_values(values, engine, &profile.profile_id, errors);
-        for value in values
-            .values
-            .iter()
-            .filter(|value| !profile_may_default(&value.parameter_id))
-        {
-            errors.push(anyhow::anyhow!(
-                "profile {:?} sets engine parameter {:?}, which profiles leave to the engine default and the deployment",
-                profile.profile_id,
-                value.parameter_id
-            ));
+    let releases = engines.resolvable_releases(configuration);
+    let narrowed = releases
+        .iter()
+        .map(|release| release_for_configuration(release, configuration))
+        .collect::<Vec<_>>();
+    let narrowed = narrowed
+        .iter()
+        .map(|release| &**release)
+        .collect::<Vec<_>>();
+    errors.extend(check_resolvable_releases(&narrowed, |engine| {
+        let mut errors = Vec::new();
+        validate_visibility_overrides(profile, engine, &narrowed, &mut errors);
+        if let Some(values) = profile.engine_parameter_defaults.as_ref() {
+            let values = values_applying_to(values, engine, &narrowed);
+            validate_supplied_parameter_values(&values, engine, &profile.profile_id, &mut errors);
+            for value in values
+                .values
+                .iter()
+                .filter(|value| !profile_may_default(&value.parameter_id))
+            {
+                errors.push(anyhow::anyhow!(
+                    "profile {:?} sets engine parameter {:?}, which profiles leave to the engine default and the deployment",
+                    profile.profile_id,
+                    value.parameter_id
+                ));
+            }
+            // A secret default would be a literal every deployment shares.
+            for value in values
+                .values
+                .iter()
+                .filter(|value| is_secret_parameter(engine, &value.parameter_id))
+            {
+                errors.push(anyhow::anyhow!(
+                    "profile {:?} sets secret engine parameter {:?}, which each deployment generates or receives",
+                    profile.profile_id,
+                    value.parameter_id
+                ));
+            }
         }
-        // A secret default would be a literal every deployment shares.
-        for value in values
-            .values
-            .iter()
-            .filter(|value| is_secret_parameter(engine, &value.parameter_id))
-        {
-            errors.push(anyhow::anyhow!(
-                "profile {:?} sets secret engine parameter {:?}, which each deployment generates or receives",
-                profile.profile_id,
-                value.parameter_id
-            ));
-        }
-    }
+        errors
+    }));
     validate_profile_option_defaults(profile, configuration, errors);
     if let Err(error) = resolve_model_option_values(&model.options, configuration, profile, &[]) {
         errors.push(anyhow::anyhow!(
@@ -913,7 +787,7 @@ fn validate_profile_configuration(
 
 /// Validates that the configurations one profile names are variants of one launch recipe, so the
 /// profile reads the same on every target and only the configuration resolution picks changes.
-/// They share the engine release, request kinds, input modalities, maximum context, execution
+/// They share the engine line and pinned release, request kinds, input modalities, maximum context, execution
 /// capabilities, option schemas and defaults, and merged engine parameter defaults; a binding
 /// they share names the same artifacts, and their hardware classes are distinct and disjoint or
 /// strictly nested, so a target picks at most one of them.
@@ -921,7 +795,7 @@ fn validate_profile_variants(
     model: &Model,
     profile: &ModelProfile,
     variants: &[&ModelEngineConfiguration],
-    engines: &BTreeMap<String, EngineRelease>,
+    engines: EngineCatalog<'_>,
     hardware_classes: &BTreeMap<String, HardwareClass>,
     errors: &mut Vec<anyhow::Error>,
 ) {
@@ -936,8 +810,10 @@ fn validate_profile_variants(
                 other.configuration_id
             ));
         };
-        if engine_release_ids(first) != engine_release_ids(other) {
-            differ("engine release");
+        if (&first.engine_line_id, &first.pinned_engine_release_id)
+            != (&other.engine_line_id, &other.pinned_engine_release_id)
+        {
+            differ("engine line or pinned release");
         }
         if as_set(&first.request_kinds) != as_set(&other.request_kinds) {
             differ("request kinds");
@@ -1009,7 +885,7 @@ fn validate_profile_variants(
 fn merged_profile_defaults(
     profile: &ModelProfile,
     configuration: &ModelEngineConfiguration,
-    engines: &BTreeMap<String, EngineRelease>,
+    engines: EngineCatalog<'_>,
 ) -> Option<Vec<ParameterValue>> {
     let engine = configuration_engine_release(configuration, engines)?;
     let mut merged = overlay_parameter_defaults(
@@ -1022,14 +898,6 @@ fn merged_profile_defaults(
     .values;
     merged.sort_by(|left, right| left.parameter_id.cmp(&right.parameter_id));
     Some(merged)
-}
-
-fn engine_release_ids(configuration: &ModelEngineConfiguration) -> BTreeSet<&str> {
-    configuration
-        .engine_artifacts
-        .iter()
-        .map(|reference| reference.engine_release_id.as_str())
-        .collect()
 }
 
 fn input_modalities(configuration: &ModelEngineConfiguration) -> BTreeSet<i32> {
@@ -1076,23 +944,26 @@ fn as_set(values: &[i32]) -> BTreeSet<i32> {
     values.iter().copied().collect()
 }
 
-/// Validates a profile's engine parameter visibility overrides: each names a parameter of the
-/// engine release once, with a visibility the shared parameter rules allow for profiles.
+/// Validates a profile's engine parameter visibility overrides on one release: each names a
+/// parameter of the release once, with a visibility the shared parameter rules allow for profiles.
+/// An override naming a parameter only another of `releases` declares doesn't apply here.
 fn validate_visibility_overrides(
     profile: &ModelProfile,
     engine: &EngineRelease,
+    releases: &[&EngineRelease],
     errors: &mut Vec<anyhow::Error>,
 ) {
     let profile_id = &profile.profile_id;
     let mut ids = BTreeSet::new();
     for visibility_override in &profile.engine_parameter_visibility_overrides {
         let parameter_id = &visibility_override.parameter_id;
-        if !engine
-            .parameter_schema
-            .iter()
-            .flat_map(|schema| &schema.parameters)
-            .any(|definition| &definition.parameter_id == parameter_id)
-        {
+        if !declares(engine, parameter_id) {
+            if releases
+                .iter()
+                .any(|release| declares(release, parameter_id))
+            {
+                continue;
+            }
             errors.push(anyhow::anyhow!(
                 "profile {profile_id:?} overrides the visibility of engine parameter {parameter_id:?}, which is not a parameter of the configuration's engine release"
             ));
@@ -1138,16 +1009,20 @@ fn validate_profile_option_defaults(
 
 /// Validates engine parameter values against the engine schema: every parameter has a valid
 /// value, except that secrets may be missing, since their values exist only once a deployment is
-/// created.
+/// created, and so may the `may_leave_to_engine` parameters, which the engine sets itself.
 pub fn validate_parameter_values(
     values: &ParameterValues,
     engine: &EngineRelease,
     profile_id: &str,
+    may_leave_to_engine: &[&str],
     errors: &mut Vec<anyhow::Error>,
 ) {
     let missing = missing_parameter_ids(values, engine)
         .into_iter()
-        .filter(|parameter_id| !is_secret_parameter(engine, parameter_id))
+        .filter(|parameter_id| {
+            !is_secret_parameter(engine, parameter_id)
+                && !may_leave_to_engine.contains(&parameter_id.as_str())
+        })
         .collect::<Vec<_>>();
     if !missing.is_empty() {
         errors.push(anyhow::anyhow!(
@@ -1402,11 +1277,11 @@ mod tests {
 
     use dotcore_proto::dotcore::{
         catalog::v1::{
-            BooleanModelOptionParameterSchema, BooleanParameterSchema, EngineArtifact,
-            EngineArtifactReference, EngineParameterSchema, EngineRelease, HardwareClass,
-            HardwareSupport, InferenceRequestKind, KvCachePrecisionModelOption, Model,
-            ModelArtifactBinding, ModelConfigurationOption, ModelEngineConfiguration,
-            ModelImageInputCapacity, ModelInputCapabilities, ModelInputModality, ModelOption,
+            BooleanModelOptionParameterSchema, BooleanParameterSchema, EngineArtifact, EngineLine,
+            EngineParameterSchema, EngineRelease, HardwareClass, HardwareSupport,
+            InferenceRequestKind, KvCachePrecisionModelOption, Model, ModelArtifactBinding,
+            ModelConfigurationOption, ModelEngineConfiguration, ModelImageInputCapacity,
+            ModelInputCapabilities, ModelInputModality, ModelOption,
             ModelOptionParameterDefinition, ModelOptionParameterValue, ModelOptionValues,
             ModelProfile, OciPlatform, ParameterDefinition, ParameterValues, ParameterVisibility,
             Selector, SpeculativeDecodingMethod, SpeculativeDecodingModelOption,
@@ -1419,7 +1294,7 @@ mod tests {
     };
 
     use super::{
-        engine_default_values, overlapping_artifacts, valid_request_kinds,
+        EngineCatalog, engine_default_values, valid_request_kinds,
         validate_class_artifact_coverage, validate_configuration_options, validate_model_options,
         validate_profiles,
     };
@@ -1451,7 +1326,6 @@ mod tests {
         let boolean = |default_value| Type::Boolean(BooleanParameterSchema { default_value });
         let engine = EngineRelease {
             parameter_schema: Some(EngineParameterSchema {
-                schema_id: "fixture".to_owned(),
                 parameters: vec![
                     definition("parallel-requests", unsigned(Some(4))),
                     definition("context-per-request", unsigned(Some(32))),
@@ -1463,6 +1337,7 @@ mod tests {
                 context_behavior: Some(
                     dotcore_domain::test_support::model::shared_context_behavior(),
                 ),
+                engine_sized_parameter_ids: Vec::new(),
             }),
             ..Default::default()
         };
@@ -1498,55 +1373,7 @@ mod tests {
     }
 
     #[test]
-    fn approved_artifacts_overlap_when_any_selectors_can_match_one_target() {
-        let linux = |architecture: &str, accelerators: &[&str]| Selector {
-            platform: Some(OciPlatform {
-                operating_system: "linux".to_owned(),
-                architecture: architecture.to_owned(),
-                variant: None,
-            }),
-            accelerators: accelerators
-                .iter()
-                .map(|&vendor| vendor.to_owned())
-                .collect(),
-            minimum_nvidia_driver_major_version: 580,
-            ..Default::default()
-        };
-        let artifact = |artifact_id: &str, selectors: Vec<Selector>| EngineArtifact {
-            artifact_id: artifact_id.to_owned(),
-            selectors,
-            ..Default::default()
-        };
-        let amd64 = artifact("amd64", vec![linux("amd64", &["nvidia"])]);
-        let arm64 = artifact("arm64", vec![linux("arm64", &["nvidia"])]);
-        let equal = artifact("equal", vec![linux("amd64", &["nvidia"])]);
-        let nested = artifact("nested", vec![linux("arm64", &["nvidia", "apple"])]);
-        let any_platform = artifact(
-            "any-platform",
-            vec![Selector {
-                platform: None,
-                ..linux("amd64", &["apple"])
-            }],
-        );
-
-        assert_eq!(overlapping_artifacts(&[&amd64, &arm64]), None);
-        assert_eq!(
-            overlapping_artifacts(&[&amd64, &arm64, &equal]),
-            Some(("amd64", "equal"))
-        );
-        assert_eq!(
-            overlapping_artifacts(&[&amd64, &arm64, &nested]),
-            Some(("arm64", "nested"))
-        );
-        assert_eq!(overlapping_artifacts(&[&amd64, &any_platform]), None);
-        assert_eq!(
-            overlapping_artifacts(&[&nested, &any_platform]),
-            Some(("nested", "any-platform"))
-        );
-    }
-
-    #[test]
-    fn supported_classes_and_approved_artifacts_must_cover_each_other() {
+    fn every_supported_class_needs_an_artifact_of_the_release() {
         let artifact =
             |artifact_id: &str, operating_system: &str, accelerator: &str| EngineArtifact {
                 artifact_id: artifact_id.to_owned(),
@@ -1565,7 +1392,7 @@ mod tests {
         let metal = artifact("metal", "darwin", "apple");
         let nvidia = vendor_hardware_class("nvidia");
         let apple = vendor_hardware_class("apple");
-        let errors = |classes: &[&HardwareClass], artifacts: &[&EngineArtifact]| {
+        let errors = |classes: &[&HardwareClass], artifacts: Vec<EngineArtifact>| {
             let model = Model {
                 model_id: "fixture-model".to_owned(),
                 ..Default::default()
@@ -1574,33 +1401,34 @@ mod tests {
                 configuration_id: "fixture-configuration".to_owned(),
                 ..Default::default()
             };
+            let release = EngineRelease {
+                engine_release_id: "fixture-engine".to_owned(),
+                artifacts,
+                ..Default::default()
+            };
             let mut errors = Vec::new();
             validate_class_artifact_coverage(
                 &model,
                 &configuration,
                 classes,
-                artifacts,
+                &release,
                 &mut errors,
             );
             errors.iter().map(ToString::to_string).collect::<Vec<_>>()
         };
 
         assert_eq!(
-            errors(&[&nvidia, &apple], &[&cuda, &metal]),
+            errors(&[&nvidia, &apple], vec![cuda.clone(), metal.clone()]),
             Vec::<String>::new()
         );
         assert_eq!(
-            errors(&[&nvidia, &apple], &[&cuda]),
+            errors(&[&nvidia, &apple], vec![cuda.clone()]),
             [
-                "model \"fixture-model\" configuration \"fixture-configuration\" supports hardware class \"apple\", which no approved engine artifact [\"cuda\"] can run on"
+                "model \"fixture-model\" configuration \"fixture-configuration\" supports hardware class \"apple\", which no artifact of engine release \"fixture-engine\" can run on"
             ]
         );
-        assert_eq!(
-            errors(&[&nvidia], &[&cuda, &metal]),
-            [
-                "model \"fixture-model\" configuration \"fixture-configuration\" approves engine artifact \"metal\", which no supported hardware class [\"nvidia\"] describes"
-            ]
-        );
+        // An artifact no supported class describes stays: other configurations of the line use it.
+        assert_eq!(errors(&[&nvidia], vec![cuda, metal]), Vec::<String>::new());
     }
 
     #[test]
@@ -1988,9 +1816,9 @@ mod tests {
         let cases: [(&str, VariantMutation, Vec<String>); 11] = [
             ("valid variants", |_| {}, Vec::new()),
             (
-                "engine release",
-                |model| model.configurations[1].engine_artifacts[0].engine_release_id = "other-engine".to_owned(),
-                vec![differ("engine release")],
+                "engine line",
+                |model| model.configurations[1].engine_line_id = "other-line".to_owned(),
+                vec![differ("engine line or pinned release")],
             ),
             (
                 "request kinds",
@@ -2139,11 +1967,31 @@ mod tests {
         validate_profiles(
             model,
             &BTreeSet::from(["local".to_owned()]),
-            &engines,
+            EngineCatalog {
+                releases: &engines,
+                lines: &fixture_lines(&["fixture"]),
+            },
             &BTreeMap::new(),
             &mut errors,
         );
         errors.iter().map(ToString::to_string).collect()
+    }
+
+    /// One line per name, `<name>-line`, whose default is release `<name>-engine`.
+    fn fixture_lines(names: &[&str]) -> BTreeMap<String, EngineLine> {
+        names
+            .iter()
+            .map(|name| {
+                (
+                    format!("{name}-line"),
+                    EngineLine {
+                        engine_line_id: format!("{name}-line"),
+                        default: format!("{name}-engine"),
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect()
     }
 
     /// Edit applied to a valid two-configuration profile.
@@ -2168,7 +2016,6 @@ mod tests {
                     EngineRelease {
                         engine_release_id: engine_release_id.to_owned(),
                         parameter_schema: Some(EngineParameterSchema {
-                            schema_id: "fixture".to_owned(),
                             parameters: vec![flag.clone()],
                             ..Default::default()
                         }),
@@ -2228,7 +2075,10 @@ mod tests {
         validate_profiles(
             model,
             &configurations,
-            &engines,
+            EngineCatalog {
+                releases: &engines,
+                lines: &fixture_lines(&["fixture", "other"]),
+            },
             &hardware_classes,
             &mut errors,
         );
@@ -2236,7 +2086,7 @@ mod tests {
     }
 
     /// Model whose `balanced` profile names a dedicated-memory and a unified-memory configuration
-    /// of one engine release, alike but for their engine artifact and hardware class.
+    /// of one engine line, alike but for their hardware class.
     fn variant_model() -> Model {
         let mut model = speculative_model();
         model.options.truncate(1);
@@ -2255,7 +2105,6 @@ mod tests {
         }];
         let mut unified = dedicated.clone();
         unified.configuration_id = "unified".to_owned();
-        unified.engine_artifacts[0].engine_artifact_id = "arm64".to_owned();
         unified.hardware_support[0].hardware_class_id = "nvidia-unified".to_owned();
         model.configurations = vec![dedicated, unified];
         model.profiles[0].configuration_ids = vec!["dedicated".to_owned(), "unified".to_owned()];
@@ -2284,10 +2133,7 @@ mod tests {
                 .collect(),
             configurations: vec![ModelEngineConfiguration {
                 configuration_id: "local".to_owned(),
-                engine_artifacts: vec![EngineArtifactReference {
-                    engine_release_id: "fixture-engine".to_owned(),
-                    engine_artifact_id: "artifact".to_owned(),
-                }],
+                engine_line_id: "fixture-line".to_owned(),
                 artifact_bindings: vec![ModelArtifactBinding {
                     binding_id: "weights".to_owned(),
                     ..Default::default()

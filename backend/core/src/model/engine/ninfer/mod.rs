@@ -28,13 +28,19 @@ use dotcore_runtime::{ExecutionTarget, LoopbackEndpoint, WorkloadSpec};
 use super::{
     definition::{CustomArgumentConflict, EngineDefinition},
     realization::ResolvedEngineSelection,
+    started_context::StartupOutput,
 };
 use crate::{
-    inference::{EngineReadinessProbe, EngineTransportFactory},
+    inference::{
+        EngineReadinessProbe, EngineTransportFactory, InferenceFuture, ReportedContext,
+        StartedContextReadError,
+    },
     model::resolved::ResolvedModelLaunch,
 };
 #[cfg(test)]
 pub(crate) use plan::translate;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use readiness::device_pool_capacity_bytes;
 #[cfg(test)]
 pub(crate) use realization::realize_model;
 
@@ -76,6 +82,12 @@ impl EngineDefinition for Ninfer {
         hardware_classes: &[&HardwareClass],
     ) -> Vec<anyhow::Error> {
         declaration::validate_hardware_support(configuration, hardware_classes)
+    }
+
+    // ninfer has no automatic per-request limit: left empty, it would fit one request at the
+    // model's maximum context and fail to start when that doesn't fit beside the weights.
+    fn sizes_context_per_request(&self) -> bool {
+        false
     }
 
     fn validate_parameter_values(&self, values: &ParameterValues) -> Result<(), LaunchRejection> {
@@ -129,12 +141,21 @@ impl EngineDefinition for Ninfer {
         endpoint: LoopbackEndpoint,
         served_model_id: String,
         _resolved_engine_state: &ResolvedEngineModelState,
-        _context_per_request: Option<u64>,
     ) -> Arc<dyn EngineReadinessProbe> {
         Arc::new(readiness::NinferReadinessProbe::new(
             endpoint,
             served_model_id,
         ))
+    }
+
+    /// ninfer reports the device context pool it holds, which gives its total context.
+    fn started_context<'a>(
+        &'a self,
+        endpoint: LoopbackEndpoint,
+        snapshot: &'a ResolvedLocalModelDeploymentSnapshot,
+        _output: &'a dyn StartupOutput,
+    ) -> InferenceFuture<'a, Result<ReportedContext, StartedContextReadError>> {
+        Box::pin(readiness::started_context(endpoint, snapshot))
     }
 
     fn transport_factory(&self) -> Arc<dyn EngineTransportFactory> {

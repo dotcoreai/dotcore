@@ -79,13 +79,9 @@ auxiliaryArtifacts:
         provenanceDigest: "f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f"
 configurations:
   # One llama.cpp configuration for every platform: placement picks the CUDA image on Linux NVIDIA
-  # targets and the Metal binary on macOS native targets; both releases share a parameter schema.
+  # targets and the Metal binary on macOS native targets; the release holds both artifacts.
   - configurationId: "llama-cpp"
-    engineArtifacts:
-      - engineReleaseId: "llama-cpp-linux-2026-11-26"
-        engineArtifactId: "cuda13"
-      - engineReleaseId: "llama-cpp-2026-11-26"
-        engineArtifactId: "metal"
+    engineLineId: "llama-cpp"
     artifactBindings:
       - bindingId: "q3-xl"
         modelArtifactId: "q3-xl"
@@ -128,6 +124,7 @@ configurations:
             ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "nvidia-unified"
+        evidence: { level: FITTED }
         # The prompt cache shares the unified pool with the model.
         parameters:
           promptCacheOnAccelerator: 1
@@ -150,6 +147,7 @@ configurations:
               accelBytesPerContextToken: 33792
               marginBytes: 136314880
       - hardwareClassId: "nvidia-dedicated"
+        evidence: { level: ROUGH }
         # The prompt cache stays in host memory, outside the GPU's own memory.
         parameters:
           promptCacheOnAccelerator: 0
@@ -175,6 +173,7 @@ configurations:
               accelBytesPerContextToken: 33792
               marginBytes: 136314880
       - hardwareClassId: "apple"
+        evidence: { level: ROUGH }
         # Apple Silicon is always unified memory.
         parameters:
           promptCacheOnAccelerator: 1
@@ -238,9 +237,7 @@ configurations:
   # oMLX on Apple Silicon Macs with macOS 26 or later, text only. oMLX allocates memory as requests
   # arrive, under a whole-process ceiling the adapter derives from this estimate.
   - configurationId: "omlx-apple"
-    engineArtifacts:
-      - engineReleaseId: "omlx-0-8-4"
-        engineArtifactId: "metal"
+    engineLineId: "omlx"
     artifactBindings:
       - bindingId: "mlx-4bit"
         modelArtifactId: "mlx-4bit"
@@ -286,6 +283,7 @@ configurations:
             ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "apple"
+        evidence: { level: ROUGH }
         # The default 4 x 32k context estimates about 20.5 GB.
         hardwareRequirements:
           minimumSystemMemoryBytes: "24000000000"

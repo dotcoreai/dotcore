@@ -338,7 +338,7 @@ mod tests {
                 .source_url(Some(&development_source))
                 .expect("source"),
             "aarch64-darwin",
-            "engines.llama-cpp.native",
+            "engines.llama-cpp-2026-11-26.native",
         );
 
         let evaluation = tokio::runtime::Runtime::new()

@@ -5,7 +5,9 @@ description: Bump Dotcore's inference engine pins to newer upstream versions and
 
 # Bump engines
 
-Each engine's `engines/<engine>/AGENTS.md` owns its pin, release id convention and update steps; read the ones in scope first.
+Each engine's `engines/<engine>/AGENTS.md` owns its pin folders, release id convention and update steps; read the ones in scope first. The engine's line in `catalog/engine-lines/` owns its roles (default, candidate, pinned, retired); [`catalog/AGENTS.md`](../../../catalog/AGENTS.md) says how its comments read.
+
+A bump adds the release as the line's candidate, samples it, then decides by rule: promote, pin or hold.
 
 1. Pick each target per artifact, not per upstream release: an artifact can lag its release (a llama.cpp tag without its CUDA image, a ninfer commit its Dockerfile cannot build).
 
@@ -15,17 +17,42 @@ Each engine's `engines/<engine>/AGENTS.md` owns its pin, release id convention a
 
    * Re-read the upstream source behind each field of the release's `contextBehavior` block at the new pin and check each answer still holds. When the behavior changed, update the field, its comment, the tests that drive it and the catalog's total context and host cache descriptions.
 
-3. Bump each engine per its `AGENTS.md`. A new pin is a new release id, and it replaces the old release.
+3. Add the release as the candidate. Bump each engine per its `AGENTS.md`: a new release file, its pin folder, and `candidate` on the line. Nobody runs a candidate by default; the developer tool's release override selects it.
 
-4. Sweep for the old release id, version and digest. Keep measurement-provenance comments in model files. A bump that changes no flag never needs backend test edits; if one does, the test asserts a committed declaration, which is a coupling bug to fix. When upstream forces an adapter change (step 2), its tests change with it.
+   * Check the schema change against this table. When a new release needs a new line, stop and report; never edit every model's `engineLineId` in a bump.
 
-5. Qualify on every platform the engine runs on (root `AGENTS.md` "Platform scope"), macOS included. Flag audits miss default-behaviour changes, which only the hardware tests and real deployments catch, so this step is required:
+     | Schema change in the release | Cost |
+     |---|---|
+     | Bound, default, description, group | None for models whose values stay in bounds |
+     | New parameter with a release default | None for models |
+     | New required parameter without a default | Give it a release default whenever the engine has one; else the affected profiles need a default |
+     | Removed parameter that profiles or sizing use | Edit those model files to be valid on both releases |
+     | A parameter changes type, unit or meaning, or the adapter can't serve both releases | A new line. Stop and report |
+
+4. Sweep for the old release id, version and digest; a release kept for a pin stays. Keep measurement-provenance comments in model files. A bump never edits a sizing mark (its `engineReleaseId` is where the sizing was established) and never edits a model's sizing constants. A bump that changes no flag never needs backend test edits; if one does, the test asserts a committed declaration, which is a coupling bug to fix. When upstream forces an adapter change (step 2), its tests change with it.
+
+5. Qualify the candidate on every platform the engine runs on (root `AGENTS.md` "Platform scope"), macOS included. Flag audits miss default-behaviour changes, which only the hardware tests and real deployments catch, so this step is required:
    * Run the hardware tests in the engine's `AGENTS.md` "Validate" on a host of each platform.
-   * Deploy each changed engine's profiles on one platform, each on a host whose memory fits its per-device minimum. On the other platforms, deploy only the profiles most exposed to the audited upstream changes (drafts, the engine's memory paths) and any that read low; full sweeps cost hours of hardware and many GB of downloads. A row passes when it reaches Ready, answers two completions, shows draft acceptance above 0 where speculative, and launches with the argv the adapter produces.
-   * Report sizing estimates that read low by more than 5% or 500 MiB, measured with the check of the `model-sizing` skill, and a largest fit that doesn't start or lands far below the engine's real start limit; don't refit sizing in a bump unless upstream changed how the engine holds memory, which needs the user's approval. A model that only overruns its margin gets, with approval, a small offset fitted to the measurements already taken, not a new sizing campaign.
+   * Sample, per platform, at most 10 rows. Each row is one configuration launched once through the candidate with two completions: `dotc dev workload launch --engine-release-id <candidate>` (see `--help`). A sized row runs by context at profile defaults; a not-sized row runs full GPU. A row passes when it reaches Ready, answers both completions, shows draft acceptance above 0 where speculative, and launches with the argv the adapter produces. Pick:
+     * the top recommended entry of each hardware class;
+     * one configuration per memory-relevant feature in the line: speculative drafts, vision, decision requests, host cache, each KV layout family;
+     * every configuration the audit (step 2) flags;
+     * one configuration per release whose `contextBehavior` changed in this bump (step 2);
+     * the largest and the smallest model.
+   * Check each sized row against the estimate with `dotc dev telemetry check --engine-release-id <candidate>` (see `--help`) and the `model-sizing` skill's check, and the started context against the resolved total context. Without the flag, `check` and `fit` read the release the configuration resolves to.
+   * Decide by rule, with no discretion:
+     * Every row reads within tolerance (not low by more than 5% or 500 MiB) and passes: promote. The candidate becomes the line's `default`, and a `sameSizing` entry links it to the old default, so existing marks keep their level.
+     * A row reads low, fails to start or misbehaves: pin that configuration and the others of its feature family on the previous release (`pinnedEngineReleaseId`, under a `CHECK` comment that says what to watch and "unpin and re-check sizing"), list them in the `sameSizing` entry's `except`, and promote the rest. The previous release stays in the tree as `pinned`.
+     * More than a quarter of the rows fail: hold. Leave the candidate where it is, promote nothing and report the failing rows.
+     * A row reads high: do nothing; that is margin.
+   * Never refit, never change a constant, never edit a sizing mark and never lower a margin in a bump, whatever the rows show. Report what reads low and leave refitting to a `model-sizing` task. Updating a `contextBehavior` answer to the re-read upstream source (step 2) is not a constant change.
+   * Standing instruction: take the fastest safe path and leave memory margin on the table.
    * Run remote hosts one at a time, with one remote command per row: an ssh agent that prompts for approval rejects concurrent signing.
    * Check a host's free disk before each new model download. The model cache is shared with other workspaces, so report a nearly full disk to the user instead of pruning it.
 
-6. Re-check every declared parameter bound in the bumped engine's `catalog/engines/*.yaml` against the new pin, per `catalog/AGENTS.md`: update a changed bound or its comment, and add or drop a maximum when the pin's limits change. The `contextBehavior` answers follow the same rule (step 2).
+6. Re-check every declared parameter bound in the candidate's `catalog/engines/*.yaml` against the new pin, per `catalog/AGENTS.md`: update a changed bound or its comment, and add or drop a maximum when the pin's limits change. The `contextBehavior` answers follow the same rule (step 2).
 
-7. Fix any `AGENTS.md` step that proved wrong.
+7. Retire, when promoting leaves the old default with no role.
+   * A demoted default that a configuration pins moves to `pinned`. Otherwise delete its release file and pin folder and move its name to the line's `retired` list, so old marks and telemetry records still resolve. Running deployments keep the build they pinned.
+
+8. Fix any `AGENTS.md` step that proved wrong.

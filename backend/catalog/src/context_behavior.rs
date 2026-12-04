@@ -232,6 +232,12 @@ impl ContextBehavior {
         matches!(self.pool, ContextPool::Shared(_))
     }
 
+    /// Whether the total context is always the derived total, because each parallel request holds
+    /// one fixed share; it is then arithmetic over the context values rather than a memory input.
+    pub fn total_follows_requests(&self) -> bool {
+        !self.can_be_overcommitted()
+    }
+
     /// What the engine does when active requests fill the pool of these overcommitted values,
     /// whose total context is below their derived total; none when they aren't overcommitted.
     /// `host_cache_active` says whether the release's host cache is above 0.

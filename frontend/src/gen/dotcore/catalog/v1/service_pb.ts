@@ -6,6 +6,8 @@ import type { GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegen
 import { fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
 import type { Application } from "./application_pb";
 import { file_dotcore_catalog_v1_application } from "./application_pb";
+import type { EngineLine } from "./engine_line_pb";
+import { file_dotcore_catalog_v1_engine_line } from "./engine_line_pb";
 import type { EngineRelease } from "./engine_release_pb";
 import { file_dotcore_catalog_v1_engine_release } from "./engine_release_pb";
 import type { HardwareClass } from "./hardware_class_pb";
@@ -20,7 +22,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file dotcore/catalog/v1/service.proto.
  */
 export const file_dotcore_catalog_v1_service: GenFile = /*@__PURE__*/
-  fileDesc("CiBkb3Rjb3JlL2NhdGFsb2cvdjEvc2VydmljZS5wcm90bxISZG90Y29yZS5jYXRhbG9nLnYxIhMKEUxpc3RNb2RlbHNSZXF1ZXN0Ij8KEkxpc3RNb2RlbHNSZXNwb25zZRIpCgZtb2RlbHMYASADKAsyGS5kb3Rjb3JlLmNhdGFsb2cudjEuTW9kZWwiGwoZTGlzdEVuZ2luZVJlbGVhc2VzUmVxdWVzdCJYChpMaXN0RW5naW5lUmVsZWFzZXNSZXNwb25zZRI6Cg9lbmdpbmVfcmVsZWFzZXMYASADKAsyIS5kb3Rjb3JlLmNhdGFsb2cudjEuRW5naW5lUmVsZWFzZSIZChdMaXN0QXBwbGljYXRpb25zUmVxdWVzdCJRChhMaXN0QXBwbGljYXRpb25zUmVzcG9uc2USNQoMYXBwbGljYXRpb25zGAEgAygLMh8uZG90Y29yZS5jYXRhbG9nLnYxLkFwcGxpY2F0aW9uIiMKIUxpc3RVcHN0cmVhbU1vZGVsVGVtcGxhdGVzUmVxdWVzdCJxCiJMaXN0VXBzdHJlYW1Nb2RlbFRlbXBsYXRlc1Jlc3BvbnNlEksKGHVwc3RyZWFtX21vZGVsX3RlbXBsYXRlcxgBIAMoCzIpLmRvdGNvcmUuY2F0YWxvZy52MS5VcHN0cmVhbU1vZGVsVGVtcGxhdGUiHAoaTGlzdEhhcmR3YXJlQ2xhc3Nlc1JlcXVlc3QiWgobTGlzdEhhcmR3YXJlQ2xhc3Nlc1Jlc3BvbnNlEjsKEGhhcmR3YXJlX2NsYXNzZXMYASADKAsyIS5kb3Rjb3JlLmNhdGFsb2cudjEuSGFyZHdhcmVDbGFzczLXBAoOQ2F0YWxvZ1NlcnZpY2USWwoKTGlzdE1vZGVscxIlLmRvdGNvcmUuY2F0YWxvZy52MS5MaXN0TW9kZWxzUmVxdWVzdBomLmRvdGNvcmUuY2F0YWxvZy52MS5MaXN0TW9kZWxzUmVzcG9uc2UScwoSTGlzdEVuZ2luZVJlbGVhc2VzEi0uZG90Y29yZS5jYXRhbG9nLnYxLkxpc3RFbmdpbmVSZWxlYXNlc1JlcXVlc3QaLi5kb3Rjb3JlLmNhdGFsb2cudjEuTGlzdEVuZ2luZVJlbGVhc2VzUmVzcG9uc2USbQoQTGlzdEFwcGxpY2F0aW9ucxIrLmRvdGNvcmUuY2F0YWxvZy52MS5MaXN0QXBwbGljYXRpb25zUmVxdWVzdBosLmRvdGNvcmUuY2F0YWxvZy52MS5MaXN0QXBwbGljYXRpb25zUmVzcG9uc2USiwEKGkxpc3RVcHN0cmVhbU1vZGVsVGVtcGxhdGVzEjUuZG90Y29yZS5jYXRhbG9nLnYxLkxpc3RVcHN0cmVhbU1vZGVsVGVtcGxhdGVzUmVxdWVzdBo2LmRvdGNvcmUuY2F0YWxvZy52MS5MaXN0VXBzdHJlYW1Nb2RlbFRlbXBsYXRlc1Jlc3BvbnNlEnYKE0xpc3RIYXJkd2FyZUNsYXNzZXMSLi5kb3Rjb3JlLmNhdGFsb2cudjEuTGlzdEhhcmR3YXJlQ2xhc3Nlc1JlcXVlc3QaLy5kb3Rjb3JlLmNhdGFsb2cudjEuTGlzdEhhcmR3YXJlQ2xhc3Nlc1Jlc3BvbnNlYgZwcm90bzM", [file_dotcore_catalog_v1_application, file_dotcore_catalog_v1_engine_release, file_dotcore_catalog_v1_hardware_class, file_dotcore_catalog_v1_model, file_dotcore_catalog_v1_upstream_model_template]);
+  fileDesc("CiBkb3Rjb3JlL2NhdGFsb2cvdjEvc2VydmljZS5wcm90bxISZG90Y29yZS5jYXRhbG9nLnYxIhMKEUxpc3RNb2RlbHNSZXF1ZXN0Ij8KEkxpc3RNb2RlbHNSZXNwb25zZRIpCgZtb2RlbHMYASADKAsyGS5kb3Rjb3JlLmNhdGFsb2cudjEuTW9kZWwiGwoZTGlzdEVuZ2luZVJlbGVhc2VzUmVxdWVzdCJYChpMaXN0RW5naW5lUmVsZWFzZXNSZXNwb25zZRI6Cg9lbmdpbmVfcmVsZWFzZXMYASADKAsyIS5kb3Rjb3JlLmNhdGFsb2cudjEuRW5naW5lUmVsZWFzZSIYChZMaXN0RW5naW5lTGluZXNSZXF1ZXN0Ik8KF0xpc3RFbmdpbmVMaW5lc1Jlc3BvbnNlEjQKDGVuZ2luZV9saW5lcxgBIAMoCzIeLmRvdGNvcmUuY2F0YWxvZy52MS5FbmdpbmVMaW5lIhkKF0xpc3RBcHBsaWNhdGlvbnNSZXF1ZXN0IlEKGExpc3RBcHBsaWNhdGlvbnNSZXNwb25zZRI1CgxhcHBsaWNhdGlvbnMYASADKAsyHy5kb3Rjb3JlLmNhdGFsb2cudjEuQXBwbGljYXRpb24iIwohTGlzdFVwc3RyZWFtTW9kZWxUZW1wbGF0ZXNSZXF1ZXN0InEKIkxpc3RVcHN0cmVhbU1vZGVsVGVtcGxhdGVzUmVzcG9uc2USSwoYdXBzdHJlYW1fbW9kZWxfdGVtcGxhdGVzGAEgAygLMikuZG90Y29yZS5jYXRhbG9nLnYxLlVwc3RyZWFtTW9kZWxUZW1wbGF0ZSIcChpMaXN0SGFyZHdhcmVDbGFzc2VzUmVxdWVzdCJaChtMaXN0SGFyZHdhcmVDbGFzc2VzUmVzcG9uc2USOwoQaGFyZHdhcmVfY2xhc3NlcxgBIAMoCzIhLmRvdGNvcmUuY2F0YWxvZy52MS5IYXJkd2FyZUNsYXNzMsMFCg5DYXRhbG9nU2VydmljZRJbCgpMaXN0TW9kZWxzEiUuZG90Y29yZS5jYXRhbG9nLnYxLkxpc3RNb2RlbHNSZXF1ZXN0GiYuZG90Y29yZS5jYXRhbG9nLnYxLkxpc3RNb2RlbHNSZXNwb25zZRJzChJMaXN0RW5naW5lUmVsZWFzZXMSLS5kb3Rjb3JlLmNhdGFsb2cudjEuTGlzdEVuZ2luZVJlbGVhc2VzUmVxdWVzdBouLmRvdGNvcmUuY2F0YWxvZy52MS5MaXN0RW5naW5lUmVsZWFzZXNSZXNwb25zZRJqCg9MaXN0RW5naW5lTGluZXMSKi5kb3Rjb3JlLmNhdGFsb2cudjEuTGlzdEVuZ2luZUxpbmVzUmVxdWVzdBorLmRvdGNvcmUuY2F0YWxvZy52MS5MaXN0RW5naW5lTGluZXNSZXNwb25zZRJtChBMaXN0QXBwbGljYXRpb25zEisuZG90Y29yZS5jYXRhbG9nLnYxLkxpc3RBcHBsaWNhdGlvbnNSZXF1ZXN0GiwuZG90Y29yZS5jYXRhbG9nLnYxLkxpc3RBcHBsaWNhdGlvbnNSZXNwb25zZRKLAQoaTGlzdFVwc3RyZWFtTW9kZWxUZW1wbGF0ZXMSNS5kb3Rjb3JlLmNhdGFsb2cudjEuTGlzdFVwc3RyZWFtTW9kZWxUZW1wbGF0ZXNSZXF1ZXN0GjYuZG90Y29yZS5jYXRhbG9nLnYxLkxpc3RVcHN0cmVhbU1vZGVsVGVtcGxhdGVzUmVzcG9uc2USdgoTTGlzdEhhcmR3YXJlQ2xhc3NlcxIuLmRvdGNvcmUuY2F0YWxvZy52MS5MaXN0SGFyZHdhcmVDbGFzc2VzUmVxdWVzdBovLmRvdGNvcmUuY2F0YWxvZy52MS5MaXN0SGFyZHdhcmVDbGFzc2VzUmVzcG9uc2ViBnByb3RvMw", [file_dotcore_catalog_v1_application, file_dotcore_catalog_v1_engine_line, file_dotcore_catalog_v1_engine_release, file_dotcore_catalog_v1_hardware_class, file_dotcore_catalog_v1_model, file_dotcore_catalog_v1_upstream_model_template]);
 
 /**
  * Requests the immutable model releases currently available in the catalog.
@@ -95,6 +97,42 @@ export const ListEngineReleasesResponseSchema: GenMessage<ListEngineReleasesResp
   messageDesc(file_dotcore_catalog_v1_service, 3);
 
 /**
+ * Requests the engine lines currently available in the catalog.
+ *
+ * @generated from message dotcore.catalog.v1.ListEngineLinesRequest
+ */
+export type ListEngineLinesRequest = Message<"dotcore.catalog.v1.ListEngineLinesRequest"> & {
+};
+
+/**
+ * Describes the message dotcore.catalog.v1.ListEngineLinesRequest.
+ * Use `create(ListEngineLinesRequestSchema)` to create a new message.
+ */
+export const ListEngineLinesRequestSchema: GenMessage<ListEngineLinesRequest> = /*@__PURE__*/
+  messageDesc(file_dotcore_catalog_v1_service, 4);
+
+/**
+ * Current engine lines from the catalog owner: each line's releases and their roles.
+ *
+ * @generated from message dotcore.catalog.v1.ListEngineLinesResponse
+ */
+export type ListEngineLinesResponse = Message<"dotcore.catalog.v1.ListEngineLinesResponse"> & {
+  /**
+   * Engine lines currently available in the catalog.
+   *
+   * @generated from field: repeated dotcore.catalog.v1.EngineLine engine_lines = 1;
+   */
+  engineLines: EngineLine[];
+};
+
+/**
+ * Describes the message dotcore.catalog.v1.ListEngineLinesResponse.
+ * Use `create(ListEngineLinesResponseSchema)` to create a new message.
+ */
+export const ListEngineLinesResponseSchema: GenMessage<ListEngineLinesResponse> = /*@__PURE__*/
+  messageDesc(file_dotcore_catalog_v1_service, 5);
+
+/**
  * Requests the immutable application releases currently available in the catalog.
  *
  * @generated from message dotcore.catalog.v1.ListApplicationsRequest
@@ -107,7 +145,7 @@ export type ListApplicationsRequest = Message<"dotcore.catalog.v1.ListApplicatio
  * Use `create(ListApplicationsRequestSchema)` to create a new message.
  */
 export const ListApplicationsRequestSchema: GenMessage<ListApplicationsRequest> = /*@__PURE__*/
-  messageDesc(file_dotcore_catalog_v1_service, 4);
+  messageDesc(file_dotcore_catalog_v1_service, 6);
 
 /**
  * Current immutable application releases from the catalog owner.
@@ -128,7 +166,7 @@ export type ListApplicationsResponse = Message<"dotcore.catalog.v1.ListApplicati
  * Use `create(ListApplicationsResponseSchema)` to create a new message.
  */
 export const ListApplicationsResponseSchema: GenMessage<ListApplicationsResponse> = /*@__PURE__*/
-  messageDesc(file_dotcore_catalog_v1_service, 5);
+  messageDesc(file_dotcore_catalog_v1_service, 7);
 
 /**
  * Requests the immutable upstream model templates currently available in the catalog.
@@ -143,7 +181,7 @@ export type ListUpstreamModelTemplatesRequest = Message<"dotcore.catalog.v1.List
  * Use `create(ListUpstreamModelTemplatesRequestSchema)` to create a new message.
  */
 export const ListUpstreamModelTemplatesRequestSchema: GenMessage<ListUpstreamModelTemplatesRequest> = /*@__PURE__*/
-  messageDesc(file_dotcore_catalog_v1_service, 6);
+  messageDesc(file_dotcore_catalog_v1_service, 8);
 
 /**
  * Current immutable upstream model templates from the catalog owner.
@@ -164,7 +202,7 @@ export type ListUpstreamModelTemplatesResponse = Message<"dotcore.catalog.v1.Lis
  * Use `create(ListUpstreamModelTemplatesResponseSchema)` to create a new message.
  */
 export const ListUpstreamModelTemplatesResponseSchema: GenMessage<ListUpstreamModelTemplatesResponse> = /*@__PURE__*/
-  messageDesc(file_dotcore_catalog_v1_service, 7);
+  messageDesc(file_dotcore_catalog_v1_service, 9);
 
 /**
  * Requests the shared hardware classes currently available in the catalog.
@@ -179,7 +217,7 @@ export type ListHardwareClassesRequest = Message<"dotcore.catalog.v1.ListHardwar
  * Use `create(ListHardwareClassesRequestSchema)` to create a new message.
  */
 export const ListHardwareClassesRequestSchema: GenMessage<ListHardwareClassesRequest> = /*@__PURE__*/
-  messageDesc(file_dotcore_catalog_v1_service, 8);
+  messageDesc(file_dotcore_catalog_v1_service, 10);
 
 /**
  * Current shared hardware classes from the catalog owner.
@@ -200,7 +238,7 @@ export type ListHardwareClassesResponse = Message<"dotcore.catalog.v1.ListHardwa
  * Use `create(ListHardwareClassesResponseSchema)` to create a new message.
  */
 export const ListHardwareClassesResponseSchema: GenMessage<ListHardwareClassesResponse> = /*@__PURE__*/
-  messageDesc(file_dotcore_catalog_v1_service, 9);
+  messageDesc(file_dotcore_catalog_v1_service, 11);
 
 /**
  * Management read API for immutable catalog releases.
@@ -223,6 +261,14 @@ export const CatalogService: GenService<{
     methodKind: "unary";
     input: typeof ListEngineReleasesRequestSchema;
     output: typeof ListEngineReleasesResponseSchema;
+  },
+  /**
+   * @generated from rpc dotcore.catalog.v1.CatalogService.ListEngineLines
+   */
+  listEngineLines: {
+    methodKind: "unary";
+    input: typeof ListEngineLinesRequestSchema;
+    output: typeof ListEngineLinesResponseSchema;
   },
   /**
    * @generated from rpc dotcore.catalog.v1.CatalogService.ListApplications

@@ -26,6 +26,7 @@ import {
 import { type HardwareClass } from "@/gen/dotcore/catalog/v1/hardware_class_pb";
 import { type Model, ModelSchema } from "@/gen/dotcore/catalog/v1/model_pb";
 import {
+  ListEngineLinesResponseSchema,
   ListEngineReleasesResponseSchema,
   ListHardwareClassesResponseSchema,
   ListModelsResponseSchema,
@@ -71,6 +72,7 @@ import {
   NodeObservationState,
 } from "@/gen/dotcore/site/v1/service_pb";
 import { ResourceWatchProvider } from "@/resource-watch/resource-watch-provider";
+import { singleReleaseLines } from "@/test/engine-catalog";
 import { FakeResourceWatch, hardwareSnapshotsPayload } from "@/test/fake-resource-watch";
 import { rejectConsoleSettingsUpdate } from "@/test/fake-site-client";
 import { renderWithClients } from "@/test/render-with-clients";
@@ -138,6 +140,13 @@ export function renderModelsSection({
     catalog: {
       listEngineReleases: vi.fn(() =>
         Promise.resolve(create(ListEngineReleasesResponseSchema, { engineReleases })),
+      ),
+      listEngineLines: vi.fn(() =>
+        Promise.resolve(
+          create(ListEngineLinesResponseSchema, {
+            engineLines: [...singleReleaseLines(engineReleases).lines],
+          }),
+        ),
       ),
       listHardwareClasses: vi.fn(() =>
         Promise.resolve(create(ListHardwareClassesResponseSchema, { hardwareClasses })),
@@ -377,7 +386,7 @@ export function deployableModel() {
     configurations: [
       {
         configurationId: "cuda",
-        engineArtifacts: [{ engineReleaseId: "llama", engineArtifactId: "cuda" }],
+        engineLineId: "llama",
         artifactBindings: [{ bindingId: "q4-binding", modelArtifactId: "q4" }],
       },
     ],
@@ -402,7 +411,6 @@ export function llamaRelease() {
     engineReleaseId: "llama",
     version: "1",
     parameterSchema: {
-      schemaId: "schema",
       parameters: [
         {
           parameterId: "total-context",

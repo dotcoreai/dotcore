@@ -72,10 +72,11 @@ flowchart TB
 The controller resolves a create request against the catalog and the target's observed facts, then
 keeps the result as the deployment's snapshot.
 
+- Each configuration runs the release its engine line resolves: its pin, else the line's default.
 - It picks one of the profile's configurations for the target. The candidates hold the requested
-  binding and have an engine artifact matching the target's platform, of a kind its runtime
-  binding can realize. Among them, the one supporting the most specific matching hardware class
-  wins. With no candidate, the failure says which configurations lack the binding and why the
+  binding and have an engine artifact of their release matching the target's platform, of a kind
+  its runtime binding can realize. Among them, the one supporting the most specific matching
+  hardware class wins. With no candidate, the failure says which configurations lack the binding and why the
   others' artifacts don't match.
 - It selects the engine artifact and the hardware class by matching their selectors against the
   target's concrete platform and observed facts. The most specific match wins.
@@ -89,9 +90,9 @@ keeps the result as the deployment's snapshot.
 - A secret engine parameter has no catalog default, and sizing never reads it. Only creation
   generates a missing one, after sizing. Previews, estimates and placement need no secret value,
   so a preview carries none.
-- An omitted total context becomes the derived total, from the engine release's context behavior:
-  room for every parallel request to use its full context per request at once, unless the engine
-  adapter caps it where the engine can't use more. An omitted context per request becomes the
+- By context, an omitted total context becomes the derived total, from the engine release's context
+  behavior: room for every parallel request to use its full context per request at once, unless the
+  engine adapter caps it where the engine can't use more. An omitted context per request becomes the
   engine release's default, or, with a total context given, the most one request can take from it
   under that behavior, at most the maximum context. Both are kept as derived values. The derived
   total ignores free memory: a client that wants a total context that fits proposes the capacity
@@ -105,9 +106,40 @@ keeps the result as the deployment's snapshot.
   ([machines](machines.md#invariants)).
 - It evaluates the declared sizing for the configuration, the selected hardware class and the
   binding, deriving the values the caller omitted and advisory estimates. Supplied values win.
-- Engines that need sizing deploy only when the catalog declares it. Derived values aren't verified
-  hardware fit.
+- By context on a binding that is not sized works only where every launch value resolves without
+  sizing. An engine whose cache or expert budget comes from sizing rejects it, and so does oMLX,
+  whose memory limit comes from sizing by context and from the whole-pool claim in full GPU. The
+  rejection points to full GPU. Derived values aren't verified hardware fit.
 - Expert launch arguments don't stop derived launch values from applying. Their fit is your risk.
+
+### Memory modes
+
+- A deployment runs in one memory mode, set at creation:
+  - **By context**: you set context per request, parallel requests and optionally the total context,
+    and the engine gets exact context settings. Sizing, when declared, supplies the estimate.
+  - **Full GPU**: you set parallel requests, and optionally context per request. The engine sizes
+    itself against the memory it is given, and the total context is its answer.
+- A request that names no mode gets by context where the binding is sized or the request sets a
+  total context, and full GPU otherwise. The mode is always kept in the snapshot.
+- Full GPU never keeps a total context, applies no default to an empty context per request, runs no
+  sizing derivation, and rejects a value for a parameter the engine sizes itself. An empty context
+  per request stays empty: the engine decides.
+- ninfer and oMLX can't pick each request's context themselves, so a full GPU deployment on them
+  needs a context per request, and is rejected without one.
+- In full GPU a set context per request caps each request where the engine can cap it while sizing
+  its own pool. llama.cpp can't: there it is a floor the pool holds, and no request is capped. A
+  hard cap on llama.cpp runs by context.
+- In full GPU llama.cpp grows its shared pool at most to the model's maximum context, so with
+  several parallel requests it starts overcommitted.
+- Full GPU claims the whole pool ([machines](machines.md#occupancy)). On unified memory with free
+  memory unknown, it is rejected with that reason. Creating it where other workloads hold all the
+  free memory, so the claim is empty, is refused for lack of free GPU memory, and nothing is
+  created. Creating it beside another workload whose claim is of unknown size is refused naming that
+  workload. Previews and fits still answer for that target.
+- An engine whose context is one fixed share per parallel request keeps the total its context
+  behavior derives from a context per request that is set. That is arithmetic, not a memory input.
+- Mode rejections are resolution errors that name the parameter or the reason. They are not launch
+  rejections, which check engine parameter values against a limit.
 
 ### Admitting a deployment
 
@@ -151,9 +183,19 @@ sequenceDiagram
 - The hosting node pins the deployment's launch identity ([storage](storage.md#launch-identity)).
 - An engine that stops on its own restarts or fails the deployment by the crash rule
   ([runtime](runtime.md#handling-a-workload-that-stops)).
-- A deployment whose engine starts with less than its resolved context per request fails instead of
-  serving it; it is never retried or served. Any other readiness error is retried while the
-  deployment keeps starting.
+- Once the engine answers ready, the controller reads the context it started with, through the
+  engine adapter, once per start. The adapter returns only what the engine reports, in tokens: it
+  may convert the engine's own unit or apply a measured correction of its own. The rest comes from
+  the release's context behavior, so no adapter holds a context rule.
+  - A context per request that is set fails the deployment, never retried or served, when the engine
+    started below it or with a total below it. An empty one never fails: the engine's value is the
+    deployment's.
+  - A read an engine needs for correctness keeps the deployment loading and is read again. Any other
+    failed read is logged, and the deployment serves without a started context.
+  - The deployment read shows the started context. By context, it also advises when the engine holds
+    less than the resolved total. The advice never fails a deployment.
+  - A restart reads again: the started context isn't pinned.
+- Any other readiness error is retried while the deployment keeps starting.
 - A failed deployment stays failed, with its diagnostics, until you act, also when the model
   scheduler resumed it. Nothing pauses or resumes it again on its own.
 - The inference controller records workload resource telemetry on the hosting node for its ready
@@ -229,12 +271,14 @@ never redefine it.
 - The selected hardware class and its resolved selector.
 - Concrete engine state and capabilities.
 - The portable launch plan.
-- The engine-neutral sizing result when sizing is declared, and which engine parameter values were
-  derived rather than supplied.
+- The resolved memory mode.
+- The engine-neutral sizing result: the estimates when sizing is declared, and whether the
+  accelerator claim is the whole pool and stays claimed while running. Which engine parameter values
+  were derived rather than supplied.
 - The engine parameter values and the selected profile's engine parameter defaults and visibility
   overrides, so clients read every value and its origin from the deployment alone.
-- The definitions of the configuration's engine parameters, under the release's schema identity:
-  possibly a subset of that schema. Its parameter groups travel with it.
+- The definitions of the configuration's engine parameters, from the release's schema: possibly a
+  subset of it. Its parameter groups travel with it.
 - The selected target's memory architecture. Engine adapters derive launch settings from it.
   Non-blocking advisories, such as a host cache that adds no room on a unified target, come from it
   and the retained declarations. The one engine-specific input is adapter glue for what no
@@ -263,7 +307,7 @@ never redefine it.
 
 - Own model deployment intent, source-specific configuration, lifecycle, placement where it applies,
   reconciliation, readiness, status and serving eligibility.
-- Own model option resolution, compatible artifact selection from each configuration's approved set,
+- Own model option resolution, compatible artifact selection from each configuration's release,
   concrete engine state, accepted snapshots and portable launch plans.
 - Run the compatibility read, resource estimates and recommendations.
 - Project each deployment's GPU memory, as attributed by the hosting node, from that node's current

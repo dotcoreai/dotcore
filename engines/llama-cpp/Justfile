@@ -1,14 +1,14 @@
-import '../../nix/docker-images/registry.just'
+import '../../nix/docker-images/releases.just'
 
 # List llama.cpp engine recipes.
 help:
     @just --list
 
-# Build the repository flake's engine package, then check that llama-server runs and reports its build.
-smoke:
+# Build release <key>'s macOS package from the repository flake, then check that llama-server runs and reports its build.
+smoke key:
     #!/usr/bin/env sh
     set -eu
     cd ../..
-    out=$(nix build --no-link --print-out-paths .#engines.llama-cpp.native)
+    out=$(nix build --no-link --print-out-paths .#engines.llama-cpp-{{key}}.native)
     echo "llama-cpp package: $out"
     "$out/bin/llama-server" --version

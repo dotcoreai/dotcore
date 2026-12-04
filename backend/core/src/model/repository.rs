@@ -174,6 +174,12 @@ impl ModelDeclarationRepository {
         )
     }
 
+    /// Accepts a local deployment on its exact placement, resolved beside what `workloads` already
+    /// hold of each node's memory.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a creation names the selection, its placement, exposure and name, and the memory in use"
+    )]
     pub(crate) fn load_model(
         &self,
         model_id: &str,
@@ -182,6 +188,7 @@ impl ModelDeclarationRepository {
         configuration: &LocalModelDeploymentConfiguration,
         exposure: &ModelDeploymentExposureIntent,
         name: Option<&str>,
+        workloads: &crate::hardware::capacity::NodeWorkloads,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
         let deployment_id = self.site.reserve_deployment_id(&[model_id])?;
         let snapshot = self.site.model_snapshot()?;
@@ -191,7 +198,8 @@ impl ModelDeclarationRepository {
             profile_id,
             placement,
             configuration,
-            Some(self.secret_generator.as_ref()),
+            workloads,
+            ResolutionPurpose::Creation,
         )?;
         deployment.model_deployment_id = deployment_id;
         deployment.lifecycle_generation =
@@ -211,13 +219,15 @@ impl ModelDeclarationRepository {
         Ok(deployment)
     }
 
-    /// Resolves a local deployment without changing desired site state.
+    /// Resolves a local deployment beside what `workloads` hold of each node's memory, without
+    /// changing desired site state.
     pub(crate) fn preview_local_model(
         &self,
         model_id: &str,
         profile_id: &str,
         placement: &ExactPlacement,
         configuration: &LocalModelDeploymentConfiguration,
+        workloads: &crate::hardware::capacity::NodeWorkloads,
     ) -> Result<
         dotcore_proto::dotcore::model::v1::ResolvedLocalModelDeploymentSnapshot,
         ModelDeclarationRepositoryError,
@@ -229,7 +239,8 @@ impl ModelDeclarationRepository {
             profile_id,
             placement,
             configuration,
-            None,
+            workloads,
+            ResolutionPurpose::Preview,
         )?;
         match deployment.snapshot.and_then(|snapshot| snapshot.source) {
             Some(ModelDeploymentSnapshotSource::Local(mut local)) => {
@@ -618,9 +629,14 @@ impl ModelDeclarationRepository {
         }
     }
 
-    /// Resolves one local deployment declaration on its exact placement. A deployment that launches
-    /// completes its missing secret engine parameter values with `secret_generator`; a preview
-    /// passes none and leaves them out.
+    /// Resolves one local deployment declaration on its exact placement, beside what `workloads`
+    /// hold of its node's memory, so a claim takes only the memory they leave. A creation needs
+    /// the memory its claim takes and completes its missing secret engine parameter values; a
+    /// preview needs neither.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a resolution names the selection, its placement, the memory in use and its purpose"
+    )]
     fn resolve_model_deployment(
         &self,
         site: &ModelSiteSnapshot,
@@ -628,7 +644,8 @@ impl ModelDeclarationRepository {
         profile_id: &str,
         placement: &ExactPlacement,
         configuration: &LocalModelDeploymentConfiguration,
-        secret_generator: Option<&dyn SecretGenerator>,
+        workloads: &crate::hardware::capacity::NodeWorkloads,
+        purpose: ResolutionPurpose,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
         let catalog_model_id = CatalogModelId(model_id.to_owned());
         validate_model_profile(
@@ -644,22 +661,32 @@ impl ModelDeclarationRepository {
             configuration,
         )
         .map_err(launch_resolution_error)?;
-        let local = crate::model::resolution::resolve_local_launch(
-            &self.catalog,
-            &catalog_model_id,
-            profile_id,
-            &configuration,
+        let mut selected = crate::hardware::selection::select_target_capabilities(
             target,
             &self
                 .target_capabilities
                 .read()
                 .unwrap_or_else(|value| value.into_inner()),
+        )
+        .map_err(|error| ModelDeclarationRepositoryError::TargetCapability(Box::new(error)))?;
+        if let Some(workloads) = workloads.get(&target.site_node_id) {
+            selected.capacity = std::mem::take(&mut selected.capacity).with_workloads(workloads);
+        }
+        let local = crate::model::resolution::resolve_local_launch_on_selected_target(
+            &self.catalog,
+            &catalog_model_id,
+            profile_id,
+            &configuration,
+            target,
+            &selected,
             // The SiteNode named by the exact placement pins a local-development engine itself.
             None,
         )
-        .and_then(|resolution| match secret_generator {
-            Some(generator) => resolution.generate_missing_secrets(generator),
-            None => Ok(resolution),
+        .and_then(|resolution| match purpose {
+            ResolutionPurpose::Creation => resolution
+                .require_free_memory()?
+                .generate_missing_secrets(self.secret_generator.as_ref()),
+            ResolutionPurpose::Preview => Ok(resolution),
         })
         .and_then(|resolution| resolution.into_snapshot())
         .map_err(launch_resolution_error)?;
@@ -685,6 +712,16 @@ impl ModelDeclarationRepository {
             node_resolved_launch_identities: Vec::new(),
         })
     }
+}
+
+/// What a deployment declaration is resolved for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResolutionPurpose {
+    /// A deployment being created, which launches.
+    Creation,
+
+    /// A preview of one, which never launches.
+    Preview,
 }
 
 /// The target a resource estimate is evaluated on: its placement, the target observations that
@@ -894,7 +931,10 @@ pub(crate) fn launch_resolution_error(
         }
         | crate::model::resolution::ModelLaunchResolutionError::BindingNotOnTarget {
             ..
-        }) => {
+        }
+        | crate::model::resolution::ModelLaunchResolutionError::FreeMemoryUnknown
+        | crate::model::resolution::ModelLaunchResolutionError::NoFreeGpuMemory
+        | crate::model::resolution::ModelLaunchResolutionError::ClaimUnknown { .. }) => {
             ModelDeclarationRepositoryError::TargetIncompatible(Box::new(error))
         }
         crate::model::resolution::ModelLaunchResolutionError::CatalogResolution(error) => {
@@ -910,6 +950,7 @@ pub(crate) fn launch_resolution_error(
         | crate::model::resolution::ModelLaunchResolutionError::InvalidOptionValues(_)
         | crate::model::resolution::ModelLaunchResolutionError::ConflictingCustomArgument(_)
         | crate::model::resolution::ModelLaunchResolutionError::LaunchRejected(_)
+        | crate::model::resolution::ModelLaunchResolutionError::ByContextNeedsSizing
         | crate::model::resolution::ModelLaunchResolutionError::DerivedParameterOutOfRange {
             ..
         }) => ModelDeclarationRepositoryError::ConfigurationRejected(Box::new(error)),
@@ -1387,6 +1428,7 @@ mod tests {
                     &LocalModelDeploymentConfiguration::default(),
                     &ModelDeploymentExposureIntent::Hidden,
                     None,
+                    &crate::hardware::capacity::NodeWorkloads::new(),
                 )
                 .expect("deployment");
             (generator.calls(), local_snapshot(&deployment))
@@ -1440,7 +1482,13 @@ mod tests {
             .expect("estimate without a generated secret");
         assert_eq!(estimate.hardware_class_estimates.len(), 1);
         let preview = repository
-            .preview_local_model("fixture-strata-model", "strata-q4", &placement, &typed)
+            .preview_local_model(
+                "fixture-strata-model",
+                "strata-q4",
+                &placement,
+                &typed,
+                &crate::hardware::capacity::NodeWorkloads::new(),
+            )
             .expect("preview without a secret value");
         assert_eq!(
             secret_of(&preview, API_KEY_PARAMETER_ID),
@@ -1458,6 +1506,7 @@ mod tests {
                         configuration,
                         &ModelDeploymentExposureIntent::Hidden,
                         None,
+                        &crate::hardware::capacity::NodeWorkloads::new(),
                     )
                 };
                 (
@@ -1554,6 +1603,7 @@ mod tests {
                     },
                     &ModelDeploymentExposureIntent::Hidden,
                     None,
+                    &crate::hardware::capacity::NodeWorkloads::new(),
                 )
                 .expect_err("invalid typed secret")
                 .to_string();
@@ -1596,6 +1646,7 @@ mod tests {
                 &LocalModelDeploymentConfiguration::default(),
                 &ModelDeploymentExposureIntent::Hidden,
                 None,
+                &crate::hardware::capacity::NodeWorkloads::new(),
             )
             .expect("deployment");
 
@@ -1647,6 +1698,7 @@ mod tests {
                 "fixture-profile",
                 &placement,
                 &configuration,
+                &crate::hardware::capacity::NodeWorkloads::new(),
             )
             .expect("unpinned preview");
         let created = repository
@@ -1657,6 +1709,7 @@ mod tests {
                 &configuration,
                 &ModelDeploymentExposureIntent::Hidden,
                 None,
+                &crate::hardware::capacity::NodeWorkloads::new(),
             )
             .expect("accepted unpinned deployment on the manager's node");
 
@@ -1725,6 +1778,7 @@ mod tests {
                 "fixture-profile",
                 &placement,
                 &configuration,
+                &crate::hardware::capacity::NodeWorkloads::new(),
             )
             .expect("unpinned preview");
         let created = repository
@@ -1735,6 +1789,7 @@ mod tests {
                 &configuration,
                 &ModelDeploymentExposureIntent::Hidden,
                 None,
+                &crate::hardware::capacity::NodeWorkloads::new(),
             )
             .expect("accepted unpinned deployment on the worker node");
 
@@ -1829,6 +1884,7 @@ mod tests {
                     execution_target_id: "fixture-target".to_owned(),
                 },
                 &configuration,
+                &crate::hardware::capacity::NodeWorkloads::new(),
             )
             .expect("resolved preview");
 
@@ -1919,6 +1975,7 @@ mod tests {
                 &configuration,
                 &ModelDeploymentExposureIntent::Hidden,
                 Some("Preview parity"),
+                &crate::hardware::capacity::NodeWorkloads::new(),
             )
             .expect("created deployment");
         assert_eq!(created.model_deployment_id, "fixture-model-e9dcf");
@@ -2007,6 +2064,7 @@ mod tests {
                 "fixture-profile",
                 &placement,
                 &configuration,
+                &crate::hardware::capacity::NodeWorkloads::new(),
             );
             let Some(device_count) = device_count else {
                 preview.expect("one-device preview");
@@ -2020,6 +2078,7 @@ mod tests {
                     &configuration,
                     &ModelDeploymentExposureIntent::Hidden,
                     None,
+                    &crate::hardware::capacity::NodeWorkloads::new(),
                 )
                 .expect_err("mismatched creation");
 
@@ -2211,6 +2270,7 @@ mod tests {
                 required_secret.to_owned(),
             ],
             option_overrides: Vec::new(),
+            memory_mode: None,
         };
 
         let declaration = repository
@@ -2224,6 +2284,7 @@ mod tests {
                 &configuration,
                 &ModelDeploymentExposureIntent::Hidden,
                 Some("Remote fixture"),
+                &crate::hardware::capacity::NodeWorkloads::new(),
             )
             .expect("remote node admission");
 
@@ -2254,6 +2315,7 @@ mod tests {
                 &other_configuration,
                 &ModelDeploymentExposureIntent::Hidden,
                 Some("Other node fixture"),
+                &crate::hardware::capacity::NodeWorkloads::new(),
             )
             .expect("other-node admission");
         let upstream_secret = "unrelated-upstream-api-secret";
@@ -2357,6 +2419,7 @@ mod tests {
                 },
                 &ModelDeploymentExposureIntent::Hidden,
                 None,
+                &crate::hardware::capacity::NodeWorkloads::new(),
             )
             .expect("accepted node deployment");
         initial
@@ -2741,7 +2804,8 @@ mod tests {
                 },
                 &crate::test_support::local_model_configuration(),
                 &ModelDeploymentExposureIntent::Hidden,
-                None
+                None,
+                &crate::hardware::capacity::NodeWorkloads::new()
             ),
             Err(ModelDeclarationRepositoryError::ModelNotFound(_))
         ));
@@ -3109,6 +3173,7 @@ mod tests {
         let site = SiteRepository::load(&site_path, crate::test_support::site_declaration_rules())
             .expect("validated simulated site");
         let catalog_root = write_sizing_catalog(directory.path(), &fixture_root);
+        size_fixture_engine_cache_itself(&catalog_root);
         let model_path = catalog_root.join("models/fixture-model.yaml");
         let source = fs::read_to_string(&model_path).expect("sizing model fixture");
         // The profile leaves the prompt cache out, so sizing derives it.
@@ -3225,11 +3290,15 @@ mod tests {
       - hardwareClassId: "fixture-unified"
         parameters:
           cacheOnAccelerator: 1
+        evidence:
+          level: FITTED
         bindingSizing:
           - bindingId: "fixture-artifact"
       - hardwareClassId: "fixture-dedicated"
         parameters:
           cacheOnAccelerator: 0
+        evidence:
+          level: FITTED
         bindingSizing:
           - bindingId: "fixture-artifact"
 "# + source
@@ -3617,7 +3686,13 @@ mod tests {
             .map(only_class)
             .expect("estimate with profile defaults");
         let preview = repository
-            .preview_local_model("fixture-model", "fixture-profile", &placement, &omitted)
+            .preview_local_model(
+                "fixture-model",
+                "fixture-profile",
+                &placement,
+                &omitted,
+                &crate::hardware::capacity::NodeWorkloads::new(),
+            )
             .expect("preview with profile defaults");
         let explicit = repository
             .preview_local_model(
@@ -3628,6 +3703,7 @@ mod tests {
                     engine_parameter_values: Some(profile_default_values()),
                     ..crate::test_support::local_model_configuration()
                 },
+                &crate::hardware::capacity::NodeWorkloads::new(),
             )
             .expect("preview with the explicit profile defaults");
         let created = repository
@@ -3638,6 +3714,7 @@ mod tests {
                 &omitted,
                 &ModelDeploymentExposureIntent::Hidden,
                 None,
+                &crate::hardware::capacity::NodeWorkloads::new(),
             )
             .expect("create with profile defaults");
         let created_snapshot = |deployment: &ModelDeploymentDeclaration| match deployment
@@ -3702,7 +3779,13 @@ mod tests {
         );
         assert_eq!(
             edited_repository
-                .preview_local_model("fixture-model", "fixture-profile", &placement, &omitted)
+                .preview_local_model(
+                    "fixture-model",
+                    "fixture-profile",
+                    &placement,
+                    &omitted,
+                    &crate::hardware::capacity::NodeWorkloads::new()
+                )
                 .expect("preview with edited defaults")
                 .engine_parameter_values,
             Some(resolved_values(unsigned_values(&[
@@ -3947,6 +4030,19 @@ mod tests {
         }
     }
 
+    /// Makes the copied fixture engine list its prompt cache among the parameters the engine sizes
+    /// itself, so sizing may derive it where the profile leaves it out.
+    fn size_fixture_engine_cache_itself(catalog_root: &Path) {
+        let path = catalog_root.join("engines/fixture.yaml");
+        let release = fs::read_to_string(&path).expect("engine fixture");
+        let sized = release.replace(
+            "parameterSchema:\n",
+            "parameterSchema:\n  engineSizedParameterIds: [\"prompt-cache-memory-mib\"]\n",
+        );
+        assert_ne!(sized, release, "engine fixture schema");
+        fs::write(&path, sized).expect("engine fixture sizing its cache");
+    }
+
     fn write_sizing_catalog(directory: &Path, fixture_root: &Path) -> std::path::PathBuf {
         let catalog_root = directory.join("catalog");
         let models = catalog_root.join("models");
@@ -3960,6 +4056,7 @@ mod tests {
             engines.join("fixture.yaml"),
         )
         .expect("Engine fixture");
+        dotcore_catalog::test_support::write_single_release_lines(&catalog_root);
         fs::copy(
             fixture_root.join("catalog/hardware-classes/fixture-nvidia.yaml"),
             hardware_classes.join("fixture-nvidia.yaml"),
@@ -3984,6 +4081,8 @@ mod tests {
       - hardwareClassId: "fixture-nvidia"
         hardwareRequirements:
           minimumSystemMemoryBytes: "1"
+        evidence:
+          level: FITTED
         bindingSizing:
           - bindingId: "fixture-artifact"
 "#;
@@ -4087,7 +4186,7 @@ mod tests {
             .replace(
                 support,
                 &format!(
-                    "    sizing:\n{sizing}    hardwareSupport:\n      - hardwareClassId: \"fixture-unified\"\n        bindingSizing: [{{ bindingId: \"fixture-artifact\" }}]\n      - hardwareClassId: \"fixture-dedicated\"\n        bindingSizing: [{{ bindingId: \"fixture-artifact\" }}]\n"
+                    "    sizing:\n{sizing}    hardwareSupport:\n      - hardwareClassId: \"fixture-unified\"\n        evidence:\n          level: FITTED\n        bindingSizing: [{{ bindingId: \"fixture-artifact\" }}]\n      - hardwareClassId: \"fixture-dedicated\"\n        evidence:\n          level: FITTED\n        bindingSizing: [{{ bindingId: \"fixture-artifact\" }}]\n"
                 ),
             )
             .replace(
@@ -4100,6 +4199,9 @@ mod tests {
             );
         fs::write(catalog_root.join("models/fixture-model.yaml"), model)
             .expect("memory sizing model fixture");
+        if sizing.contains("derivedParameters") {
+            size_fixture_engine_cache_itself(&catalog_root);
+        }
         let catalog = Catalog::load_with_policy(
             &catalog_root,
             OciArtifactPolicy::Development,
@@ -4311,6 +4413,7 @@ displayName: "Fixture Apple"
 selector:
   accelerators: ["apple"]"#,
         );
+        dotcore_catalog::test_support::write_single_release_lines(&catalog);
         Catalog::load_with_policy(
             &catalog,
             OciArtifactPolicy::Development,
@@ -4325,7 +4428,7 @@ selector:
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/simulated-site/catalog");
         let root = tempfile::tempdir().expect("catalog root");
-        for directory in ["engines", "hardware-classes", "models"] {
+        for directory in ["engine-lines", "engines", "hardware-classes", "models"] {
             let target = root.path().join(directory);
             fs::create_dir_all(&target).expect("catalog directory");
             for entry in fs::read_dir(fixture.join(directory)).expect("fixture directory") {

@@ -1,7 +1,7 @@
 # Catalog agentic instructions
 
-`catalog/` holds the master catalog: one YAML file per app, engine release, model, hardware class
-and recommendation list. The [catalog spec](../docs/specs/catalog.md) says what each declaration
+`catalog/` holds the master catalog: one YAML file per app, engine release, engine line, model,
+hardware class and recommendation list. The [catalog spec](../docs/specs/catalog.md) says what each declaration
 is, and `backend/catalog/` loads and validates them.
 
 Use the `add-app` skill to add an app, the `add-model` skill to add a model and the `bump-engines`
@@ -20,6 +20,20 @@ skill to bump an engine. [`engines/AGENTS.md`](../engines/AGENTS.md) says where 
   hardware class), list them all in one profile's `configurationIds` instead of a profile per host.
   The [catalog spec](../docs/specs/catalog.md#validating-a-catalog) says what they must share.
 
+## Sizing
+
+- Every sized hardware class or binding carries an `evidence` mark; the
+  [catalog spec](../docs/specs/catalog.md#sizing) says what it covers. Give the level its source
+  supports: `FITTED` when the base and the default launch's context slope were measured on that
+  class, `VALIDATED` only when it was checked at its engine release, `ROUGH` otherwise (copied
+  from another class, derived, a single operating point, or unclear).
+- Name `engineReleaseId` only when the measuring build is or was a catalog release, the oldest when
+  terms come from several; it must be a name of the configuration's engine line, so a past release
+  stays among the line's `retired` names. Otherwise leave it out; never default it to the current
+  release.
+- An engine bump never edits a mark: it records where the sizing was established, so a bump's
+  search and replace of the old release id leaves marks alone.
+
 ## Parameters
 
 - Every parameter bound (length bounds, ranges, accepted values) comes from the app, engine or
@@ -29,9 +43,10 @@ skill to bump an engine. [`engines/AGENTS.md`](../engines/AGENTS.md) says where 
   to public docs or model cards are fine. Test fixtures carry no such comments. The one exception
   is Dotcore's context floor, the smallest context minimum, which an engine YAML names as its
   source ([catalog spec](../docs/specs/catalog.md#invariants)).
-- The same rule covers every field of an engine release's `contextBehavior`: verify it against the
-  engine at the pin, and where upstream isn't public, against our wrapper or adapter, marking the
-  field observed. The comment states the behavior in plain words. The total context and host cache
+- The same rule covers every field of an engine release's `contextBehavior` and every
+  `engineSizedParameterIds` entry: verify it
+  against the engine at the pin, and where upstream isn't public, against our wrapper or adapter,
+  marking the field observed. The comment states the behavior in plain words. The total context and host cache
   descriptions say what the block declares, in the operator's words.
 - Group parameters that belong together under `parameterGroups`, and set each member's `groupId`;
   members are contiguous. A plain group has a display name and a description.

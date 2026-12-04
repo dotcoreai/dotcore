@@ -8,11 +8,11 @@
 let
   lib = nixpkgs.lib;
 
-  # Engine packages of the evaluating system, keyed by engine name.
+  # Engine packages of the evaluating system, keyed by engine release.
   packages = packagesFor system;
 
-  # Engine name to Nix system to store path, main program, and version, for every system each
-  # engine supports.
+  # Engine release to Nix system to store path, main program, and version, for every system each
+  # release supports.
   catalogArtifacts = lib.zipAttrsWith (_: lib.mergeAttrsList) (
     map (
       targetSystem:
@@ -20,7 +20,7 @@ let
     ) systems
   );
 
-  # Engine packages of one system, keyed by engine name, limited to the systems their
+  # Engine packages of one system, keyed by engine release, limited to the systems their
   # `meta.platforms` supports. Support is decided from the evaluating system's package metadata, so
   # unsupported systems never instantiate nixpkgs.
   packagesFor =

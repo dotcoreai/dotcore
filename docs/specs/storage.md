@@ -211,7 +211,8 @@ Operator-triggered cleanup of one machine's disk.
   controller records them on the hosting node for its ready local deployments, and development
   tooling for its own workload measurements.
 - They have no query, export or console surface. They're read only to fit catalog sizing constants
-  per hardware class.
+  per hardware class. A configuration's fit uses the records of its own release and of releases its
+  engine line says hold memory the same way, except for configurations it names.
 
 ### Backups
 

@@ -29,9 +29,13 @@ use super::{
     EngineSettings,
     definition::{CustomArgumentConflict, EngineDefinition},
     realization::ResolvedEngineSelection,
+    started_context::StartupOutput,
 };
 use crate::{
-    inference::{EngineReadinessProbe, EngineTransportFactory},
+    inference::{
+        EngineReadinessProbe, EngineTransportFactory, InferenceFuture, ReportedContext,
+        StartedContextReadError,
+    },
     model::resolved::ResolvedModelLaunch,
 };
 
@@ -143,12 +147,21 @@ impl EngineDefinition for LlamaCpp {
         endpoint: LoopbackEndpoint,
         served_model_id: String,
         _resolved_engine_state: &ResolvedEngineModelState,
-        _context_per_request: Option<u64>,
     ) -> Arc<dyn EngineReadinessProbe> {
         Arc::new(readiness::LlamaCppReadinessProbe::new(
             endpoint,
             served_model_id,
         ))
+    }
+
+    /// In full GPU, llama.cpp reports the total context its fit picked.
+    fn started_context<'a>(
+        &'a self,
+        endpoint: LoopbackEndpoint,
+        snapshot: &'a ResolvedLocalModelDeploymentSnapshot,
+        _output: &'a dyn StartupOutput,
+    ) -> InferenceFuture<'a, Result<ReportedContext, StartedContextReadError>> {
+        Box::pin(readiness::started_context(endpoint, snapshot))
     }
 
     fn transport_factory(&self) -> Arc<dyn EngineTransportFactory> {

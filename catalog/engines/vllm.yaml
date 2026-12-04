@@ -1,10 +1,9 @@
-# Official vLLM release image, pinned per architecture by `engines/vllm/docker-image.nix`. It is a
+# Official vLLM release image, pinned per architecture in `engines/vllm/releases/v0-34-0/`. It is a
 # CUDA 13 build, which the R580 driver floor covers.
 engineReleaseId: "vllm-v0-34-0"
 engineKind: "ENGINE_KIND_VLLM"
 version: "v0.34.0"
 parameterSchema:
-  schemaId: "vllm-v2"
   # How vLLM uses the total context, at v0.34.0.
   contextBehavior:
     shared:
@@ -18,6 +17,8 @@ parameterSchema:
       hostCache:
         parameterId: "kv-offloading-size-gib"
         whenFull: "CONTEXT_POOL_FULL_REQUESTS_SWAP_TO_HOST"
+  # Without a KV cache size, vLLM sizes its cache from its share of the GPU memory.
+  engineSizedParameterIds: ["kv-cache-memory-bytes"]
   parameterGroups:
     - groupId: "host-memory"
       displayName: "Host memory"
@@ -110,12 +111,12 @@ storageBindings:
       - { name: "VLLM_CACHE_ROOT", relativePath: "vllm" }
       - { name: "TRITON_CACHE_DIR", relativePath: "triton" }
       - { name: "FLASHINFER_WORKSPACE_BASE" }
-# The image and its digests are pinned by `engines/vllm/docker-image.nix`.
+# The image and its digests are pinned in `engines/vllm/releases/v0-34-0/`.
 artifacts:
   - artifactId: "linux-amd64-cuda"
     nix:
       flake: "self"
-      package: "engines.vllm.docker"
+      package: "engines.vllm-v0-34-0.docker"
       dockerImage: {}
     # Each selector is one set of target facts this build runs on.
     selectors:
@@ -125,7 +126,7 @@ artifacts:
   - artifactId: "linux-arm64-cuda"
     nix:
       flake: "self"
-      package: "engines.vllm.docker"
+      package: "engines.vllm-v0-34-0.docker"
       dockerImage: {}
     # Each selector is one set of target facts this build runs on.
     selectors:

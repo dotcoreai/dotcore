@@ -1157,6 +1157,10 @@ fn catalog_with_lists(lists: &[(&str, &str)]) -> Catalog {
                 .to_owned(),
         ),
         ("engines/llama.yaml", ENGINE.to_owned()),
+        (
+            "engine-lines/llama.yaml",
+            "engineLineId: \"llama\"\ndefault: \"llama\"\n".to_owned(),
+        ),
     ];
     let list_files = lists
         .iter()
@@ -1210,22 +1214,10 @@ fn model_yaml(model: &FixtureModel) -> String {
         .iter()
         .map(|class| {
             format!(
-                "      - hardwareClassId: \"{class}\"\n        bindingSizing: [{{ bindingId: \"weights\" }}]\n"
+                "      - hardwareClassId: \"{class}\"\n        evidence:\n          level: FITTED\n        bindingSizing: [{{ bindingId: \"weights\" }}]\n"
             )
         })
         .collect::<String>();
-    // Each artifact the configuration approves runs on one of its classes.
-    let artifacts = [
-        ("linux-amd64", "nvidia-"),
-        ("linux-arm64", "nvidia-unified"),
-        ("darwin-arm64", "apple"),
-    ]
-    .into_iter()
-    .filter(|(_, class)| classes.iter().any(|supported| supported.starts_with(class)))
-    .map(|(artifact, _)| {
-        format!("      - {{ engineReleaseId: \"llama\", engineArtifactId: \"{artifact}\" }}\n")
-    })
-    .collect::<String>();
     format!(
         r#"modelId: "{id}"
 displayName: "{id}"
@@ -1243,8 +1235,8 @@ artifacts:
         provenanceDigest: "0000000000000000000000000000000000000000000000000000000000000000"
 configurations:
   - configurationId: "llama"
-    engineArtifacts:
-{artifacts}    artifactBindings: [{{ bindingId: "weights", modelArtifactId: "weights" }}]
+    engineLineId: "llama"
+    artifactBindings: [{{ bindingId: "weights", modelArtifactId: "weights" }}]
     sizing:
       parameters: {{ baseBytes: {base}, bytesPerContextToken: {BYTES_PER_CONTEXT_TOKEN} }}
       estimates:
@@ -1274,7 +1266,6 @@ engineReleaseId: "llama"
 engineKind: "ENGINE_KIND_LLAMA_CPP"
 version: "1"
 parameterSchema:
-  schemaId: "llama-v2"
   contextBehavior:
     shared:
       aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_UNUSED"

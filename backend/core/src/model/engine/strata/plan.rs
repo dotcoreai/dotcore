@@ -11,6 +11,10 @@
 //! arguments, so custom arguments are refused. It also checks that a retained plan exactly matches
 //! the plan its resolved state would produce, that the selected auxiliary artifacts are the bound
 //! ones in the plan's order, and that image input is offered exactly while a vision file loads.
+//!
+//! In full GPU mode the engine sizes itself: the main engine gets no expert memory budgets, and a
+//! deployment without a context per request asks for the configuration's maximum context, which
+//! the engine lowers to what fits.
 
 use dotcore_catalog::{
     options::{
@@ -38,6 +42,7 @@ use dotcore_proto::dotcore::{
 };
 
 use super::{SERVICE_PORT, draft_layer_artifact_id, inkling_model_path, valid_fixed_settings};
+use crate::model::memory_mode::MemoryMode;
 
 pub(super) const PLAN_FORMAT_VERSION: u32 = 4;
 pub(super) const MODEL_BINDING_ID: &str = "model";
@@ -233,13 +238,13 @@ fn resolved_state(
 
 /// The main engine's arguments after its model files: a ready-made pack's file roles, the served
 /// name, the architecture and MTP draft depth, the context per request and parallel requests, the
-/// expert memory budgets, and the unified memory setting, which only the pack path has.
+/// expert memory budgets outside full GPU mode, and the unified memory setting, which only the pack
+/// path has.
 fn main_engine_arguments(
     snapshot: &ResolvedLocalModelDeploymentSnapshot,
     main: &StrataMainEngine,
     pack_path: bool,
 ) -> Result<Vec<PortableModelLaunchArgumentToken>, StrataPlanError> {
-    let expert_vram_mib = positive_parameter(snapshot, &main.expert_vram_mib_parameter_id)?;
     let (context_per_request, parallel_requests) = context_and_parallel_requests(snapshot)?;
     let mut arguments = Vec::new();
     if let Some(ModelFiles::ReadyPack(pack)) = main.model_files.as_ref() {
@@ -265,10 +270,17 @@ fn main_engine_arguments(
         &context_per_request.to_string(),
         "--parallel",
         &parallel_requests.to_string(),
-        "--expert-vram-mib",
-        &expert_vram_mib.to_string(),
     ]));
-    if !main.expert_host_memory_mib_parameter_id.is_empty() {
+    // In full GPU the wrapper lets the engine size its expert cache and passes no host budget.
+    let budgets = MemoryMode::of_snapshot(snapshot)? == MemoryMode::ByContext;
+    if budgets {
+        let expert_vram_mib = positive_parameter(snapshot, &main.expert_vram_mib_parameter_id)?;
+        arguments.extend(literals([
+            "--expert-vram-mib",
+            &expert_vram_mib.to_string(),
+        ]));
+    }
+    if budgets && !main.expert_host_memory_mib_parameter_id.is_empty() {
         let expert_host_memory_mib =
             unsigned_parameter(snapshot, &main.expert_host_memory_mib_parameter_id)?;
         arguments.extend(literals([
@@ -376,11 +388,24 @@ fn auxiliary_binding(
     })
 }
 
+/// The context per request and parallel requests the wrapper gets. In full GPU, a deployment
+/// without a context per request asks for the configuration's maximum context.
 fn context_and_parallel_requests(
     snapshot: &ResolvedLocalModelDeploymentSnapshot,
 ) -> Result<(u64, u64), StrataPlanError> {
+    let full_gpu = MemoryMode::of_snapshot(snapshot)? == MemoryMode::FullGpu;
+    let absent = !snapshot
+        .engine_parameter_values
+        .iter()
+        .flat_map(|values| &values.values)
+        .any(|value| value.parameter_id == CONTEXT_PER_REQUEST_PARAMETER_ID);
+    let context_per_request = if full_gpu && absent && snapshot.maximum_context_tokens > 0 {
+        snapshot.maximum_context_tokens
+    } else {
+        positive_parameter(snapshot, CONTEXT_PER_REQUEST_PARAMETER_ID)?
+    };
     Ok((
-        positive_parameter(snapshot, CONTEXT_PER_REQUEST_PARAMETER_ID)?,
+        context_per_request,
         positive_parameter(snapshot, PARALLEL_REQUESTS_PARAMETER_ID)?,
     ))
 }
@@ -501,6 +526,8 @@ pub(crate) enum StrataPlanError {
          options Dotcore sets"
     )]
     CustomArgument(String),
+    #[error(transparent)]
+    MemoryMode(#[from] crate::model::memory_mode::NoMemoryMode),
 }
 
 #[cfg(test)]
@@ -1221,6 +1248,97 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn full_gpu_leaves_the_expert_budgets_and_an_empty_context_to_the_main_engine() {
+        let mut local = local_with("qwen3-8-flash-next", &split_gguf_configuration());
+        local.memory_mode = Some(MemoryMode::FullGpu.to_proto());
+        local.maximum_context_tokens = 262_144;
+        local.engine_parameter_values = Some(parameter_values([
+            (CONTEXT_PER_REQUEST_PARAMETER_ID, 65_536),
+            (PARALLEL_REQUESTS_PARAMETER_ID, 2),
+        ]));
+        refresh_launch_plan(&mut local);
+
+        let tail = |local: &ResolvedLocalModelDeploymentSnapshot| {
+            let argv = argv(local.desired_launch_plan.as_ref().expect("plan"));
+            argv[argv.len() - 6..].to_vec()
+        };
+        assert_eq!(
+            tail(&local),
+            ["--context", "65536", "--parallel", "2", "--port", "8080"]
+        );
+        validate_snapshot(&local).expect("canonical full GPU plan");
+
+        // Without a context per request, the engine is asked for the maximum context.
+        local.engine_parameter_values =
+            Some(parameter_values([(PARALLEL_REQUESTS_PARAMETER_ID, 2)]));
+        refresh_launch_plan(&mut local);
+        assert_eq!(
+            tail(&local),
+            ["--context", "262144", "--parallel", "2", "--port", "8080"]
+        );
+
+        // A context per request that is set but zero or not a token count is invalid, not empty.
+        for value in [
+            EngineParameterValueKind::UnsignedInteger(0),
+            EngineParameterValueKind::String("65536".to_owned()),
+        ] {
+            let mut malformed = local.clone();
+            malformed
+                .engine_parameter_values
+                .as_mut()
+                .expect("values")
+                .values
+                .push(dotcore_proto::dotcore::catalog::v1::ParameterValue {
+                    parameter_id: CONTEXT_PER_REQUEST_PARAMETER_ID.to_owned(),
+                    value: Some(value.clone()),
+                });
+            assert_eq!(
+                translate(&malformed)
+                    .expect_err("a malformed context per request")
+                    .to_string(),
+                "Strata launch plan has no valid value for engine parameter \"context-per-request\"",
+                "{value:?}"
+            );
+        }
+
+        // By context, a missing context per request still can't launch.
+        local.memory_mode = Some(MemoryMode::ByContext.to_proto());
+        assert_eq!(
+            translate(&local)
+                .expect_err("no context per request")
+                .to_string(),
+            "Strata launch plan has no valid value for engine parameter \"context-per-request\""
+        );
+    }
+
+    #[test]
+    fn full_gpu_asks_the_inkling_engine_for_the_maximum_context_without_a_context_per_request() {
+        let mut local = local_with("inkling-2-mini", &inkling_configuration());
+        local.memory_mode = Some(MemoryMode::FullGpu.to_proto());
+        local.maximum_context_tokens = 1_048_576;
+        local.engine_parameter_values =
+            Some(parameter_values([(PARALLEL_REQUESTS_PARAMETER_ID, 1)]));
+        refresh_launch_plan(&mut local);
+
+        let argv = argv(local.desired_launch_plan.as_ref().expect("plan"));
+
+        assert_eq!(
+            argv[9..],
+            [
+                "--model-name",
+                "inkling-2-mini",
+                "--context",
+                "1048576",
+                "--parallel",
+                "1",
+                "--port",
+                "8080",
+            ]
+        );
+        validate_snapshot(&local).expect("canonical Inkling full GPU plan");
     }
 
     fn local(model_id: &str) -> ResolvedLocalModelDeploymentSnapshot {

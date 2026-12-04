@@ -3190,6 +3190,7 @@ impl TestResources {
             catalog.join("engines/fixture.yaml"),
         )
         .map_err(|error| format!("copy fixture engine: {error}"))?;
+        dotcore_catalog::test_support::write_single_release_lines(&catalog);
         let site_path = self.root.join("site.yaml");
         let mut site: dotcore_proto::dotcore::site::v1::Site =
             dotcore_proto::yaml::from_file(&site_path)

@@ -26,7 +26,7 @@ message NodeMemoryPool {
   MemoryPool pool = 1;
 
   // Deployments expected to hold memory in the pool that hold none there, in segment order; applications whose memory isn't measured, such as CPU-only ones, are never listed.
-  repeated MemoryOwner unsized = 2;
+  repeated MemoryOwner unmeasured = 2;
 }
 
 // One memory pool and what occupies it, as the capacity component counts it.

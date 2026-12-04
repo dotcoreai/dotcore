@@ -16,8 +16,8 @@ use dotcore_proto::{
         catalog::v1::{
             ApplicationServiceArtifact, BooleanModelOptionParameterSchema,
             ContextAboveDerivedTotal, ContextBehavior, ContextHostCache, ContextPoolFull,
-            EngineArtifact, EngineArtifactReference, EngineParameterSchema, EngineRelease, Model,
-            ModelArtifact, ModelArtifactBinding, ModelAuxiliaryArtifact, ModelConfigurationOption,
+            EngineArtifact, EngineParameterSchema, EngineRelease, Model, ModelArtifact,
+            ModelArtifactBinding, ModelAuxiliaryArtifact, ModelConfigurationOption,
             ModelEngineConfiguration, ModelExecutionCapabilities, ModelInputCapabilities,
             ModelInputModality, ModelOption, ModelOptionParameterDefinition,
             ModelOptionParameterValue, ModelOptionValues, ModelParallelShape, ModelProfile,
@@ -268,6 +268,7 @@ fn generated_bindings_preserve_exact_ordered_custom_argument_tokens_in_preview_a
                         " value with spaces ".to_owned(),
                     ],
                     option_overrides: Vec::new(),
+                    memory_mode: None,
                 },
             ),
         }),
@@ -338,9 +339,7 @@ fn generated_bindings_preserve_exact_ordered_custom_argument_tokens_in_preview_a
             ..Default::default()
         }),
         engine_parameter_values: Some(context_values),
-        engine_parameter_schema_id: "llama-cpp-b10156-v1".to_owned(),
         engine_parameter_schema: Some(EngineParameterSchema {
-            schema_id: "llama-cpp-b10156-v1".to_owned(),
             parameters: vec![ParameterDefinition {
                 summary: "Summary.".into(),
                 parameter_id: "total-context".to_owned(),
@@ -370,6 +369,7 @@ fn generated_bindings_preserve_exact_ordered_custom_argument_tokens_in_preview_a
                     }),
                 })),
             }),
+            engine_sized_parameter_ids: Vec::new(),
         }),
         profile_engine_parameter_defaults: None,
         profile_engine_parameter_visibility_overrides: Vec::new(),
@@ -391,6 +391,9 @@ fn generated_bindings_preserve_exact_ordered_custom_argument_tokens_in_preview_a
             accelerator_memory_bytes: Some(3_634_770_000),
             derived_engine_parameter_ids: vec!["kv-cache-memory-bytes".to_owned()],
             host_memory_bytes: Some(1_073_741_824),
+            claim_while_running: false,
+            engine_margin_bytes: None,
+            whole_pool_claim: false,
         }),
         desired_launch_plan: Some(PortableModelLaunchPlan {
             arguments: vec![
@@ -410,6 +413,14 @@ fn generated_bindings_preserve_exact_ordered_custom_argument_tokens_in_preview_a
             ],
         }),
         request_kinds: Vec::new(),
+        memory_mode: Some(dotcore_proto::dotcore::model::v1::DeploymentMemoryMode {
+            mode: Some(
+                dotcore_proto::dotcore::model::v1::deployment_memory_mode::Mode::ByContext(
+                    dotcore_proto::dotcore::model::v1::ByContextMemoryMode {},
+                ),
+            ),
+        }),
+        maximum_context_tokens: 32_768,
     };
     let response = PreviewLocalModelDeploymentResponse {
         resolved_snapshot: Some(resolved.clone()),
@@ -456,6 +467,7 @@ fn generated_bindings_preserve_minimal_generic_resource_estimates() {
         }),
         custom_argument_tokens: Vec::new(),
         option_overrides: Vec::new(),
+        memory_mode: None,
     };
     let request = EstimateLocalModelResourcesRequest {
         model_id: "gemma-4-e2b".to_owned(),
@@ -573,7 +585,6 @@ fn generated_bindings_preserve_minimal_generic_resource_estimates() {
 #[test]
 fn generated_bindings_round_trip_model_configurations_and_typed_context_schema() {
     let schema = EngineParameterSchema {
-        schema_id: "llama-cpp-b10156-v1".to_owned(),
         parameters: vec![
             ParameterDefinition {
                 summary: "Summary.".into(),
@@ -614,6 +625,7 @@ fn generated_bindings_round_trip_model_configurations_and_typed_context_schema()
         ],
         parameter_groups: Vec::new(),
         context_behavior: None,
+        engine_sized_parameter_ids: Vec::new(),
     };
     assert_eq!(
         EngineParameterSchema::decode(schema.encode_to_vec().as_slice())
@@ -623,10 +635,8 @@ fn generated_bindings_round_trip_model_configurations_and_typed_context_schema()
 
     let configuration = ModelEngineConfiguration {
         configuration_id: "cuda".to_owned(),
-        engine_artifacts: vec![EngineArtifactReference {
-            engine_release_id: "llama-cpp-2026-07-28".to_owned(),
-            engine_artifact_id: "cuda13".to_owned(),
-        }],
+        engine_line_id: "llama-cpp".to_owned(),
+        pinned_engine_release_id: Some("llama-cpp-2026-07-28".to_owned()),
         artifact_bindings: vec![ModelArtifactBinding {
             binding_id: "q4-k-m".to_owned(),
             model_artifact_id: "q4-k-m".to_owned(),
@@ -937,7 +947,6 @@ artifacts:
       - platform: { operatingSystem: darwin, architecture: arm64 }
         accelerators: [apple]
 parameterSchema:
-  schemaId: fixture
   parameters:
     - parameterId: total-context
       displayName: Total context
@@ -971,13 +980,16 @@ displayName: Fixture
 version: fixture
 configurations:
   - configurationId: local
-    engineArtifacts:
-      - { engineReleaseId: fixture-engine, engineArtifactId: cuda13 }
-      - { engineReleaseId: fixture-engine, engineArtifactId: fallback }
+    engineLineId: fixture-engine
+    pinnedEngineReleaseId: fixture-engine-pinned
 "#,
     )
-    .expect("approved engine artifact set YAML");
-    assert_eq!(model.configurations[0].engine_artifacts.len(), 2);
+    .expect("engine line reference YAML");
+    assert_eq!(model.configurations[0].engine_line_id, "fixture-engine");
+    assert_eq!(
+        model.configurations[0].pinned_engine_release_id.as_deref(),
+        Some("fixture-engine-pinned")
+    );
 
     assert!(
         yaml::from_str::<EngineArtifact>("minimumAcceleratorDriverMajorVersion: 580\n").is_err()
@@ -1134,10 +1146,10 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
     assert_eq!(
         field_layout(engine, "EngineParameterSchema"),
         [
-            ("schema_id", 1, "TYPE_STRING"),
             ("parameters", 2, ".dotcore.catalog.v1.ParameterDefinition"),
             ("parameter_groups", 3, ".dotcore.catalog.v1.ParameterGroup"),
             ("context_behavior", 4, ".dotcore.catalog.v1.ContextBehavior"),
+            ("engine_sized_parameter_ids", 5, "TYPE_STRING"),
         ]
     );
     assert_eq!(
@@ -1328,7 +1340,8 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
         field_numbers(catalog, "ModelEngineConfiguration"),
         [
             ("configuration_id", 1),
-            ("engine_artifacts", 2),
+            ("engine_line_id", 13),
+            ("pinned_engine_release_id", 14),
             ("artifact_bindings", 3),
             ("hardware_support", 9),
             ("engine_configuration", 5),
@@ -1344,7 +1357,8 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
         field_labels(catalog, "ModelEngineConfiguration"),
         [
             ("configuration_id", "LABEL_OPTIONAL"),
-            ("engine_artifacts", "LABEL_REPEATED"),
+            ("engine_line_id", "LABEL_OPTIONAL"),
+            ("pinned_engine_release_id", "LABEL_OPTIONAL"),
             ("artifact_bindings", "LABEL_REPEATED"),
             ("hardware_support", "LABEL_REPEATED"),
             ("engine_configuration", "LABEL_OPTIONAL"),
@@ -1455,6 +1469,7 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("engine_parameter_values", 2),
             ("custom_argument_tokens", 3),
             ("option_overrides", 4),
+            ("memory_mode", 5),
         ]
     );
     assert_eq!(
@@ -1585,7 +1600,7 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
         field_layout(memory, "NodeMemoryPool"),
         [
             ("pool", 1, ".dotcore.capacity.v1.MemoryPool"),
-            ("unsized", 2, ".dotcore.capacity.v1.MemoryOwner"),
+            ("unmeasured", 2, ".dotcore.capacity.v1.MemoryOwner"),
         ]
     );
     assert_eq!(
@@ -1680,6 +1695,7 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("LAUNCH_REJECTION_REASON_ABOVE_TOTAL_CONTEXT", 2),
             ("LAUNCH_REJECTION_REASON_ABOVE_DERIVED_TOTAL", 3),
             ("LAUNCH_REJECTION_REASON_NOT_STEP_MULTIPLE", 4),
+            ("LAUNCH_REJECTION_REASON_REQUIRED", 5),
         ]
     );
     assert_eq!(
@@ -1886,8 +1902,8 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("execution_capabilities", 11),
             ("input_capabilities", 12),
             ("request_kinds", 22),
+            ("maximum_context_tokens", 26),
             ("engine_parameter_values", 13),
-            ("engine_parameter_schema_id", 14),
             ("engine_parameter_schema", 15),
             ("profile_engine_parameter_defaults", 23),
             ("profile_engine_parameter_visibility_overrides", 24),
@@ -1895,6 +1911,7 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("custom_argument_tokens", 17),
             ("resolved_options", 18),
             ("selected_target", 19),
+            ("memory_mode", 25),
             ("sizing", 20),
         ]
     );
@@ -1919,7 +1936,14 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("accelerator_memory_bytes", 1),
             ("derived_engine_parameter_ids", 2),
             ("host_memory_bytes", 3),
+            ("claim_while_running", 4),
+            ("engine_margin_bytes", 5),
+            ("whole_pool_claim", 6),
         ]
+    );
+    assert_eq!(
+        field_numbers(deployment, "DeploymentMemoryMode"),
+        [("by_context", 1), ("full_gpu", 2)]
     );
     assert_eq!(
         field_layout(deployment, "ResolvedEngineArtifact"),
@@ -2272,6 +2296,8 @@ fn model_descriptors_preserve_existing_status_values_and_define_pause_api() {
             ("model_deployment_name", 7),
             ("accelerator_memory", 8),
             ("node_resolved_launch_identities", 9),
+            ("started_context", 10),
+            ("started_context_advisory", 11),
         ]
     );
     assert_eq!(

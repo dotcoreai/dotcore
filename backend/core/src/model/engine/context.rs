@@ -23,13 +23,15 @@ use dotcore_proto::dotcore::{
 use super::definition;
 
 /// One engine configuration's context behavior, with the schema and maximum context its checks
-/// read.
+/// read, and whether its engine path grows after it is ready. An unsupported engine kind answers
+/// as an engine with no glue, by the engine definition's defaults.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct EngineContext {
     kind: i32,
     behavior: ContextBehavior,
     schema: EngineParameterSchema,
     maximum_context_tokens: u32,
+    grows_after_ready: bool,
 }
 
 impl EngineContext {
@@ -50,7 +52,29 @@ impl EngineContext {
             ),
             schema: schema.clone(),
             maximum_context_tokens: maximum_context_tokens(model, configuration),
+            grows_after_ready: Self::configuration_grows_after_ready(kind, configuration),
         })
+    }
+
+    /// Whether a configuration's engine path, on the engine of raw kind `kind`, takes more memory
+    /// after it is ready.
+    pub(crate) fn configuration_grows_after_ready(
+        kind: i32,
+        configuration: &ModelEngineConfiguration,
+    ) -> bool {
+        definition::definition(kind).is_some_and(|engine| {
+            engine.grows_after_ready(EngineSettings::Configuration(configuration))
+        })
+    }
+
+    /// Whether the engine picks each request's context limit itself in full GPU.
+    pub(crate) fn sizes_context_per_request(&self) -> bool {
+        definition::definition(self.kind).is_none_or(|engine| engine.sizes_context_per_request())
+    }
+
+    /// Whether a by-context launch on the engine needs the catalog's sizing.
+    pub(crate) fn by_context_needs_sizing(&self) -> bool {
+        definition::definition(self.kind).is_some_and(|engine| engine.by_context_needs_sizing())
     }
 
     pub(crate) fn behavior(&self) -> &ContextBehavior {
@@ -62,6 +86,12 @@ impl EngineContext {
         u64::from(self.maximum_context_tokens)
     }
 
+    /// Whether the configuration's engine path takes more memory after it is ready, so its
+    /// estimate counts for a deployment's whole life.
+    pub(crate) fn grows_after_ready(&self) -> bool {
+        self.grows_after_ready
+    }
+
     /// The context values of engine parameter values, parallel requests left out at the engine
     /// default.
     pub(crate) fn values(&self, values: &ParameterValues) -> ContextValues {
@@ -71,6 +101,17 @@ impl EngineContext {
     /// Context values resolution derives for values that leave them out.
     pub(crate) fn derived_context_values(&self, values: &ParameterValues) -> Vec<ParameterValue> {
         shared_parameters::derived_context_values(
+            &self.schema,
+            values,
+            self.maximum_context_tokens,
+            &self.behavior,
+        )
+    }
+
+    /// Context values resolution derives for values that leave them out in full GPU, where the
+    /// engine sizes its own memory and no default applies.
+    pub(crate) fn full_gpu_context_values(&self, values: &ParameterValues) -> Vec<ParameterValue> {
+        shared_parameters::full_gpu_context_values(
             &self.schema,
             values,
             self.maximum_context_tokens,

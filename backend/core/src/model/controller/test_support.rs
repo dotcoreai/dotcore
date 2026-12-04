@@ -674,6 +674,7 @@ impl DesiredDeploymentRepository for TestDesired {
         _configuration: &dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration,
         _exposure: &super::ModelDeploymentExposureIntent,
         _name: Option<&str>,
+        _workloads: &crate::hardware::capacity::NodeWorkloads,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
         let failure = self.operation("desired load")?;
         let mut deployment =
@@ -1197,13 +1198,9 @@ pub(super) fn test_engine_binding(
         deployment.snapshot.as_ref().expect("deployment snapshot"),
     )
     .expect("resolved launch");
-    let service = workload
-        .services
-        .iter()
-        .find(|service| service.reference.service_name == "http")
-        .expect("http service binding");
+    let service = crate::model::engine::http_service(workload).expect("http service binding");
     test_engine_integrations()
-        .bind_workload(&resolved, &deployment.model_deployment_id, service)
+        .bind_workload(&resolved.snapshot, &deployment.model_deployment_id, service)
         .expect("engine binding")
 }
 
@@ -1248,7 +1245,7 @@ pub(crate) fn test_engine_binding_for_values(
     let resolved = crate::model::resolved::ResolvedModelLaunch::from_snapshot(&snapshot)
         .expect("resolved launch");
     test_engine_integrations()
-        .bind_workload(&resolved, deployment_id, &service)
+        .bind_workload(&resolved.snapshot, deployment_id, &service)
         .expect("engine binding")
 }
 
@@ -1482,6 +1479,7 @@ impl AcquisitionControllerHarness {
                 &crate::test_support::local_model_configuration(),
                 &super::ModelDeploymentExposureIntent::Hidden,
                 None,
+                &crate::hardware::capacity::NodeWorkloads::new(),
             )
             .expect("present intent");
         self.desired.listener().notify_one();

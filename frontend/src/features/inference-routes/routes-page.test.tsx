@@ -32,6 +32,7 @@ import { modelsResourceWatch } from "@/features/models/deployed/models-section-t
 import { ModelsPollingProvider } from "@/features/models/polling/models-polling-provider";
 import { ModelInputModality } from "@/gen/dotcore/catalog/v1/model_capabilities_pb";
 import {
+  ListEngineLinesResponseSchema,
   ListEngineReleasesResponseSchema,
   ListHardwareClassesResponseSchema,
   ListModelsResponseSchema,
@@ -373,6 +374,7 @@ function clients(
   };
   const model: ModelClient = {
     catalog: {
+      listEngineLines: vi.fn(() => Promise.resolve(create(ListEngineLinesResponseSchema))),
       listEngineReleases: vi.fn(() => Promise.resolve(create(ListEngineReleasesResponseSchema))),
       listHardwareClasses: vi.fn(() => Promise.resolve(create(ListHardwareClassesResponseSchema))),
       listModels: vi.fn(() => Promise.resolve(create(ListModelsResponseSchema))),

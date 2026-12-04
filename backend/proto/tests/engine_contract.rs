@@ -297,7 +297,8 @@ fn descriptors_keep_engine_payloads_out_of_catalog_and_deployment_contracts() {
         field_numbers(catalog, "ModelEngineConfiguration"),
         [
             ("configuration_id", 1),
-            ("engine_artifacts", 2),
+            ("engine_line_id", 13),
+            ("pinned_engine_release_id", 14),
             ("artifact_bindings", 3),
             ("hardware_support", 9),
             ("engine_configuration", 5),
@@ -347,8 +348,8 @@ fn descriptors_keep_engine_payloads_out_of_catalog_and_deployment_contracts() {
             ("execution_capabilities", 11),
             ("input_capabilities", 12),
             ("request_kinds", 22),
+            ("maximum_context_tokens", 26),
             ("engine_parameter_values", 13),
-            ("engine_parameter_schema_id", 14),
             ("engine_parameter_schema", 15),
             ("profile_engine_parameter_defaults", 23),
             ("profile_engine_parameter_visibility_overrides", 24),
@@ -356,6 +357,7 @@ fn descriptors_keep_engine_payloads_out_of_catalog_and_deployment_contracts() {
             ("custom_argument_tokens", 17),
             ("resolved_options", 18),
             ("selected_target", 19),
+            ("memory_mode", 25),
             ("sizing", 20),
         ]
     );

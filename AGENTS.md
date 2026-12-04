@@ -237,6 +237,10 @@ in the same change that adds, removes or renames a folder it lists.
 - **engine release**: one version of an engine (llama.cpp, vLLM), the parameters it exposes and
   its **context behavior**: how the engine uses total context. An **engine artifact** is one
   runnable build of it.
+- **engine line**: the releases of one engine that configurations run, each with a role: the
+  **default**, at most one **candidate** under evaluation, **pinned** releases kept for the
+  configurations that pin them, and **retired** names kept so old sizing marks still resolve. Its
+  **same-sizing** entries say two releases hold memory the same way.
 - **hardware class**: a kind of execution hardware, nothing model-specific. **Hardware support** is
   a configuration's memory minimums and sizing constants for one class.
 - **use case**: what an operator runs Dotcore for (chat assistant, coding, image generation); a
@@ -247,23 +251,41 @@ in the same change that adds, removes or renames a folder it lists.
   per request (the profile still holds none); advisory, never used for admission or placement.
 - **maximum context**: the largest context one request can use with the model's weights; a
   configuration may lower it. No "effective" variant.
-- **total context** (`total-context`): the context pool an engine holds for its requests. Unless
-  set, it is the **derived total**: what the engine release's context behavior derives from context
-  per request and parallel requests. Some engines also keep prompt prefixes in a larger one.
+- **memory mode**: how a deployment's memory is decided, picked at creation. **By context**: you set
+  the context and the engine gets exact settings. **Full GPU**: the engine sizes itself against the
+  whole pool. The mode a request that names none gets is in
+  [models](docs/specs/models.md#memory-modes).
+- **whole-pool claim**: all the memory a target's pools can give one deployment at creation: what is
+  free there less fit's headroom, on dedicated and unified memory alike. Held while the deployment
+  runs in full GPU.
+- **started context**: the context an engine reports after it starts: the total, the context per
+  request, or both. A context per request that is set is checked against it in either mode; an
+  empty one takes it as the answer.
+- **total context** (`total-context`): the context pool an engine holds for its requests. In full
+  GPU it is the engine's answer, never set. Otherwise, unless set, it is the **derived total**: what
+  the engine release's context behavior derives from context per request and parallel requests. Some
+  engines also keep prompt prefixes in a larger one.
 - **overcommitted**: total context below the derived total, so not every parallel request can hold
   its full context per request at once; advisory, never blocks a launch.
 - **context per request** (`context-per-request`): the largest context one request may use in a
-  deployment; at most the maximum and the total context.
+  deployment; at most the maximum and the total context. In full GPU it may stay empty where the
+  engine can pick it, and the engine decides.
 - **parallel requests** (`parallel-requests`): requests generated at once; more wait in a queue.
   With context per request, it sizes the total context.
+- **sized**: a configuration's hardware class and binding that a sizing evidence mark covers. A
+  **not-sized** one still deploys, in full GPU or by context where its engine needs no sized value,
+  and is never recommended.
+- **sizing evidence**: a mark on a sized class or binding saying how well its sizing is
+  established (rough, fitted or validated) and, when known, the engine release it was established
+  on. The rules are in [catalog](docs/specs/catalog.md#sizing).
 - **sizing scenario**: the context per request, parallel requests and optional total context an
   operator picks to estimate memory; advisory, never used for admission or placement.
 - **memory pool**: memory a target draws from: one pool per dedicated GPU, and one host pool per
   node, which unified GPUs share.
 - **occupancy**: what is in use in a memory pool: measured use per deployment, other use, and
   claims. A **claim** is a starting model deployment's estimate, counted until it reports measured
-  use, or for its whole life when it is claimed while running (growing engines); advisory, never a
-  reservation.
+  use, or for its whole life when it is claimed while running (full GPU, growing engines); advisory,
+  never a reservation.
 - **demand**: a configuration's estimated bytes per memory pool on one target.
 - **placement preview**: the capacity component's answer for one configuration on one target: each
   pool's occupancy with the demand and the fit line.
@@ -286,7 +308,8 @@ in the same change that adds, removes or renames a folder it lists.
 - **native runtime**: workloads as host processes, each held by a launcher that can outlive server
   restarts.
 - **simulated**: a fake realization of one local deployment on a declared machine, for development;
-  it uses its estimate of the machine's memory. Not a catalog kind or site mode.
+  it uses its estimate of the machine's memory and reports a started context, by the rules in
+  [runtime](docs/specs/runtime.md#runtime-backends). Not a catalog kind or site mode.
 - **Docker image derivation**: a flake package defining one Docker image (a loader, plus an
   optional stored image). A **Docker-delivered Nix artifact** is a catalog artifact whose package
   is one.

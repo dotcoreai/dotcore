@@ -48,6 +48,7 @@ use crate::{
     },
     model::{
         engine::{EngineContext, unsigned_parameter_range, unsigned_parameter_value},
+        memory_mode::MemoryMode,
         resolution::{
             ModelLaunchResolutionError, ResolvedLocalModelValues, apply_profile_defaults,
             resolve_local_values_each_class, resolve_local_values_for_target,
@@ -266,10 +267,14 @@ pub(crate) fn size_profile(
         },
         None => defaults,
     };
-
     let model_id = CatalogModelId(model.model_id.clone());
+    // A profile is sized from its context values, which only by context uses.
+    let by_context = LocalModelDeploymentConfiguration {
+        memory_mode: Some(MemoryMode::ByContext.to_proto()),
+        ..configuration.clone()
+    };
     let classes =
-        resolve_local_values_each_class(catalog, &model_id, &profile.profile_id, &configuration)
+        resolve_local_values_each_class(catalog, &model_id, &profile.profile_id, &by_context)
             .inspect_err(|error| log_sizing_failure(model, profile, None, error))
             .unwrap_or_default();
     // Only classes whose sizing produced a result count toward an unsupported profile.
@@ -979,12 +984,12 @@ impl SizingDeclarations {
     /// Reads the context behavior of the declarations' configuration on their engine release.
     pub(crate) fn new(catalog: CatalogLocalModelDeclarations) -> anyhow::Result<Self> {
         let schema = catalog
-            .approved_engine_artifacts
-            .first()
-            .and_then(|approved| approved.engine_release.parameter_schema.as_ref())
+            .engine_release
+            .parameter_schema
+            .as_ref()
             .ok_or_else(|| anyhow::anyhow!("the configuration's engine release has no schema"))?;
         let context = EngineContext::for_configuration(
-            catalog.engine_kind,
+            catalog.engine_release.engine_kind,
             &catalog.model,
             &catalog.configuration,
             schema,
@@ -1144,12 +1149,10 @@ fn highest_accepted(
     Some(accepted)
 }
 
-/// Parameter schema of the selection's engine, which every approved release shares.
+/// Parameter schema of the selection's engine release.
 fn engine_parameter_schema(declarations: &SizingDeclarations) -> Option<&EngineParameterSchema> {
     declarations
         .catalog
-        .approved_engine_artifacts
-        .first()?
         .engine_release
         .parameter_schema
         .as_ref()

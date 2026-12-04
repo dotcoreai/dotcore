@@ -35,7 +35,10 @@ use dotcore_proto::dotcore::{
             strata_fixed_model_settings::EnginePath, strata_main_engine::ModelFiles,
             strata_option_realization::Realization,
         },
-        v1::{EngineKind, engine_model_configuration::Configuration},
+        v1::{
+            EngineKind, engine_model_configuration::Configuration,
+            resolved_engine_model_state::State as ResolvedState,
+        },
     },
 };
 
@@ -43,6 +46,7 @@ use dotcore_proto::dotcore::observation::v1::AcceleratorMemoryArchitecture;
 
 use super::plan::KV_CACHE_PRECISIONS;
 use crate::model::engine::{
+    EngineSettings,
     declaration::{classes_outside_vendors, offered_kv_cache_precisions},
     split_gguf::split_gguf_entry,
 };
@@ -656,6 +660,19 @@ fn valid_inkling_tokenizer(source: &HuggingFaceArtifactSource) -> bool {
     )
 }
 
+/// Whether the settings run Strata's Inkling engine, which plans its memory against what is free
+/// and keeps growing its context after it is ready.
+pub(super) fn runs_inkling_engine(settings: EngineSettings<'_>) -> bool {
+    let fixed = match settings {
+        EngineSettings::Configuration(configuration) => configured_fixed_settings(configuration),
+        EngineSettings::Resolved(state) => match state.state.as_ref() {
+            Some(ResolvedState::Strata(state)) => state.fixed_settings.as_ref(),
+            _ => None,
+        },
+    };
+    fixed.is_some_and(|fixed| matches!(fixed.engine_path, Some(EnginePath::InklingEngine(_))))
+}
+
 /// Returns the fixed Strata settings of a configuration's engine payload, if it has them.
 fn configured_fixed_settings(
     configuration: &ModelEngineConfiguration,
@@ -690,8 +707,11 @@ mod tests {
 
     use super::*;
     use crate::{
-        model::resolution::{
-            ModelLaunchResolutionError, apply_profile_defaults, resolve_local_launch,
+        model::{
+            memory_mode::MemoryMode,
+            resolution::{
+                ModelLaunchResolutionError, apply_profile_defaults, resolve_local_launch,
+            },
         },
         test_support::{
             strata::{
@@ -705,6 +725,47 @@ mod tests {
             unsigned_parameter_values,
         },
     };
+
+    #[test]
+    fn only_the_inkling_engine_grows_after_ready_by_its_configuration_or_its_snapshot() {
+        let schema = release().parameter_schema.expect("Strata schema");
+        let configured = |configuration: &ModelEngineConfiguration| {
+            crate::model::engine::EngineContext::for_configuration(
+                EngineKind::Strata as i32,
+                &model(),
+                configuration,
+                &schema,
+            )
+            .expect("Strata context")
+            .grows_after_ready()
+        };
+        let resolved =
+            |snapshot: dotcore_proto::dotcore::model::v1::ModelDeploymentSnapshot| match snapshot
+                .source
+            {
+                Some(
+                    dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(
+                        local,
+                    ),
+                ) => runs_inkling_engine(EngineSettings::Resolved(
+                    local.resolved_engine_state.as_ref().expect("engine state"),
+                )),
+                _ => panic!("local Strata snapshot"),
+            };
+
+        assert!(configured(&inkling_configuration()));
+        assert!(!configured(&configuration()));
+        assert!(resolved(
+            crate::test_support::strata::inkling_model_snapshot(
+                "fixture-inkling-pack",
+                false,
+                false
+            )
+        ));
+        assert!(!resolved(
+            crate::test_support::strata::local_model_snapshot("fixture-strata-model")
+        ));
+    }
 
     #[test]
     fn accepts_the_synthetic_release_and_configuration() {
@@ -1427,7 +1488,7 @@ mod tests {
     }
 
     #[test]
-    fn catalog_rejects_a_profile_that_leaves_the_expert_cap_unset() {
+    fn a_sized_binding_derives_the_expert_cap_and_one_without_sizing_leaves_it_to_strata() {
         let model = CATALOG_MODEL.replace(
             "      derivedParameters:\n        expert-vram-mib: \"${expertVramMib}\"\n",
             "",
@@ -1438,10 +1499,20 @@ mod tests {
 
         assert!(
             format!("{error:#}").contains(
-                "profile \"strata-q4\" omits engine parameter \"expert-vram-mib\", which binding \"fixture-strata-artifact\" does not derive on hardware class \"nvidia\""
+                "profile \"strata-q4\" omits engine parameter \"expert-vram-mib\", which binding \"fixture-strata-artifact\" is sized on hardware class \"nvidia\" but does not derive"
             ),
             "{error:#}"
         );
+
+        let start = CATALOG_MODEL.find("    sizing:\n").expect("sizing block");
+        let end = CATALOG_MODEL
+            .find("    hardwareSupport:\n")
+            .expect("hardware support");
+        let not_sized = format!("{}{}", &CATALOG_MODEL[..start], &CATALOG_MODEL[end..]).replace(
+            "        evidence:\n          level: FITTED\n        bindingSizing:\n          - bindingId: \"fixture-strata-artifact\"\n",
+            "",
+        );
+        load_catalog(CATALOG_ENGINE, &not_sized).expect("a Strata model without sizing loads");
     }
 
     #[test]
@@ -1484,6 +1555,9 @@ mod tests {
                     TOTAL_CONTEXT_PARAMETER_ID.to_owned(),
                 ],
                 host_memory_bytes: Some(20_000 * 1_048_576),
+                claim_while_running: false,
+                engine_margin_bytes: None,
+                whole_pool_claim: false,
             })
         );
     }
@@ -1672,6 +1746,62 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_inkling_configuration_claims_its_memory_while_running_in_every_mode() {
+        let catalog = load_catalog(CATALOG_ENGINE, INKLING_CATALOG_MODEL).expect("Inkling catalog");
+        let model_id = CatalogModelId("fixture-inkling".to_owned());
+        let (target, inventory) =
+            crate::test_support::execution_target_capabilities(ExecutionPlatform::linux_amd64());
+
+        // By context it asks for the engine's default context per request; in full GPU, for the
+        // maximum context, which the engine lowers to what fits.
+        for (mode, context) in [
+            (MemoryMode::ByContext, "32768"),
+            (MemoryMode::FullGpu, "1048576"),
+        ] {
+            let configuration = apply_profile_defaults(
+                &catalog,
+                &model_id,
+                "inkling",
+                &LocalModelDeploymentConfiguration {
+                    memory_mode: Some(mode.to_proto()),
+                    ..Default::default()
+                },
+            )
+            .expect("profile defaults");
+            let launch = resolve_local_launch(
+                &catalog,
+                &model_id,
+                "inkling",
+                &configuration,
+                &target,
+                &inventory,
+                None,
+            )
+            .and_then(|resolution| resolution.into_snapshot())
+            .unwrap_or_else(|error| panic!("{mode:?} Inkling launch: {error:#}"));
+
+            assert_eq!(
+                launch.sizing.as_ref().map(|sizing| (
+                    sizing.claim_while_running,
+                    sizing.whole_pool_claim,
+                    sizing.accelerator_memory_bytes
+                )),
+                Some((true, true, Some(34_190_917_632))),
+                "{mode:?}"
+            );
+            let argv = launch_argv(&launch);
+            let position = argv
+                .iter()
+                .position(|argument| *argument == "--context")
+                .expect("context in the launch plan");
+            assert_eq!(
+                argv[position..position + 4],
+                ["--context", context, "--parallel", "1"]
+            );
+        }
+    }
+
     /// Loads the profile-shaped engine and model with the shared hardware classes.
     fn profile_shaped_catalog() -> dotcore_catalog::Catalog {
         load_catalog(CATALOG_ENGINE, CATALOG_MODEL).expect("Strata catalog")
@@ -1828,4 +1958,58 @@ mod tests {
         }
         super::validate_model_configuration(model, configuration, &engine)
     }
+
+    /// An Inkling model for [`CATALOG_ENGINE`] without sizing: profile `inkling` runs one pack on
+    /// the Inkling engine.
+    const INKLING_CATALOG_MODEL: &str = r#"
+modelId: "fixture-inkling"
+displayName: "Fixture Inkling"
+version: "1"
+maximumContextTokens: 1048576
+artifacts:
+  - artifactId: "fixture-inkling-pack"
+    weightQuantization: "SQ-10"
+    source:
+      repository: "dotcore/fixture-inkling"
+      revision: "0123456789abcdef0123456789abcdef01234567"
+      snapshot:
+        files:
+          - path: "SQ-10.strata"
+            provenanceDigest: "74d2c57145e6ff11d1d2faa79594477f9bc903a611af1fb20218189fbbb77d82"
+auxiliaryArtifacts:
+  - auxiliaryArtifactId: "fixture-tokenizer"
+    source:
+      repository: "dotcore/fixture-inkling"
+      revision: "0123456789abcdef0123456789abcdef01234567"
+      snapshot:
+        files:
+          - path: "chat_template.jinja"
+            provenanceDigest: "53a9035f3255945704b5857657cfb00c1165090c0641c4f782a0cbf268cc16dc"
+          - path: "tokenizer.json"
+            provenanceDigest: "7f332727f9a3f093dd452a39cc978e6757627e5dad1b0673aa4e75174f236dd6"
+configurations:
+  - configurationId: "strata-inkling"
+    excludedEngineParameterIds: ["expert-vram-mib", "expert-host-memory-mib"]
+    engineLineId: "fixture-strata"
+    artifactBindings:
+      - { bindingId: "fixture-inkling-pack", modelArtifactId: "fixture-inkling-pack", auxiliaryArtifactIds: ["fixture-tokenizer"] }
+    hardwareSupport:
+      - hardwareClassId: "nvidia"
+    engineConfiguration:
+      engineKind: "ENGINE_KIND_STRATA"
+      strata:
+        fixedSettings:
+          inklingEngine: { tokenizerAuxiliaryArtifactId: "fixture-tokenizer" }
+    executionCapabilities: { supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"] }
+    requestKinds: ['INFERENCE_REQUEST_KIND_CHAT']
+    inputCapabilities:
+      supportedModalities: ["MODEL_INPUT_MODALITY_TEXT"]
+profiles:
+  - profileId: "inkling"
+    displayName: "Inkling"
+    description: "Runs the fixture on the Inkling engine."
+    configurationIds: ["strata-inkling"]
+    defaultModelArtifactBindingId: "fixture-inkling-pack"
+    engineParameterDefaults: {}
+"#;
 }

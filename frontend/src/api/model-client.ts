@@ -10,6 +10,7 @@ import {
 import { resolveManagementOrigin } from "@/api/management-origin";
 import type { DeploymentMetadata, DeploymentMetadataUpdate } from "@/domain/deployment-metadata";
 import { normalizeDeploymentName } from "@/domain/deployment-name";
+import type { EngineCatalog } from "@/domain/engine-catalog";
 import { CatalogService } from "@/gen/dotcore/catalog/v1/service_pb";
 import {
   type ModelDeployment,
@@ -35,7 +36,11 @@ import { type ModelDeploymentState, ModelDeploymentStatus } from "@/gen/dotcore/
 
 export type CatalogClient = Pick<
   Client<typeof CatalogService>,
-  "listEngineReleases" | "listHardwareClasses" | "listModels" | "listUpstreamModelTemplates"
+  | "listEngineLines"
+  | "listEngineReleases"
+  | "listHardwareClasses"
+  | "listModels"
+  | "listUpstreamModelTemplates"
 >;
 type GeneratedModelDeploymentServiceClient = Pick<
   Client<typeof ModelDeploymentService>,
@@ -78,6 +83,18 @@ export interface ModelClient {
   catalog: CatalogClient;
   model: ModelDeploymentServiceClient;
   logs?: ModelDeploymentLogClient;
+}
+
+/** Reads the catalog's engine releases and engine lines together. */
+export async function readEngineCatalog(
+  catalog: CatalogClient,
+  signal?: AbortSignal,
+): Promise<EngineCatalog> {
+  const [releases, lines] = await Promise.all([
+    catalog.listEngineReleases({}, { signal }),
+    catalog.listEngineLines({}, { signal }),
+  ]);
+  return { releases: releases.engineReleases, lines: lines.engineLines };
 }
 
 const modelServerUrl = resolveManagementOrigin(import.meta.env.VITE_DOTCORE_MANAGEMENT_ORIGIN, {

@@ -32,6 +32,8 @@ use dotcore_proto::dotcore::{
     },
 };
 
+use crate::model::memory_mode::MemoryMode;
+
 pub(super) const PLAN_FORMAT_VERSION: u32 = 5;
 const SERVER_BINARY: &str = "/usr/local/bin/ninfer-serve";
 pub(super) const MODEL_BINDING_ID: &str = "model";
@@ -94,16 +96,19 @@ pub(crate) fn translate(
     if fixed.pending_timeout_milliseconds == 0 {
         return Err(NinferPlanError::InvalidResolvedState);
     }
-    let context_per_request =
-        positive_parameter(snapshot, CONTEXT_PER_REQUEST_PARAMETER_ID)?.to_string();
-    let total_context = positive_parameter(snapshot, TOTAL_CONTEXT_PARAMETER_ID)?;
     let parallel_requests = positive_parameter(snapshot, PARALLEL_REQUESTS_PARAMETER_ID)?;
-    let context_capacity = context_capacity_bytes(
-        fixed,
-        total_context,
-        parallel_requests,
-        options.mtp.is_some(),
-    )?;
+    // Both modes set each request's limit; in full GPU ninfer sizes its pool from the memory it
+    // finds free.
+    let context_per_request = positive_parameter(snapshot, CONTEXT_PER_REQUEST_PARAMETER_ID)?;
+    let context_capacity = match MemoryMode::of_snapshot(snapshot)? {
+        MemoryMode::FullGpu => None,
+        MemoryMode::ByContext => Some(context_capacity_bytes(
+            fixed,
+            positive_parameter(snapshot, TOTAL_CONTEXT_PARAMETER_ID)?,
+            parallel_requests,
+            options.mtp.is_some(),
+        )?),
+    };
 
     let mut arguments = vec![literal(SERVER_BINARY), binding(MODEL_BINDING_ID)];
     // The runtime exposes exactly one GPU to the container, so it is always device 0.
@@ -122,9 +127,9 @@ pub(crate) fn translate(
     }
     arguments.extend(literals([
         "--max-context",
-        &context_per_request,
+        &context_per_request.to_string(),
         "--context-capacity",
-        &context_capacity.to_string(),
+        &context_capacity.map_or_else(|| "auto".to_owned(), |bytes| bytes.to_string()),
     ]));
     if let Some(mtp) = options.mtp.as_ref() {
         arguments.extend(literals([
@@ -146,12 +151,13 @@ pub(crate) fn translate(
             "{}MiB",
             parameter(snapshot, &host_cache_parameter_id(snapshot)?)?
         ),
-        // ninfer holds a startup headroom out of the memory it plans against, even for an explicit
-        // context pool. Dotcore's sizing estimate and fit already keep the memory margin, so a
-        // second one would refuse context that fits the card.
-        "--memory-headroom",
-        "0B",
     ]));
+    // ninfer holds a startup headroom out of the memory it plans against, even for an explicit
+    // context pool. Dotcore's sizing estimate and fit already keep the memory margin, so a second
+    // one would refuse context that fits the card; a pool ninfer sizes itself keeps its own.
+    if context_capacity.is_some() {
+        arguments.extend(literals(["--memory-headroom", "0B"]));
+    }
     if options
         .mtp
         .as_ref()
@@ -334,6 +340,56 @@ fn context_capacity_bytes(
         .ok_or(NinferPlanError::InvalidResolvedState)
 }
 
+/// Total context a started deployment's device context pool of `capacity_bytes` holds, in tokens;
+/// none when the pool can't hold every request's state.
+pub(super) fn pool_total_context(
+    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    capacity_bytes: u64,
+) -> Result<Option<u64>, NinferPlanError> {
+    let state = resolved_state(snapshot)?;
+    let fixed = state
+        .fixed_settings
+        .as_ref()
+        .ok_or(NinferPlanError::NoFixedSettings)?;
+    let options = selected_options(snapshot, state)?;
+    context_capacity_tokens(
+        fixed,
+        capacity_bytes,
+        positive_parameter(snapshot, PARALLEL_REQUESTS_PARAMETER_ID)?,
+        options.mtp.is_some(),
+    )
+}
+
+/// Total context a device context pool of `capacity_bytes` holds for the parallel requests: the
+/// largest total whose pool, as the launch sizes it from a total, fits in that capacity. None when
+/// the pool can't hold every request's state.
+fn context_capacity_tokens(
+    fixed: &NinferFixedModelSettings,
+    capacity_bytes: u64,
+    parallel_requests: u64,
+    mtp: bool,
+) -> Result<Option<u64>, NinferPlanError> {
+    let fits = |total_context: u64| {
+        context_capacity_bytes(fixed, total_context, parallel_requests, mtp)
+            .map(|bytes| bytes <= capacity_bytes)
+    };
+    if !fits(0)? {
+        return Ok(None);
+    }
+    // Each token of history takes at least its KV bytes, which bounds the search.
+    let mut fitting = 0;
+    let mut above = (capacity_bytes / fixed.kv_bytes_per_token.max(1)).saturating_add(1);
+    while above - fitting > 1 {
+        let middle = fitting + (above - fitting) / 2;
+        if fits(middle)? {
+            fitting = middle;
+        } else {
+            above = middle;
+        }
+    }
+    Ok(Some(fitting))
+}
+
 fn kv_blocks(pages: u64, bytes_per_token: u64, block: u64) -> Result<u64, NinferPlanError> {
     let pages_per_block = bytes_per_token
         .checked_mul(KV_PAGE_TOKENS)
@@ -357,7 +413,17 @@ fn parameter(
     snapshot: &ResolvedLocalModelDeploymentSnapshot,
     parameter_id: &str,
 ) -> Result<u64, NinferPlanError> {
-    snapshot
+    optional_parameter(snapshot, parameter_id)?
+        .ok_or_else(|| NinferPlanError::ParameterNotConfigured(parameter_id.to_owned()))
+}
+
+/// The unsigned value of a parameter, none when the snapshot leaves it out; a value of another
+/// type is invalid.
+fn optional_parameter(
+    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    parameter_id: &str,
+) -> Result<Option<u64>, NinferPlanError> {
+    let Some(value) = snapshot
         .engine_parameter_values
         .as_ref()
         .and_then(|values| {
@@ -366,11 +432,15 @@ fn parameter(
                 .iter()
                 .find(|value| value.parameter_id == parameter_id)
         })
-        .and_then(|value| match value.value.as_ref() {
-            Some(EngineParameterValueKind::UnsignedInteger(value)) => Some(*value),
-            _ => None,
-        })
-        .ok_or_else(|| NinferPlanError::ParameterNotConfigured(parameter_id.to_owned()))
+    else {
+        return Ok(None);
+    };
+    match value.value.as_ref() {
+        Some(EngineParameterValueKind::UnsignedInteger(value)) => Ok(Some(*value)),
+        _ => Err(NinferPlanError::ParameterNotConfigured(
+            parameter_id.to_owned(),
+        )),
+    }
 }
 
 fn validate_custom_argument_tokens(tokens: &[String]) -> Result<(), NinferPlanError> {
@@ -439,6 +509,8 @@ pub(crate) enum NinferPlanError {
 
     #[error("ninfer custom argument {:?} conflicts with resolved settings", crate::model::engine::custom_argument_flag(.0))]
     ConflictingCustomArgument(String),
+    #[error(transparent)]
+    MemoryMode(#[from] crate::model::memory_mode::NoMemoryMode),
 }
 
 #[cfg(test)]
@@ -679,6 +751,129 @@ mod tests {
     }
 
     #[test]
+    fn a_pools_total_context_is_the_largest_total_its_capacity_holds() {
+        let fixed = NinferFixedModelSettings {
+            state_image_bytes: 153_954_304,
+            kv_bytes_per_token: 33_024,
+            draft_kv_bytes_per_token: 2_064,
+            ..NinferFixedModelSettings::default()
+        };
+
+        // 18 blocks hold 9 request states and 9 blocks of history with its draft: 576 pages, of
+        // which each of the 8 request records may leave one partly used.
+        assert_eq!(
+            context_capacity_tokens(&fixed, 18 * 153_954_304, 4, true).expect("tokens"),
+            Some(36_352)
+        );
+        // A pool ninfer sizes itself ends mid-block, and the partial block holds nothing.
+        assert_eq!(
+            context_capacity_tokens(&fixed, 18 * 153_954_304 + 153_954_303, 4, true)
+                .expect("tokens"),
+            Some(36_352)
+        );
+        // Every pool the launch sizes from a total holds at least that total.
+        for (total_context, parallel_requests, mtp) in [
+            (196_608, 4, true),
+            (131_072, 1, false),
+            (1024, 8, true),
+            (2048, 8, false),
+        ] {
+            let capacity = context_capacity_bytes(&fixed, total_context, parallel_requests, mtp)
+                .expect("capacity");
+            let held = context_capacity_tokens(&fixed, capacity, parallel_requests, mtp)
+                .expect("tokens")
+                .expect("room for the requests");
+            assert!(
+                held >= total_context
+                    && context_capacity_bytes(&fixed, held + 1, parallel_requests, mtp)
+                        .expect("capacity")
+                        > capacity,
+                "{total_context} tokens, {parallel_requests} requests, MTP {mtp}: {held} held"
+            );
+        }
+        // Without room for every request's state, nothing fits.
+        assert_eq!(
+            context_capacity_tokens(&fixed, 9 * 153_954_304, 4, true).expect("tokens"),
+            None
+        );
+    }
+
+    #[test]
+    fn full_gpu_lets_ninfer_size_its_pool_and_limits_each_request() {
+        let mut local = full_gpu(Some(65_536));
+        local.maximum_context_tokens = 262_144;
+        refresh_launch_plan(&mut local);
+
+        let plan = translate(&local).expect("plan");
+
+        assert_eq!(
+            argv(&plan),
+            [
+                "/usr/local/bin/ninfer-serve",
+                "/opt/dotcore/models/model.ninfer",
+                "--model-id",
+                "qwen3-8-27b",
+                "--host",
+                "0.0.0.0",
+                "--port",
+                "8080",
+                "--device",
+                "0",
+                "--vision",
+                "--max-context",
+                "65536",
+                "--context-capacity",
+                "auto",
+                "--spec",
+                "mtp",
+                "--draft-tokens",
+                "3",
+                "--max-concurrency",
+                "4",
+                "--pending-timeout",
+                "120000ms",
+                "--kv-dtype",
+                "fp8",
+                "--host-cache-capacity",
+                "20480MiB",
+                "--proposal-head",
+                "optimized",
+                "--preserve-thinking",
+            ]
+        );
+        validate_snapshot(&local).expect("canonical full GPU plan");
+
+        // ninfer can't pick each request's limit itself, so full GPU needs one set.
+        let mut unlimited = full_gpu(None);
+        unlimited.maximum_context_tokens = 262_144;
+        assert_eq!(
+            translate(&unlimited)
+                .expect_err("no request limit")
+                .to_string(),
+            "ninfer launch plan has no valid value for engine parameter \"context-per-request\""
+        );
+
+        // A context per request that is not a token count is invalid.
+        let mut malformed = full_gpu(None);
+        malformed.maximum_context_tokens = 262_144;
+        malformed
+            .engine_parameter_values
+            .as_mut()
+            .expect("values")
+            .values
+            .push(dotcore_proto::dotcore::catalog::v1::ParameterValue {
+                parameter_id: CONTEXT_PER_REQUEST_PARAMETER_ID.to_owned(),
+                value: Some(EngineParameterValueKind::String("65536".to_owned())),
+            });
+        assert_eq!(
+            translate(&malformed)
+                .expect_err("a malformed request limit")
+                .to_string(),
+            "ninfer launch plan has no valid value for engine parameter \"context-per-request\""
+        );
+    }
+
+    #[test]
     fn context_capacity_rejects_pages_larger_than_a_block() {
         let fixed = NinferFixedModelSettings {
             state_image_bytes: 1024,
@@ -814,6 +1009,29 @@ mod tests {
                 expected
             );
         }
+    }
+
+    /// The fixture profile resolved in full GPU: no total context and an optional context per
+    /// request.
+    fn full_gpu(context_per_request: Option<u64>) -> ResolvedLocalModelDeploymentSnapshot {
+        let mut local = local("qwen3-8-27b", local_model_snapshot("qwen3-8-27b"));
+        local.memory_mode = Some(MemoryMode::FullGpu.to_proto());
+        local.engine_parameter_values = Some(parameter_values([
+            (PARALLEL_REQUESTS_PARAMETER_ID, 4),
+            ("host-context-mib", 20_480),
+        ]));
+        if let Some(context_per_request) = context_per_request {
+            local
+                .engine_parameter_values
+                .as_mut()
+                .expect("values")
+                .values
+                .extend(
+                    parameter_values([(CONTEXT_PER_REQUEST_PARAMETER_ID, context_per_request)])
+                        .values,
+                );
+        }
+        local
     }
 
     fn local(

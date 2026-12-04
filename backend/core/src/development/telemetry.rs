@@ -1,7 +1,7 @@
 //! Builds the workload resource telemetry record for one development workload VRAM
 //! measurement, pairing the launch inputs kept with the workload's ownership
 //! handle with the measured peak accelerator memory, the peak memory of other processes
-//! sharing the device, and any engine startup facts.
+//! sharing the device, the context the engine started with, and any engine startup facts.
 //!
 //! The record names the measuring host instead of a site node, since development
 //! workloads run outside any site, and has no time since readiness.
@@ -10,6 +10,7 @@ use std::time::SystemTime;
 
 use dotcore_node_hardware::vram::{VramGpuMemory, VramObservation};
 use dotcore_proto::dotcore::{
+    model::v1::StartedContext,
     observation::v1::AcceleratorMemoryArchitecture,
     telemetry::v1::{
         WorkloadRealizationKey, WorkloadResourceDevice, WorkloadResourceNode,
@@ -25,6 +26,7 @@ use super::DevelopmentWorkloadProcessIdentity;
 pub fn measurement_record(
     identity: &DevelopmentWorkloadProcessIdentity,
     observation: &VramObservation,
+    started_context: Option<StartedContext>,
     engine_facts: Option<EngineFacts>,
     recorded_at: SystemTime,
 ) -> WorkloadResourceRecord {
@@ -32,6 +34,7 @@ pub fn measurement_record(
         System::host_name().unwrap_or_default(),
         identity,
         observation,
+        started_context,
         engine_facts,
         recorded_at,
     )
@@ -41,6 +44,7 @@ fn host_measurement_record(
     host_name: String,
     identity: &DevelopmentWorkloadProcessIdentity,
     observation: &VramObservation,
+    started_context: Option<StartedContext>,
     engine_facts: Option<EngineFacts>,
     recorded_at: SystemTime,
 ) -> WorkloadResourceRecord {
@@ -85,6 +89,7 @@ fn host_measurement_record(
             kind: WorkloadResourceObservationKind::Measurement.into(),
             since_ready: None,
             attributed_memory_bytes: observation.observed_max_bytes,
+            started_context,
             engine_facts,
         }),
         ..crate::telemetry::new_workload_resource_record(
@@ -99,14 +104,21 @@ mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
     use dotcore_node_hardware::vram::{VramGpuIdentity, VramOtherProcess};
-    use dotcore_proto::dotcore::telemetry::v1::{VllmStartupFacts, WorkloadResourceInputs};
+    use dotcore_proto::dotcore::{
+        model::v1::{DeploymentMemoryMode, FullGpuMemoryMode, deployment_memory_mode::Mode},
+        telemetry::v1::{VllmStartupFacts, WorkloadResourceInputs},
+    };
     use dotcore_runtime::WorkloadId;
 
     use super::*;
 
     #[test]
-    fn unified_measurement_records_host_memory_and_engine_facts() {
+    fn unified_measurement_records_host_memory_the_started_context_and_engine_facts() {
         let identity = identity();
+        let started = StartedContext {
+            total_context_tokens: Some(172_480),
+            context_tokens_per_request: Some(43_120),
+        };
         let facts = EngineFacts::Vllm(VllmStartupFacts {
             extractor_version: 1,
             kv_cache_token_capacity: Some(172_480),
@@ -120,6 +132,7 @@ mod tests {
                 host_total_bytes: 130_000_000_000,
                 host_available_bytes: 90_000_000_000,
             }),
+            Some(started),
             Some(facts),
             UNIX_EPOCH + Duration::from_secs(10),
         );
@@ -156,6 +169,7 @@ mod tests {
                 kind: WorkloadResourceObservationKind::Measurement.into(),
                 since_ready: None,
                 attributed_memory_bytes: 30_000,
+                started_context: Some(started),
                 engine_facts: Some(facts),
             })
         );
@@ -169,6 +183,7 @@ mod tests {
             &observation(VramGpuMemory::Dedicated {
                 total_bytes: 32_000,
             }),
+            None,
             None,
             UNIX_EPOCH,
         );
@@ -196,6 +211,9 @@ mod tests {
             launch_inputs: WorkloadResourceInputs {
                 model_id: "qwen3-8-27b".to_owned(),
                 engine_release_id: "vllm".to_owned(),
+                memory_mode: Some(DeploymentMemoryMode {
+                    mode: Some(Mode::FullGpu(FullGpuMemoryMode {})),
+                }),
                 ..WorkloadResourceInputs::default()
             },
         }

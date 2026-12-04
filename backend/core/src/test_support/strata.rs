@@ -158,7 +158,6 @@ pub(crate) fn local_model_snapshot_with_options(
             .any(|parameter| parameter.parameter_id == value.parameter_id)
     });
     local.engine_parameter_schema = Some(schema);
-    local.engine_parameter_schema_id = "fixture-strata-v1".to_owned();
     local.engine_parameter_values = Some(values);
     local.resolved_options = option_values
         .iter()
@@ -257,7 +256,6 @@ pub(crate) fn release() -> EngineRelease {
         engine_release_id: "fixture-strata".to_owned(),
         engine_kind: EngineKind::Strata as i32,
         parameter_schema: Some(EngineParameterSchema {
-            schema_id: "fixture-strata-v1".to_owned(),
             parameters: [
                 (
                     TOTAL_CONTEXT_PARAMETER_ID,
@@ -337,6 +335,10 @@ pub(crate) fn release() -> EngineRelease {
                     ),
                 ),
             }),
+            engine_sized_parameter_ids: vec![
+                "expert-vram-mib".to_owned(),
+                "expert-host-memory-mib".to_owned(),
+            ],
         }),
         storage_bindings: vec![StorageBinding {
             binding_name: "data".to_owned(),
@@ -408,6 +410,7 @@ pub(crate) fn load_catalog(engine: &str, model: &str) -> anyhow::Result<dotcore_
         std::fs::write(path, content).expect("declaration");
     }
     dotcore_catalog::test_support::write_hardware_classes(root.path());
+    dotcore_catalog::test_support::write_single_release_lines(root.path());
 
     dotcore_catalog::Catalog::load_with_policy(
         root.path(),
@@ -812,7 +815,7 @@ engineReleaseId: "fixture-strata"
 engineKind: "ENGINE_KIND_STRATA"
 version: "1"
 parameterSchema:
-  schemaId: "fixture-strata-v1"
+  engineSizedParameterIds: ["expert-vram-mib", "expert-host-memory-mib"]
   contextBehavior:
     requestShares: {}
   parameters:
@@ -853,7 +856,7 @@ artifacts:
 configurations:
   - configurationId: "strata-nvidia"
     excludedEngineParameterIds: ["expert-host-memory-mib"]
-    engineArtifacts: [{ engineReleaseId: "fixture-strata", engineArtifactId: "linux-amd64-cuda" }]
+    engineLineId: "fixture-strata"
     artifactBindings: [{ bindingId: "fixture-strata-artifact", modelArtifactId: "fixture-strata-artifact" }]
     sizing:
       parameters: { baseBytes: 1000, bytesPerKvToken: 10, expertMib: 20000, expertVramMib: 8192 }
@@ -871,6 +874,8 @@ configurations:
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "32000000000"
           minimumSystemMemoryBytes: "64000000000"
+        evidence:
+          level: FITTED
         bindingSizing:
           - bindingId: "fixture-strata-artifact"
     engineConfiguration:

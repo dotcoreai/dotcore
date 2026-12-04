@@ -65,7 +65,7 @@ impl NodeCapacity {
                 .iter()
                 .map(|pool| NodePool {
                     pool: pool.view(None),
-                    unsized_workloads: unsized_in(pool, workloads),
+                    unmeasured_workloads: unmeasured_in(pool, workloads),
                 })
                 .collect(),
         }
@@ -79,11 +79,11 @@ pub(crate) struct NodePool {
 
     /// Workloads expected to hold memory in the pool that hold none there, so their size can't be
     /// drawn; in workload order.
-    pub(crate) unsized_workloads: Vec<WorkloadKey>,
+    pub(crate) unmeasured_workloads: Vec<WorkloadKey>,
 }
 
 /// The workloads that draw from `pool` and are expected to hold memory there, but hold none.
-fn unsized_in(pool: &Pool, workloads: &[Workload]) -> Vec<WorkloadKey> {
+fn unmeasured_in(pool: &Pool, workloads: &[Workload]) -> Vec<WorkloadKey> {
     workloads
         .iter()
         .filter(|workload| workload.expects_use && workload.draws_from(pool))
@@ -463,7 +463,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            stale.pools[0].unsized_workloads,
+            stale.pools[0].unmeasured_workloads,
             vec![WorkloadKey::inference("ready")]
         );
         assert_eq!(
@@ -473,7 +473,7 @@ mod tests {
     }
 
     #[test]
-    fn a_workload_expected_to_hold_memory_where_it_holds_none_is_unsized_there() {
+    fn a_workload_expected_to_hold_memory_where_it_holds_none_is_unmeasured_there() {
         let gpu = gpu_of("rtx-5090", 0);
         let unestimated = Workload {
             phase: WorkloadPhase::Ready,
@@ -521,7 +521,7 @@ mod tests {
         assert_eq!(
             node.pools
                 .iter()
-                .map(|pool| pool.unsized_workloads.clone())
+                .map(|pool| pool.unmeasured_workloads.clone())
                 .collect::<Vec<_>>(),
             vec![
                 vec![

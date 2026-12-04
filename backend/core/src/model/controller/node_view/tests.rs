@@ -18,7 +18,7 @@ use dotcore_proto::dotcore::{
     deployment::v1::ExactPlacement,
     model::v1::{
         ModelDeploymentFailure, ModelDeploymentLifecycleTransition, ModelDeploymentState,
-        ModelDeploymentSteps, ObservedPlacement,
+        ModelDeploymentSteps, ObservedPlacement, StartedContext,
     },
     observation::v1::{
         AcceleratorFacts, AcceleratorFactsSet, AcceleratorObservation, AcceleratorVendor,
@@ -202,6 +202,7 @@ fn status_reports_ready_only_from_a_live_target_serving_the_declared_generation(
             binding_token: expected_binding_token("model-one", "model-one-realization", 3, 2),
             resolved_launch_identities: Vec::new(),
             accelerator_memory: Some(not_applicable_memory()),
+            started_context: Some(started_context()),
         }]
     );
     assert_eq!(
@@ -1194,7 +1195,16 @@ fn live_target(
     target.reconcile_generation = reconcile_generation;
     target.binding_identity = binding.identity().clone();
     target.binding = binding;
+    target.started_context = Some(started_context());
     target
+}
+
+/// The context every live target's engine reports it started with.
+fn started_context() -> StartedContext {
+    StartedContext {
+        total_context_tokens: Some(65_536),
+        context_tokens_per_request: Some(16_384),
+    }
 }
 
 /// Independent rendering of the binding-token contract: domain-separated SHA-256 over the

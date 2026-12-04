@@ -1,5 +1,5 @@
+import type { EngineCatalog } from "@/domain/engine-catalog";
 import { profileConfiguration } from "@/domain/profile-configuration";
-import type { EngineRelease } from "@/gen/dotcore/catalog/v1/engine_release_pb";
 import type { Model, ModelProfile } from "@/gen/dotcore/catalog/v1/model_pb";
 import type { ParameterDefinition } from "@/gen/dotcore/catalog/v1/parameter_pb";
 import { parseSafeInteger, safeNumber } from "@/lib/safe-integer";
@@ -108,9 +108,9 @@ function contextSliderEnds({
 export function profileContextSliderEnds(
   model: Model,
   profile: ModelProfile,
-  engineReleases: readonly EngineRelease[],
+  engines: EngineCatalog,
 ): ContextSliderEnds | undefined {
-  const release = profileEngineRelease(model, profile, engineReleases);
+  const release = profileEngineRelease(model, profile, engines);
   const configuration = profileConfiguration(model, profile);
   const parameter = (parameterId: string) =>
     release?.parameterSchema?.parameters.find(

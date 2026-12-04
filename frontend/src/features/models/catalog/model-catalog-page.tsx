@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 
 import { useClients } from "@/api/clients";
+import { readEngineCatalog } from "@/api/model-client";
 import { DataTable } from "@/components/data-table/data-table";
 import { DataTableToolbar } from "@/components/data-table/data-table-toolbar";
 import { Button } from "@/components/ui/button";
@@ -10,6 +11,7 @@ import { Notice } from "@/components/ui/notice";
 import { PageActions, PageHeader, PageHeaderHeading } from "@/components/ui/page-header";
 import { CatalogSectionIcon } from "@/components/ui/section-icons";
 import { Status } from "@/components/ui/status";
+import { EMPTY_ENGINE_CATALOG, type EngineCatalog } from "@/domain/engine-catalog";
 import { modelDeploymentPresentationName } from "@/domain/model-projection";
 import { ModelDeployDialog } from "@/features/models/deploy/model-deploy-dialog";
 import { CatalogModelInspector } from "@/features/models/inspector/catalog-model-inspector";
@@ -17,7 +19,6 @@ import { useSharedModelsPolling } from "@/features/models/polling/models-polling
 import { catalogModelDeployments } from "@/features/models/profiles/model-row";
 import { sameSizingScenario } from "@/features/models/profiles/sizing-scenario";
 import { UpstreamDeployDialog } from "@/features/models/upstream/upstream-deploy-dialog";
-import { type EngineRelease } from "@/gen/dotcore/catalog/v1/engine_release_pb";
 import { type HardwareClass } from "@/gen/dotcore/catalog/v1/hardware_class_pb";
 import type { UpstreamModelTemplate } from "@/gen/dotcore/catalog/v1/upstream_model_template_pb";
 import type { InferenceRouteView } from "@/gen/dotcore/inference/v1/routes_pb";
@@ -55,7 +56,7 @@ export function ModelCatalogPage() {
   const location = useLocation();
   const panelNavigation = usePanelNavigation();
   const [upstreamTemplates, setUpstreamTemplates] = useState<UpstreamModelTemplate[]>();
-  const [engineReleases, setEngineReleases] = useState<EngineRelease[]>();
+  const [engines, setEngines] = useState<EngineCatalog>();
   const [hardwareClasses, setHardwareClasses] = useState<HardwareClass[]>();
   const { applyDeploymentOverlay, error: pollingError, snapshot } = useSharedModelsPolling();
   const loadingFeedbackVisible = useDelayedLoading(!snapshot);
@@ -70,7 +71,7 @@ export function ModelCatalogPage() {
   const siteReadsActive = !deployModel;
   const catalog = useCatalogView({
     client,
-    engineReleases,
+    engines,
     hardwareClasses,
     siteClient,
     siteReadsActive,
@@ -117,10 +118,9 @@ export function ModelCatalogPage() {
   }, [client]);
 
   useEffect(() => {
-    void client.catalog
-      .listEngineReleases({})
-      .then((response) => setEngineReleases(response.engineReleases))
-      .catch(() => setEngineReleases([]));
+    void readEngineCatalog(client.catalog)
+      .then(setEngines)
+      .catch(() => setEngines(EMPTY_ENGINE_CATALOG));
   }, [client]);
 
   useEffect(() => {
@@ -155,7 +155,7 @@ export function ModelCatalogPage() {
   const panel = useCatalogPanelSizing({
     basis: catalog.basis,
     catalogLocationScope: catalog.catalogLocationScope,
-    engineReleases,
+    engines,
     hardwareClasses,
     listProfileCompatibility: catalog.listProfileCompatibility,
     locationSearch: location.search,
@@ -335,7 +335,7 @@ export function ModelCatalogPage() {
               if (!open) deploy.closeDeployDialog(deployModel);
             }}
             routeConflict={deploy.routeConflict}
-            engineReleases={engineReleases ?? []}
+            engines={engines ?? EMPTY_ENGINE_CATALOG}
             hardwareClasses={hardwareClasses ?? []}
             onSubmit={({ configuration, exposure, name, placement, profileId }) => {
               void deploy.load(

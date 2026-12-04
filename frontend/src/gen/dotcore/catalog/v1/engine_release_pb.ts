@@ -22,7 +22,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file dotcore/catalog/v1/engine_release.proto.
  */
 export const file_dotcore_catalog_v1_engine_release: GenFile = /*@__PURE__*/
-  fileDesc("Cidkb3Rjb3JlL2NhdGFsb2cvdjEvZW5naW5lX3JlbGVhc2UucHJvdG8SEmRvdGNvcmUuY2F0YWxvZy52MSKpAgoNRW5naW5lUmVsZWFzZRIZChFlbmdpbmVfcmVsZWFzZV9pZBgBIAEoCRIyCgtlbmdpbmVfa2luZBgCIAEoDjIdLmRvdGNvcmUuZW5naW5lLnYxLkVuZ2luZUtpbmQSDwoHdmVyc2lvbhgDIAEoCRI1CglhcnRpZmFjdHMYBCADKAsyIi5kb3Rjb3JlLmNhdGFsb2cudjEuRW5naW5lQXJ0aWZhY3QSQwoQcGFyYW1ldGVyX3NjaGVtYRgFIAEoCzIpLmRvdGNvcmUuY2F0YWxvZy52MS5FbmdpbmVQYXJhbWV0ZXJTY2hlbWESPAoQc3RvcmFnZV9iaW5kaW5ncxgGIAMoCzIiLmRvdGNvcmUuY2F0YWxvZy52MS5TdG9yYWdlQmluZGluZyLEAQoORW5naW5lQXJ0aWZhY3QSEwoLYXJ0aWZhY3RfaWQYASABKAkSNAoDb2NpGAIgASgLMiUuZG90Y29yZS5jYXRhbG9nLnYxLk9jaUltYWdlUmVmZXJlbmNlSAASLgoDbml4GAQgASgLMh8uZG90Y29yZS5jYXRhbG9nLnYxLk5peEFydGlmYWN0SAASLwoJc2VsZWN0b3JzGAMgAygLMhwuZG90Y29yZS5jYXRhbG9nLnYxLlNlbGVjdG9yQgYKBGtpbmQiUAoXRW5naW5lQXJ0aWZhY3RSZWZlcmVuY2USGQoRZW5naW5lX3JlbGVhc2VfaWQYASABKAkSGgoSZW5naW5lX2FydGlmYWN0X2lkGAIgASgJIuQBChVFbmdpbmVQYXJhbWV0ZXJTY2hlbWESEQoJc2NoZW1hX2lkGAEgASgJEjsKCnBhcmFtZXRlcnMYAiADKAsyJy5kb3Rjb3JlLmNhdGFsb2cudjEuUGFyYW1ldGVyRGVmaW5pdGlvbhI8ChBwYXJhbWV0ZXJfZ3JvdXBzGAMgAygLMiIuZG90Y29yZS5jYXRhbG9nLnYxLlBhcmFtZXRlckdyb3VwEj0KEGNvbnRleHRfYmVoYXZpb3IYBCABKAsyIy5kb3Rjb3JlLmNhdGFsb2cudjEuQ29udGV4dEJlaGF2aW9yIpkBCg9Db250ZXh0QmVoYXZpb3ISNwoGc2hhcmVkGAEgASgLMiUuZG90Y29yZS5jYXRhbG9nLnYxLlNoYXJlZENvbnRleHRQb29sSAASRQoOcmVxdWVzdF9zaGFyZXMYAiABKAsyKy5kb3Rjb3JlLmNhdGFsb2cudjEuUmVxdWVzdFNoYXJlQ29udGV4dFBvb2xIAEIGCgRwb29sItABChFTaGFyZWRDb250ZXh0UG9vbBJJChNhYm92ZV9kZXJpdmVkX3RvdGFsGAEgASgOMiwuZG90Y29yZS5jYXRhbG9nLnYxLkNvbnRleHRBYm92ZURlcml2ZWRUb3RhbBI2Cgl3aGVuX2Z1bGwYAiABKA4yIy5kb3Rjb3JlLmNhdGFsb2cudjEuQ29udGV4dFBvb2xGdWxsEjgKCmhvc3RfY2FjaGUYAyABKAsyJC5kb3Rjb3JlLmNhdGFsb2cudjEuQ29udGV4dEhvc3RDYWNoZSJzChBDb250ZXh0SG9zdENhY2hlEhQKDHBhcmFtZXRlcl9pZBgBIAEoCRI7Cgl3aGVuX2Z1bGwYAiABKA4yIy5kb3Rjb3JlLmNhdGFsb2cudjEuQ29udGV4dFBvb2xGdWxsSACIAQFCDAoKX3doZW5fZnVsbCIZChdSZXF1ZXN0U2hhcmVDb250ZXh0UG9vbCqfAQoYQ29udGV4dEFib3ZlRGVyaXZlZFRvdGFsEisKJ0NPTlRFWFRfQUJPVkVfREVSSVZFRF9UT1RBTF9VTlNQRUNJRklFRBAAEi4KKkNPTlRFWFRfQUJPVkVfREVSSVZFRF9UT1RBTF9LRUVQU19QUkVGSVhFUxABEiYKIkNPTlRFWFRfQUJPVkVfREVSSVZFRF9UT1RBTF9VTlVTRUQQAiq3AQoPQ29udGV4dFBvb2xGdWxsEiEKHUNPTlRFWFRfUE9PTF9GVUxMX1VOU1BFQ0lGSUVEEAASKgomQ09OVEVYVF9QT09MX0ZVTExfQUNUSVZFX1JFUVVFU1RTX0ZBSUwQARIoCiRDT05URVhUX1BPT0xfRlVMTF9SRVFVRVNUU19SRUNPTVBVVEUQAhIrCidDT05URVhUX1BPT0xfRlVMTF9SRVFVRVNUU19TV0FQX1RPX0hPU1QQA2IGcHJvdG8z", [file_dotcore_catalog_v1_nix, file_dotcore_catalog_v1_oci, file_dotcore_catalog_v1_parameter, file_dotcore_catalog_v1_selector, file_dotcore_catalog_v1_storage, file_dotcore_engine_v1_engine]);
+  fileDesc("Cidkb3Rjb3JlL2NhdGFsb2cvdjEvZW5naW5lX3JlbGVhc2UucHJvdG8SEmRvdGNvcmUuY2F0YWxvZy52MSKpAgoNRW5naW5lUmVsZWFzZRIZChFlbmdpbmVfcmVsZWFzZV9pZBgBIAEoCRIyCgtlbmdpbmVfa2luZBgCIAEoDjIdLmRvdGNvcmUuZW5naW5lLnYxLkVuZ2luZUtpbmQSDwoHdmVyc2lvbhgDIAEoCRI1CglhcnRpZmFjdHMYBCADKAsyIi5kb3Rjb3JlLmNhdGFsb2cudjEuRW5naW5lQXJ0aWZhY3QSQwoQcGFyYW1ldGVyX3NjaGVtYRgFIAEoCzIpLmRvdGNvcmUuY2F0YWxvZy52MS5FbmdpbmVQYXJhbWV0ZXJTY2hlbWESPAoQc3RvcmFnZV9iaW5kaW5ncxgGIAMoCzIiLmRvdGNvcmUuY2F0YWxvZy52MS5TdG9yYWdlQmluZGluZyLEAQoORW5naW5lQXJ0aWZhY3QSEwoLYXJ0aWZhY3RfaWQYASABKAkSNAoDb2NpGAIgASgLMiUuZG90Y29yZS5jYXRhbG9nLnYxLk9jaUltYWdlUmVmZXJlbmNlSAASLgoDbml4GAQgASgLMh8uZG90Y29yZS5jYXRhbG9nLnYxLk5peEFydGlmYWN0SAASLwoJc2VsZWN0b3JzGAMgAygLMhwuZG90Y29yZS5jYXRhbG9nLnYxLlNlbGVjdG9yQgYKBGtpbmQi9QEKFUVuZ2luZVBhcmFtZXRlclNjaGVtYRI7CgpwYXJhbWV0ZXJzGAIgAygLMicuZG90Y29yZS5jYXRhbG9nLnYxLlBhcmFtZXRlckRlZmluaXRpb24SPAoQcGFyYW1ldGVyX2dyb3VwcxgDIAMoCzIiLmRvdGNvcmUuY2F0YWxvZy52MS5QYXJhbWV0ZXJHcm91cBI9ChBjb250ZXh0X2JlaGF2aW9yGAQgASgLMiMuZG90Y29yZS5jYXRhbG9nLnYxLkNvbnRleHRCZWhhdmlvchIiChplbmdpbmVfc2l6ZWRfcGFyYW1ldGVyX2lkcxgFIAMoCSKZAQoPQ29udGV4dEJlaGF2aW9yEjcKBnNoYXJlZBgBIAEoCzIlLmRvdGNvcmUuY2F0YWxvZy52MS5TaGFyZWRDb250ZXh0UG9vbEgAEkUKDnJlcXVlc3Rfc2hhcmVzGAIgASgLMisuZG90Y29yZS5jYXRhbG9nLnYxLlJlcXVlc3RTaGFyZUNvbnRleHRQb29sSABCBgoEcG9vbCLQAQoRU2hhcmVkQ29udGV4dFBvb2wSSQoTYWJvdmVfZGVyaXZlZF90b3RhbBgBIAEoDjIsLmRvdGNvcmUuY2F0YWxvZy52MS5Db250ZXh0QWJvdmVEZXJpdmVkVG90YWwSNgoJd2hlbl9mdWxsGAIgASgOMiMuZG90Y29yZS5jYXRhbG9nLnYxLkNvbnRleHRQb29sRnVsbBI4Cgpob3N0X2NhY2hlGAMgASgLMiQuZG90Y29yZS5jYXRhbG9nLnYxLkNvbnRleHRIb3N0Q2FjaGUicwoQQ29udGV4dEhvc3RDYWNoZRIUCgxwYXJhbWV0ZXJfaWQYASABKAkSOwoJd2hlbl9mdWxsGAIgASgOMiMuZG90Y29yZS5jYXRhbG9nLnYxLkNvbnRleHRQb29sRnVsbEgAiAEBQgwKCl93aGVuX2Z1bGwiGQoXUmVxdWVzdFNoYXJlQ29udGV4dFBvb2wqnwEKGENvbnRleHRBYm92ZURlcml2ZWRUb3RhbBIrCidDT05URVhUX0FCT1ZFX0RFUklWRURfVE9UQUxfVU5TUEVDSUZJRUQQABIuCipDT05URVhUX0FCT1ZFX0RFUklWRURfVE9UQUxfS0VFUFNfUFJFRklYRVMQARImCiJDT05URVhUX0FCT1ZFX0RFUklWRURfVE9UQUxfVU5VU0VEEAIqtwEKD0NvbnRleHRQb29sRnVsbBIhCh1DT05URVhUX1BPT0xfRlVMTF9VTlNQRUNJRklFRBAAEioKJkNPTlRFWFRfUE9PTF9GVUxMX0FDVElWRV9SRVFVRVNUU19GQUlMEAESKAokQ09OVEVYVF9QT09MX0ZVTExfUkVRVUVTVFNfUkVDT01QVVRFEAISKwonQ09OVEVYVF9QT09MX0ZVTExfUkVRVUVTVFNfU1dBUF9UT19IT1NUEANiBnByb3RvMw", [file_dotcore_catalog_v1_nix, file_dotcore_catalog_v1_oci, file_dotcore_catalog_v1_parameter, file_dotcore_catalog_v1_selector, file_dotcore_catalog_v1_storage, file_dotcore_engine_v1_engine]);
 
 /**
  * An immutable artifact-manager catalog declaration for reusable engine
@@ -133,46 +133,11 @@ export const EngineArtifactSchema: GenMessage<EngineArtifact> = /*@__PURE__*/
   messageDesc(file_dotcore_catalog_v1_engine_release, 1);
 
 /**
- * Selects one immutable artifact from a reusable immutable engine release.
- *
- * @generated from message dotcore.catalog.v1.EngineArtifactReference
- */
-export type EngineArtifactReference = Message<"dotcore.catalog.v1.EngineArtifactReference"> & {
-  /**
-   * Identifier of the referenced engine release.
-   *
-   * @generated from field: string engine_release_id = 1;
-   */
-  engineReleaseId: string;
-
-  /**
-   * Identifier of the referenced engine artifact.
-   *
-   * @generated from field: string engine_artifact_id = 2;
-   */
-  engineArtifactId: string;
-};
-
-/**
- * Describes the message dotcore.catalog.v1.EngineArtifactReference.
- * Use `create(EngineArtifactReferenceSchema)` to create a new message.
- */
-export const EngineArtifactReferenceSchema: GenMessage<EngineArtifactReference> = /*@__PURE__*/
-  messageDesc(file_dotcore_catalog_v1_engine_release, 2);
-
-/**
- * Identifies the complete typed engine parameter schema for one release.
+ * The complete typed engine parameter schema of one release.
  *
  * @generated from message dotcore.catalog.v1.EngineParameterSchema
  */
 export type EngineParameterSchema = Message<"dotcore.catalog.v1.EngineParameterSchema"> & {
-  /**
-   * Stable schema identity retained with resolved deployments.
-   *
-   * @generated from field: string schema_id = 1;
-   */
-  schemaId: string;
-
   /**
    * Supported typed engine parameters, in display order.
    *
@@ -193,6 +158,13 @@ export type EngineParameterSchema = Message<"dotcore.catalog.v1.EngineParameterS
    * @generated from field: dotcore.catalog.v1.ContextBehavior context_behavior = 4;
    */
   contextBehavior?: ContextBehavior;
+
+  /**
+   * Memory parameters the engine sets itself when it sizes its own memory, so those launches leave them unset.
+   *
+   * @generated from field: repeated string engine_sized_parameter_ids = 5;
+   */
+  engineSizedParameterIds: string[];
 };
 
 /**
@@ -200,7 +172,7 @@ export type EngineParameterSchema = Message<"dotcore.catalog.v1.EngineParameterS
  * Use `create(EngineParameterSchemaSchema)` to create a new message.
  */
 export const EngineParameterSchemaSchema: GenMessage<EngineParameterSchema> = /*@__PURE__*/
-  messageDesc(file_dotcore_catalog_v1_engine_release, 3);
+  messageDesc(file_dotcore_catalog_v1_engine_release, 2);
 
 /**
  * How an engine release uses total context, as closed answers rather than engine rules. The
@@ -238,7 +210,7 @@ export type ContextBehavior = Message<"dotcore.catalog.v1.ContextBehavior"> & {
  * Use `create(ContextBehaviorSchema)` to create a new message.
  */
 export const ContextBehaviorSchema: GenMessage<ContextBehavior> = /*@__PURE__*/
-  messageDesc(file_dotcore_catalog_v1_engine_release, 4);
+  messageDesc(file_dotcore_catalog_v1_engine_release, 3);
 
 /**
  * A context pool that every active request draws from as it grows, so the derived total holds
@@ -274,7 +246,7 @@ export type SharedContextPool = Message<"dotcore.catalog.v1.SharedContextPool"> 
  * Use `create(SharedContextPoolSchema)` to create a new message.
  */
 export const SharedContextPoolSchema: GenMessage<SharedContextPool> = /*@__PURE__*/
-  messageDesc(file_dotcore_catalog_v1_engine_release, 5);
+  messageDesc(file_dotcore_catalog_v1_engine_release, 4);
 
 /**
  * A host memory cache an operator may set, and how it changes what a full pool does.
@@ -302,7 +274,7 @@ export type ContextHostCache = Message<"dotcore.catalog.v1.ContextHostCache"> & 
  * Use `create(ContextHostCacheSchema)` to create a new message.
  */
 export const ContextHostCacheSchema: GenMessage<ContextHostCache> = /*@__PURE__*/
-  messageDesc(file_dotcore_catalog_v1_engine_release, 6);
+  messageDesc(file_dotcore_catalog_v1_engine_release, 5);
 
 /**
  * A pool split into one fixed share of context per request for each parallel request, so the total
@@ -318,7 +290,7 @@ export type RequestShareContextPool = Message<"dotcore.catalog.v1.RequestShareCo
  * Use `create(RequestShareContextPoolSchema)` to create a new message.
  */
 export const RequestShareContextPoolSchema: GenMessage<RequestShareContextPool> = /*@__PURE__*/
-  messageDesc(file_dotcore_catalog_v1_engine_release, 7);
+  messageDesc(file_dotcore_catalog_v1_engine_release, 6);
 
 /**
  * What a shared pool does with total context above the derived total.

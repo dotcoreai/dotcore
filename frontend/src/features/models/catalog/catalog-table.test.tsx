@@ -38,10 +38,10 @@ function siteRead(): ListModelProfileCompatibilityResponse {
 
 function renderCatalog(initialEntry = "/models/catalog") {
   const user = setupUser();
-  const { engineReleases, hardwareClasses, models } = syntheticCatalog();
+  const { engines, hardwareClasses, models } = syntheticCatalog();
   const rendered = renderModelsSection({
     compatibility: vi.fn(() => Promise.resolve(siteRead())),
-    engineReleases,
+    engineReleases: [...engines.releases],
     estimate: vi.fn(),
     hardwareClasses,
     initialEntry,
@@ -124,10 +124,10 @@ describe("ModelCatalogPage table", () => {
       finish = () => resolve(siteRead());
     });
     const user = setupUser();
-    const { engineReleases, hardwareClasses, models } = syntheticCatalog();
+    const { engines, hardwareClasses, models } = syntheticCatalog();
     const { client } = renderModelsSection({
       compatibility: vi.fn(() => read),
-      engineReleases,
+      engineReleases: [...engines.releases],
       estimate: vi.fn(),
       hardwareClasses,
       initialEntry: "/models/catalog",

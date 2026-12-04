@@ -69,6 +69,11 @@ fn upstream_model_template_contract_has_no_named_service_variants() {
                 "ListEngineReleasesResponse",
             ),
             (
+                "ListEngineLines",
+                "ListEngineLinesRequest",
+                "ListEngineLinesResponse",
+            ),
+            (
                 "ListApplications",
                 "ListApplicationsRequest",
                 "ListApplicationsResponse",
@@ -206,6 +211,12 @@ fn source_specific_deployment_contract_keeps_resolved_local_snapshot_and_upstrea
                 "node_resolved_launch_identities",
                 9,
                 ".dotcore.deployment.v1.NodeResolvedLaunchIdentity",
+            ),
+            ("started_context", 10, ".dotcore.model.v1.StartedContext"),
+            (
+                "started_context_advisory",
+                11,
+                ".dotcore.model.v1.StartedContextAdvisory",
             ),
         ]
     );

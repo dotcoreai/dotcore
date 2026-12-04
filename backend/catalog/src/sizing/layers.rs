@@ -2,9 +2,11 @@
 //! class and binding.
 //!
 //! A configuration declares its sizing equations and shared constants once, and each hardware
-//! support entry sets the constants that vary by hardware class and by binding. Merging yields one
-//! flat sizing for every supported class and binding, and reports every constant set in the wrong
-//! layer, declared twice, undeclared or missing, so each constant has exactly one home.
+//! support entry sets the constants that vary by hardware class and by binding. A class or binding
+//! is sized exactly when a sizing evidence mark covers it: the class's own mark covers all its
+//! bindings, and a binding's mark covers that binding. Merging yields one flat sizing for every
+//! covered class and binding, and reports every constant set in the wrong layer, declared twice,
+//! undeclared, missing, or set where no mark covers it, so each constant has exactly one home.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -26,7 +28,7 @@ pub(crate) struct CatalogSizingSource {
 }
 
 impl CatalogSizingSource {
-    /// Merges the layers into one flat sizing per supported hardware class and binding, skipping
+    /// Merges the layers into one flat sizing per marked hardware class and binding, skipping
     /// classes `known_class` rejects. Returns every merged sizing and every layering problem.
     pub(crate) fn flatten(
         &self,
@@ -37,9 +39,9 @@ impl CatalogSizingSource {
         let mut errors = Vec::new();
         let Some(declaration) = &self.declaration else {
             for (hardware_class_id, support) in &self.support {
-                if !support.parameters.is_empty() || !support.binding_sizing.is_empty() {
+                if support.sets_sizing() {
                     errors.push(anyhow::anyhow!(
-                        "{} sets sizing constants, but the configuration declares no sizing",
+                        "{} sets sizing, but the configuration declares no sizing",
                         self.class_context(hardware_class_id)
                     ));
                 }
@@ -60,9 +62,42 @@ impl CatalogSizingSource {
             }
             let context = self.class_context(hardware_class_id);
             let class_errors = errors.len();
-            declaration.check_class_constants(&context, &support.parameters, &mut errors);
             let binding_sizing = support.binding_sizing_by_id(&context, binding_ids, &mut errors);
-            for binding_id in binding_ids {
+            // Each covered binding with its mark: its own, else its class's.
+            let covered = binding_ids
+                .iter()
+                .filter_map(|binding_id| {
+                    binding_sizing
+                        .get(binding_id)
+                        .and_then(|binding| binding.evidence.as_ref())
+                        .or(support.evidence.as_ref())
+                        .map(|evidence| (*binding_id, evidence))
+                })
+                .collect::<Vec<_>>();
+            if covered.is_empty() {
+                // Sizing of an unknown binding is already reported as such.
+                if support.evidence.is_some()
+                    || !support.parameters.is_empty()
+                    || !binding_sizing.is_empty()
+                {
+                    errors.push(anyhow::anyhow!(
+                        "{context} sets sizing constants that no evidence mark covers"
+                    ));
+                }
+                continue;
+            }
+            for binding_id in binding_sizing.keys() {
+                if !covered
+                    .iter()
+                    .any(|(covered_id, _)| covered_id == binding_id)
+                {
+                    errors.push(anyhow::anyhow!(
+                        "{context} binding {binding_id:?} sets sizing constants that no evidence mark covers"
+                    ));
+                }
+            }
+            declaration.check_class_constants(&context, &support.parameters, &mut errors);
+            for (binding_id, evidence) in covered {
                 let Some(binding) = binding_sizing.get(binding_id) else {
                     errors.push(anyhow::anyhow!(
                         "{context} has no sizing for binding {binding_id:?}"
@@ -78,13 +113,38 @@ impl CatalogSizingSource {
                 if errors.len() == binding_errors && errors.len() == class_errors {
                     flattened.push(FlatSizing {
                         hardware_class_id: hardware_class_id.clone(),
-                        binding_id: (*binding_id).to_owned(),
-                        source: declaration.merged(&support.parameters, &binding.parameters),
+                        binding_id: binding_id.to_owned(),
+                        source: declaration.merged(
+                            evidence,
+                            &support.parameters,
+                            &binding.parameters,
+                        ),
                     });
                 }
             }
         }
         (flattened, errors)
+    }
+
+    /// Every evidence mark of the configuration's support entries, each with the class or binding
+    /// it marks, in entry order.
+    pub(crate) fn marks(&self) -> Vec<(String, &SizingEvidence)> {
+        let mut marks = Vec::new();
+        for (hardware_class_id, support) in &self.support {
+            let context = self.class_context(hardware_class_id);
+            if let Some(evidence) = &support.evidence {
+                marks.push((context.clone(), evidence));
+            }
+            for binding in &support.binding_sizing {
+                if let Some(evidence) = &binding.evidence {
+                    marks.push((
+                        format!("{context} binding {:?}", binding.binding_id),
+                        evidence,
+                    ));
+                }
+            }
+        }
+        marks
     }
 
     fn class_context(&self, hardware_class_id: &str) -> String {
@@ -197,6 +257,7 @@ impl ConfigurationSizingSource {
 
     fn merged(
         &self,
+        evidence: &SizingEvidence,
         class_values: &BTreeMap<String, u64>,
         binding_values: &BTreeMap<String, u64>,
     ) -> SizingSource {
@@ -204,6 +265,7 @@ impl ConfigurationSizingSource {
         parameters.extend(class_values.clone());
         parameters.extend(binding_values.clone());
         SizingSource {
+            evidence: evidence.clone(),
             parameters,
             binding_parameters: self.binding_parameters.iter().cloned().collect(),
             derived_parameters: self.derived_parameters.clone(),
@@ -212,11 +274,13 @@ impl ConfigurationSizingSource {
     }
 }
 
-/// The sizing constants one hardware support entry sets: its class constants and, per binding,
-/// its binding constants.
+/// The sizing one hardware support entry sets: the class's evidence mark and constants and, per
+/// binding, the binding's mark and constants.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct SupportSizingSource {
+    #[serde(default)]
+    evidence: Option<SizingEvidence>,
     #[serde(default)]
     parameters: BTreeMap<String, u64>,
     #[serde(default)]
@@ -224,6 +288,11 @@ pub(crate) struct SupportSizingSource {
 }
 
 impl SupportSizingSource {
+    /// Whether the entry sets any sizing: a mark, class constants or binding sizing.
+    fn sets_sizing(&self) -> bool {
+        self.evidence.is_some() || !self.parameters.is_empty() || !self.binding_sizing.is_empty()
+    }
+
     /// Indexes the entry's binding sizing by binding, reporting unknown and repeated bindings.
     fn binding_sizing_by_id<'a>(
         &'a self,
@@ -248,20 +317,63 @@ impl SupportSizingSource {
     }
 }
 
-/// The binding constants one hardware support entry sets for one binding.
+/// The evidence mark and binding constants one hardware support entry sets for one binding.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct BindingSizingSource {
     binding_id: String,
     #[serde(default)]
+    evidence: Option<SizingEvidence>,
+    #[serde(default)]
     parameters: BTreeMap<String, u64>,
+}
+
+/// A sizing evidence mark: how well a class's or binding's sizing is established, and the engine
+/// release it was established on, when known. Dotcore derives the sizing status from the level and
+/// the release; the reference points sizing work at the measurements behind the mark.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SizingEvidence {
+    pub(crate) level: SizingLevel,
+    #[serde(default)]
+    pub(crate) engine_release_id: Option<String>,
+    #[expect(
+        dead_code,
+        reason = "only people doing sizing work read the reference, in the catalog source"
+    )]
+    #[serde(default)]
+    reference: Option<String>,
+}
+
+impl SizingEvidence {
+    #[cfg(test)]
+    pub(crate) fn new(level: SizingLevel, engine_release_id: Option<&str>) -> Self {
+        Self {
+            level,
+            engine_release_id: engine_release_id.map(str::to_owned),
+            reference: None,
+        }
+    }
+}
+
+/// How well a sizing is established, from the least to the most: rough (copied, derived or
+/// unclear), fitted (measured on its hardware class) or validated (checked on its engine release).
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum SizingLevel {
+    Rough,
+    Fitted,
+    Validated,
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use super::{CatalogSizingSource, ConfigurationSizingSource, SupportSizingSource};
+    use super::{
+        CatalogSizingSource, ConfigurationSizingSource, SizingEvidence, SizingLevel,
+        SupportSizingSource,
+    };
 
     #[test]
     fn layers_merge_into_one_flat_sizing_per_class_and_binding() {
@@ -439,7 +551,129 @@ mod tests {
         assert_eq!(
             messages(&errors),
             [
-                "model \"fixture-model\" configuration \"local\" hardware class \"nvidia\" sets sizing constants, but the configuration declares no sizing"
+                "model \"fixture-model\" configuration \"local\" hardware class \"nvidia\" sets sizing, but the configuration declares no sizing"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_class_or_binding_is_sized_only_where_an_evidence_mark_covers_it_and_a_binding_mark_wins() {
+        let source = sizing_source(
+            declaration(&["offset"], &["base"], &[]),
+            vec![
+                (
+                    "class-marked",
+                    support(
+                        &[("offset", 1)],
+                        &[("a", &[("base", 10)]), ("b", &[("base", 20)])],
+                    ),
+                ),
+                (
+                    "binding-marked",
+                    marked_bindings(&[("offset", 2)], &[("a", &[("base", 30)])], &["a"]),
+                ),
+                ("not-sized", marked_bindings(&[], &[], &[])),
+                ("both-marked", {
+                    let mut support = support(
+                        &[("offset", 3)],
+                        &[("a", &[("base", 40)]), ("b", &[("base", 50)])],
+                    );
+                    support.binding_sizing[0].evidence =
+                        Some(SizingEvidence::new(SizingLevel::Validated, Some("release")));
+                    support
+                }),
+            ],
+        );
+
+        let (flattened, errors) = source.flatten(&["a", "b"], |_| true);
+
+        assert!(errors.is_empty(), "{errors:?}");
+        let marks = flattened
+            .iter()
+            .map(|flat| {
+                (
+                    flat.hardware_class_id.as_str(),
+                    flat.binding_id.as_str(),
+                    flat.source.evidence.level,
+                    flat.source.evidence.engine_release_id.as_deref(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            marks,
+            [
+                ("class-marked", "a", SizingLevel::Fitted, None),
+                ("class-marked", "b", SizingLevel::Fitted, None),
+                ("binding-marked", "a", SizingLevel::Rough, None),
+                ("both-marked", "a", SizingLevel::Validated, Some("release")),
+                ("both-marked", "b", SizingLevel::Fitted, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn sizing_no_mark_covers_is_rejected() {
+        let cases: [(&str, SupportSizingSource, &str); 4] = [
+            (
+                "class constants without a mark",
+                marked_bindings(&[("offset", 1)], &[], &[]),
+                "hardware class \"nvidia\" sets sizing constants that no evidence mark covers",
+            ),
+            (
+                "binding constants without a mark",
+                marked_bindings(&[], &[("a", &[("base", 1)])], &[]),
+                "hardware class \"nvidia\" sets sizing constants that no evidence mark covers",
+            ),
+            (
+                "an unmarked binding beside a marked one",
+                marked_bindings(
+                    &[("offset", 1)],
+                    &[("a", &[("base", 1)]), ("b", &[("base", 2)])],
+                    &["a"],
+                ),
+                "hardware class \"nvidia\" binding \"b\" sets sizing constants that no evidence mark covers",
+            ),
+            (
+                "only an unknown binding, reported once as unknown",
+                marked_bindings(&[], &[("unknown", &[("base", 1)])], &[]),
+                "hardware class \"nvidia\" sizes unknown binding \"unknown\"",
+            ),
+        ];
+        for (label, support, expected) in cases {
+            let source = sizing_source(
+                declaration(&["offset"], &["base"], &[]),
+                vec![("nvidia", support)],
+            );
+
+            let (_, errors) = source.flatten(&["a", "b"], |_| true);
+
+            assert_eq!(
+                messages(&errors),
+                vec![format!(
+                    "model \"fixture-model\" configuration \"local\" {expected}"
+                )],
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_marked_binding_needs_its_class_constants() {
+        let source = sizing_source(
+            declaration(&["offset"], &["base"], &[]),
+            vec![(
+                "nvidia",
+                marked_bindings(&[], &[("a", &[("base", 1)])], &["a"]),
+            )],
+        );
+
+        let (flattened, errors) = source.flatten(&["a"], |_| true);
+
+        assert!(flattened.is_empty());
+        assert_eq!(
+            messages(&errors),
+            [
+                "model \"fixture-model\" configuration \"local\" hardware class \"nvidia\" does not set class sizing constant \"offset\""
             ]
         );
     }
@@ -475,11 +709,13 @@ mod tests {
         .expect("sizing declaration")
     }
 
+    /// A support entry whose class mark covers every binding.
     fn support(
         class_values: &[(&str, u64)],
         bindings: &[(&str, &[(&str, u64)])],
     ) -> SupportSizingSource {
         serde_json::from_value(serde_json::json!({
+            "evidence": { "level": "FITTED" },
             "parameters": parameters(class_values),
             "bindingSizing": bindings
                 .iter()
@@ -487,6 +723,31 @@ mod tests {
                     "bindingId": binding_id,
                     "parameters": parameters(values),
                 }))
+                .collect::<Vec<_>>(),
+        }))
+        .expect("support sizing")
+    }
+
+    /// A support entry with no class mark, whose bindings in `marked` carry their own mark.
+    fn marked_bindings(
+        class_values: &[(&str, u64)],
+        bindings: &[(&str, &[(&str, u64)])],
+        marked: &[&str],
+    ) -> SupportSizingSource {
+        serde_json::from_value(serde_json::json!({
+            "parameters": parameters(class_values),
+            "bindingSizing": bindings
+                .iter()
+                .map(|(binding_id, values)| {
+                    let mut binding = serde_json::json!({
+                        "bindingId": binding_id,
+                        "parameters": parameters(values),
+                    });
+                    if marked.contains(binding_id) {
+                        binding["evidence"] = serde_json::json!({ "level": "ROUGH" });
+                    }
+                    binding
+                })
                 .collect::<Vec<_>>(),
         }))
         .expect("support sizing")

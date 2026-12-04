@@ -88,6 +88,28 @@ message ModelDeployment {
   // Local-development launch identity the placement's SiteNode resolved for the engine selection
   // (key `engine`).
   repeated dotcore.deployment.v1.NodeResolvedLaunchIdentity node_resolved_launch_identities = 9;
+
+  // Context the engine started with, reported or filled; absent before then or when it reports none.
+  StartedContext started_context = 10;
+
+  // Set when a by-context engine started with less total context than resolved; advisory only.
+  StartedContextAdvisory started_context_advisory = 11;
+}
+
+// Context an engine holds once it started, each value either reported by the engine or filled from
+// the other by the engine release's context behavior.
+message StartedContext {
+  // Context pool the engine holds for its parallel requests.
+  optional uint64 total_context_tokens = 1;
+
+  // Largest context one request can use.
+  optional uint64 context_tokens_per_request = 2;
+}
+
+// A by-context deployment whose engine started with less total context than its resolution.
+message StartedContextAdvisory {
+  // Total context the deployment resolved, above the started one.
+  uint64 resolved_total_context_tokens = 1;
 }
 
 // Immutable deployment intent. It does not identify controller-selected placement.
@@ -153,11 +175,11 @@ message ResolvedLocalModelDeploymentSnapshot {
   // Fixed configuration-derived inference request kinds.
   repeated dotcore.catalog.v1.InferenceRequestKind request_kinds = 22;
 
+  // Largest context one request can use with the model's weights, or the configuration's lower one.
+  uint64 maximum_context_tokens = 26;
+
   // Complete exact resolved typed engine parameter values.
   dotcore.catalog.v1.ParameterValues engine_parameter_values = 13;
-
-  // Engine parameter schema identity used for resolution.
-  string engine_parameter_schema_id = 14;
 
   // Exact accepted engine parameter schema retained for offline interpretation.
   dotcore.catalog.v1.EngineParameterSchema engine_parameter_schema = 15;
@@ -180,7 +202,10 @@ message ResolvedLocalModelDeploymentSnapshot {
   // Capabilities of the exact selected execution target.
   ResolvedSelectedTarget selected_target = 19;
 
-  // Engine-neutral catalog sizing result, present when the binding has sizing on the hardware class.
+  // How the deployment's memory is sized; always set.
+  DeploymentMemoryMode memory_mode = 25;
+
+  // Engine-neutral memory estimate and claim, present when the deployment has an estimate or holds its claim while running.
   ResolvedSizing sizing = 20;
 }
 
@@ -211,9 +236,27 @@ message ResolvedSelectedTarget {
   optional uint64 accelerator_memory_pool_total_bytes = 2;
 }
 
-// Retains the catalog sizing evaluated at resolution, without the private sizing declaration.
+// How a local deployment's memory is sized: from its context values, or by the engine itself.
+message DeploymentMemoryMode {
+  oneof mode {
+    // The context values size the engine; catalog sizing estimates its memory where it applies.
+    ByContextMemoryMode by_context = 1;
+
+    // The engine sizes itself to the target's whole memory pool, with no size passed.
+    FullGpuMemoryMode full_gpu = 2;
+  }
+}
+
+// Sizes a deployment from its context per request, parallel requests and optional total context.
+message ByContextMemoryMode {}
+
+// Leaves sizing to the engine, with context per request optional; Dotcore claims the target's
+// whole memory pool for it.
+message FullGpuMemoryMode {}
+
+// Retains the memory estimate resolved for the deployment, without the private sizing declaration.
 message ResolvedSizing {
-  // Estimated total accelerator memory footprint, absent when no estimate applies.
+  // The deployment's accelerator memory estimate, from sizing or the whole-pool claim; absent when none applies.
   optional uint64 accelerator_memory_bytes = 1;
 
   // Engine parameter ids whose values were derived rather than supplied, in id order.
@@ -221,6 +264,15 @@ message ResolvedSizing {
 
   // Estimated host memory footprint, absent when no estimate applies.
   optional uint64 host_memory_bytes = 3;
+
+  // Whether the estimate counts for the deployment's whole life rather than only until it is ready and measured.
+  bool claim_while_running = 4;
+
+  // Memory the engine is told to leave free in its pool, absent when it is told none.
+  optional uint64 engine_margin_bytes = 5;
+
+  // Whether the accelerator estimate is the whole-pool claim rather than an estimate from sizing.
+  bool whole_pool_claim = 6;
 }
 
 // Retains the exact engine release and artifact selected through a model-local

@@ -9,13 +9,13 @@ import type { Model } from "@/gen/dotcore/catalog/v1/model_pb";
 
 import { CatalogModelInspector } from "./catalog-model-inspector";
 
-const { engineReleases, hardwareClasses, models } = syntheticCatalog();
+const { engines, hardwareClasses, models } = syntheticCatalog();
 const [alpha, bare] = models;
 
 function renderInspector(model: Model) {
   const [row] = projectModelRows({
     deployments: [],
-    engineReleases,
+    engines,
     hardwareClasses,
     estimates: new Map(),
     models: [model],

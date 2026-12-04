@@ -19,7 +19,6 @@ const uint = (parameterId: string, displayName: string, visibility: ParameterVis
 
 const snapshot = create(ResolvedLocalModelDeploymentSnapshotSchema, {
   engineParameterSchema: {
-    schemaId: "schema",
     parameters: [
       uint("slots", "Slots", ParameterVisibility.BASIC),
       uint("cap", "Expert cap", ParameterVisibility.ADVANCED),

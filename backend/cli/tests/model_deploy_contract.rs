@@ -368,7 +368,6 @@ fn deploy_with_yes_starts_the_model_on_a_simulated_site() {
   engine     fixture-engine
 
 Parameters
-  Total context        16384 tokens
   Context per request  8192 tokens
   Parallel requests    2 requests
 ",

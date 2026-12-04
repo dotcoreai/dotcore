@@ -39,6 +39,7 @@ import {
   ExecutionTargetWorkloadKind,
   NodeObservationState,
 } from "@/gen/dotcore/site/v1/service_pb";
+import { singleReleaseLines } from "@/test/engine-catalog";
 import { readFieldHelpFacts } from "@/test/field-help";
 import { fieldError } from "@/test/field-message";
 import { setupUser } from "@/test/user";
@@ -607,7 +608,7 @@ describe("ModelDeployDialog Advanced step", () => {
     const onSubmit = vi.fn();
     const model = modelWithStrata();
     renderDialog({
-      engineReleases: [...runtimeSchemaReleases, strataRelease],
+      engines: singleReleaseLines([...runtimeSchemaReleases, strataRelease]),
       initialProfileId: "strata",
       model,
       onEstimate: async (values) => ({
@@ -711,7 +712,7 @@ describe("ModelDeployDialog Advanced step", () => {
     const model = modelWithStrata({ excludedEngineParameterIds: ["expert-host-memory-mib"] });
     renderDialog({
       deployments: [],
-      engineReleases: [...runtimeSchemaReleases, strataRelease],
+      engines: singleReleaseLines([...runtimeSchemaReleases, strataRelease]),
       initialProfileId: "strata",
       model,
       onPreviewMemory,
@@ -1317,7 +1318,7 @@ function dialog(props: Partial<ComponentProps<typeof ModelDeployDialog>> = {}) {
   return (
     <ExecutionTargetsWatch watch={executionTargetsWatch(listTargets)}>
       <ModelDeployDialog
-        engineReleases={runtimeSchemaReleases}
+        engines={singleReleaseLines(runtimeSchemaReleases)}
         hardwareClasses={[]}
         listConfiguredExecutionTargets={listTargets}
         model={runtimeSchemaModel}
@@ -1574,7 +1575,7 @@ function renderStrataDialog(
 ) {
   const model = modelWithStrata(configuration, profile);
   return renderDialog({
-    engineReleases: [...runtimeSchemaReleases, strataRelease],
+    engines: singleReleaseLines([...runtimeSchemaReleases, strataRelease]),
     initialProfileId: "strata",
     model,
     onSubmit,

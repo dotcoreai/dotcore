@@ -17,9 +17,10 @@ use dotcore_proto::dotcore::{
         v1::{EngineKind, ResolvedEngineModelState, resolved_engine_model_state},
     },
     model::v1::{
-        LocalModelDeploymentConfiguration, ModelDeploymentSnapshot, PortableModelArtifactBinding,
-        PortableModelLaunchArgumentToken, PortableModelLaunchPlan, ResolvedEngineArtifact,
-        ResolvedHardwareSupport, ResolvedLocalModelDeploymentSnapshot, model_deployment_snapshot,
+        ByContextMemoryMode, DeploymentMemoryMode, LocalModelDeploymentConfiguration,
+        ModelDeploymentSnapshot, PortableModelArtifactBinding, PortableModelLaunchArgumentToken,
+        PortableModelLaunchPlan, ResolvedEngineArtifact, ResolvedHardwareSupport,
+        ResolvedLocalModelDeploymentSnapshot, deployment_memory_mode, model_deployment_snapshot,
         portable_model_artifact_binding, portable_model_launch_argument_token,
     },
 };
@@ -132,9 +133,7 @@ pub fn local_model_snapshot(model_id: &str) -> ModelDeploymentSnapshot {
                     ("parallel-requests", 4),
                     ("context-per-request", 32_768),
                 ])),
-                engine_parameter_schema_id: "fixture-context-v1".to_owned(),
                 engine_parameter_schema: Some(EngineParameterSchema {
-                    schema_id: "fixture-context-v1".to_owned(),
                     parameters: vec![
                         unsigned_parameter(
                             "total-context",
@@ -158,8 +157,10 @@ pub fn local_model_snapshot(model_id: &str) -> ModelDeploymentSnapshot {
                             65_536,
                             "MiB",
                         ),
-                    ],parameter_groups: Vec::new(),
+                    ],
+                    parameter_groups: Vec::new(),
                     context_behavior: Some(shared_context_behavior()),
+                    engine_sized_parameter_ids: Vec::new(),
                 }),
                 profile_engine_parameter_defaults: None,
                 profile_engine_parameter_visibility_overrides: Vec::new(),
@@ -170,6 +171,7 @@ pub fn local_model_snapshot(model_id: &str) -> ModelDeploymentSnapshot {
                         dotcore_proto::dotcore::observation::v1::AcceleratorMemoryArchitecture::Dedicated as i32,
                     accelerator_memory_pool_total_bytes: Some(34_190_917_632),
                 }),
+                memory_mode: Some(by_context_memory_mode()),
                 sizing: None,
                 desired_launch_plan: Some(PortableModelLaunchPlan {
                     arguments: vec![
@@ -202,6 +204,7 @@ pub fn local_model_snapshot(model_id: &str) -> ModelDeploymentSnapshot {
                     artifact_bindings: vec![binding],
                 }),
                 request_kinds: vec![InferenceRequestKind::Chat as i32],
+                maximum_context_tokens: 32_768,
             },
         )),
     }
@@ -218,6 +221,16 @@ pub fn local_model_configuration() -> LocalModelDeploymentConfiguration {
         ])),
         custom_argument_tokens: Vec::new(),
         option_overrides: Vec::new(),
+        memory_mode: None,
+    }
+}
+
+/// The by-context memory mode, in which the context values size the engine.
+pub fn by_context_memory_mode() -> DeploymentMemoryMode {
+    DeploymentMemoryMode {
+        mode: Some(deployment_memory_mode::Mode::ByContext(
+            ByContextMemoryMode {},
+        )),
     }
 }
 

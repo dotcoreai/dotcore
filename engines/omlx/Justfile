@@ -2,12 +2,12 @@
 help:
     @just --list
 
-# Build the repository flake's engine package, then check its version and the launcher's generated settings.
-smoke:
+# Build release <key>'s package from the repository flake, then check its version and the launcher's generated settings.
+smoke key:
     #!/usr/bin/env sh
     set -eu
     root=$(cd ../.. && pwd)
-    out=$(cd "$root" && nix build --no-link --print-out-paths .#engines.omlx.native)
+    out=$(cd "$root" && nix build --no-link --print-out-paths .#engines.omlx-{{key}}.native)
     echo "omlx package: $out"
     "$out/bin/omlx" --version
 

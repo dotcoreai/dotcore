@@ -1869,6 +1869,7 @@ mod tests {
             request_kinds: std::collections::BTreeSet::from([
                 dotcore_proto::dotcore::catalog::v1::InferenceRequestKind::Chat,
             ]),
+            started_context: None,
         }
     }
 }

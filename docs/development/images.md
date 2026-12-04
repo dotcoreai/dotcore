@@ -2,7 +2,7 @@
 
 Every Docker image the catalog uses is built by Nix. Each one has a folder under `apps/` or `engines/` with a `docker-image.nix` and a `Justfile`. The folder's README says what to know when using it, and its `AGENTS.md` how to update and test the image. The `add-app` skill in `.agents/skills/` says how to add one.
 
-Each image is a `just` module, such as `apps::open-webui`; `just --list apps` and `just --list engines` show their names, and `just --list <module>` an image's recipes. The common ones, written for an `<image>` module:
+Each image is a `just` module, such as `apps::open-webui`; `just --list apps` and `just --list engines` show their names, and `just --list <module>` an image's recipes. An engine with releases, such as `engines::vllm`, has one module whose recipes take the release key: `just engines::vllm::image-load v0-34-0`. The common ones, written for an `<image>` module:
 
 - `just <image>::image-load` loads the image into Docker.
 - `just <image>::image-info` shows what it is pinned to.
@@ -11,7 +11,7 @@ Each image is a `just` module, such as `apps::open-webui`; `just --list apps` an
 
 ## Upstream images
 
-An upstream image is pinned in `docker-image.lock.json`, per platform. Change it only with `image-lock`, never by hand.
+An upstream image is pinned in `docker-image.lock.json`, per platform, in the image's folder or, for an engine, in the release's folder under `releases/`. Change it only with `image-lock`, never by hand.
 
 ## Dockerfile images
 

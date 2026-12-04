@@ -21,9 +21,9 @@ use evaluation::device_share;
 pub(crate) use evaluation::host_reserve_bytes;
 pub(crate) use evaluation::{
     Estimate, EstimatePart, LargestTotalContext, MemoryParameterRange, Policy, PoolPreview,
-    StartingContext, StartingContextRequest, StartingTotalContext, below_device_minimum,
-    combined_minimums, demand, fit, largest_fitting_value, largest_total_context, preview,
-    starting_context, steps_within,
+    StartingContext, StartingContextRequest, StartingTotalContext, WholePoolClaim,
+    below_device_minimum, combined_minimums, demand, fit, largest_fitting_value,
+    largest_total_context, preview, starting_context, steps_within, whole_pool_claim,
 };
 pub(crate) use node::NodeCapacity;
 
@@ -124,13 +124,23 @@ impl Pool {
         Some(self.total_bytes?.saturating_sub(self.drawn_bytes(0)?))
     }
 
+    /// Bytes neither in use nor claimed by a claim of known size, absent when the total or the
+    /// measured use is unknown.
+    fn free_bytes_beside_unknown_claims(&self) -> Option<u64> {
+        let drawn = self
+            .occupancy
+            .measured_bytes?
+            .saturating_add(self.occupancy.known_claimed_bytes);
+        Some(self.total_bytes?.saturating_sub(drawn))
+    }
+
     /// Bytes in use and claimed, with `demand_bytes` added: the use a view draws. Absent when the
     /// measured use or a claim is unknown.
     fn drawn_bytes(&self, demand_bytes: u64) -> Option<u64> {
         Some(
             self.occupancy
                 .measured_bytes?
-                .saturating_add(self.occupancy.claimed_bytes?)
+                .saturating_add(self.occupancy.claimed_bytes()?)
                 .saturating_add(demand_bytes),
         )
     }
@@ -238,9 +248,12 @@ pub(crate) struct Occupancy {
     pub(crate) measured_bytes: Option<u64>,
 
     /// Bytes starting workloads, and ready ones claimed while running, are expected to take beyond
-    /// what is measured of them: their claims. Absent when a claiming workload that may use the
-    /// pool has an unknown claim there. Advisory, never a reservation.
-    pub(crate) claimed_bytes: Option<u64>,
+    /// what is measured of them: their claims, those of known size only. Advisory, never a
+    /// reservation.
+    pub(crate) known_claimed_bytes: u64,
+
+    /// Workloads that may use the pool with a claim there of unknown size, in workload order.
+    pub(crate) unknown_claims: Vec<WorkloadKey>,
 
     /// What each workload holds of the measured and claimed bytes, in workload order; the rest of
     /// the measured use is other use.
@@ -248,6 +261,13 @@ pub(crate) struct Occupancy {
 }
 
 impl Occupancy {
+    /// Bytes every claim takes, absent when a claim's size is unknown.
+    pub(crate) fn claimed_bytes(&self) -> Option<u64> {
+        self.unknown_claims
+            .is_empty()
+            .then_some(self.known_claimed_bytes)
+    }
+
     /// Measured use no workload accounts for, absent when the measured use is unknown.
     pub(crate) fn other_bytes(&self) -> Option<u64> {
         let accounted = self
@@ -265,7 +285,8 @@ impl Default for Occupancy {
     fn default() -> Self {
         Self {
             measured_bytes: None,
-            claimed_bytes: Some(0),
+            known_claimed_bytes: 0,
+            unknown_claims: Vec::new(),
             workloads: Vec::new(),
         }
     }
@@ -316,7 +337,7 @@ pub(crate) struct Workload {
     pub(crate) phase: WorkloadPhase,
 
     /// Whether the workload is expected to hold memory in the pools it draws from, so a node view
-    /// lists it as unsized in such a pool where it holds nothing.
+    /// lists it as unmeasured in such a pool where it holds nothing.
     pub(crate) expects_use: bool,
 
     /// Memory architecture of the workload's target.
@@ -362,6 +383,17 @@ impl WorkloadKey {
             lane: WorkloadLane::Applications,
             id: id.into(),
         }
+    }
+}
+
+impl std::fmt::Display for WorkloadKey {
+    /// Names the workload as the deployment it runs, for operator messages.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let kind = match self.lane {
+            WorkloadLane::Inference => "model deployment",
+            WorkloadLane::Applications => "application deployment",
+        };
+        write!(formatter, "{kind} {:?}", self.id)
     }
 }
 
@@ -470,7 +502,8 @@ impl Workload {
     /// The host estimate counts on unified memory because, on macOS, what the node attributes there
     /// is the process's whole footprint, host memory included, and an engine that grows after ready
     /// fills its host estimate after ready too. Where attribution covers only accelerator memory,
-    /// such as a GB10, this counts host use twice; no engine that grows after ready runs there.
+    /// such as a GB10, this counts host use twice; whole-pool claims carry no host estimate, and no
+    /// engine path that grows after ready declares one there.
     fn running_estimate_in(&self, pool: &Pool) -> Option<u64> {
         match (self.memory_architecture, pool.kind) {
             (MemoryArchitecture::Dedicated, PoolKind::Device) => {
@@ -685,7 +718,7 @@ fn occupy(pools: &mut [Pool], workloads: &[Workload]) {
                 let (_, attributed) = workload.use_in(pool);
                 let measured = attributed.min(measured_left);
                 measured_left -= measured;
-                pool.occupancy.claimed_bytes = None;
+                pool.occupancy.unknown_claims.push(workload.key.clone());
                 segments.push((index, workload.segment(SegmentSource::Measured, measured)));
                 continue;
             };
@@ -695,10 +728,8 @@ fn occupy(pools: &mut [Pool], workloads: &[Workload]) {
                 .min(measured_left);
             measured_left -= measured;
             let bytes = (share.loading_bytes - measured).saturating_add(share.held_bytes);
-            pool.occupancy.claimed_bytes = pool
-                .occupancy
-                .claimed_bytes
-                .map(|claimed| claimed.saturating_add(bytes));
+            pool.occupancy.known_claimed_bytes =
+                pool.occupancy.known_claimed_bytes.saturating_add(bytes);
             segments.push((index, workload.segment(SegmentSource::Measured, measured)));
             segments.push((index, workload.segment(SegmentSource::Claimed, bytes)));
         }
@@ -720,13 +751,11 @@ fn occupy(pools: &mut [Pool], workloads: &[Workload]) {
             match workload.running_estimate_in(pool) {
                 Some(estimate) => {
                     let claimed = estimate.saturating_sub(bytes);
-                    pool.occupancy.claimed_bytes = pool
-                        .occupancy
-                        .claimed_bytes
-                        .map(|total| total.saturating_add(claimed));
+                    pool.occupancy.known_claimed_bytes =
+                        pool.occupancy.known_claimed_bytes.saturating_add(claimed);
                     segments.push((index, workload.segment(SegmentSource::Claimed, claimed)));
                 }
-                None => pool.occupancy.claimed_bytes = None,
+                None => pool.occupancy.unknown_claims.push(workload.key.clone()),
             }
         }
         segments.sort_by_key(|(index, _)| *index);

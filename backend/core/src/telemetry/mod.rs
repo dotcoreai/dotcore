@@ -191,6 +191,10 @@ mod tests {
                 model_option_parameter_value::Value as OptionValue,
                 parameter_value::Value as EngineValue,
             },
+            model::v1::{
+                DeploymentMemoryMode, FullGpuMemoryMode, StartedContext,
+                deployment_memory_mode::Mode,
+            },
             observation::v1::AcceleratorMemoryArchitecture,
             telemetry::v1::{
                 VllmStartupFacts, WorkloadRealizationKey, WorkloadResourceDevice,
@@ -364,6 +368,9 @@ mod tests {
                     "--api-key".to_owned(),
                     "<redacted>".to_owned(),
                 ],
+                memory_mode: Some(DeploymentMemoryMode {
+                    mode: Some(Mode::FullGpu(FullGpuMemoryMode {})),
+                }),
             }),
             node: Some(WorkloadResourceNode {
                 node_id: "gpu1".to_owned(),
@@ -386,6 +393,10 @@ mod tests {
                     nanos: 0,
                 }),
                 attributed_memory_bytes: 30_559_698_944,
+                started_context: Some(StartedContext {
+                    total_context_tokens: Some(172_480),
+                    context_tokens_per_request: Some(43_120),
+                }),
                 engine_facts: Some(EngineFacts::Vllm(VllmStartupFacts {
                     extractor_version: 1,
                     kv_cache_token_capacity: Some(172_480),

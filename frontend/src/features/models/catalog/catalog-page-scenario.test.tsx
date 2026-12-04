@@ -109,12 +109,12 @@ function renderCatalog(
     request,
   ) => Promise.resolve(siteRead(request)),
 ) {
-  const { engineReleases, hardwareClasses, models } = syntheticCatalog();
+  const { engines, hardwareClasses, models } = syntheticCatalog();
   const compatibility = vi.fn(read);
   return {
     ...renderModelsSection({
       compatibility,
-      engineReleases,
+      engineReleases: [...engines.releases],
       executionTargets: [
         modelTarget("gpu-box", "pool", "GPU", "gpu-box"),
         modelTarget("mac", "metal", "Metal", "mac"),

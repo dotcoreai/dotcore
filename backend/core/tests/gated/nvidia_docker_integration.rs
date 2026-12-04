@@ -1756,6 +1756,7 @@ fn strata_profile_defaults(
             } else {
                 Vec::new()
             },
+            memory_mode: None,
         },
     )
 }

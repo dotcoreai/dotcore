@@ -1,9 +1,10 @@
 //! Fits a catalog sizing equation's constants from workload resource records, and checks stored
 //! constants against them, for development sizing work.
 //!
-//! Only records of the requested model configuration, hardware class, artifact binding, and
-//! approved engine artifacts count; a record that names no hardware class never does, since its
-//! sizing is unknown. Each realization contributes one fit point (its startup record, else its
+//! Only records of the requested model configuration, hardware class and artifact binding count,
+//! on the engine release the configuration runs or one its engine line says holds memory the same
+//! way for it; a record of another release is named with the reason. A record that names no
+//! hardware class never counts, since its sizing is unknown. Each realization contributes one fit point (its startup record, else its
 //! first measurement); later peaks count only toward the margin and the observational warm-up
 //! growth. A fit solves the estimate's measured equation, never its allowance: jointly over every
 //! point, and per group of points sharing the option choices the equation branches on. It then
@@ -15,6 +16,12 @@
 //! series it read, which realizable series it left out, and how many records each holds. A record
 //! launched before its configuration declared an option is evaluated at the configuration's
 //! default for that option, and the report names it.
+//!
+//! Which records a fit admits follows each record's memory mode and its engine path, never whether
+//! the configuration is already sized. A record of an engine path that takes more memory after it
+//! is ready is left out, since its memory at ready is not what its context needs. Otherwise a
+//! by-context record counts at the total context it resolved, and a full GPU record at the total
+//! context its engine started with. A record left out is named in the report with the reason.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -26,7 +33,11 @@ use dotcore_catalog::{
     shared_parameters::TOTAL_CONTEXT_PARAMETER_ID,
 };
 use dotcore_proto::dotcore::{
-    catalog::v1::{ModelEngineConfiguration, ModelOptionValues, ParameterValues, parameter_value},
+    catalog::v1::{
+        ModelEngineConfiguration, ModelOptionValues, ParameterValue, ParameterValues,
+        parameter_value,
+    },
+    model::v1::deployment_memory_mode::Mode,
     telemetry::v1::{
         VllmStartupFacts, WorkloadResourceObservationKind, WorkloadResourceRecord,
         workload_resource_observation::EngineFacts,
@@ -34,7 +45,7 @@ use dotcore_proto::dotcore::{
 };
 use serde::Serialize;
 
-use crate::model::engine::selectable_auxiliary_artifact_sets;
+use crate::model::engine::{EngineContext, selectable_auxiliary_artifact_sets};
 
 mod check;
 mod groups;
@@ -426,6 +437,15 @@ pub enum FitError {
     },
 
     #[error(
+        "every matching record was left out of the fit: {}",
+        distinct_reasons(.skipped)
+    )]
+    NoUsableRecords {
+        /// Each matching record with the reason it was left out.
+        skipped: Vec<SkippedRecord>,
+    },
+
+    #[error(
         "a sizing check evaluates a catalog estimate's stored constants, so it takes no inline equation or fitted parameter"
     )]
     CheckRequiresStoredEstimate,
@@ -444,6 +464,9 @@ pub fn fit(
     };
     let mut selection = select(catalog, request, equation, &request.parameters, records)?;
     let (mut evaluated, mut skipped) = evaluate_records(&selection, &request.observed);
+    if evaluated.is_empty() {
+        return Err(FitError::NoUsableRecords { skipped });
+    }
     let fit_records = fit_record_ids(evaluated.iter().map(|(record, _)| *record));
 
     // A default parameter no fit point exercises, such as the slope of an option choice no record
@@ -551,12 +574,19 @@ pub fn fit(
 struct Selection<'a> {
     target: SizingFitTarget,
     matching: Vec<&'a WorkloadResourceRecord>,
+
+    /// Records of the selection on an engine release that shares no sizing with the target's,
+    /// with the reason.
+    other_releases: Vec<SkippedRecord>,
+
+    /// Whether the configuration's engine path takes more memory after it is ready.
+    grows_after_ready: bool,
     series: SeriesReport,
     custom_argument_records: Vec<CustomArgumentRecord>,
 }
 
 /// Resolves the request's catalog sizing, then keeps the records of its model configuration,
-/// hardware class, binding, approved engine artifacts and selected series.
+/// hardware class, binding and selected series, on an engine release sharing the target's sizing.
 fn select<'a>(
     catalog: &Catalog,
     request: &FitRequest,
@@ -587,6 +617,7 @@ fn select<'a>(
     let mut unmatched_record_count = 0;
     let mut matching = Vec::new();
     let mut custom_argument_records = Vec::new();
+    let mut other_releases = Vec::new();
     for record in records {
         let Some(inputs) = record.inputs.as_ref() else {
             continue;
@@ -595,15 +626,22 @@ fn select<'a>(
             || inputs.configuration_id != request.configuration_id
             || inputs.hardware_class_id != request.hardware_class_id
             || inputs.model_artifact_id != target.binding.model_artifact_id
-            || !target
-                .configuration
-                .engine_artifacts
-                .iter()
-                .any(|artifact| {
-                    artifact.engine_release_id == inputs.engine_release_id
-                        && artifact.engine_artifact_id == inputs.engine_artifact_id
-                })
         {
+            continue;
+        }
+        if !catalog.shares_sizing(
+            &request.model_id,
+            &request.configuration_id,
+            &target.engine_release_id,
+            &inputs.engine_release_id,
+        ) {
+            other_releases.push(SkippedRecord {
+                record_id: record.record_id.clone(),
+                reason: format!(
+                    "engine release {:?} shares no sizing with {:?} for this configuration",
+                    inputs.engine_release_id, target.engine_release_id
+                ),
+            });
             continue;
         }
         if !request.include_custom_argument_records && !inputs.custom_argument_tokens.is_empty() {
@@ -631,6 +669,11 @@ fn select<'a>(
             unmatched_record_count += 1;
         }
     }
+    if matching.is_empty() && !other_releases.is_empty() {
+        return Err(FitError::NoUsableRecords {
+            skipped: other_releases,
+        });
+    }
     if matching.is_empty() {
         return Err(FitError::NoMatchingRecords {
             selection: accepted_series_label(&accepted),
@@ -638,8 +681,13 @@ fn select<'a>(
         });
     }
     Ok(Selection {
+        grows_after_ready: EngineContext::configuration_grows_after_ready(
+            target.engine_kind,
+            &target.configuration,
+        ),
         target,
         matching,
+        other_releases,
         series: SeriesReport {
             mode: request.series.mode(),
             read: series_records(resolved),
@@ -682,14 +730,16 @@ fn evaluate_records<'a>(
     Vec<SkippedRecord>,
 ) {
     let mut evaluated = Vec::new();
-    let mut skipped = Vec::new();
+    let mut skipped = selection.other_releases.clone();
     for record in selection.matching.iter().copied() {
-        match evaluate(
-            &selection.target.model,
-            &selection.target.configuration,
-            observed,
-            record,
-        ) {
+        match admit(record, selection.grows_after_ready).and_then(|()| {
+            evaluate(
+                &selection.target.model,
+                &selection.target.configuration,
+                observed,
+                record,
+            )
+        }) {
             Ok(point) => evaluated.push((record, point)),
             Err(reason) => skipped.push(SkippedRecord {
                 record_id: record.record_id.clone(),
@@ -927,13 +977,32 @@ fn predict(
         .map_err(|error| format!("{:#}", anyhow::Error::new(error)))
 }
 
+/// Admits a record whose memory relates to the total context it holds: one of an engine path that
+/// does not take more memory after it is ready, by context always and in full GPU when its engine
+/// reported the total it started with. A refusal is the reason the report names.
+fn admit(record: &WorkloadResourceRecord, grows_after_ready: bool) -> Result<(), String> {
+    if grows_after_ready {
+        return Err(
+            "record of an engine path that takes more memory after it is ready, so its memory at ready is not what its context needs"
+                .to_owned(),
+        );
+    }
+    if !is_full_gpu(record) {
+        return Ok(());
+    }
+    started_total_context(record)
+        .map(|_| ())
+        .ok_or_else(|| "full GPU record has no total context its engine started with".to_owned())
+}
+
 /// A record's engine parameter values and option values, completed with the configuration's
-/// defaults for the options the record carries no value for.
+/// defaults for the options the record carries no value for. A full GPU record's total context is
+/// the one its engine started with.
 fn record_inputs(
     configuration: &ModelEngineConfiguration,
     record: &WorkloadResourceRecord,
 ) -> (ParameterValues, Vec<ModelOptionValues>) {
-    let (engine_values, mut option_values) = record
+    let (mut engine_values, mut option_values) = record
         .inputs
         .as_ref()
         .map(|inputs| {
@@ -943,6 +1012,17 @@ fn record_inputs(
             )
         })
         .unwrap_or_default();
+    if is_full_gpu(record)
+        && let Some(started) = started_total_context(record)
+    {
+        engine_values
+            .values
+            .retain(|value| value.parameter_id != TOTAL_CONTEXT_PARAMETER_ID);
+        engine_values.values.push(ParameterValue {
+            parameter_id: TOTAL_CONTEXT_PARAMETER_ID.to_owned(),
+            value: Some(parameter_value::Value::UnsignedInteger(started)),
+        });
+    }
     let defaulted = defaulted_option_ids(configuration, record);
     option_values.extend(
         configuration
@@ -1100,8 +1180,12 @@ fn point_identity(record: &WorkloadResourceRecord) -> PointIdentity {
     }
 }
 
-/// The record's total context engine value, when it carries one.
+/// The total context a record's memory holds: the one its engine started with in full GPU, else
+/// its total context engine value, when it carries one.
 fn total_context(record: &WorkloadResourceRecord) -> Option<u64> {
+    if is_full_gpu(record) {
+        return started_total_context(record);
+    }
     record
         .inputs
         .as_ref()?
@@ -1116,9 +1200,40 @@ fn total_context(record: &WorkloadResourceRecord) -> Option<u64> {
         })
 }
 
+/// Whether the record's launch left its memory to the engine; a record without a mode was sized
+/// by context.
+fn is_full_gpu(record: &WorkloadResourceRecord) -> bool {
+    record
+        .inputs
+        .as_ref()
+        .and_then(|inputs| inputs.memory_mode.as_ref())
+        .is_some_and(|mode| matches!(mode.mode, Some(Mode::FullGpu(_))))
+}
+
+/// The total context the record's engine reported it started with.
+fn started_total_context(record: &WorkloadResourceRecord) -> Option<u64> {
+    record
+        .observation
+        .as_ref()?
+        .started_context
+        .as_ref()?
+        .total_context_tokens
+}
+
 /// `left - right`, saturated to the signed range.
 fn signed_difference(left: u64, right: u64) -> i64 {
     (i128::from(left) - i128::from(right)).clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+}
+
+/// The distinct reasons records were left out, in first-seen order.
+fn distinct_reasons(skipped: &[SkippedRecord]) -> String {
+    let mut reasons = Vec::<&str>::new();
+    for record in skipped {
+        if !reasons.contains(&record.reason.as_str()) {
+            reasons.push(&record.reason);
+        }
+    }
+    reasons.join("; ")
 }
 
 fn solvable_hint(solvable: &[String]) -> String {

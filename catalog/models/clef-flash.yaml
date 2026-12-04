@@ -25,20 +25,16 @@ artifacts:
         provenanceDigest: "25f801e2a27610b0ccc0cb1558d7eda3d7a304e34e2c4a04e3079357ff7d906e"
 configurations:
   # One llama.cpp configuration for every platform: placement picks the CUDA image on Linux NVIDIA
-  # targets and the Metal binary on macOS native targets; both releases share a parameter schema.
+  # targets and the Metal binary on macOS native targets; the release holds both artifacts.
   - configurationId: "llama-cpp"
     # The model card's encoder default; the weights accept up to the model's maximum context.
     maximumContextTokens: 16384
+    engineLineId: "llama-cpp"
     # llama.cpp v1.0.0: from v1.1.0, clef's decision head grows with the square of the micro-batch,
     # about 16 GB more at 16384 tokens than this sizing holds.
     # CHECK(https://github.com/ggml-org/llama.cpp/pull/32754): a llama.cpp release sizes clef's decision
-    #   head by its spans again, not the micro-batch maximum -> approve the current llama.cpp releases,
-    #   re-check this sizing and delete the v1.0.0 releases.
-    engineArtifacts:
-      - engineReleaseId: "llama-cpp-linux-2026-11-13"
-        engineArtifactId: "cuda13"
-      - engineReleaseId: "llama-cpp-2026-11-13"
-        engineArtifactId: "metal"
+    #   head by its spans again, not the micro-batch maximum -> unpin and re-check this sizing.
+    pinnedEngineReleaseId: "llama-cpp-2026-11-13"
     artifactBindings:
       - bindingId: "q4-k-m"
         modelArtifactId: "q4-k-m"
@@ -48,12 +44,12 @@ configurations:
     # with the micro-batch, which equals the total context. The engine process also holds host memory
     # outside the accelerator: the token embedding table and host-side batch buffers, which grow with
     # the micro-batch too.
-    # Each class was measured at total contexts 1024, 4096, 8192 and 16384 on llama.cpp b11723, under
-    # repeated decision requests after one prompt of about 95% of the total context, which commits the
-    # whole micro-batch buffer. Memory grows slightly faster than linearly over that range; the linear
-    # least-squares fit stays within 137 MiB of every measurement, and marginBytes covers the largest
-    # under-prediction. The configuration's maximum context bounds the total context, so the fit is
-    # never used past its measured range.
+    # The unified and Apple classes were measured at total contexts 1024, 4096, 8192 and 16384 on
+    # llama.cpp b11723, under repeated decision requests after one prompt of about 95% of the total
+    # context, which commits the whole micro-batch buffer. Memory grows slightly faster than
+    # linearly over that range; the linear least-squares fit stays within 137 MiB of every
+    # measurement, and marginBytes covers the largest under-prediction. The configuration's maximum
+    # context bounds the total context, so the fit is never used past its measured range.
     sizing:
       classParameters: ["hostOutsideAccelerator", "baseOffsetBytes"]
       bindingParameters:
@@ -86,6 +82,7 @@ configurations:
             ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "nvidia-unified"
+        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-10-19" }
         # Accelerator memory is the NVML allocation inside the shared pool; the process's resident
         # host memory comes from the same pool on top of it.
         parameters:
@@ -109,6 +106,7 @@ configurations:
               hostBytesPerContextToken: 137407
               marginBytes: 134217728
       - hardwareClassId: "nvidia-dedicated"
+        evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-10-19" }
         parameters:
           hostOutsideAccelerator: 1
           # Derived, not measured: 400 MiB, since the GB10 base terms read about 384 MiB low
@@ -134,6 +132,7 @@ configurations:
               hostBytesPerContextToken: 137407
               marginBytes: 134217728
       - hardwareClassId: "apple"
+        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-10-19" }
         # Apple Silicon is always unified memory, and the process's physical footprint counts its
         # Metal buffers and host memory together.
         parameters:

@@ -95,7 +95,6 @@ pub(crate) fn local_model_snapshot_with(
     local.resolved_engine_state = Some(selection.state);
     local.input_capabilities = Some(selection.input_capabilities);
     local.engine_parameter_schema = release().parameter_schema;
-    local.engine_parameter_schema_id = "fixture-ninfer-v2".to_owned();
     local.engine_parameter_values = Some(parameter_values(PROFILE_PARAMETERS));
     local.resolved_options = option_values
         .into_iter()
@@ -134,7 +133,6 @@ pub(crate) fn release() -> EngineRelease {
         engine_release_id: "fixture-ninfer".to_owned(),
         engine_kind: EngineKind::Ninfer as i32,
         parameter_schema: Some(EngineParameterSchema {
-            schema_id: "fixture-ninfer-v2".to_owned(),
             parameters: [
                 (
                     TOTAL_CONTEXT_PARAMETER_ID,
@@ -205,6 +203,7 @@ pub(crate) fn release() -> EngineRelease {
                     "host-context-mib",
                 ),
             ),
+            engine_sized_parameter_ids: Vec::new(),
         }),
         artifacts: vec![dotcore_domain::test_support::oci::engine_artifact(
             "linux-amd64-cuda",

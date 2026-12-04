@@ -116,13 +116,9 @@ auxiliaryArtifacts:
             provenanceDigest: "089594a3924fcfd4cb1c596a7906fbf476193519e5198f780912eed02b177e42"
 configurations:
   # One llama.cpp configuration for every platform: placement picks the CUDA image on Linux NVIDIA
-  # targets and the Metal binary on macOS native targets; both releases share a parameter schema.
+  # targets and the Metal binary on macOS native targets; the release holds both artifacts.
   - configurationId: "llama-cpp"
-    engineArtifacts:
-      - engineReleaseId: "llama-cpp-linux-2026-11-26"
-        engineArtifactId: "cuda13"
-      - engineReleaseId: "llama-cpp-2026-11-26"
-        engineArtifactId: "metal"
+    engineLineId: "llama-cpp"
     artifactBindings:
       - bindingId: "q3-xl"
         modelArtifactId: "q3-xl"
@@ -174,6 +170,7 @@ configurations:
             ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "nvidia-unified"
+        evidence: { level: FITTED }
         # The prompt cache shares the unified pool with the model.
         parameters:
           promptCacheOnAccelerator: 1
@@ -206,6 +203,7 @@ configurations:
               accelBytesPerContextTokenQ8: 60924
               marginBytes: 210763776
       - hardwareClassId: "nvidia-dedicated"
+        evidence: { level: ROUGH }
         # The prompt cache stays in host memory, outside the GPU's own memory.
         parameters:
           promptCacheOnAccelerator: 0
@@ -234,6 +232,7 @@ configurations:
               accelBytesPerContextTokenQ8: 60924
               marginBytes: 210763776
       - hardwareClassId: "apple"
+        evidence: { level: ROUGH }
         # Apple Silicon is always unified memory.
         parameters:
           promptCacheOnAccelerator: 1
@@ -328,11 +327,7 @@ configurations:
             - parameterId: "precision"
               string: "f16"
   - configurationId: "vllm-nvidia-cuda"
-    engineArtifacts:
-      - engineReleaseId: "vllm-v0-34-0"
-        engineArtifactId: "linux-amd64-cuda"
-      - engineReleaseId: "vllm-v0-34-0"
-        engineArtifactId: "linux-arm64-cuda"
+    engineLineId: "vllm"
     # Sizing equations are measured on one NVIDIA rig and reused unmeasured as estimates on
     # other NVIDIA rigs, dedicated or unified (POC shortcut).
     artifactBindings:
@@ -385,6 +380,7 @@ configurations:
             ${kv-offloading-size-gib} * GiB
     hardwareSupport:
       - hardwareClassId: "nvidia"
+        evidence: { level: ROUGH, engineReleaseId: "vllm-v0-32-0" }
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "46500000000"
           minimumSystemMemoryBytes: "64000000000"

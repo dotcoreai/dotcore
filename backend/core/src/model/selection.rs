@@ -204,10 +204,10 @@ impl RetainedTargetCapabilityError {
     }
 }
 
-/// Selects exactly one approved artifact with a selector matching the target platform and
-/// accelerator vendor, in an artifact kind both the target's runtime and the engine support. The
-/// selected artifact drops its selectors and keeps the concrete facts the target matched and its
-/// position among the approved artifacts.
+/// Selects exactly one of an engine release's artifacts with a selector matching the target
+/// platform and accelerator vendor, in an artifact kind both the target's runtime and the engine
+/// support. The selected artifact drops its selectors and keeps the concrete facts the target
+/// matched.
 pub(crate) fn select_approved_engine_artifact(
     approved: impl IntoIterator<Item = EngineArtifact>,
     target: &SelectedTargetCapabilities,
@@ -215,27 +215,24 @@ pub(crate) fn select_approved_engine_artifact(
 ) -> Result<SelectedEngineArtifact, EngineArtifactSelectionError> {
     let platform = &target.platform;
     let vendor = target.accelerator.vendor();
-    let mut matches = approved
-        .into_iter()
-        .enumerate()
-        .filter_map(|(position, artifact)| {
-            let kind = engine_artifact_kind(&artifact)?;
-            if !target.artifact_kinds.contains(&kind) || !engine_artifact_kinds.contains(&kind) {
-                return None;
-            }
-            let minimum_nvidia_driver_major_version = artifact
-                .selectors
-                .iter()
-                .find(|selector| selector_matches(selector, target))?
-                .minimum_nvidia_driver_major_version;
-            Some((position, artifact, minimum_nvidia_driver_major_version))
-        });
+    let mut matches = approved.into_iter().filter_map(|artifact| {
+        let kind = engine_artifact_kind(&artifact)?;
+        if !target.artifact_kinds.contains(&kind) || !engine_artifact_kinds.contains(&kind) {
+            return None;
+        }
+        let minimum_nvidia_driver_major_version = artifact
+            .selectors
+            .iter()
+            .find(|selector| selector_matches(selector, target))?
+            .minimum_nvidia_driver_major_version;
+        Some((artifact, minimum_nvidia_driver_major_version))
+    });
     let no_match = || EngineArtifactSelectionError::NoMatch {
         operating_system: platform.operating_system().to_owned(),
         architecture: platform.architecture().to_owned(),
         accelerator: vendor.catalog_name(),
     };
-    let Some((position, mut artifact, minimum_nvidia_driver_major_version)) = matches.next() else {
+    let Some((mut artifact, minimum_nvidia_driver_major_version)) = matches.next() else {
         return Err(no_match());
     };
     if matches.next().is_some() {
@@ -259,7 +256,6 @@ pub(crate) fn select_approved_engine_artifact(
     }
     artifact.selectors.clear();
     Ok(SelectedEngineArtifact {
-        position,
         artifact,
         target: MatchedEngineTarget {
             platform: platform.clone(),
@@ -269,12 +265,9 @@ pub(crate) fn select_approved_engine_artifact(
     })
 }
 
-/// One approved engine artifact chosen for a target, without its selectors.
+/// One engine artifact chosen for a target, without its selectors.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SelectedEngineArtifact {
-    /// Position of the artifact among the approved artifacts given to the selection.
-    pub(crate) position: usize,
-
     pub(crate) artifact: EngineArtifact,
     pub(crate) target: MatchedEngineTarget,
 }

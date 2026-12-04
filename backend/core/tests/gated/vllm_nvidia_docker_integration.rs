@@ -339,6 +339,7 @@ async fn qualify_inkling_images(
                     value: Some(model_option_parameter_value::Value::Boolean(true)),
                 }],
             }],
+            memory_mode: None,
         }),
     };
     let mut service = backend.model_client();
@@ -890,6 +891,7 @@ fn qualification_case(
             THINKING_ENABLED_JSON.to_owned(),
         ],
         option_overrides: Vec::new(),
+        memory_mode: None,
     };
     let (execution_target, target_inventory) =
         qualification_target_capabilities(platform, node_nvidia);

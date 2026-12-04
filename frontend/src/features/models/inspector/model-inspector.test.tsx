@@ -33,6 +33,7 @@ import {
 import { ConfiguredExecutionTargetSchema, MachineSchema } from "@/gen/dotcore/site/v1/service_pb";
 import * as clipboard from "@/lib/clipboard";
 import { PanelParentContext } from "@/panels/panel-titles-context";
+import { singleReleaseLines } from "@/test/engine-catalog";
 import { chooseMoreAction, inspectorActionList } from "@/test/inspector-actions";
 import { expectResourceMarker, inspectorTitle } from "@/test/resource-marker";
 import { setupUser } from "@/test/user";
@@ -1210,7 +1211,7 @@ describe("model inspectors", () => {
         row={
           projectModelRows({
             deployments: [],
-            engineReleases: [],
+            engines: singleReleaseLines([]),
             hardwareClasses: [],
             estimates: new Map(),
             models: [model],
@@ -1238,7 +1239,7 @@ describe("model inspectors", () => {
         row={
           projectModelRows({
             deployments: [],
-            engineReleases: [],
+            engines: singleReleaseLines([]),
             hardwareClasses: [],
             estimates: new Map(),
             models: [model],

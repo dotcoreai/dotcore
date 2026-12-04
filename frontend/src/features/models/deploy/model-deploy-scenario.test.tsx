@@ -44,6 +44,7 @@ import {
   NodeObservationState,
 } from "@/gen/dotcore/site/v1/service_pb";
 import { productionTiming, setTiming } from "@/lib/timing";
+import { singleReleaseLines } from "@/test/engine-catalog";
 import { useFakeTimersWithWaits } from "@/test/fake-timers";
 import { fieldError } from "@/test/field-message";
 import { setupUser } from "@/test/user";
@@ -183,6 +184,40 @@ describe("ModelDeployDialog scenario prefill", () => {
     await user.click(screen.getByRole("button", { name: "Next" }));
     await user.click(await screen.findByRole("button", { name: "Deploy" }));
     await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+  });
+
+  it("shows a value the engine can't decide as required on its field", async () => {
+    const user = setupUser();
+    renderDialog({
+      initialProfileId: "ninfer-nvfp4",
+      listProfileCompatibility: scenarioLoader({}, [
+        targetCompatibility(poolPlacement, { "ninfer-nvfp4": {} }),
+      ]),
+      onEstimate: () =>
+        Promise.resolve({
+          launchRejection: {
+            limit: 0,
+            parameterId: "context-per-request",
+            reason: LaunchRejectionReason.REQUIRED,
+            value: 0,
+          },
+        }),
+      scenario,
+    });
+
+    await screen.findByRole("radio", { name: /NVFP4 ninfer/ });
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    const perRequestField = screen
+      .getByRole("textbox", { name: /Context per request/ })
+      .closest("[data-slot=field]");
+    await waitFor(() =>
+      expect(within(perRequestField as HTMLElement).getByRole("alert")).toHaveTextContent(
+        "Context per request is required, since the engine can't decide it. Set a value.",
+      ),
+    );
+    expect(
+      within(perRequestField as HTMLElement).getByRole("button", { name: /^Required: / }),
+    ).toBeVisible();
   });
 
   it("shows a rejection no shown field fixes at the top of the review step, and blocks Deploy", async () => {
@@ -1695,7 +1730,7 @@ function dialog(props: Partial<ComponentProps<typeof ModelDeployDialog>> = {}) {
   return (
     <ExecutionTargetsWatch watch={executionTargetsWatch(listConfiguredExecutionTargets)}>
       <ModelDeployDialog
-        engineReleases={runtimeSchemaReleases}
+        engines={singleReleaseLines(runtimeSchemaReleases)}
         hardwareClasses={[]}
         listConfiguredExecutionTargets={listConfiguredExecutionTargets}
         model={runtimeSchemaModel}

@@ -2,34 +2,35 @@
 //! they name.
 //!
 //! Each hardware class's file lists, per use case, models and profiles that must be able to run
-//! on that class and accept the requests the use case sends, each with an optional context per
-//! request within its configuration's context limits. The classes that declare
-//! recommendations must be disjoint or strictly nested, so the list a target uses is never
+//! on that class, be sized there and accept the requests the use case sends, each with an
+//! optional context per request within its configuration's context limits. The classes that
+//! declare recommendations must be disjoint or strictly nested, so the list a target uses is never
 //! ambiguous. Every problem is reported rather than only the first.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use dotcore_proto::dotcore::catalog::v1::{
-    EngineRelease, HardwareClass, HardwareClassRecommendations, HardwareRequirements,
-    HardwareSupport, InferenceRequestKind, Model, ModelEngineConfiguration, ModelRecommendation,
-    UseCase, parameter_definition::ParameterType,
+    HardwareClass, HardwareClassRecommendations, HardwareRequirements, HardwareSupport,
+    InferenceRequestKind, Model, ModelEngineConfiguration, ModelRecommendation, UseCase,
+    parameter_definition::ParameterType,
 };
 
-use super::{CatalogDiagnostic, configuration_engine_release, model::non_nested_classes};
+use super::{
+    CatalogDiagnostic, EngineCatalog, configuration_engine_release, model::non_nested_classes,
+};
 use crate::{
     selector::{SelectorRelation, selector_relation},
     shared_parameters::{CONTEXT_PER_REQUEST_PARAMETER_ID, maximum_context_tokens},
+    sizing::{CompiledSizing, SizingKey},
 };
 
 pub(super) fn validate_recommendations(
     recommendations: &HardwareClassRecommendations,
-    models: &BTreeMap<String, Model>,
-    engines: &BTreeMap<String, EngineRelease>,
-    hardware_classes: &BTreeMap<String, HardwareClass>,
+    indexes: &RecommendationIndexes<'_>,
 ) -> Vec<anyhow::Error> {
     let mut errors = Vec::new();
     let class_id = &recommendations.hardware_class_id;
-    let Some(hardware_class) = hardware_classes.get(class_id) else {
+    let Some(hardware_class) = indexes.hardware_classes.get(class_id) else {
         errors.push(anyhow::anyhow!(
             "model recommendations reference unknown hardware class {class_id:?}"
         ));
@@ -65,18 +66,18 @@ pub(super) fn validate_recommendations(
                 errors.push(anyhow::anyhow!("{label} repeats an earlier entry"));
                 continue;
             }
-            validate_entry(
-                entry,
-                hardware_class,
-                models,
-                engines,
-                hardware_classes,
-                &label,
-                &mut errors,
-            );
+            validate_entry(entry, hardware_class, indexes, &label, &mut errors);
         }
     }
     errors
+}
+
+/// The validated catalog declarations a recommendation is checked against, by id.
+pub(super) struct RecommendationIndexes<'a> {
+    pub(super) models: &'a BTreeMap<String, Model>,
+    pub(super) engines: EngineCatalog<'a>,
+    pub(super) hardware_classes: &'a BTreeMap<String, HardwareClass>,
+    pub(super) sizing: &'a BTreeMap<SizingKey, CompiledSizing>,
 }
 
 /// Reports every recommendation file whose hardware class overlaps an earlier one's without one
@@ -110,13 +111,11 @@ pub(super) fn report_overlapping_recommendation_classes(
 fn validate_entry(
     entry: &ModelRecommendation,
     hardware_class: &HardwareClass,
-    models: &BTreeMap<String, Model>,
-    engines: &BTreeMap<String, EngineRelease>,
-    hardware_classes: &BTreeMap<String, HardwareClass>,
+    indexes: &RecommendationIndexes<'_>,
     label: &str,
     errors: &mut Vec<anyhow::Error>,
 ) {
-    let Some(model) = models.get(&entry.model_id) else {
+    let Some(model) = indexes.models.get(&entry.model_id) else {
         errors.push(anyhow::anyhow!("{label} references an unknown model"));
         return;
     };
@@ -158,7 +157,7 @@ fn validate_entry(
         .map(|configuration| {
             (
                 *configuration,
-                related_hardware_support(configuration, hardware_class, hardware_classes),
+                related_hardware_support(configuration, hardware_class, indexes.hardware_classes),
             )
         })
         .filter(|(_, support)| !support.is_empty())
@@ -167,6 +166,26 @@ fn validate_entry(
         errors.push(anyhow::anyhow!(
             "{label} runs a configuration that supports neither this hardware class, a class containing it, nor a class nested in it"
         ));
+    }
+
+    // A recommendation runs by context at the profile's defaults, which needs the catalog's sizing
+    // wherever the entry may land.
+    for (configuration, support) in &related {
+        for support in support {
+            let key = SizingKey {
+                model_id: model.model_id.clone(),
+                configuration_id: configuration.configuration_id.clone(),
+                hardware_class_id: support.hardware_class_id.clone(),
+                binding_id: profile.default_model_artifact_binding_id.clone(),
+            };
+            if !indexes.sizing.contains_key(&key) {
+                errors.push(anyhow::anyhow!(
+                    "{label} runs configuration {:?}, whose default binding is not sized on hardware class {:?}; a recommendation needs a sized entry",
+                    configuration.configuration_id,
+                    support.hardware_class_id
+                ));
+            }
+        }
     }
 
     if variants.iter().any(|configuration| {
@@ -182,7 +201,7 @@ fn validate_entry(
 
     if let Some(context_tokens) = entry.context_tokens_per_request
         && let Some(problem) = related.iter().find_map(|(configuration, _)| {
-            context_problem(model, configuration, engines, context_tokens)
+            context_problem(model, configuration, indexes.engines, context_tokens)
         })
     {
         errors.push(anyhow::anyhow!("{label} {problem}"));
@@ -203,7 +222,7 @@ fn validate_entry(
 fn context_problem(
     model: &Model,
     configuration: &ModelEngineConfiguration,
-    engines: &BTreeMap<String, EngineRelease>,
+    engines: EngineCatalog<'_>,
     context_tokens: u64,
 ) -> Option<String> {
     let maximum = maximum_context_tokens(model, configuration);
@@ -227,7 +246,7 @@ fn context_problem(
 /// reports.
 fn context_per_request_minimum(
     configuration: &ModelEngineConfiguration,
-    engines: &BTreeMap<String, EngineRelease>,
+    engines: EngineCatalog<'_>,
 ) -> Option<u64> {
     configuration_engine_release(configuration, engines)?
         .parameter_schema

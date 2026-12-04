@@ -28,11 +28,11 @@ use dotcore_domain::{ExecutionPlatform, MemoryArchitecture, timing::Timing};
 use dotcore_proto::dotcore::catalog::v1::catalog_service_server::CatalogService as CatalogServiceContract;
 use dotcore_proto::dotcore::{
     catalog::v1::{
-        EngineArtifactReference, EngineRelease, HardwareSupport, HuggingFaceSnapshotArtifact,
-        HuggingFaceSnapshotFile, IntelligenceScore, License, ListEngineReleasesRequest,
-        ListModelsRequest, ListUpstreamModelTemplatesRequest, Model, NixSystemStorePath,
-        OciPlatform, ParameterValue, ParameterVisibility, Selector, UpstreamModelTemplate,
-        UpstreamWireProtocol, engine_artifact::Kind as EngineArtifactKind,
+        EngineLine, EngineRelease, HardwareSupport, HuggingFaceSnapshotArtifact,
+        HuggingFaceSnapshotFile, IntelligenceScore, License, ListEngineLinesRequest,
+        ListEngineReleasesRequest, ListModelsRequest, ListUpstreamModelTemplatesRequest, Model,
+        NixSystemStorePath, OciPlatform, ParameterValue, ParameterVisibility, Selector,
+        UpstreamModelTemplate, UpstreamWireProtocol, engine_artifact::Kind as EngineArtifactKind,
         hugging_face_artifact_source::Content as HuggingFaceContent, parameter_value,
     },
     deployment::v1::ArtifactPreparationPolicy,
@@ -51,8 +51,8 @@ use dotcore_site::node::target_inventory::{
 };
 use tonic::Request;
 
-/// Engines whose model configurations each approve one Linux platform only; a model's configurations
-/// of such an engine together cover all of its platforms. Every other repository model configuration
+/// Engines whose model configurations each resolve on one Linux platform only; a model's
+/// configurations of such an engine together cover all of its platforms. Every other repository model configuration
 /// that declares a Linux platform must resolve on both linux/amd64 and linux/arm64.
 const SINGLE_PLATFORM_ENGINES: [SinglePlatformEngine; 2] = [
     SinglePlatformEngine {
@@ -127,7 +127,7 @@ fn repository_catalog_profiles_resolve_their_declared_defaults() {
                 };
 
                 // A profile must not resolve on a platform its approved artifacts do not declare.
-                if !configuration_platforms(&releases, model, &profile.configuration_ids)
+                if !configuration_platforms(&catalog, model, &profile.configuration_ids)
                     .contains(&platform)
                 {
                     assert!(
@@ -225,7 +225,7 @@ fn repository_catalog_profiles_resolve_their_declared_defaults() {
                     .iter()
                     .filter(|configuration| {
                         configuration_platforms(
-                            &releases,
+                            &catalog,
                             model,
                             std::slice::from_ref(&configuration.configuration_id),
                         )
@@ -241,7 +241,7 @@ fn repository_catalog_profiles_resolve_their_declared_defaults() {
     for model in &models {
         for configuration in &model.configurations {
             let platforms = configuration_platforms(
-                &releases,
+                &catalog,
                 model,
                 std::slice::from_ref(&configuration.configuration_id),
             );
@@ -253,7 +253,7 @@ fn repository_catalog_profiles_resolve_their_declared_defaults() {
             if linux.is_empty() {
                 continue;
             }
-            match single_platform_engine(&releases, model, &configuration.configuration_id) {
+            match single_platform_engine(&catalog, model, &configuration.configuration_id) {
                 Some(entry) => assert!(
                     linux.len() == 1 && linux.is_subset(&entry.platform_set()),
                     "configuration {:?} of {:?} uses allowlisted {:?}, which must support one of {:?} only, not {linux:?} ({})",
@@ -281,12 +281,12 @@ fn repository_catalog_profiles_resolve_their_declared_defaults() {
                 .configurations
                 .iter()
                 .filter(|configuration| {
-                    single_platform_engine(&releases, model, &configuration.configuration_id)
+                    single_platform_engine(&catalog, model, &configuration.configuration_id)
                         .is_some_and(|found| found.engine_kind == entry.engine_kind)
                 })
                 .flat_map(|configuration| {
                     configuration_platforms(
-                        &releases,
+                        &catalog,
                         model,
                         std::slice::from_ref(&configuration.configuration_id),
                     )
@@ -333,7 +333,7 @@ fn repository_catalog_memory_parameters_never_shrink_their_declared_estimate() {
 /// request holds its own share), unless the engine's range or a derived
 /// value stops the total first. A profile without a largest fit exceeds at its lowest total
 /// context, on the hardware's total or on its free memory. Machines run as their rendered
-/// readings through the site's reconciliation, so no hardware is needed.
+/// readings through the site's reconciliation, so no hardware is needed. A configuration without sizing has no estimate to fit and is skipped.
 #[test]
 fn repository_largest_fits_fill_free_memory_on_every_simulated_choice() {
     use dotcore::{model::sizing_scenario::SizingScenario, testing::profile_compatibility};
@@ -397,6 +397,12 @@ fn repository_largest_fits_fill_free_memory_on_every_simulated_choice() {
                 };
                 let Some(largest) = entry.largest_total_context_tokens else {
                     let why = match verdict(lowest) {
+                        // A configuration without sizing has no estimate to fit against.
+                        (
+                            MemoryFit::Unknown,
+                            MemoryFit::Unknown,
+                            SizingScenarioUnsupportedReason::Unspecified,
+                        ) => continue,
                         (
                             MemoryFit::Exceeds,
                             MemoryFit::Exceeds,
@@ -450,20 +456,26 @@ fn repository_largest_fits_fill_free_memory_on_every_simulated_choice() {
 /// hold to what launch does: the starting values and every answered bound launch, the largest fits
 /// are whole 1024-token steps unless at their floor, overcommitted holds exactly when the total is
 /// below the derived total, a context per request above its hard bound is rejected, and so is one
-/// above a total the operator set.
+/// above a total the operator set. Every profile also launches in full GPU, leaving the context
+/// values it isn't given to the engine, except a ninfer context per request, and rejects a total
+/// context there.
 #[test]
 fn repository_context_answers_launch_and_round_on_every_simulated_choice() {
     use dotcore::testing::{estimate_on_target, profile_compatibility};
     use dotcore_node_hardware::MachineDescription;
     use dotcore_proto::dotcore::model::v1::{
-        ContextBoundReason, EstimateLocalModelResourcesResponse, LocalModelDeploymentConfiguration,
-        ModelCompatibilityStatus,
+        ByContextMemoryMode, ContextBoundReason, DeploymentMemoryMode,
+        EstimateLocalModelResourcesResponse, FullGpuMemoryMode, LaunchRejection,
+        LaunchRejectionReason, LocalModelDeploymentConfiguration, ModelCompatibilityStatus,
+        deployment_memory_mode::Mode,
     };
 
     const STEP_TOKENS: u64 = 1024;
     let catalog = repository_catalog();
     let mut checked = 0;
     let mut overcommitted = 0;
+    let mut full_gpu = 0;
+    let mut required_full_gpu = std::collections::BTreeSet::new();
 
     for (machine, gpu) in MachineDescription::simulated_choices()
         .into_iter()
@@ -487,21 +499,26 @@ fn repository_context_answers_launch_and_round_on_every_simulated_choice() {
                     models[0].model_id, entry.profile_id
                 );
                 let (floor, _) = lowest_total_context(&catalog, &models[0], &entry.profile_id);
-                let estimate =
-                    |values: &[(&str, u64)]| -> Option<EstimateLocalModelResourcesResponse> {
-                        estimate_on_target(
-                            &catalog,
-                            &models[0].model_id,
-                            &entry.profile_id,
-                            &LocalModelDeploymentConfiguration {
-                                engine_parameter_values: Some(unsigned_values(values)),
-                                ..Default::default()
-                            },
-                            &target,
-                            &inventory,
-                        )
-                        .ok()
-                    };
+                let estimate_in = |mode: Mode,
+                                   values: &[(&str, u64)]|
+                 -> Option<EstimateLocalModelResourcesResponse> {
+                    estimate_on_target(
+                        &catalog,
+                        &models[0].model_id,
+                        &entry.profile_id,
+                        &LocalModelDeploymentConfiguration {
+                            engine_parameter_values: Some(unsigned_values(values)),
+                            memory_mode: Some(DeploymentMemoryMode { mode: Some(mode) }),
+                            ..Default::default()
+                        },
+                        &target,
+                        &inventory,
+                    )
+                    .ok()
+                };
+                let estimate = |values: &[(&str, u64)]| {
+                    estimate_in(Mode::ByContext(ByContextMemoryMode {}), values)
+                };
                 let launches = |values: &[(&str, u64)], what: &str| {
                     let response = estimate(values)
                         .unwrap_or_else(|| panic!("{label}: {what} {values:?} doesn't resolve"));
@@ -532,6 +549,90 @@ fn repository_context_answers_launch_and_round_on_every_simulated_choice() {
                         "{label}: fit of {fit} tokens"
                     );
                 }
+
+                // Full GPU launches the defaults with no context value derived and keeps a
+                // supplied context per request, from which only an engine splitting its total into
+                // request shares derives that total; it rejects a total context.
+                let full_gpu_values = |values: &[(&str, u64)]| {
+                    let response = estimate_in(Mode::FullGpu(FullGpuMemoryMode {}), values)
+                        .unwrap_or_else(|| panic!("{label}: full GPU {values:?} doesn't resolve"));
+                    let estimate = &response.hardware_class_estimates[0];
+                    assert_eq!(
+                        estimate.launch_rejection, None,
+                        "{label}: full GPU {values:?}"
+                    );
+                    let derived = estimate
+                        .derived_engine_parameter_values
+                        .clone()
+                        .unwrap_or_default()
+                        .values
+                        .into_iter()
+                        .filter_map(|value| match (value.parameter_id.as_str(), value.value) {
+                            (
+                                "total-context" | "context-per-request",
+                                Some(dotcore_proto::dotcore::catalog::v1::parameter_value::Value::UnsignedInteger(tokens)),
+                            ) => Some((value.parameter_id, tokens)),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>();
+                    (derived, response.derived_total_context_tokens)
+                };
+                // ninfer and oMLX can't pick each request's context themselves, so their full GPU
+                // launch needs one; every other engine launches the defaults with none.
+                let needs_context_per_request = models[0]
+                    .profiles
+                    .iter()
+                    .filter(|profile| profile.profile_id == entry.profile_id)
+                    .flat_map(|profile| &profile.configuration_ids)
+                    .filter_map(|id| {
+                        models[0]
+                            .configurations
+                            .iter()
+                            .find(|configuration| &configuration.configuration_id == id)
+                    })
+                    .find_map(|configuration| {
+                        configuration
+                            .engine_configuration
+                            .as_ref()
+                            .map(|engine| engine.engine_kind())
+                            .filter(|kind| matches!(kind, EngineKind::Ninfer | EngineKind::Omlx))
+                    });
+                if let Some(engine_kind) = needs_context_per_request {
+                    let rejection = estimate_in(Mode::FullGpu(FullGpuMemoryMode {}), &[])
+                        .unwrap_or_else(|| panic!("{label}: full GPU preview doesn't resolve"))
+                        .hardware_class_estimates[0]
+                        .launch_rejection
+                        .clone();
+                    assert_eq!(
+                        rejection,
+                        Some(LaunchRejection {
+                            parameter_id: "context-per-request".to_owned(),
+                            reason: LaunchRejectionReason::Required as i32,
+                            value: 0,
+                            limit: 0,
+                        }),
+                        "{label}: full GPU without a context per request"
+                    );
+                    required_full_gpu.insert(engine_kind.as_str_name());
+                } else {
+                    assert_eq!(full_gpu_values(&[]).0, [], "{label}: full GPU");
+                }
+                let (derived, derived_total) = full_gpu_values(&[("context-per-request", floor)]);
+                assert!(
+                    derived.is_empty()
+                        || derived_total
+                            .is_some_and(|total| derived == [("total-context".to_owned(), total)]),
+                    "{label}: full GPU with a context per request derives {derived:?}"
+                );
+                assert!(
+                    estimate_in(
+                        Mode::FullGpu(FullGpuMemoryMode {}),
+                        &[("total-context", floor)]
+                    )
+                    .is_none(),
+                    "{label}: full GPU takes a total context"
+                );
+                full_gpu += 1;
 
                 // The starting values launch, and are overcommitted exactly when the total is
                 // below their derived total. A start keeps the defaults' context per request
@@ -624,9 +725,21 @@ fn repository_context_answers_launch_and_round_on_every_simulated_choice() {
         }
     }
 
-    println!("checked {checked} profile and machine pairs, {overcommitted} starting overcommitted");
+    println!(
+        "checked {checked} profile and machine pairs, {overcommitted} starting overcommitted, \
+         {full_gpu} in full GPU"
+    );
     assert!(checked > 0, "no repository profile has context answers");
+    assert!(
+        full_gpu >= checked,
+        "a profile with context answers skipped full GPU"
+    );
     assert!(overcommitted > 0, "no repository start is overcommitted");
+    assert_eq!(
+        required_full_gpu,
+        ["ENGINE_KIND_NINFER", "ENGINE_KIND_OMLX"].into(),
+        "engines whose profiles ran full GPU without a context per request"
+    );
 }
 
 /// Every recommendation entry of the repository catalog runs on an idle machine of its list's
@@ -735,141 +848,67 @@ useCases:
     );
 }
 
-/// Every repository configuration approving several engine releases resolves each of its profiles
-/// to the Linux image on NVIDIA targets (by memory architecture) and the Nix package on macOS
-/// native, and has no artifact for macOS Docker Desktop's Linux VM.
+/// Every repository profile resolves to one engine build per platform and hardware class: targets
+/// of one profile that share a platform and hardware class resolve it to the same engine version
+/// and artifact. Some of those targets share a key, so the comparison runs.
 #[test]
-fn repository_multi_release_profiles_resolve_per_platform_and_hardware_class() {
-    use dotcore_proto::dotcore::site::v1::model_runtime_binding::Adapter;
-
+fn repository_profiles_resolve_one_engine_build_per_platform_and_hardware_class() {
     let catalog = repository_catalog();
-    let (gb10, gb10_inventory) = accelerator_target(
-        Adapter::DockerRuntime(Default::default()),
-        ExecutionPlatform::linux_arm64(),
-        NodeAcceleratorFacts::nvidia("580").with_host_memory(HOST_POOL_BYTES, HOST_POOL_BYTES),
-        Some(MemoryArchitecture::Unified),
-    );
-    let (rtx, rtx_inventory) = accelerator_target(
-        Adapter::DockerRuntime(Default::default()),
-        ExecutionPlatform::linux_amd64(),
-        NodeAcceleratorFacts::nvidia("580"),
-        None,
-    );
-    let (native, native_inventory) = macos_native_target_capabilities();
-    let (desktop, desktop_inventory) = accelerator_target(
-        Adapter::DockerRuntime(Default::default()),
-        ExecutionPlatform::linux_arm64(),
-        NodeAcceleratorFacts::apple().with_host_memory(HOST_POOL_BYTES, HOST_POOL_BYTES),
-        None,
-    );
-    let mut configuration_count = 0;
-    let mut profile_count = 0;
+    let targets = resolution_table_targets();
+    let mut builds = std::collections::BTreeMap::<String, (String, usize)>::new();
 
     for model in catalog.list_model_releases() {
         let model_id = CatalogModelId(model.model_id.clone());
-        for configuration in &model.configurations {
-            let release_ids = configuration
-                .engine_artifacts
-                .iter()
-                .map(|reference| reference.engine_release_id.as_str())
-                .collect::<BTreeSet<_>>();
-            if release_ids.len() < 2 {
-                continue;
-            }
-            configuration_count += 1;
-
-            for profile in catalog
-                .profiles_for_model(&model_id)
-                .into_iter()
-                .filter(|profile| {
-                    profile
-                        .configuration_ids
-                        .contains(&configuration.configuration_id)
-                })
-            {
-                profile_count += 1;
-                let (binding_id, defaults) = catalog
-                    .local_defaults_for(&model_id, &profile.profile_id)
-                    .expect("validated profile defaults");
-                let deployment = LocalModelDeploymentConfiguration {
-                    model_artifact_binding_id: binding_id,
-                    engine_parameter_values: Some(defaults),
-                    ..Default::default()
+        for profile in catalog.profiles_for_model(&model_id) {
+            let (binding_id, defaults) = catalog
+                .local_defaults_for(&model_id, &profile.profile_id)
+                .expect("validated profile defaults");
+            let deployment = LocalModelDeploymentConfiguration {
+                model_artifact_binding_id: binding_id,
+                engine_parameter_values: Some(defaults),
+                ..Default::default()
+            };
+            for (target, inventory) in &targets {
+                let Ok(local) = resolve_local_launch_with_placeholder_identity(
+                    &catalog,
+                    &model_id,
+                    &profile.profile_id,
+                    &deployment,
+                    target,
+                    inventory,
+                ) else {
+                    continue;
                 };
-                let label = format!("profile {:?} of {:?}", profile.profile_id, model.model_id);
-                let resolve = |target, inventory| {
-                    resolve_local_launch_with_placeholder_identity(
-                        &catalog,
-                        &model_id,
-                        &profile.profile_id,
-                        &deployment,
-                        target,
-                        inventory,
-                    )
-                };
-                // (artifact runs as a container image, platform, accelerator, hardware class)
-                let resolved = |local: ResolvedLocalModelDeploymentSnapshot| {
-                    let engine = local.engine_artifact.expect("engine artifact");
-                    (
-                        match engine.artifact.expect("artifact").kind {
-                            Some(EngineArtifactKind::Oci(_)) => true,
-                            Some(EngineArtifactKind::Nix(nix)) => {
-                                dotcore_domain::nix::provides_docker_image(&nix)
-                            }
-                            None => false,
-                        },
-                        engine.platform.map(|platform| {
-                            format!("{}/{}", platform.operating_system, platform.architecture)
-                        }),
-                        engine.accelerator,
-                        local
-                            .hardware_support
-                            .expect("hardware support")
-                            .hardware_class_id,
-                    )
-                };
-                let expected = |is_container, platform: &str, accelerator: &str, class: &str| {
-                    (
-                        is_container,
-                        Some(platform.to_owned()),
-                        accelerator.to_owned(),
-                        class.to_owned(),
-                    )
-                };
-
-                assert_eq!(
-                    resolved(resolve(&gb10, &gb10_inventory).expect(&label)),
-                    expected(true, "linux/arm64", "nvidia", "nvidia-unified"),
-                    "{label} on GB10"
+                let engine = local.engine_artifact.expect("engine artifact");
+                let platform = engine.platform.expect("matched platform");
+                let key = format!(
+                    "{}/{} {}/{} {}",
+                    model.model_id,
+                    profile.profile_id,
+                    platform.operating_system,
+                    platform.architecture,
+                    local
+                        .hardware_support
+                        .expect("hardware support")
+                        .hardware_class_id,
                 );
-                assert_eq!(
-                    resolved(resolve(&rtx, &rtx_inventory).expect(&label)),
-                    expected(true, "linux/amd64", "nvidia", "nvidia-dedicated"),
-                    "{label} on RTX"
+                let build = format!(
+                    "{} {}",
+                    engine.engine_version,
+                    engine.artifact.expect("artifact").artifact_id
                 );
-                assert_eq!(
-                    resolved(resolve(&native, &native_inventory).expect(&label)),
-                    expected(false, "darwin/arm64", "apple", "apple"),
-                    "{label} on macOS native"
-                );
-                let desktop_error = resolve(&desktop, &desktop_inventory)
-                    .expect_err(&format!("{label} must not run on macOS Docker Desktop"));
-                assert!(
-                    matches!(
-                        &desktop_error,
-                        ModelLaunchResolutionError::EngineArtifactSelection(_)
-                    ) && desktop_error.to_string().contains(
-                        "no approved engine artifact supports target platform linux/arm64 with apple accelerators"
-                    ),
-                    "{label} on macOS Docker Desktop: {desktop_error}"
-                );
+                let (expected, hits) = builds
+                    .entry(key.clone())
+                    .or_insert_with(|| (build.clone(), 0));
+                assert_eq!(*expected, build, "{key}");
+                *hits += 1;
             }
         }
     }
 
     assert!(
-        configuration_count > 0 && profile_count >= configuration_count,
-        "repository catalog must keep a configuration approving several engine releases ({configuration_count} configurations, {profile_count} profiles)"
+        builds.values().any(|(_, hits)| *hits >= 2),
+        "no two targets share a platform and hardware class, so the per-class comparison checks nothing"
     );
 }
 
@@ -1013,7 +1052,8 @@ fn llama_cpp_request_state_scales_the_estimate_with_the_parallel_requests() {
           unit: bytes
           equation: "${baseAccelBytes} + 10 * ${total-context} + ${parallel-requests} * ${slotStateBytes}"
 "#,
-        r#"        bindingSizing:
+        r#"        evidence: { level: FITTED }
+        bindingSizing:
           - bindingId: "sized"
             parameters: { baseAccelBytes: 5000 }
           - bindingId: "second"
@@ -1064,37 +1104,50 @@ fn llama_cpp_request_state_scales_the_estimate_with_the_parallel_requests() {
 }
 
 #[tokio::test]
-async fn catalog_service_lists_engine_releases_in_identity_order_without_changing_them() {
+async fn catalog_service_lists_engine_releases_and_lines_in_identity_order_without_changing_them() {
     let release = synthetic_engine_release();
     let mut later = release.clone();
     later.engine_release_id = "z-release".to_owned();
     let mut earlier = release;
     earlier.engine_release_id = "a-release".to_owned();
+    let later_line = single_release_line("z-release");
+    let mut earlier_line = single_release_line("a-release");
+    earlier_line.retired = vec!["a-past-release".to_owned()];
     let service = CatalogService::new(Arc::new(
-        catalog_builder()
+        classes_builder()
             .engine_validator(dotcore::model::engine::declaration_validator())
+            .engine_line("later-line.yaml", later_line.clone())
+            .engine_line("earlier-line.yaml", earlier_line.clone())
             .engine_release("later.yaml", later.clone())
             .engine_release("earlier.yaml", earlier.clone())
             .build()
             .expect("engine release catalog"),
     ));
 
-    let response = CatalogServiceContract::list_engine_releases(
+    let releases = CatalogServiceContract::list_engine_releases(
         &service,
         Request::new(ListEngineReleasesRequest {}),
     )
     .await
     .expect("engine release catalog response")
     .into_inner();
+    let lines = CatalogServiceContract::list_engine_lines(
+        &service,
+        Request::new(ListEngineLinesRequest {}),
+    )
+    .await
+    .expect("engine line catalog response")
+    .into_inner();
 
-    assert_eq!(response.engine_releases, [earlier, later]);
+    assert_eq!(releases.engine_releases, [earlier, later]);
+    assert_eq!(lines.engine_lines, [earlier_line, later_line]);
 }
 
 #[tokio::test]
 async fn catalog_service_lists_loaded_upstream_model_templates_without_changing_them() {
     let template = upstream_model_template();
     let service = CatalogService::new(Arc::new(
-        catalog_builder()
+        classes_builder()
             .upstream_model_template("template.yaml", template.clone())
             .build()
             .expect("upstream model template catalog"),
@@ -1114,7 +1167,7 @@ async fn catalog_service_lists_loaded_upstream_model_templates_without_changing_
 #[test]
 fn upstream_model_template_snapshots_remain_complete_after_catalog_removal() {
     let template = upstream_model_template();
-    let catalog = catalog_builder()
+    let catalog = classes_builder()
         .upstream_model_template("template.yaml", template.clone())
         .build()
         .expect("upstream model template catalog");
@@ -1122,7 +1175,7 @@ fn upstream_model_template_snapshots_remain_complete_after_catalog_removal() {
         .expect("first independent upstream model template snapshot");
     let second = resolve_upstream_snapshot(&catalog, &template.upstream_model_template_id)
         .expect("second independent upstream model template snapshot");
-    let removed_catalog = catalog_builder()
+    let removed_catalog = classes_builder()
         .build()
         .expect("Catalog without the selected template");
 
@@ -1134,7 +1187,7 @@ fn upstream_model_template_snapshots_remain_complete_after_catalog_removal() {
     assert_eq!(first_upstream_model_template(&second), template);
 
     let retained_template = first_upstream_model_template(&first);
-    let catalog_from_retained_template = catalog_builder()
+    let catalog_from_retained_template = classes_builder()
         .upstream_model_template("retained-template.yaml", retained_template)
         .build()
         .expect("retained embedded template remains a valid catalog declaration");
@@ -1456,36 +1509,22 @@ fn catalog_accepts_omitted_profile_presentation() {
 }
 
 #[test]
-fn catalog_accepts_multi_platform_artifacts_and_non_overlapping_approved_alternatives() {
+fn catalog_accepts_multi_platform_artifacts_and_non_overlapping_artifact_alternatives() {
     let mut release = synthetic_engine_release();
     let mut amd64 = release.artifacts[0].clone();
     amd64.artifact_id = "linux-amd64".to_owned();
     amd64.selectors = vec![nvidia_selector("linux", "amd64", None)];
-    let mut unapproved = amd64.clone();
-    unapproved.artifact_id = "unapproved-amd64".to_owned();
     let mut arm64 = release.artifacts[0].clone();
     arm64.artifact_id = "linux-arm64".to_owned();
     arm64.selectors = vec![nvidia_selector("linux", "arm64", None)];
-    release.artifacts = vec![amd64, arm64, unapproved];
-
-    let mut model = synthetic_model();
-    model.configurations[0].engine_artifacts = vec![
-        EngineArtifactReference {
-            engine_release_id: "fixture-engine".to_owned(),
-            engine_artifact_id: "linux-amd64".to_owned(),
-        },
-        EngineArtifactReference {
-            engine_release_id: "fixture-engine".to_owned(),
-            engine_artifact_id: "linux-arm64".to_owned(),
-        },
-    ];
+    release.artifacts = vec![amd64, arm64];
 
     catalog_builder()
         .engine_validator(dotcore::model::engine::declaration_validator())
         .engine_release("engine.yaml", release)
-        .model("model.yaml", model)
+        .model("model.yaml", synthetic_model())
         .build()
-        .expect("non-overlapping approved artifact alternatives");
+        .expect("non-overlapping artifact alternatives");
 
     catalog_builder()
         .engine_validator(dotcore::model::engine::declaration_validator())
@@ -1496,7 +1535,7 @@ fn catalog_accepts_multi_platform_artifacts_and_non_overlapping_approved_alterna
 }
 
 #[test]
-fn catalog_rejects_invalid_platform_driver_and_approved_artifact_sets() {
+fn catalog_rejects_invalid_platform_driver_and_artifact_sets() {
     let mut cases = Vec::new();
 
     for (label, selectors, expected) in [
@@ -1559,77 +1598,24 @@ fn catalog_rejects_invalid_platform_driver_and_approved_artifact_sets() {
         cases.push((label, release, synthetic_model(), expected));
     }
 
-    let mut empty = synthetic_model();
-    empty.configurations[0].engine_artifacts.clear();
+    let mut missing_line = synthetic_model();
+    missing_line.configurations[0].engine_line_id = "another-line".to_owned();
     cases.push((
-        "empty approved set",
+        "missing engine line",
         synthetic_engine_release(),
-        empty,
-        "requires at least one approved",
-    ));
-
-    let mut duplicate = synthetic_model();
-    let duplicate_reference = duplicate.configurations[0].engine_artifacts[0].clone();
-    duplicate.configurations[0]
-        .engine_artifacts
-        .push(duplicate_reference);
-    cases.push((
-        "duplicate artifact id",
-        synthetic_engine_release(),
-        duplicate,
-        "invalid or duplicate approved",
-    ));
-
-    let mut invalid = synthetic_model();
-    invalid.configurations[0].engine_artifacts[0]
-        .engine_artifact_id
-        .clear();
-    cases.push((
-        "empty artifact id",
-        synthetic_engine_release(),
-        invalid,
-        "invalid or duplicate approved",
-    ));
-
-    let mut unknown = synthetic_model();
-    unknown.configurations[0].engine_artifacts[0].engine_artifact_id = "missing".to_owned();
-    cases.push((
-        "unknown artifact id",
-        synthetic_engine_release(),
-        unknown,
-        "references a missing engine artifact",
-    ));
-
-    let mut missing_release = synthetic_model();
-    missing_release.configurations[0]
-        .engine_artifacts
-        .push(EngineArtifactReference {
-            engine_release_id: "another-release".to_owned(),
-            engine_artifact_id: "linux-amd64".to_owned(),
-        });
-    cases.push((
-        "missing engine release",
-        synthetic_engine_release(),
-        missing_release,
-        "configuration \"local\" references a missing engine release \"another-release\"",
+        missing_line,
+        "configuration \"local\" references a missing engine line \"another-line\"",
     ));
 
     let mut overlapping_release = synthetic_engine_release();
     let mut overlapping_artifact = overlapping_release.artifacts[0].clone();
     overlapping_artifact.artifact_id = "overlap".to_owned();
     overlapping_release.artifacts.push(overlapping_artifact);
-    let mut overlapping_model = synthetic_model();
-    overlapping_model.configurations[0]
-        .engine_artifacts
-        .push(EngineArtifactReference {
-            engine_release_id: "fixture-engine".to_owned(),
-            engine_artifact_id: "overlap".to_owned(),
-        });
     cases.push((
         "overlapping artifact selectors",
         overlapping_release,
-        overlapping_model,
-        "configuration \"local\" approves engine artifacts \"linux-amd64\" and \"overlap\" whose selectors can match the same target",
+        synthetic_model(),
+        "engine release artifacts \"linux-amd64\" and \"overlap\" have selectors that can match the same target",
     ));
 
     for (label, release, model, expected) in cases {
@@ -1755,6 +1741,7 @@ fn site_catalog_accepts_a_locked_revision_of_another_repository() {
         dotcore_proto::yaml::to_string(&release).expect("site engine release"),
     )
     .expect("write site engine release");
+    dotcore_catalog::test_support::write_single_release_lines(&site_root);
 
     let catalog = Catalog::load_sources_with_policy(
         &repository_catalog_root(),
@@ -1819,24 +1806,15 @@ fn two_releases_of_one_engine_kind_validate_together_and_each_configuration_reso
         (
             engine.engine_release_id,
             engine.artifact.expect("artifact").artifact_id,
-            local.engine_parameter_schema_id.clone(),
         )
     };
     assert_eq!(
         engine(&linux_local),
-        (
-            "fixture-engine".to_owned(),
-            "linux-amd64".to_owned(),
-            "fixture-shared".to_owned()
-        )
+        ("fixture-engine".to_owned(), "linux-amd64".to_owned())
     );
     assert_eq!(
         engine(&darwin_local),
-        (
-            "fixture-engine-macos".to_owned(),
-            "metal".to_owned(),
-            "fixture-shared".to_owned()
-        )
+        ("fixture-engine-macos".to_owned(), "metal".to_owned())
     );
     for (profile_id, target, inventory) in [
         ("balanced", &darwin, &darwin_inventory),
@@ -1857,76 +1835,6 @@ fn two_releases_of_one_engine_kind_validate_together_and_each_configuration_reso
             "{profile_id} must not resolve on the other release's platform"
         );
     }
-}
-
-#[test]
-fn one_configuration_approving_two_releases_pins_the_selected_artifacts_own_release() {
-    let mut model = synthetic_model();
-    let configuration = &mut model.configurations[0];
-    configuration
-        .engine_artifacts
-        .push(EngineArtifactReference {
-            engine_release_id: "fixture-engine-macos".to_owned(),
-            engine_artifact_id: "metal".to_owned(),
-        });
-    configuration.hardware_support.push(HardwareSupport {
-        hardware_class_id: "apple".to_owned(),
-        hardware_requirements: None,
-    });
-    let catalog = catalog_builder()
-        .engine_validator(dotcore::model::engine::declaration_validator())
-        .engine_release("engine.yaml", synthetic_engine_release())
-        .engine_release("engine-macos.yaml", synthetic_macos_engine_release())
-        .model("model.yaml", model)
-        .build()
-        .expect("one configuration approving both releases");
-    let model_id = CatalogModelId("fixture-model".to_owned());
-    let (linux, linux_inventory) = target_capabilities(ExecutionPlatform::linux_amd64());
-    let (native, native_inventory) = macos_native_target_capabilities();
-
-    let resolved =
-        [(&linux, &linux_inventory), (&native, &native_inventory)].map(|(target, inventory)| {
-            let local = resolve_local_launch_with_placeholder_identity(
-                &catalog,
-                &model_id,
-                "balanced",
-                &default_configuration(&catalog, "balanced"),
-                target,
-                inventory,
-            )
-            .expect("profile resolves on the target");
-            let engine = local.engine_artifact.expect("engine artifact");
-            (
-                engine.engine_release_id,
-                engine.engine_version,
-                engine.artifact.expect("artifact").artifact_id,
-                local.engine_parameter_schema_id,
-                local
-                    .hardware_support
-                    .expect("hardware support")
-                    .hardware_class_id,
-            )
-        });
-
-    assert_eq!(
-        resolved,
-        [
-            (
-                "fixture-engine".to_owned(),
-                "fixture".to_owned(),
-                "linux-amd64".to_owned(),
-                "fixture-shared".to_owned(),
-                "nvidia".to_owned(),
-            ),
-            (
-                "fixture-engine-macos".to_owned(),
-                "fixture-macos".to_owned(),
-                "metal".to_owned(),
-                "fixture-shared".to_owned(),
-                "apple".to_owned(),
-            ),
-        ]
-    );
 }
 
 #[test]
@@ -2134,7 +2042,7 @@ fn catalog_resolves_hardware_support_against_the_shared_classes() {
     assert_eq!(
         build("apple"),
         Err(
-            "Catalog diagnostics: model.yaml: model \"fixture-model\" configuration \"local\" approves engine artifact \"linux-amd64\", which no supported hardware class [\"apple\"] describes\nmodel.yaml: model \"fixture-model\" configuration \"local\" supports hardware class \"apple\", which no approved engine artifact [\"linux-amd64\"] can run on"
+            "Catalog diagnostics: model.yaml: model \"fixture-model\" configuration \"local\" supports hardware class \"apple\", which no artifact of engine release \"fixture-engine\" can run on"
                 .to_owned()
         )
     );
@@ -3032,7 +2940,7 @@ fn profile_engine_schema<'a>(
         .iter()
         .find(|profile| profile.profile_id == profile_id)
         .expect("the profile");
-    let release_id = model
+    let configuration = model
         .configurations
         .iter()
         .find(|configuration| {
@@ -3040,14 +2948,9 @@ fn profile_engine_schema<'a>(
                 .configuration_ids
                 .contains(&configuration.configuration_id)
         })
-        .and_then(|configuration| configuration.engine_artifacts.first())
-        .map(|artifact| artifact.engine_release_id.clone())
-        .expect("the profile's engine release");
-    let schema = catalog
-        .list_engine_releases()
-        .into_iter()
-        .find(|release| release.engine_release_id == release_id)
-        .and_then(|release| release.parameter_schema)
+        .expect("the profile's configuration");
+    let schema = configuration_release(catalog, configuration)
+        .parameter_schema
         .expect("the engine release's parameter schema");
     (profile, schema)
 }
@@ -3066,6 +2969,64 @@ fn platform_targets(
         let gpus = description.gpu_ids().count();
         targets.extend((0..gpus).map(|gpu| simulated_target(choice.name, gpu)));
     }
+    targets
+}
+
+/// Returns the targets the per-platform build check resolves profiles on: each simulated GPU on
+/// Linux on both architectures, each simulated machine, NVIDIA targets of each memory architecture
+/// on both Linux platforms, macOS native, and macOS Docker Desktop's Linux VM.
+fn resolution_table_targets() -> Vec<(ExecutionTarget, TargetCapabilityInventory)> {
+    use dotcore_proto::dotcore::site::v1::model_runtime_binding::Adapter;
+
+    let mut descriptions = Vec::new();
+    for choice in dotcore_node_hardware::MachineDescription::simulated_choices() {
+        // A whole machine keeps its own platform, whatever the host architecture.
+        let architectures: &[&str] = if choice.whole_machine {
+            &["amd64"]
+        } else {
+            &["amd64", "arm64"]
+        };
+        for architecture in architectures {
+            descriptions.push(
+                dotcore_node_hardware::MachineDescription::simulated(
+                    &[choice.name.to_owned()],
+                    architecture,
+                )
+                .expect("simulated hardware"),
+            );
+        }
+    }
+    let mut targets = descriptions
+        .iter()
+        .flat_map(|description| {
+            (0..description.gpu_ids().count()).map(|gpu| described_target(description, gpu))
+        })
+        .collect::<Vec<_>>();
+
+    for platform in [
+        ExecutionPlatform::linux_amd64(),
+        ExecutionPlatform::linux_arm64(),
+    ] {
+        targets.push(accelerator_target(
+            Adapter::DockerRuntime(Default::default()),
+            platform.clone(),
+            NodeAcceleratorFacts::nvidia("580"),
+            None,
+        ));
+        targets.push(accelerator_target(
+            Adapter::DockerRuntime(Default::default()),
+            platform,
+            NodeAcceleratorFacts::nvidia("580").with_host_memory(HOST_POOL_BYTES, HOST_POOL_BYTES),
+            Some(MemoryArchitecture::Unified),
+        ));
+    }
+    targets.push(macos_native_target_capabilities());
+    targets.push(accelerator_target(
+        Adapter::DockerRuntime(Default::default()),
+        ExecutionPlatform::linux_arm64(),
+        NodeAcceleratorFacts::apple().with_host_memory(HOST_POOL_BYTES, HOST_POOL_BYTES),
+        None,
+    ));
     targets
 }
 
@@ -3316,11 +3277,19 @@ fn simulated_alone(choice: &str) -> dotcore_node_hardware::MachineDescription {
 /// Returns the model target on GPU `gpu` of simulated hardware `machine` and the inventory its
 /// idle reading reconciles to: a Docker target on Linux, a native one on macOS.
 fn simulated_target(machine: &str, gpu: usize) -> (ExecutionTarget, TargetCapabilityInventory) {
+    described_target(&simulated_alone(machine), gpu)
+}
+
+/// Returns the model target on GPU `gpu` of `description` and the inventory its idle reading
+/// reconciles to: a Docker target on Linux, a native one on macOS.
+fn described_target(
+    description: &dotcore_node_hardware::MachineDescription,
+    gpu: usize,
+) -> (ExecutionTarget, TargetCapabilityInventory) {
     use dotcore_proto::dotcore::site::v1::{
         ModelRuntimeBinding, execution_target::RuntimeBinding, model_runtime_binding::Adapter,
     };
 
-    let description = simulated_alone(machine);
     let platform = description.platform().clone();
     let adapter = if platform.operating_system() == "darwin" {
         Adapter::NativeRuntime(Default::default())
@@ -3421,51 +3390,68 @@ fn macos_native_target_capabilities() -> (ExecutionTarget, TargetCapabilityInven
     (target, inventory)
 }
 
-/// Returns the platforms the approved artifacts of a profile's configurations declare in the
-/// artifact kind and accelerator the platform's production runtime launches: OCI with NVIDIA on
-/// Linux and Nix with Apple on darwin.
+/// Returns the platforms the engine releases of a profile's configurations declare for a supported
+/// hardware class, in the artifact kind and accelerator the platform's production runtime
+/// launches: OCI with NVIDIA on Linux and Nix with Apple on darwin.
 fn configuration_platforms(
-    releases: &[EngineRelease],
+    catalog: &Catalog,
     model: &Model,
     configuration_ids: &[String],
 ) -> BTreeSet<ExecutionPlatform> {
+    let classes = catalog.list_hardware_classes();
     model
         .configurations
         .iter()
         .filter(|configuration| configuration_ids.contains(&configuration.configuration_id))
-        .flat_map(|configuration| &configuration.engine_artifacts)
-        .filter_map(|reference| {
-            releases
+        .flat_map(|configuration| {
+            let supported = classes
                 .iter()
-                .find(|release| release.engine_release_id == reference.engine_release_id)?
+                .filter(|class| {
+                    configuration
+                        .hardware_support
+                        .iter()
+                        .any(|support| support.hardware_class_id == class.hardware_class_id)
+                })
+                .filter_map(|class| class.selector.clone())
+                .collect::<Vec<_>>();
+            configuration_release(catalog, configuration)
                 .artifacts
-                .iter()
-                .find(|artifact| artifact.artifact_id == reference.engine_artifact_id)
+                .into_iter()
+                .map(move |artifact| (artifact, supported.clone()))
         })
-        .flat_map(|artifact| {
-            artifact.selectors.iter().filter_map(|selector| {
-                let platform = selector.platform.as_ref()?;
-                let platform = ExecutionPlatform::normalize(
-                    &platform.operating_system,
-                    &platform.architecture,
-                )
-                .ok()?;
-                // Images run in Docker on NVIDIA Linux hosts; native packages on Apple hosts.
-                let production = match artifact.kind.as_ref()? {
-                    EngineArtifactKind::Oci(_) => {
-                        platform.is_linux() && selector.accelerators == ["nvidia"]
+        .flat_map(|(artifact, supported)| {
+            artifact
+                .selectors
+                .iter()
+                .filter_map(|selector| {
+                    if !supported.iter().any(|class| {
+                        dotcore_catalog::selector_relation(class, selector).can_match_same_target()
+                    }) {
+                        return None;
                     }
-                    EngineArtifactKind::Nix(nix)
-                        if dotcore_domain::nix::provides_docker_image(nix) =>
-                    {
-                        platform.is_linux() && selector.accelerators == ["nvidia"]
-                    }
-                    EngineArtifactKind::Nix(_) => {
-                        !platform.is_linux() && selector.accelerators == ["apple"]
-                    }
-                };
-                production.then_some(platform)
-            })
+                    let platform = selector.platform.as_ref()?;
+                    let platform = ExecutionPlatform::normalize(
+                        &platform.operating_system,
+                        &platform.architecture,
+                    )
+                    .ok()?;
+                    // Images run in Docker on NVIDIA Linux hosts; native packages on Apple hosts.
+                    let production = match artifact.kind.as_ref()? {
+                        EngineArtifactKind::Oci(_) => {
+                            platform.is_linux() && selector.accelerators == ["nvidia"]
+                        }
+                        EngineArtifactKind::Nix(nix)
+                            if dotcore_domain::nix::provides_docker_image(nix) =>
+                        {
+                            platform.is_linux() && selector.accelerators == ["nvidia"]
+                        }
+                        EngineArtifactKind::Nix(_) => {
+                            !platform.is_linux() && selector.accelerators == ["apple"]
+                        }
+                    };
+                    production.then_some(platform)
+                })
+                .collect::<Vec<_>>()
         })
         .collect()
 }
@@ -3514,9 +3500,9 @@ impl SinglePlatformEngine {
     }
 }
 
-/// Returns the allowlist entry of the engine whose releases a model configuration approves, if any.
+/// Returns the allowlist entry of the engine a model configuration runs, if any.
 fn single_platform_engine(
-    releases: &[EngineRelease],
+    catalog: &Catalog,
     model: &Model,
     configuration_id: &str,
 ) -> Option<&'static SinglePlatformEngine> {
@@ -3525,14 +3511,31 @@ fn single_platform_engine(
         .iter()
         .find(|configuration| configuration.configuration_id == configuration_id)
         .expect("profile configuration");
-    SINGLE_PLATFORM_ENGINES.iter().find(|entry| {
-        configuration.engine_artifacts.iter().any(|reference| {
-            releases.iter().any(|release| {
-                release.engine_release_id == reference.engine_release_id
-                    && release.engine_kind == entry.engine_kind as i32
-            })
-        })
-    })
+    let engine_kind = configuration_release(catalog, configuration).engine_kind;
+    SINGLE_PLATFORM_ENGINES
+        .iter()
+        .find(|entry| entry.engine_kind as i32 == engine_kind)
+}
+
+/// The engine release a configuration runs: its pin, else its engine line's default.
+fn configuration_release(
+    catalog: &Catalog,
+    configuration: &dotcore_proto::dotcore::catalog::v1::ModelEngineConfiguration,
+) -> EngineRelease {
+    let line = catalog
+        .list_engine_lines()
+        .into_iter()
+        .find(|line| line.engine_line_id == configuration.engine_line_id)
+        .expect("the configuration's engine line");
+    let release_id = configuration
+        .pinned_engine_release_id
+        .clone()
+        .unwrap_or(line.default);
+    catalog
+        .list_engine_releases()
+        .into_iter()
+        .find(|release| release.engine_release_id == release_id)
+        .expect("the configuration's engine release")
 }
 
 /// Resolves a local launch the way deployment acceptance does, standing in a placeholder image ID
@@ -3609,7 +3612,8 @@ fn synthetic_sizing_catalog() -> Catalog {
           unit: bytes
           equation: "${parallel-requests} * MiB"
 "#,
-        r#"        bindingSizing:
+        r#"        evidence: { level: FITTED }
+        bindingSizing:
           - bindingId: "sized"
             parameters: { base: 1000 }
           - bindingId: "second"
@@ -3703,7 +3707,6 @@ fn synthetic_engine_release() -> EngineRelease {
 engineKind: "ENGINE_KIND_LLAMA_CPP"
 version: "fixture"
 parameterSchema:
-  schemaId: "fixture-shared"
   contextBehavior:
     shared:
       aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_UNUSED"
@@ -3776,6 +3779,10 @@ fn try_macos_catalog(
 ) -> Result<Catalog, dotcore_catalog::CatalogError> {
     catalog_builder()
         .engine_validator(dotcore::model::engine::declaration_validator())
+        .engine_line(
+            "engine-lines/fixture-engine-macos.yaml",
+            single_release_line("fixture-engine-macos"),
+        )
         .engine_release("engine.yaml", synthetic_engine_release())
         .engine_release("engine-macos.yaml", macos_release)
         .model("model.yaml", synthetic_two_release_model())
@@ -3805,16 +3812,13 @@ selectors:
     release
 }
 
-/// The synthetic model with a second configuration and profile approving the macOS release on the
-/// `apple` hardware class.
+/// The synthetic model with a second configuration and profile running the macOS release's line on
+/// the `apple` hardware class.
 fn synthetic_two_release_model() -> Model {
     let mut model = synthetic_model();
     let mut configuration = model.configurations[0].clone();
     configuration.configuration_id = "metal".to_owned();
-    configuration.engine_artifacts = vec![EngineArtifactReference {
-        engine_release_id: "fixture-engine-macos".to_owned(),
-        engine_artifact_id: "metal".to_owned(),
-    }];
+    configuration.engine_line_id = "fixture-engine-macos".to_owned();
     configuration.hardware_support = vec![HardwareSupport {
         hardware_class_id: "apple".to_owned(),
         hardware_requirements: None,
@@ -3943,9 +3947,7 @@ auxiliaryArtifacts:
         provenanceDigest: "3333333333333333333333333333333333333333333333333333333333333333"
 configurations:
   - configurationId: "local"
-    engineArtifacts:
-      - engineReleaseId: "fixture-engine"
-        engineArtifactId: "linux-amd64"
+    engineLineId: "fixture-engine"
     artifactBindings:
       - bindingId: "default"
         modelArtifactId: "weights"
@@ -4019,7 +4021,16 @@ fn first_upstream_model_template(snapshot: &ModelDeploymentSnapshot) -> Upstream
 
 /// Catalog builder with the shared `nvidia` and `apple` hardware classes synthetic models
 /// reference.
+/// A builder with the `nvidia` and `apple` classes and engine line `fixture-engine`, whose default
+/// is the synthetic engine release.
 fn catalog_builder() -> CatalogBuilder {
+    classes_builder().engine_line(
+        "engine-lines/fixture-engine.yaml",
+        single_release_line("fixture-engine"),
+    )
+}
+
+fn classes_builder() -> CatalogBuilder {
     CatalogBuilder::new()
         .hardware_class(
             "hardware-classes/nvidia.yaml",
@@ -4031,6 +4042,15 @@ fn catalog_builder() -> CatalogBuilder {
         )
 }
 
+/// Engine line `release_id` whose default is the release of that id.
+fn single_release_line(release_id: &str) -> EngineLine {
+    EngineLine {
+        engine_line_id: release_id.to_owned(),
+        default: release_id.to_owned(),
+        ..Default::default()
+    }
+}
+
 /// Loads a synthetic oMLX release and a profile-shaped model sized from its total context and
 /// prompt cache, with the shared hardware classes.
 fn omlx_catalog() -> Catalog {
@@ -4039,7 +4059,6 @@ engineReleaseId: "fixture-omlx"
 engineKind: "ENGINE_KIND_OMLX"
 version: "0.8.4"
 parameterSchema:
-  schemaId: "fixture-omlx-v1"
   contextBehavior: { requestShares: {} }
   parameters:
     - { parameterId: "total-context", summary: "Summary.", displayName: "Total context", visibility: "PARAMETER_VISIBILITY_BASIC", description: "total-context", unsignedInteger: { minimum: "512", unit: "tokens" } }
@@ -4071,7 +4090,7 @@ artifacts:
           - { path: "tokenizer.json", provenanceDigest: "74d2c57145e6ff11d1d2faa79594477f9bc903a611af1fb20218189fbbb77d82" }
 configurations:
   - configurationId: "omlx-apple"
-    engineArtifacts: [{ engineReleaseId: "fixture-omlx", engineArtifactId: "metal" }]
+    engineLineId: "fixture-omlx"
     artifactBindings: [{ bindingId: "fixture-mlx-4bit", modelArtifactId: "fixture-mlx-4bit" }]
     sizing:
       parameters: { baseBytes: 3000000000, bytesPerKvToken: 1000 }
@@ -4085,6 +4104,8 @@ configurations:
     hardwareSupport:
       - hardwareClassId: "apple"
         hardwareRequirements: { minimumSystemMemoryBytes: "16000000000" }
+        evidence:
+          level: FITTED
         bindingSizing: [{ bindingId: "fixture-mlx-4bit" }]
     engineConfiguration:
       engineKind: "ENGINE_KIND_OMLX"
@@ -4107,6 +4128,7 @@ profiles:
     std::fs::write(root.join("engines/omlx.yaml"), ENGINE).expect("oMLX engine release");
     std::fs::write(root.join("models/omlx.yaml"), MODEL).expect("oMLX model");
     dotcore_catalog::test_support::write_hardware_classes(&root);
+    dotcore_catalog::test_support::write_single_release_lines(&root);
     let catalog = Catalog::load_with_policy(
         &root,
         dotcore_catalog::OciArtifactPolicy::Development,

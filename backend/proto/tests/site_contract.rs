@@ -461,9 +461,7 @@ fn complete_model_snapshot() -> ModelDeploymentSnapshot {
                         value: Some(parameter_value::Value::UnsignedInteger(8_192)),
                     }],
                 }),
-                engine_parameter_schema_id: "schema-one".to_owned(),
                 engine_parameter_schema: Some(EngineParameterSchema {
-                    schema_id: "schema-one".to_owned(),
                     parameters: vec![ParameterDefinition { summary: "Summary.".into(),
                         parameter_id: "total-context".to_owned(),
                         display_name: "Total context".to_owned(),
@@ -481,6 +479,7 @@ fn complete_model_snapshot() -> ModelDeploymentSnapshot {
                         visibility: ParameterVisibility::Basic as i32,
                         description: "Maximum prompt and generation context.".to_owned(),enabled_by_parameter_id: None,group_id: None,
                     }],parameter_groups: Vec::new(),context_behavior: None,
+                    engine_sized_parameter_ids: Vec::new(),
                 }),
                 profile_engine_parameter_defaults: None,
                 profile_engine_parameter_visibility_overrides: Vec::new(),
@@ -517,6 +516,14 @@ fn complete_model_snapshot() -> ModelDeploymentSnapshot {
                     }],
                 }),
                 request_kinds: Vec::new(),
+                memory_mode: Some(dotcore_proto::dotcore::model::v1::DeploymentMemoryMode {
+            mode: Some(
+                dotcore_proto::dotcore::model::v1::deployment_memory_mode::Mode::ByContext(
+                    dotcore_proto::dotcore::model::v1::ByContextMemoryMode {},
+                ),
+            ),
+        }),
+        maximum_context_tokens: 32_768,
             },
         )),
     }

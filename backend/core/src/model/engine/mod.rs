@@ -9,6 +9,7 @@ mod realization;
 mod registry;
 mod speculative_draft;
 mod split_gguf;
+pub(crate) mod started_context;
 pub(crate) mod startup_facts;
 pub(crate) mod startup_refusal;
 
@@ -57,12 +58,13 @@ pub(crate) fn engine_artifact_kinds(kind: i32) -> &'static [dotcore_domain::Work
     definition::definition(kind).map_or(&[], |engine| engine.artifact_kinds())
 }
 
-/// Returns whether the engine path of a resolved engine state, on the engine of raw kind `kind`,
-/// takes more memory after it is ready; an unsupported kind doesn't.
-pub(crate) fn grows_after_ready(
-    kind: i32,
-    state: &dotcore_proto::dotcore::engine::v1::ResolvedEngineModelState,
-) -> bool {
-    definition::definition(kind)
-        .is_some_and(|engine| engine.grows_after_ready(EngineSettings::Resolved(state)))
+/// The service a started engine serves its API on, among a workload's services; none when the
+/// runtime reports no such service.
+pub(crate) fn http_service(
+    workload: &dotcore_runtime::ObservedWorkload,
+) -> Option<&dotcore_runtime::WorkloadServiceBinding> {
+    workload
+        .services
+        .iter()
+        .find(|service| service.reference.service_name == "http")
 }

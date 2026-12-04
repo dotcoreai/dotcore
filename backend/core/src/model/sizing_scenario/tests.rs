@@ -903,7 +903,7 @@ fn a_single_micro_batch_profile_sizes_and_fits_within_its_configuration_maximum(
 }
 
 #[test]
-fn profiles_without_an_estimate_have_unknown_fit_and_profiles_that_cant_run_have_none() {
+fn not_sized_profiles_claim_the_free_device_memory_and_profiles_that_cant_run_have_no_fit() {
     let catalog = scenario_catalog();
     let now = SystemTime::now();
     let target = target("dedicated", "node-a");
@@ -919,9 +919,9 @@ fn profiles_without_an_estimate_have_unknown_fit_and_profiles_that_cant_run_have
         now,
     ));
 
-    // Without a largest fit, a deployment starts from the derived total of the engine's 8192
-    // tokens per request at the 4 parallel requests, or from the scenario's own total, which is
-    // below its derived total and so overcommitted.
+    // Not sized, a deployment starts from the derived total of the engine's 8192 tokens per
+    // request at the 4 parallel requests, or from the scenario's own total, which is below its
+    // derived total and so overcommitted.
     for (scenario, starting_total, source, overcommit) in [
         (None, 32_768, StartingTotalContextSource::DerivedTotal, None),
         (
@@ -951,12 +951,15 @@ fn profiles_without_an_estimate_have_unknown_fit_and_profiles_that_cant_run_have
                     advisories: Vec::new(),
                     configuration_id: "llama".to_owned(),
                     hardware_class_id: "dedicated".to_owned(),
-                    memory_fit: MemoryFit::Unknown as i32,
-                    free_memory_fit: MemoryFit::Unknown as i32,
+                    // The whole-pool claim is the device's free memory less its headroom, so it
+                    // fits both the hardware and what is free. Flat, it fits up to the engine's
+                    // maximum total context.
+                    memory_fit: MemoryFit::Fits as i32,
+                    free_memory_fit: MemoryFit::Fits as i32,
                     unsupported_reason: SizingScenarioUnsupportedReason::Unspecified as i32,
-                    all_at_once_context_tokens_per_request: None,
+                    all_at_once_context_tokens_per_request: Some(262_144),
                     starting_context_tokens_per_request: None,
-                    largest_total_context_tokens: None,
+                    largest_total_context_tokens: Some(16_777_216),
                     starting_total_context_tokens: Some(starting_total),
                     starting_total_context_source: source as i32,
                     starting_overcommit: overcommit,
@@ -1430,7 +1433,7 @@ fn scenarios_without_a_shared_context_definition_leave_the_profile_unsized() {
         };
     let without = |parameter_id: &str| {
         let mut declarations = declarations(LLAMA_MODEL, "chat", "weights");
-        declarations.approved_engine_artifacts[0]
+        declarations
             .engine_release
             .parameter_schema
             .as_mut()
@@ -1836,8 +1839,7 @@ fn scenario_catalog() -> Catalog {
                 "engineReleaseId: \"llama-open\"",
                 "minimum: \"512\", maximum: \"16777216\", unit: \"tokens\" }",
                 "minimum: \"512\", unit: \"tokens\" }",
-            )
-            .replace("schemaId: \"llama-v2\"", "schemaId: \"llama-open-v2\""),
+            ),
         ),
         (
             "models/llama-open-flat.yaml",
@@ -1845,8 +1847,8 @@ fn scenario_catalog() -> Catalog {
                 &flat,
                 LLAMA_FLAT_MODEL,
                 LLAMA_OPEN_FLAT_MODEL,
-                "engineReleaseId: \"llama\"",
-                "engineReleaseId: \"llama-open\"",
+                "engineLineId: \"llama\"",
+                "engineLineId: \"llama-open\"",
             ),
         ),
         (
@@ -1870,8 +1872,8 @@ fn scenario_catalog() -> Catalog {
                 NINFER_MODEL_DECLARATION,
                 NINFER_MODEL,
                 NINFER_UNIFIED_MODEL,
-                "      - hardwareClassId: \"dedicated\"\n        bindingSizing: [{ bindingId: \"weights\" }]\n",
-                "      - hardwareClassId: \"dedicated\"\n        bindingSizing: [{ bindingId: \"weights\" }]\n      - hardwareClassId: \"unified\"\n        bindingSizing: [{ bindingId: \"weights\" }]\n",
+                "      - hardwareClassId: \"dedicated\"\n        evidence:\n          level: FITTED\n        bindingSizing: [{ bindingId: \"weights\" }]\n",
+                "      - hardwareClassId: \"dedicated\"\n        evidence:\n          level: FITTED\n        bindingSizing: [{ bindingId: \"weights\" }]\n      - hardwareClassId: \"unified\"\n        evidence:\n          level: FITTED\n        bindingSizing: [{ bindingId: \"weights\" }]\n",
             ),
         ),
     ] {
@@ -1905,6 +1907,7 @@ fn scenario_catalog() -> Catalog {
     ] {
         std::fs::write(root.path().join(path), content).expect("variant declaration");
     }
+    dotcore_catalog::test_support::write_single_release_lines(root.path());
     Catalog::load_with_policy(
         root.path(),
         OciArtifactPolicy::Development,
@@ -1934,7 +1937,6 @@ engineReleaseId: "llama"
 engineKind: "ENGINE_KIND_LLAMA_CPP"
 version: "1"
 parameterSchema:
-  schemaId: "llama-v2"
   contextBehavior:
     shared:
       aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_UNUSED"
@@ -1973,7 +1975,7 @@ artifacts:
         provenanceDigest: "0000000000000000000000000000000000000000000000000000000000000000"
 configurations:
   - configurationId: "llama"
-    engineArtifacts: [{ engineReleaseId: "llama", engineArtifactId: "linux" }]
+    engineLineId: "llama"
     artifactBindings: [{ bindingId: "weights", modelArtifactId: "weights" }]
     sizing:
       parameters: { baseBytes: 1000000000, bytesPerContextToken: 1000, slotStateBytes: 50000000 }
@@ -1988,8 +1990,12 @@ configurations:
           equation: "${prompt-cache-memory-mib} * MiB"
     hardwareSupport:
       - hardwareClassId: "dedicated"
+        evidence:
+          level: FITTED
         bindingSizing: [{ bindingId: "weights" }]
       - hardwareClassId: "unified"
+        evidence:
+          level: FITTED
         bindingSizing: [{ bindingId: "weights" }]
     engineConfiguration:
       engineKind: "ENGINE_KIND_LLAMA_CPP"
@@ -2023,7 +2029,7 @@ artifacts:
         provenanceDigest: "0000000000000000000000000000000000000000000000000000000000000000"
 configurations:
   - configurationId: "llama"
-    engineArtifacts: [{ engineReleaseId: "llama", engineArtifactId: "linux" }]
+    engineLineId: "llama"
     artifactBindings: [{ bindingId: "weights", modelArtifactId: "weights" }]
     hardwareSupport:
       - hardwareClassId: "dedicated"
@@ -2048,7 +2054,7 @@ engineReleaseId: "vllm"
 engineKind: "ENGINE_KIND_VLLM"
 version: "1"
 parameterSchema:
-  schemaId: "vllm-v2"
+  engineSizedParameterIds: ["kv-cache-memory-bytes"]
   contextBehavior:
     shared:
       aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_KEEPS_PREFIXES"
@@ -2094,7 +2100,7 @@ auxiliaryArtifacts:
       file: { path: "chat_template.jinja", provenanceDigest: "3333333333333333333333333333333333333333333333333333333333333333" }
 configurations:
   - configurationId: "vllm"
-    engineArtifacts: [{ engineReleaseId: "vllm", engineArtifactId: "linux" }]
+    engineLineId: "vllm"
     artifactBindings: [{ bindingId: "snapshot", modelArtifactId: "snapshot", auxiliaryArtifactIds: ["chat-template"] }]
     sizing:
       classParameters: ["kvBytesPerToken"]
@@ -2109,9 +2115,13 @@ configurations:
     hardwareSupport:
       - hardwareClassId: "dedicated"
         parameters: { kvBytesPerToken: 65536 }
+        evidence:
+          level: FITTED
         bindingSizing: [{ bindingId: "snapshot" }]
       - hardwareClassId: "unified"
         parameters: { kvBytesPerToken: 131072 }
+        evidence:
+          level: FITTED
         bindingSizing: [{ bindingId: "snapshot" }]
     engineConfiguration:
       engineKind: "ENGINE_KIND_VLLM"
@@ -2145,7 +2155,6 @@ engineReleaseId: "ninfer"
 engineKind: "ENGINE_KIND_NINFER"
 version: "1"
 parameterSchema:
-  schemaId: "ninfer-v2"
   contextBehavior:
     shared:
       aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_KEEPS_PREFIXES"
@@ -2187,7 +2196,7 @@ artifacts:
         provenanceDigest: "74d2c57145e6ff11d1d2faa79594477f9bc903a611af1fb20218189fbbb77d82"
 configurations:
   - configurationId: "ninfer"
-    engineArtifacts: [{ engineReleaseId: "ninfer", engineArtifactId: "linux" }]
+    engineLineId: "ninfer"
     artifactBindings: [{ bindingId: "weights", modelArtifactId: "weights" }]
     sizing:
       parameters: { baseBytes: 1000, bytesPerKvToken: 10, bytesPerConcurrency: 100, mtpBaseBytes: 500, mtpBytesPerKvToken: 2 }
@@ -2203,6 +2212,8 @@ configurations:
           equation: "${host-context-mib} * MiB"
     hardwareSupport:
       - hardwareClassId: "dedicated"
+        evidence:
+          level: FITTED
         bindingSizing: [{ bindingId: "weights" }]
     engineConfiguration:
       engineKind: "ENGINE_KIND_NINFER"

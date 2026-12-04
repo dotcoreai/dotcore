@@ -199,6 +199,25 @@ pub fn unsigned_range_contains(range: &UnsignedIntegerParameterSchema, value: u6
     value >= range.minimum && range.maximum.is_none_or(|maximum| value <= maximum)
 }
 
+/// Bytes a memory size of `value` in `unit` holds, none when the unit isn't bytes, MiB or GiB or
+/// the bytes overflow.
+pub fn memory_bytes(unit: &str, value: u64) -> Option<u64> {
+    MEMORY_UNIT_BYTES
+        .iter()
+        .find(|(memory_unit, _)| *memory_unit == unit)
+        .and_then(|(_, bytes)| value.checked_mul(*bytes))
+}
+
+/// Whether `unit` is one a memory size may use: bytes, MiB or GiB.
+pub(crate) fn is_memory_unit(unit: &str) -> bool {
+    MEMORY_UNIT_BYTES
+        .iter()
+        .any(|(memory_unit, _)| *memory_unit == unit)
+}
+
+/// The units a memory size may use, with the bytes one of each holds.
+const MEMORY_UNIT_BYTES: [(&str, u64); 3] = [("bytes", 1), ("MiB", 1 << 20), ("GiB", 1 << 30)];
+
 /// Renders an unsigned-integer range for messages: `minimum..=maximum`, or `minimum..` without a
 /// maximum.
 pub fn unsigned_range_text(range: &UnsignedIntegerParameterSchema) -> String {

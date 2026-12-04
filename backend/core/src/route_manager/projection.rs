@@ -41,6 +41,10 @@ pub(crate) struct CompiledRouteSnapshot {
     /// Smallest context per request a route's members declare, keyed by route id, whether or not
     /// the member is ready. A route none of whose members declares one has no entry.
     context_per_request: Arc<BTreeMap<String, u64>>,
+
+    /// Context per request each declared deployment resolved, keyed by deployment id. A
+    /// deployment that declares none has no entry.
+    member_context_per_request: Arc<BTreeMap<String, u64>>,
 }
 
 impl CompiledRouteSnapshot {
@@ -92,11 +96,19 @@ impl CompiledRouteSnapshot {
                 context_per_request.insert(route.inference_route_id.clone(), context);
             }
         }
+        let member_context_per_request = deployments
+            .iter()
+            .filter_map(|(deployment_id, deployment)| {
+                declared_context_per_request(deployment)
+                    .map(|context| ((*deployment_id).to_owned(), context))
+            })
+            .collect();
         Self {
             routes: Arc::from(routes),
             members: Arc::new(declared),
             request_kinds: Arc::new(request_kinds),
             context_per_request: Arc::new(context_per_request),
+            member_context_per_request: Arc::new(member_context_per_request),
         }
     }
 
@@ -139,6 +151,14 @@ impl CompiledRouteSnapshot {
     /// or the route is unknown.
     pub(crate) fn context_per_request(&self, inference_route_id: &str) -> Option<u64> {
         self.context_per_request.get(inference_route_id).copied()
+    }
+
+    /// Returns the context per request one declared deployment resolved, in tokens. None when it
+    /// declares none or isn't declared.
+    pub(crate) fn member_context_per_request(&self, model_deployment_id: &str) -> Option<u64> {
+        self.member_context_per_request
+            .get(model_deployment_id)
+            .copied()
     }
 
     /// Returns the input modalities route member `deployment_id` declares, ready or not; empty for

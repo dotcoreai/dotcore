@@ -16,11 +16,12 @@ Each image has a folder under `apps/` (or `engines/` for an engine image) with a
 1. Gather the facts from the upstream project: the image and its tags, supported platforms, ports, data folders, health endpoint, how it is configured, how it reaches an OpenAI-compatible endpoint, its login, and its license.
    * Prefer the unmodified upstream image. Build from a Dockerfile only when the app needs changes the catalog graph cannot make (a start wrapper, missing tools).
 
-2. Create the image folder `apps/<name>/` (`engines/<name>/` and `engines/Justfile` for an engine image); image names are unique across both.
+2. Create the image folder `apps/<name>/` (`engines/<name>/` and `engines/Justfile` for an engine image; a release of an existing engine is a pin folder instead); image names are unique across both.
    * Copy the `Justfile` from a folder of the same kind (`n8n` for upstream images, `hermes` for Dockerfile images); the recipes take the image name from the folder.
    * Write `docker-image.nix` like that folder's.
    * In `apps/Justfile`, add the module, and add the folder to the `image-load` aggregate, and to `test` when it has an `image-test` recipe.
-   * List the image in the `appImages` set of `flake.nix` (`engineImages` for an engine), then run any `jj` command so the flake sees the new files.
+   * List the image in the `appImages` set of `flake.nix`, then run any `jj` command so the flake sees the new files.
+   * An engine with releases keeps one pin folder per release, `engines/<engine>/releases/<key>/`, and `flake.nix` finds it from the folder listing; the package is `engines.<release-id>.docker`, and the engine's `AGENTS.md` and its engine line (`catalog/engine-lines/`) say how a release is added.
 
 3. Pin the image, from the folder.
    * Upstream image: `just image-lock <repository>:<tag> linux/amd64 linux/arm64`. Every image package fails to evaluate until this lock exists.

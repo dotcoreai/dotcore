@@ -1,0 +1,3 @@
+# The oMLX releases models run. Configurations name this line and run its default.
+engineLineId: "omlx"
+default: "omlx-0-8-4"

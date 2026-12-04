@@ -1,6 +1,6 @@
 import { useCallback, useMemo } from "react";
 
-import type { ModelClient } from "@/api/model-client";
+import { type ModelClient, readEngineCatalog } from "@/api/model-client";
 import type { SiteClient } from "@/api/site-client";
 import { modelDeployRequests } from "@/features/models/catalog/use-catalog-deploy";
 import { ModelDeployDialog } from "@/features/models/deploy/model-deploy-dialog";
@@ -46,12 +46,9 @@ export function CustomizeModelDialog({
   routeConflict?: RouteNameConflict;
   siteClient: SiteClient;
 }) {
-  const engineReleases = useSessionRead(
+  const engines = useSessionRead(
     useCallback(
-      (signal: AbortSignal) =>
-        modelClient.catalog
-          .listEngineReleases({}, { signal })
-          .then((response) => response.engineReleases),
+      (signal: AbortSignal) => readEngineCatalog(modelClient.catalog, signal),
       [modelClient],
     ),
   );
@@ -83,13 +80,13 @@ export function CustomizeModelDialog({
   );
 
   // The dialog sizes its profiles and targets from the catalog's engines and hardware classes.
-  if (!engineReleases.value || !hardwareClasses.value) return null;
+  if (!engines.value || !hardwareClasses.value) return null;
 
   return (
     <ModelDeployDialog
       {...modelDeployRequests(modelClient, model)}
       deployments={deployments}
-      engineReleases={engineReleases.value}
+      engines={engines.value}
       existingRouteNames={routes?.flatMap((view) => (view.route ? [view.route.name] : []))}
       hardwareClasses={hardwareClasses.value}
       initialConfiguration={launch.configuration}

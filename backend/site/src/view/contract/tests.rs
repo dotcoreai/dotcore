@@ -1333,6 +1333,7 @@ fn status_report() -> NodeControllerStatus {
                         steps: None,
                         resolved_launch_identities: Vec::new(),
                         accelerator_memory: Some(node_memory("worker-one")),
+                        started_context: None,
                     }],
                     cleanup_evidence: vec![ModelCleanupEvidence {
                         model_deployment_id: "model-gone".to_owned(),

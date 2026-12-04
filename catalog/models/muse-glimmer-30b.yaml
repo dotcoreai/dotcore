@@ -50,13 +50,9 @@ auxiliaryArtifacts:
         provenanceDigest: "d08cdcfa0b41d8e20554b52df404ba4f7b440d0bc502a90038508b6407df8ee1"
 configurations:
   # One llama.cpp configuration for every platform: placement picks the CUDA image on Linux NVIDIA
-  # targets and the Metal binary on macOS native targets; both releases share a parameter schema.
+  # targets and the Metal binary on macOS native targets; the release holds both artifacts.
   - configurationId: "llama-cpp"
-    engineArtifacts:
-      - engineReleaseId: "llama-cpp-linux-2026-11-26"
-        engineArtifactId: "cuda13"
-      - engineReleaseId: "llama-cpp-2026-11-26"
-        engineArtifactId: "metal"
+    engineLineId: "llama-cpp"
     artifactBindings:
       - bindingId: "q3-xl"
         modelArtifactId: "q3-xl"
@@ -102,6 +98,7 @@ configurations:
             ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "nvidia-unified"
+        evidence: { level: FITTED }
         # The prompt cache shares the unified pool with the model.
         parameters:
           promptCacheOnAccelerator: 1
@@ -124,6 +121,7 @@ configurations:
               accelBytesPerContextToken: 15483
               marginBytes: 114294784
       - hardwareClassId: "nvidia-dedicated"
+        evidence: { level: ROUGH }
         # The prompt cache stays in host memory, outside the GPU's own memory.
         parameters:
           promptCacheOnAccelerator: 0
@@ -149,6 +147,7 @@ configurations:
               accelBytesPerContextToken: 15483
               marginBytes: 114294784
       - hardwareClassId: "apple"
+        evidence: { level: ROUGH }
         # Apple Silicon is always unified memory.
         parameters:
           promptCacheOnAccelerator: 1

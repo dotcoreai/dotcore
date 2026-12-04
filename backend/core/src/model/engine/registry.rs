@@ -7,7 +7,6 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use dotcore_artifact::PreparedModelArtifacts;
-use dotcore_catalog::shared_parameters::CONTEXT_PER_REQUEST_PARAMETER_ID;
 use dotcore_domain::WorkloadArtifactKind;
 use dotcore_proto::dotcore::{
     catalog::v1::StoragePlacement,
@@ -21,15 +20,16 @@ use dotcore_runtime::{
 use sha2::{Digest, Sha256};
 
 use super::{
-    definition::{CustomArgumentConflict, ENGINES, EngineDefinition, unsigned_parameter_value},
+    definition::{CustomArgumentConflict, ENGINES, EngineDefinition},
+    started_context::StartupOutput,
     startup_facts::StartupFactExtractor,
     startup_refusal::StartupRefusal,
 };
 use crate::{
     inference::{
         EngineBinding, EngineBindingError, EngineBindingRequest, EngineBindingResolver,
-        EngineServiceAccess, EngineServingIntegration, EngineTransportFactory,
-        NativeInferenceProvider,
+        EngineServiceAccess, EngineServingIntegration, EngineTransportFactory, InferenceFuture,
+        NativeInferenceProvider, ReportedContext, StartedContextReadError,
     },
     model::resolved::ResolvedModelLaunch,
     storage::{StorageBindingError, engine_placement, workload_storage},
@@ -80,6 +80,16 @@ impl EngineIntegrationRegistry {
         )
     }
 
+    /// Every engine with its loopback transport and no native provider, for engines that run as
+    /// local workloads outside a controller.
+    pub(crate) fn local_engines() -> Self {
+        Self::production_with_transports(
+            EngineBindingResolver::default(),
+            EngineTransportFactories::local_engines(),
+            None,
+        )
+    }
+
     pub(crate) fn with_native_provider_and_transports(
         provider: Arc<dyn NativeInferenceProvider>,
         transports: EngineTransportFactories,
@@ -126,13 +136,13 @@ impl EngineIntegrationRegistry {
         &self,
         snapshot: &ResolvedLocalModelDeploymentSnapshot,
     ) -> Result<PortableModelLaunchPlan, EngineIntegrationError> {
-        self.snapshot_integration(snapshot)?
-            .definition
-            .translate(snapshot)
-            .map_err(|error| match error.downcast::<CustomArgumentConflict>() {
+        let definition = self.snapshot_integration(snapshot)?.definition;
+        definition.translate(snapshot).map_err(|error| {
+            match error.downcast::<CustomArgumentConflict>() {
                 Ok(conflict) => EngineIntegrationError::CustomArgumentConflict(conflict),
                 Err(error) => EngineIntegrationError::Operation(error),
-            })
+            }
+        })
     }
 
     /// Returns the startup fact parser of the snapshot's engine, when it has one.
@@ -155,6 +165,41 @@ impl EngineIntegrationRegistry {
         self.snapshot_integration(snapshot)
             .ok()?
             .startup_refusal(output)
+    }
+
+    /// Reads what the engine behind a started service reports about the context it started with:
+    /// the native provider's report for a native service, else the snapshot engine's own on its
+    /// loopback endpoint and startup output.
+    pub(crate) fn report_started_context<'a>(
+        &'a self,
+        snapshot: &'a ResolvedLocalModelDeploymentSnapshot,
+        service: &WorkloadServiceAccess,
+        output: &'a dyn StartupOutput,
+    ) -> InferenceFuture<'a, Result<ReportedContext, StartedContextReadError>> {
+        let unavailable = |error: anyhow::Error| {
+            Box::pin(std::future::ready(Err(
+                StartedContextReadError::Unavailable(error),
+            ))) as InferenceFuture<'a, _>
+        };
+        let endpoint = match service {
+            WorkloadServiceAccess::Native => {
+                return match &self.native_provider {
+                    Some(provider) => {
+                        Box::pin(std::future::ready(provider.started_context(snapshot)))
+                    }
+                    None => unavailable(anyhow::anyhow!(
+                        "native inference provider is not configured"
+                    )),
+                };
+            }
+            WorkloadServiceAccess::Loopback(endpoint) => endpoint.clone(),
+        };
+        match self.snapshot_integration(snapshot) {
+            Ok(integration) => integration
+                .definition
+                .started_context(endpoint, snapshot, output),
+            Err(error) => unavailable(error.into()),
+        }
     }
 
     /// Whether the snapshot's custom arguments keep active requests' context in host memory.
@@ -245,22 +290,21 @@ impl EngineIntegrationRegistry {
         self.resolver.bind(integration, request)
     }
 
+    /// Binds the engine a resolved deployment `snapshot` launched to its started `service`.
     pub(crate) fn bind_workload(
         &self,
-        model: &ResolvedModelLaunch,
+        snapshot: &ResolvedLocalModelDeploymentSnapshot,
         deployment_id: &str,
         service: &WorkloadServiceBinding,
     ) -> Result<EngineBinding, EngineBindingError> {
-        let kind = EngineKind::try_from(model.engine.kind)
-            .map_err(|_| EngineBindingError::Invalid("invalid engine kind".to_owned()))?;
-        let resolved_engine_state =
-            model
-                .snapshot
-                .resolved_engine_state
-                .clone()
-                .ok_or_else(|| {
-                    EngineBindingError::Invalid("missing resolved engine state".to_owned())
-                })?;
+        let kind = snapshot
+            .engine_artifact
+            .as_ref()
+            .and_then(|engine| EngineKind::try_from(engine.engine_kind).ok())
+            .ok_or_else(|| EngineBindingError::Invalid("invalid engine kind".to_owned()))?;
+        let resolved_engine_state = snapshot.resolved_engine_state.clone().ok_or_else(|| {
+            EngineBindingError::Invalid("missing resolved engine state".to_owned())
+        })?;
         let identity = EngineBindingResolver::issue_identity(
             deployment_id,
             service.reference.realization_id.clone(),
@@ -287,11 +331,8 @@ impl EngineIntegrationRegistry {
                 identity,
                 // Launch plans serve the catalog model id (vLLM `--served-model-name`, llama.cpp
                 // `--alias`); readiness verifies it and requests are sent under it.
-                served_model_id: model.model_id.0.clone(),
+                served_model_id: snapshot.model_id.clone(),
                 resolved_engine_state,
-                context_per_request: model.snapshot.engine_parameter_values.as_ref().and_then(
-                    |values| unsigned_parameter_value(values, CONTEXT_PER_REQUEST_PARAMETER_ID),
-                ),
                 access,
             },
         )
@@ -367,7 +408,6 @@ impl EngineServingIntegration for EngineIntegration {
             identity,
             served_model_id,
             resolved_engine_state,
-            context_per_request,
             access,
         } = request;
         let (host, port) = match access {
@@ -395,7 +435,6 @@ impl EngineServingIntegration for EngineIntegration {
             },
             served_model_id,
             &resolved_engine_state,
-            context_per_request,
         );
         Ok(EngineBinding::new(identity, probe, invoker))
     }

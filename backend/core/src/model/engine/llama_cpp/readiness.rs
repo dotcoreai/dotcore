@@ -1,9 +1,14 @@
-//! Private bounded llama.cpp loopback readiness probing.
+//! Bounded llama.cpp loopback readiness probing and started context reading.
+//!
+//! llama.cpp is ready when `/health` answers ok and `/v1/models` lists exactly the served alias.
+//! Once ready, a deployment whose total context llama.cpp picked itself reads it back from the
+//! server's properties; one launched with a total context holds exactly what it was given.
 
 use std::time::Duration;
 
 use anyhow::anyhow;
 use dotcore_domain::real_time;
+use dotcore_proto::dotcore::model::v1::ResolvedLocalModelDeploymentSnapshot;
 use dotcore_runtime::LoopbackEndpoint;
 use serde_json::Value;
 use tokio::{
@@ -15,9 +20,9 @@ use tokio::{
 use crate::{
     inference::{
         EngineProbeError, EngineReadiness, EngineReadinessProbe, InferenceCancellation,
-        InferenceFuture,
+        InferenceFuture, ReportedContext, StartedContextReadError,
     },
-    model::engine::probe,
+    model::{engine::probe, memory_mode::MemoryMode},
 };
 
 const MAX_HTTP_RESPONSE_BYTES: usize = 1024 * 1024;
@@ -49,6 +54,34 @@ impl EngineReadinessProbe for LlamaCppReadinessProbe {
             is_ready(&self.endpoint, &self.served_model_id),
         )
     }
+}
+
+/// Reads the total context a ready llama.cpp holds when it picked it itself, in full GPU; reports
+/// nothing for a launch that set it.
+pub(super) async fn started_context(
+    endpoint: LoopbackEndpoint,
+    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+) -> Result<ReportedContext, StartedContextReadError> {
+    let mode = MemoryMode::of_snapshot(snapshot)
+        .map_err(|error| StartedContextReadError::Unavailable(error.into()))?;
+    if mode != MemoryMode::FullGpu {
+        return Ok(ReportedContext::default());
+    }
+    let props = get_loopback(endpoint.host_port, "/props")
+        .await
+        .map_err(|error| {
+            StartedContextReadError::Unavailable(
+                anyhow::Error::new(error).context("llama.cpp /props could not be read"),
+            )
+        })?;
+    Ok(ReportedContext {
+        total_context_tokens: Some(
+            props
+                .slot_context()
+                .map_err(StartedContextReadError::Unavailable)?,
+        ),
+        context_tokens_per_request: None,
+    })
 }
 
 /// Evaluates llama.cpp health and model alias from an assigned runtime endpoint.
@@ -146,6 +179,25 @@ impl HttpResponse {
         Ok(value.as_object().is_some_and(|object| {
             object.len() == 1 && object.get("status") == Some(&Value::String("ok".to_owned()))
         }))
+    }
+
+    /// The context of one slot from a `/props` answer. A full GPU launch shares one unified pool
+    /// among its slots without a per-slot cap, and fit picks that pool at most at the model's
+    /// training context, so one slot's context is the whole pool.
+    fn slot_context(&self) -> anyhow::Result<u64> {
+        anyhow::ensure!(
+            self.status == 200,
+            "llama.cpp /props answered {}",
+            self.status
+        );
+        let value: Value = serde_json::from_slice(&self.body).map_err(|error| {
+            anyhow::Error::new(error).context("llama.cpp /props returned invalid JSON")
+        })?;
+        value
+            .pointer("/default_generation_settings/n_ctx")
+            .and_then(Value::as_u64)
+            .filter(|tokens| *tokens > 0)
+            .ok_or_else(|| anyhow!("llama.cpp /props reports no slot context"))
     }
 
     fn has_exact_model_alias(&self, expected_alias: &str) -> Result<bool, EngineProbeError> {
@@ -294,6 +346,7 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
+    use crate::test_support::loopback_endpoint;
 
     #[test]
     fn readiness_requires_the_exact_health_and_model_alias_shape() {
@@ -475,6 +528,85 @@ mod tests {
             )
         );
         assert!(std::error::Error::source(&error).is_some());
+    }
+
+    #[tokio::test]
+    async fn full_gpu_reads_the_total_context_fit_picked_from_props() {
+        let body =
+            br#"{"default_generation_settings":{"n_ctx":90112,"params":{}},"total_slots":4}"#;
+        let mut response =
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()).into_bytes();
+        response.extend_from_slice(body);
+        let (port, server) = response_server(vec![response], false).await;
+        let mut snapshot = by_context_snapshot();
+        snapshot.memory_mode = Some(MemoryMode::FullGpu.to_proto());
+
+        let reported = started_context(loopback_endpoint(port), &snapshot).await;
+        server.abort();
+
+        assert_eq!(
+            reported.expect("started context"),
+            ReportedContext {
+                total_context_tokens: Some(90_112),
+                context_tokens_per_request: None,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_launch_that_sets_the_total_context_reads_nothing() {
+        // Nothing listens on the port, so a read would fail.
+        let reserved = dotcore_domain::test_support::ports::reserve_port();
+
+        assert_eq!(
+            started_context(loopback_endpoint(reserved.port()), &by_context_snapshot())
+                .await
+                .expect("nothing to read"),
+            ReportedContext::default()
+        );
+    }
+
+    #[test]
+    fn props_without_a_slot_context_report_none() {
+        for (status, body, error) in [
+            (503, br#"{}"#.as_slice(), "llama.cpp /props answered 503"),
+            (
+                200,
+                br#"{"default_generation_settings":{}}"#.as_slice(),
+                "llama.cpp /props reports no slot context",
+            ),
+            (
+                200,
+                br#"{"default_generation_settings":{"n_ctx":0}}"#.as_slice(),
+                "llama.cpp /props reports no slot context",
+            ),
+            (
+                200,
+                br#"{"#.as_slice(),
+                "llama.cpp /props returned invalid JSON",
+            ),
+        ] {
+            let props = HttpResponse {
+                status,
+                body: body.to_vec(),
+            };
+            assert_eq!(
+                props
+                    .slot_context()
+                    .expect_err("no slot context")
+                    .to_string(),
+                error
+            );
+        }
+    }
+
+    fn by_context_snapshot() -> ResolvedLocalModelDeploymentSnapshot {
+        match crate::test_support::local_model_snapshot("fixture-model").source {
+            Some(dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(
+                local,
+            )) => local,
+            _ => panic!("local snapshot"),
+        }
     }
 
     async fn response_server(

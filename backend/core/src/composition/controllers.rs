@@ -178,11 +178,11 @@ mod tests {
         );
 
         engine_integrations(None, Timing::test().simulated, Arc::new(SystemClock))
-            .bind_workload(&launch, "deployment", &service)
+            .bind_workload(&launch.snapshot, "deployment", &service)
             .expect("ninfer loopback binding");
         assert_eq!(
             crate::model::engine::EngineIntegrationRegistry::production()
-                .bind_workload(&launch, "deployment", &service)
+                .bind_workload(&launch.snapshot, "deployment", &service)
                 .err()
                 .expect("no ninfer transport")
                 .to_string(),

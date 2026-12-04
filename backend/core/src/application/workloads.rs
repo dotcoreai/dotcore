@@ -4,7 +4,7 @@
 //! hosting node attributes to its service units, summed per device. An application whose target
 //! is gone or whose memory architecture isn't known counts as other use. Without any target
 //! observations, devices don't resolve: an application may then be on any dedicated device of its
-//! node, so it holds what is attributed there and is unsized where nothing is.
+//! node, so it holds what is attributed there and is unmeasured where nothing is.
 
 use std::collections::BTreeMap;
 

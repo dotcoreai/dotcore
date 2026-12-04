@@ -59,9 +59,7 @@ artifacts:
         provenanceDigest: "4106cbb9ba85da731f88b7493a90343e0d8cd6c77974ed1af00a97c5262c22bc"
 configurations:
   - configurationId: "llama-cpp"
-    engineArtifacts:
-      - engineReleaseId: "llama-cpp-linux-2026-11-26"
-        engineArtifactId: "cuda13"
+    engineLineId: "llama-cpp"
     artifactBindings:
       - bindingId: "q3-iq3-s"
         modelArtifactId: "q3-iq3-s"
@@ -97,6 +95,7 @@ configurations:
             ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "nvidia-dedicated"
+        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-10-19" }
         # Admits the smallest tier with a small context; the estimates show which tiers fit a device.
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "21000000000"
@@ -147,12 +146,14 @@ configurations:
               accelBytesPerContextTokenQ8: 114296
               marginBytes: 100000000
           - bindingId: "q8-0"
+            evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-10-19" }
             parameters:
               baseAccelBytes: 34719973353
               accelBytesPerContextToken: 214016
               accelBytesPerContextTokenQ8: 118008
               marginBytes: 100000000
       - hardwareClassId: "nvidia-unified"
+        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-10-19" }
         # Admits the smallest tier with a small context; the estimates show which tiers fit a device.
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "21000000000"

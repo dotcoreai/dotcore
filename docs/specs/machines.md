@@ -160,7 +160,20 @@ What is in use in a pool.
 - A starting local model deployment claims its resolved estimate until it's ready and measured, less
   the use already measured for it.
 - A deployment resolved as claimed while running keeps counting the larger of its estimate and its
-  measured use for its whole life. Engine paths that keep growing after ready do.
+  measured use for its whole life. Full GPU deployments do, and so do engine paths that keep growing
+  after ready.
+- On unified memory that estimate is the accelerator and host estimates together, since measured
+  use there is the whole process. Where measured use covers only accelerator memory, as on a GB10,
+  this counts host use twice; whole-pool claims carry no host estimate.
+- A **whole-pool claim** is all the memory the target's pools can give the deployment, with one
+  definition on both memory architectures: the memory free there, after what runs and what other
+  deployments claim, less the headroom fit keeps. That is the smallest dedicated GPU's room on each
+  GPU it uses, or the host memory less the host reserve on unified memory. A dedicated GPU whose use
+  isn't freshly read counts its total as free. Another workload's claim of unknown size is left out
+  and named. A not-sized deployment by context claims it until it's measured. It makes fit read
+  "nothing else fits here" and blocks nothing.
+- The whole-pool claim is fixed at creation, not read again at each start. A deployment paused, then
+  resumed after other workloads started, keeps its claim, so its pool can read over its total.
 - Application deployments occupy pools by the GPU memory attributed to them, in the host pool on
   unified GPUs. They carry no estimate and claim nothing.
 - A sleeping model deployment ([scheduling](scheduling.md#scheduling-rule)) is outside occupancy: it
@@ -220,7 +233,7 @@ The description a node reports instead of its real hardware.
 - Produce the placement preview a view draws for a target: each pool's occupancy with the new
   demand and the fit line.
 - Produce the node memory projection that site memory views draw for each node: every pool with its
-  occupancy, use past the total, and the deployments it can't size.
+  occupancy, use past the total, and the deployments it can't measure.
 
 #### Boundaries
 

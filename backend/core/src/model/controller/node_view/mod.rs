@@ -338,7 +338,8 @@ impl InstalledAssignments {
 ///
 /// Binding readiness comes from the node's live serving view, not from the record: only a
 /// published local target serving the declared lifecycle generation makes a Ready record report a
-/// Ready binding, its token, and its runtime reconcile generation.
+/// Ready binding, its token, its runtime reconcile generation, and the context its engine started
+/// with.
 ///
 /// The record's lifecycle, status message, failure summary, start steps, and Downloading byte
 /// progress are reported as recorded, cut to the contract sizes, and its observed placements keep
@@ -374,6 +375,7 @@ pub(crate) fn deployment_status(
         resolved_launch_identities: Vec::new(),
         accelerator_memory: None,
         steps: None,
+        started_context: None,
     };
     let Some((state, lifecycle)) = observation else {
         return status;
@@ -384,6 +386,7 @@ pub(crate) fn deployment_status(
     let binding_readiness = match (lifecycle, live_target) {
         (ModelLifecycleObservation::Ready, Some(target)) => {
             status.binding_token = target.binding_token();
+            status.started_context = target.started_context;
             ModelBindingReadiness::Ready
         }
         (

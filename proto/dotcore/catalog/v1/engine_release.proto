@@ -49,20 +49,8 @@ message EngineArtifact {
   repeated Selector selectors = 3;
 }
 
-// Selects one immutable artifact from a reusable immutable engine release.
-message EngineArtifactReference {
-  // Identifier of the referenced engine release.
-  string engine_release_id = 1;
-
-  // Identifier of the referenced engine artifact.
-  string engine_artifact_id = 2;
-}
-
-// Identifies the complete typed engine parameter schema for one release.
+// The complete typed engine parameter schema of one release.
 message EngineParameterSchema {
-  // Stable schema identity retained with resolved deployments.
-  string schema_id = 1;
-
   // Supported typed engine parameters, in display order.
   repeated ParameterDefinition parameters = 2;
 
@@ -71,6 +59,9 @@ message EngineParameterSchema {
 
   // How the engine uses its total context; every release declares it.
   ContextBehavior context_behavior = 4;
+
+  // Memory parameters the engine sets itself when it sizes its own memory, so those launches leave them unset.
+  repeated string engine_sized_parameter_ids = 5;
 }
 
 // How an engine release uses total context, as closed answers rather than engine rules. The

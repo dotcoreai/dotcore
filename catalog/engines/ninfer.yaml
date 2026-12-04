@@ -5,7 +5,6 @@ engineReleaseId: "ninfer-40dec5f"
 engineKind: "ENGINE_KIND_NINFER"
 version: "40dec5f"
 parameterSchema:
-  schemaId: "ninfer-v3"
   # How ninfer uses the total context, at 40dec5f.
   contextBehavior:
     shared:

@@ -23,8 +23,9 @@ use super::{
     MemoryParameterRange, NodeHardware, Occupancy, Policy, Pool, PoolDevice, PoolKind, PoolPreview,
     PoolView, Segment, SegmentSource, StartingContext, StartingContextRequest,
     StartingTotalContext::{DerivedTotal, LargestFit, Requested},
-    TargetCapacity, Workload, WorkloadKey, WorkloadPhase, combined_minimums, demand, fit,
-    largest_fitting_value, largest_total_context, preview, starting_context,
+    TargetCapacity, WholePoolClaim, Workload, WorkloadKey, WorkloadPhase, combined_minimums,
+    demand, fit, largest_fitting_value, largest_total_context, preview, starting_context,
+    whole_pool_claim,
 };
 
 const MIB: u64 = 1024 * 1024;
@@ -478,6 +479,234 @@ fn a_starting_workload_counts_its_accelerator_memory_once_and_holds_its_host_est
 }
 
 #[test]
+fn a_whole_pool_claim_takes_the_free_memory_less_the_headroom_on_either_memory_architecture() {
+    const RTX_5090_TOTAL: u64 = 32_607 * MIB;
+    const GB10_TOTAL: u64 = 130_596_048_896;
+    const GB10_IDLE_USED: u64 = 7_938_146_304;
+    let target = |machine: &str, claims: &[Workload]| {
+        let description = described(machine);
+        let snapshot = description
+            .render(&[], SystemTime::now())
+            .expect("rendered snapshot");
+        snapshot_capacity(&snapshot, description.gpu_ids().collect()).with_workloads(claims)
+    };
+    let dedicated = |bytes| {
+        Some(WholePoolClaim {
+            bytes,
+            margin_bytes: None,
+            unknown_claim: None,
+        })
+    };
+    let starting = |memory_architecture, gpu: &str, bytes| Workload {
+        key: WorkloadKey::inference("starting"),
+        phase: WorkloadPhase::Starting,
+        expects_use: true,
+        memory_architecture,
+        device_ids: vec![gpu.to_owned()],
+        estimate: Estimate {
+            accelerator_bytes: Some(bytes),
+            host_bytes: None,
+        },
+        claim_while_running: false,
+        attributed: None,
+    };
+
+    // Dedicated: the smallest device's free memory less its headroom, on each device.
+    assert_eq!(
+        whole_pool_claim(&target("rtx-5090", &[])),
+        dedicated(RTX_5090_TOTAL - RESERVED - RTX_5090_TOTAL / 100)
+    );
+    assert_eq!(
+        whole_pool_claim(&target("rtx-4090+rtx-4080", &[])),
+        dedicated(2 * (16 * GIB - RESERVED - 16 * GIB / 100))
+    );
+
+    // A deployment created before another loads claims only what the first leaves.
+    let gpu_5090 = described("rtx-5090")
+        .gpu_ids()
+        .next()
+        .expect("a GPU")
+        .to_owned();
+    assert_eq!(
+        whole_pool_claim(&target(
+            "rtx-5090",
+            &[starting(Dedicated, &gpu_5090, 10 * GIB)]
+        )),
+        dedicated(RTX_5090_TOTAL - RESERVED - 10 * GIB - RTX_5090_TOTAL / 100)
+    );
+
+    // Without a fresh reading of the device's use, its total stands for its free memory.
+    assert_eq!(
+        whole_pool_claim(&capacity(Dedicated, Some(24 * GIB), None)),
+        dedicated(24 * GIB)
+    );
+
+    // Unified: what is free now, starting claims included, less the host reserve the engine is
+    // told to leave free.
+    let gb10 = target("gb10", &[]);
+    let gpu = described("gb10")
+        .gpu_ids()
+        .next()
+        .expect("a GPU")
+        .to_owned();
+    assert_eq!(
+        whole_pool_claim(&gb10),
+        Some(WholePoolClaim {
+            bytes: GB10_TOTAL - GB10_IDLE_USED - 10 * GIB,
+            margin_bytes: Some(10 * GIB),
+            unknown_claim: None,
+        })
+    );
+    assert_eq!(
+        whole_pool_claim(&target("gb10", &[starting(Unified, &gpu, 20 * GIB)])),
+        Some(WholePoolClaim {
+            bytes: GB10_TOTAL - GB10_IDLE_USED - 20 * GIB - 10 * GIB,
+            margin_bytes: Some(10 * GIB),
+            unknown_claim: None,
+        })
+    );
+
+    // Unknown without free unified memory or a device total.
+    assert_eq!(
+        whole_pool_claim(&capacity(Unified, Some(UNIFIED_POOL), None)),
+        None
+    );
+    assert_eq!(whole_pool_claim(&capacity(Dedicated, None, None)), None);
+}
+
+#[test]
+fn a_whole_pool_claim_leaves_out_a_claim_of_unknown_size_and_names_its_workload() {
+    const GB10_TOTAL: u64 = 130_596_048_896;
+    const GB10_IDLE_USED: u64 = 7_938_146_304;
+    let target = |machine: &str, claims: &[Workload]| {
+        let description = described(machine);
+        let snapshot = description
+            .render(&[], SystemTime::now())
+            .expect("rendered snapshot");
+        snapshot_capacity(&snapshot, description.gpu_ids().collect()).with_workloads(claims)
+    };
+    let gpu = |machine: &str| {
+        described(machine)
+            .gpu_ids()
+            .next()
+            .expect("a GPU")
+            .to_owned()
+    };
+    let starting = |key: &str, memory_architecture, gpu: String, bytes| Workload {
+        key: WorkloadKey::inference(key),
+        phase: WorkloadPhase::Starting,
+        expects_use: true,
+        memory_architecture,
+        device_ids: vec![gpu],
+        estimate: Estimate {
+            accelerator_bytes: bytes,
+            host_bytes: None,
+        },
+        claim_while_running: false,
+        attributed: None,
+    };
+
+    // Dedicated: the claims that are known still count; the first unknown one is named.
+    let gpu_5090 = gpu("rtx-5090");
+    assert_eq!(
+        whole_pool_claim(&target(
+            "rtx-5090",
+            &[
+                starting("known", Dedicated, gpu_5090.clone(), Some(10 * GIB)),
+                starting("unknown", Dedicated, gpu_5090.clone(), None),
+                starting("also-unknown", Dedicated, gpu_5090, None),
+            ]
+        )),
+        Some(WholePoolClaim {
+            bytes: 32_607 * MIB - RESERVED - 10 * GIB - 32_607 * MIB / 100,
+            margin_bytes: None,
+            unknown_claim: Some(WorkloadKey::inference("unknown")),
+        })
+    );
+
+    // Unified: the same, where a claim of unknown size used to leave the claim unknown.
+    assert_eq!(
+        whole_pool_claim(&target(
+            "gb10",
+            &[starting("unknown", Unified, gpu("gb10"), None)]
+        )),
+        Some(WholePoolClaim {
+            bytes: GB10_TOTAL - GB10_IDLE_USED - 10 * GIB,
+            margin_bytes: Some(10 * GIB),
+            unknown_claim: Some(WorkloadKey::inference("unknown")),
+        })
+    );
+}
+
+#[test]
+fn a_not_sized_deployment_claims_the_whole_pool_until_measured_then_its_measured_use() {
+    const TOTAL: u64 = 32_607 * MIB;
+    let description = described("rtx-5090");
+    let gpu = description.gpu_ids().next().expect("a GPU").to_owned();
+    let pools = |gpu_bytes: u64, workload: &Workload| {
+        let snapshot = description
+            .render(
+                &[MachineWorkload {
+                    gpu_bytes: [(gpu.clone(), gpu_bytes)].into(),
+                    host_bytes: 0,
+                }],
+                SystemTime::now(),
+            )
+            .expect("rendered snapshot");
+        snapshot_capacity(&snapshot, vec![gpu.as_str()])
+            .with_workloads(std::slice::from_ref(workload))
+    };
+    let idle = pools(
+        0,
+        &Workload {
+            key: WorkloadKey::inference("unused"),
+            phase: WorkloadPhase::Other,
+            expects_use: false,
+            memory_architecture: Dedicated,
+            device_ids: Vec::new(),
+            estimate: Estimate::default(),
+            claim_while_running: false,
+            attributed: None,
+        },
+    );
+    let claim = whole_pool_claim(&idle).expect("whole-pool claim");
+    let deployment = |phase, gpu_bytes: u64| Workload {
+        key: WorkloadKey::inference("not-sized"),
+        phase,
+        expects_use: true,
+        memory_architecture: Dedicated,
+        device_ids: vec![gpu.clone()],
+        estimate: Estimate {
+            accelerator_bytes: Some(claim.bytes),
+            host_bytes: None,
+        },
+        claim_while_running: false,
+        attributed: (gpu_bytes > 0).then(|| BTreeMap::from([(gpu.clone(), gpu_bytes)])),
+    };
+
+    // The claim is the idle device's free memory less its headroom, which stays free.
+    assert_eq!(claim.bytes, TOTAL - RESERVED - TOTAL / 100);
+    let loading = pools(2 * GIB, &deployment(WorkloadPhase::Starting, 2 * GIB));
+    assert_eq!(loading.pools[0].free_bytes(), Some(TOTAL / 100));
+    assert_eq!(
+        loading.pools[0].occupancy.workloads,
+        vec![
+            segment(SegmentSource::Measured, "not-sized", 2 * GIB),
+            segment(SegmentSource::Claimed, "not-sized", claim.bytes - 2 * GIB),
+        ]
+    );
+    let measured = pools(6 * GIB, &deployment(WorkloadPhase::Ready, 6 * GIB));
+    assert_eq!(
+        measured.pools[0].free_bytes(),
+        Some(TOTAL - 497 * MIB - 6 * GIB)
+    );
+    assert_eq!(
+        measured.pools[0].occupancy.workloads,
+        vec![segment(SegmentSource::Measured, "not-sized", 6 * GIB)]
+    );
+}
+
+#[test]
 fn a_unified_claim_subtracts_all_of_its_attributed_memory_whatever_the_device_id() {
     const GB10_IDLE_USED: u64 = 7_938_146_304;
     const GB10_FREE: u64 = 130_596_048_896 - GB10_IDLE_USED - (3328 + 256) * MIB;
@@ -751,7 +980,7 @@ fn a_claim_counts_only_in_the_pools_it_shares_with_the_target() {
             .with_workloads(std::slice::from_ref(&claim))
             .pools
             .iter()
-            .map(|pool| pool.occupancy.claimed_bytes)
+            .map(|pool| pool.occupancy.claimed_bytes())
             .collect::<Vec<_>>()
     };
 
@@ -1023,7 +1252,7 @@ fn a_preview_draws_each_pool_with_the_verdicts_the_evaluator_gives_on_named_mach
             assert_eq!(
                 drawn,
                 pool.occupancy.measured_bytes.expect("measured")
-                    + pool.occupancy.claimed_bytes.expect("claimed")
+                    + pool.occupancy.claimed_bytes().expect("claimed")
                     + demand.bytes()[index],
                 "{case}"
             );
@@ -1194,7 +1423,7 @@ fn a_workload_claimed_while_running_holds_the_larger_of_its_estimate_and_its_mea
             segment(SegmentSource::Claimed, "ready", 6 * GIB),
         ]
     );
-    assert_eq!(growing[0].occupancy.claimed_bytes, Some(6 * GIB));
+    assert_eq!(growing[0].occupancy.claimed_bytes(), Some(6 * GIB));
     assert_eq!(
         growing[0].free_bytes(),
         Some(RTX_5090_TOTAL - RESERVED - 10 * GIB)
@@ -1203,7 +1432,7 @@ fn a_workload_claimed_while_running_holds_the_larger_of_its_estimate_and_its_mea
         growing[1].occupancy.workloads,
         vec![segment(SegmentSource::Estimated, "ready", GIB)]
     );
-    assert_eq!(growing[1].occupancy.claimed_bytes, Some(0));
+    assert_eq!(growing[1].occupancy.claimed_bytes(), Some(0));
 
     // An engine that doesn't grow claims nothing once ready.
     let holding = pools("rtx-5090", 4 * GIB, &|gpu| {
@@ -1213,7 +1442,7 @@ fn a_workload_claimed_while_running_holds_the_larger_of_its_estimate_and_its_mea
         holding[0].occupancy.workloads,
         vec![segment(SegmentSource::Measured, "ready", 4 * GIB)]
     );
-    assert_eq!(holding[0].occupancy.claimed_bytes, Some(0));
+    assert_eq!(holding[0].occupancy.claimed_bytes(), Some(0));
     assert_eq!(
         holding[0].free_bytes(),
         Some(RTX_5090_TOTAL - RESERVED - 4 * GIB)
@@ -1227,7 +1456,7 @@ fn a_workload_claimed_while_running_holds_the_larger_of_its_estimate_and_its_mea
         past[0].occupancy.workloads,
         vec![segment(SegmentSource::Measured, "ready", 12 * GIB)]
     );
-    assert_eq!(past[0].occupancy.claimed_bytes, Some(0));
+    assert_eq!(past[0].occupancy.claimed_bytes(), Some(0));
 
     // On unified memory it claims the rest of both estimates in the host pool.
     let unified = pools("mac-64g", 4 * GIB, &|gpu| {
@@ -1240,7 +1469,7 @@ fn a_workload_claimed_while_running_holds_the_larger_of_its_estimate_and_its_mea
             segment(SegmentSource::Claimed, "ready", 7 * GIB),
         ]
     );
-    assert_eq!(unified[0].occupancy.claimed_bytes, Some(7 * GIB));
+    assert_eq!(unified[0].occupancy.claimed_bytes(), Some(7 * GIB));
     assert_eq!(
         unified[0].free_bytes(),
         Some(MAC_TOTAL - MAC_IDLE_USED - 11 * GIB)
@@ -1252,7 +1481,7 @@ fn a_workload_claimed_while_running_holds_the_larger_of_its_estimate_and_its_mea
         unattributed[0].occupancy.workloads,
         vec![segment(SegmentSource::Estimated, "ready", 11 * GIB)]
     );
-    assert_eq!(unattributed[0].occupancy.claimed_bytes, Some(0));
+    assert_eq!(unattributed[0].occupancy.claimed_bytes(), Some(0));
 }
 
 #[test]

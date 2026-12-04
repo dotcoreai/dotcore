@@ -16,9 +16,10 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand, ValueEnum};
 use dotcore::{
     development::{
-        DevelopmentAcceleratorTransport, DevelopmentLaunchParameters, DevelopmentLaunchProgress,
-        DevelopmentRuntimeChoice, DevelopmentWorkloadProcessIdentity, DirectWorkloadFacade,
-        DirectWorkloadFacadeConfig, DirectWorkloadLaunchRequest, measurement_record,
+        DevelopmentAcceleratorTransport, DevelopmentInspectionState, DevelopmentLaunchParameters,
+        DevelopmentLaunchProgress, DevelopmentRuntimeChoice, DevelopmentStartedContext,
+        DevelopmentWorkloadProcessIdentity, DirectWorkloadFacade, DirectWorkloadFacadeConfig,
+        DirectWorkloadLaunchRequest, measurement_record,
     },
     telemetry::FileTelemetrySink,
 };
@@ -30,7 +31,10 @@ use dotcore_node_hardware::vram::{
 };
 use dotcore_proto::dotcore::{
     catalog::v1::{ModelOptionValues, ParameterValue, ParameterValues},
-    model::v1::LocalModelDeploymentConfiguration,
+    model::v1::{
+        DeploymentMemoryMode, FullGpuMemoryMode, LocalModelDeploymentConfiguration,
+        deployment_memory_mode,
+    },
     telemetry::v1::WorkloadResourceRecord,
 };
 use futures_util::StreamExt;
@@ -73,7 +77,7 @@ struct WorkloadCommand {
 #[derive(Debug, Subcommand)]
 enum WorkloadAction {
     /// Resolve and launch a workload
-    Launch(LaunchArgs),
+    Launch(Box<LaunchArgs>),
 
     /// Inspect an ownership handle and its runtime namespace
     Inspect(InspectArgs),
@@ -128,6 +132,16 @@ struct LaunchArgs {
     profile_id: String,
     #[arg(long)]
     model_artifact_binding_id: Option<String>,
+
+    /// Let the engine size itself to the whole accelerator memory pool, with no context values.
+    /// Without it the launch is sized by context where the model is sized, and full GPU where not.
+    #[arg(long)]
+    full_gpu: bool,
+
+    /// Run another release of the model's engine line: its default, candidate or a pinned release.
+    /// Without it the model runs the release it resolves to.
+    #[arg(long)]
+    engine_release_id: Option<String>,
     #[arg(long, default_value = "local-node")]
     node_id: String,
     #[arg(long, action = clap::ArgAction::Append)]
@@ -258,7 +272,7 @@ impl WorkloadCommand {
             ));
         }
         let (operation, result): (&str, Result<()>) = match self.command {
-            Some(WorkloadAction::Launch(args)) => ("launch", launch(paths, args).await),
+            Some(WorkloadAction::Launch(args)) => ("launch", launch(paths, *args).await),
             Some(WorkloadAction::Inspect(args)) => ("inspect", inspect(paths, args).await),
             Some(WorkloadAction::Teardown(args)) => ("teardown", teardown(paths, args).await),
             Some(WorkloadAction::Logs(args)) => ("logs", logs(paths, args).await),
@@ -273,15 +287,26 @@ impl WorkloadCommand {
 }
 
 async fn launch(paths: &RootPathArgs, args: LaunchArgs) -> Result<()> {
-    let facade = connect(paths, &args.common).await?;
-    let handle_path = resolve_handle(paths, &args.common, &args.handle)?;
     let model_id = CatalogModelId(args.model_id);
+    let facade = connect(paths, &args.common).await?;
+    let facade = match &args.engine_release_id {
+        Some(engine_release_id) => facade
+            .with_engine_release(&model_id, engine_release_id)
+            .context("select the workload engine release")?,
+        None => facade,
+    };
+    let handle_path = resolve_handle(paths, &args.common, &args.handle)?;
     let profile_id = args.profile_id;
     let mut configuration = facade
         .local_launch_defaults(&model_id, &profile_id)
         .context("resolve workload launch defaults")?;
     if let Some(binding_id) = args.model_artifact_binding_id {
         configuration.model_artifact_binding_id = binding_id;
+    }
+    if args.full_gpu {
+        configuration.memory_mode = Some(DeploymentMemoryMode {
+            mode: Some(deployment_memory_mode::Mode::FullGpu(FullGpuMemoryMode {})),
+        });
     }
     let execution_target = dotcore_runtime::ExecutionTarget {
         managed_node_id: args
@@ -383,10 +408,18 @@ async fn inspect(paths: &RootPathArgs, args: InspectArgs) -> Result<()> {
         .inspect_handle(&handle_path)
         .await
         .context("workload inspect failed")?;
+    let started = if inspection.state == DevelopmentInspectionState::Running {
+        Some(
+            facade
+                .read_started_context(&handle_path)
+                .await
+                .context("workload started context read failed")?,
+        )
+    } else {
+        None
+    };
     let handle = inspection.handle;
-    print_success(
-        "inspect",
-        json!({
+    let payload = json!({
             "handle": handle_path,
             "handle_format_version": handle.format_version,
             "state": inspection.state,
@@ -399,9 +432,15 @@ async fn inspect(paths: &RootPathArgs, args: InspectArgs) -> Result<()> {
             "runtime_process_id": inspection.runtime_process_id,
             "process_id": inspection.process_id,
             "dirty_reason": handle.dirty_reason,
-        }),
-    );
-    Ok(())
+            "memory": started.as_ref().map(memory_payload),
+    });
+    match started.and_then(|started| started.failure) {
+        Some(reason) => Err(StartedContextFailed { reason, payload }.into()),
+        None => {
+            print_success("inspect", payload);
+            Ok(())
+        }
+    }
 }
 
 async fn vram(paths: &RootPathArgs, args: VramArgs) -> Result<()> {
@@ -459,7 +498,19 @@ async fn vram(paths: &RootPathArgs, args: VramArgs) -> Result<()> {
                 json!({"error": format!("{:#}", anyhow::Error::new(error))}),
             ),
         };
-    let record = measurement_record(&identity, &observation, engine_facts, real_time::wall_now());
+    // A record without a started context stays valid, so a failed read leaves it out.
+    let started_context = facade
+        .read_started_context(&handle_path)
+        .await
+        .ok()
+        .and_then(|read| read.started);
+    let record = measurement_record(
+        &identity,
+        &observation,
+        started_context,
+        engine_facts,
+        real_time::wall_now(),
+    );
     let telemetry = record_measurement(paths.telemetry_dir(), &record, engine_facts_status);
     print_success(
         "vram",
@@ -754,6 +805,29 @@ fn accounting_payload(accounting: VramAccounting) -> Value {
     })
 }
 
+/// The launch's memory mode and claim next to what its engine started with.
+fn memory_payload(read: &DevelopmentStartedContext) -> Value {
+    let mode = read
+        .memory_mode
+        .as_ref()
+        .and_then(|mode| mode.mode.as_ref())
+        .map(|mode| match mode {
+            deployment_memory_mode::Mode::ByContext(_) => "by_context",
+            deployment_memory_mode::Mode::FullGpu(_) => "full_gpu",
+        });
+    json!({
+        "mode": mode,
+        "accelerator_memory_claim_bytes": read.accelerator_memory_claim_bytes,
+        "whole_pool_claim": read.whole_pool_claim,
+        "started_context_pending": read.pending,
+        "started_context": read.started.map(|started| json!({
+            "total_context_tokens": started.total_context_tokens,
+            "context_tokens_per_request": started.context_tokens_per_request,
+        })),
+        "started_context_failure": read.failure,
+    })
+}
+
 fn print_success(operation: &str, payload: Value) {
     println!(
         "{}",
@@ -772,6 +846,9 @@ fn workload_error(operation: &str, error: anyhow::Error) -> anyhow::Error {
         });
     let invalid_arguments = error.downcast_ref::<InvalidArguments>().is_some();
     eprintln!("{error:#}");
+    let payload = error
+        .downcast_ref::<StartedContextFailed>()
+        .map(|failed| failed.payload.clone());
     if operation != "logs" || invalid_arguments {
         let code = if invalid_arguments {
             "invalid_arguments"
@@ -780,10 +857,11 @@ fn workload_error(operation: &str, error: anyhow::Error) -> anyhow::Error {
         } else {
             "operation_failed"
         };
-        println!(
-            "{}",
-            json!({"format_version": FORMAT_VERSION, "operation": operation, "result": "error", "error": {"code": code, "message": error.to_string()}})
-        );
+        let mut envelope = json!({"format_version": FORMAT_VERSION, "operation": operation, "result": "error", "error": {"code": code, "message": error.to_string()}});
+        if let Some(payload) = payload {
+            envelope["payload"] = payload;
+        }
+        println!("{envelope}");
     }
     WorkloadCommandError {
         exit_code: ExitCode::from(if invalid_arguments {
@@ -801,6 +879,15 @@ fn workload_error(operation: &str, error: anyhow::Error) -> anyhow::Error {
 #[derive(Debug, thiserror::Error)]
 #[error("{0:#}")]
 struct InvalidArguments(anyhow::Error);
+
+/// A running engine that can't serve its launch; the inspection it belongs to rides along so the
+/// error report still shows the memory mode and claim.
+#[derive(Debug, thiserror::Error)]
+#[error("engine can't serve the launch: {reason}")]
+struct StartedContextFailed {
+    reason: String,
+    payload: Value,
+}
 
 #[derive(Debug, thiserror::Error)]
 #[error("workload launch interrupted")]
@@ -919,7 +1006,9 @@ fn absolute_path(value: &str) -> Result<PathBuf, String> {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use dotcore::development::{DevelopmentLaunchParameters, DevelopmentWorkloadProcessIdentity};
+    use dotcore::development::{
+        DevelopmentLaunchParameters, DevelopmentStartedContext, DevelopmentWorkloadProcessIdentity,
+    };
     use dotcore_node_hardware::vram::{
         VramAccounting, VramAvailability, VramGpuIdentity, VramGpuMemory, VramObservation,
         VramOtherProcess, VramProcess, VramSample,
@@ -933,7 +1022,10 @@ mod tests {
             model_option_parameter_definition, model_option_parameter_value, parameter_definition,
             parameter_value,
         },
-        model::v1::LocalModelDeploymentConfiguration,
+        model::v1::{
+            DeploymentMemoryMode, FullGpuMemoryMode, LocalModelDeploymentConfiguration,
+            StartedContext, deployment_memory_mode,
+        },
         telemetry::v1::WorkloadResourceRecord,
     };
     use dotcore_runtime::WorkloadId;
@@ -941,8 +1033,8 @@ mod tests {
     use super::{
         CommonArgs, DevSubcommand, HandleArgs, InvalidArguments, Runtime, Transport,
         WorkloadAction, accelerator_device_ids, accounting_payload, apply_settings,
-        gpu_memory_payload, handle_root, record_measurement, resolve_handle, vram_payload,
-        write_log_content_to,
+        gpu_memory_payload, handle_root, memory_payload, record_measurement, resolve_handle,
+        vram_payload, write_log_content_to,
     };
     use crate::{RootPathArgs, deploy::Setting};
 
@@ -991,10 +1083,74 @@ mod tests {
         assert_eq!(args.model_id, "model-one");
         assert_eq!(args.profile_id, "profile-one");
         assert_eq!(args.model_artifact_binding_id, None);
+        assert!(!args.full_gpu);
+        assert_eq!(args.engine_release_id, None);
         assert!(args.device.is_empty());
         assert!(args.settings.is_empty());
         assert_eq!(args.handle.handle, None);
         assert_eq!(args.common.development_catalog, None);
+    }
+
+    #[test]
+    fn the_full_gpu_and_engine_release_flags_are_launch_options() {
+        let cli = crate::Cli::try_parse_from([
+            "dotc",
+            "dev",
+            "workload",
+            "launch",
+            "--model-id",
+            "model-one",
+            "--profile-id",
+            "profile-one",
+            "--full-gpu",
+            "--engine-release-id",
+            "release-two",
+        ])
+        .expect("full GPU direct workload launch");
+        let Some(crate::Command::Dev(command)) = cli.command else {
+            panic!("expected development command");
+        };
+        let Some(DevSubcommand::Workload(command)) = command.command else {
+            panic!("expected workload command");
+        };
+        let Some(WorkloadAction::Launch(args)) = command.command else {
+            panic!("expected launch action");
+        };
+
+        assert!(args.full_gpu);
+        assert_eq!(args.engine_release_id.as_deref(), Some("release-two"));
+    }
+
+    #[test]
+    fn inspect_reports_the_mode_the_claim_and_the_started_context() {
+        let read = DevelopmentStartedContext {
+            memory_mode: Some(DeploymentMemoryMode {
+                mode: Some(deployment_memory_mode::Mode::FullGpu(FullGpuMemoryMode {})),
+            }),
+            accelerator_memory_claim_bytes: Some(34_190_917_632),
+            whole_pool_claim: true,
+            pending: false,
+            started: Some(StartedContext {
+                total_context_tokens: Some(90_112),
+                context_tokens_per_request: None,
+            }),
+            failure: Some("started below the deployment".to_owned()),
+        };
+
+        assert_eq!(
+            memory_payload(&read),
+            serde_json::json!({
+                "mode": "full_gpu",
+                "accelerator_memory_claim_bytes": 34_190_917_632_u64,
+                "whole_pool_claim": true,
+                "started_context_pending": false,
+                "started_context": {
+                    "total_context_tokens": 90_112,
+                    "context_tokens_per_request": null,
+                },
+                "started_context_failure": "started below the deployment",
+            })
+        );
     }
 
     #[test]

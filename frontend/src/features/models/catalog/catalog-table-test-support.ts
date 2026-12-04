@@ -1,5 +1,6 @@
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
 
+import type { EngineCatalog } from "@/domain/engine-catalog";
 import { profileEstimateKey, type ProfileEstimates } from "@/features/models/profiles/model-row";
 import {
   type EngineRelease,
@@ -20,6 +21,7 @@ import {
 } from "@/gen/dotcore/catalog/v1/model_pb";
 import { ParameterVisibility } from "@/gen/dotcore/catalog/v1/parameter_pb";
 import { EngineKind } from "@/gen/dotcore/engine/v1/engine_pb";
+import { singleReleaseLines } from "@/test/engine-catalog";
 
 /**
  * Profile estimates on the synthetic catalog's one `nvidia` class, from (model id, profile id,
@@ -48,12 +50,12 @@ const revision = "1111111111111111111111111111111111111111";
  * profile whose engine release is missing, and a model without hardware requirements, a score, or a licence.
  */
 export function syntheticCatalog(): {
-  engineReleases: EngineRelease[];
+  engines: EngineCatalog;
   hardwareClasses: HardwareClass[];
   models: Model[];
 } {
   return {
-    engineReleases: [llamaRelease(), vllmRelease()],
+    engines: singleReleaseLines([llamaRelease(), vllmRelease()]),
     hardwareClasses: [
       create(HardwareClassSchema, {
         displayName: "NVIDIA",
@@ -116,7 +118,6 @@ function contextParameterSchema(schemaId: string, exposed: boolean): ParameterSc
         parameterType: { case: "boolean" as const, value: {} },
       },
     ],
-    schemaId,
   };
 }
 
@@ -152,10 +153,7 @@ function alphaModel(): Model {
         ],
         configurationId: "cuda-llama",
         requestKinds: [InferenceRequestKind.CHAT],
-        engineArtifacts: [
-          { engineArtifactId: "linux-amd64-cuda", engineReleaseId: "llama-1" },
-          { engineArtifactId: "linux-arm64-cuda", engineReleaseId: "llama-1" },
-        ],
+        engineLineId: "llama-1",
         engineConfiguration: { engineKind: EngineKind.LLAMA_CPP },
         hardwareSupport: [
           {
@@ -181,7 +179,7 @@ function alphaModel(): Model {
         artifactBindings: [{ bindingId: "fp4-binding", modelArtifactId: "fp4" }],
         configurationId: "cuda-vllm",
         requestKinds: [InferenceRequestKind.DECISION],
-        engineArtifacts: [{ engineArtifactId: "linux-amd64-cuda", engineReleaseId: "vllm-1" }],
+        engineLineId: "vllm-1",
         engineConfiguration: { engineKind: EngineKind.VLLM },
         hardwareSupport: [
           {
@@ -196,7 +194,7 @@ function alphaModel(): Model {
         artifactBindings: [{ bindingId: "q4-cpu-binding", modelArtifactId: "q4" }],
         configurationId: "cpu-llama",
         requestKinds: [InferenceRequestKind.CHAT],
-        engineArtifacts: [{ engineArtifactId: "linux-amd64-cpu", engineReleaseId: "llama-1" }],
+        engineLineId: "llama-1",
         engineConfiguration: { engineKind: EngineKind.LLAMA_CPP },
         hardwareSupport: [
           {
@@ -208,7 +206,7 @@ function alphaModel(): Model {
       {
         artifactBindings: [{ bindingId: "q8-orphan-binding", modelArtifactId: "q8" }],
         configurationId: "orphan",
-        engineArtifacts: [{ engineArtifactId: "linux-amd64-cuda", engineReleaseId: "gone-1" }],
+        engineLineId: "gone-1",
         engineConfiguration: { engineKind: EngineKind.VLLM },
         hardwareSupport: [
           {
@@ -303,7 +301,7 @@ function bareModel(): Model {
         artifactBindings: [{ bindingId: "only-binding", modelArtifactId: "only" }],
         configurationId: "plain",
         requestKinds: [InferenceRequestKind.CHAT],
-        engineArtifacts: [{ engineArtifactId: "linux-amd64-cuda", engineReleaseId: "vllm-1" }],
+        engineLineId: "vllm-1",
         engineConfiguration: { engineKind: EngineKind.VLLM },
       },
     ],

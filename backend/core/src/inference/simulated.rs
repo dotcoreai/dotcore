@@ -11,16 +11,22 @@ use std::{
     },
 };
 
+use dotcore_catalog::shared_parameters::TOTAL_CONTEXT_PARAMETER_ID;
 use dotcore_domain::{clock::Clock, timing::SimulatedTiming};
 use dotcore_proto::{
-    dotcore::inference::v1::{
-        ChatCompletionChoice, ChatCompletionResult, ChatFinishReason, ChatMessage, ChatMessageRole,
-        ChatRequest, ChatStreamCompleted, ChatStreamEvent, ChatStreamFinished, ChatStreamStarted,
-        ChatTextDelta, ChatToolCallDelta, ChatToolChoiceMode, DecisionAnswer, DecisionChoiceAnswer,
-        DecisionPredicateAnswer, DecisionRefusal, DecisionRequest, DecisionResult,
-        DecisionScoreAnswer, DecisionUsage, FunctionToolCall, FunctionToolDefinition, TokenUsage,
-        chat_message, chat_stream_event::Event, chat_text_delta, chat_tool_choice, decision_answer,
-        decision_content_part, decision_question,
+    dotcore::{
+        catalog::v1::parameter_value,
+        inference::v1::{
+            ChatCompletionChoice, ChatCompletionResult, ChatFinishReason, ChatMessage,
+            ChatMessageRole, ChatRequest, ChatStreamCompleted, ChatStreamEvent, ChatStreamFinished,
+            ChatStreamStarted, ChatTextDelta, ChatToolCallDelta, ChatToolChoiceMode,
+            DecisionAnswer, DecisionChoiceAnswer, DecisionPredicateAnswer, DecisionRefusal,
+            DecisionRequest, DecisionResult, DecisionScoreAnswer, DecisionUsage, FunctionToolCall,
+            FunctionToolDefinition, TokenUsage, chat_message, chat_stream_event::Event,
+            chat_text_delta, chat_tool_choice, decision_answer, decision_content_part,
+            decision_question,
+        },
+        model::v1::ResolvedLocalModelDeploymentSnapshot,
     },
     google::protobuf::NullValue,
 };
@@ -30,11 +36,18 @@ use super::{
     DecisionResponse, EngineBinding, EngineBindingError, EngineBindingIdentity, EngineInvoker,
     EngineProbeError, EngineReadiness, EngineReadinessProbe, InferenceAttempt,
     InferenceAttemptDisposition, InferenceCancellation, InferenceError, InferenceFuture,
-    InferenceResponse, NativeInferenceProvider, decision,
+    InferenceResponse, NativeInferenceProvider, ReportedContext, StartedContextReadError, decision,
 };
+use crate::model::memory_mode::MemoryMode;
 
 /// Text the simulated model answers with, one token per streamed delta.
 const SIMULATED_TEXT_TOKENS: [&str; 3] = ["Simulated", " response", "."];
+
+/// Memory one token of context takes in a simulated engine that sizes its own context.
+const SIMULATED_CONTEXT_BYTES_PER_TOKEN: u64 = 64 * 1024;
+
+/// A simulated engine that sizes its own context starts with a whole number of these steps.
+const SIMULATED_CONTEXT_STEP_TOKENS: u64 = 1024;
 
 /// Test-only controls for deterministic native simulated inference.
 #[derive(Clone, Default)]
@@ -168,6 +181,37 @@ impl NativeInferenceProvider for SimulatedNativeProvider {
                 clock: Arc::clone(&self.clock),
             }),
         ))
+    }
+
+    /// Reports the total context a simulated engine starts with: in full GPU, as much as its
+    /// claim holds at a fixed size per token, in whole steps; by context, the resolved one, even
+    /// when its claim is the whole pool.
+    fn started_context(
+        &self,
+        snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    ) -> Result<ReportedContext, StartedContextReadError> {
+        let full_gpu = MemoryMode::of_snapshot(snapshot)
+            .map_err(|error| StartedContextReadError::Unavailable(error.into()))?
+            == MemoryMode::FullGpu;
+        let total_context_tokens = match snapshot.sizing.as_ref() {
+            Some(sizing) if full_gpu => sizing.accelerator_memory_bytes.map(|claim| {
+                claim / SIMULATED_CONTEXT_BYTES_PER_TOKEN / SIMULATED_CONTEXT_STEP_TOKENS
+                    * SIMULATED_CONTEXT_STEP_TOKENS
+            }),
+            _ => snapshot
+                .engine_parameter_values
+                .iter()
+                .flat_map(|values| &values.values)
+                .find(|value| value.parameter_id == TOTAL_CONTEXT_PARAMETER_ID)
+                .and_then(|value| match value.value {
+                    Some(parameter_value::Value::UnsignedInteger(tokens)) => Some(tokens),
+                    _ => None,
+                }),
+        };
+        Ok(ReportedContext {
+            total_context_tokens,
+            context_tokens_per_request: None,
+        })
     }
 }
 
@@ -601,11 +645,10 @@ fn completed() -> ChatStreamEvent {
 
 #[cfg(test)]
 mod tests {
+    use dotcore_domain::{clock::SystemClock, timing::Timing};
     use dotcore_proto::dotcore::inference::v1::{
         ChatMessage, ChatMessageRole, ChatRequest, chat_message, chat_stream_event::Event,
     };
-
-    use dotcore_domain::{clock::SystemClock, timing::Timing};
 
     use super::*;
     use crate::inference::{
@@ -917,6 +960,43 @@ mod tests {
     }
 
     /// A provider on the test timing, whose streamed tokens follow each other without pause.
+    #[test]
+    fn a_simulated_engine_starts_with_the_resolved_total_by_context_or_what_its_claim_holds_in_full_gpu()
+     {
+        let mut snapshot =
+            match dotcore_domain::test_support::model::local_model_snapshot("fixture-model").source
+            {
+                Some(
+                    dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(
+                        local,
+                    ),
+                ) => local,
+                _ => panic!("fixture snapshot is local"),
+            };
+        let total = |snapshot: &ResolvedLocalModelDeploymentSnapshot| {
+            test_provider()
+                .started_context(snapshot)
+                .expect("simulated report")
+                .total_context_tokens
+        };
+        assert_eq!(total(&snapshot), Some(32_768));
+
+        // A not-sized deployment by context claims the whole pool but starts with its total.
+        snapshot.sizing = Some(dotcore_proto::dotcore::model::v1::ResolvedSizing {
+            accelerator_memory_bytes: Some((24 << 30) + (100 << 20)),
+            whole_pool_claim: true,
+            claim_while_running: false,
+            ..Default::default()
+        });
+        snapshot.memory_mode = Some(MemoryMode::ByContext.to_proto());
+        assert_eq!(total(&snapshot), Some(32_768));
+
+        // In full GPU, 24 GiB and 100 MiB at 64 KiB per token holds 394,816 tokens, rounded down
+        // to whole steps of 1,024.
+        snapshot.memory_mode = Some(MemoryMode::FullGpu.to_proto());
+        assert_eq!(total(&snapshot), Some(394_240));
+    }
+
     fn test_provider() -> SimulatedNativeProvider {
         SimulatedNativeProvider::new(Timing::test().simulated, Arc::new(SystemClock))
     }

@@ -13,7 +13,7 @@ import {
   measured,
   nodeMemory,
   other,
-  unsized,
+  unmeasured,
 } from "@/features/memory/node-memory-test-support";
 import type { SiteMemoryState } from "@/features/memory/use-site-memory";
 import {
@@ -142,7 +142,7 @@ describe("DeploymentMemoryRows", () => {
 
   it("names why the deployment's usage isn't measured", () => {
     const simulated = deployment("simulated", "spark");
-    renderMemory(simulated, ready([simulated], { sparkUnsized: ["simulated"] }));
+    renderMemory(simulated, ready([simulated], { sparkUnmeasured: ["simulated"] }));
 
     expect(screen.getByRole("img")).toHaveAttribute(
       "aria-label",
@@ -471,12 +471,12 @@ function ready(
     gpu1 = [other(28n * gib)],
     gpu1Host = [other(9n * gib)],
     spark = [other(68n * gib)],
-    sparkUnsized = [],
+    sparkUnmeasured = [],
   }: {
     gpu1?: Parameters<typeof devicePool>[1];
     gpu1Host?: Parameters<typeof hostPool>[1];
     spark?: Parameters<typeof hostPool>[1];
-    sparkUnsized?: string[];
+    sparkUnmeasured?: string[];
   } = {},
 ): SiteMemoryState {
   const memory = projectSiteMemory({
@@ -492,7 +492,7 @@ function ready(
           128n * gib,
           spark,
           {},
-          sparkUnsized.map((id) => unsized({ modelDeploymentId: id })),
+          sparkUnmeasured.map((id) => unmeasured({ modelDeploymentId: id })),
         ),
       ]),
       nodeMemory("unreadable", [], NodeMemoryState.UNAVAILABLE),

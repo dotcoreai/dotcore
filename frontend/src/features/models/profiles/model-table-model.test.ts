@@ -22,7 +22,7 @@ const catalog = syntheticCatalog();
 function synthetic(estimates: Record<string, bigint> = {}): ModelRow[] {
   return projectModelRows({
     deployments: [],
-    engineReleases: catalog.engineReleases,
+    engines: catalog.engines,
     hardwareClasses: catalog.hardwareClasses,
     estimates: nvidiaEstimates(
       Object.entries(estimates).map(([key, bytes]) => {

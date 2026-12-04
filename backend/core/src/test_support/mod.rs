@@ -154,12 +154,40 @@ pub(crate) fn fixture_engine_catalog(
         engine(declaration),
     )
     .expect("fixture engine");
+    dotcore_catalog::test_support::write_single_release_lines(root.path());
     dotcore_catalog::Catalog::load_with_policy(
         root.path(),
         dotcore_catalog::OciArtifactPolicy::Development,
         crate::model::engine::declaration_validator(),
     )
     .expect("fixture engine catalog")
+}
+
+/// A catalog of the declarations `files` hold, each at its path under the catalog root, with the
+/// shared hardware classes.
+pub(crate) fn catalog_with_files(files: &[(&str, &str)]) -> dotcore_catalog::Catalog {
+    let root = tempfile::tempdir().expect("catalog root");
+    for (path, content) in files {
+        let path = root.path().join(path);
+        std::fs::create_dir_all(path.parent().expect("directory")).expect("directory");
+        std::fs::write(path, content).expect("declaration");
+    }
+    dotcore_catalog::test_support::write_hardware_classes(root.path());
+    dotcore_catalog::test_support::write_single_release_lines(root.path());
+    dotcore_catalog::Catalog::load_with_policy(
+        root.path(),
+        dotcore_catalog::OciArtifactPolicy::Development,
+        crate::model::engine::declaration_validator(),
+    )
+    .expect("fixture catalog")
+}
+
+/// The loopback endpoint of a fixture engine's http service on `port`.
+pub(crate) fn loopback_endpoint(port: u16) -> dotcore_runtime::LoopbackEndpoint {
+    dotcore_runtime::LoopbackEndpoint {
+        port_name: "http".to_owned(),
+        host_port: port,
+    }
 }
 
 /// Synthetic platform catalog holding only the OpenAI-compatible upstream template, for tests of

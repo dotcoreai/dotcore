@@ -20,8 +20,8 @@ const estimates = nvidiaEstimates([
 ]);
 
 function alphaProfiles(): ProfileRow[] {
-  const { engineReleases, hardwareClasses, models } = syntheticCatalog();
-  return projectProfileRows(models[0], { engineReleases, estimates, hardwareClasses });
+  const { engines, hardwareClasses, models } = syntheticCatalog();
+  return projectProfileRows(models[0], { engines, estimates, hardwareClasses });
 }
 
 function renderTable(props: Partial<ComponentProps<typeof ProfileTable>> = {}) {

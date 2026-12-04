@@ -1,6 +1,6 @@
 use dotcore_catalog::test_support::{
     SIZING_ENGINE_CACHE_DEFAULT, create_empty_catalog_source, temporary_catalog_root,
-    write_sizing_engine, write_sizing_model_with,
+    write_sizing_engine, write_sizing_model, write_sizing_model_with,
 };
 use dotcore_proto::{
     dotcore::{
@@ -8,6 +8,7 @@ use dotcore_proto::{
             ModelOptionParameterValue, ModelOptionValues, ParameterValue,
             model_option_parameter_value,
         },
+        model::v1::{ByContextMemoryMode, DeploymentMemoryMode, FullGpuMemoryMode, StartedContext},
         telemetry::v1::{
             WorkloadRealizationKey, WorkloadResourceDevice, WorkloadResourceInputs,
             WorkloadResourceNode, WorkloadResourceObservation,
@@ -29,6 +30,13 @@ const VISION_BASE: u64 = 1_700_000;
 const VISION_GROWTH: u64 = 400;
 const VISION_PROJECTOR: &str = "vision-projector";
 const LINEAR_EQUATION: &str = "${base} + ${perToken} * ${total-context}";
+const FITTED_SIZING: &str = r#"        evidence: { level: FITTED }
+        bindingSizing:
+          - bindingId: "sized"
+            parameters: { base: 1, perToken: 1 }
+          - bindingId: "second"
+            parameters: { base: 1, perToken: 1 }
+"#;
 const PER_TOKEN_Q8: u64 = 19_584;
 const KV_CACHE_EQUATION: &str = r#"${base} + if(${options.kv-cache.precision} == \"q8_0\", 0, 1) * ${perToken} * ${total-context} + if(${options.kv-cache.precision} == \"q8_0\", 1, 0) * ${perTokenQ8} * ${total-context}"#;
 const Q8_OFFSET: u64 = 67_000_000;
@@ -632,6 +640,20 @@ fn recorded_gb10_sweep_reproduces_its_constants_and_checks_clean() {
 
         let report = fit(&catalog, &request, &records.records).expect("fit");
         let check = check(&catalog, &request, &records.records).expect("check");
+        // The same sweep launched in full GPU, each engine reporting the total it started with.
+        let full_gpu_records = records
+            .records
+            .iter()
+            .cloned()
+            .map(started_at_its_total)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            fit(&catalog, &request, &full_gpu_records)
+                .expect("full GPU fit")
+                .proposal,
+            report.proposal,
+            "{binding_id}"
+        );
 
         assert_eq!(
             (
@@ -673,6 +695,205 @@ fn recorded_gb10_sweep_reproduces_its_constants_and_checks_clean() {
             "{binding_id}"
         );
     }
+}
+
+#[test]
+fn a_not_sized_configuration_fits_by_context_and_full_gpu_records_at_the_total_they_hold() {
+    let catalog = unsized_catalog();
+    let mut records = vec![
+        record(
+            "by-context",
+            "d0",
+            WorkloadResourceObservationKind::Startup,
+            8_192,
+            BASE + PER_TOKEN * 8_192,
+        ),
+        by_context(record(
+            "by-context-mode",
+            "d1",
+            WorkloadResourceObservationKind::Startup,
+            16_384,
+            BASE + PER_TOKEN * 16_384,
+        )),
+    ];
+    // A full GPU record counts at its started total, whatever total its launch values carry.
+    for (index, started) in [32_768, 65_536].into_iter().enumerate() {
+        records.push(full_gpu(
+            record(
+                &format!("full-gpu-{started}"),
+                &format!("f{index}"),
+                WorkloadResourceObservationKind::Startup,
+                1_024,
+                BASE + PER_TOKEN * started,
+            ),
+            Some(started),
+        ));
+    }
+    records.push(full_gpu(
+        record(
+            "full-gpu-unreported",
+            "f2",
+            WorkloadResourceObservationKind::Startup,
+            1_024,
+            1,
+        ),
+        None,
+    ));
+    let request = FitRequest {
+        equation: FitEquation::Inline(LINEAR_EQUATION.to_owned()),
+        parameters: vec!["base".to_owned(), "perToken".to_owned()],
+        ..estimate_request()
+    };
+
+    let report = fit(&catalog, &request, &records).expect("fit");
+
+    assert_eq!(
+        (
+            report.joint.parameters,
+            fitted_record_ids(&report.joint.points),
+            report.skipped,
+        ),
+        (
+            BTreeMap::from([
+                ("base".to_owned(), BASE),
+                ("perToken".to_owned(), PER_TOKEN)
+            ]),
+            vec![
+                "by-context",
+                "by-context-mode",
+                "full-gpu-32768",
+                "full-gpu-65536"
+            ],
+            vec![SkippedRecord {
+                record_id: "full-gpu-unreported".to_owned(),
+                reason: "full GPU record has no total context its engine started with".to_owned(),
+            }],
+        )
+    );
+}
+
+#[test]
+fn check_reads_a_full_gpu_record_at_its_started_total_and_names_one_without() {
+    let catalog = catalog(LINEAR_EQUATION, None);
+    let records = [
+        full_gpu(
+            record(
+                "started",
+                "f0",
+                WorkloadResourceObservationKind::Startup,
+                1_024,
+                1 + 32_768,
+            ),
+            Some(32_768),
+        ),
+        full_gpu(
+            record(
+                "unreported",
+                "f1",
+                WorkloadResourceObservationKind::Startup,
+                1_024,
+                1,
+            ),
+            None,
+        ),
+    ];
+
+    let report = check(&catalog, &estimate_request(), &records).expect("check");
+
+    assert_eq!(
+        (
+            report
+                .points
+                .iter()
+                .map(|point| (
+                    point.record_id.as_str(),
+                    point.total_context,
+                    point.equation,
+                    point.residual
+                ))
+                .collect::<Vec<_>>(),
+            report.skipped,
+        ),
+        (
+            vec![("started", Some(32_768), 1 + 32_768, 0)],
+            vec![SkippedRecord {
+                record_id: "unreported".to_owned(),
+                reason: "full GPU record has no total context its engine started with".to_owned(),
+            }],
+        )
+    );
+}
+
+#[test]
+fn every_record_of_an_engine_path_that_grows_after_ready_is_left_out_and_named() {
+    use crate::test_support::strata::{CATALOG_ENGINE, load_catalog};
+
+    let catalog = load_catalog(CATALOG_ENGINE, INKLING_MODEL).expect("Inkling catalog");
+    let inkling = |mut record: WorkloadResourceRecord| {
+        let inputs = record.inputs.as_mut().expect("inputs");
+        inputs.model_id = "fixture-strata-model".to_owned();
+        inputs.configuration_id = "strata-inkling".to_owned();
+        inputs.model_artifact_id = "fixture-inkling-pack".to_owned();
+        inputs.auxiliary_artifact_ids = vec!["fixture-tokenizer".to_owned()];
+        inputs.engine_release_id = "fixture-strata".to_owned();
+        inputs.engine_artifact_id = "linux-amd64-cuda".to_owned();
+        record
+    };
+    let records = [
+        inkling(record(
+            "by-context-8192",
+            "d0",
+            WorkloadResourceObservationKind::Startup,
+            8_192,
+            BASE + PER_TOKEN * 8_192,
+        )),
+        inkling(record(
+            "by-context-16384",
+            "d1",
+            WorkloadResourceObservationKind::Startup,
+            16_384,
+            BASE + PER_TOKEN * 16_384,
+        )),
+        inkling(full_gpu(
+            record(
+                "full-gpu",
+                "f0",
+                WorkloadResourceObservationKind::Startup,
+                1_024,
+                BASE + PER_TOKEN * 32_768,
+            ),
+            Some(32_768),
+        )),
+    ];
+    let request = FitRequest {
+        model_id: "fixture-strata-model".to_owned(),
+        configuration_id: "strata-inkling".to_owned(),
+        binding_id: "fixture-inkling-pack".to_owned(),
+        equation: FitEquation::Inline(LINEAR_EQUATION.to_owned()),
+        parameters: vec!["base".to_owned(), "perToken".to_owned()],
+        ..estimate_request()
+    };
+
+    let reason = "record of an engine path that takes more memory after it is ready, so its memory at ready is not what its context needs";
+    let error = fit(&catalog, &request, &records).expect_err("no record to fit");
+    assert_eq!(
+        error.to_string(),
+        format!("every matching record was left out of the fit: {reason}")
+    );
+    let FitError::NoUsableRecords { skipped } = error else {
+        panic!("unexpected fit error {error:?}");
+    };
+    assert_eq!(
+        skipped,
+        ["by-context-8192", "by-context-16384", "full-gpu"]
+            .map(|record_id| SkippedRecord {
+                record_id: record_id.to_owned(),
+                reason: reason.to_owned(),
+            })
+            .to_vec()
+    );
+    // The same by-context record of an engine path that holds its memory is admitted.
+    assert_eq!(admit(&records[0], false), Ok(()));
 }
 
 #[test]
@@ -771,7 +992,7 @@ fn peaks_widen_the_margin_and_report_warm_growth_without_moving_the_fit() {
 }
 
 #[test]
-fn ignores_other_bindings_engine_artifacts_and_unavailable_points() {
+fn ignores_other_bindings_engine_releases_and_unavailable_points() {
     let catalog = catalog(
         "${base} + ${perToken} * ${total-context}",
         Some("${total-context} > 1000"),
@@ -812,7 +1033,7 @@ fn ignores_other_bindings_engine_artifacts_and_unavailable_points() {
         .inputs
         .as_mut()
         .expect("inputs")
-        .engine_artifact_id = "linux-arm64".to_owned();
+        .engine_release_id = "other-engine".to_owned();
     let unavailable = record(
         "unavailable",
         "x3",
@@ -832,7 +1053,100 @@ fn ignores_other_bindings_engine_artifacts_and_unavailable_points() {
             .iter()
             .map(|skipped| skipped.record_id.as_str())
             .collect::<Vec<_>>(),
-        vec!["unavailable"]
+        vec!["other-engine", "unavailable"]
+    );
+    assert_eq!(
+        report.skipped[0].reason,
+        "engine release \"other-engine\" shares no sizing with \"fixture-engine\" for this configuration"
+    );
+}
+
+#[test]
+fn admits_records_of_a_release_its_line_says_holds_memory_the_same_way() {
+    let records = [
+        ("default", "fixture-engine", 8_192),
+        ("default-large", "fixture-engine", 24_576),
+        ("linked", "fixture-engine-next", 16_384),
+        ("unlinked", "fixture-engine-old", 32_768),
+    ]
+    .into_iter()
+    .map(|(record_id, release_id, context)| {
+        let mut record = record(
+            record_id,
+            record_id,
+            WorkloadResourceObservationKind::Startup,
+            context,
+            BASE + PER_TOKEN * context,
+        );
+        record.inputs.as_mut().expect("inputs").engine_release_id = release_id.to_owned();
+        record
+    })
+    .collect::<Vec<_>>();
+    let fitted = |catalog: &Catalog| {
+        let report = fit(catalog, &estimate_request(), &records).expect("fit");
+        (
+            fitted_record_ids(&report.joint.points)
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>(),
+            report
+                .skipped
+                .iter()
+                .map(|skipped| (skipped.record_id.clone(), skipped.reason.clone()))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let skipped = |record_id: &str, release_id: &str, target: &str| {
+        (
+            record_id.to_owned(),
+            format!(
+                "engine release {release_id:?} shares no sizing with {target:?} for this configuration"
+            ),
+        )
+    };
+
+    let ids = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+
+    let linked = line_catalog("");
+    assert_eq!(
+        fitted(&linked),
+        (
+            ids(&["default", "default-large", "linked"]),
+            vec![skipped("unlinked", "fixture-engine-old", "fixture-engine")]
+        )
+    );
+    // On the candidate, the link reads the other way.
+    let on_candidate = linked
+        .with_engine_release(
+            &dotcore_catalog::CatalogModelId("fixture-model".to_owned()),
+            "fixture-engine-next",
+            crate::model::engine::declaration_validator(),
+        )
+        .expect("the candidate as an override");
+    assert_eq!(
+        fitted(&on_candidate),
+        (
+            ids(&["default", "default-large", "linked"]),
+            vec![skipped(
+                "unlinked",
+                "fixture-engine-old",
+                "fixture-engine-next"
+            )]
+        )
+    );
+
+    let excepted = line_catalog(
+        "\n    except:\n      - { modelId: \"fixture-model\", configurationId: \"local\" }",
+    );
+    assert_eq!(
+        fitted(&excepted),
+        (
+            ids(&["default", "default-large"]),
+            vec![
+                skipped("linked", "fixture-engine-next", "fixture-engine"),
+                skipped("unlinked", "fixture-engine-old", "fixture-engine"),
+            ]
+        )
     );
 }
 
@@ -1350,12 +1664,7 @@ fn catalog(equation: &str, available_when: Option<&str>) -> Catalog {
           equation: "{equation}"{available_when}
 "#
         ),
-        r#"        bindingSizing:
-          - bindingId: "sized"
-            parameters: { base: 1, perToken: 1 }
-          - bindingId: "second"
-            parameters: { base: 1, perToken: 1 }
-"#,
+        FITTED_SIZING,
         &format!("      values:\n{SIZING_ENGINE_CACHE_DEFAULT}"),
     );
     let catalog = Catalog::load_with_policy(
@@ -1364,6 +1673,57 @@ fn catalog(equation: &str, available_when: Option<&str>) -> Catalog {
         crate::model::engine::declaration_validator(),
     )
     .expect("fit fixture catalog");
+    std::fs::remove_dir_all(root).expect("remove fixture catalog");
+    catalog
+}
+
+/// The linear fixture on an engine line whose candidate `fixture-engine-next` holds memory the same
+/// way as the default `fixture-engine`, the same-sizing entry ending with `except`, and which
+/// retires `fixture-engine-old`.
+fn line_catalog(except: &str) -> Catalog {
+    let root = temporary_catalog_root();
+    create_empty_catalog_source(&root);
+    write_sizing_engine(&root);
+    let release = std::fs::read_to_string(root.join("engines/fixture.yaml")).expect("release");
+    std::fs::write(
+        root.join("engines/next.yaml"),
+        release.replace("\"fixture-engine\"", "\"fixture-engine-next\""),
+    )
+    .expect("candidate release");
+    std::fs::write(
+        root.join("engine-lines/fixture-engine.yaml"),
+        format!(
+            r#"engineLineId: "fixture-engine"
+default: "fixture-engine"
+candidate: "fixture-engine-next"
+retired: ["fixture-engine-old"]
+sameSizing:
+  - release: "fixture-engine-next"
+    as: "fixture-engine"{except}
+"#
+        ),
+    )
+    .expect("engine line");
+    write_sizing_model_with(
+        &root,
+        &format!(
+            r#"    sizing:
+      bindingParameters: ["base", "perToken"]
+      estimates:
+        acceleratorMemory:
+          unit: bytes
+          equation: "{LINEAR_EQUATION}"
+"#
+        ),
+        FITTED_SIZING,
+        &format!("      values:\n{SIZING_ENGINE_CACHE_DEFAULT}"),
+    );
+    let catalog = Catalog::load_with_policy(
+        &root,
+        dotcore_catalog::OciArtifactPolicy::Development,
+        crate::model::engine::declaration_validator(),
+    )
+    .expect("engine line fixture catalog");
     std::fs::remove_dir_all(root).expect("remove fixture catalog");
     catalog
 }
@@ -1392,12 +1752,15 @@ fn two_class_catalog() -> Catalog {
 "#
         ),
         &format!(
-            r#"        bindingSizing:
+            r#"        evidence: {{ level: FITTED }}
+        bindingSizing:
           - bindingId: "sized"
             parameters: {{ base: 1, perToken: 1 }}
           - bindingId: "second"
             parameters: {{ base: 1, perToken: 1 }}
       - hardwareClassId: "{NVIDIA_AMD64}"
+        evidence:
+          level: FITTED
         bindingSizing:
           - bindingId: "sized"
             parameters: {{ base: 1, perToken: 1 }}
@@ -1490,6 +1853,118 @@ fn record(
         ..WorkloadResourceRecord::default()
     }
 }
+/// The record as a by-context launch that names its mode.
+fn by_context(mut record: WorkloadResourceRecord) -> WorkloadResourceRecord {
+    record.inputs.as_mut().expect("inputs").memory_mode = Some(DeploymentMemoryMode {
+        mode: Some(Mode::ByContext(ByContextMemoryMode {})),
+    });
+    record
+}
+
+/// The record as a full GPU launch whose engine started with `started_total` tokens of total
+/// context, or reported none.
+fn full_gpu(
+    mut record: WorkloadResourceRecord,
+    started_total: Option<u64>,
+) -> WorkloadResourceRecord {
+    record.inputs.as_mut().expect("inputs").memory_mode = Some(DeploymentMemoryMode {
+        mode: Some(Mode::FullGpu(FullGpuMemoryMode {})),
+    });
+    record
+        .observation
+        .as_mut()
+        .expect("observation")
+        .started_context = Some(StartedContext {
+        total_context_tokens: started_total,
+        context_tokens_per_request: started_total,
+    });
+    record
+}
+
+/// The record as a full GPU launch whose engine started with the total context it resolved, which
+/// its launch values no longer carry.
+fn started_at_its_total(mut record: WorkloadResourceRecord) -> WorkloadResourceRecord {
+    let total = total_context(&record);
+    if let Some(values) = record
+        .inputs
+        .as_mut()
+        .and_then(|inputs| inputs.engine_parameter_values.as_mut())
+    {
+        values
+            .values
+            .retain(|value| value.parameter_id != TOTAL_CONTEXT_PARAMETER_ID);
+    }
+    full_gpu(record, total)
+}
+
+/// The linear fixture's model with a configuration the catalog does not size.
+fn unsized_catalog() -> Catalog {
+    let root = temporary_catalog_root();
+    create_empty_catalog_source(&root);
+    write_sizing_engine(&root);
+    write_sizing_model(&root, "");
+    let catalog = Catalog::load_with_policy(
+        &root,
+        dotcore_catalog::OciArtifactPolicy::Development,
+        crate::model::engine::declaration_validator(),
+    )
+    .expect("unsized fixture catalog");
+    std::fs::remove_dir_all(root).expect("remove fixture catalog");
+    catalog
+}
+
+/// A Strata model whose one configuration runs the Inkling engine, unsized, on the `nvidia` class.
+const INKLING_MODEL: &str = r#"
+modelId: "fixture-strata-model"
+displayName: "Fixture Strata model"
+version: "1"
+maximumContextTokens: 262144
+artifacts:
+  - artifactId: "fixture-inkling-pack"
+    weightQuantization: "SQ-10"
+    source:
+      repository: "dotcore/fixture-strata"
+      revision: "0123456789abcdef0123456789abcdef01234567"
+      snapshot:
+        files:
+          - { path: "SQ-10.strata", provenanceDigest: "74d2c57145e6ff11d1d2faa79594477f9bc903a611af1fb20218189fbbb77d82" }
+auxiliaryArtifacts:
+  - auxiliaryArtifactId: "fixture-tokenizer"
+    source:
+      repository: "dotcore/fixture-strata"
+      revision: "0123456789abcdef0123456789abcdef01234567"
+      snapshot:
+        files:
+          - { path: "chat_template.jinja", provenanceDigest: "74d2c57145e6ff11d1d2faa79594477f9bc903a611af1fb20218189fbbb77d82" }
+          - { path: "tokenizer.json", provenanceDigest: "74d2c57145e6ff11d1d2faa79594477f9bc903a611af1fb20218189fbbb77d82" }
+configurations:
+  - configurationId: "strata-inkling"
+    excludedEngineParameterIds: ["expert-vram-mib", "expert-host-memory-mib"]
+    engineLineId: "fixture-strata"
+    artifactBindings:
+      - bindingId: "fixture-inkling-pack"
+        modelArtifactId: "fixture-inkling-pack"
+        auxiliaryArtifactIds: ["fixture-tokenizer"]
+    hardwareSupport:
+      - hardwareClassId: "nvidia"
+    engineConfiguration:
+      engineKind: "ENGINE_KIND_STRATA"
+      strata:
+        fixedSettings:
+          inklingEngine: { tokenizerAuxiliaryArtifactId: "fixture-tokenizer" }
+    executionCapabilities: { supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"] }
+    requestKinds: ['INFERENCE_REQUEST_KIND_CHAT']
+    inputCapabilities:
+      supportedModalities: ["MODEL_INPUT_MODALITY_TEXT"]
+profiles:
+  - profileId: "strata-inkling"
+    displayName: "Inkling"
+    description: "Runs the fixture through the Inkling engine."
+    configurationIds: ["strata-inkling"]
+    defaultModelArtifactBindingId: "fixture-inkling-pack"
+    engineParameterDefaults: {}
+"#;
+
 fn catalog_with_vision_option(sizing: &str) -> Catalog {
     let root = temporary_catalog_root();
     create_empty_catalog_source(&root);
@@ -1527,9 +2002,7 @@ auxiliaryArtifacts:
         provenanceDigest: "3333333333333333333333333333333333333333333333333333333333333333"
 configurations:
   - configurationId: "local"
-    engineArtifacts:
-      - engineReleaseId: "fixture-engine"
-        engineArtifactId: "linux-amd64"
+    engineLineId: "fixture-engine"
     artifactBindings:
       - bindingId: "sized"
         modelArtifactId: "sized-weights"
@@ -1619,7 +2092,8 @@ fn kv_cache_catalog(binding_parameters: &str) -> Catalog {
 "#
         ),
         &format!(
-            r#"        bindingSizing:
+            r#"        evidence: {{ level: FITTED }}
+        bindingSizing:
           - bindingId: "sized"
             parameters: {{ {binding_parameters} }}
           - bindingId: "second"
@@ -1758,6 +2232,8 @@ fn vision_sizing() -> String {
           equation: "{VISION_EQUATION}"
     hardwareSupport:
       - hardwareClassId: "nvidia"
+        evidence:
+          level: FITTED
         bindingSizing:
           - bindingId: "sized"
             parameters: {{ base: 1, baseVision: 1, perToken: 1 }}
@@ -1777,6 +2253,8 @@ fn additive_vision_sizing() -> String {
           allowance: "${marginBytes}"
     hardwareSupport:
       - hardwareClassId: "nvidia"
+        evidence:
+          level: FITTED
         bindingSizing:
           - bindingId: "sized"
             parameters: { base: 1, perToken: 1, visionBytes: 1, marginBytes: 1 }
@@ -1795,6 +2273,8 @@ fn linear_sizing() -> String {
           equation: "{LINEAR_EQUATION}"
     hardwareSupport:
       - hardwareClassId: "nvidia"
+        evidence:
+          level: FITTED
         bindingSizing:
           - bindingId: "sized"
             parameters: {{ base: 1, perToken: 1 }}

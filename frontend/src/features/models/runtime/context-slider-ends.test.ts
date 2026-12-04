@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { EngineReleaseSchema } from "@/gen/dotcore/catalog/v1/engine_release_pb";
 import { ModelSchema } from "@/gen/dotcore/catalog/v1/model_pb";
 import { ParameterValuesSchema } from "@/gen/dotcore/catalog/v1/parameter_pb";
+import { singleReleaseLines } from "@/test/engine-catalog";
 
 import {
   profileContextSliderEnds,
@@ -74,7 +75,7 @@ describe("widestContextSliderEnds", () => {
     expect(
       widestContextSliderEnds(
         model.profiles.flatMap(
-          (profile) => profileContextSliderEnds(model, profile, releases) ?? [],
+          (profile) => profileContextSliderEnds(model, profile, singleReleaseLines(releases)) ?? [],
         ),
       ),
     ).toEqual({ minimum: 512, perRequest: 262144, total: 2_097_152 });
@@ -95,5 +96,5 @@ describe("requestCount", () => {
 
 function ends(model: typeof runtimeSchemaModel, profileId: string) {
   const profile = model.profiles.find((candidate) => candidate.profileId === profileId)!;
-  return profileContextSliderEnds(model, profile, runtimeSchemaReleases);
+  return profileContextSliderEnds(model, profile, singleReleaseLines(runtimeSchemaReleases));
 }

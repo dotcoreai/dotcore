@@ -24,7 +24,7 @@ use dotcore_proto::{
         },
         model::v1::{
             ModelDeploymentDeclaration, ModelDeploymentState, ModelDeploymentStatus,
-            ResolvedLocalModelDeploymentSnapshot,
+            ResolvedLocalModelDeploymentSnapshot, StartedContext,
         },
         observation::v1::{
             AcceleratorFacts, accelerator_observation, host_observation::Result as HostResult,
@@ -39,7 +39,9 @@ use dotcore_proto::{
     },
     google::protobuf::{Duration as ProtoDuration, Timestamp},
 };
-use dotcore_runtime::{RuntimeLogSource, RuntimeWorkloadLogQuery, WorkloadId};
+use dotcore_runtime::{
+    RuntimeLogHistory, RuntimeLogQuery, RuntimeLogSource, RuntimeWorkloadLogQuery, WorkloadId,
+};
 use dotcore_site::node::hardware_inventory::HardwareCollection;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
@@ -47,7 +49,11 @@ use tracing::{debug, warn};
 use super::accelerator_memory::AttributionView;
 use crate::{
     dispatch::model::RuntimeTargetMap,
-    model::engine::{EngineIntegrationRegistry, startup_facts::read_startup_facts},
+    inference::InferenceFuture,
+    model::engine::{
+        EngineIntegrationRegistry, started_context::StartupOutput,
+        startup_facts::read_startup_facts,
+    },
     telemetry::{TelemetrySink, new_workload_resource_record},
 };
 
@@ -156,6 +162,9 @@ pub(super) struct ReadyRealization {
     pub(super) target: ExecutionTarget,
     pub(super) generation: u64,
     pub(super) inputs: WorkloadResourceInputs,
+
+    /// Context the engine reported once it started, which every record carries.
+    pub(super) started_context: Option<StartedContext>,
     pub(super) ready_at: SystemTime,
     /// False when the realization was already ready before this process observed it.
     pub(super) first_ready: bool,
@@ -176,32 +185,25 @@ pub(super) fn engine_facts_future(
 ) -> EngineFactsFuture {
     Box::pin(async move {
         let extractor = registry.startup_fact_extractor(&snapshot)?;
-        let source = RuntimeLogSource {
-            name: super::logs::MODEL_LOG_SOURCE_NAME.to_owned(),
-            label: super::logs::MODEL_LOG_SOURCE_LABEL.to_owned(),
+        let output = WorkloadOutput {
+            runtimes,
+            execution_target_id,
+            workload_id,
         };
-        let (runtimes, execution_target_id, workload_id) =
-            (&runtimes, &execution_target_id, &workload_id);
-        let read = read_startup_facts(extractor, |history| {
-            let query = RuntimeWorkloadLogQuery::new(source.clone(), history);
-            async move {
-                runtimes
-                    .read_workload_logs(execution_target_id, workload_id, &query)
-                    .await
-            }
-        })
-        .await
-        .inspect_err(|error| {
-            warn!(
-                event_kind = "workload_telemetry_engine_facts_unavailable",
-                execution_target_id = %execution_target_id,
-                workload_id = %workload_id.0,
-                error = %error,
-                "engine startup facts could not be read"
-            );
-        })
-        .ok()
-        .flatten()?;
+        let (execution_target_id, workload_id) = (&output.execution_target_id, &output.workload_id);
+        let read = read_startup_facts(extractor, |query| output.read_page(query))
+            .await
+            .inspect_err(|error| {
+                warn!(
+                    event_kind = "workload_telemetry_engine_facts_unavailable",
+                    execution_target_id = %execution_target_id,
+                    workload_id = %workload_id.0,
+                    error = %format!("{error:#}"),
+                    "engine startup facts could not be read"
+                );
+            })
+            .ok()
+            .flatten()?;
         // Lines a log store dropped never come back, so an incomplete read is reported, not retried.
         if !read.extracted.complete() {
             warn!(
@@ -218,6 +220,34 @@ pub(super) fn engine_facts_future(
     })
 }
 
+/// The output of one model workload, read through its execution target's runtime.
+pub(super) struct WorkloadOutput {
+    pub(super) runtimes: RuntimeTargetMap,
+    pub(super) execution_target_id: String,
+    pub(super) workload_id: WorkloadId,
+}
+
+impl StartupOutput for WorkloadOutput {
+    fn read_page<'a>(
+        &'a self,
+        query: RuntimeLogQuery,
+    ) -> InferenceFuture<'a, anyhow::Result<RuntimeLogHistory>> {
+        Box::pin(async move {
+            let query = RuntimeWorkloadLogQuery::new(
+                RuntimeLogSource {
+                    name: super::logs::MODEL_LOG_SOURCE_NAME.to_owned(),
+                    label: super::logs::MODEL_LOG_SOURCE_LABEL.to_owned(),
+                },
+                query,
+            );
+            Ok(self
+                .runtimes
+                .read_workload_logs(&self.execution_target_id, &self.workload_id, &query)
+                .await?)
+        })
+    }
+}
+
 async fn sample(
     realization: ReadyRealization,
     view: AttributionView,
@@ -229,6 +259,7 @@ async fn sample(
         target,
         generation,
         inputs,
+        started_context,
         ready_at,
         first_ready,
         interval,
@@ -245,6 +276,7 @@ async fn sample(
             generation,
         },
         inputs,
+        started_context,
         ready_at,
         startup_pending: first_ready,
         last_observed_at: None,
@@ -296,6 +328,7 @@ async fn sample(
 struct Sampler {
     realization: WorkloadRealizationKey,
     inputs: WorkloadResourceInputs,
+    started_context: Option<StartedContext>,
     ready_at: SystemTime,
     startup_pending: bool,
     last_observed_at: Option<SystemTime>,
@@ -375,6 +408,7 @@ impl Sampler {
                     nanos: since_ready.subsec_nanos() as i32,
                 }),
                 attributed_memory_bytes: total,
+                started_context: self.started_context,
                 engine_facts: None,
             }),
             ..new_workload_resource_record(WorkloadResourceSource::Deployment, now)
@@ -509,6 +543,7 @@ mod tests {
                     nanos: 0,
                 }),
                 attributed_memory_bytes: 1_000 * MIB,
+                started_context: Some(started_context()),
                 engine_facts: None,
             })
         );
@@ -554,6 +589,7 @@ mod tests {
             WorkloadResourceObservationKind::Peak as i32
         );
         assert_eq!(observation.attributed_memory_bytes, 1_064 * MIB);
+        assert_eq!(observation.started_context, Some(started_context()));
         assert_eq!(observation.engine_facts, None);
         assert_ne!(peak.record_id, startup.record_id);
     }
@@ -632,6 +668,7 @@ mod tests {
                 generation: 3,
             },
             inputs: inputs(),
+            started_context: Some(started_context()),
             ready_at: UNIX_EPOCH + Duration::from_secs(100),
             startup_pending: first_ready,
             last_observed_at: None,
@@ -646,6 +683,7 @@ mod tests {
             target: target(),
             generation: 3,
             inputs: inputs(),
+            started_context: Some(started_context()),
             ready_at: UNIX_EPOCH + Duration::from_secs(100),
             first_ready,
             interval: Duration::from_millis(5),
@@ -673,6 +711,13 @@ mod tests {
             model_id: "qwen3-8-27b".to_owned(),
             engine_release_id: "vllm".to_owned(),
             ..WorkloadResourceInputs::default()
+        }
+    }
+
+    fn started_context() -> StartedContext {
+        StartedContext {
+            total_context_tokens: Some(172_480),
+            context_tokens_per_request: Some(43_120),
         }
     }
 

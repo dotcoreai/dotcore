@@ -17,12 +17,14 @@ use std::{
     time::Duration,
 };
 
-use dotcore_proto::dotcore::telemetry::v1::WorkloadResourceInputs;
+use dotcore_proto::dotcore::{
+    model::v1::ResolvedLocalModelDeploymentSnapshot, telemetry::v1::WorkloadResourceInputs,
+};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
-const HANDLE_FORMAT_VERSION: u32 = 3;
-const MAX_HANDLE_BYTES: u64 = 64 * 1024;
+const HANDLE_FORMAT_VERSION: u32 = 4;
+const MAX_HANDLE_BYTES: u64 = 1024 * 1024;
 const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(10);
 static TEMPORARY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -51,6 +53,10 @@ pub struct DevelopmentOwnershipHandle {
     /// Defaulted on read so an older handle reaches the version check instead of a parse error.
     #[serde(default)]
     pub launch_inputs: WorkloadResourceInputs,
+    /// The resolved launch kept without its secrets and launch plan, which later reads of the
+    /// running engine (its started context) need.
+    #[serde(default)]
+    pub launch_snapshot: Option<ResolvedLocalModelDeploymentSnapshot>,
 }
 
 impl DevelopmentOwnershipHandle {
@@ -61,6 +67,7 @@ impl DevelopmentOwnershipHandle {
         generation: u64,
         launch_fingerprint: String,
         launch_inputs: WorkloadResourceInputs,
+        launch_snapshot: Option<ResolvedLocalModelDeploymentSnapshot>,
     ) -> Self {
         Self {
             format_version: HANDLE_FORMAT_VERSION,
@@ -75,6 +82,7 @@ impl DevelopmentOwnershipHandle {
             process_id: None,
             dirty_reason: None,
             launch_inputs,
+            launch_snapshot,
         }
     }
 
@@ -130,6 +138,31 @@ impl DevelopmentOwnershipHandle {
         }
         Ok(())
     }
+}
+
+/// The part of a resolved launch `snapshot` a handle keeps for later reads of the running engine's
+/// started context, and nothing else, so the handle file never holds the launch plan, custom
+/// arguments, artifact sources or secret parameter values: the engine and its resolved state and
+/// options, the parameter schema with the non-secret values, the maximum context, the memory mode
+/// and the sizing.
+pub(super) fn started_context_snapshot(
+    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+) -> ResolvedLocalModelDeploymentSnapshot {
+    let mut kept = ResolvedLocalModelDeploymentSnapshot {
+        model_id: snapshot.model_id.clone(),
+        configuration_id: snapshot.configuration_id.clone(),
+        engine_artifact: snapshot.engine_artifact.clone(),
+        resolved_engine_state: snapshot.resolved_engine_state.clone(),
+        resolved_options: snapshot.resolved_options.clone(),
+        maximum_context_tokens: snapshot.maximum_context_tokens,
+        engine_parameter_values: snapshot.engine_parameter_values.clone(),
+        engine_parameter_schema: snapshot.engine_parameter_schema.clone(),
+        memory_mode: snapshot.memory_mode,
+        sizing: snapshot.sizing.clone(),
+        ..ResolvedLocalModelDeploymentSnapshot::default()
+    };
+    crate::model::resolved::strip_secret_engine_parameter_values(&mut kept);
+    kept
 }
 
 /// Durable recovery phase for one development workload.
@@ -602,7 +635,60 @@ fn write_atomic(
 mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
+    use dotcore_proto::dotcore::{
+        catalog::v1::ParameterValues, model::v1::model_deployment_snapshot::Source,
+    };
+
     use super::*;
+
+    #[test]
+    fn the_started_context_snapshot_keeps_only_what_the_read_needs_without_secrets() {
+        let snapshot = crate::test_support::strata::local_model_snapshot_with_api_key(
+            "fixture-strata-model",
+            "fixture-api-key-value",
+        );
+        let Some(Source::Local(local)) = snapshot.source.as_ref() else {
+            panic!("local fixture snapshot");
+        };
+        assert!(local.desired_launch_plan.is_some() && local.model_artifact.is_some());
+
+        let kept = started_context_snapshot(local);
+
+        let values = local
+            .engine_parameter_values
+            .as_ref()
+            .expect("engine parameter values");
+        let api_key = crate::test_support::strata::API_KEY_PARAMETER_ID;
+        assert!(
+            values
+                .values
+                .iter()
+                .any(|value| value.parameter_id == api_key)
+        );
+        assert_eq!(
+            kept,
+            ResolvedLocalModelDeploymentSnapshot {
+                model_id: local.model_id.clone(),
+                configuration_id: local.configuration_id.clone(),
+                engine_artifact: local.engine_artifact.clone(),
+                resolved_engine_state: local.resolved_engine_state.clone(),
+                resolved_options: local.resolved_options.clone(),
+                maximum_context_tokens: local.maximum_context_tokens,
+                engine_parameter_values: Some(ParameterValues {
+                    values: values
+                        .values
+                        .iter()
+                        .filter(|value| value.parameter_id != api_key)
+                        .cloned()
+                        .collect(),
+                }),
+                engine_parameter_schema: local.engine_parameter_schema.clone(),
+                memory_mode: local.memory_mode,
+                sizing: local.sizing.clone(),
+                ..ResolvedLocalModelDeploymentSnapshot::default()
+            }
+        );
+    }
 
     #[test]
     fn handle_create_and_each_replacement_are_exact_private_atomic_documents() {
@@ -823,6 +909,7 @@ mod tests {
                 model_id: "model".to_owned(),
                 ..WorkloadResourceInputs::default()
             },
+            None,
         )
     }
 

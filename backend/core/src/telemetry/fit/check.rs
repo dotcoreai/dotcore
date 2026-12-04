@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use super::{
     CustomArgumentRecord, DefaultedOptions, FitEquation, FitError, FitRequest, ObservedQuantity,
-    ResidualSummary, SeriesReport, SkippedRecord, defaulted_options, fact_values,
+    ResidualSummary, SeriesReport, SkippedRecord, admit, defaulted_options, fact_values,
     groups::ContextRange, point_identity, record_inputs, select, signed_difference, total_context,
 };
 
@@ -84,9 +84,11 @@ pub fn check(
     let configuration = &selection.target.configuration;
 
     let mut points = Vec::new();
-    let mut skipped = Vec::new();
+    let mut skipped = selection.other_releases.clone();
     for record in selection.matching.iter().copied() {
-        match check_point(model, configuration, &request.observed, record) {
+        match admit(record, selection.grows_after_ready)
+            .and_then(|()| check_point(model, configuration, &request.observed, record))
+        {
             Ok(point) => points.push(point),
             Err(reason) => skipped.push(SkippedRecord {
                 record_id: record.record_id.clone(),

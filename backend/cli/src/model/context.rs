@@ -47,6 +47,7 @@ pub(super) fn rejection(rejection: &LaunchRejection) -> Rejected {
         LaunchRejectionReason::NotStepMultiple => {
             Some(LaunchRejectionKind::NotStepMultiple { value, step: limit })
         }
+        LaunchRejectionReason::Required => Some(LaunchRejectionKind::Required),
         LaunchRejectionReason::Unspecified => None,
     };
     let text = match kind {
@@ -153,6 +154,21 @@ mod tests {
                 text: "Total context of 40000 tokens is above the 32768 tokens the parallel \
                        requests use at this context per request; lower the total context, or \
                        raise the parallel requests or the context per request"
+                    .to_owned(),
+            }
+        );
+
+        let required = LaunchRejection {
+            parameter_id: "context-per-request".to_owned(),
+            reason: LaunchRejectionReason::Required as i32,
+            value: 0,
+            limit: 0,
+        };
+        assert_eq!(
+            rejection(&required),
+            Rejected {
+                parameter_id: "context-per-request".to_owned(),
+                text: "Context per request is required, since the engine can't decide it; set it"
                     .to_owned(),
             }
         );

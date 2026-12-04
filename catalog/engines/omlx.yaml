@@ -1,13 +1,12 @@
 # Official oMLX macOS 26-27 release packaged with its package launcher in engines/omlx and exposed by
-# the repository flake as `engines.omlx.native`. The packaged master catalog rewrites `self` to the
-# locked Dotcore revision with precomputed store paths, and fails unless the version equals the
-# engine package version (checked by `checks.dotcore-catalog`). Bounds come from oMLX 0.8.4 and the
-# launcher in engines/omlx.
+# the repository flake as `engines.omlx-0-8-4.native`. The packaged master catalog rewrites `self`
+# to the locked Dotcore revision with precomputed store paths, and fails unless the version equals
+# the engine package version (checked by `checks.dotcore-catalog`). Bounds come from oMLX 0.8.4 and
+# the launcher in engines/omlx.
 engineReleaseId: "omlx-0-8-4"
 engineKind: "ENGINE_KIND_OMLX"
 version: "0.8.4"
 parameterSchema:
-  schemaId: "omlx-v1"
   # How oMLX uses the total context, at 0.8.4. It takes no total: the launcher passes a context per
   # request, which oMLX enforces on each request, and a cap on requests generated at once, and each
   # request keeps its own cache, so the total is always their product.
@@ -62,7 +61,7 @@ artifacts:
   - artifactId: "metal"
     nix:
       flake: "self"
-      package: "engines.omlx.native"
+      package: "engines.omlx-0-8-4.native"
       executable: "omlx-launcher"
     # Each selector is one set of target facts this build runs on. The launcher refuses macOS
     # older than 26, which selectors can't express.

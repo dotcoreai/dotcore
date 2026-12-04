@@ -24,10 +24,14 @@ use dotcore_runtime::{ExecutionTarget, LoopbackEndpoint, WorkloadSpec};
 
 use super::{
     EngineSettings, llama_cpp, ninfer, omlx, realization::ResolvedEngineSelection,
-    startup_facts::StartupFactExtractor, startup_refusal::StartupRefusal, strata, vllm,
+    started_context::StartupOutput, startup_facts::StartupFactExtractor,
+    startup_refusal::StartupRefusal, strata, vllm,
 };
 use crate::{
-    inference::{EngineBindingError, EngineReadinessProbe, EngineTransportFactory},
+    inference::{
+        EngineBindingError, EngineReadinessProbe, EngineTransportFactory, InferenceFuture,
+        ReportedContext, StartedContextReadError,
+    },
     model::resolved::ResolvedModelLaunch,
 };
 
@@ -82,17 +86,23 @@ pub(crate) trait EngineDefinition: Send + Sync {
         false
     }
 
+    /// Whether the engine picks each request's context limit itself when it sizes its own memory.
+    /// An engine that can't needs a full GPU deployment to set its context per request.
+    fn sizes_context_per_request(&self) -> bool {
+        true
+    }
+
+    /// Whether a by-context launch needs the catalog's sizing, because the engine is told a memory
+    /// figure only sizing gives. A configuration that isn't sized then deploys in full GPU.
+    fn by_context_needs_sizing(&self) -> bool {
+        false
+    }
+
     /// Rejects complete engine parameter values by the engine's own launch limits, beyond the
     /// context behavior's checks and each value's range. Launch resolution applies it after sizing
     /// derivations.
     fn validate_parameter_values(&self, _values: &ParameterValues) -> Result<(), LaunchRejection> {
         Ok(())
-    }
-
-    /// Whether the engine's launch consumes catalog sizing, so every binding must declare an
-    /// accelerator memory footprint estimate.
-    fn launch_requires_sizing(&self) -> bool {
-        false
     }
 
     /// Selects the concrete engine state and artifacts for a configuration's option values.
@@ -145,16 +155,27 @@ pub(crate) trait EngineDefinition: Send + Sync {
         artifacts: &PreparedModelArtifacts,
     ) -> anyhow::Result<WorkloadSpec>;
 
-    /// Returns the probe that tells when the service is ready under `served_model_id`. An engine
-    /// that reports the context it started with fails readiness when it is below the deployment's
-    /// `context_per_request`, since it would serve less than the deployment resolved.
+    /// Returns the probe that tells when the service is ready under `served_model_id`.
     fn readiness_probe(
         &self,
         endpoint: LoopbackEndpoint,
         served_model_id: String,
         resolved_engine_state: &ResolvedEngineModelState,
-        context_per_request: Option<u64>,
     ) -> Arc<dyn EngineReadinessProbe>;
+
+    /// Reads what the engine reports about the context it started with, from its service on
+    /// `endpoint` or its startup `output`, once it is ready. It answers only figures the engine
+    /// itself reports, in tokens: the adapter may convert the engine's own unit or apply a
+    /// measured correction of its own, but never derives one figure from another. An engine that
+    /// reports none answers nothing.
+    fn started_context<'a>(
+        &'a self,
+        _endpoint: LoopbackEndpoint,
+        _snapshot: &'a ResolvedLocalModelDeploymentSnapshot,
+        _output: &'a dyn StartupOutput,
+    ) -> InferenceFuture<'a, Result<ReportedContext, StartedContextReadError>> {
+        Box::pin(std::future::ready(Ok(ReportedContext::default())))
+    }
 
     /// Rejects resolved engine state this engine cannot bind a service with.
     fn validate_binding_state(

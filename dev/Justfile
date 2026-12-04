@@ -36,11 +36,11 @@ docker-images-samples:
 catalog-materialize rev="HEAD":
   cd .. && nix build --no-link --print-out-paths "git+file://$PWD?rev=$(git rev-parse {{quote(rev)}})#dotcore.catalog"
 
-# Launch one model workload outside any site, for engine development and model sizing; other `dotc dev workload launch` options pass through, such as `--device nvidia.com/gpu=0` for an NVIDIA GPU or `--runtime native` on a Mac.
+# Launch one model workload outside any site, for engine development and model sizing; other `dotc dev workload launch` options pass through, such as `--full-gpu` to let the engine size itself to the whole memory pool, `--device nvidia.com/gpu=0` for an NVIDIA GPU or `--runtime native` on a Mac.
 workload-launch model profile *args:
   dotc dev workload launch --model-id {{quote(model)}} --profile-id {{quote(profile)}} {{args}}
 
-# Report the development workload of the workspace handle; `dotc dev workload inspect` options pass through.
+# Report the development workload of the workspace handle, with its memory mode, claim and started context; `dotc dev workload inspect` options pass through.
 workload-inspect *args:
   dotc dev workload inspect {{args}}
 

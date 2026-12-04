@@ -13,7 +13,6 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { profileConfiguration } from "@/domain/profile-configuration";
 import {
   engineKindLabel,
   formatSpeculativeDefault,
@@ -173,8 +172,6 @@ export function CatalogProfileSections({
   profile: ModelProfile;
   row: ProfileRow;
 }) {
-  const configuration = profileConfiguration(model, profile);
-
   return (
     <>
       <section aria-labelledby="profile-summary-heading">
@@ -225,16 +222,7 @@ export function CatalogProfileSections({
             }
           />
           <Detail label="Accelerator" value={acceleratorLabel(row)} />
-          <Detail
-            label="Engine release"
-            value={
-              [
-                ...new Set(
-                  configuration?.engineArtifacts.map(({ engineReleaseId }) => engineReleaseId),
-                ),
-              ].join(", ") || "Unavailable"
-            }
-          />
+          <Detail label="Engine release" value={row.engineReleaseId ?? "Unavailable"} />
           <Detail label="Profile ID" value={profile.profileId} />
         </DetailList>
       </section>

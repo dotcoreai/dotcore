@@ -29,7 +29,6 @@ export const llamaCppRelease = create(EngineReleaseSchema, {
   engineKind: EngineKind.LLAMA_CPP,
   version: "b10156",
   parameterSchema: {
-    schemaId: "llama-cpp-v2",
     parameters: [
       unsignedParameter("total-context", "Total context", true, 512n, 2147483647n, "tokens", {
         basic: true,
@@ -78,7 +77,6 @@ export const vllmRelease = create(EngineReleaseSchema, {
   engineKind: EngineKind.VLLM,
   version: "qwen38-x86_64-cu130",
   parameterSchema: {
-    schemaId: "vllm-v2",
     parameters: [
       unsignedParameter("total-context", "Total context", true, 512n, undefined, "tokens", {
         basic: true,
@@ -144,7 +142,6 @@ export const ninferRelease = create(EngineReleaseSchema, {
   engineKind: EngineKind.NINFER,
   version: "40dec5f",
   parameterSchema: {
-    schemaId: "ninfer-v3",
     parameters: [
       unsignedParameter("total-context", "Total context", true, 512n, undefined, "tokens", {
         basic: true,
@@ -197,7 +194,6 @@ export const strataRelease = create(EngineReleaseSchema, {
   engineKind: EngineKind.STRATA,
   version: "0.1.0",
   parameterSchema: {
-    schemaId: "strata-v2",
     parameters: [
       unsignedParameter("total-context", "Total context", true, 512n, undefined, "tokens", {
         basic: true,
@@ -273,9 +269,7 @@ export const runtimeSchemaModel = create(ModelSchema, {
   configurations: [
     {
       configurationId: "nvidia-cuda",
-      engineArtifacts: [
-        { engineReleaseId: llamaCppRelease.engineReleaseId, engineArtifactId: "cuda13" },
-      ],
+      engineLineId: llamaCppRelease.engineReleaseId,
       artifactBindings: [{ bindingId: "q4-xl", modelArtifactId: "q4-xl" }],
       options: [
         {
@@ -300,9 +294,7 @@ export const runtimeSchemaModel = create(ModelSchema, {
     },
     {
       configurationId: "vllm-nvidia-cuda",
-      engineArtifacts: [
-        { engineReleaseId: vllmRelease.engineReleaseId, engineArtifactId: "linux-amd64-cuda" },
-      ],
+      engineLineId: vllmRelease.engineReleaseId,
       artifactBindings: [{ bindingId: "nvfp4", modelArtifactId: "nvfp4" }],
       engineConfiguration: {
         engineKind: EngineKind.VLLM,
@@ -320,9 +312,7 @@ export const runtimeSchemaModel = create(ModelSchema, {
     },
     {
       configurationId: "ninfer-nvidia-gb202",
-      engineArtifacts: [
-        { engineReleaseId: ninferRelease.engineReleaseId, engineArtifactId: "linux-amd64-cuda" },
-      ],
+      engineLineId: ninferRelease.engineReleaseId,
       artifactBindings: [{ bindingId: "ninfer-nvfp4", modelArtifactId: "ninfer-nvfp4" }],
       engineConfiguration: {
         engineKind: EngineKind.NINFER,
@@ -533,9 +523,7 @@ export function modelWithStrata(
   model.configurations.push(
     create(ModelEngineConfigurationSchema, {
       configurationId: "strata-nvidia-cuda",
-      engineArtifacts: [
-        { engineReleaseId: strataRelease.engineReleaseId, engineArtifactId: "linux-amd64-cuda" },
-      ],
+      engineLineId: strataRelease.engineReleaseId,
       artifactBindings: [{ bindingId: "strata-q4", modelArtifactId: "q4-xl" }],
       engineConfiguration: {
         engineKind: EngineKind.STRATA,

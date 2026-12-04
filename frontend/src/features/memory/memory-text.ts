@@ -235,7 +235,7 @@ function rowDescription(row: MemoryRow): string {
 
 /**
  * Why the focused deployment has no readout on a row. A dedicated machine's host RAM leaves out
- * models that hold no host memory beyond the system's, so they aren't listed as unsized there.
+ * models that hold no host memory beyond the system's, so they aren't listed as unmeasured there.
  */
 export function focusMissingReason(kind: MemoryKind, unmeasured?: UnmeasuredUsage): string {
   if (unmeasured) return `not measured, ${reasonText(unmeasured)}`;

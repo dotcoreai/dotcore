@@ -67,11 +67,7 @@ auxiliaryArtifacts:
         provenanceDigest: "6e1439c913ad7df4a966493ad70de7e7fc5a548d41bbe417c1571f766603629b"
 configurations:
   - configurationId: "vllm-nvidia-cuda"
-    engineArtifacts:
-      - engineReleaseId: "vllm-v0-34-0"
-        engineArtifactId: "linux-amd64-cuda"
-      - engineReleaseId: "vllm-v0-34-0"
-        engineArtifactId: "linux-arm64-cuda"
+    engineLineId: "vllm"
     artifactBindings:
       - bindingId: "nvfp4"
         modelArtifactId: "nvfp4"
@@ -130,6 +126,7 @@ configurations:
     # Each minimum is the profile's default estimate on that class.
     hardwareSupport:
       - hardwareClassId: "nvidia-unified"
+        evidence: { level: FITTED, engineReleaseId: "vllm-v0-34-0" }
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "37093713408"
           minimumSystemMemoryBytes: "64000000000"
@@ -138,6 +135,7 @@ configurations:
         bindingSizing:
           - bindingId: "nvfp4"
       - hardwareClassId: "nvidia-dedicated"
+        evidence: { level: FITTED, engineReleaseId: "vllm-v0-34-0" }
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "33403774464"
           minimumSystemMemoryBytes: "64000000000"

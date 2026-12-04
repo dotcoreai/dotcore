@@ -1,9 +1,12 @@
-//! Bounded readiness probing for a vLLM service on its loopback endpoint.
+//! Bounded readiness probing and started context reading for a vLLM service on its loopback
+//! endpoint.
 //!
 //! It issues raw HTTP requests against the local service, checking the `/health/ready` endpoint when the
 //! release declares ready-and-models mode and always requiring `/v1/models` to list the exact served model
 //! id. Connection failures and timeouts are reported as transient, while malformed or invalid-JSON
-//! responses are reported as unexpected and retried.
+//! responses are reported as unexpected and retried. Once ready, vLLM reports the tokens its KV cache
+//! holds in its metrics, the same figure it printed while starting, and the context per request it
+//! serves in its model list.
 
 use std::time::Duration;
 
@@ -16,17 +19,25 @@ use tokio::{
     net::TcpStream,
     time::Instant,
 };
+use tracing::debug;
 
+use super::startup_facts;
 use crate::{
     inference::{
         EngineProbeError, EngineReadiness, EngineReadinessProbe, InferenceCancellation,
-        InferenceFuture,
+        InferenceFuture, ReportedContext, StartedContextReadError,
     },
-    model::engine::probe,
+    model::engine::{probe, started_context::StartupOutput},
 };
 
 const MAX_HTTP_RESPONSE_BYTES: usize = 1024 * 1024;
 const READINESS_IO_TIMEOUT: Duration = Duration::from_secs(5);
+/// The info metric vLLM sets from its cache configuration, one series per engine.
+const CACHE_CONFIG_METRIC: &str = "vllm:cache_config_info{";
+/// The cache configuration label holding the tokens the KV cache holds: how many requests at the
+/// maximum model length fit, counting every KV cache group a request uses, times that length. It
+/// stays right for hybrid models, where blocks times block size overcounts.
+const KV_CACHE_TOKENS_LABEL: &str = "kv_cache_size_tokens";
 
 /// Probes one vLLM service on its loopback endpoint for readiness under its served model id.
 pub(super) struct VllmReadinessProbe {
@@ -56,6 +67,106 @@ impl EngineReadinessProbe for VllmReadinessProbe {
             is_ready(&self.endpoint, &self.served_model_id, self.mode),
         )
     }
+}
+
+/// Reads what a ready vLLM reports about the context it started with: the tokens its KV cache
+/// holds, from its metrics or else its startup output, and the context per request it serves
+/// under `served_model_id`. Fails only when it reports neither.
+pub(super) async fn started_context(
+    endpoint: LoopbackEndpoint,
+    served_model_id: &str,
+    output: &dyn StartupOutput,
+) -> Result<ReportedContext, StartedContextReadError> {
+    let total = async {
+        match metrics_kv_cache_tokens(&endpoint).await {
+            Ok(tokens) => Ok(tokens),
+            Err(error) => {
+                debug!(
+                    error = %format!("{error:#}"),
+                    "vLLM metrics give no KV cache size; reading it from the startup output"
+                );
+                startup_facts::kv_cache_tokens(output).await
+            }
+        }
+    };
+    let (total, per_request) =
+        tokio::join!(total, served_max_model_len(&endpoint, served_model_id));
+    if let Err(error) = &per_request {
+        debug!(
+            error = %format!("{error:#}"),
+            "vLLM model list gives no context per request"
+        );
+    }
+    match (total, per_request) {
+        (Err(error), Err(_)) => Err(StartedContextReadError::Unavailable(error)),
+        (total, per_request) => Ok(ReportedContext {
+            total_context_tokens: total.ok(),
+            context_tokens_per_request: per_request.ok(),
+        }),
+    }
+}
+
+/// The tokens vLLM's KV cache holds, from its cache configuration metric; the smallest of its
+/// engines' when it runs several.
+async fn metrics_kv_cache_tokens(endpoint: &LoopbackEndpoint) -> anyhow::Result<u64> {
+    let response = get_loopback(endpoint.host_port, "/metrics")
+        .await
+        .map_err(|error| anyhow::Error::new(error).context("vLLM /metrics read failed"))?;
+    anyhow::ensure!(
+        response.status == 200,
+        "vLLM /metrics answered {}",
+        response.status
+    );
+    std::str::from_utf8(&response.body)?
+        .lines()
+        .filter(|line| line.starts_with(CACHE_CONFIG_METRIC))
+        .filter_map(|line| {
+            label_value(line, KV_CACHE_TOKENS_LABEL)?
+                .parse::<u64>()
+                .ok()
+        })
+        .min()
+        .ok_or_else(|| anyhow::anyhow!("vLLM /metrics report no KV cache size"))
+}
+
+/// The value of label `name` on one Prometheus sample line, none when the line has no such label.
+fn label_value<'a>(line: &'a str, name: &str) -> Option<&'a str> {
+    let marker = format!("{name}=\"");
+    let (index, _) = line
+        .match_indices(&marker)
+        .find(|(index, _)| matches!(line[..*index].chars().next_back(), Some('{' | ',')))?;
+    let value = &line[index + marker.len()..];
+    value.find('"').map(|end| &value[..end])
+}
+
+/// The context per request vLLM serves the model under `served_model_id`, from its model list.
+async fn served_max_model_len(
+    endpoint: &LoopbackEndpoint,
+    served_model_id: &str,
+) -> anyhow::Result<u64> {
+    let response = get_loopback(endpoint.host_port, "/v1/models")
+        .await
+        .map_err(|error| anyhow::Error::new(error).context("vLLM /v1/models read failed"))?;
+    anyhow::ensure!(
+        response.status == 200,
+        "vLLM /v1/models answered {}",
+        response.status
+    );
+    let models: Value = serde_json::from_slice(&response.body).map_err(|error| {
+        anyhow::Error::new(error).context("vLLM /v1/models returned invalid JSON")
+    })?;
+    models
+        .get("data")
+        .and_then(Value::as_array)
+        .and_then(|data| {
+            data.iter()
+                .find(|model| model.get("id").and_then(Value::as_str) == Some(served_model_id))
+        })
+        .and_then(|model| model.get("max_model_len"))
+        .and_then(Value::as_u64)
+        .ok_or_else(|| {
+            anyhow::anyhow!("vLLM /v1/models lists no maximum model length for the model")
+        })
 }
 
 /// Evaluates release-declared vLLM readiness and exact model discovery.
@@ -297,6 +408,7 @@ fn parse_http_headers(headers: &[u8]) -> Result<(u16, Option<usize>), anyhow::Er
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::loopback_endpoint;
 
     async fn serve_readiness(ready_status: u16, model_id: &'static str) -> u16 {
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
@@ -368,6 +480,84 @@ mod tests {
         );
     }
 
+    /// A cache configuration sample of a hybrid model whose requests use four KV cache groups: its
+    /// blocks times block size, 192,000, overcounts the 48,000 tokens the cache holds.
+    const METRICS: &str = "\
+# HELP vllm:cache_config_info Information of the LLMEngine CacheConfig
+# TYPE vllm:cache_config_info gauge
+vllm:cache_config_info{block_size=\"64\",cache_dtype=\"fp8\",engine=\"0\",kv_cache_max_concurrency=\"1.46\",kv_cache_size_tokens=\"48000\",num_gpu_blocks=\"3000\"} 1.0
+vllm:num_requests_running{engine=\"0\",model_name=\"fixture-serving-id\"} 0.0
+";
+
+    #[tokio::test]
+    async fn the_started_context_is_the_kv_cache_size_in_metrics_and_the_served_model_length() {
+        let port = serve_paths(vec![
+            ("/metrics", 200, METRICS.to_owned()),
+            ("/v1/models", 200, models("fixture-serving-id", 32_768)),
+        ])
+        .await;
+
+        assert_eq!(
+            started_context(loopback_endpoint(port), "fixture-serving-id", &Output(""))
+                .await
+                .expect("started context"),
+            ReportedContext {
+                total_context_tokens: Some(48_000),
+                context_tokens_per_request: Some(32_768),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn without_a_kv_cache_size_in_metrics_the_startup_output_gives_it() {
+        let port = serve_paths(vec![
+            ("/metrics", 404, String::new()),
+            ("/v1/models", 200, models("another-model", 32_768)),
+        ])
+        .await;
+
+        assert_eq!(
+            started_context(
+                loopback_endpoint(port),
+                "fixture-serving-id",
+                &Output("(EngineCore pid=9) INFO [kv_cache_utils.py:1170] GPU KV cache size: 172,480 tokens, Maximum concurrency for 32,768 tokens per request: 5.26x")
+            )
+            .await
+            .expect("started context"),
+            ReportedContext {
+                total_context_tokens: Some(172_480),
+                context_tokens_per_request: None,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_vllm_reporting_no_context_serves_without_one() {
+        let reserved = dotcore_domain::test_support::ports::reserve_port();
+
+        let error = started_context(
+            loopback_endpoint(reserved.port()),
+            "fixture-serving-id",
+            &Output(""),
+        )
+        .await
+        .expect_err("nothing reported");
+
+        assert!(matches!(error, StartedContextReadError::Unavailable(_)));
+        assert_eq!(
+            dotcore_domain::diagnostic::diagnostic_chain(&error),
+            "engine started context is unavailable: vLLM printed no KV cache size while starting"
+        );
+    }
+
+    #[test]
+    fn a_label_is_read_by_its_exact_name() {
+        let line = r#"vllm:cache_config_info{old_kv_cache_size_tokens="7",kv_cache_size_tokens="48000"} 1.0"#;
+
+        assert_eq!(label_value(line, KV_CACHE_TOKENS_LABEL), Some("48000"));
+        assert_eq!(label_value(line, "block_size"), None);
+    }
+
     #[tokio::test]
     async fn unsupported_readiness_mode_is_retried() {
         let endpoint = LoopbackEndpoint {
@@ -378,5 +568,74 @@ mod tests {
             is_ready(&endpoint, "fixture", VllmReadinessMode::Unspecified as i32).await,
             Err(EngineProbeError::Unexpected(_))
         ));
+    }
+
+    fn models(model_id: &str, max_model_len: u64) -> String {
+        format!(
+            r#"{{"object":"list","data":[{{"id":"{model_id}","object":"model","max_model_len":{max_model_len}}}]}}"#
+        )
+    }
+
+    /// Answers each connection with the status and body of the route its request path names, as
+    /// long as the test runs.
+    async fn serve_paths(routes: Vec<(&'static str, u16, String)>) -> u16 {
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("listener");
+        let port = listener.local_addr().expect("address").port();
+        let routes = std::sync::Arc::new(routes);
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let routes = routes.clone();
+                tokio::spawn(async move {
+                    let mut request = [0_u8; 512];
+                    let count = stream.read(&mut request).await.expect("request");
+                    let request = std::str::from_utf8(&request[..count]).expect("request text");
+                    let (_, status, body) = routes
+                        .iter()
+                        .find(|(path, _, _)| request.starts_with(&format!("GET {path} ")))
+                        .expect("known path");
+                    let response = format!(
+                        "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    stream
+                        .write_all(response.as_bytes())
+                        .await
+                        .expect("response");
+                });
+            }
+        });
+        port
+    }
+
+    /// A workload whose whole output, one entry per line, fits in one page.
+    struct Output(&'static str);
+
+    impl StartupOutput for Output {
+        fn read_page<'a>(
+            &'a self,
+            _query: dotcore_runtime::RuntimeLogQuery,
+        ) -> InferenceFuture<'a, anyhow::Result<dotcore_runtime::RuntimeLogHistory>> {
+            let entries = self
+                .0
+                .lines()
+                .map(|line| dotcore_runtime::RuntimeLogEntry {
+                    source: dotcore_runtime::RuntimeLogSource {
+                        name: "model".to_owned(),
+                        label: "Model".to_owned(),
+                    },
+                    timestamp: std::time::UNIX_EPOCH,
+                    stream: dotcore_runtime::RuntimeLogStreamKind::Stdout,
+                    content: line.as_bytes().to_vec(),
+                    truncated: false,
+                })
+                .collect();
+            Box::pin(std::future::ready(Ok(dotcore_runtime::RuntimeLogHistory {
+                entries,
+                has_older_output: false,
+                candidate_budget_truncated: false,
+            })))
+        }
     }
 }

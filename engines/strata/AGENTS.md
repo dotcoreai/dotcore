@@ -24,9 +24,11 @@
   file. Reading it from a pack needs a zstd module the image's Python lacks, and the GGUF
   repositories ship no tokenizer files.
 * The Inkling engine lowers its context to what fits in free GPU memory without failing, and its
-  `/health` may still report the asked value. The wrapper turns its host-RAM KV spill and its
-  smaller-chunk start retry off, so an undersized estimate shrinks the context or fails. Check the engine log for an auto-sizing line when a
-  context looks too large.
+  `/health` reports the lowered value. Its fit over-promises: a request can't fill all of it, so
+  the adapter keeps only a measured share when the engine chose the context itself. The wrapper
+  turns its host-RAM KV spill and its smaller-chunk start retry off, so an undersized estimate
+  shrinks the context or fails. The engine's own lines, such as its auto-sizing line, go to the
+  engine log in the deployment's data folder, not to the container output.
 * Nothing here is part of root `just build`, `test` or `check`.
 * Shared parameters: [`engines/AGENTS.md`](../AGENTS.md) says where their flags and rules live.
 
@@ -55,7 +57,9 @@
    [Dockerfile images](../../docs/development/images.md#dockerfile-images) for remote runs. A remote
    `just dev::remote::run` leaves its record in the remote workspace: copy its `linux/arm64` entry
    into the local file, then run `just dev::docker-images-check`.
-6. Declare a new engine release in the catalog and move the models approving the old one to it.
+6. Declare a new engine release in the catalog and make it the candidate of the `strata` engine line
+   (`catalog/engine-lines/`); the `bump-engines` skill promotes it. This engine has no pin folders
+   yet, so a release is not kept beside the default.
 
 ## Validate
 

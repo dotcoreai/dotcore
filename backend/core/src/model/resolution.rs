@@ -39,7 +39,7 @@ use dotcore_site::node::target_inventory::TargetCapabilityInventory;
 use crate::{
     SecretGenerator,
     hardware::{
-        capacity::Estimate,
+        capacity::{Estimate, whole_pool_claim},
         selection::{
             HardwareClassSelectionError, SelectedTargetCapabilities,
             TargetCapabilitySelectionError, select_hardware_class, select_target_capabilities,
@@ -50,6 +50,7 @@ use crate::{
             CustomArgumentConflict, EngineContext, EngineIntegrationError,
             EngineIntegrationRegistry, engine_artifact_kinds,
         },
+        memory_mode::{MemoryMode, ResolvedMemory, TargetMemory, resolve_memory},
         resolved::ResolvedHardwareRequirementsValue,
         selection::{
             EngineArtifactSelectionError, MatchedEngineTarget, SelectedEngineArtifact,
@@ -60,17 +61,19 @@ use crate::{
 
 /// Generic catalog selection and normalized values resolved before engine realization.
 ///
-/// Engine parameter values are complete: supplied values plus those derived from catalog
-/// sizing. Estimates are evaluated over the complete values with the binding's artifacts.
-/// Only resource estimates keep values a launch would reject, with the reason beside them.
+/// Engine parameter values are complete for the memory mode: supplied values plus those derived
+/// from the context behavior and catalog sizing, without the ones the mode leaves to the engine.
+/// Estimates are evaluated over the complete values with the binding's artifacts, or are the
+/// whole-pool claim where the catalog doesn't size the selection. Only resource estimates keep
+/// values a launch would reject, with the reason beside them.
 pub(crate) struct ResolvedLocalModelValues {
     pub(crate) selection: LocalModelSelection,
     pub(crate) engine_parameter_values: ParameterValues,
     pub(crate) derived_engine_parameter_values: ParameterValues,
     pub(crate) engine_parameter_schema: EngineParameterSchema,
-    pub(crate) engine_parameter_schema_id: String,
     pub(crate) option_values: Vec<ModelOptionValues>,
     pub(crate) estimates: Vec<ScalarResourceEstimate>,
+    pub(crate) memory: ResolvedMemory,
     pub(crate) launch_rejection: Option<LaunchRejection>,
 }
 
@@ -83,7 +86,8 @@ impl ResolvedLocalModelValues {
         }
     }
 
-    /// Engine-neutral sizing retained by snapshots, absent when sizing produced nothing.
+    /// Engine-neutral memory estimate and claim retained by snapshots, absent when resolution
+    /// produced no estimate, derived nothing and holds no claim while running.
     pub(crate) fn resolved_sizing(&self) -> Option<ResolvedSizing> {
         let estimate = |resource: &str| {
             self.estimates
@@ -99,13 +103,24 @@ impl ResolvedLocalModelValues {
             .iter()
             .map(|value| value.parameter_id.clone())
             .collect::<Vec<_>>();
+        let ResolvedMemory {
+            claim_while_running,
+            engine_margin_bytes,
+            whole_pool_claim,
+            ..
+        } = self.memory;
         (accelerator_memory_bytes.is_some()
             || host_memory_bytes.is_some()
-            || !derived_engine_parameter_ids.is_empty())
+            || !derived_engine_parameter_ids.is_empty()
+            || claim_while_running
+            || engine_margin_bytes.is_some())
         .then_some(ResolvedSizing {
             accelerator_memory_bytes,
             derived_engine_parameter_ids,
             host_memory_bytes,
+            claim_while_running,
+            engine_margin_bytes,
+            whole_pool_claim,
         })
     }
 
@@ -153,6 +168,7 @@ pub(crate) struct EvaluatedValues {
     pub(crate) engine_parameter_schema: EngineParameterSchema,
     pub(crate) option_values: Vec<ModelOptionValues>,
     pub(crate) estimates: Vec<ScalarResourceEstimate>,
+    pub(crate) memory: ResolvedMemory,
     pub(crate) launch_rejection: Option<LaunchRejection>,
 }
 
@@ -181,6 +197,8 @@ pub(crate) struct LocalModelSelection {
     pub(crate) model_artifact: ModelArtifact,
     /// Context behavior of the configuration on the engine release.
     pub(crate) context: EngineContext,
+    /// Memory of the target the selection runs on; absent when no target is known.
+    pub(crate) target_memory: Option<TargetMemory>,
 }
 
 /// Resolves one local catalog selection up to its engine parameter values, the first step of its
@@ -222,19 +240,33 @@ pub(crate) fn resolve_local_launch_on_selected_target<'a>(
     selected_target: &SelectedTargetCapabilities,
     engine_identity: Option<&'a EngineLaunchIdentity>,
 ) -> Result<LocalLaunchResolution<'a>, ModelLaunchResolutionError> {
-    let values = resolve_local_values_for_target(
+    let selection = select_local_model(
         catalog,
         model_id,
         profile_id,
-        configuration,
+        &configuration.model_artifact_binding_id,
         selected_target,
     )?;
+    // A target with the wrong device count fails on it before values are resolved, since a full
+    // GPU claim on it can't be read from the devices it lacks.
+    let engine_target = selection.engine_target.as_ref().ok_or(
+        ModelLaunchResolutionError::InvalidConfiguration(
+            "selected engine artifact matched no target",
+        ),
+    )?;
+    validate_target_accelerator_devices(
+        target,
+        &ResolvedHardwareRequirementsValue::single_device(
+            engine_target.accelerator.catalog_name(),
+            selection.hardware_support.hardware_requirements.as_ref(),
+        ),
+    )?;
+    let values = resolve_selected_values(catalog, profile_id, configuration, selection)?;
     Ok(LocalLaunchResolution {
         catalog,
         model_id,
         profile_id,
         configuration,
-        target,
         selected_target: selected_target.clone(),
         engine_identity,
         values,
@@ -252,7 +284,6 @@ pub struct LocalLaunchResolution<'a> {
     model_id: &'a CatalogModelId,
     profile_id: &'a str,
     configuration: &'a LocalModelDeploymentConfiguration,
-    target: &'a dotcore_proto::dotcore::site::v1::ExecutionTarget,
     selected_target: SelectedTargetCapabilities,
     engine_identity: Option<&'a EngineLaunchIdentity>,
     values: ResolvedLocalModelValues,
@@ -293,6 +324,33 @@ impl LocalLaunchResolution<'_> {
         Ok(self)
     }
 
+    /// Rejects a full GPU launch whose whole-pool claim is empty, since the target has no memory
+    /// free for an engine that sizes itself to what it finds, or leaves out another workload's
+    /// claim of unknown size. Only a launch checks it, so previews and fits still answer for a
+    /// busy target.
+    pub(crate) fn require_free_memory(self) -> Result<Self, ModelLaunchResolutionError> {
+        let memory = self.values.memory;
+        if memory.mode != MemoryMode::FullGpu || !memory.whole_pool_claim {
+            return Ok(self);
+        }
+        if self.values.estimate().accelerator_bytes == Some(0) {
+            return Err(ModelLaunchResolutionError::NoFreeGpuMemory);
+        }
+        if let Some(workload) = self
+            .values
+            .selection
+            .target_memory
+            .as_ref()
+            .and_then(|target| target.whole_pool_claim.as_ref())
+            .and_then(|claim| claim.unknown_claim.as_ref())
+        {
+            return Err(ModelLaunchResolutionError::ClaimUnknown {
+                workload: workload.to_string(),
+            });
+        }
+        Ok(self)
+    }
+
     /// Builds the launch snapshot from the resolved values: engine realization, the launch plan
     /// and validation of the result.
     pub fn into_snapshot(
@@ -303,15 +361,14 @@ impl LocalLaunchResolution<'_> {
             model_id,
             profile_id,
             configuration,
-            target,
             selected_target,
             engine_identity,
             values: resolved,
         } = self;
         let sizing = resolved.resolved_sizing();
+        let memory_mode = resolved.memory.mode;
         let selection = resolved.selection;
         let parameter_values = resolved.engine_parameter_values;
-        let engine_parameter_schema_id = resolved.engine_parameter_schema_id;
         let engine_parameter_schema = resolved.engine_parameter_schema;
         let option_values = resolved.option_values;
         let (_, profile_engine_parameter_defaults) = catalog
@@ -326,13 +383,6 @@ impl LocalLaunchResolution<'_> {
                 .ok_or(ModelLaunchResolutionError::InvalidConfiguration(
                     "selected engine artifact matched no target",
                 ))?;
-        validate_target_accelerator_devices(
-            target,
-            &ResolvedHardwareRequirementsValue::single_device(
-                engine_target.accelerator.catalog_name(),
-                selection.hardware_support.hardware_requirements.as_ref(),
-            ),
-        )?;
         let (engine_preparation_policy, engine_launch_identity, engine_artifact) =
             engine_launch_identity(selection.engine_artifact, engine_identity)?;
         let realized = crate::model::engine::realize_model(
@@ -358,6 +408,7 @@ impl LocalLaunchResolution<'_> {
             .collect::<Result<Vec<_>, _>>()
             .map_err(ModelLaunchResolutionError::EngineRealization)?;
 
+        let maximum_context_tokens = selection.context.maximum_context_tokens();
         let mut local = ResolvedLocalModelDeploymentSnapshot {
             model_id: selection.model.model_id,
             model_display_name: selection.model.display_name,
@@ -388,7 +439,6 @@ impl LocalLaunchResolution<'_> {
             execution_capabilities: selection.configuration.execution_capabilities,
             input_capabilities: Some(realized.input_capabilities),
             engine_parameter_values: Some(parameter_values),
-            engine_parameter_schema_id,
             engine_parameter_schema: Some(engine_parameter_schema),
             profile_engine_parameter_defaults: Some(profile_engine_parameter_defaults),
             profile_engine_parameter_visibility_overrides: selection
@@ -407,8 +457,10 @@ impl LocalLaunchResolution<'_> {
                     as i32,
                 accelerator_memory_pool_total_bytes: selected_target.memory_pool_total_bytes(),
             }),
+            memory_mode: Some(memory_mode.to_proto()),
             sizing,
             request_kinds: selection.configuration.request_kinds,
+            maximum_context_tokens,
         };
         local.desired_launch_plan = Some(
             EngineIntegrationRegistry::production()
@@ -828,9 +880,9 @@ fn resolve_selected_values(
     evaluate_selected_values(catalog, profile_id, configuration, selection)?.into_launchable()
 }
 
-/// Validates the configuration's engine parameter values against the selection's release and
-/// evaluates the sizing of its hardware class: derived values, then estimates. Values each in
-/// range that a launch rejects together still get estimates, with the rejection kept beside them.
+/// Validates the configuration's engine parameter values against the selection's release, decides
+/// its memory mode and evaluates its memory: derived values, then estimates. Values each in range
+/// that a launch rejects together still get estimates, with the rejection kept beside them.
 fn evaluate_selected_values(
     catalog: &Catalog,
     profile_id: &str,
@@ -843,16 +895,17 @@ fn evaluate_selected_values(
         engine_parameter_schema,
         option_values,
         estimates,
+        memory,
         launch_rejection,
     } = evaluate_values(catalog, profile_id, configuration, &selection)?;
     Ok(ResolvedLocalModelValues {
         selection,
         engine_parameter_values,
         derived_engine_parameter_values,
-        engine_parameter_schema_id: engine_parameter_schema.schema_id.clone(),
         engine_parameter_schema,
         option_values,
         estimates,
+        memory,
         launch_rejection,
     })
 }
@@ -905,24 +958,50 @@ pub(crate) fn evaluate_values(
         .hardware_class
         .hardware_class_id
         .clone();
-    // The derived context values count as derived, and sizing may read them.
-    let derived_context_values = selection
-        .context
-        .derived_context_values(engine_parameter_values);
+    let sized = catalog.is_sized(
+        &selection.model.model_id,
+        &selection.configuration.configuration_id,
+        &hardware_class_id,
+        &selection.binding.binding_id,
+    );
+    let memory_mode = MemoryMode::resolve(
+        configuration.memory_mode.as_ref(),
+        sized,
+        engine_parameter_values,
+    );
+    memory_mode
+        .check_supplied(&schema, engine_parameter_values)
+        .map_err(ModelLaunchResolutionError::InvalidParameterValues)?;
+    memory_mode.check_sized(sized, selection.context.by_context_needs_sizing())?;
+
+    // The derived context values count as derived, and sizing may read them. Where the engine
+    // sizes itself, no default applies and sizing derives nothing.
+    let derived_context_values = match memory_mode {
+        MemoryMode::ByContext => selection
+            .context
+            .derived_context_values(engine_parameter_values),
+        MemoryMode::FullGpu => selection
+            .context
+            .full_gpu_context_values(engine_parameter_values),
+    };
     let mut sizing_inputs = engine_parameter_values.clone();
     sizing_inputs
         .values
         .extend(derived_context_values.iter().cloned());
-    let mut derived_values = catalog
-        .derive_local_parameters(
-            &selection.model.model_id,
-            &selection.configuration.configuration_id,
-            &hardware_class_id,
-            &selection.binding.binding_id,
-            &sizing_inputs,
-            &option_values,
-        )
-        .map_err(|error| sizing_unavailable(anyhow::Error::new(error)))?
+    let sizing_derived = match memory_mode {
+        MemoryMode::ByContext => catalog
+            .derive_local_parameters(
+                &selection.model.model_id,
+                &selection.configuration.configuration_id,
+                &hardware_class_id,
+                &selection.binding.binding_id,
+                &sizing_inputs,
+                &option_values,
+            )
+            .map_err(|error| sizing_unavailable(anyhow::Error::new(error)))?,
+        MemoryMode::FullGpu => Vec::new(),
+    };
+    let mut derived_values = sizing_derived
         .into_iter()
         .map(|(parameter_id, value)| ParameterValue {
             parameter_id,
@@ -939,48 +1018,54 @@ pub(crate) fn evaluate_values(
     complete_values
         .values
         .extend(derived_engine_parameter_values.values.iter().cloned());
+    memory_mode
+        .check_complete(&schema, &complete_values)
+        .map_err(sizing_unavailable)?;
     let mut parameter_errors = Vec::new();
     // Only creation completes secrets, after sizing, so previews and placement never need one.
     validate_parameter_values(
         &complete_values,
         &selection.engine_release,
         profile_id,
+        &memory_mode.may_leave_to_engine(&schema),
         &mut parameter_errors,
     );
     if let Some(error) = parameter_errors.into_iter().next() {
         return Err(ModelLaunchResolutionError::InvalidParameterValues(error));
     }
-    let launch_rejection = selection.context.check_launch(&complete_values).err();
-
-    let estimates = catalog
-        .evaluate_local_sizing_inputs(
-            &selection.model.model_id,
-            &selection.configuration.configuration_id,
-            &hardware_class_id,
-            &selection.binding.binding_id,
-            Some(selection.model_artifact.artifact_id.as_str()),
-            &selection.binding.auxiliary_artifact_ids,
+    let launch_rejection = memory_mode
+        .check_left_to_engine(
+            selection.context.sizes_context_per_request(),
             &complete_values,
-            &option_values,
         )
-        .map_err(|error| sizing_unavailable(anyhow::Error::new(error)))
-        .and_then(|estimates| {
-            let requires_estimate = crate::model::engine::declaration_validator()
-                .launch_requires_sizing(&selection.engine_release);
-            if requires_estimate
-                && !estimates
-                    .iter()
-                    .any(|estimate| estimate.resource == ACCELERATOR_MEMORY_RESOURCE)
-            {
-                return Err(sizing_unavailable(anyhow::anyhow!(
-                    "the engine requires a {ACCELERATOR_MEMORY_RESOURCE:?} estimate, but none applies"
-                )));
-            }
-            Ok(estimates)
-        });
+        .and_then(|()| selection.context.check_launch(&complete_values))
+        .err();
+
+    let memory = resolve_memory(
+        memory_mode,
+        sized,
+        selection.context.grows_after_ready(),
+        selection.target_memory.as_ref(),
+        &schema,
+        &complete_values,
+        || {
+            catalog
+                .evaluate_local_sizing_inputs(
+                    &selection.model.model_id,
+                    &selection.configuration.configuration_id,
+                    &hardware_class_id,
+                    &selection.binding.binding_id,
+                    Some(selection.model_artifact.artifact_id.as_str()),
+                    &selection.binding.auxiliary_artifact_ids,
+                    &complete_values,
+                    &option_values,
+                )
+                .map_err(|error| sizing_unavailable(anyhow::Error::new(error)))
+        },
+    );
     // Values a launch rejects may have no sizing at all; their rejection says more.
-    let (estimates, launch_rejection) = match (estimates, launch_rejection) {
-        (Ok(estimates), launch_rejection) => (estimates, launch_rejection),
+    let ((estimates, memory), launch_rejection) = match (memory, launch_rejection) {
+        (Ok(memory), launch_rejection) => (memory, launch_rejection),
         (Err(_), Some(rejection)) => {
             return Err(ModelLaunchResolutionError::LaunchRejected(rejection));
         }
@@ -992,6 +1077,7 @@ pub(crate) fn evaluate_values(
         engine_parameter_schema: schema,
         option_values,
         estimates,
+        memory,
         launch_rejection,
     })
 }
@@ -1011,20 +1097,10 @@ fn select_local_model(
         hardware_support,
     } = pick_profile_configuration(catalog, model_id, profile_id, binding_id, target)?;
     let SelectedEngineArtifact {
-        position,
         artifact: engine_artifact,
         target: engine_target,
     } = engine_artifact;
-    // The selected artifact pins its own release, since approved artifacts may come from several
-    // releases of the engine.
-    let engine_release = declarations
-        .approved_engine_artifacts
-        .into_iter()
-        .nth(position)
-        .ok_or(ModelLaunchResolutionError::InvalidConfiguration(
-            "selected engine artifact is not approved",
-        ))?
-        .engine_release;
+    let engine_release = declarations.engine_release;
 
     let context = engine_context(
         &engine_release,
@@ -1042,6 +1118,10 @@ fn select_local_model(
         hardware_support,
         model_artifact: declarations.model_artifact,
         context,
+        target_memory: Some(TargetMemory {
+            memory_architecture: target.memory_architecture,
+            whole_pool_claim: whole_pool_claim(&target.capacity),
+        }),
     })
 }
 
@@ -1086,12 +1166,9 @@ fn pick_profile_configuration(
     let mut artifact_failure: Option<EngineArtifactSelectionError> = None;
     for declarations in variants {
         match select_approved_engine_artifact(
-            declarations
-                .approved_engine_artifacts
-                .iter()
-                .map(|approved| approved.artifact.clone()),
+            declarations.engine_release.artifacts.iter().cloned(),
             target,
-            engine_artifact_kinds(declarations.engine_kind),
+            engine_artifact_kinds(declarations.engine_release.engine_kind),
         ) {
             Ok(selected) => candidates.push((declarations, selected)),
             // A configuration whose artifact matched the platform explains more than one whose
@@ -1167,14 +1244,15 @@ fn select_local_model_per_class(
     let mut selections = Vec::new();
     for declarations in variants {
         let first = declarations
-            .approved_engine_artifacts
-            .into_iter()
-            .next()
+            .engine_release
+            .artifacts
+            .first()
+            .cloned()
             .ok_or(ModelLaunchResolutionError::InvalidConfiguration(
-                "selected engine configuration has no approved engine artifacts",
+                "selected engine release has no artifacts",
             ))?;
         let context = engine_context(
-            &first.engine_release,
+            &declarations.engine_release,
             &declarations.model,
             &declarations.configuration,
         )?;
@@ -1187,12 +1265,13 @@ fn select_local_model_per_class(
                     profile: declarations.profile.clone(),
                     configuration: declarations.configuration.clone(),
                     binding: declarations.binding.clone(),
-                    engine_release: first.engine_release.clone(),
-                    engine_artifact: first.artifact.clone(),
+                    engine_release: declarations.engine_release.clone(),
+                    engine_artifact: first.clone(),
                     engine_target: None,
                     hardware_support,
                     model_artifact: declarations.model_artifact.clone(),
                     context: context.clone(),
+                    target_memory: None,
                 }),
         );
     }
@@ -1357,6 +1436,34 @@ pub enum ModelLaunchResolutionError {
 
     #[error("the engine release's context behavior can't be read: {0}")]
     ContextBehavior(#[source] ContextBehaviorError),
+
+    /// By context, the engine is told a memory limit only the catalog's sizing gives, and the
+    /// catalog doesn't size this selection; the operator deploys it in full GPU instead.
+    #[error(
+        "by-context mode needs the catalog's sizing for this model on this hardware, and it has none; deploy in full GPU mode, where the engine's memory limit is the memory free on the target"
+    )]
+    ByContextNeedsSizing,
+
+    /// Full GPU claims the target's whole memory pool, but the target's memory reading doesn't
+    /// say how much that is; the operator retries once the node reports its memory.
+    #[error(
+        "full GPU mode claims the target's whole memory pool, but its memory reading doesn't give the pool's size or free memory"
+    )]
+    FreeMemoryUnknown,
+
+    /// Full GPU claims the memory the target has free, and none is left; the operator frees
+    /// memory there or picks another target.
+    #[error(
+        "no free GPU memory: full GPU mode claims the memory the target has free, and other workloads hold all of it"
+    )]
+    NoFreeGpuMemory,
+
+    /// Full GPU claims the memory the target has free, but another workload's claim there is of
+    /// unknown size; the operator retries once that workload's memory use is measured.
+    #[error(
+        "full GPU mode claims the memory the target has free, but how much {workload} claims there isn't known yet; retry once its memory use is measured"
+    )]
+    ClaimUnknown { workload: String },
 }
 
 /// The transport form of a launch rejection: the parameter, the reason and the values involved.
@@ -1366,6 +1473,7 @@ fn launch_rejection_message(rejection: &LaunchRejection) -> ProtoLaunchRejection
         LaunchRejectionKind::AboveTotalContext { .. } => LaunchRejectionReason::AboveTotalContext,
         LaunchRejectionKind::AboveDerivedTotal { .. } => LaunchRejectionReason::AboveDerivedTotal,
         LaunchRejectionKind::NotStepMultiple { .. } => LaunchRejectionReason::NotStepMultiple,
+        LaunchRejectionKind::Required => LaunchRejectionReason::Required,
     };
     ProtoLaunchRejection {
         parameter_id: rejection.parameter_id.clone(),
@@ -1444,7 +1552,7 @@ fn memory_estimate(estimates: &[ScalarResourceEstimate]) -> Estimate {
 mod tests {
     use std::{fs, path::Path};
 
-    use dotcore_catalog::test_support::UNPARAMETERIZED_BINDING_SIZING;
+    use dotcore_catalog::test_support::FITTED_BINDING_SIZING;
     use dotcore_catalog::{
         ACCELERATOR_MEMORY_RESOURCE, Catalog, CatalogModelId, OciArtifactPolicy,
         shared_parameters::{
@@ -1467,7 +1575,10 @@ mod tests {
         engine::{
             llama_cpp::v1::LlamaCppResolvedModelState, v1::resolved_engine_model_state::State,
         },
-        model::v1::{LocalModelDeploymentConfiguration, ResolvedHardwareSupport, ResolvedSizing},
+        model::v1::{
+            DeploymentMemoryMode, LocalModelDeploymentConfiguration, ResolvedHardwareSupport,
+            ResolvedSizing,
+        },
     };
     use prost::Message;
 
@@ -1479,8 +1590,8 @@ mod tests {
         estimate_local_values_per_class, resolve_local_launch, resolve_local_values_on_target,
         select_engine_artifact, validate_target_accelerator_devices,
     };
-    use crate::hardware::selection::HardwareClassSelectionError;
-    use crate::model::engine::declaration_validator;
+    use crate::model::selection::EngineArtifactSelectionError;
+    use crate::model::{engine::declaration_validator, memory_mode::MemoryMode};
     use crate::test_support::TAG_ONLY_ENGINE_REFERENCE;
 
     #[test]
@@ -1504,6 +1615,7 @@ mod tests {
                 }),
                 custom_argument_tokens: Vec::new(),
                 option_overrides: Vec::new(),
+                memory_mode: None,
             },
             &target,
             &inventory,
@@ -1568,6 +1680,7 @@ mod tests {
                         }),
                         custom_argument_tokens: Vec::new(),
                         option_overrides: Vec::new(),
+                        memory_mode: None,
                     },
                     &target,
                     &inventory,
@@ -1609,6 +1722,7 @@ mod tests {
                         secret.to_owned(),
                     ],
                     option_overrides: Vec::new(),
+                    memory_mode: None,
                 },
                 &target,
                 &inventory,
@@ -1736,6 +1850,7 @@ mod tests {
             }),
             custom_argument_tokens: vec!["--verbose".to_owned()],
             option_overrides: Vec::new(),
+            memory_mode: None,
         };
 
         let snapshot = resolve_local_launch(
@@ -1773,6 +1888,9 @@ mod tests {
                     "prompt-cache-memory-mib".to_owned(),
                 ],
                 host_memory_bytes: None,
+                claim_while_running: false,
+                engine_margin_bytes: None,
+                whole_pool_claim: false,
             })
         );
         assert_eq!(values.engine_parameter_values, expected_values);
@@ -1791,10 +1909,14 @@ mod tests {
             r#"        hardwareRequirements:
           minimumMemoryBytesPerDevice: "8000000000"
           minimumSystemMemoryBytes: "16000000000"
+        evidence:
+          level: FITTED
         bindingSizing:
           - bindingId: "sized"
           - bindingId: "second"
       - hardwareClassId: "apple"
+        evidence:
+          level: FITTED
         bindingSizing:
           - bindingId: "sized"
           - bindingId: "second"
@@ -1849,6 +1971,9 @@ mod tests {
                     "prompt-cache-memory-mib".to_owned(),
                 ],
                 host_memory_bytes: None,
+                claim_while_running: false,
+                engine_margin_bytes: None,
+                whole_pool_claim: false,
             })
         );
         assert_eq!(
@@ -1871,9 +1996,9 @@ mod tests {
 
     #[test]
     fn a_target_matching_no_supported_hardware_class_cannot_run_the_profile() {
-        let catalog = hardware_class_catalog(UNPARAMETERIZED_BINDING_SIZING);
+        let catalog = hardware_class_catalog(FITTED_BINDING_SIZING);
         let unified_only =
-            hardware_class_catalog_with_class("nvidia-unified", UNPARAMETERIZED_BINDING_SIZING);
+            hardware_class_catalog_with_class("nvidia-unified", FITTED_BINDING_SIZING);
         let (target, inventory) = crate::test_support::execution_target_capabilities(
             dotcore_domain::ExecutionPlatform::linux_amd64(),
         );
@@ -1910,10 +2035,14 @@ mod tests {
     #[test]
     fn target_independent_resolution_evaluates_every_supported_hardware_class_in_order() {
         let two_classes = hardware_class_catalog(
-            r#"        bindingSizing:
+            r#"        evidence:
+          level: FITTED
+        bindingSizing:
           - bindingId: "sized"
           - bindingId: "second"
       - hardwareClassId: "apple"
+        evidence:
+          level: FITTED
         bindingSizing:
           - bindingId: "sized"
           - bindingId: "second"
@@ -1976,6 +2105,9 @@ mod tests {
                     "prompt-cache-memory-mib".to_owned(),
                 ],
                 host_memory_bytes: Some(200),
+                claim_while_running: false,
+                engine_margin_bytes: None,
+                whole_pool_claim: false,
             })
         );
     }
@@ -1998,6 +2130,9 @@ mod tests {
                     "prompt-cache-memory-mib".to_owned(),
                 ],
                 host_memory_bytes: None,
+                claim_while_running: false,
+                engine_margin_bytes: None,
+                whole_pool_claim: false,
             })
         );
     }
@@ -2020,6 +2155,9 @@ mod tests {
                     "prompt-cache-memory-mib".to_owned(),
                 ],
                 host_memory_bytes: Some(200),
+                claim_while_running: false,
+                engine_margin_bytes: None,
+                whole_pool_claim: false,
             })
         );
     }
@@ -2069,6 +2207,9 @@ mod tests {
                 accelerator_memory_bytes: Some(100 + 3 * 30_000),
                 derived_engine_parameter_ids: vec!["context-per-request".to_owned()],
                 host_memory_bytes: None,
+                claim_while_running: false,
+                engine_margin_bytes: None,
+                whole_pool_claim: false,
             })
         );
     }
@@ -2127,6 +2268,7 @@ mod tests {
                 }),
                 custom_argument_tokens: vec!["--verbose".to_owned()],
                 option_overrides: Vec::new(),
+                memory_mode: None,
             }
         );
         assert_eq!(
@@ -2306,12 +2448,12 @@ mod tests {
                 MemoryArchitecture::Unified,
                 ("unified", "nvidia-unified", "linux-arm64", 200 + 3 * 4096),
             ),
-            // Only the first configuration has an artifact for amd64, so its wider class serves
-            // a unified target there.
+            // Both configurations run every artifact of the release, so the most specific class
+            // serves a unified target on amd64 too.
             (
                 ExecutionPlatform::linux_amd64(),
                 MemoryArchitecture::Unified,
-                ("local", "nvidia", "linux-amd64", 100 + 3 * 4096),
+                ("unified", "nvidia-unified", "linux-amd64", 200 + 3 * 4096),
             ),
         ] {
             let label = format!("{platform:?} {memory_architecture:?}");
@@ -2336,18 +2478,19 @@ mod tests {
             );
         }
 
-        // The arm64 artifact belongs to a configuration whose class needs unified memory.
+        // The release's arm64 artifact runs on unified memory only.
         let Err(error) = resolve(
             ExecutionPlatform::linux_arm64(),
             MemoryArchitecture::Dedicated,
         ) else {
-            panic!("no class serves a dedicated arm64 target");
+            panic!("no artifact serves a dedicated arm64 target");
         };
         assert!(
             matches!(
                 &error,
-                ModelLaunchResolutionError::HardwareClassSelection { source, .. }
-                    if matches!(**source, HardwareClassSelectionError::NoMatch { .. })
+                ModelLaunchResolutionError::EngineArtifactSelection(
+                    EngineArtifactSelectionError::NoMatch { .. }
+                )
             ),
             "{error}"
         );
@@ -2399,9 +2542,10 @@ mod tests {
                 .replacen("          - bindingId: \"second\"\n", "", 1);
             format!("{local}{unified}")
         });
+        // The release's arm64 artifact runs on unified memory only.
         let (target, inventory) = crate::test_support::execution_target_capabilities_with_memory(
             ExecutionPlatform::linux_arm64(),
-            MemoryArchitecture::Unified,
+            MemoryArchitecture::Dedicated,
         );
         let configuration = LocalModelDeploymentConfiguration {
             model_artifact_binding_id: "second".to_owned(),
@@ -2416,7 +2560,9 @@ mod tests {
             &target,
             &inventory,
         ) else {
-            panic!("a binding only the amd64 configuration holds must not resolve on arm64");
+            panic!(
+                "a binding only the nvidia configuration holds must not resolve on arm64 dedicated memory"
+            );
         };
         assert_eq!(
             error.to_string(),
@@ -2749,6 +2895,7 @@ mod tests {
                         value: Some(model_option_parameter_value::Value::Boolean(false)),
                     }],
                 }],
+                memory_mode: None,
             },
             &target,
             &inventory,
@@ -3284,6 +3431,429 @@ mod tests {
     const ENGINE_IMAGE_ID: &str =
         "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
 
+    #[test]
+    fn full_gpu_claims_the_whole_pool_and_leaves_the_context_to_the_engine_on_every_target() {
+        let catalog = unsized_catalog(false);
+        let resolve = |memory: &FixtureMemory| {
+            resolve_unsized(&catalog, memory, memory_mode(MemoryMode::FullGpu), &[])
+                .expect("full GPU values")
+        };
+        // No context value is supplied or derived: the engine sizes the context.
+        let values = unsigned_values(&[(PROMPT_CACHE, 512), (PARALLEL_REQUESTS_PARAMETER_ID, 4)]);
+
+        for (memory, accelerator_bytes, host_bytes, margin_bytes) in [
+            // One idle GPU: its free memory less the device headroom.
+            (
+                FixtureMemory::Dedicated(vec![32 * GIB]),
+                32 * GIB - 32 * GIB / 100,
+                Some(512 * MIB),
+                None,
+            ),
+            // Two GPUs: the smaller one's room on each, since an estimate splits evenly.
+            (
+                FixtureMemory::Dedicated(vec![24 * GIB, 16 * GIB]),
+                2 * (16 * GIB - 16 * GIB / 100),
+                Some(512 * MIB),
+                None,
+            ),
+            // Unified: the host memory free now less the host reserve, an eighth of a small host,
+            // which the engine leaves free; the claim already covers the host.
+            (
+                FixtureMemory::Unified {
+                    total: 64 * GIB,
+                    available: Some(40 * GIB),
+                },
+                40 * GIB - 8 * GIB,
+                None,
+                Some(8 * GIB),
+            ),
+        ] {
+            let resolved = resolve(&memory);
+
+            assert_eq!(resolved.engine_parameter_values, values, "{memory:?}");
+            assert_eq!(
+                resolved.derived_engine_parameter_values,
+                ParameterValues::default(),
+                "{memory:?}"
+            );
+            assert_eq!(resolved.memory.mode, MemoryMode::FullGpu, "{memory:?}");
+            assert_eq!(
+                resolved.resolved_sizing(),
+                Some(ResolvedSizing {
+                    accelerator_memory_bytes: Some(accelerator_bytes),
+                    derived_engine_parameter_ids: Vec::new(),
+                    host_memory_bytes: host_bytes,
+                    claim_while_running: true,
+                    engine_margin_bytes: margin_bytes,
+                    whole_pool_claim: true,
+                }),
+                "{memory:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn full_gpu_keeps_a_supplied_context_per_request_without_a_total() {
+        let catalog = unsized_catalog(false);
+
+        let resolved = resolve_unsized(
+            &catalog,
+            &FixtureMemory::Dedicated(vec![32 * GIB]),
+            memory_mode(MemoryMode::FullGpu),
+            &[(CONTEXT_PER_REQUEST_PARAMETER_ID, 16_384)],
+        )
+        .expect("full GPU values");
+
+        assert_eq!(
+            resolved.engine_parameter_values,
+            unsigned_values(&[
+                (CONTEXT_PER_REQUEST_PARAMETER_ID, 16_384),
+                (PROMPT_CACHE, 512),
+                (PARALLEL_REQUESTS_PARAMETER_ID, 4),
+            ])
+        );
+        assert_eq!(
+            resolved.derived_engine_parameter_values,
+            ParameterValues::default()
+        );
+    }
+
+    #[test]
+    fn an_empty_context_per_request_stays_empty_through_the_defaults_both_callers_merge() {
+        let catalog = unsized_catalog(false);
+        let model_id = CatalogModelId("fixture-model".to_owned());
+        // The server's create path and the developer tool both merge these defaults.
+        let completed = apply_profile_defaults(
+            &catalog,
+            &model_id,
+            "balanced",
+            &LocalModelDeploymentConfiguration {
+                memory_mode: memory_mode(MemoryMode::FullGpu),
+                ..Default::default()
+            },
+        )
+        .expect("profile defaults");
+        assert_eq!(
+            completed.engine_parameter_values,
+            Some(unsigned_values(&[
+                (PROMPT_CACHE, 512),
+                (PARALLEL_REQUESTS_PARAMETER_ID, 4),
+            ]))
+        );
+
+        let (target, inventory) = fixture_memory_target(&FixtureMemory::Dedicated(vec![32 * GIB]));
+        let resolved = resolve_local_values_on_target(
+            &catalog, &model_id, "balanced", &completed, &target, &inventory,
+        )
+        .expect("full GPU values");
+        assert!(
+            !resolved
+                .engine_parameter_values
+                .values
+                .iter()
+                .any(|value| value.parameter_id == CONTEXT_PER_REQUEST_PARAMETER_ID),
+            "{:?}",
+            resolved.engine_parameter_values
+        );
+    }
+
+    #[test]
+    fn full_gpu_rejects_a_total_context_and_parameters_the_engine_sizes_itself() {
+        let dedicated = FixtureMemory::Dedicated(vec![32 * GIB]);
+        let message = |catalog: &Catalog, values: &[(&str, u64)]| {
+            resolve_unsized(
+                catalog,
+                &dedicated,
+                memory_mode(MemoryMode::FullGpu),
+                values,
+            )
+            .err()
+            .map(|error| error.to_string())
+        };
+
+        assert_eq!(
+            message(&unsized_catalog(false), &[(TOTAL_CONTEXT_PARAMETER_ID, 32_768)]),
+            Some(
+                "invalid engine parameter values: engine parameter \"total-context\" can't be set in full GPU mode, where the engine sizes its own context"
+                    .to_owned()
+            )
+        );
+        let engine_sized = unsized_catalog(true);
+        assert_eq!(
+            message(&engine_sized, &[(PROMPT_CACHE, 512)]),
+            Some(
+                "invalid engine parameter values: engine parameter \"prompt-cache-memory-mib\" can't be set in full GPU mode, where the engine sizes it itself"
+                    .to_owned()
+            )
+        );
+
+        // Left out, the engine-sized parameter stays unset, and has no host memory to estimate.
+        let resolved = resolve_unsized(
+            &engine_sized,
+            &dedicated,
+            memory_mode(MemoryMode::FullGpu),
+            &[],
+        )
+        .expect("full GPU values");
+        assert_eq!(
+            resolved.engine_parameter_values,
+            unsigned_values(&[(PARALLEL_REQUESTS_PARAMETER_ID, 4)])
+        );
+        assert_eq!(
+            resolved
+                .resolved_sizing()
+                .map(|sizing| sizing.host_memory_bytes),
+            Some(None)
+        );
+    }
+
+    #[test]
+    fn by_context_without_sizing_derives_its_context_and_claims_the_whole_pool_until_measured() {
+        let catalog = unsized_catalog(false);
+        let resolve = |memory: &FixtureMemory| {
+            resolve_unsized(&catalog, memory, memory_mode(MemoryMode::ByContext), &[])
+                .expect("by-context values")
+        };
+
+        let resolved = resolve(&FixtureMemory::Dedicated(vec![32 * GIB]));
+        assert_eq!(
+            resolved.derived_engine_parameter_values,
+            unsigned_values(&[
+                (CONTEXT_PER_REQUEST_PARAMETER_ID, 8192),
+                (TOTAL_CONTEXT_PARAMETER_ID, 32_768),
+            ])
+        );
+        assert_eq!(
+            resolved.resolved_sizing(),
+            Some(ResolvedSizing {
+                accelerator_memory_bytes: Some(32 * GIB - 32 * GIB / 100),
+                derived_engine_parameter_ids: vec![
+                    CONTEXT_PER_REQUEST_PARAMETER_ID.to_owned(),
+                    TOTAL_CONTEXT_PARAMETER_ID.to_owned(),
+                ],
+                host_memory_bytes: Some(512 * MIB),
+                claim_while_running: false,
+                engine_margin_bytes: None,
+                whole_pool_claim: true,
+            })
+        );
+
+        // Without a reading of the pool, by context runs with no accelerator estimate.
+        let unknown = resolve(&FixtureMemory::Unified {
+            total: 64 * GIB,
+            available: None,
+        });
+        assert_eq!(
+            unknown
+                .resolved_sizing()
+                .map(|sizing| (sizing.accelerator_memory_bytes, sizing.whole_pool_claim)),
+            Some((None, false))
+        );
+    }
+
+    #[test]
+    fn full_gpu_on_a_pool_whose_free_memory_is_unknown_is_rejected() {
+        let error = resolve_unsized(
+            &unsized_catalog(false),
+            &FixtureMemory::Unified {
+                total: 64 * GIB,
+                available: None,
+            },
+            memory_mode(MemoryMode::FullGpu),
+            &[],
+        )
+        .err()
+        .expect("unknown free memory");
+
+        assert!(matches!(
+            error,
+            ModelLaunchResolutionError::FreeMemoryUnknown
+        ));
+        assert_eq!(
+            error.to_string(),
+            "full GPU mode claims the target's whole memory pool, but its memory reading doesn't give the pool's size or free memory"
+        );
+    }
+
+    #[test]
+    fn a_full_gpu_launch_on_a_target_with_no_free_memory_is_rejected_while_its_preview_resolves() {
+        let catalog = unsized_catalog(false);
+        let model_id = CatalogModelId("fixture-model".to_owned());
+        // The accelerator claim a preview resolves, and why a launch is refused, if it is.
+        let launch = |available: u64, mode: MemoryMode| {
+            let configuration = apply_profile_defaults(
+                &catalog,
+                &model_id,
+                "balanced",
+                &LocalModelDeploymentConfiguration {
+                    memory_mode: memory_mode(mode),
+                    ..Default::default()
+                },
+            )
+            .expect("profile defaults");
+            // 64 GiB of unified memory keeps an 8 GiB host reserve free.
+            let (target, inventory) = fixture_memory_target(&FixtureMemory::Unified {
+                total: 64 * GIB,
+                available: Some(available),
+            });
+            let resolution = resolve_local_launch(
+                &catalog,
+                &model_id,
+                "balanced",
+                &configuration,
+                &target,
+                &inventory,
+                None,
+            )
+            .expect("resolved launch");
+            let claim = resolution.values.estimate().accelerator_bytes;
+            (claim, resolution.require_free_memory().err())
+        };
+
+        let (claim, refusal) = launch(8 * GIB, MemoryMode::FullGpu);
+        assert_eq!(claim, Some(0));
+        let refusal = refusal.expect("no free memory");
+        assert!(matches!(
+            refusal,
+            ModelLaunchResolutionError::NoFreeGpuMemory
+        ));
+        assert_eq!(
+            refusal.to_string(),
+            "no free GPU memory: full GPU mode claims the memory the target has free, and other workloads hold all of it"
+        );
+
+        // One byte above the reserve is a claim, and by context never needs free memory to run.
+        let (claim, refusal) = launch(8 * GIB + 1, MemoryMode::FullGpu);
+        assert_eq!((claim, refusal.is_none()), (Some(1), true));
+        let (claim, refusal) = launch(8 * GIB, MemoryMode::ByContext);
+        assert_eq!((claim, refusal.is_none()), (Some(0), true));
+    }
+
+    #[test]
+    fn a_full_gpu_launch_beside_a_claim_of_unknown_size_is_refused_naming_it_while_its_preview_resolves()
+     {
+        use crate::hardware::capacity::{Estimate, Workload, WorkloadKey, WorkloadPhase};
+
+        let catalog = unsized_catalog(false);
+        let model_id = CatalogModelId("fixture-model".to_owned());
+        let configuration = apply_profile_defaults(
+            &catalog,
+            &model_id,
+            "balanced",
+            &LocalModelDeploymentConfiguration {
+                memory_mode: memory_mode(MemoryMode::FullGpu),
+                ..Default::default()
+            },
+        )
+        .expect("profile defaults");
+        let (target, inventory) = fixture_memory_target(&FixtureMemory::Dedicated(vec![32 * GIB]));
+        let mut selected =
+            crate::hardware::selection::select_target_capabilities(&target, &inventory)
+                .expect("selected target");
+        // A deployment starting on the GPU whose estimate isn't known, beside one claiming 2 GiB.
+        let starting = |id: &str, accelerator_bytes| Workload {
+            key: WorkloadKey::inference(id),
+            phase: WorkloadPhase::Starting,
+            expects_use: true,
+            memory_architecture: MemoryArchitecture::Dedicated,
+            device_ids: vec!["GPU-0".to_owned()],
+            estimate: Estimate {
+                accelerator_bytes,
+                host_bytes: None,
+            },
+            claim_while_running: false,
+            attributed: None,
+        };
+        selected.capacity = std::mem::take(&mut selected.capacity).with_workloads(&[
+            starting("sized-deployment", Some(2 * GIB)),
+            starting("unknown-deployment", None),
+        ]);
+
+        let resolution = super::resolve_local_launch_on_selected_target(
+            &catalog,
+            &model_id,
+            "balanced",
+            &configuration,
+            &target,
+            &selected,
+            None,
+        )
+        .expect("the preview resolves");
+
+        assert_eq!(
+            resolution.values.estimate().accelerator_bytes,
+            Some(32 * GIB - 2 * GIB - 32 * GIB / 100)
+        );
+        let refusal = resolution
+            .require_free_memory()
+            .err()
+            .expect("a claim of unknown size");
+        assert!(matches!(
+            refusal,
+            ModelLaunchResolutionError::ClaimUnknown { .. }
+        ));
+        assert_eq!(
+            refusal.to_string(),
+            "full GPU mode claims the memory the target has free, but how much model deployment \
+             \"unknown-deployment\" claims there isn't known yet; retry once its memory use is \
+             measured"
+        );
+    }
+
+    #[test]
+    fn the_snapshot_always_holds_the_resolved_memory_mode() {
+        let catalog = unsized_catalog(false);
+        let model_id = CatalogModelId("fixture-model".to_owned());
+        let (target, inventory) = fixture_memory_target(&FixtureMemory::Dedicated(vec![32 * GIB]));
+        let snapshot = |mode: Option<DeploymentMemoryMode>, values: &[(&str, u64)]| {
+            let configuration = apply_profile_defaults(
+                &catalog,
+                &model_id,
+                "balanced",
+                &LocalModelDeploymentConfiguration {
+                    engine_parameter_values: Some(unsigned_values(values)),
+                    memory_mode: mode,
+                    ..Default::default()
+                },
+            )
+            .expect("profile defaults");
+            resolve_local_launch(
+                &catalog,
+                &model_id,
+                "balanced",
+                &configuration,
+                &target,
+                &inventory,
+                None,
+            )
+            .and_then(|resolution| resolution.into_snapshot())
+        };
+
+        // A request naming no mode retains the one the server picked.
+        assert_eq!(
+            snapshot(None, &[(TOTAL_CONTEXT_PARAMETER_ID, 32_768)])
+                .expect("by-context snapshot")
+                .memory_mode,
+            memory_mode(MemoryMode::ByContext)
+        );
+        assert_eq!(
+            snapshot(memory_mode(MemoryMode::ByContext), &[])
+                .expect("by-context snapshot")
+                .memory_mode,
+            memory_mode(MemoryMode::ByContext)
+        );
+        assert_eq!(
+            snapshot(memory_mode(MemoryMode::FullGpu), &[])
+                .expect("full GPU snapshot")
+                .memory_mode,
+            memory_mode(MemoryMode::FullGpu)
+        );
+        assert_eq!(
+            snapshot(None, &[]).expect("full GPU snapshot").memory_mode,
+            memory_mode(MemoryMode::FullGpu)
+        );
+    }
+
     fn fixture_catalog_root() -> std::path::PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/simulated-site/catalog")
     }
@@ -3301,13 +3871,14 @@ mod tests {
         let root = dotcore_catalog::test_support::temporary_catalog_root();
         dotcore_catalog::test_support::create_empty_catalog_source(&root);
         dotcore_catalog::test_support::write_sizing_engine(&root);
+        dotcore_catalog::test_support::size_sizing_engine_cache_itself(&root);
         let sizing = format!(
             "    sizing:\n      parameters:\n        baseBytes: 100\n      derivedParameters:\n        prompt-cache-memory-mib: \"4096\"\n      estimates:\n{estimates}"
         );
         dotcore_catalog::test_support::write_sizing_model_with(
             &root,
             &sizing,
-            dotcore_catalog::test_support::UNPARAMETERIZED_BINDING_SIZING,
+            dotcore_catalog::test_support::FITTED_BINDING_SIZING,
             "      values: []\n",
         );
         Catalog::load_with_policy(
@@ -3337,14 +3908,21 @@ mod tests {
 
     /// Derived sizing catalog whose `nvidia` support entry carries `support_sizing`, which may
     /// also declare further support entries.
-    /// Resolves a profile supporting one hardware class without a target.
+    /// Resolves a profile supporting one hardware class without a target, by context unless the
+    /// configuration names a mode, since without a target there is no pool for full GPU to claim.
     fn resolve_local_values(
         catalog: &Catalog,
         model_id: &CatalogModelId,
         profile_id: &str,
         configuration: &LocalModelDeploymentConfiguration,
     ) -> Result<ResolvedLocalModelValues, ModelLaunchResolutionError> {
-        estimate_local_values_per_class(catalog, model_id, profile_id, configuration).and_then(
+        let configuration = LocalModelDeploymentConfiguration {
+            memory_mode: configuration
+                .memory_mode
+                .or_else(|| memory_mode(MemoryMode::ByContext)),
+            ..configuration.clone()
+        };
+        estimate_local_values_per_class(catalog, model_id, profile_id, &configuration).and_then(
             |values| match <[ResolvedLocalModelValues; 1]>::try_from(values) {
                 Ok([values]) => values.into_launchable(),
                 Err(values) => panic!("expected one hardware class, got {}", values.len()),
@@ -3363,6 +3941,7 @@ mod tests {
         let root = dotcore_catalog::test_support::temporary_catalog_root();
         dotcore_catalog::test_support::create_empty_catalog_source(&root);
         dotcore_catalog::test_support::write_sizing_engine(&root);
+        dotcore_catalog::test_support::size_sizing_engine_cache_itself(&root);
         std::fs::write(
             root.join("hardware-classes/nvidia-unified.yaml"),
             "hardwareClassId: \"nvidia-unified\"\ndisplayName: \"NVIDIA unified\"\nselector:\n  accelerators: [\"nvidia\"]\n  memoryArchitecture: \"ACCELERATOR_MEMORY_ARCHITECTURE_UNIFIED\"\n",
@@ -3394,12 +3973,6 @@ mod tests {
             ),
         )
         .expect("fixture model class");
-        if std::fs::read_to_string(&model_path)
-            .expect("fixture model")
-            .contains("hardwareClassId: \"apple\"")
-        {
-            dotcore_catalog::test_support::approve_sizing_apple_artifact(&root);
-        }
         Catalog::load_with_policy(
             &root,
             OciArtifactPolicy::Development,
@@ -3423,6 +3996,7 @@ mod tests {
         let root = dotcore_catalog::test_support::temporary_catalog_root();
         dotcore_catalog::test_support::create_empty_catalog_source(&root);
         dotcore_catalog::test_support::write_sizing_engine(&root);
+        dotcore_catalog::test_support::size_sizing_engine_cache_itself(&root);
         let sizing = format!(
             r#"    sizing:
       parameters:
@@ -3438,7 +4012,7 @@ mod tests {
         dotcore_catalog::test_support::write_sizing_model_with(
             &root,
             &sizing,
-            dotcore_catalog::test_support::UNPARAMETERIZED_BINDING_SIZING,
+            dotcore_catalog::test_support::FITTED_BINDING_SIZING,
             "      values: []\n",
         );
         Catalog::load_with_policy(
@@ -3456,6 +4030,7 @@ mod tests {
         let root = dotcore_catalog::test_support::temporary_catalog_root();
         dotcore_catalog::test_support::create_empty_catalog_source(&root);
         dotcore_catalog::test_support::write_sizing_engine(&root);
+        dotcore_catalog::test_support::size_sizing_engine_cache_itself(&root);
         dotcore_catalog::test_support::write_sizing_model_with(
             &root,
             r#"    sizing:
@@ -3468,7 +4043,7 @@ mod tests {
           unit: bytes
           equation: "${baseBytes} + 3 * ${prompt-cache-memory-mib}"
 "#,
-            dotcore_catalog::test_support::UNPARAMETERIZED_BINDING_SIZING,
+            dotcore_catalog::test_support::FITTED_BINDING_SIZING,
             "      values: []\n",
         );
         dotcore_catalog::test_support::add_unified_sizing_variant(&root);
@@ -3507,7 +4082,7 @@ mod tests {
           unit: bytes
           equation: "${baseBytes} + 3 * ${prompt-cache-memory-mib}"
 "#,
-            dotcore_catalog::test_support::UNPARAMETERIZED_BINDING_SIZING,
+            dotcore_catalog::test_support::FITTED_BINDING_SIZING,
             "      values:\n        - parameterId: \"prompt-cache-memory-mib\"\n          unsignedInteger: \"30000\"\n",
         );
         Catalog::load_with_policy(
@@ -3749,7 +4324,7 @@ mod tests {
     fn copied_fixture_catalog() -> tempfile::TempDir {
         let fixture = fixture_catalog_root();
         let root = tempfile::tempdir().expect("catalog root");
-        for directory in ["engines", "hardware-classes", "models"] {
+        for directory in ["engine-lines", "engines", "hardware-classes", "models"] {
             let target = root.path().join(directory);
             fs::create_dir_all(&target).expect("catalog directory");
             for entry in fs::read_dir(fixture.join(directory)).expect("fixture directory") {
@@ -3758,5 +4333,129 @@ mod tests {
             }
         }
         root
+    }
+
+    const MIB: u64 = 1024 * 1024;
+    const GIB: u64 = 1024 * MIB;
+    const PROMPT_CACHE: &str = "prompt-cache-memory-mib";
+
+    /// The memory one fixture target reports: dedicated GPUs of the given totals beside 64 GiB of
+    /// host memory, all idle, or a unified host pool with its total and available bytes.
+    #[derive(Debug)]
+    enum FixtureMemory {
+        Dedicated(Vec<u64>),
+        Unified { total: u64, available: Option<u64> },
+    }
+
+    /// A linux/amd64 NVIDIA target holding one device per GPU of `memory`, or one on unified
+    /// memory, with a fresh observation of it.
+    fn fixture_memory_target(
+        memory: &FixtureMemory,
+    ) -> (
+        dotcore_proto::dotcore::site::v1::ExecutionTarget,
+        dotcore_site::node::target_inventory::TargetCapabilityInventory,
+    ) {
+        use dotcore_site::node::target_inventory::{
+            NodeAcceleratorObservation, RuntimePlatformObservation, TargetCapabilityReconciler,
+        };
+
+        let (mut target, _) =
+            crate::test_support::execution_target_capabilities(ExecutionPlatform::linux_amd64());
+        let accelerator = NodeAcceleratorObservation::nvidia(&target.site_node_id, "580.173.02");
+        let accelerator = match memory {
+            FixtureMemory::Dedicated(totals) => {
+                target.accelerator_device_ids =
+                    (0..totals.len()).map(|index| index.to_string()).collect();
+                totals
+                    .iter()
+                    .enumerate()
+                    .fold(accelerator, |accelerator, (index, total)| {
+                        accelerator.with_device_memory(
+                            format!("GPU-{index}"),
+                            Some(*total),
+                            Some(0),
+                        )
+                    })
+                    .with_host_memory(64 * GIB, 64 * GIB)
+            }
+            FixtureMemory::Unified { total, available } => {
+                let accelerator =
+                    accelerator.with_memory_architecture(Some(MemoryArchitecture::Unified));
+                match available {
+                    Some(available) => accelerator.with_host_memory(*total, *available),
+                    None => accelerator,
+                }
+            }
+        };
+        let inventory = TargetCapabilityReconciler::reconcile_now(
+            [&target],
+            [RuntimePlatformObservation::available(
+                &target.execution_target_id,
+                ExecutionPlatform::linux_amd64(),
+            )],
+            [accelerator],
+        );
+        (target, inventory)
+    }
+
+    /// The sizing fixture without any sizing, its prompt cache a host memory parameter the
+    /// profile sets to 512 MiB; when `engine_sized`, one the engine sizes itself that the profile
+    /// leaves out.
+    fn unsized_catalog(engine_sized: bool) -> Catalog {
+        let root = dotcore_catalog::test_support::temporary_catalog_root();
+        dotcore_catalog::test_support::create_empty_catalog_source(&root);
+        dotcore_catalog::test_support::write_sizing_engine(&root);
+        let engine_path = root.join("engines/fixture.yaml");
+        let engine = fs::read_to_string(&engine_path).expect("sizing engine fixture");
+        fs::write(
+            &engine_path,
+            engine.replace(
+                "        maximum: \"65536\"\n        unit: \"MiB\"\n",
+                "        maximum: \"65536\"\n        unit: \"MiB\"\n        memoryPool: \"MEMORY_POOL_HOST\"\n",
+            ),
+        )
+        .expect("host memory prompt cache");
+        let profile_defaults = if engine_sized {
+            dotcore_catalog::test_support::size_sizing_engine_cache_itself(&root);
+            "      values: []\n".to_owned()
+        } else {
+            "      values:\n        - { parameterId: \"prompt-cache-memory-mib\", unsignedInteger: \"512\" }\n".to_owned()
+        };
+        dotcore_catalog::test_support::write_sizing_model_with(&root, "", "", &profile_defaults);
+        Catalog::load_with_policy(
+            &root,
+            OciArtifactPolicy::Development,
+            declaration_validator(),
+        )
+        .expect("unsized catalog")
+    }
+
+    /// Resolves the unsized fixture's profile with `values` in `mode` on a target with `memory`,
+    /// after the profile and engine defaults fill the rest.
+    fn resolve_unsized(
+        catalog: &Catalog,
+        memory: &FixtureMemory,
+        mode: Option<DeploymentMemoryMode>,
+        values: &[(&str, u64)],
+    ) -> Result<ResolvedLocalModelValues, ModelLaunchResolutionError> {
+        let model_id = CatalogModelId("fixture-model".to_owned());
+        let completed = apply_profile_defaults(
+            catalog,
+            &model_id,
+            "balanced",
+            &LocalModelDeploymentConfiguration {
+                engine_parameter_values: Some(unsigned_values(values)),
+                memory_mode: mode,
+                ..Default::default()
+            },
+        )?;
+        let (target, inventory) = fixture_memory_target(memory);
+        resolve_local_values_on_target(
+            catalog, &model_id, "balanced", &completed, &target, &inventory,
+        )
+    }
+
+    fn memory_mode(mode: MemoryMode) -> Option<DeploymentMemoryMode> {
+        Some(mode.to_proto())
     }
 }

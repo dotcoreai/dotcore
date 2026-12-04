@@ -110,7 +110,6 @@ pub(crate) fn local_model_snapshot(model_id: &str) -> ModelDeploymentSnapshot {
     local.resolved_engine_state = Some(selection.state);
     local.input_capabilities = Some(selection.input_capabilities);
     local.engine_parameter_schema = release().parameter_schema;
-    local.engine_parameter_schema_id = "fixture-omlx-v1".to_owned();
     local.engine_parameter_values = Some(parameter_values(PROFILE_PARAMETERS));
     local.resolved_options = Vec::new();
     local
@@ -155,7 +154,6 @@ pub(crate) fn release() -> EngineRelease {
         engine_kind: EngineKind::Omlx as i32,
         version: "0.8.4".to_owned(),
         parameter_schema: Some(EngineParameterSchema {
-            schema_id: "fixture-omlx-v1".to_owned(),
             parameters: [
                 (
                     TOTAL_CONTEXT_PARAMETER_ID,
@@ -224,6 +222,7 @@ pub(crate) fn release() -> EngineRelease {
                     RequestShareContextPool {},
                 )),
             }),
+            engine_sized_parameter_ids: Vec::new(),
         }),
         artifacts: vec![EngineArtifact {
             artifact_id: "darwin-arm64".to_owned(),

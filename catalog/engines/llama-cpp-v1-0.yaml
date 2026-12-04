@@ -2,15 +2,17 @@
 # the micro-batch, so it needs far more memory at its usual contexts.
 # CHECK(https://github.com/ggml-org/llama.cpp/pull/32754): a llama.cpp release sizes clef's decision head
 #   by its spans again, not the micro-batch maximum -> move Clef Flash to the current llama.cpp releases
-#   and delete this release, its macOS twin and `engines/llama-cpp/v1-0/`.
-# Each artifact names a Docker image derivation package; the package pins the exact image.
+#   and delete this release and `engines/llama-cpp/releases/2026-11-13/`.
+# The CUDA artifact names a Docker image derivation package; the package pins the exact image.
 # NVIDIA host integration testing remains an explicit responsibility.
-engineReleaseId: "llama-cpp-linux-2026-11-13"
+# The Metal artifact is the official llama.cpp macOS arm64 release packaged in engines/llama-cpp and
+# exposed by the repository flake as `engines.llama-cpp-2026-11-13.native`. The packaged master
+# catalog rewrites `self` to the locked Dotcore revision with precomputed store paths, and fails
+# unless the version equals the engine package version (checked by `checks.dotcore-catalog`).
+engineReleaseId: "llama-cpp-2026-11-13"
 engineKind: "ENGINE_KIND_LLAMA_CPP"
 version: "b12359" # v1.0.0
-# Same schema id as the macOS release, so one model configuration can approve artifacts of both.
 parameterSchema:
-  schemaId: "llama-cpp-v2"
   # How llama.cpp uses the total context, at b12359.
   contextBehavior:
     shared:
@@ -72,12 +74,12 @@ parameterSchema:
         maximum: "2147483647"
         unit: "MiB"
         memoryPool: "MEMORY_POOL_HOST"
-# The image and its digests are pinned by `engines/llama-cpp/v1-0/docker-image.nix`.
+# The image and its digests are pinned in `engines/llama-cpp/releases/2026-11-13/`.
 artifacts:
   - artifactId: "cuda13"
     nix:
       flake: "self"
-      package: "engines.llama-cpp-v1-0.docker"
+      package: "engines.llama-cpp-2026-11-13.docker"
       dockerImage: {}
     # Each selector is one set of target facts this build runs on.
     selectors:
@@ -87,3 +89,12 @@ artifacts:
       - platform: { operatingSystem: "linux", architecture: "arm64" }
         accelerators: ["nvidia"]
         minimumNvidiaDriverMajorVersion: 580
+  - artifactId: "metal"
+    nix:
+      flake: "self"
+      package: "engines.llama-cpp-2026-11-13.native"
+      executable: "llama-server"
+    # Each selector is one set of target facts this build runs on.
+    selectors:
+      - platform: { operatingSystem: "darwin", architecture: "arm64" }
+        accelerators: ["apple"]

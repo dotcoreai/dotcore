@@ -1,18 +1,23 @@
+# One llama.cpp release for macOS, from the version and tarball hash in the release's pin folder.
+# Packages the upstream release tarball untouched: rewriting Mach-O files would invalidate their
+# arm64 signatures, so the fixup phase is disabled.
+release:
 {
   lib,
   stdenvNoCC,
   fetchurl,
 }:
 
-# Packages the upstream release tarball untouched: rewriting Mach-O files would
-# invalidate their arm64 signatures, so the fixup phase is disabled.
+let
+  pin = lib.importJSON (release + "/package.lock.json");
+in
 stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "llama-cpp";
-  version = "b12774";
+  inherit (pin) version;
 
   src = fetchurl {
     url = "https://github.com/ggml-org/llama.cpp/releases/download/${finalAttrs.version}/llama-${finalAttrs.version}-bin-macos-arm64.tar.gz";
-    hash = "sha256-cDEcR1HtMiHmP0d2kyfdCI10APdtz7gcZuyEPbFlgU0=";
+    inherit (pin) hash;
   };
 
   dontConfigure = true;

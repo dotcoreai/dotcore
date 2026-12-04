@@ -1,22 +1,33 @@
 //! Reads the memory figures vLLM prints while starting, for example
 //! `GPU KV cache size: 172,480 tokens` or `Model loading took 21.34 GiB`,
-//! into typed facts for workload resource telemetry.
+//! into typed facts for workload resource telemetry, and its KV cache size in
+//! tokens.
 //!
 //! Only fixed marker text is matched, so unrelated or reworded lines leave
 //! the matching fact unset instead of failing. When a line repeats, the last
 //! occurrence wins. GiB figures are printed with two decimals, so converted
 //! byte values are accurate to about 5 MiB.
 
+use std::time::Duration;
+
+use dotcore_domain::real_time;
 use dotcore_proto::dotcore::telemetry::v1::{
     VllmStartupFacts, workload_resource_observation::EngineFacts,
 };
 
-use crate::model::engine::startup_facts::{ExtractedStartupFacts, StartupFactExtractor};
+use crate::model::engine::{
+    started_context::StartupOutput,
+    startup_facts::{ExtractedStartupFacts, StartupFactExtractor, read_startup_facts},
+};
 
 /// Version of this extractor, recorded with every fact set it produces.
 pub(crate) const EXTRACTOR_VERSION: u32 = 1;
 
 const BYTES_PER_GIB: f64 = (1_u64 << 30) as f64;
+
+/// Bound on reading the startup output for the started context, a real runtime read that holds the
+/// deployment from becoming ready while it runs.
+const STARTED_CONTEXT_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Extracts vLLM startup memory facts from its engine output.
 pub(crate) struct VllmStartupFactExtractor;
@@ -53,6 +64,21 @@ impl StartupFactExtractor for VllmStartupFactExtractor {
             missing,
         }
     }
+}
+
+/// Reads the tokens vLLM's KV cache holds from its startup output.
+pub(super) async fn kv_cache_tokens(output: &dyn StartupOutput) -> anyhow::Result<u64> {
+    let read = real_time::bound(
+        STARTED_CONTEXT_READ_TIMEOUT,
+        read_startup_facts(&VllmStartupFactExtractor, |query| output.read_page(query)),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("vLLM startup output took too long to read"))??;
+    match read.map(|read| read.extracted.facts) {
+        Some(EngineFacts::Vllm(facts)) => facts.kv_cache_token_capacity,
+        _ => None,
+    }
+    .ok_or_else(|| anyhow::anyhow!("vLLM printed no KV cache size while starting"))
 }
 
 /// Returns the text between the last `prefix` and the following `suffix` on the same line.
@@ -142,6 +168,26 @@ mod tests {
         assert_eq!(facts.kv_cache_reserved_bytes, Some(gib(12.25)));
     }
 
+    #[tokio::test]
+    async fn the_kv_cache_tokens_are_the_size_vllm_printed() {
+        assert_eq!(
+            kv_cache_tokens(&Output(V2_STARTUP))
+                .await
+                .expect("KV cache tokens"),
+            172_480
+        );
+
+        let error = kv_cache_tokens(&Output(
+            "(APIServer pid=1) INFO: Application startup complete.",
+        ))
+        .await
+        .expect_err("output without a KV cache size");
+        assert_eq!(
+            format!("{error:#}"),
+            "vLLM printed no KV cache size while starting"
+        );
+    }
+
     #[test]
     fn last_occurrence_wins_and_malformed_values_are_ignored() {
         let output = "GPU KV cache size: 1,000 tokens\nGPU KV cache size: 2,000 tokens\nModel loading took lots GiB memory";
@@ -150,5 +196,36 @@ mod tests {
 
         assert_eq!(facts.kv_cache_token_capacity, Some(2_000));
         assert_eq!(facts.model_loading_bytes, None);
+    }
+
+    /// A workload whose whole output, one entry per line, fits in one page.
+    struct Output(&'static str);
+
+    impl StartupOutput for Output {
+        fn read_page<'a>(
+            &'a self,
+            _query: dotcore_runtime::RuntimeLogQuery,
+        ) -> crate::inference::InferenceFuture<'a, anyhow::Result<dotcore_runtime::RuntimeLogHistory>>
+        {
+            let entries = self
+                .0
+                .lines()
+                .map(|line| dotcore_runtime::RuntimeLogEntry {
+                    source: dotcore_runtime::RuntimeLogSource {
+                        name: "model".to_owned(),
+                        label: "Model".to_owned(),
+                    },
+                    timestamp: std::time::UNIX_EPOCH,
+                    stream: dotcore_runtime::RuntimeLogStreamKind::Stdout,
+                    content: line.as_bytes().to_vec(),
+                    truncated: false,
+                })
+                .collect();
+            Box::pin(std::future::ready(Ok(dotcore_runtime::RuntimeLogHistory {
+                entries,
+                has_older_output: false,
+                candidate_budget_truncated: false,
+            })))
+        }
     }
 }

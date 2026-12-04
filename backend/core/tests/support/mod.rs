@@ -152,6 +152,7 @@ pub fn local_model_configuration(
         }),
         custom_argument_tokens: Vec::new(),
         option_overrides: Vec::new(),
+        memory_mode: None,
     }
 }
 
@@ -1227,6 +1228,52 @@ pub async fn chat_status(
         .await
         .expect("inference response")
         .status()
+}
+
+/// Waits until the router lists exactly the expected models, since it serves a ready deployment
+/// only once its serving target is published, after the deployment reports ready.
+pub async fn wait_for_served_models(address: SocketAddr, expected: &serde_json::Value) {
+    let mut listed = serde_json::Value::Null;
+    tokio::time::timeout(CONVERGENCE_DEADLINE, async {
+        loop {
+            listed = served_models(address).await;
+            if &listed == expected {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("served models {expected}; last listed: {listed}"));
+}
+
+/// Reads the router's model list.
+pub async fn served_models(address: SocketAddr) -> serde_json::Value {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let mut stream = tokio::net::TcpStream::connect(address)
+        .await
+        .expect("Inference router connection");
+    stream
+        .write_all(
+            format!(
+                "GET /v1/models HTTP/1.1\r\nHost: {address}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await
+        .expect("Inference router request");
+    let mut response = Vec::new();
+    stream
+        .read_to_end(&mut response)
+        .await
+        .expect("Inference router response");
+    let response = String::from_utf8(response).expect("Inference response UTF-8");
+    let body = response
+        .split_once("\r\n\r\n")
+        .map(|(_, body)| body)
+        .expect("Inference response body");
+    serde_json::from_str(body).expect("Inference model list JSON")
 }
 
 /// Waits until a process has written its retained current state, which a worker does once its
@@ -3093,6 +3140,7 @@ pub fn temporary_fixture() -> TemporaryFixture {
         root.join("catalog/engines/fixture.yaml"),
     )
     .expect("Engine fixture");
+    dotcore_catalog::test_support::write_single_release_lines(&root.join("catalog"));
     install_manager_trust(&root);
     TemporaryFixture { path: root }
 }
@@ -3117,12 +3165,15 @@ pub fn instant_startup_timing() -> Timing {
 /// development source's engine package, and a small model using it.
 pub const DARWIN_NIX_ENGINE_CATALOG: &[(&str, &str)] = &[
     (
+        "engine-lines/fixture-nix-engine.yaml",
+        "engineLineId: \"fixture-nix-engine\"\ndefault: \"fixture-nix-engine\"\n",
+    ),
+    (
         "engines/fixture-nix.yaml",
         r#"engineReleaseId: "fixture-nix-engine"
 engineKind: "ENGINE_KIND_LLAMA_CPP"
 version: "1"
 parameterSchema:
-  schemaId: "fixture-nix-schema"
   contextBehavior:
     shared:
       aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_UNUSED"
@@ -3173,7 +3224,7 @@ artifacts:
         provenanceDigest: "a05776b49d2b78f7a861ca387a96de317c90d7e20878b9167e20f44e1d2aa900"
 configurations:
   - configurationId: "fixture-configuration"
-    engineArtifacts: [{ engineReleaseId: "fixture-nix-engine", engineArtifactId: "fixture-metal" }]
+    engineLineId: "fixture-nix-engine"
     artifactBindings: [{ bindingId: "fixture-artifact", modelArtifactId: "fixture-artifact" }]
     hardwareSupport:
       - hardwareClassId: "apple"
@@ -3327,6 +3378,7 @@ pub fn temporary_simulated_docker_fixture() -> TemporaryFixture {
     ] {
         fs::copy(source.join(file), root.join(file)).expect("simulated-docker fixture file");
     }
+    dotcore_catalog::test_support::write_single_release_lines(&root.join("catalog"));
     let site_path = root.join("site.yaml");
     let site = fs::read_to_string(&site_path).expect("simulated-docker site fixture");
     let site_id = format!(

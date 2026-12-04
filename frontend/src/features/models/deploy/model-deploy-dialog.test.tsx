@@ -69,6 +69,7 @@ import {
   NodeObservationState,
 } from "@/gen/dotcore/site/v1/service_pb";
 import { productionTiming, setTiming } from "@/lib/timing";
+import { singleReleaseLines } from "@/test/engine-catalog";
 import type { FakeResourceWatch } from "@/test/fake-resource-watch";
 import { useFakeTimersWithWaits } from "@/test/fake-timers";
 import { expectResourceMarker, inspectorTitle } from "@/test/resource-marker";
@@ -128,7 +129,7 @@ describe("ModelDeployDialog", () => {
     it("adds Performance & memory and Command with Advanced, and never a Target step", async () => {
       const user = setupUser();
       renderDialog({
-        engineReleases: multiParameterReleases,
+        engines: singleReleaseLines(multiParameterReleases),
         model: multiParameterModel,
       });
 
@@ -231,7 +232,7 @@ describe("ModelDeployDialog", () => {
       const user = setupUser();
       const onSubmit = vi.fn<ComponentProps<typeof ModelDeployDialog>["onSubmit"]>();
       renderDialog({
-        engineReleases: runtimeSchemaReleases,
+        engines: singleReleaseLines(runtimeSchemaReleases),
         initialProfileId: "q4-xl",
         model: runtimeSchemaModel,
         onSubmit,
@@ -273,7 +274,7 @@ describe("ModelDeployDialog", () => {
         { parameterId: "total-context", visibility: ParameterVisibility.HIDDEN },
         { parameterId: "enable-prefix-caching", visibility: ParameterVisibility.HIDDEN },
       ] as ParameterVisibilityOverride[];
-      renderDialog({ engineReleases: multiParameterReleases, model: overridden });
+      renderDialog({ engines: singleReleaseLines(multiParameterReleases), model: overridden });
 
       await screen.findByText("Step 1 of 3 — Model & machine");
       await enableAdvanced(user);
@@ -293,7 +294,11 @@ describe("ModelDeployDialog", () => {
         { parameterId: "parallel-requests", visibility: ParameterVisibility.BASIC },
         { parameterId: "enable-prefix-caching", visibility: ParameterVisibility.BASIC },
       ] as ParameterVisibilityOverride[];
-      renderDialog({ engineReleases: multiParameterReleases, model: promoted, onSubmit });
+      renderDialog({
+        engines: singleReleaseLines(multiParameterReleases),
+        model: promoted,
+        onSubmit,
+      });
 
       await openSettings(user);
       const total = screen.getByRole("textbox", { name: /Total context/ });
@@ -354,7 +359,7 @@ describe("ModelDeployDialog", () => {
       const onSubmit = vi.fn();
       // A launch read back with a value the catalog no longer accepts, which basic mode can't show.
       renderDialog({
-        engineReleases: runtimeSchemaReleases,
+        engines: singleReleaseLines(runtimeSchemaReleases),
         initialConfiguration: {
           customArgumentTokens: [],
           engineParameterValues: create(ParameterValuesSchema, {
@@ -450,7 +455,10 @@ describe("ModelDeployDialog", () => {
 
     it("lists each changed parameter and the other customized advanced settings", async () => {
       const user = setupUser();
-      renderDialog({ engineReleases: multiParameterReleases, model: multiParameterModel });
+      renderDialog({
+        engines: singleReleaseLines(multiParameterReleases),
+        model: multiParameterModel,
+      });
 
       await openAdvancedStep(user);
       await user.click(screen.getByRole("switch", { name: "Prefix caching" }));
@@ -471,7 +479,7 @@ describe("ModelDeployDialog", () => {
     it("keeps changed parallel requests across a profile change without the reset hint", async () => {
       const user = setupUser();
       renderDialog({
-        engineReleases: runtimeSchemaReleases,
+        engines: singleReleaseLines(runtimeSchemaReleases),
         initialProfileId: "q4-xl",
         model: runtimeSchemaModel,
       });
@@ -498,7 +506,7 @@ describe("ModelDeployDialog", () => {
     it("hints that a profile change resets customized runtime settings and keeps the context", async () => {
       const user = setupUser();
       renderDialog({
-        engineReleases: runtimeSchemaReleases,
+        engines: singleReleaseLines(runtimeSchemaReleases),
         initialProfileId: "q4-xl",
         model: runtimeSchemaModel,
       });
@@ -2046,7 +2054,7 @@ describe("ModelDeployDialog", () => {
         .fn()
         .mockResolvedValue({ placementPreview: dedicatedPreview({ accelerator: 4_000_000_000n }) });
       renderDialog({
-        engineReleases: multiParameterReleases,
+        engines: singleReleaseLines(multiParameterReleases),
         model: multiParameterModel,
         onEstimate,
         onPreview,
@@ -2123,7 +2131,7 @@ describe("ModelDeployDialog", () => {
         .fn()
         .mockResolvedValue({ placementPreview: dedicatedPreview({ accelerator: 4_000_000_000n }) });
       renderDialog({
-        engineReleases: kvOffloadReleases,
+        engines: singleReleaseLines(kvOffloadReleases),
         model: kvOffloadModel,
         onEstimate,
         onPreview,
@@ -2465,7 +2473,7 @@ describe("ModelDeployDialog", () => {
         advisories: [LocalModelDeploymentAdvisory.HOST_KV_OFFLOAD_SHARES_MEMORY],
       });
       renderDialog({
-        engineReleases: kvOffloadReleases,
+        engines: singleReleaseLines(kvOffloadReleases),
         model: kvOffloadModel,
         onEstimate: vi.fn().mockResolvedValue({
           placementPreview: dedicatedPreview({ accelerator: 3_478_131_000n }),
@@ -2540,7 +2548,11 @@ describe("ModelDeployDialog", () => {
           acceleratorMemoryArchitecture: AcceleratorMemoryArchitecture.UNIFIED,
           advisories: [],
         });
-      renderDialog({ engineReleases: kvOffloadReleases, model: kvOffloadModel, onPreviewMemory });
+      renderDialog({
+        engines: singleReleaseLines(kvOffloadReleases),
+        model: kvOffloadModel,
+        onPreviewMemory,
+      });
 
       await openAdvancedStep(user);
       await goToDeploy(user);
@@ -2626,7 +2638,7 @@ describe("ModelDeployDialog", () => {
       const onPreview = vi.fn().mockResolvedValue(snapshot);
       // A launch read back with a value the catalog no longer accepts, which basic mode can't show.
       renderDialog({
-        engineReleases: runtimeSchemaReleases,
+        engines: singleReleaseLines(runtimeSchemaReleases),
         initialConfiguration: {
           customArgumentTokens: [],
           engineParameterValues: create(ParameterValuesSchema, {
@@ -3157,7 +3169,7 @@ function dialog(
   return (
     <ExecutionTargetsWatch watch={watch}>
       <ModelDeployDialog
-        engineReleases={releases}
+        engines={singleReleaseLines(releases)}
         hardwareClasses={[]}
         listConfiguredExecutionTargets={targetsLoader(poolTarget())}
         model={model}
