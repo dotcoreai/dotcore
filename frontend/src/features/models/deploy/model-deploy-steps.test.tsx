@@ -662,6 +662,39 @@ describe("ModelDeployDialog memory mode", () => {
     },
   );
 
+  it("shows the context per request the server starts the engine at in full GPU, and submits none", async () => {
+    const user = setupUser();
+    const onSubmit = vi.fn();
+    const onEstimate = vi.fn(
+      answeringEstimate(runtimeSchemaModel, ({ configuration }) => ({
+        filledContextPerRequest:
+          configuration.memoryMode?.mode.case === "fullGpu" ? 32768 : undefined,
+        memoryModes: {
+          byContext: false,
+          defaultMode: "fullGpu",
+          fullGpuClaimBytes: 24n * gib,
+          unavailable: { byContext: MemoryModeUnavailableReason.NEEDS_SIZING },
+        },
+      })),
+    );
+    renderDialog({ deployments: [], initialProfileId: "q4-xl", onEstimate, onSubmit });
+
+    await openAdvancedSettings(user);
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Full GPU" })).toBeChecked());
+    const perRequest = screen.getByRole("textbox", { name: "Context per request" });
+    await waitFor(() => expect(perRequest).toHaveAttribute("placeholder", "32k"));
+    expect(perRequest).toHaveValue("");
+
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    await deployFromAdvanced(user);
+    await user.click(screen.getByRole("button", { name: "Deploy" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+    expect(submittedValues(onSubmit)).toEqual([
+      ["prompt-cache-memory-mib", 8192n],
+      ["parallel-requests", 4n],
+    ]);
+  });
+
   it("switches between the offered modes, sending the total context only by context", async () => {
     const user = setupUser();
     const onEstimate = vi.fn(sharedContextEstimate(runtimeSchemaModel));
