@@ -1,5 +1,5 @@
 //! Labelled stacked bars, for example how full each memory of a machine would be with one more
-//! workload added.
+//! workload added. A single bar also shows how far a step is.
 //!
 //! Each row draws its segments in order on one scale, the rest of its capacity as free space and
 //! an optional marker line across the bar, then a note in the row's tone. Shades tell the
@@ -201,6 +201,25 @@ impl BarRow {
         }
         cells
     }
+}
+
+/// A bar filled to `percent` of its width, drawn as the chart's bars are, such as a step's
+/// progress.
+pub(super) fn progress_cells(percent: u8, symbols: Symbols) -> RenderedLine {
+    let row = BarRow {
+        label: String::new(),
+        segments: vec![BarSegment {
+            fill: BarFill::Used,
+            amount: u64::from(percent.min(100)),
+        }],
+        capacity: Some(100),
+        marker: None,
+        note: String::new(),
+        tone: BarTone::Neutral,
+    };
+    let mut line = Vec::new();
+    push_merged(&mut line, row.cells(100, symbols));
+    line
 }
 
 /// Appends the cells, merging neighbours of one role into one piece.
