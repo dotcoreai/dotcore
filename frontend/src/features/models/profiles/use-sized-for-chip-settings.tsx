@@ -20,7 +20,8 @@ export interface ChipSettingState<T> {
  * The Runs on chip's settings for any table with the chip: the "Sized for" and memory basis menu
  * sections, the scenario and a Total basis as the chip's summary, a reset to the values the table
  * starts with while either differs, and a clear back to profile defaults and free memory for when
- * the chip is removed. The scenario's sliders cover the given profiles. Undefined without setters,
+ * the chip is removed. The scenario's sliders cover the given profiles, and a total context that
+ * follows shows the total the server derives for them. Undefined without setters,
  * such as when no Runs on filter is offered to carry them, or without a profile to size.
  */
 export function useSizedForChipSettings(
@@ -34,6 +35,9 @@ export function useSizedForChipSettings(
   const endsMinimum = ends?.minimum;
   const endsPerRequest = ends?.perRequest;
   const endsTotal = ends?.total;
+  const derivedTotals = new Set(profiles.flatMap((profile) => profile.derivedTotalContext ?? []));
+  const derivedTotal = derivedTotals.size === 1 ? [...derivedTotals][0] : undefined;
+  const derivedTotalVaries = derivedTotals.size > 1;
   const scenario = sizedFor?.value;
   const onScenarioChange = sizedFor?.onChange;
   const startScenario = sizedFor?.start;
@@ -69,6 +73,8 @@ export function useSizedForChipSettings(
         menu: (
           <>
             <CatalogSizedFor
+              derivedTotal={derivedTotal}
+              derivedTotalVaries={derivedTotalVaries}
               ends={{ minimum: endsMinimum, perRequest: endsPerRequest, total: endsTotal }}
               onChange={onScenarioChange}
               scenario={scenario}
@@ -88,6 +94,8 @@ export function useSizedForChipSettings(
       },
     };
   }, [
+    derivedTotal,
+    derivedTotalVaries,
     endsMinimum,
     endsPerRequest,
     endsTotal,

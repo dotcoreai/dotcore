@@ -518,6 +518,7 @@ describe("projectModelRows", () => {
           location: "gpu-box",
           sizingStatuses: () => undefined,
           totalContext: () => 409600,
+          totalContextAnswers: () => ({ bound: 524288, derived: 131072 }),
           unsupportedClassIds: () => unsupportedClassIds,
           unsupportedReason: () => undefined,
         },
@@ -535,6 +536,9 @@ describe("projectModelRows", () => {
       location: "gpu-box",
     });
     expect(atLocation(["nvidia"]).totalContext).toBe(409600);
+    // The server's answers before any machine: the derived total, and the total slider's end.
+    expect(atLocation(["nvidia"]).derivedTotalContext).toBe(131072);
+    expect(atLocation(["nvidia"]).contextSliderEnds?.total).toBe(524288);
     // A class with neither an estimate nor a minimum reads nothing.
     expect(atLocation(["gb10"]).memory).toBeUndefined();
     // Without a class at the location, every supported class applies.
@@ -579,6 +583,7 @@ describe("projectModelRows", () => {
                 ? new Map([["nvidia", validated]])
                 : undefined,
           totalContext: () => undefined,
+          totalContextAnswers: () => undefined,
           unsupportedClassIds: () => [],
           unsupportedReason: () => undefined,
         },

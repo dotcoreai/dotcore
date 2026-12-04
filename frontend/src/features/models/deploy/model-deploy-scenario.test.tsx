@@ -662,7 +662,10 @@ describe("ModelDeployDialog scenario prefill", () => {
     await user.click(screen.getByRole("button", { name: "Deploy" }));
     await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
     expect(listProfileCompatibility).toHaveBeenCalledWith(modelId);
-    expect(pairs(onSubmit.mock.calls[0][0].configuration.engineParameterValues.values)).toEqual([
+    // By context, the server's pick where the profile is sized, with its total context.
+    const { configuration } = onSubmit.mock.calls[0][0];
+    expect(configuration.memoryMode?.mode.case).toBe("byContext");
+    expect(pairs(configuration.engineParameterValues.values)).toEqual([
       ["parallel-requests", 4n],
       ["host-context-mib", 20480n],
       ["context-per-request", 32768n],

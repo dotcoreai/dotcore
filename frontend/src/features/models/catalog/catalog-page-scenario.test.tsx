@@ -17,6 +17,8 @@ import {
 } from "@/features/models/profiles/profile-compatibility-test-support";
 import { MemoryFit } from "@/gen/dotcore/deployment/v1/memory_fit_pb";
 import {
+  ContextBoundReason,
+  ContextBoundSchema,
   type ListModelProfileCompatibilityResponse,
   ListModelProfileCompatibilityResponseSchema,
   ModelProfileSizingSchema,
@@ -29,6 +31,7 @@ import { setupUser } from "@/test/user";
 import { syntheticCatalog } from "./catalog-table-test-support";
 
 const gib = 1024n ** 3n;
+const cannotUseMore = ContextBoundReason.ENGINE_CANNOT_USE_MORE;
 
 type CompatibilityRequest = Parameters<
   NonNullable<ModelClient["model"]["listModelProfileCompatibility"]>
@@ -38,7 +41,8 @@ type CompatibilityRequest = Parameters<
 // only on the workstation. At defaults Fast and Quality fit the workstation and the Mac's fit for
 // Fast is unknown; Fast starts from 400k total context on the workstation and 179k on the Mac, and
 // Quality from 256k; under a scenario, Fast starts from 128k. At 32k per request with 128k total, Fast exceeds the workstation but fits the Mac,
-// and Quality's llama.cpp can't serve the scenario.
+// and Quality's llama.cpp can't serve the scenario. Under a scenario, the server derives Fast's
+// total context from its context per request and parallel requests, 4 unless the scenario sets them.
 const pool = { executionTargetId: "pool", siteNodeId: "gpu-box" };
 const metal = { executionTargetId: "metal", siteNodeId: "mac" };
 const notRunning = { reason: driverTooOld };
@@ -83,12 +87,15 @@ function siteRead(request: CompatibilityRequest = {}): ListModelProfileCompatibi
   return create(ListModelProfileCompatibilityResponseSchema, {
     entries: [...alpha.entries, ...bare.entries],
     profiles: [
-      profileSizing(
-        "alpha-7b",
-        "fast",
-        { acceleratorMemoryBytes: (scenario ? 20n : 8n) * gib, hardwareClassId: "nvidia" },
-        { acceleratorMemoryBytes: (scenario ? 12n : 6n) * gib, hardwareClassId: "apple" },
-      ),
+      {
+        ...profileSizing(
+          "alpha-7b",
+          "fast",
+          { acceleratorMemoryBytes: (scenario ? 20n : 8n) * gib, hardwareClassId: "nvidia" },
+          { acceleratorMemoryBytes: (scenario ? 12n : 6n) * gib, hardwareClassId: "apple" },
+        ),
+        derivedTotalContextTokens: derivedTotal(request, 4),
+      },
       scenario
         ? {
             ...profileSizing("alpha-7b", "quality"),
@@ -101,6 +108,15 @@ function siteRead(request: CompatibilityRequest = {}): ListModelProfileCompatibi
     ],
     targets: alpha.targets,
   });
+}
+
+// The total context the fake server derives from the scenario's context per request and parallel
+// requests, the profile's own when the scenario sets none; none without a context per request.
+function derivedTotal(request: CompatibilityRequest, ownParallel: number): bigint | undefined {
+  const perRequest = request.scenario?.contextTokensPerRequest;
+  return perRequest === undefined
+    ? undefined
+    : perRequest * BigInt(request.scenario?.parallelRequests ?? ownParallel);
 }
 
 function renderCatalog(
@@ -366,15 +382,16 @@ describe("ModelCatalogPage Runs on sized for", () => {
     );
     expect(within(menu).getByRole("slider", { name: "Context per request" })).toBeVisible();
     expect(within(menu).getByRole("slider", { name: "Total context" })).toBeVisible();
-    // Empty parallel requests leave each profile its own, and an empty total context follows.
+    // Empty parallel requests leave each profile its own, and an empty total context follows the
+    // total the server derives at Fast's own 4.
     const parallel = within(menu).getByRole("textbox", { name: "Parallel requests" });
     expect(parallel).toHaveValue("");
     expect(parallel).toHaveAttribute("placeholder", "Auto");
     const total = within(menu).getByRole("textbox", { name: "Total context" });
     expect(total).toHaveValue("");
-    expect(total).not.toHaveAttribute("placeholder");
+    await waitFor(() => expect(total).toHaveAttribute("placeholder", "128k"));
     await user.type(parallel, "2");
-    expect(total).toHaveAttribute("placeholder", "64k");
+    await waitFor(() => expect(total).toHaveAttribute("placeholder", "64k"));
     await waitFor(() =>
       expect(currentLocation(router)).toBe(
         "/models/catalog?f=runs&runs=node%3Amac&req=32768&par=2",
@@ -566,7 +583,7 @@ describe("ModelCatalogPage Runs on sized for", () => {
     const link = within(menu).getByRole("button", { name: "Follow the other context fields" });
     expect(link).toHaveAttribute("aria-pressed", "true");
     expect(total).toHaveValue("");
-    expect(total).toHaveAttribute("placeholder", "64k");
+    await waitFor(() => expect(total).toHaveAttribute("placeholder", "64k"));
 
     // Clicking the link hands the total to the operator, empty and focused for them to type.
     await user.click(link);
@@ -595,6 +612,52 @@ describe("ModelCatalogPage Runs on sized for", () => {
         "/models/catalog?f=runs&runs=node%3Amac&req=32768&par=2",
       ),
     );
+  });
+
+  it("follows the total the server derives, says when it varies, and ends the total slider at the server's bound", async () => {
+    // Every profile answers: Fast runs 4 requests at once and the others 1, and no engine uses
+    // more than the derived total.
+    const { user } = renderCatalog("/models/catalog?f=runs&runs=node%3Amac", (request) => {
+      const read = siteRead();
+      const profiles = [
+        ...["fast", "quality", "sized", "cpu", "orphan"].map((id) => ["alpha-7b", id]),
+        ["bare", "plain"],
+      ];
+      read.profiles = profiles.map(([modelId, profileId]) => {
+        const profile =
+          read.profiles.find((sizing) => sizing.profileId === profileId) ??
+          create(ModelProfileSizingSchema, profileSizing(modelId, profileId));
+        const derived = derivedTotal(request, profileId === "fast" ? 4 : 1);
+        profile.derivedTotalContextTokens = derived;
+        profile.totalContextBound =
+          derived === undefined
+            ? undefined
+            : create(ContextBoundSchema, { reason: cannotUseMore, tokens: derived });
+        return profile;
+      });
+      return Promise.resolve(read);
+    });
+    await waitFor(() => expect(modelRows()).toEqual(["Alpha 7B"]));
+
+    const menu = await openRunsOn(user);
+    await user.click(within(menu).getByRole("menuitemradio", { name: "Custom" }));
+    const total = within(menu).getByRole("textbox", { name: "Total context" });
+    const totalChips = () =>
+      within(within(menu).getByRole("group", { name: "Total context presets" }))
+        .getAllByRole("button")
+        .map((chip) => chip.textContent);
+    // At 32k per request, Fast derives 128k and Quality 32k.
+    await waitFor(() => expect(total).toHaveAttribute("placeholder", "Varies"));
+    expect(totalChips()).toEqual(["8k", "32k", "64k", "128k"]);
+
+    // At 2 parallel requests both derive 64k, where the slider ends.
+    await user.type(within(menu).getByRole("textbox", { name: "Parallel requests" }), "2");
+    await waitFor(() => expect(total).toHaveAttribute("placeholder", "64k"));
+    expect(totalChips()).toEqual(["8k", "32k", "64k"]);
+    expect(total).toHaveValue("");
+    expect(
+      within(menu).getByRole("button", { name: "Follow the other context fields" }),
+    ).toHaveAttribute("aria-pressed", "true");
   });
 
   it("caps the context per request at a chosen total: its chips stop there, a pill sets it, and a lower total lowers it", async () => {

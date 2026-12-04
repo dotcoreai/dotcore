@@ -6,17 +6,14 @@ import { parseSafeInteger, safeNumber } from "@/lib/safe-integer";
 
 import {
   CONTEXT_PER_REQUEST_PARAMETER_ID,
-  engineParameterInputs,
   maximumContext,
-  PARALLEL_REQUESTS_PARAMETER_ID,
-  profileStartingValues,
   TOTAL_CONTEXT_PARAMETER_ID,
 } from "./engine-parameter-values";
 import { profileEngineRelease } from "./local-deployment-configuration";
 
 /**
- * Where the context size sliders start and end, in tokens, all taken from declared data: the
- * engine's context parameters, the model's maximum context and the parallel requests.
+ * Where the context size sliders start and end, in tokens: from the engine's context parameters
+ * and the model's maximum context, and the context bounds and derived total capacity answers.
  */
 export interface ContextSliderEnds {
   /** The left end of both sliders: the lowest minimum the context parameters declare. */
@@ -28,11 +25,11 @@ export interface ContextSliderEnds {
 }
 
 /**
- * The deploy dialog's slider ends for one configuration on its target, from the bounds capacity
- * answers. Without an answered bound, the context per request ends at the smaller of the model's
- * maximum context and the engine's own maximum, and the total context at the largest of that, the
- * derived total and the shown total, so the slider holds every value in play. Undefined without a
- * context parameter or a context per request end.
+ * The slider ends of one configuration from the bounds capacity answers. Without an answered bound,
+ * the context per request ends at the smaller of the model's maximum context and the engine's own
+ * maximum, and the total context at the largest of that, the derived total and the shown total, so
+ * the slider holds every value in play. Undefined without a context parameter or a context per
+ * request end.
  */
 export function answeredContextSliderEnds({
   contextPerRequest,
@@ -44,7 +41,7 @@ export function answeredContextSliderEnds({
   totalContext,
 }: {
   contextPerRequest?: ParameterDefinition;
-  /** The total context capacity derives from the dialog's values. */
+  /** The total context capacity derives from the configuration's values. */
   derivedTotal?: number;
   /** The model's maximum context, or its configuration's lower one. */
   maximumContext?: number;
@@ -69,46 +66,16 @@ export function answeredContextSliderEnds({
   };
 }
 
-// The slider ends of one engine configuration with no target, for a scenario across profiles. The
-// context per request ends at the smaller of the model's maximum context and the engine's own
-// maximum, or the model's alone when the engine declares none; the total context ends at that
-// context for each parallel request, within the engine's total maximum.
-function contextSliderEnds({
-  contextPerRequest,
-  maximumContext: modelMaximum,
-  parallelRequests,
-  totalContext,
-}: {
-  contextPerRequest?: ParameterDefinition;
-  /** The model's maximum context, or its configuration's lower one. */
-  maximumContext?: number;
-  /** The requests generated at once; one when the engine sets no count. */
-  parallelRequests: number;
-  totalContext?: ParameterDefinition;
-}): ContextSliderEnds | undefined {
-  const perRequestRange = integerRange(contextPerRequest);
-  const totalRange = integerRange(totalContext);
-  const minimums = [perRequestRange, totalRange].flatMap((range) => range?.minimum ?? []);
-  const perRequest = smallest([modelMaximum, perRequestRange?.maximum]);
-  if (!minimums.length || perRequest === undefined) return undefined;
-
-  return {
-    minimum: Math.min(...minimums),
-    perRequest,
-    // TODO: end the catalog page's total context at the bound capacity answers instead of per
-    // request × parallel, a context rule the console must not hold; it needs a target to ask.
-    total: Math.min(perRequest * parallelRequests, totalRange?.maximum ?? Infinity),
-  };
-}
-
 /**
- * The slider ends of a profile's configuration as the catalog sizes it: the engine release's
- * context parameters and the profile's default parallel requests.
+ * The slider ends of a profile's configuration as the catalog sizes it, before any machine: the
+ * engine release's context parameters, the model's maximum context, and the derived total and
+ * total bound capacity answers for the sizing scenario, when it answered them.
  */
 export function profileContextSliderEnds(
   model: Model,
   profile: ModelProfile,
   engines: EngineCatalog,
+  answers: { derivedTotal?: number; totalBound?: number } = {},
 ): ContextSliderEnds | undefined {
   const release = profileEngineRelease(model, profile, engines);
   const configuration = profileConfiguration(model, profile);
@@ -117,11 +84,11 @@ export function profileContextSliderEnds(
       (candidate) =>
         candidate.parameterId === parameterId && candidate.parameterType.case === "unsignedInteger",
     );
-  const starting = engineParameterInputs(profileStartingValues(release, profile));
-  return contextSliderEnds({
+  return answeredContextSliderEnds({
     contextPerRequest: parameter(CONTEXT_PER_REQUEST_PARAMETER_ID),
+    derivedTotal: answers.derivedTotal,
     maximumContext: maximumContext(model, configuration),
-    parallelRequests: requestCount(starting.get(PARALLEL_REQUESTS_PARAMETER_ID)),
+    totalBound: answers.totalBound,
     totalContext: parameter(TOTAL_CONTEXT_PARAMETER_ID),
   });
 }

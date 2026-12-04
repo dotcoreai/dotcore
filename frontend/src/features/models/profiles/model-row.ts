@@ -26,7 +26,7 @@ import type { ModelDeployment } from "@/gen/dotcore/model/v1/deployment_pb";
 import type { SizingScenarioUnsupportedReason } from "@/gen/dotcore/model/v1/service_pb";
 import type { StatusProjection } from "@/lib/status-projection";
 
-import type { MemoryBasis, MemoryFit } from "./profile-compatibility";
+import type { MemoryBasis, MemoryFit, ProfileTotalContext } from "./profile-compatibility";
 import { sizingUnsupportedText } from "./sizing-scenario";
 import { type ClassSizingStatus, type SizingStatusView, weakestSizing } from "./sizing-status";
 
@@ -61,6 +61,11 @@ export interface ProfileRow {
   configurationId: string;
   /** Where a sizing scenario's context sliders start and end for the profile; absent when unknown. */
   contextSliderEnds?: ContextSliderEnds;
+  /**
+   * The total context the server derives for the profile from the sizing scenario's context per
+   * request and parallel requests, before any machine; absent when unknown.
+   */
+  derivedTotalContext?: number;
   description?: string;
   displayName: string;
   /** Engine kind keys such as "vllm" (see `engineKindLabel`). */
@@ -226,6 +231,8 @@ export interface ProfileSizingView {
   ) => ReadonlyMap<string, SizingStatusView> | undefined;
   /** The total context a profile is shown at, absent when unknown. */
   totalContext: (modelId: string, profileId: string) => number | undefined;
+  /** A profile's total context answers for the scenario before any machine, absent when unknown. */
+  totalContextAnswers: (modelId: string, profileId: string) => ProfileTotalContext | undefined;
   /** The supported hardware classes a profile can't serve the scenario on. */
   unsupportedClassIds: (modelId: string, profileId: string) => readonly string[];
   /** Why a profile can't serve the scenario on any hardware class. */
@@ -475,6 +482,7 @@ function projectProfileRow(
   const fit = sizing?.fit(model.modelId, profile.profileId);
   // The classes the location's targets select; without any, every supported class applies.
   const locationClasses = sizing?.classIds(model.modelId, profile.profileId) ?? [];
+  const totalContextAnswers = sizing?.totalContextAnswers(model.modelId, profile.profileId);
   const atLocation = <T extends { hardwareClassId: string }>(entries: readonly T[]) =>
     locationClasses.length
       ? entries.filter(({ hardwareClassId }) => locationClasses.includes(hardwareClassId))
@@ -484,7 +492,11 @@ function projectProfileRow(
     acceleratorRequirements,
     configurationId: configuration?.configurationId ?? "",
     engineReleaseId: configurationEngineRelease(input.engines, configuration)?.engineReleaseId,
-    contextSliderEnds: profileContextSliderEnds(model, profile, input.engines),
+    contextSliderEnds: profileContextSliderEnds(model, profile, input.engines, {
+      derivedTotal: totalContextAnswers?.derived,
+      totalBound: totalContextAnswers?.bound,
+    }),
+    derivedTotalContext: totalContextAnswers?.derived,
     description: profile.description || undefined,
     displayName: profile.displayName || profile.profileId,
     engineKinds,
