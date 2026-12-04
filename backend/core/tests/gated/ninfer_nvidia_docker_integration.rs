@@ -295,6 +295,7 @@ fn profile_defaults(catalog: &Catalog) -> anyhow::Result<LocalModelDeploymentCon
         custom_argument_tokens: Vec::new(),
         option_overrides: Vec::new(),
         memory_mode: None,
+        engine_release_id: String::new(),
     })
 }
 

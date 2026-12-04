@@ -102,6 +102,7 @@ impl<'a> DraftSession<'a> {
                     }
                 }
                 Ok(Settled::Wanted(request)) => {
+                    let request = *request;
                     if self.wanted.as_ref() != Some(&request) {
                         // A closed worker leaves nothing to wait for.
                         self.wanted = self

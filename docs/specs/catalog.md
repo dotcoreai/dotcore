@@ -13,8 +13,9 @@ Code: `backend/catalog/` (declarations, validation, sizing), `catalog/` (the mas
 - Discover catalog models with their compatible profiles, artifacts, capabilities and launch
   requirements.
 - Serve local models through catalog-selected engine profiles, such as llama.cpp, vLLM, ninfer, Strata
-  and Basalt. You pick a profile, not an engine build; only
-  development tooling can name another release of the configuration's engine line.
+  and Basalt. You pick a profile, not an engine build. You may also pick another live release of the
+  configuration's engine line, to try an alternative version: its default, its candidate or any
+  pinned release, another configuration's pin included, when the model fits it.
 - Tell models you can discover or acquire from models you can deploy.
 - Set the same context parameters on every engine: context per request and parallel requests, with
   engine defaults, and a total context that follows them unless you set it. In full GPU the engine
@@ -71,8 +72,8 @@ flowchart LR
 ```
 
 - A model has one model-local engine configuration per engine it runs on: its launch recipe there.
-- An engine release declares one version of an engine, the parameters it exposes and its context
-  behavior. Engine artifacts are its runnable builds.
+- An engine release declares one version of an engine, its upstream date, the parameters it exposes
+  and its context behavior. Engine artifacts are its runnable builds.
 - An engine line groups the releases of one engine that configurations run, each with its role. A
   configuration names a line and runs its default, or a release of the line it pins.
 - A configuration runs whichever artifact of its resolved release matches the target; a build
@@ -112,15 +113,19 @@ option effects itself.
   and the type, unit and memory pool of each parameter they share; they may differ in bounds,
   defaults, descriptions, groups, context behavior and added parameters. A retired name has no
   release.
-- A configuration is checked against every release it can run without an override: its line's
-  default and candidate, and its own pin. Each of them has an artifact for every hardware class it
-  supports. A profile value or an exclusion naming a parameter only some of them declare applies
-  where it is declared.
+- A configuration is checked against every release it can resolve to: its line's default and
+  candidate, and its own pin. Each of them has an artifact for every hardware class it supports. A
+  model is also checked against each other pin of its lines, the same way; a pin it fails is
+  neither offered nor run, and naming it says why. A profile value or an exclusion naming a
+  parameter only some of them declare applies where it is declared.
 - A pinned release is pinned by a configuration, and a configuration pins only a pinned release of
   its line. A same-sizing pair names two releases of the line; a configuration pinned to the release
   it shares sizing with is among its exceptions.
 - Every engine release declares its context behavior. A host cache it names must be one of its
   host-memory integer parameters, and a configuration may not exclude that parameter.
+- Every engine release declares its upstream date: the UTC calendar date of the upstream commit it
+  pins, the tag's commit for a tagged release, so every engine is dated by one rule whatever its
+  version looks like. A release without a valid date is refused.
 - A configuration may exclude release parameters, never a shared engine parameter. Its profiles and
   sizing may name only the parameters it keeps. Exclusions apply before the other checks; engine
   adapters decide which exclusions an engine path requires.

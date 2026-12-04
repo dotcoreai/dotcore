@@ -1265,6 +1265,7 @@ const ENGINE: &str = r#"
 engineReleaseId: "llama"
 engineKind: "ENGINE_KIND_LLAMA_CPP"
 version: "1"
+releasedOn: "2026-11-01"
 parameterSchema:
   contextBehavior:
     shared:

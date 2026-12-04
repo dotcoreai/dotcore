@@ -43,12 +43,13 @@ pub(crate) enum MemoryMode {
 
 impl MemoryMode {
     /// The mode `requested` names or, when it names none, by context where `values` supply a total
-    /// context, else the server's pick among the `available` modes. With neither available, the
-    /// pick a launch then rejects with its reason: by context when `sized`, full GPU otherwise.
+    /// context, else the server's pick among the `available` modes, which reads whether the
+    /// selection's sizing `prefers_by_context`. With neither available, the pick a launch then
+    /// rejects with its reason: by context when the sizing prefers it, full GPU otherwise.
     pub(crate) fn resolve(
         requested: Option<&DeploymentMemoryMode>,
         available: AvailableModes,
-        sized: bool,
+        prefers_by_context: bool,
         values: &ParameterValues,
     ) -> Self {
         if let Some(mode) = requested.and_then(|mode| mode.mode.as_ref()) {
@@ -62,11 +63,13 @@ impl MemoryMode {
         if unsigned_parameter_value(values, TOTAL_CONTEXT_PARAMETER_ID).is_some() {
             return Self::ByContext;
         }
-        available.pick(sized, values).unwrap_or(if sized {
-            Self::ByContext
-        } else {
-            Self::FullGpu
-        })
+        available
+            .pick(prefers_by_context, values)
+            .unwrap_or(if prefers_by_context {
+                Self::ByContext
+            } else {
+                Self::FullGpu
+            })
     }
 
     /// The mode a resolved snapshot retains; resolution always sets one.
@@ -184,7 +187,10 @@ pub(crate) fn memory_modes(
     resolved: &ResolvedLocalModelValues,
 ) -> MemoryModes {
     let available = resolved.available_modes;
-    let sized = resolved.sizing_status != SizingStatus::NotSized;
+    let prefers_by_context = sizing_prefers_by_context(
+        &resolved.sizing_status,
+        resolved.selection.engine_release_pick.is_override(),
+    );
     let values = configuration
         .engine_parameter_values
         .clone()
@@ -194,7 +200,9 @@ pub(crate) fn memory_modes(
         TargetMemory::full_gpu_claim,
     );
     let mut modes = MemoryModes {
-        default_mode: available.pick(sized, &values).map(MemoryMode::to_proto),
+        default_mode: available
+            .pick(prefers_by_context, &values)
+            .map(MemoryMode::to_proto),
         ..MemoryModes::default()
     };
     if available.by_context {
@@ -216,6 +224,17 @@ pub(crate) fn memory_modes(
         Err(reason) => modes.set_full_gpu_unavailable_reason(reason.to_proto()),
     }
     modes
+}
+
+/// Whether a selection's sizing makes by context the mode a request naming none prefers: it is
+/// sized, unless the operator picked an engine release its sizing is only carried over to, where
+/// the engine sizing itself is the safer start.
+pub(crate) fn sizing_prefers_by_context(sizing_status: &SizingStatus, is_override: bool) -> bool {
+    match sizing_status {
+        SizingStatus::NotSized => false,
+        SizingStatus::Sized { .. } => true,
+        SizingStatus::CarriedOver { .. } => !is_override,
+    }
 }
 
 /// The memory modes a selection can launch in on its target.
@@ -252,12 +271,12 @@ impl AvailableModes {
         }
     }
 
-    /// The available mode a request naming none gets: by context when the selection is `sized`
-    /// or `values` supply a total context, else full GPU, else by context; none when neither is
-    /// available.
-    fn pick(self, sized: bool, values: &ParameterValues) -> Option<MemoryMode> {
-        let prefers_by_context =
-            sized || unsigned_parameter_value(values, TOTAL_CONTEXT_PARAMETER_ID).is_some();
+    /// The available mode a request naming none gets: by context when the selection's sizing
+    /// `prefers_by_context` or `values` supply a total context, else full GPU, else by context;
+    /// none when neither is available.
+    fn pick(self, prefers_by_context: bool, values: &ParameterValues) -> Option<MemoryMode> {
+        let prefers_by_context = prefers_by_context
+            || unsigned_parameter_value(values, TOTAL_CONTEXT_PARAMETER_ID).is_some();
         if prefers_by_context && self.by_context {
             Some(MemoryMode::ByContext)
         } else if self.full_gpu {
@@ -470,9 +489,10 @@ mod tests {
             by_context: false,
             full_gpu: false,
         };
-        let pick = |requested: Option<DeploymentMemoryMode>, available, sized, values| {
-            MemoryMode::resolve(requested.as_ref(), available, sized, values)
-        };
+        let pick =
+            |requested: Option<DeploymentMemoryMode>, available, prefers_by_context, values| {
+                MemoryMode::resolve(requested.as_ref(), available, prefers_by_context, values)
+            };
 
         assert_eq!(pick(None, both, true, &none), MemoryMode::ByContext);
         assert_eq!(pick(None, both, false, &total), MemoryMode::ByContext);

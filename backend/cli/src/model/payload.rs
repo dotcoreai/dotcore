@@ -110,6 +110,7 @@ impl ModelPayload {
             memory_mode: self.full_gpu.then_some(DeploymentMemoryMode {
                 mode: Some(deployment_memory_mode::Mode::FullGpu(FullGpuMemoryMode {})),
             }),
+            engine_release_id: String::new(),
         })
     }
 
@@ -293,6 +294,7 @@ mod tests {
                     }],
                 }],
                 memory_mode: None,
+                engine_release_id: String::new(),
             }
         );
         assert_eq!(

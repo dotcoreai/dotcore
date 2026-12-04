@@ -1646,6 +1646,7 @@ const DEVELOPMENT_ENGINE_CATALOG: &[(&str, &str)] = &[
         r#"engineReleaseId: "fixture-dev-engine"
 engineKind: "ENGINE_KIND_LLAMA_CPP"
 version: "1"
+releasedOn: "2026-11-01"
 parameterSchema:
   contextBehavior:
     shared:

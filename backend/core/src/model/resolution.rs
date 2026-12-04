@@ -6,8 +6,8 @@
 use dotcore_artifact::{ArtifactManager, LocalImageIdentityResolutionError};
 use dotcore_catalog::{
     ACCELERATOR_MEMORY_RESOURCE, Catalog, CatalogError, CatalogLocalModelDeclarations,
-    CatalogModelId, HOST_MEMORY_RESOURCE, ScalarResourceEstimate, SizingStatus,
-    SupportedHardwareClass,
+    CatalogModelId, EngineReleaseNotRunnable, EngineReleasePick, HOST_MEMORY_RESOURCE,
+    ScalarResourceEstimate, SizingStatus, SupportedHardwareClass,
     context_behavior::ContextBehaviorError,
     launch_rejection::{LaunchRejection, LaunchRejectionKind},
     options::resolve_model_option_values,
@@ -51,7 +51,10 @@ use crate::{
             CustomArgumentConflict, EngineContext, EngineIntegrationError,
             EngineIntegrationRegistry, engine_artifact_kinds,
         },
-        memory_mode::{AvailableModes, MemoryMode, ResolvedMemory, TargetMemory, resolve_memory},
+        memory_mode::{
+            AvailableModes, MemoryMode, ResolvedMemory, TargetMemory, resolve_memory,
+            sizing_prefers_by_context,
+        },
         resolved::ResolvedHardwareRequirementsValue,
         selection::{
             EngineArtifactSelectionError, MatchedEngineTarget, SelectedEngineArtifact,
@@ -165,6 +168,9 @@ impl ResolvedLocalModelValues {
             derived_engine_parameter_values: Some(self.derived_engine_parameter_values),
             launch_rejection: self.launch_rejection.as_ref().map(launch_rejection_message),
             sizing_status: Some(self.sizing_status.to_proto()),
+            // Only the resource estimate lists the releases the configuration can run.
+            engine_release_choices: Vec::new(),
+            resolved_engine_release_id: String::new(),
         }
     }
 }
@@ -202,6 +208,9 @@ pub(crate) struct LocalModelSelection {
     pub(crate) configuration: ModelEngineConfiguration,
     pub(crate) binding: ModelArtifactBinding,
     pub(crate) engine_release: EngineRelease,
+    /// The engine release pick the declarations were read with: the resolved release, or one the
+    /// operator picked in its place.
+    pub(crate) engine_release_pick: EngineReleasePick,
     pub(crate) engine_artifact: EngineArtifact,
     /// Concrete target facts the engine artifact matched; absent when no target is known.
     pub(crate) engine_target: Option<MatchedEngineTarget>,
@@ -258,6 +267,7 @@ pub(crate) fn resolve_local_launch_on_selected_target<'a>(
         model_id,
         profile_id,
         &configuration.model_artifact_binding_id,
+        &picked_engine_release(catalog, model_id, profile_id, configuration)?,
         selected_target,
     )?;
     // A target with the wrong device count fails on it before values are resolved, since a full
@@ -385,7 +395,7 @@ impl LocalLaunchResolution<'_> {
         let engine_parameter_schema = resolved.engine_parameter_schema;
         let option_values = resolved.option_values;
         let (_, profile_engine_parameter_defaults) = catalog
-            .local_defaults_for(model_id, profile_id)
+            .local_defaults_for(model_id, profile_id, &selection.engine_release_pick)
             .ok_or_else(|| ModelLaunchResolutionError::ProfileDefaultsUnavailable {
                 model_id: model_id.0.clone(),
                 profile_id: profile_id.to_owned(),
@@ -530,6 +540,7 @@ pub fn select_engine_artifact(
         model_id,
         profile_id,
         &configuration.model_artifact_binding_id,
+        &picked_engine_release(catalog, model_id, profile_id, configuration)?,
         &target,
     )?;
     match selection.engine_artifact.kind.as_ref() {
@@ -737,6 +748,7 @@ pub(crate) fn estimate_local_values_per_class(
         model_id,
         profile_id,
         &configuration.model_artifact_binding_id,
+        &picked_engine_release(catalog, model_id, profile_id, configuration)?,
     )?
     .into_iter()
     .map(|selection| evaluate_selected_values(catalog, profile_id, configuration, selection))
@@ -766,6 +778,7 @@ pub(crate) fn resolve_local_values_each_class(
         model_id,
         profile_id,
         &configuration.model_artifact_binding_id,
+        &picked_engine_release(catalog, model_id, profile_id, configuration)?,
     )?
     .into_iter()
     .map(|selection| HardwareClassResolution {
@@ -813,7 +826,14 @@ pub(crate) fn select_local_model_on_target(
 ) -> Result<LocalModelSelection, ModelLaunchResolutionError> {
     let selected_target = select_target_capabilities(target, target_inventory)
         .map_err(ModelLaunchResolutionError::TargetCapability)?;
-    select_local_model(catalog, model_id, profile_id, binding_id, &selected_target)
+    select_local_model(
+        catalog,
+        model_id,
+        profile_id,
+        binding_id,
+        &EngineReleasePick::default(),
+        &selected_target,
+    )
 }
 
 /// Evaluates values for resource estimates on target capabilities the caller already selected,
@@ -831,25 +851,28 @@ pub(crate) fn estimate_local_values_on_target(
         model_id,
         profile_id,
         &configuration.model_artifact_binding_id,
+        &picked_engine_release(catalog, model_id, profile_id, configuration)?,
         target,
     )?;
     evaluate_selected_values(catalog, profile_id, configuration, selection)
 }
 
-/// Completes a local configuration with the selected profile's catalog defaults before
-/// resolution. An empty binding ID takes the profile's default binding. Engine parameter values
-/// merge per parameter, for an absent or supplied set alike: a supplied value wins, then the
-/// profile default, then the engine default. The context values and parameters with no default
-/// stay out for resolution to derive, from the engine release's context behavior or from sizing.
+/// Completes a local configuration with the selected profile's catalog defaults on the engine
+/// release it runs before resolution. An empty binding ID takes the profile's default binding.
+/// Engine parameter values merge per parameter, for an absent or supplied set alike: a supplied
+/// value wins, then the profile default, then the engine default. The context values and
+/// parameters with no default stay out for resolution to derive, from the engine release's context
+/// behavior or from sizing.
 pub(crate) fn apply_profile_defaults(
     catalog: &Catalog,
     model_id: &CatalogModelId,
     profile_id: &str,
     configuration: &LocalModelDeploymentConfiguration,
 ) -> Result<LocalModelDeploymentConfiguration, ModelLaunchResolutionError> {
+    let picked = picked_engine_release(catalog, model_id, profile_id, configuration)?;
     let mut configuration = configuration.clone();
     let (default_binding_id, default_parameter_values) = catalog
-        .local_defaults_for(model_id, profile_id)
+        .local_defaults_for(model_id, profile_id, &picked)
         .ok_or_else(|| ModelLaunchResolutionError::ProfileDefaultsUnavailable {
             model_id: model_id.0.clone(),
             profile_id: profile_id.to_owned(),
@@ -878,6 +901,7 @@ pub(crate) fn resolve_local_values_for_target(
         model_id,
         profile_id,
         &configuration.model_artifact_binding_id,
+        &picked_engine_release(catalog, model_id, profile_id, configuration)?,
         target,
     )?;
     resolve_selected_values(catalog, profile_id, configuration, selection)
@@ -981,7 +1005,7 @@ pub(crate) fn evaluate_values(
     let memory_mode = MemoryMode::resolve(
         configuration.memory_mode.as_ref(),
         available,
-        sized,
+        sizing_prefers_by_context(&sizing_status, selection.engine_release_pick.is_override()),
         engine_parameter_values,
     );
     memory_mode
@@ -1105,20 +1129,22 @@ fn selection_sizing_status(catalog: &Catalog, selection: &LocalModelSelection) -
     )
 }
 
-/// Reads one local selection's catalog declarations and picks the profile configuration, its
-/// approved engine artifact and the most specific supported hardware class for the target.
+/// Reads one local selection's catalog declarations on the `picked` engine release and picks the
+/// profile configuration, its approved engine artifact and the most specific supported hardware
+/// class for the target.
 fn select_local_model(
     catalog: &Catalog,
     model_id: &CatalogModelId,
     profile_id: &str,
     binding_id: &str,
+    picked: &EngineReleasePick,
     target: &SelectedTargetCapabilities,
 ) -> Result<LocalModelSelection, ModelLaunchResolutionError> {
     let PickedConfiguration {
         declarations,
         engine_artifact,
         hardware_support,
-    } = pick_profile_configuration(catalog, model_id, profile_id, binding_id, target)?;
+    } = pick_profile_configuration(catalog, model_id, profile_id, binding_id, picked, target)?;
     let SelectedEngineArtifact {
         artifact: engine_artifact,
         target: engine_target,
@@ -1136,6 +1162,7 @@ fn select_local_model(
         configuration: declarations.configuration,
         binding: declarations.binding,
         engine_release,
+        engine_release_pick: picked.clone(),
         engine_artifact,
         engine_target: Some(engine_target),
         hardware_support,
@@ -1148,16 +1175,17 @@ fn select_local_model(
     })
 }
 
-/// Picks the configuration of a profile that one local selection runs on the target, and returns
-/// its catalog declarations.
+/// Picks the configuration of a profile that one local selection runs on the target on the
+/// `picked` engine release, and returns its catalog declarations.
 pub(crate) fn select_profile_configuration(
     catalog: &Catalog,
     model_id: &CatalogModelId,
     profile_id: &str,
     binding_id: &str,
+    picked: &EngineReleasePick,
     target: &SelectedTargetCapabilities,
 ) -> Result<CatalogLocalModelDeclarations, ModelLaunchResolutionError> {
-    pick_profile_configuration(catalog, model_id, profile_id, binding_id, target)
+    pick_profile_configuration(catalog, model_id, profile_id, binding_id, picked, target)
         .map(|picked| picked.declarations)
 }
 
@@ -1168,18 +1196,19 @@ struct PickedConfiguration {
     hardware_support: SupportedHardwareClass,
 }
 
-/// Picks the profile configuration for the target. The candidates are the profile's
-/// configurations holding the binding with an engine artifact for the target; the one owning the
-/// most specific matching hardware class wins.
+/// Picks the profile configuration for the target on the `picked` engine release. The candidates
+/// are the profile's configurations holding the binding with an engine artifact for the target;
+/// the one owning the most specific matching hardware class wins.
 fn pick_profile_configuration(
     catalog: &Catalog,
     model_id: &CatalogModelId,
     profile_id: &str,
     binding_id: &str,
+    picked: &EngineReleasePick,
     target: &SelectedTargetCapabilities,
 ) -> Result<PickedConfiguration, ModelLaunchResolutionError> {
     let variants = catalog
-        .local_model_declarations(model_id, profile_id, binding_id)
+        .local_model_declarations(model_id, profile_id, binding_id, picked)
         .map_err(ModelLaunchResolutionError::CatalogResolution)?;
     // Configurations without the binding are left out, and the failure names them.
     let without_binding = variants.first().map_or(0, |declarations| {
@@ -1252,17 +1281,18 @@ fn pick_profile_configuration(
     })
 }
 
-/// Reads one local selection's catalog declarations without a target: one selection per supported
-/// hardware class of each profile configuration holding the binding, in declaration order, each
-/// with its configuration's first approved engine artifact.
+/// Reads one local selection's catalog declarations on the `picked` engine release without a
+/// target: one selection per supported hardware class of each profile configuration holding the
+/// binding, in declaration order, each with its configuration's first approved engine artifact.
 fn select_local_model_per_class(
     catalog: &Catalog,
     model_id: &CatalogModelId,
     profile_id: &str,
     binding_id: &str,
+    picked: &EngineReleasePick,
 ) -> Result<Vec<LocalModelSelection>, ModelLaunchResolutionError> {
     let variants = catalog
-        .local_model_declarations(model_id, profile_id, binding_id)
+        .local_model_declarations(model_id, profile_id, binding_id, picked)
         .map_err(ModelLaunchResolutionError::CatalogResolution)?;
     let mut selections = Vec::new();
     for declarations in variants {
@@ -1289,6 +1319,7 @@ fn select_local_model_per_class(
                     configuration: declarations.configuration.clone(),
                     binding: declarations.binding.clone(),
                     engine_release: declarations.engine_release.clone(),
+                    engine_release_pick: picked.clone(),
                     engine_artifact: first.clone(),
                     engine_target: None,
                     hardware_support,
@@ -1314,6 +1345,19 @@ fn engine_context(
     )?;
     EngineContext::for_configuration(engine_release.engine_kind, model, configuration, schema)
         .map_err(ModelLaunchResolutionError::ContextBehavior)
+}
+
+/// The engine release a local configuration runs: the one it names when its profile can run it,
+/// else the one the profile resolves to.
+pub(crate) fn picked_engine_release(
+    catalog: &Catalog,
+    model_id: &CatalogModelId,
+    profile_id: &str,
+    configuration: &LocalModelDeploymentConfiguration,
+) -> Result<EngineReleasePick, ModelLaunchResolutionError> {
+    catalog
+        .pick_engine_release(model_id, profile_id, &configuration.engine_release_id)
+        .map_err(ModelLaunchResolutionError::EngineReleaseNotRunnable)
 }
 
 /// Captures one upstream template in an immutable controller-owned deployment snapshot.
@@ -1380,6 +1424,11 @@ pub enum ModelLaunchResolutionError {
 
     #[error("could not resolve catalog model: {0}")]
     CatalogResolution(#[source] CatalogError),
+
+    /// The configuration names an engine release its profile can't run; the operator picks one
+    /// of the releases the error lists.
+    #[error(transparent)]
+    EngineReleaseNotRunnable(EngineReleaseNotRunnable),
 
     #[error("local deployment configuration is invalid: {0}")]
     InvalidConfiguration(&'static str),
@@ -1638,6 +1687,7 @@ mod tests {
                 custom_argument_tokens: Vec::new(),
                 option_overrides: Vec::new(),
                 memory_mode: None,
+                engine_release_id: String::new(),
             },
             &target,
             &inventory,
@@ -1703,6 +1753,7 @@ mod tests {
                         custom_argument_tokens: Vec::new(),
                         option_overrides: Vec::new(),
                         memory_mode: None,
+                        engine_release_id: String::new(),
                     },
                     &target,
                     &inventory,
@@ -1745,6 +1796,7 @@ mod tests {
                     ],
                     option_overrides: Vec::new(),
                     memory_mode: None,
+                    engine_release_id: String::new(),
                 },
                 &target,
                 &inventory,
@@ -1873,6 +1925,7 @@ mod tests {
             custom_argument_tokens: vec!["--verbose".to_owned()],
             option_overrides: Vec::new(),
             memory_mode: None,
+            engine_release_id: String::new(),
         };
 
         let snapshot = resolve_local_launch(
@@ -2297,6 +2350,7 @@ mod tests {
                 custom_argument_tokens: vec!["--verbose".to_owned()],
                 option_overrides: Vec::new(),
                 memory_mode: None,
+                engine_release_id: String::new(),
             }
         );
         assert_eq!(
@@ -2922,6 +2976,7 @@ mod tests {
                     }],
                 }],
                 memory_mode: None,
+                engine_release_id: String::new(),
             },
             &target,
             &inventory,

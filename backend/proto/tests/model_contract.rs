@@ -272,6 +272,7 @@ fn generated_bindings_preserve_exact_ordered_custom_argument_tokens_in_preview_a
                     ],
                     option_overrides: Vec::new(),
                     memory_mode: None,
+                    engine_release_id: String::new(),
                 },
             ),
         }),
@@ -476,6 +477,7 @@ fn generated_bindings_preserve_minimal_generic_resource_estimates() {
         custom_argument_tokens: Vec::new(),
         option_overrides: Vec::new(),
         memory_mode: None,
+        engine_release_id: String::new(),
     };
     let request = EstimateLocalModelResourcesRequest {
         model_id: "gemma-4-e2b".to_owned(),
@@ -524,6 +526,8 @@ fn generated_bindings_preserve_minimal_generic_resource_estimates() {
                 established_on_engine_release_id: "vllm-0.11.0".to_owned(),
                 carried_over: false,
             }),
+            engine_release_choices: Vec::new(),
+            resolved_engine_release_id: String::new(),
         }],
         placement_preview: Some(PlacementPreview {
             pools: vec![
@@ -963,6 +967,7 @@ fn multi_platform_engine_contract_uses_explicit_sets_and_rejects_removed_scalar_
         r#"engineReleaseId: fixture-engine
 engineKind: ENGINE_KIND_LLAMA_CPP
 version: fixture
+releasedOn: 2026-11-01
 artifacts:
   - artifactId: cuda13
     oci:
@@ -1131,6 +1136,7 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("engine_release_id", 1),
             ("engine_kind", 2),
             ("version", 3),
+            ("released_on", 7),
             ("artifacts", 4),
             ("parameter_schema", 5),
             ("storage_bindings", 6),
@@ -1498,6 +1504,7 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("custom_argument_tokens", 3),
             ("option_overrides", 4),
             ("memory_mode", 5),
+            ("engine_release_id", 6),
         ]
     );
     assert_eq!(
@@ -1744,6 +1751,21 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ),
             ("launch_rejection", 4, ".dotcore.model.v1.LaunchRejection"),
             ("sizing_status", 5, ".dotcore.model.v1.SizingStatus"),
+            (
+                "engine_release_choices",
+                6,
+                ".dotcore.model.v1.EngineReleaseChoice"
+            ),
+            ("resolved_engine_release_id", 7, "TYPE_STRING"),
+        ]
+    );
+    assert_eq!(
+        field_layout(service, "EngineReleaseChoice"),
+        [
+            ("engine_release_id", 1, "TYPE_STRING"),
+            ("engine_version", 2, "TYPE_STRING"),
+            ("released_on", 3, "TYPE_STRING"),
+            ("sizing_status", 4, ".dotcore.model.v1.SizingStatus"),
         ]
     );
     assert_eq!(
@@ -1894,6 +1916,7 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
                 ".dotcore.model.v1.SizingScenarioUnsupportedReason"
             ),
             ("unsupported_hardware_class_ids", 6, "TYPE_STRING"),
+            ("engine_release_id", 9, "TYPE_STRING"),
         ]
     );
     assert_eq!(

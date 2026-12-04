@@ -13,7 +13,7 @@
 
 use dotcore_catalog::{
     ACCELERATOR_MEMORY_RESOURCE, Catalog, CatalogLocalModelDeclarations, CatalogModelId,
-    HOST_MEMORY_RESOURCE, SizingStatus,
+    EngineReleasePick, HOST_MEMORY_RESOURCE, SizingStatus,
     context_behavior::round_fit,
     shared_parameters::{
         CONTEXT_PER_REQUEST_PARAMETER_ID, PARALLEL_REQUESTS_PARAMETER_ID,
@@ -52,7 +52,7 @@ use crate::{
         memory_mode::MemoryMode,
         resolution::{
             HardwareClassResolution, ModelLaunchResolutionError, ResolvedLocalModelValues,
-            apply_profile_defaults, resolve_local_values_each_class,
+            apply_profile_defaults, picked_engine_release, resolve_local_values_each_class,
             resolve_local_values_for_target, select_profile_configuration,
         },
     },
@@ -238,6 +238,10 @@ pub(crate) fn size_profile(
     let mut sizing = ModelProfileSizing {
         model_id: model.model_id.clone(),
         profile_id: profile.profile_id.clone(),
+        engine_release_id: catalog
+            .profile_engine_release_id(&CatalogModelId(model.model_id.clone()), &profile.profile_id)
+            .unwrap_or_default()
+            .to_owned(),
         ..Default::default()
     };
     let unsized_profile = |sizing| ProfileSizing {
@@ -643,24 +647,29 @@ pub(crate) fn configuration_largest_contexts(
     selected_target: &SelectedTargetCapabilities,
     minimums: Option<&HardwareRequirements>,
 ) -> LargestContexts {
-    let Some(declarations) = select_profile_configuration(
-        catalog,
-        model_id,
-        profile_id,
-        &configuration.model_artifact_binding_id,
-        selected_target,
-    )
-    .map_err(anyhow::Error::new)
-    .and_then(SizingDeclarations::new)
-    .map_err(|error| {
-        debug!(
-            model_id = %model_id.0,
-            profile_id,
-            error = %format!("{error:#}"),
-            "configuration declarations don't resolve for the context's largest fit"
-        );
-    })
-    .ok() else {
+    let Some(declarations) = picked_engine_release(catalog, model_id, profile_id, configuration)
+        .and_then(|picked| {
+            select_profile_configuration(
+                catalog,
+                model_id,
+                profile_id,
+                &configuration.model_artifact_binding_id,
+                &picked,
+                selected_target,
+            )
+        })
+        .map_err(anyhow::Error::new)
+        .and_then(SizingDeclarations::new)
+        .map_err(|error| {
+            debug!(
+                model_id = %model_id.0,
+                profile_id,
+                error = %format!("{error:#}"),
+                "configuration declarations don't resolve for the context's largest fit"
+            );
+        })
+        .ok()
+    else {
         return LargestContexts::default();
     };
     largest_contexts(
@@ -1117,6 +1126,7 @@ fn profile_defaults(
             &model_id,
             &profile.profile_id,
             &defaults.model_artifact_binding_id,
+            &EngineReleasePick::default(),
         )
         .map_err(anyhow::Error::new)
         .and_then(|variants| variants.into_iter().map(SizingDeclarations::new).collect())

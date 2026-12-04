@@ -153,6 +153,7 @@ pub fn local_model_configuration(
         custom_argument_tokens: Vec::new(),
         option_overrides: Vec::new(),
         memory_mode: None,
+        engine_release_id: String::new(),
     }
 }
 
@@ -3173,6 +3174,7 @@ pub const DARWIN_NIX_ENGINE_CATALOG: &[(&str, &str)] = &[
         r#"engineReleaseId: "fixture-nix-engine"
 engineKind: "ENGINE_KIND_LLAMA_CPP"
 version: "1"
+releasedOn: "2026-11-01"
 parameterSchema:
   contextBehavior:
     shared:

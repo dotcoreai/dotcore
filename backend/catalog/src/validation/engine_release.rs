@@ -41,6 +41,12 @@ pub fn validate_engine_release_with_policy(
     if engine.version.is_empty() {
         errors.push(anyhow::anyhow!("engine release version must not be empty"));
     }
+    if !valid_release_date(&engine.released_on) {
+        errors.push(anyhow::anyhow!(
+            "engine release date {:?} must be a calendar date as YYYY-MM-DD",
+            engine.released_on
+        ));
+    }
     if engine.artifacts.is_empty() {
         errors.push(anyhow::anyhow!(
             "engine release must contain at least one artifact"
@@ -58,6 +64,19 @@ pub fn validate_engine_release_with_policy(
     validate_parameter_schema(engine.parameter_schema.as_ref(), &mut errors);
     validate_engine_storage(engine, &mut errors);
     errors
+}
+
+/// Whether a release date is a real calendar date written as YYYY-MM-DD, the one form clients
+/// show and order by.
+fn valid_release_date(value: &str) -> bool {
+    let Ok(format) = time::format_description::parse_borrowed::<2>("[year]-[month]-[day]") else {
+        return false;
+    };
+    // Formatting the parsed date back refuses forms the parser also accepts, such as a signed year.
+    time::Date::parse(value, &format)
+        .ok()
+        .and_then(|date| date.format(&format).ok())
+        .is_some_and(|formatted| formatted == value)
 }
 
 /// Returns the first two artifacts whose selectors can match the same target. Artifact selection
@@ -426,6 +445,38 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn a_release_requires_its_date_as_a_calendar_date() {
+        let errors = |released_on: &str| {
+            let engine = EngineRelease {
+                engine_release_id: "fixture".to_owned(),
+                released_on: released_on.to_owned(),
+                ..Default::default()
+            };
+            validate_engine_release_with_policy(&engine, OciArtifactPolicy::default())
+                .iter()
+                .map(|error| format!("{error:#}"))
+                .filter(|error| error.starts_with("engine release date"))
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(errors("2026-11-26"), Vec::<String>::new());
+        for invalid in [
+            "",
+            "2026-02-30",
+            "2026-1-5",
+            "+2026-11-26",
+            "2026-11-26T00:00:00Z",
+        ] {
+            assert_eq!(
+                errors(invalid),
+                [format!(
+                    "engine release date {invalid:?} must be a calendar date as YYYY-MM-DD"
+                )]
+            );
+        }
+    }
 
     #[test]
     fn release_artifacts_overlap_when_any_selectors_can_match_one_target() {

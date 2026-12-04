@@ -960,6 +960,7 @@ fn configuration_at(
         custom_argument_tokens: Vec::new(),
         option_overrides: Vec::new(),
         memory_mode: None,
+        engine_release_id: String::new(),
     })
 }
 
@@ -1117,6 +1118,7 @@ fn unsupported_platform_reason(
             &CatalogModelId(model_id.to_owned()),
             profile_id,
             &binding_id,
+            &dotcore_catalog::EngineReleasePick::default(),
         )
         .with_context(|| format!("read catalog declarations of {model_id}/{profile_id}"))?;
     let artifacts = variants

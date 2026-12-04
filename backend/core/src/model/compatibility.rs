@@ -12,7 +12,7 @@
 
 use std::{collections::BTreeMap, time::SystemTime};
 
-use dotcore_catalog::{Catalog, CatalogModelId};
+use dotcore_catalog::{Catalog, CatalogModelId, EngineReleasePick};
 use dotcore_domain::MemoryArchitecture;
 use dotcore_domain::WorkloadArtifactKind;
 use dotcore_proto::dotcore::{
@@ -502,6 +502,7 @@ fn picked_configuration_id(
         model_id,
         &profile.profile_id,
         &profile.default_model_artifact_binding_id,
+        &EngineReleasePick::default(),
         selected,
     )
     .map(|declarations| declarations.configuration.configuration_id)
@@ -646,6 +647,7 @@ fn supported_selectors(
         model_id,
         &profile.profile_id,
         &profile.default_model_artifact_binding_id,
+        &EngineReleasePick::default(),
     ) else {
         return Vec::new();
     };
@@ -1846,9 +1848,12 @@ mod tests {
                 ])),
                 launch_rejection: None,
                 sizing_status: crate::test_support::not_sized(),
+                engine_release_choices: Vec::new(),
+                resolved_engine_release_id: String::new(),
             }],
             unsupported_reason: SizingScenarioUnsupportedReason::Unspecified as i32,
             unsupported_hardware_class_ids: Vec::new(),
+            engine_release_id: "fixture-engine".to_owned(),
         }
     }
 

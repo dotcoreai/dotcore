@@ -85,7 +85,7 @@ pub(super) enum Settled {
     Shown,
 
     /// The server must answer this request first.
-    Wanted(EstimateLocalModelResourcesRequest),
+    Wanted(Box<EstimateLocalModelResourcesRequest>),
 }
 
 /// One estimate and the request it answered.
@@ -198,7 +198,7 @@ impl Draft {
     pub(super) fn settle(&mut self) -> anyhow::Result<Settled> {
         let request = self.request()?;
         let Some((_, answer)) = self.kept(&request) else {
-            return Ok(Settled::Wanted(request));
+            return Ok(Settled::Wanted(Box::new(request)));
         };
         let capped = if self.total_follows {
             capped_total(answer)
@@ -215,7 +215,7 @@ impl Draft {
                 self.estimate = Some(estimate);
                 Ok(Settled::Shown)
             }
-            None => Ok(Settled::Wanted(shown)),
+            None => Ok(Settled::Wanted(Box::new(shown))),
         }
     }
 

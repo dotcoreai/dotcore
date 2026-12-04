@@ -123,6 +123,7 @@ pub fn sizing_not_linear_in_total_context(catalog: &Catalog) -> Vec<String> {
                             .local_defaults_for(
                                 &CatalogModelId(key.model_id.clone()),
                                 &profile.profile_id,
+                                &crate::EngineReleasePick::default(),
                             )
                             .ok_or_else(|| anyhow::anyhow!("profile defaults don't resolve"))?;
                         let mut values = defaults;
@@ -284,6 +285,7 @@ pub fn memory_estimates_decreasing(catalog: &Catalog) -> Vec<String> {
                     let Some((_, defaults)) = catalog.local_defaults_for(
                         &CatalogModelId(key.model_id.clone()),
                         &profile.profile_id,
+                        &crate::EngineReleasePick::default(),
                     ) else {
                         problems.push(format!("{label} profile defaults don't resolve"));
                         continue;
@@ -539,6 +541,7 @@ fn write_sizing_engine_with(root: &std::path::Path, parameter_schema: &str) {
             r#"engineReleaseId: "fixture-engine"
 engineKind: "ENGINE_KIND_LLAMA_CPP"
 version: "fixture"
+releasedOn: "2026-11-01"
 parameterSchema:
 {parameter_schema}artifacts:
   - artifactId: "linux-amd64"

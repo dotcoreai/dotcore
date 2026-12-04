@@ -1,6 +1,7 @@
 engineReleaseId: "fixture-engine-candidate"
 engineKind: "ENGINE_KIND_LLAMA_CPP"
 version: "2"
+releasedOn: "2026-11-20"
 parameterSchema:
   contextBehavior:
     shared:

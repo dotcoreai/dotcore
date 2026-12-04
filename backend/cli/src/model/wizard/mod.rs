@@ -306,6 +306,7 @@ impl Wizard<'_> {
     /// following total takes a second estimate.
     async fn estimate(&mut self) -> anyhow::Result<()> {
         while let Settled::Wanted(request) = self.draft.settle()? {
+            let request = *request;
             let response = self
                 .site
                 .estimate(request.clone())
