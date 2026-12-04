@@ -1643,8 +1643,10 @@ mod tests {
     }
 
     #[test]
-    fn a_full_gpu_profile_on_unified_memory_of_unknown_free_memory_reads_unknown() {
-        // The fixture class declares no sizing, so its profile runs in full GPU.
+    fn a_not_sized_profile_on_unified_memory_of_unknown_free_memory_runs_by_context() {
+        // The fixture class declares no sizing, so full GPU would be its pick, but it has no claim
+        // to offer without a free memory reading; by context, which its engine runs without
+        // sizing, is the mode a launch naming none gets.
         let catalog = catalog(|model| model);
         let now = SystemTime::now();
         let target = docker_target("unified", "node-a", ExecutionPlatform::linux_amd64(), 1);
@@ -1675,12 +1677,7 @@ mod tests {
                 .iter()
                 .map(|entry| (entry.status, entry.reason.clone()))
                 .collect::<Vec<_>>(),
-            [(
-                ModelCompatibilityStatus::Unknown as i32,
-                Some(reason(
-                    ModelCompatibilityReasonCode::AcceleratorMemoryUnknown
-                ))
-            )]
+            [(ModelCompatibilityStatus::Runs as i32, None)]
         );
     }
 

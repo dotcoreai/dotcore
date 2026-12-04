@@ -777,8 +777,7 @@ pub(crate) fn estimate_on_execution_target(
         estimates_apply,
         observed_at,
     );
-    let memory_modes =
-        crate::model::memory_mode::memory_modes(catalog, profile_id, completed, &resolved);
+    let memory_modes = crate::model::memory_mode::memory_modes(completed, &resolved);
     let (memory_parameter_fits, largest) = if estimates_apply {
         let fits = crate::model::memory_parameter_fit::memory_parameter_fits(
             catalog, profile_id, supplied, completed, &resolved, &selected,
@@ -3856,7 +3855,7 @@ mod tests {
                 );
 
                 // With all its memory in use, the target has no memory to give the engine, so full
-                // GPU isn't offered; the default is unchanged.
+                // GPU isn't offered, and a request naming no mode gets by context, sized or not.
                 let full = fixture_target_with_free(
                     memory_architecture,
                     &if sized {
@@ -3866,16 +3865,19 @@ mod tests {
                     },
                     false,
                 );
+                let unnamed = full.estimate(&configuration(None, &defaults));
                 assert_eq!(
-                    full.estimate(&configuration(by_context(), &defaults))
-                        .memory_modes,
+                    unnamed.memory_modes,
                     Some(MemoryModes {
-                        default_mode: Some(DeploymentMemoryMode {
-                            mode: if sized { by_context() } else { full_gpu() },
-                        }),
+                        default_mode: Some(DeploymentMemoryMode { mode: by_context() }),
                         by_context: Some(ByContextMemoryModeOffer {}),
                         full_gpu: None,
                     }),
+                    "{label}, full"
+                );
+                assert_eq!(
+                    unnamed,
+                    full.estimate(&configuration(by_context(), &defaults)),
                     "{label}, full"
                 );
             }

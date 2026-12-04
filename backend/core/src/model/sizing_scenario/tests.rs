@@ -1105,6 +1105,23 @@ fn a_not_sized_engine_that_needs_sizing_offers_only_full_gpu_and_lists_its_class
             }),
             "{memory_architecture:?}"
         );
+
+        // With all its memory in use, the target offers neither mode, so no mode is the default.
+        let full = observed_with_free(&target, memory_architecture, Some(pool), Some(0), now, now);
+        let response = crate::testing::estimate_on_target(
+            &catalog,
+            VLLM_UNSIZED_MODEL,
+            "text",
+            &LocalModelDeploymentConfiguration::default(),
+            &target,
+            &full,
+        )
+        .expect("estimate on the full target");
+        assert_eq!(
+            response.memory_modes,
+            Some(MemoryModes::default()),
+            "{memory_architecture:?}, full"
+        );
     }
 
     // A scenario sizes by context, which the engine can't do without sizing, so each class is

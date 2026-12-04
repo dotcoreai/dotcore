@@ -52,7 +52,7 @@ use crate::{
             CustomArgumentConflict, EngineContext, EngineIntegrationError,
             EngineIntegrationRegistry, engine_artifact_kinds,
         },
-        memory_mode::{MemoryMode, ResolvedMemory, TargetMemory, resolve_memory},
+        memory_mode::{AvailableModes, MemoryMode, ResolvedMemory, TargetMemory, resolve_memory},
         resolved::ResolvedHardwareRequirementsValue,
         selection::{
             EngineArtifactSelectionError, MatchedEngineTarget, SelectedEngineArtifact,
@@ -970,6 +970,7 @@ pub(crate) fn evaluate_values(
     let sized = sizing_status != SizingStatus::NotSized;
     let memory_mode = MemoryMode::resolve(
         configuration.memory_mode.as_ref(),
+        AvailableModes::of(selection, &schema, sized, engine_parameter_values),
         sized,
         engine_parameter_values,
     );

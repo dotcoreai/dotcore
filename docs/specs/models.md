@@ -119,8 +119,9 @@ keeps the result as the deployment's snapshot.
     and the engine gets exact context settings. Sizing, when declared, supplies the estimate.
   - **Full GPU**: you set parallel requests, and optionally context per request. The engine sizes
     itself against the memory it is given, and the total context is its answer.
-- A request that names no mode gets by context where the binding is sized or the request sets a
-  total context, and full GPU otherwise. The mode is always kept in the snapshot.
+- A request that names no mode gets a mode the target offers: by context where the binding is
+  sized or the request sets a total context, else full GPU, else by context. The mode is always
+  kept in the snapshot.
 - Full GPU never keeps a total context, applies no default to an empty context per request, runs no
   sizing derivation, and rejects a value for a parameter the engine sizes itself. An empty context
   per request stays empty: the engine decides.
