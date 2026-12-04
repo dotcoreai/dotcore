@@ -99,7 +99,7 @@ message LocalModelDeploymentConfiguration {
   // Sparse option values overlaid on the selected profile defaults.
   repeated dotcore.catalog.v1.ModelOptionValues option_overrides = 4;
 
-  // How the deployment's memory is sized; unset picks among the modes the target offers: by context when sized or given a total context, else full GPU, else by context.
+  // How the deployment's memory is sized; unset asks for by context when given a total context, else picks among the modes the target offers: by context when sized, else full GPU, else by context.
   DeploymentMemoryMode memory_mode = 5;
 }
 
@@ -220,8 +220,14 @@ message MemoryModes {
   // Present when the configuration can launch by context on the target.
   ByContextMemoryModeOffer by_context = 2;
 
+  // Why the configuration can't launch by context on the target; unspecified when it can.
+  MemoryModeUnavailableReason by_context_unavailable_reason = 4;
+
   // Present when the configuration can launch in full GPU on the target.
   FullGpuMemoryModeOffer full_gpu = 3;
+
+  // Why the configuration can't launch in full GPU on the target; unspecified when it can.
+  MemoryModeUnavailableReason full_gpu_unavailable_reason = 5;
 }
 
 // By context as one configuration offers it on one target.
@@ -231,6 +237,24 @@ message ByContextMemoryModeOffer {}
 message FullGpuMemoryModeOffer {
   // Memory a deployment would claim now: all the target's pools can give it, less the headroom.
   uint64 whole_pool_claim_bytes = 1;
+
+  // Engine parameters the engine sizes itself in full GPU, the total context among them, so a full GPU request sets none of them.
+  repeated string engine_decided_parameter_ids = 2;
+}
+
+// Why a configuration doesn't offer a memory mode on a target.
+enum MemoryModeUnavailableReason {
+  // No reason was supplied.
+  MEMORY_MODE_UNAVAILABLE_REASON_UNSPECIFIED = 0;
+
+  // By context: the binding isn't sized on the target's hardware class, and the engine needs a value only sizing gives.
+  MEMORY_MODE_UNAVAILABLE_REASON_NEEDS_SIZING = 1;
+
+  // Full GPU: what runs on the target holds all its free memory, so there is nothing to claim.
+  MEMORY_MODE_UNAVAILABLE_REASON_NO_FREE_MEMORY = 2;
+
+  // Full GPU: the target's free memory is unknown, so the claim is too.
+  MEMORY_MODE_UNAVAILABLE_REASON_FREE_MEMORY_UNKNOWN = 3;
 }
 
 // Carries the estimates and derived engine parameter values of one configuration on one hardware class.
@@ -493,9 +517,6 @@ message ModelProfileCompatibility {
   // Hardware class the target's facts select for the profile; empty unless the profile runs.
   string hardware_class_id = 7;
 
-  // How well the catalog sizes the profile's default binding on that hardware class for the engine release it runs; absent unless the profile runs.
-  SizingStatus sizing_status = 18;
-
   // Configuration of the profile picked for the target, even when it then can't run; empty when none matches.
   string configuration_id = 16;
 
@@ -539,10 +560,10 @@ message ModelProfileSizing {
   // Profile and engine parameter defaults with the scenario's values and the derived context values, without sizing-derived values; absent when unsupported.
   dotcore.catalog.v1.ParameterValues engine_parameter_values = 3;
 
-  // Total context in tokens the engine release's context behavior derives from those values' context per request and parallel requests, not capped by memory; absent when unsupported or the release has no total context.
+  // By-context answer for the scenario, whatever modes a target later offers: the total context in tokens the engine release's context behavior derives from those values' context per request and parallel requests, not capped by memory; absent when unsupported or the release has no total context.
   optional uint64 derived_total_context_tokens = 7;
 
-  // Upper bound of the total context with those values' other context values, from the model and engine alone, and what sets it; absent when unsupported or nothing bounds it.
+  // By-context answer for the scenario, whatever modes a target later offers: the upper bound of the total context with those values' other context values, from the model and engine alone, and what sets it; absent when unsupported or nothing bounds it.
   ContextBound total_context_bound = 8;
 
   // Estimates per supported hardware class in declaration order, omitting unsupported classes and

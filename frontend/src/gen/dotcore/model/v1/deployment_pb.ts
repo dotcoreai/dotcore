@@ -757,7 +757,7 @@ export type ResolvedSizing = Message<"dotcore.model.v1.ResolvedSizing"> & {
   wholePoolClaim: boolean;
 
   /**
-   * How well the catalog sizes the configuration's binding on its hardware class for the engine release it runs, at creation.
+   * How well the catalog sizes the configuration's binding on its hardware class for the engine release it runs, at creation; profile compatibility reads it to judge a not-sized profile's fit by its memory minimums alone.
    *
    * @generated from field: dotcore.model.v1.SizingStatus status = 7;
    */

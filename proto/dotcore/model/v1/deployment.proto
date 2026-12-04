@@ -284,7 +284,7 @@ message ResolvedSizing {
   // Whether the accelerator estimate is the whole-pool claim rather than an estimate from sizing.
   bool whole_pool_claim = 6;
 
-  // How well the catalog sizes the configuration's binding on its hardware class for the engine release it runs, at creation.
+  // How well the catalog sizes the configuration's binding on its hardware class for the engine release it runs, at creation; profile compatibility reads it to judge a not-sized profile's fit by its memory minimums alone.
   SizingStatus status = 7;
 }
 
