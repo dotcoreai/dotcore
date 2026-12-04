@@ -207,6 +207,30 @@ message EstimateLocalModelResourcesResponse {
 
   // Present when the configuration's total context is below its derived total, with what the engine then does.
   ContextOvercommit overcommit = 9;
+
+  // The memory modes the configuration offers on the placement's target and the one the server picks; absent without a placement.
+  MemoryModes memory_modes = 10;
+}
+
+// The memory modes one configuration offers on one target, and the mode a request naming none gets.
+message MemoryModes {
+  // Mode the server picks for a request that names none.
+  DeploymentMemoryMode default_mode = 1;
+
+  // Present when the configuration can launch by context on the target.
+  ByContextMemoryModeOffer by_context = 2;
+
+  // Present when the configuration can launch in full GPU on the target.
+  FullGpuMemoryModeOffer full_gpu = 3;
+}
+
+// By context as one configuration offers it on one target.
+message ByContextMemoryModeOffer {}
+
+// Full GPU as one configuration offers it on one target.
+message FullGpuMemoryModeOffer {
+  // Memory a deployment would claim now: all the target's pools can give it, less the headroom.
+  uint64 whole_pool_claim_bytes = 1;
 }
 
 // Carries the estimates and derived engine parameter values of one configuration on one hardware class.
@@ -222,6 +246,9 @@ message HardwareClassResourceEstimate {
 
   // Why a launch would reject these values; absent when it wouldn't.
   LaunchRejection launch_rejection = 4;
+
+  // How well the catalog sizes the configuration's binding on this class for the engine release it runs.
+  SizingStatus sizing_status = 5;
 }
 
 // Why a launch rejects a configuration's engine parameter values, as data every client words in
@@ -309,28 +336,6 @@ enum ContextBoundReason {
 
   // The largest fit in the target's free memory less the headroom.
   CONTEXT_BOUND_REASON_LARGEST_FIT = 5;
-}
-
-// Context values whose total context is below their derived total, so not every parallel request
-// can hold its full context per request at once. Advisory: it never blocks a launch.
-message ContextOvercommit {
-  // What the engine does when its active requests fill the pool, at the resolved host cache value.
-  ContextOvercommitConsequence consequence = 1;
-}
-
-// What an overcommitted deployment's engine does when its active requests fill the context pool.
-enum ContextOvercommitConsequence {
-  // No consequence was supplied.
-  CONTEXT_OVERCOMMIT_CONSEQUENCE_UNSPECIFIED = 0;
-
-  // Every active request fails.
-  CONTEXT_OVERCOMMIT_CONSEQUENCE_ACTIVE_REQUESTS_FAIL = 1;
-
-  // Requests are stopped and later processed again from their prompt, which slows them.
-  CONTEXT_OVERCOMMIT_CONSEQUENCE_REQUESTS_RECOMPUTED = 2;
-
-  // Requests move to host memory and resume from it.
-  CONTEXT_OVERCOMMIT_CONSEQUENCE_REQUESTS_SWAP_TO_HOST = 3;
 }
 
 // Narrows the profile compatibility read to one catalog model, one configured execution target, or both.
@@ -488,6 +493,9 @@ message ModelProfileCompatibility {
   // Hardware class the target's facts select for the profile; empty unless the profile runs.
   string hardware_class_id = 7;
 
+  // How well the catalog sizes the profile's default binding on that hardware class for the engine release it runs; absent unless the profile runs.
+  SizingStatus sizing_status = 18;
+
   // Configuration of the profile picked for the target, even when it then can't run; empty when none matches.
   string configuration_id = 16;
 
@@ -531,7 +539,8 @@ message ModelProfileSizing {
   // Profile and engine parameter defaults with the scenario's values and the derived context values, without sizing-derived values; absent when unsupported.
   dotcore.catalog.v1.ParameterValues engine_parameter_values = 3;
 
-  // Estimates per supported hardware class in declaration order, omitting unsupported classes and classes whose sizing fails.
+  // Estimates per supported hardware class in declaration order, omitting unsupported classes and
+  // sized classes whose sizing fails; a class without sizing is listed with its sizing status only.
   repeated HardwareClassResourceEstimate hardware_class_estimates = 4;
 
   // Why the profile can't serve the scenario on any supported hardware class; unspecified when it can.
