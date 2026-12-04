@@ -122,14 +122,13 @@ impl MemoryMode {
         Ok(())
     }
 
-    /// Rejects a by-context launch of a selection that isn't `sized` on an engine whose launch
-    /// needs sizing by context (`by_context_needs_sizing`).
-    pub(crate) fn check_sized(
+    /// Rejects a by-context launch where the `available` modes don't hold by context: the
+    /// selection isn't sized, and only sizing could give a value its engine needs.
+    pub(crate) fn check_available(
         self,
-        sized: bool,
-        by_context_needs_sizing: bool,
+        available: AvailableModes,
     ) -> Result<(), ModelLaunchResolutionError> {
-        if self == Self::ByContext && !sized && by_context_needs_sizing {
+        if self == Self::ByContext && !available.by_context {
             return Err(ModelLaunchResolutionError::ByContextNeedsSizing);
         }
         Ok(())
@@ -517,17 +516,19 @@ mod tests {
     }
 
     #[test]
-    fn by_context_without_sizing_is_refused_only_on_an_engine_that_needs_sizing() {
-        let refused = |mode: MemoryMode, sized, needs_sizing| {
+    fn by_context_is_refused_only_where_it_isnt_available() {
+        let refused = |mode: MemoryMode, by_context| {
             matches!(
-                mode.check_sized(sized, needs_sizing),
+                mode.check_available(AvailableModes {
+                    by_context,
+                    full_gpu: true,
+                }),
                 Err(ModelLaunchResolutionError::ByContextNeedsSizing)
             )
         };
 
-        assert!(refused(MemoryMode::ByContext, false, true));
-        assert!(!refused(MemoryMode::ByContext, true, true));
-        assert!(!refused(MemoryMode::FullGpu, false, true));
-        assert!(!refused(MemoryMode::ByContext, false, false));
+        assert!(refused(MemoryMode::ByContext, false));
+        assert!(!refused(MemoryMode::ByContext, true));
+        assert!(!refused(MemoryMode::FullGpu, false));
     }
 }

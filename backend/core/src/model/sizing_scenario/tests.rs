@@ -1062,10 +1062,10 @@ fn not_sized_profiles_fit_by_their_device_minimum_and_profiles_that_cant_run_hav
 }
 
 #[test]
-fn a_not_sized_engine_that_needs_sizing_offers_only_full_gpu_and_lists_its_classes() {
+fn only_full_gpu_is_offered_where_a_not_sized_engine_sizes_a_parameter_itself() {
     use dotcore_proto::dotcore::model::v1::{
-        DeploymentMemoryMode, FullGpuMemoryMode, FullGpuMemoryModeOffer, MemoryModes,
-        deployment_memory_mode::Mode,
+        ByContextMemoryMode, ByContextMemoryModeOffer, DeploymentMemoryMode, FullGpuMemoryMode,
+        FullGpuMemoryModeOffer, MemoryModes, deployment_memory_mode::Mode,
     };
 
     let catalog = scenario_catalog();
@@ -1105,6 +1105,27 @@ fn a_not_sized_engine_that_needs_sizing_offers_only_full_gpu_and_lists_its_class
             }),
             "{memory_architecture:?}"
         );
+        // Asked for by name, by context is refused for lacking sizing.
+        let refusal = crate::testing::estimate_on_target(
+            &catalog,
+            VLLM_UNSIZED_MODEL,
+            "text",
+            &LocalModelDeploymentConfiguration {
+                memory_mode: Some(DeploymentMemoryMode {
+                    mode: Some(Mode::ByContext(ByContextMemoryMode {})),
+                }),
+                ..Default::default()
+            },
+            &target,
+            &inventory,
+        );
+        assert!(
+            refusal
+                .as_ref()
+                .is_err_and(crate::testing::by_context_needs_sizing),
+            "{memory_architecture:?}: {:?}",
+            refusal.err()
+        );
 
         // With all its memory in use, the target offers neither mode, so no mode is the default.
         let full = observed_with_free(&target, memory_architecture, Some(pool), Some(0), now, now);
@@ -1123,6 +1144,46 @@ fn a_not_sized_engine_that_needs_sizing_offers_only_full_gpu_and_lists_its_class
             "{memory_architecture:?}, full"
         );
     }
+
+    // Sized, vLLM gets its cache size from sizing, and llama.cpp sizes nothing itself, so both
+    // offer by context; only the sized one picks it.
+    let target = target("dedicated", "node-a");
+    let inventory = observed(&target, MemoryArchitecture::Dedicated, Some(32 * GIB), now);
+    let full_gpu = Some(FullGpuMemoryModeOffer {
+        whole_pool_claim_bytes: 32 * GIB - 32 * GIB / 100,
+    });
+    let modes = |model_id: &str, profile_id: &str| {
+        crate::testing::estimate_on_target(
+            &catalog,
+            model_id,
+            profile_id,
+            &LocalModelDeploymentConfiguration::default(),
+            &target,
+            &inventory,
+        )
+        .expect("estimate on the target")
+        .memory_modes
+    };
+    assert_eq!(
+        modes(VLLM_MODEL, "text"),
+        Some(MemoryModes {
+            default_mode: Some(DeploymentMemoryMode {
+                mode: Some(Mode::ByContext(ByContextMemoryMode {})),
+            }),
+            by_context: Some(ByContextMemoryModeOffer {}),
+            full_gpu,
+        })
+    );
+    assert_eq!(
+        modes(UNSIZED_MODEL, "chat"),
+        Some(MemoryModes {
+            default_mode: Some(DeploymentMemoryMode {
+                mode: Some(Mode::FullGpu(FullGpuMemoryMode {})),
+            }),
+            by_context: Some(ByContextMemoryModeOffer {}),
+            full_gpu,
+        })
+    );
 
     // A scenario sizes by context, which the engine can't do without sizing, so each class is
     // listed with its status only.

@@ -968,16 +968,17 @@ pub(crate) fn evaluate_values(
         .clone();
     let sizing_status = selection_sizing_status(catalog, selection);
     let sized = sizing_status != SizingStatus::NotSized;
+    let available = AvailableModes::of(selection, &schema, sized, engine_parameter_values);
     let memory_mode = MemoryMode::resolve(
         configuration.memory_mode.as_ref(),
-        AvailableModes::of(selection, &schema, sized, engine_parameter_values),
+        available,
         sized,
         engine_parameter_values,
     );
     memory_mode
         .check_supplied(&schema, engine_parameter_values)
         .map_err(ModelLaunchResolutionError::InvalidParameterValues)?;
-    memory_mode.check_sized(sized, selection.context.by_context_needs_sizing())?;
+    memory_mode.check_available(available)?;
 
     // The derived context values count as derived, and sizing may read them. Where the engine
     // sizes itself, no default applies and sizing derives nothing.
@@ -1455,7 +1456,7 @@ pub enum ModelLaunchResolutionError {
     #[error("the engine release's context behavior can't be read: {0}")]
     ContextBehavior(#[source] ContextBehaviorError),
 
-    /// By context, the engine is told a memory limit only the catalog's sizing gives, and the
+    /// By context, the launch needs a memory value only the catalog's sizing gives, and the
     /// catalog doesn't size this selection; the operator deploys it in full GPU instead.
     #[error(
         "by-context mode needs the catalog's sizing for this model on this hardware, and it has none; deploy in full GPU mode, where the engine's memory limit is the memory free on the target"

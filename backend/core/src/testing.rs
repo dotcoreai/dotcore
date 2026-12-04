@@ -5,8 +5,9 @@
 //! manual and virtual clocks a composed backend reads, its timing policy, the view of a site
 //! manager's node liveness, the relaxed file flush, a fake host-name resolver, simulated
 //! inference holds, the host memory reserve, the profile compatibility read, the resource
-//! estimate on a target, the ninfer context pool read, and the preparation output a node retains.
-//! Each item stays defined beside the code it controls.
+//! estimate on a target and its by-context refusal for lacking sizing, the ninfer context pool
+//! read, and the preparation output a node retains. Each item stays defined beside the code it
+//! controls.
 
 pub use dotcore_domain::{
     clock::{ManualClock, VirtualClock},
@@ -45,6 +46,20 @@ pub fn profile_compatibility(
         scenario,
         Some(inventory),
         &Default::default(),
+    )
+}
+
+/// Whether an estimate failed because by context needs the catalog's sizing, which the selection
+/// lacks, so only full GPU launches it.
+pub fn by_context_needs_sizing(error: &anyhow::Error) -> bool {
+    use crate::model::{
+        repository::ModelDeclarationRepositoryError, resolution::ModelLaunchResolutionError,
+    };
+
+    matches!(
+        error.downcast_ref::<ModelDeclarationRepositoryError>(),
+        Some(ModelDeclarationRepositoryError::ConfigurationRejected(rejection))
+            if matches!(**rejection, ModelLaunchResolutionError::ByContextNeedsSizing)
     )
 }
 
