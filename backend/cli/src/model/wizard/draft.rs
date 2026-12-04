@@ -162,6 +162,7 @@ impl Draft {
             &self.selection.model,
             &self.selection.snapshot,
             self.selection.compatibility.as_ref(),
+            self.payload.full_gpu,
         );
         self.total_follows =
             self.total_can_follow() && !self.payload.parameters.contains_key(TOTAL_CONTEXT);

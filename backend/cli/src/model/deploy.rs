@@ -26,7 +26,7 @@ use super::{
     context::rejected,
     document,
     estimate::estimate,
-    memory::{memory_block, memory_mode_line},
+    memory::{deploys_in_full_gpu, memory_block, memory_mode_line},
     payload::{ModelPayload, PayloadError},
     selection::{Choices, Selection, select},
     site::DeploySite,
@@ -384,7 +384,11 @@ fn report_dry_run(
             payload.full_gpu,
             &advisories_words(selection),
         );
-        messages.extend(parameter_table(selection, payload));
+        messages.extend(parameter_table(
+            selection,
+            payload,
+            deploys_in_full_gpu(&estimate, payload.full_gpu),
+        ));
         present(&messages)?;
     }
     match rejection {
@@ -394,12 +398,13 @@ fn report_dry_run(
 }
 
 /// The parameters an override can set, each with the value the deployment would take and what it
-/// accepts.
-fn parameter_table(selection: &Selection, payload: &ModelPayload) -> Vec<Message> {
+/// accepts; in `full_gpu`, without the ones the engine sizes.
+fn parameter_table(selection: &Selection, payload: &ModelPayload, full_gpu: bool) -> Vec<Message> {
     let view = ParameterView::new(
         &selection.model,
         &selection.snapshot,
         selection.compatibility.as_ref(),
+        full_gpu,
     );
     if view.parameters.is_empty() {
         return Vec::new();

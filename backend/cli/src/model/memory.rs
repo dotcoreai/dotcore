@@ -43,11 +43,11 @@ pub(super) fn memory_mode_line(
     full_gpu: bool,
 ) -> Option<Message> {
     let modes = estimate.memory_modes.as_ref()?;
-    let full = full_gpu
-        || matches!(
-            modes.default_mode.as_ref()?.mode,
-            Some(deployment_memory_mode::Mode::FullGpu(_))
-        );
+    // Without a pick, only the flag names the mode.
+    if !full_gpu {
+        modes.default_mode.as_ref()?;
+    }
+    let full = deploys_in_full_gpu(estimate, full_gpu);
     Some(Message::Info(match (full, modes.full_gpu.as_ref()) {
         (true, Some(offer)) => format!(
             "Memory mode: full GPU, claims {}",
@@ -56,6 +56,20 @@ pub(super) fn memory_mode_line(
         (true, None) => "Memory mode: full GPU".to_owned(),
         (false, _) => "Memory mode: by context".to_owned(),
     }))
+}
+
+/// Whether the deployment runs in full GPU: asked for with `full_gpu`, or the mode the estimate's
+/// server picks for a request that names none.
+pub(super) fn deploys_in_full_gpu(
+    estimate: &EstimateLocalModelResourcesResponse,
+    full_gpu: bool,
+) -> bool {
+    full_gpu
+        || estimate
+            .memory_modes
+            .as_ref()
+            .and_then(|modes| modes.default_mode.as_ref())
+            .is_some_and(|mode| matches!(mode.mode, Some(deployment_memory_mode::Mode::FullGpu(_))))
 }
 
 /// The pools' bars, then the context bounds, the largest fits and the derived values, then the

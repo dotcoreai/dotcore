@@ -858,6 +858,69 @@ fn without_a_mode_flag_the_server_default_stands_and_no_mode_is_sent() {
 }
 
 #[test]
+fn a_full_gpu_only_profile_hides_the_by_context_parameters_and_deploys_in_full_gpu() {
+    let mut state = deploy_site();
+    state.catalog.estimate.memory_modes = Some(MemoryModes {
+        default_mode: Some(DeploymentMemoryMode {
+            mode: Some(deployment_memory_mode::Mode::FullGpu(FullGpuMemoryMode {})),
+        }),
+        by_context: None,
+        full_gpu: Some(FullGpuMemoryModeOffer {
+            whole_pool_claim_bytes: 25 << 29,
+        }),
+    });
+    state.catalog.estimate.total_context_bound = None;
+    state
+        .catalog
+        .preview
+        .resolved_snapshot
+        .as_mut()
+        .and_then(|snapshot| snapshot.engine_parameter_schema.as_mut())
+        .expect("schema")
+        .engine_sized_parameter_ids = vec!["parallel-requests".to_owned()];
+    let manager = FakeManager::start(state);
+
+    let dry_run = run(
+        &manager,
+        &["deploy", "qwen", "--dry-run", "--profile", "balanced"],
+    );
+    let deployed = run(
+        &manager,
+        &["deploy", "qwen", "--yes", "--profile", "balanced"],
+    );
+
+    assert_eq!(text(&dry_run.stderr), "");
+    assert_eq!(dry_run.status.code(), Some(0));
+    assert_eq!(
+        text(&dry_run.stdout),
+        "✔ Qwen 3.8 27B (balanced) on gb10-host Simulated models fits now\n\
+         Memory mode: full GPU, claims 12.5 GiB\n\
+         \n\
+         Parameters, set with --set <parameter>=<value>\n  \
+         Parameter                            Value   Accepts\n  \
+         context-per-request                  32768   4096-262144 tokens\n  \
+         flash-attention                      true    true or false, advanced\n  \
+         api-key                              secret  secret, generated when left out, advanced\n  \
+         option.kv-cache-precision.precision  f16     one of f16 | q8_0\n"
+    );
+    assert_eq!(deployed.status.code(), Some(0));
+    // No value or mode is sent, so the server's full GPU pick stands.
+    let state = manager.state();
+    assert_eq!(
+        state.catalog.estimate_requests[0].configuration,
+        Some(LocalModelDeploymentConfiguration::default())
+    );
+    assert_eq!(
+        state.catalog.create_requests,
+        [create_request(
+            LocalModelDeploymentConfiguration::default(),
+            Some("qwen3-8-27b"),
+            "Qwen 3.8 27B",
+        )]
+    );
+}
+
+#[test]
 fn deploying_with_the_full_gpu_flag_sends_the_mode() {
     let manager = FakeManager::start(modes_site(by_context_default()));
 
@@ -1419,9 +1482,7 @@ fn create_request(
     }
 }
 
-/// The catalog site whose balanced profile previews with context, sizing, advanced and secret
-/// parameters and a KV cache precision option, starting from 32768 tokens per request and a
-/// total context that follows, with the given largest fits.
+/// By context as the memory mode.
 fn by_context_default() -> DeploymentMemoryMode {
     DeploymentMemoryMode {
         mode: Some(deployment_memory_mode::Mode::ByContext(
@@ -1443,6 +1504,9 @@ fn modes_site(default: DeploymentMemoryMode) -> FakeState {
     state
 }
 
+/// The catalog site whose balanced profile previews with context, sizing, advanced and secret
+/// parameters and a KV cache precision option, starting from 32768 tokens per request and a
+/// total context that follows.
 fn deploy_site() -> FakeState {
     let mut state = catalog_site();
     let model = &mut state.catalog.models[0];
