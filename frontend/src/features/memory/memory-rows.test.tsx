@@ -684,6 +684,7 @@ function segment(id: string, name: string, bytesGib: bigint, estimated = false):
     ...ref(id, name),
     bytes: bytesGib * gib,
     machineId: "",
+    measuredBytes: estimated ? 0n : bytesGib * gib,
     source: estimated ? "estimated" : "observed",
   };
 }

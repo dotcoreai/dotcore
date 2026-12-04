@@ -191,6 +191,27 @@ describe("projectSiteMemory", () => {
     });
   });
 
+  it("splits a ready deployment's measured use from the rest of its claim", () => {
+    const memory = project({
+      deployments: [runningDeployment("d-big", "Big model")],
+      nodes: [
+        nodeMemory("node-a", [
+          devicePool(64n * gib, [measured("d-big", 18n * gib), claimed("d-big", 38n * gib)]),
+          hostPool(64n * gib, [other(4n * gib)]),
+        ]),
+      ],
+    });
+
+    expect(
+      memory.rows[0].spans[0].segments.map((segment) => [
+        segment.bytes,
+        segment.measuredBytes,
+        segment.source,
+        segment.ready,
+      ]),
+    ).toEqual([[56n * gib, 18n * gib, "claimed", true]]);
+  });
+
   it("lists unmeasured deployments with the reason their own observation gives", () => {
     const notApplicable = create(AcceleratorMemoryObservationSchema, {
       result: { case: "notApplicable", value: {} },

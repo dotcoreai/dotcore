@@ -80,14 +80,19 @@ export interface MemoryDeploymentRef {
   /** Absent for a model deployment; an application deployment has no model card to link to. */
   owner?: "application";
   profileId?: string;
+  /** Whether a model deployment is ready; a claim it still has then is held while it runs. */
+  ready?: boolean;
 }
 
 /** A drawn deployment size: memory observed for its processes, an estimate, or a claim. */
 export interface MemorySegment extends MemoryDeploymentRef {
   bytes: bigint;
   machineId: string;
+  /** The part of `bytes` the node measures; the rest is estimated or claimed. */
+  measuredBytes: bigint;
   /**
-   * `claimed` marks a starting deployment's expected use beyond what is measured of it, and
+   * `claimed` marks a deployment's expected use beyond what is measured of it, while it starts or
+   * while it runs holding its claim, and
    * `predicted` a deployment not created yet, drawn on top of what occupies the pool.
    */
   source: "claimed" | "estimated" | "observed" | "predicted";

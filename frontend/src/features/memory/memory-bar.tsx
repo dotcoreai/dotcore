@@ -9,7 +9,7 @@ import {
   barLabel,
   type MemoryRowCapacity,
   type MemorySegmentBy,
-  sourceSuffix,
+  segmentText,
   sum,
 } from "./memory-text";
 import {
@@ -75,8 +75,7 @@ export function SegmentDetail({
       {segment.profileId ? <span>{segment.profileId}</span> : null}
       <span>
         {machine ? `${machine.name} · ` : ""}
-        {formatBytes(segment.bytes)}
-        {sourceSuffix(segment)}
+        {segmentText(segment)}
       </span>
     </>
   );
@@ -242,8 +241,7 @@ function MachineDetail({ span }: { span: MemorySpan }) {
         .filter((segment) => segment.bytes > 0n)
         .map((segment) => (
           <span key={`${segment.owner ?? "model"}:${segment.deploymentId}`}>
-            {segment.name} · {formatBytes(segment.bytes)}
-            {sourceSuffix(segment)}
+            {segment.name} · {segmentText(segment)}
           </span>
         ))}
       {span.otherBytes > 0n ? (

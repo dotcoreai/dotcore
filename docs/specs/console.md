@@ -107,6 +107,11 @@ flowchart LR
   a message about memory shows with the memory preview. Launch rejections show in the field's
   units.
 - Show an overcommitted start on Get started with its consequence.
+- Show a deployment's memory mode, its claim or estimate and the context its engine started with
+  on its inspector, all from the server's answers. An overcommitted started context, and one below
+  the resolved total, show as a tag on the total context, with the engine's consequence on hover.
+  A ready deployment that holds its claim while running shows its measured use and the claim it
+  can grow to as two labeled parts.
 - Hide Get started for the whole site once a ready step shows or the operator dismisses it. The
   profile menu still opens the page without changing the choice. The choice is a site-wide console
   setting, read from and updated through the site manager ([sites](sites.md#site-manager)).

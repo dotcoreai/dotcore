@@ -30,6 +30,12 @@ export const memoryModeLabels: Readonly<Record<MemoryModeKind, string>> = {
   fullGpu: "Full GPU",
 };
 
+/** A deployment's memory mode as the operator reads it; undefined when none is recorded. */
+export function memoryModeLabel(mode: DeploymentMemoryMode | undefined): string | undefined {
+  const kind = mode?.mode.case;
+  return kind ? memoryModeLabels[kind] : undefined;
+}
+
 /** The offers of a resource estimate's answer; undefined when it answers none, without a target. */
 export function memoryModeOffers(modes: MemoryModes | undefined): MemoryModeOffers | undefined {
   if (!modes) return undefined;
