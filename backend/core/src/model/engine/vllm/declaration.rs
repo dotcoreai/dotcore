@@ -230,10 +230,13 @@ fn validate_artifacts(
     fixed: &dotcore_proto::dotcore::engine::vllm::v1::VllmFixedModelSettings,
     errors: &mut Vec<anyhow::Error>,
 ) {
-    let template_exists = !fixed.chat_template_auxiliary_artifact_id.is_empty()
-        && model.auxiliary_artifacts.iter().any(|artifact| {
-            artifact.auxiliary_artifact_id == fixed.chat_template_auxiliary_artifact_id
-        });
+    // An empty template id leaves vLLM on the model's own chat handling.
+    let template_id = fixed.chat_template_auxiliary_artifact_id.as_str();
+    let template_valid = template_id.is_empty()
+        || model
+            .auxiliary_artifacts
+            .iter()
+            .any(|artifact| artifact.auxiliary_artifact_id == template_id);
     let bindings_valid = !configuration.artifact_bindings.is_empty()
         && configuration.artifact_bindings.iter().all(|binding| {
             let snapshot = model
@@ -244,14 +247,15 @@ fn validate_artifacts(
                 .and_then(|source| source.content.as_ref())
                 .is_some_and(|content| matches!(content, HuggingFaceContent::Snapshot(_)));
             snapshot
-                && binding
-                    .auxiliary_artifact_ids
-                    .iter()
-                    .any(|id| id == &fixed.chat_template_auxiliary_artifact_id)
+                && (template_id.is_empty()
+                    || binding
+                        .auxiliary_artifact_ids
+                        .iter()
+                        .any(|id| id == template_id))
         });
-    if !template_exists || !bindings_valid {
+    if !template_valid || !bindings_valid {
         errors.push(anyhow::anyhow!(
-            "configuration {:?} requires snapshot bindings with its vLLM chat template",
+            "configuration {:?} requires snapshot bindings that list its vLLM chat template, when it has one",
             configuration.configuration_id
         ));
     }
@@ -760,6 +764,53 @@ mod tests {
             &["with-drafter"],
             7
         ));
+    }
+
+    #[test]
+    fn chat_template_is_optional_but_checked_when_set() {
+        let snapshot_artifact = |id: &str| ModelArtifact {
+            artifact_id: id.to_owned(),
+            source: Some(HuggingFaceArtifactSource {
+                content: Some(HuggingFaceContent::Snapshot(Default::default())),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let model = Model {
+            artifacts: vec![snapshot_artifact("weights")],
+            auxiliary_artifacts: vec![auxiliary_artifact(
+                "template",
+                HuggingFaceContent::File(Default::default()),
+            )],
+            ..Default::default()
+        };
+        let errors_for = |template: &str, bound: &[&str]| {
+            let configuration = ModelEngineConfiguration {
+                configuration_id: "local".to_owned(),
+                artifact_bindings: vec![ModelArtifactBinding {
+                    model_artifact_id: "weights".to_owned(),
+                    auxiliary_artifact_ids: bound.iter().map(|id| (*id).to_owned()).collect(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            let fixed = VllmFixedModelSettings {
+                chat_template_auxiliary_artifact_id: template.to_owned(),
+                ..Default::default()
+            };
+            let mut errors = Vec::new();
+            validate_artifacts(&model, &configuration, &fixed, &mut errors);
+            errors.iter().map(ToString::to_string).collect::<Vec<_>>()
+        };
+        let rejected = vec![
+            "configuration \"local\" requires snapshot bindings that list its vLLM chat template, when it has one"
+                .to_owned(),
+        ];
+
+        assert!(errors_for("", &[]).is_empty());
+        assert!(errors_for("template", &["template"]).is_empty());
+        assert_eq!(errors_for("template", &[]), rejected);
+        assert_eq!(errors_for("missing", &["missing"]), rejected);
     }
 
     #[test]
