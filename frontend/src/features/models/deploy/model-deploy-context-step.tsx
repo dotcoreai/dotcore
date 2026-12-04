@@ -14,6 +14,7 @@ import {
 } from "@/features/models/runtime/engine-parameter-values";
 import { EngineParametersForm } from "@/features/models/runtime/engine-parameters";
 import {
+  engineDecidesText,
   type MemoryModeKind,
   memoryModeLabels,
   type MemoryModeOffers,
@@ -24,6 +25,7 @@ import { SizeField } from "@/features/models/runtime/size-field";
 import type { SizeRange } from "@/features/models/runtime/size-input";
 import type { Model, ModelEngineConfiguration } from "@/gen/dotcore/catalog/v1/model_pb";
 import type { ParameterDefinition, ParameterGroup } from "@/gen/dotcore/catalog/v1/parameter_pb";
+import { MemoryModeUnavailableReason } from "@/gen/dotcore/model/v1/service_pb";
 import type { FieldMessage } from "@/lib/field-message";
 import type { FieldErrors } from "@/lib/form-validation";
 import { parseSafeInteger } from "@/lib/safe-integer";
@@ -39,6 +41,8 @@ interface ModelDeployContextStepProps {
   /** The total context capacity derives from the dialog's values. */
   derivedTotalContext?: number;
   disabled: boolean;
+  /** The parameters the launch's memory mode leaves to the engine. */
+  engineDecided: ReadonlySet<string>;
   engineParameterRefs: RefObject<Map<string, HTMLElement | null>>;
   /** The context parameters the profile exposes. */
   exposedParameters: readonly ParameterDefinition[];
@@ -75,14 +79,15 @@ interface ModelDeployContextStepProps {
  * share, which follows the other two until set, the requests served at once, and the context one
  * request may use, then the profile's other basic engine parameters. Each context field shows only
  * when the selected profile exposes its engine parameter, and draws the bound and messages capacity
- * answers for it. In full GPU the engine decides the total context, so its field holds none, and an
- * empty context per request leaves that to the engine too.
+ * answers for it. In full GPU the engine decides the total context and the parameters the server
+ * names, so their fields hold none, and an empty context per request leaves that to the engine too.
  */
 export function ModelDeployContextStep({
   configuration,
   contextFields,
   derivedTotalContext,
   disabled,
+  engineDecided,
   engineParameterRefs,
   exposedParameters,
   fieldErrors,
@@ -224,6 +229,7 @@ export function ModelDeployContextStep({
         : null}
       {parameters.shown.length ? (
         <EngineParametersForm
+          engineDecides={engineDecided}
           errors={fieldErrors}
           groups={parameters.groups}
           inputRefs={engineParameterRefs}
@@ -287,28 +293,49 @@ function MemoryModeField({
 
 const memoryModeKinds: readonly MemoryModeKind[] = ["byContext", "fullGpu"];
 
-// An empty context box in full GPU leaves the value to the engine.
-const engineDecidesText = "Auto";
-
-/** Why the modes the estimate doesn't offer can't be picked; undefined when both are offered. */
+/**
+ * Why the modes the estimate doesn't offer can't be picked, as the server answers it; undefined
+ * when both are offered.
+ */
 function unavailableModesMessage(offers: MemoryModeOffers): FieldMessage | undefined {
-  const byContext = offersMemoryMode(offers, "byContext");
-  const fullGpu = offersMemoryMode(offers, "fullGpu");
-  if (byContext && fullGpu) return undefined;
-
-  const needsSizing = "By context needs sizing this profile doesn't have on this machine.";
-  const noMemory =
-    "Full GPU needs free memory to claim, and this machine has none free, or its free memory is unknown.";
-  if (!byContext && !fullGpu)
+  const reasons = memoryModeKinds.flatMap((kind) => {
+    const reason = offers.unavailable?.[kind];
+    const words = !offersMemoryMode(offers, kind) && reason !== undefined && reasonWords(reason);
+    return words ? [words] : [];
+  });
+  if (reasons.length > 1)
     return {
       tag: "No mode available",
-      text: `${needsSizing} ${noMemory}`,
+      text: reasons.map(({ text }) => text).join(" "),
       tone: "warning",
     };
 
-  return byContext
-    ? { tag: "No free memory", text: noMemory, tone: "note" }
-    : { tag: "Needs sizing", text: needsSizing, tone: "note" };
+  return reasons[0] && { ...reasons[0], tone: "note" };
+}
+
+/** A reason the server gives for a mode it doesn't offer, as the field's tag and sentence. */
+function reasonWords(
+  reason: MemoryModeUnavailableReason,
+): { tag: string; text: string } | undefined {
+  switch (reason) {
+    case MemoryModeUnavailableReason.NEEDS_SIZING:
+      return {
+        tag: "Needs sizing",
+        text: "By context needs sizing this profile doesn't have on this machine.",
+      };
+    case MemoryModeUnavailableReason.NO_FREE_MEMORY:
+      return {
+        tag: "No free memory",
+        text: "Full GPU needs free memory to claim, and this machine has none free.",
+      };
+    case MemoryModeUnavailableReason.FREE_MEMORY_UNKNOWN:
+      return {
+        tag: "Free memory unknown",
+        text: "Full GPU claims the memory free on this machine, which is unknown.",
+      };
+    case MemoryModeUnavailableReason.UNSPECIFIED:
+      return undefined;
+  }
 }
 
 /** The values a context field's slider spans: from its own minimum up to its derived end. */

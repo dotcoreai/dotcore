@@ -196,6 +196,7 @@ export function ModelDeployDialog(props: ModelDeployDialogProps) {
           contextFields={context.fields}
           derivedTotalContext={context.derivedTotalContext}
           disabled={disabled}
+          engineDecided={form.memoryMode.engineDecided}
           engineParameterRefs={parameters.engineParameterRefs}
           exposedParameters={parameters.contextParameters}
           fieldErrors={fieldErrors}
@@ -223,6 +224,7 @@ export function ModelDeployDialog(props: ModelDeployDialogProps) {
       ) : null}
       {step === "Performance & memory" ? (
         <ModelDeployPerformanceStep
+          engineDecided={form.memoryMode.engineDecided}
           engineParameterRefs={parameters.engineParameterRefs}
           exposedParameters={parameters.advancedParameters}
           fieldErrors={fieldErrors}

@@ -68,6 +68,7 @@ import {
   CreateLocalModelDeploymentRequestSchema,
   type CreateModelDeploymentResponse,
   CreateModelDeploymentResponseSchema,
+  EstimateLocalModelResourcesResponseSchema,
   ListModelDeploymentsResponseSchema,
   type ListModelProfileCompatibilityRequest,
   ListModelProfileCompatibilityResponseSchema,
@@ -1494,6 +1495,17 @@ async function renderPage(site: Site) {
     model: {
       createLocalModelDeployment,
       removeModelDeployment,
+      // Customize's estimates name the mode the server picks, as every estimate on a target does.
+      estimateLocalModelResources: vi.fn(() =>
+        Promise.resolve(
+          create(EstimateLocalModelResourcesResponseSchema, {
+            memoryModes: {
+              byContext: {},
+              defaultMode: { mode: { case: "byContext", value: {} } },
+            },
+          }),
+        ),
+      ),
       // Customize's Engine step previews the launch command.
       previewLocalModelDeployment: vi.fn(() =>
         Promise.resolve(

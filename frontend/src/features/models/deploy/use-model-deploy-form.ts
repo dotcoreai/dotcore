@@ -29,6 +29,7 @@ import { formatCount } from "@/lib/format";
 
 import type { ModelDeployFormOptions } from "./model-deploy-form-options";
 import {
+  launchModeValues,
   launchRejectionField,
   type LocalDeploymentValues,
   MODEL_DEPLOY_ADVANCED_STEPS,
@@ -114,6 +115,7 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
     contextStart: machine.start,
     derivedParameterIds: machine.derivedParameterIds,
     dirtyFields,
+    engineDecided: memoryMode.engineDecided,
     engineRelease: machine.engineRelease,
     exposedParameters: machine.exposedParameters,
     fieldErrors,
@@ -124,7 +126,9 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
     setFieldError,
     setFieldErrors,
   });
-  const { engineParameterInputs, values } = parameters;
+  const { engineParameterInputs } = parameters;
+  // The values the estimate reads and the deploy sends, so the deploy lands in the estimate's mode.
+  const values = launchModeValues(parameters.values, memoryMode.mode, totalFollows(context));
   const modelOptions = useModelDeployOptions({
     configuration,
     dirtyFields,
@@ -155,7 +159,6 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
     selectedExecutionTarget: machine.selectedExecutionTarget,
     targetsLoading: machine.targetsLoading,
     targetsLoadingPresentation: machine.targetsLoadingPresentation,
-    totalFollows: totalFollows(context),
     values,
   });
   const memoryModeOffers = memoryMode.follow(memory.estimate);
@@ -400,6 +403,7 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
     /** The launch's memory mode, the modes offered for it, and the operator's choice of one. */
     memoryMode: {
       choose: memoryMode.choose,
+      engineDecided: memoryMode.engineDecided,
       mode: memoryMode.mode,
       offers: memoryModeOffers,
     },

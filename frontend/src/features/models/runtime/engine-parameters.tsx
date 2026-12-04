@@ -21,10 +21,13 @@ import type { FieldErrors } from "@/lib/form-validation";
 import { isSizeUnit } from "@/lib/format";
 
 import { effectiveVisibility } from "./engine-parameter-values";
+import { engineDecidesParameter, engineDecidesText } from "./memory-mode";
 import type { MemoryParameterSizes } from "./memory-parameter-sizes";
 import { SizeField } from "./size-field";
 
 interface EngineParametersFormProps {
+  /** The parameters the engine sizes itself, whose fields hold no value and can't be edited. */
+  engineDecides?: ReadonlySet<string>;
   errors: FieldErrors;
   /** The engine's parameter groups, which lay out the parameters that name one. */
   groups: readonly ParameterGroup[];
@@ -42,9 +45,11 @@ interface EngineParametersFormProps {
 
 /**
  * Edits one deploy step's engine parameters, laid out by the engine's parameter groups. A memory
- * parameter takes the shared size input, which reads typed sizes in any byte unit.
+ * parameter takes the shared size input, which reads typed sizes in any byte unit, and says so when
+ * the engine decides it.
  */
 export function EngineParametersForm({
+  engineDecides,
   errors,
   groups,
   inputs,
@@ -64,6 +69,23 @@ export function EngineParametersForm({
       !isSizeUnit(view.type.unit)
     )
       return undefined;
+
+    if (engineDecides?.has(view.id))
+      return (
+        <SizeField
+          disabled
+          emptyText={engineDecidesText}
+          help={view.description || undefined}
+          input=""
+          inputRefs={inputRefs}
+          key={view.id}
+          message={engineDecidesParameter}
+          onBlur={onBlur}
+          onChange={onChange}
+          parameter={parameter}
+          summary={view.summary}
+        />
+      );
 
     const fit = memoryParameterSizes?.fits.get(view.id);
     return (

@@ -129,8 +129,9 @@ export const launchRejectionField = "launchRejection";
  * context: each value the operator chose, else the target's starting value, else the scenario's,
  * else the read's. A shown total context known from none of them is the context per request times
  * the parallel requests until a read answers. In full GPU the engine sizes itself: the launch
- * holds no total context and none of the values sizing derives unless the operator set them, and
- * a context per request only the operator or the scenario chose.
+ * holds none of the `engineDecided` values the server's offer leaves to the engine, the total
+ * context among them, even ones the operator set, and a context per request only the operator or
+ * the scenario chose.
  */
 export function useLaunchEngineValues(
   scenarioValues: ParameterValues | undefined,
@@ -140,7 +141,7 @@ export function useLaunchEngineValues(
   context: LaunchContext,
   start: ContextStart | undefined,
   memoryMode: MemoryModeKind | undefined,
-  derivedParameterIds: ReadonlySet<string>,
+  engineDecided: ReadonlySet<string>,
 ) {
   return useMemo(() => {
     const read = scenarioValues ?? profileStartingValues(engineRelease, profile);
@@ -148,8 +149,7 @@ export function useLaunchEngineValues(
       (parameter) => parameter.parameterId === TOTAL_CONTEXT_PARAMETER_ID,
     );
     const fullGpu = memoryMode === "fullGpu";
-    const leftToEngine = (parameterId: string) =>
-      fullGpu && derivedParameterIds.has(parameterId) && !edits.has(parameterId);
+    const leftToEngine = (parameterId: string) => fullGpu && engineDecided.has(parameterId);
     const startingValues =
       read && (!totalShown || fullGpu)
         ? {
@@ -161,7 +161,11 @@ export function useLaunchEngineValues(
             ),
           }
         : read;
-    const inputs = new Map([...engineParameterInputsOf(startingValues), ...edits]);
+    // An edit the engine decides stays for by context, but doesn't reach a full GPU launch.
+    const inputs = new Map([
+      ...engineParameterInputsOf(startingValues),
+      ...[...edits].filter(([parameterId]) => !leftToEngine(parameterId)),
+    ]);
     const set = (parameterId: string, input: string | undefined) => {
       if (input !== undefined) inputs.set(parameterId, input);
     };
@@ -205,16 +209,28 @@ export function useLaunchEngineValues(
         ),
     );
     return { declaredValues: startingValues, engineParameterInputs: inputs };
-  }, [
-    context,
-    derivedParameterIds,
-    edits,
-    engineRelease,
-    memoryMode,
-    profile,
-    scenarioValues,
-    start,
-  ]);
+  }, [context, edits, engineDecided, engineRelease, memoryMode, profile, scenarioValues, start]);
+}
+
+/**
+ * The engine parameter values a launch sends, for the estimate and the deploy alike. Until the
+ * server names the mode, a total that only follows the context per request isn't the operator's,
+ * so it is left out and the server picks the mode it would without it; otherwise `values` as is.
+ */
+export function launchModeValues(
+  values: ParameterValues | undefined,
+  memoryMode: MemoryModeKind | undefined,
+  totalFollows: boolean,
+): ParameterValues | undefined {
+  const totalOnlyFollows =
+    totalFollows &&
+    values?.values.some(({ parameterId }) => parameterId === CONTEXT_PER_REQUEST_PARAMETER_ID);
+  return values && memoryMode === undefined && totalOnlyFollows
+    ? {
+        ...values,
+        values: values.values.filter((value) => value.parameterId !== TOTAL_CONTEXT_PARAMETER_ID),
+      }
+    : values;
 }
 
 /** The context a scenario chooses, or the default context without one. */

@@ -4,7 +4,8 @@ import {
   type DeploymentMemoryMode,
   DeploymentMemoryModeSchema,
 } from "@/gen/dotcore/model/v1/deployment_pb";
-import type { MemoryModes } from "@/gen/dotcore/model/v1/service_pb";
+import { type MemoryModes, MemoryModeUnavailableReason } from "@/gen/dotcore/model/v1/service_pb";
+import type { FieldMessage } from "@/lib/field-message";
 
 /**
  * How a deployment's memory is decided: by context, where the context values size the engine, or
@@ -20,9 +21,23 @@ export interface MemoryModeOffers {
   byContext: boolean;
   /** The mode a launch naming none gets; absent when neither mode is offered. */
   defaultMode?: MemoryModeKind;
+  /** The engine parameters full GPU leaves to the engine, so a full GPU launch sets none. */
+  engineDecidedParameterIds?: readonly string[];
   /** The memory a full GPU deployment would claim now; absent when full GPU isn't offered. */
   fullGpuClaimBytes?: bigint;
+  /** Why the server doesn't offer each mode it leaves out. */
+  unavailable?: Partial<Record<MemoryModeKind, MemoryModeUnavailableReason>>;
 }
+
+/** The placeholder of an empty field whose value the engine decides in full GPU. */
+export const engineDecidesText = "Auto";
+
+/** The note on a parameter the engine sizes itself in full GPU, whose field holds no value. */
+export const engineDecidesParameter: FieldMessage = {
+  tag: "Engine decides",
+  text: "In full GPU the engine sizes this itself to the memory it claims when it starts.",
+  tone: "note",
+};
 
 /** What each mode is called, in the order the console offers them. */
 export const memoryModeLabels: Readonly<Record<MemoryModeKind, string>> = {
@@ -40,10 +55,17 @@ export function memoryModeLabel(mode: DeploymentMemoryMode | undefined): string 
 export function memoryModeOffers(modes: MemoryModes | undefined): MemoryModeOffers | undefined {
   if (!modes) return undefined;
 
+  const reason = (value: MemoryModeUnavailableReason) =>
+    value === MemoryModeUnavailableReason.UNSPECIFIED ? undefined : value;
   return {
     byContext: modes.byContext !== undefined,
     defaultMode: modes.defaultMode?.mode.case,
+    engineDecidedParameterIds: modes.fullGpu?.engineDecidedParameterIds,
     fullGpuClaimBytes: modes.fullGpu?.wholePoolClaimBytes,
+    unavailable: {
+      byContext: reason(modes.byContextUnavailableReason),
+      fullGpu: reason(modes.fullGpuUnavailableReason),
+    },
   };
 }
 

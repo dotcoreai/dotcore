@@ -6,10 +6,6 @@ import {
   previewMemory,
 } from "@/features/models/deploy/memory/model-deploy-memory";
 import type { ProfileCompatibility } from "@/features/models/profiles/profile-compatibility";
-import {
-  CONTEXT_PER_REQUEST_PARAMETER_ID,
-  TOTAL_CONTEXT_PARAMETER_ID,
-} from "@/features/models/runtime/engine-parameter-values";
 import type { LocalDeploymentConfigurationValues } from "@/features/models/runtime/local-deployment-configuration";
 import { deploymentMemoryMode, type MemoryModeKind } from "@/features/models/runtime/memory-mode";
 import type { ApplicationDeployment } from "@/gen/dotcore/application/v1/deployment_pb";
@@ -55,29 +51,15 @@ export function useModelDeployMemoryPreview({
   selectedExecutionTarget,
   targetsLoading,
   targetsLoadingPresentation,
-  totalFollows,
   values,
 }: ModelDeployMemoryPreviewOptions) {
   const placementNodeId = placement?.siteNodeId;
   const placementTargetId = placement?.executionTargetId;
-
-  // Until the server names the mode, a total that only follows the context per request isn't the
-  // operator's, so the estimate leaves it out and the server picks the mode it would without it.
-  const totalOnlyFollows =
-    totalFollows &&
-    values?.values.some(({ parameterId }) => parameterId === CONTEXT_PER_REQUEST_PARAMETER_ID);
-  const estimateValues =
-    values && memoryMode === undefined && totalOnlyFollows
-      ? {
-          ...values,
-          values: values.values.filter((value) => value.parameterId !== TOTAL_CONTEXT_PARAMETER_ID),
-        }
-      : values;
   const estimateConfiguration: LocalDeploymentConfigurationValues | undefined =
-    profile && estimateValues
+    profile && values
       ? {
           customArgumentTokens,
-          engineParameterValues: estimateValues,
+          engineParameterValues: values,
           memoryMode: memoryMode && deploymentMemoryMode(memoryMode),
           // Left unset, so resolution takes the profile's weights.
           modelArtifactBindingId: "",
@@ -87,10 +69,10 @@ export function useModelDeployMemoryPreview({
   const estimateKey =
     // The selected target decides the estimate of a profile supporting several hardware classes,
     // so the estimate waits for the targets instead of asking twice.
-    profile && estimateValues && optionOverrides && !targetsLoading && !launchValuesPending
+    profile && values && optionOverrides && !targetsLoading && !launchValuesPending
       ? [
           profileId,
-          estimateValues.values
+          values.values
             .map((value) => `${value.parameterId}=${String(value.value.value)}`)
             .join("|"),
           memoryMode ?? "",
@@ -254,8 +236,6 @@ export interface ModelDeployMemoryPreviewOptions {
   selectedExecutionTarget?: ConfiguredExecutionTarget;
   targetsLoading: boolean;
   targetsLoadingPresentation: boolean;
-  /** Whether the total context follows the context per request and parallel requests. */
-  totalFollows: boolean;
   /** The engine parameter values the launch submits; undefined while one is invalid. */
   values?: ParameterValues;
 }
