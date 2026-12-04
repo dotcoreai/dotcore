@@ -100,8 +100,27 @@ describe("sizing scenario", () => {
     expect(scenarioInputErrors(inputs("4096", "", "8k"))).toEqual({
       total: fieldError("Not whole", "Total context must be a whole number of tokens."),
     });
-    // A total below the context per request is raised to fit by sizing.
+    // A context per request above the total is no input error: reading the scenario caps it.
     expect(scenarioInputErrors(inputs("16384", "", "8192"))).toEqual({});
+  });
+
+  it("caps the context per request of a location at its total", () => {
+    expect(parseSizingScenario("?req=131072&par=2&ctx=65536")).toEqual({
+      contextTokensPerRequest: 65536,
+      parallelRequests: 2,
+      totalContextTokens: 65536,
+    });
+    expect(parseSizingScenario("?req=65536&ctx=65536")?.contextTokensPerRequest).toBe(65536);
+    expect(parseSizingScenario("?req=131072")?.contextTokensPerRequest).toBe(131072);
+  });
+
+  it("never sends a context per request above the total", () => {
+    expect(
+      sizingScenarioRequest({
+        contextTokensPerRequest: 131072,
+        totalContextTokens: 65536,
+      }),
+    ).toEqual({ contextTokensPerRequest: 65536n, totalContextTokens: 65536n });
   });
 
   it("reads a scenario from valid inputs only", () => {
@@ -113,9 +132,9 @@ describe("sizing scenario", () => {
       parallelRequests: 4,
       totalContextTokens: 131072,
     });
-    // A total below the context per request stays; sizing raises it to fit.
+    // A context per request above the total is lowered to it; the total stays.
     expect(scenarioFromInputs({ parallel: "", perRequest: "262144", total: "131072" })).toEqual({
-      contextTokensPerRequest: 262144,
+      contextTokensPerRequest: 131072,
       totalContextTokens: 131072,
     });
     expect(scenarioFromInputs({ parallel: "", perRequest: "", total: "" })).toBeUndefined();

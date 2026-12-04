@@ -219,8 +219,8 @@ The description a node reports instead of its real hardware.
   the context floor is no fit.
 - For an operator's context values, answer each context field's upper bound with its reason: the
   model's maximum context, the engine's maximum, the largest fit, or more than the engine can use.
-  A total context the operator set doesn't bound the context per request: a larger one raises it.
-  Also answer the derived total for those values.
+  The context per request is at most the total context the operator set, but its answered bound
+  doesn't include that total: clients cap it there. Also answer the derived total for those values.
 - Judge, in one place, whether context values are overcommitted, and the consequence: what the
   engine release's context behavior says a full pool does at the resolved host cache value. Active
   requests failing and requests being recomputed are warnings; requests swapping to host memory

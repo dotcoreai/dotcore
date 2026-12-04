@@ -84,8 +84,8 @@ flowchart LR
   Advanced inputs stay off the basic path.
 - Ask for total context, then parallel requests, then context per request. Total context starts at
   the server's starting value and follows the other two, capped at its largest fit, until you edit
-  it. A context per request above a total you set raises the total to it, and the total stays
-  yours.
+  it. The context per request never goes above a total you set: the total caps its slider and
+  presets, a Max chip sets it to the total, and a lower total lowers it.
 - Place every message by one rule, and never let one shift the layout. Nothing is inserted as a box
   above or below other content.
   - A message on a field is a short tag in the field's label row, using the word the operator sees

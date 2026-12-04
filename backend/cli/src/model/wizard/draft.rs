@@ -53,8 +53,8 @@ pub(super) struct Draft {
     /// the largest that fits and so capped there.
     following: Option<u64>,
 
-    /// Whether the set total context was raised so one request fits.
-    raised: bool,
+    /// Whether the context per request was lowered to the set total context.
+    capped: bool,
 
     /// Whether the name was typed rather than taken from the model.
     pub(super) name_edited: bool,
@@ -118,7 +118,7 @@ impl Draft {
             selection,
             total_follows: true,
             following: None,
-            raised: false,
+            capped: false,
             name_edited: defaults.name.is_some(),
             route_follows: defaults.route.is_none(),
             advanced: false,
@@ -164,7 +164,7 @@ impl Draft {
         );
         self.total_follows =
             self.total_can_follow() && !self.payload.parameters.contains_key(TOTAL_CONTEXT);
-        (self.following, self.raised) = (None, false);
+        (self.following, self.capped) = (None, false);
         self.estimate = None;
         Ok(())
     }
@@ -202,13 +202,13 @@ impl Draft {
         }
     }
 
-    /// Raises a set total context to the context per request when the shown estimate says one
-    /// request can't use that much of it, and tells whether it did.
-    pub(super) fn raise_total(&mut self) -> bool {
+    /// Lowers the context per request to the set total context when the shown estimate says it
+    /// is above it, and tells whether it did.
+    pub(super) fn cap_per_request(&mut self) -> bool {
         let Some((_, estimate)) = &self.estimate else {
             return false;
         };
-        let raised = estimate
+        let limit = estimate
             .hardware_class_estimates
             .iter()
             .filter_map(|entry| entry.launch_rejection.as_ref())
@@ -216,15 +216,15 @@ impl Draft {
                 rejection.parameter_id == CONTEXT_PER_REQUEST
                     && rejection.reason() == LaunchRejectionReason::AboveTotalContext
             })
-            .map(|rejection| rejection.value);
-        // Raising only to a new value keeps a rejection that stands from raising it again.
-        let current = self.payload.parameters.get(TOTAL_CONTEXT);
-        match raised {
-            Some(total) if !self.total_follows && current != Some(&PlainValue::Number(total)) => {
+            .map(|rejection| rejection.limit);
+        // Capping only to a new value keeps a rejection that stands from capping it again.
+        let current = self.payload.parameters.get(CONTEXT_PER_REQUEST);
+        match limit {
+            Some(limit) if !self.total_follows && current != Some(&PlainValue::Number(limit)) => {
                 self.payload
                     .parameters
-                    .insert(TOTAL_CONTEXT.to_owned(), PlainValue::Number(total));
-                self.raised = true;
+                    .insert(CONTEXT_PER_REQUEST.to_owned(), PlainValue::Number(limit));
+                self.capped = true;
                 true
             }
             _ => false,
@@ -316,9 +316,12 @@ impl Draft {
                         Ok(value) => {
                             if key == TOTAL_CONTEXT {
                                 self.total_follows = value.is_none() && self.total_can_follow();
-                                if value.as_ref() != self.payload.parameters.get(TOTAL_CONTEXT) {
-                                    self.raised = false;
-                                }
+                            }
+                            if key == CONTEXT_PER_REQUEST
+                                && value.as_ref()
+                                    != self.payload.parameters.get(CONTEXT_PER_REQUEST)
+                            {
+                                self.capped = false;
                             }
                             self.record(&parameter, value);
                         }
@@ -374,7 +377,9 @@ impl Draft {
                         .and_then(|estimate| bound_text(estimate, key))
                         .unwrap_or_else(|| parameter.accepts.clone());
                     field.accepts = if key == TOTAL_CONTEXT {
-                        self.total_accepts(field, accepts)
+                        self.total_accepts(accepts)
+                    } else if key == CONTEXT_PER_REQUEST {
+                        self.per_request_accepts(field, accepts)
                     } else {
                         accepts
                     };
@@ -394,17 +399,23 @@ impl Draft {
         }
     }
 
-    /// What total context accepts: its bound, and whether it follows, was raised, is
-    /// overcommitted or is more than the engine can use. A raised total shows its new value.
-    fn total_accepts(&self, field: &mut FormField, bound: String) -> String {
+    /// What context per request accepts: its bound, and whether it was lowered to the total
+    /// context. A lowered value shows its new value.
+    fn per_request_accepts(&self, field: &mut FormField, bound: String) -> String {
+        if !self.capped {
+            return bound;
+        }
+        if let Some(value) = self.payload.parameters.get(CONTEXT_PER_REQUEST) {
+            field.value = plain_text(value);
+        }
+        format!("lowered to the total context · {bound}")
+    }
+
+    /// What total context accepts: its bound, and whether it follows, is overcommitted or is
+    /// more than the engine can use.
+    fn total_accepts(&self, bound: String) -> String {
         let estimate = self.estimate.as_ref().map(|(_, estimate)| estimate);
         let mut words = Vec::new();
-        if self.raised {
-            if let Some(total) = self.payload.parameters.get(TOTAL_CONTEXT) {
-                field.value = plain_text(total);
-            }
-            words.push("raised to fit".to_owned());
-        }
         if self.total_follows {
             words.push("follows the other two".to_owned());
         }

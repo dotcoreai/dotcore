@@ -6,6 +6,7 @@ import { profileConfiguration } from "@/domain/profile-configuration";
 import type { deploymentExposure } from "@/features/models/deployment-exposure";
 import { configurationSpeculativeOptions } from "@/features/models/profiles/model-row";
 import {
+  capScenario,
   sameSizingScenario,
   scenarioFromInputs,
   type ScenarioInput,
@@ -67,8 +68,6 @@ export interface LaunchContext {
   edits: Partial<Record<ScenarioInput, string>>;
   /** The latest valid chosen values, which the context's compatibility read sizes. */
   scenario?: SizingScenario;
-  /** Whether the console raised the operator's total context so one request at their context per request fits. */
-  totalRaised?: boolean;
 }
 
 /** The context values a deployment starts from on its target, from the compatibility read. */
@@ -156,11 +155,15 @@ export function useLaunchEngineValues(
     };
     const { edits: chosen, scenario } = context;
     set(PARALLEL_REQUESTS_PARAMETER_ID, chosen.parallel ?? tokenInput(scenario?.parallelRequests));
+    const ownTotal = chosen.total ?? tokenInput(scenario?.totalContextTokens);
     set(
       CONTEXT_PER_REQUEST_PARAMETER_ID,
-      chosen.perRequest ??
-        tokenInput(start?.contextTokensPerRequest) ??
-        tokenInput(scenario?.contextTokensPerRequest),
+      belowTotal(
+        chosen.perRequest ??
+          tokenInput(start?.contextTokensPerRequest) ??
+          tokenInput(scenario?.contextTokensPerRequest),
+        ownTotal,
+      ),
     );
     if (!totalShown) {
       inputs.delete(TOTAL_CONTEXT_PARAMETER_ID);
@@ -187,7 +190,7 @@ export function useLaunchEngineValues(
 
 /** The context a scenario chooses, or the default context without one. */
 export function scenarioContext(scenario: SizingScenario | undefined): LaunchContext {
-  return { edits: {}, scenario };
+  return { edits: {}, scenario: scenario && capScenario(scenario) };
 }
 
 /**
@@ -216,17 +219,25 @@ export function settledContext(context: LaunchContext, shownPerRequest: string):
 }
 
 /**
- * The context with an operator's total context below a new context per request raised to it, so
- * one request fits, and marked raised; any other context unchanged. A total that follows needs no
- * raise, since the read starts it from the new context per request.
+ * The context with its context per request lowered to the total context when the operator's total
+ * (or the scenario's) is below it, so a request never uses more than the total they share; any
+ * other context unchanged. A total that follows needs no cap, since it starts from the context per
+ * request.
  */
-export function raisedTotalContext(context: LaunchContext, perRequestInput: string): LaunchContext {
-  const total = context.edits.total?.trim() ?? "";
-  const perRequest = perRequestInput.trim();
+export function cappedPerRequestContext(
+  context: LaunchContext,
+  shownPerRequest: string,
+): LaunchContext {
+  const total = (
+    context.edits.total ??
+    tokenInput(context.scenario?.totalContextTokens) ??
+    ""
+  ).trim();
+  const perRequest = (context.edits.perRequest ?? shownPerRequest).trim();
   if (!/^\d+$/.test(total) || !/^\d+$/.test(perRequest) || BigInt(perRequest) <= BigInt(total))
     return context;
 
-  return { ...context, edits: { ...context.edits, total: perRequest }, totalRaised: true };
+  return { ...context, edits: { ...context.edits, perRequest: total } };
 }
 
 /** The context with the shown total context as the operator's own, so it stops following. */
@@ -351,6 +362,14 @@ function tokenInput(value: number | undefined): string | undefined {
 }
 
 // A whole number input lowered to the ceiling, when there is one.
+// The context per request, lowered to the operator's total context when above it.
+function belowTotal(perRequest: string | undefined, total: string | undefined): string | undefined {
+  const perRequestText = perRequest?.trim() ?? "";
+  const totalText = total?.trim() ?? "";
+  if (!/^\d+$/.test(totalText) || !/^\d+$/.test(perRequestText)) return perRequest;
+  return BigInt(perRequestText) > BigInt(totalText) ? totalText : perRequest;
+}
+
 function capped(input: string | undefined, ceiling: number | undefined): string | undefined {
   return input !== undefined && ceiling !== undefined && BigInt(input) > BigInt(ceiling)
     ? String(ceiling)
