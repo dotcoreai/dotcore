@@ -195,7 +195,7 @@ export type LocalModelDeploymentConfiguration = Message<"dotcore.model.v1.LocalM
   optionOverrides: ModelOptionValues[];
 
   /**
-   * How the deployment's memory is sized; unset picks by context when sized or given a total context, full GPU otherwise.
+   * How the deployment's memory is sized; unset picks among the modes the target offers: by context when sized or given a total context, else full GPU, else by context.
    *
    * @generated from field: dotcore.model.v1.DeploymentMemoryMode memory_mode = 5;
    */
@@ -502,7 +502,7 @@ export const EstimateLocalModelResourcesResponseSchema: GenMessage<EstimateLocal
  */
 export type MemoryModes = Message<"dotcore.model.v1.MemoryModes"> & {
   /**
-   * Mode the server picks for a request that names none.
+   * Mode the server picks for a request that names none; absent when neither mode is offered.
    *
    * @generated from field: dotcore.model.v1.DeploymentMemoryMode default_mode = 1;
    */

@@ -99,7 +99,7 @@ message LocalModelDeploymentConfiguration {
   // Sparse option values overlaid on the selected profile defaults.
   repeated dotcore.catalog.v1.ModelOptionValues option_overrides = 4;
 
-  // How the deployment's memory is sized; unset picks by context when sized or given a total context, full GPU otherwise.
+  // How the deployment's memory is sized; unset picks among the modes the target offers: by context when sized or given a total context, else full GPU, else by context.
   DeploymentMemoryMode memory_mode = 5;
 }
 
@@ -214,7 +214,7 @@ message EstimateLocalModelResourcesResponse {
 
 // The memory modes one configuration offers on one target, and the mode a request naming none gets.
 message MemoryModes {
-  // Mode the server picks for a request that names none.
+  // Mode the server picks for a request that names none; absent when neither mode is offered.
   DeploymentMemoryMode default_mode = 1;
 
   // Present when the configuration can launch by context on the target.
