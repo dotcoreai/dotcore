@@ -123,6 +123,7 @@ fn hw_apple_gpu_is_observed_with_a_fixed_device_id_across_polls() {
     assert_eq!(gpu.used_memory_bytes, None);
     assert_eq!(gpu.driver_or_runtime_version, "");
     let (host_total, host_available) = host_memory_bytes(&snapshots[0]);
+    println!("Host memory: total_bytes={host_total} available_bytes={host_available}");
     let working_set_limit = gpu.working_set_limit_bytes.expect("working-set limit");
     assert!(
         working_set_limit > 0 && working_set_limit <= host_total,
@@ -141,6 +142,7 @@ fn hw_apple_gpu_is_observed_with_a_fixed_device_id_across_polls() {
             NodeAcceleratorFacts::apple()
                 .with_device_memory(gpu.device_id.clone(), None, None)
                 .with_device_model(gpu.model.clone())
+                .with_device_working_set_limit(working_set_limit)
                 .with_host_memory(host_total, host_available),
             observed_at
         )

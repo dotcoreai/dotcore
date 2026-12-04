@@ -41,7 +41,7 @@ impl TargetCapacity {
     /// target draws from one pool per device it holds, `device_ids` naming them, and from its
     /// node's host pool; when its devices aren't known, one device pool of unknown size stands for
     /// them, so its answers read unknown. A unified target draws from its node's host pool only,
-    /// which its devices share.
+    /// which its devices share, bounded for one deployment by its devices' working-set limit.
     pub(crate) fn for_target(
         memory_architecture: MemoryArchitecture,
         node: &NodeHardware,
@@ -56,7 +56,10 @@ impl TargetCapacity {
                 pools.push(node.host_pool());
                 pools
             }
-            MemoryArchitecture::Unified => vec![node.host_pool()],
+            MemoryArchitecture::Unified => vec![Pool {
+                working_set_limit_bytes: node.working_set_limit_bytes(device_ids),
+                ..node.host_pool()
+            }],
         };
         Self { pools }
     }
@@ -113,6 +116,10 @@ pub(crate) struct Pool {
 
     /// Bytes the pool holds, absent when they can't be determined.
     pub(crate) total_bytes: Option<u64>,
+
+    /// Most of the pool one deployment's accelerator memory may hold, as the devices of a unified
+    /// target report it; absent for other pools or when unreported.
+    pub(crate) working_set_limit_bytes: Option<u64>,
 
     pub(crate) occupancy: Occupancy,
 }
@@ -193,6 +200,7 @@ impl Pool {
             kind: PoolKind::Device,
             device: None,
             total_bytes: None,
+            working_set_limit_bytes: None,
             occupancy: Occupancy::default(),
         }
     }
@@ -632,6 +640,7 @@ impl NodeHardware {
                     },
                     total_bytes: device.total_bytes,
                     used_bytes: device.used_bytes.filter(|_| fresh),
+                    working_set_limit_bytes: device.working_set_limit_bytes,
                 })
                 .collect(),
             host: facts.host.map(|host| HostMemory {
@@ -650,6 +659,17 @@ impl NodeHardware {
             .map(DeviceMemory::pool)
     }
 
+    /// The smallest working-set limit among the devices `device_ids` name, or among every device
+    /// when they name none; absent when none of them reports one.
+    fn working_set_limit_bytes(&self, device_ids: Option<&[String]>) -> Option<u64> {
+        let named = device_ids.filter(|ids| !ids.is_empty());
+        self.devices
+            .iter()
+            .filter(|device| named.is_none_or(|ids| ids.contains(&device.device.id)))
+            .filter_map(|device| device.working_set_limit_bytes)
+            .min()
+    }
+
     /// The host pool, in use by all but what the host reports available; unknown without a
     /// reported total.
     fn host_pool(&self) -> Pool {
@@ -658,6 +678,7 @@ impl NodeHardware {
             kind: PoolKind::Host,
             device: None,
             total_bytes: host.map(|host| host.total_bytes),
+            working_set_limit_bytes: None,
             occupancy: Occupancy {
                 measured_bytes: host
                     .and_then(|host| Some(host.total_bytes.saturating_sub(host.available_bytes?))),
@@ -673,6 +694,7 @@ struct DeviceMemory {
     device: PoolDevice,
     total_bytes: Option<u64>,
     used_bytes: Option<u64>,
+    working_set_limit_bytes: Option<u64>,
 }
 
 impl DeviceMemory {
@@ -682,6 +704,7 @@ impl DeviceMemory {
             kind: PoolKind::Device,
             device: Some(self.device.clone()),
             total_bytes: self.total_bytes.filter(|total| *total > 0),
+            working_set_limit_bytes: None,
             occupancy: Occupancy {
                 measured_bytes: self.used_bytes,
                 ..Occupancy::default()

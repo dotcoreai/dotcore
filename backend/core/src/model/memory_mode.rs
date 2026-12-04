@@ -256,8 +256,8 @@ pub(crate) struct ResolvedMemory {
 /// The estimates and memory of a selection resolved in `mode` on `target` with its complete
 /// `values`. By context on a `sized` selection, the estimates come from `sizing`; otherwise they
 /// are those of a not-sized selection, whose accelerator estimate is the whole-pool claim. Full
-/// GPU holds its claim while running and, on unified memory, leaves the host reserve free; by
-/// context holds it only for an engine path that `grows_after_ready`.
+/// GPU holds its claim while running and, on unified memory, leaves free the margin the claim
+/// names; by context holds it only for an engine path that `grows_after_ready`.
 pub(crate) fn resolve_memory(
     mode: MemoryMode,
     sized: bool,

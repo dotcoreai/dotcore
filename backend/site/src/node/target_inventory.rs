@@ -160,6 +160,10 @@ pub struct DeviceMemoryFacts {
 
     /// Device-wide used dedicated memory, driver-reserved memory included; absent when unreported.
     pub used_bytes: Option<u64>,
+
+    /// Most of the host memory the vendor recommends one process hold on a unified device;
+    /// absent when unreported.
+    pub working_set_limit_bytes: Option<u64>,
 }
 
 impl SelectableAcceleratorDevice for DeviceMemoryFacts {
@@ -246,6 +250,7 @@ impl NodeAcceleratorFacts {
             vendor_index,
             total_bytes,
             used_bytes,
+            working_set_limit_bytes: None,
         });
         self
     }
@@ -258,6 +263,17 @@ impl NodeAcceleratorFacts {
             .last_mut()
             .expect("a device to name")
             .model = model.into();
+        self
+    }
+
+    /// Sets the working-set limit the vendor reports for the device added last.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_device_working_set_limit(mut self, bytes: u64) -> Self {
+        self.memory
+            .devices
+            .last_mut()
+            .expect("a device to limit")
+            .working_set_limit_bytes = Some(bytes);
         self
     }
 
@@ -820,6 +836,7 @@ fn device_memory_reading(fact: &AcceleratorFacts) -> DeviceMemoryReading {
             vendor_index: fact.vendor_index,
             total_bytes: fact.total_memory_bytes,
             used_bytes: fact.used_memory_bytes,
+            working_set_limit_bytes: fact.working_set_limit_bytes,
         },
         driver_version: fact.driver_or_runtime_version.clone(),
     }
@@ -1137,6 +1154,7 @@ mod tests {
                         vendor_index: None,
                         total_bytes: Some(24 * GIB),
                         used_bytes: Some(GIB),
+                        working_set_limit_bytes: None,
                     },
                     DeviceMemoryFacts {
                         device_id: "GPU-b".to_owned(),
@@ -1144,6 +1162,7 @@ mod tests {
                         vendor_index: None,
                         total_bytes: Some(16 * GIB),
                         used_bytes: None,
+                        working_set_limit_bytes: None,
                     },
                 ],
                 host: Some(HostMemoryFacts {
@@ -1243,6 +1262,7 @@ mod tests {
                     vendor_index: None,
                     total_bytes: None,
                     used_bytes: None,
+                    working_set_limit_bytes: None,
                 }],
                 host: Some(HostMemoryFacts {
                     total_bytes: HOST_TOTAL,
@@ -1339,6 +1359,7 @@ mod tests {
             vendor_index: None,
             total_bytes,
             used_bytes: None,
+            working_set_limit_bytes: None,
         };
 
         // Drivers that disagree leave the node's target unavailable, while its memory reads.

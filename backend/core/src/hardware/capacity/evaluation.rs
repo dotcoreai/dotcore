@@ -128,8 +128,9 @@ pub(crate) struct WholePoolClaim {
     /// Accelerator memory the deployment claims.
     pub(crate) bytes: u64,
 
-    /// Memory the engine is told to leave free in its pool: the host reserve on unified memory,
-    /// absent on dedicated memory.
+    /// Memory the engine is told to leave free in its pool on unified memory: what the working-set
+    /// limit leaves beside the claim when the devices report one, the host reserve otherwise.
+    /// Absent on dedicated memory.
     pub(crate) margin_bytes: Option<u64>,
 
     /// The first workload with a claim of unknown size in the pool, which the claimed bytes leave
@@ -141,9 +142,10 @@ pub(crate) struct WholePoolClaim {
 /// free now less the headroom the largest fit leaves. On dedicated memory that is the smallest
 /// device's room on each of its devices, since an estimate splits evenly across them; when a
 /// device's use isn't read, the smallest device's total stands for its free memory. On unified
-/// memory it is the host memory free now less the host reserve. A claim of unknown size there is
-/// left out and named. Absent when the reading doesn't give the pool's total or, on unified
-/// memory, its use.
+/// memory it is the host memory free now less the host reserve, at most the devices' working-set
+/// limit, since an engine there sizes itself against that limit and can't see other processes'
+/// use. A claim of unknown size is left out and named. Absent when the reading doesn't give the
+/// pool's total or, on unified memory, its use.
 pub(crate) fn whole_pool_claim(target: &TargetCapacity) -> Option<WholePoolClaim> {
     let unknown_claim = target
         .accelerator_pools()
@@ -168,9 +170,19 @@ pub(crate) fn whole_pool_claim(target: &TargetCapacity) -> Option<WholePoolClaim
         }
         PoolKind::Host => {
             let host = target.accelerator_pools().next()?;
+            let claimable = Policy::FREE_NOW.claimable_bytes(host)?;
+            let (bytes, margin_bytes) = match host.working_set_limit_bytes {
+                // The engine leaves free what the limit holds beyond the claim, so it takes no
+                // more than the claim.
+                Some(limit) => {
+                    let bytes = claimable.min(limit);
+                    (bytes, limit - bytes)
+                }
+                None => (claimable, host_reserve_bytes(host.total_bytes?)),
+            };
             Some(WholePoolClaim {
-                bytes: Policy::FREE_NOW.claimable_bytes(host)?,
-                margin_bytes: Some(host_reserve_bytes(host.total_bytes?)),
+                bytes,
+                margin_bytes: Some(margin_bytes),
                 unknown_claim,
             })
         }
