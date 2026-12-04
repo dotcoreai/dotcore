@@ -1,32 +1,44 @@
-//! Process-level contracts for deploying models with `dotc model catalog` and `deploy`, run
-//! against the in-process fake manager.
+//! Process-level contracts for deploying models with `dotc model catalog` and `deploy`, and for
+//! following one with `wait` or `deploy --wait`, run against the in-process fake manager.
 
-use std::process::{Command, Output};
+use std::{
+    process::{Child, Command, Output, Stdio},
+    thread,
+    time::Duration,
+};
 
-use dotcore_proto::dotcore::{
-    capacity::v1::PlacementPreview,
-    catalog::v1::{
-        BooleanParameterSchema, EngineParameterSchema, Model, ModelConfigurationOption,
-        ModelEngineConfiguration, ModelOption, ModelOptionParameterDefinition,
-        ModelOptionParameterValue, ModelOptionValues, ModelProfile, ParameterDefinition,
-        ParameterValue, ParameterValues, ParameterVisibility, SecretParameterSchema,
-        StringEnumModelOptionParameterSchema, UnsignedIntegerParameterSchema,
-        model_option_parameter_definition, model_option_parameter_value, parameter_definition,
-        parameter_value,
+use dotcore::testing::{TEST_TIMING_ENVIRONMENT, Timing};
+use dotcore_proto::{
+    dotcore::{
+        capacity::v1::PlacementPreview,
+        catalog::v1::{
+            BooleanParameterSchema, EngineParameterSchema, Model, ModelConfigurationOption,
+            ModelEngineConfiguration, ModelOption, ModelOptionParameterDefinition,
+            ModelOptionParameterValue, ModelOptionValues, ModelProfile, ParameterDefinition,
+            ParameterValue, ParameterValues, ParameterVisibility, SecretParameterSchema,
+            StringEnumModelOptionParameterSchema, UnsignedIntegerParameterSchema,
+            model_option_parameter_definition, model_option_parameter_value, parameter_definition,
+            parameter_value,
+        },
+        deployment::v1::{ExactPlacement, MemoryFit},
+        inference::v1::{FallbackGroup, InferenceRoute, InferenceRouteView},
+        model::v1::{
+            ContextBound, ContextBoundReason, ContextOvercommit, ContextOvercommitConsequence,
+            CreateLocalModelDeploymentRequest, CreateModelDeploymentRequest, DirectRouteExposure,
+            EstimateLocalModelResourcesResponse, HardwareClassResourceEstimate,
+            HiddenDeploymentExposure, LaunchRejection, LaunchRejectionReason,
+            ListModelProfileCompatibilityRequest, ListModelProfileCompatibilityResponse,
+            LocalModelDeploymentConfiguration, ModelCompatibilityStatus, ModelDeployment,
+            ModelDeploymentDesiredState, ModelDeploymentExposure, ModelDeploymentFailure,
+            ModelDeploymentProgress, ModelDeploymentProgressUnit, ModelDeploymentState,
+            ModelDeploymentStatus, ModelDeploymentStep, ModelDeploymentSteps,
+            ModelProfileCompatibility, PreviewLocalModelDeploymentRequest,
+            PreviewLocalModelDeploymentResponse, ResolvedLocalModelDeploymentSnapshot,
+            ResolvedModelOption, StartingTotalContextSource, TargetCompatibility,
+            create_model_deployment_request, model_deployment_exposure,
+        },
     },
-    deployment::v1::{ExactPlacement, MemoryFit},
-    model::v1::{
-        ContextBound, ContextBoundReason, ContextOvercommit, ContextOvercommitConsequence,
-        CreateLocalModelDeploymentRequest, CreateModelDeploymentRequest, DirectRouteExposure,
-        EstimateLocalModelResourcesResponse, HardwareClassResourceEstimate,
-        HiddenDeploymentExposure, LaunchRejection, LaunchRejectionReason,
-        ListModelProfileCompatibilityRequest, ListModelProfileCompatibilityResponse,
-        LocalModelDeploymentConfiguration, ModelCompatibilityStatus, ModelDeploymentExposure,
-        ModelDeploymentStatus, ModelProfileCompatibility, PreviewLocalModelDeploymentRequest,
-        PreviewLocalModelDeploymentResponse, ResolvedLocalModelDeploymentSnapshot,
-        ResolvedModelOption, StartingTotalContextSource, TargetCompatibility,
-        create_model_deployment_request, model_deployment_exposure,
-    },
+    google::protobuf::Timestamp,
 };
 use serde_json::json;
 use tonic::Status;
@@ -35,7 +47,9 @@ mod support;
 
 use support::{
     command::{dotc_at, isolated_dotc},
-    fake_manager::{FakeManager, FakeState, MODEL_TARGET_ID, NODE_ID, Rpc, Scripted},
+    fake_manager::{
+        FakeManager, FakeState, MODEL_TARGET_ID, NODE_ID, Rpc, Scripted, local_model_deployment,
+    },
     pty::{Session, Step, run_in_pty},
     simulated_manager::{self, SimulatedManager},
     yaml_documents,
@@ -320,7 +334,7 @@ fn deploy_with_yes_deploys_the_starting_values_with_overrides() {
 }
 
 #[test]
-fn deploy_with_yes_starts_the_model_on_a_simulated_site() {
+fn deploy_with_yes_and_wait_starts_the_model_on_a_simulated_site() {
     let manager = SimulatedManager::start();
     let address = manager.address().to_string();
     // The site's identity allocator makes the first deployment ID deterministic.
@@ -329,22 +343,41 @@ fn deploy_with_yes_starts_the_model_on_a_simulated_site() {
     let deployed = dotc_at(
         "model",
         &address,
-        &["deploy", "fixture", "--yes", "--set", "parallel-requests=2"],
+        &[
+            "deploy",
+            "fixture",
+            "--yes",
+            "--wait",
+            "--set",
+            "parallel-requests=2",
+        ],
     )
     .output()
     .expect("run dotc model deploy");
 
-    assert_eq!(text(&deployed.stderr), "");
-    assert_eq!(deployed.status.code(), Some(0));
     assert_eq!(
-        text(&deployed.stdout),
-        format!("✔ Deploying fixture model ({id})\n")
+        deployed.status.code(),
+        Some(0),
+        "{}",
+        text(&deployed.stderr)
     );
-    manager.wait_for_model(id, "a Ready state", |deployment| {
-        deployment
-            .and_then(|deployment| deployment.state.as_ref())
-            .is_some_and(|state| state.status == ModelDeploymentStatus::Ready as i32)
-    });
+    // How long the start took varies between runs; the line around it doesn't.
+    let stdout = text(&deployed.stdout);
+    assert!(
+        stdout.starts_with("✔ fixture model is ready (")
+            && stdout.ends_with(") · route fixture-model\n"),
+        "{stdout}"
+    );
+    assert_eq!(
+        text(&deployed.stderr).lines().next(),
+        Some(
+            format!(
+                "Waiting for fixture model ({id}) on {}",
+                simulated_manager::NODE_NAME
+            )
+            .as_str()
+        )
+    );
 
     let shown = dotc_at("model", &address, &["show", id])
         .output()
@@ -799,6 +832,409 @@ Parameters, set with --set <parameter>=<value>
     );
 }
 
+#[test]
+fn wait_without_a_terminal_writes_a_line_per_step_change_then_the_ready_line() {
+    let manager = FakeManager::start(wait_site());
+    let watch = manager.script_watch();
+
+    let child = spawn_model(&manager, &["wait", "qwen"], Timing::test());
+    let request = watch.wait_subscribed();
+    let gib = 1024 * 1024 * 1024;
+    let total = 7 * gib + gib / 5;
+    for deployment in [
+        starting(ModelDeploymentStatus::Preparing, 0, None),
+        starting(
+            ModelDeploymentStatus::Downloading,
+            1,
+            Some(bytes(0, total, 0)),
+        ),
+        starting(
+            ModelDeploymentStatus::Downloading,
+            1,
+            Some(bytes(3_328_599_655, total, 43)),
+        ),
+        starting(
+            ModelDeploymentStatus::Downloading,
+            1,
+            Some(bytes(3_650_000_000, total, 47)),
+        ),
+        starting(
+            ModelDeploymentStatus::Downloading,
+            1,
+            Some(bytes(total, total, 100)),
+        ),
+        starting(
+            ModelDeploymentStatus::Loading,
+            4,
+            Some(bytes(total, total, 100)),
+        ),
+        ready(),
+    ] {
+        watch.push_models(vec![deployment]);
+    }
+    let output = child.wait_with_output().expect("dotc model wait");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stderr),
+        "Waiting for Qwen (qwen-1) on gb10-host
+Checking artifacts
+Downloading artifacts: 0 bytes / 7.2 GiB downloaded · 0%
+Downloading artifacts: 3.1 GiB / 7.2 GiB downloaded · 43%
+Downloading artifacts: 7.2 GiB / 7.2 GiB downloaded · 100%
+Loading model
+"
+    );
+    assert_eq!(
+        text(&output.stdout),
+        "✔ Qwen is ready (4m12s) · route qwen-chat\n"
+    );
+    assert_eq!(request.subscriptions.len(), 1);
+}
+
+#[test]
+fn wait_on_a_failed_deployment_names_the_failure_and_its_logs_command_on_stderr_only() {
+    let manager = FakeManager::start(wait_site());
+    let watch = manager.script_watch();
+
+    let child = spawn_model(&manager, &["wait", "qwen-1"], Timing::test());
+    watch.wait_subscribed();
+    watch.push_models(vec![starting(
+        ModelDeploymentStatus::Downloading,
+        1,
+        Some(bytes(1024 * 1024 * 1024, 2 * 1024 * 1024 * 1024, 50)),
+    )]);
+    let mut failed = qwen(ModelDeploymentStatus::Failed);
+    failed.state.as_mut().expect("state").failure = Some(ModelDeploymentFailure {
+        code: "engine_exited".to_owned(),
+        message: "the engine exited".to_owned(),
+        diagnostics: vec!["exit code 137".to_owned(), "out of memory".to_owned()],
+    });
+    watch.push_models(vec![failed]);
+    let output = child.wait_with_output().expect("dotc model wait");
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(text(&output.stdout), "");
+    assert_eq!(
+        text(&output.stderr),
+        "Waiting for Qwen (qwen-1) on gb10-host
+Downloading artifacts: 1 GiB / 2 GiB downloaded · 50%
+model deployment Qwen (qwen-1) failed: the engine exited (exit code 137; out of memory); see \
+`dotc model logs qwen-1`
+"
+    );
+}
+
+#[test]
+fn wait_ends_when_the_deployment_is_removed_paused_or_torn_down() {
+    for (last, ending) in [
+        (
+            None,
+            "model deployment Qwen (qwen-1) was removed; see `dotc model list`",
+        ),
+        (
+            Some(ModelDeploymentDesiredState::Paused),
+            "model deployment Qwen (qwen-1) was paused before it was ready",
+        ),
+        (
+            Some(ModelDeploymentDesiredState::Teardown),
+            "model deployment Qwen (qwen-1) is being torn down",
+        ),
+    ] {
+        let manager = FakeManager::start(wait_site());
+        let watch = manager.script_watch();
+
+        let child = spawn_model(&manager, &["wait", "qwen-1"], Timing::test());
+        watch.wait_subscribed();
+        watch.push_models(vec![qwen(ModelDeploymentStatus::Queued)]);
+        watch.push_models(
+            last.map(|desired| {
+                let mut deployment = qwen(ModelDeploymentStatus::Loading);
+                deployment.desired_state = desired as i32;
+                deployment
+            })
+            .into_iter()
+            .collect(),
+        );
+        let output = child.wait_with_output().expect("dotc model wait");
+
+        assert_eq!(output.status.code(), Some(1), "{ending}");
+        assert_eq!(text(&output.stdout), "", "{ending}");
+        assert_eq!(
+            text(&output.stderr),
+            format!("Waiting for Qwen (qwen-1) on gb10-host\nQueued\n{ending}\n")
+        );
+    }
+}
+
+#[test]
+fn wait_past_its_timeout_exits_124_with_the_last_state() {
+    let manager = FakeManager::start(wait_site());
+    let watch = manager.script_watch();
+
+    let child = spawn_model(
+        &manager,
+        &["wait", "qwen-1", "--timeout", "300ms"],
+        Timing::test(),
+    );
+    watch.wait_subscribed();
+    watch.push_models(vec![starting(ModelDeploymentStatus::Preparing, 2, None)]);
+    let output = child.wait_with_output().expect("dotc model wait");
+
+    assert_eq!(output.status.code(), Some(124));
+    assert_eq!(text(&output.stdout), "");
+    assert_eq!(
+        text(&output.stderr),
+        "Waiting for Qwen (qwen-1) on gb10-host
+Preparing engine
+model deployment Qwen (qwen-1) is not ready after 300ms; its last state is Preparing engine; wait \
+again with `dotc model wait qwen-1`
+"
+    );
+    drop(watch);
+}
+
+#[test]
+fn wait_fails_when_the_watch_ends_or_goes_silent() {
+    let mut silent = Timing::test();
+    silent.watch.watcher_silence = Duration::from_millis(300);
+    for (timing, end_stream, reason) in [
+        (Timing::test(), true, "the watch ended"),
+        (silent, false, "nothing came for 300ms"),
+    ] {
+        let manager = FakeManager::start(wait_site());
+        let watch = manager.script_watch();
+
+        let child = spawn_model(&manager, &["wait", "qwen-1"], timing);
+        watch.wait_subscribed();
+        watch.push_models(vec![qwen(ModelDeploymentStatus::Queued)]);
+        let held = if end_stream {
+            watch.end();
+            None
+        } else {
+            Some(watch)
+        };
+        let output = child.wait_with_output().expect("dotc model wait");
+
+        assert_eq!(output.status.code(), Some(1), "{reason}");
+        assert_eq!(text(&output.stdout), "", "{reason}");
+        assert_eq!(
+            text(&output.stderr),
+            format!(
+                "Waiting for Qwen (qwen-1) on gb10-host\nQueued\nlost the site manager while \
+                 waiting for model deployment Qwen (qwen-1): {reason}; wait again with `dotc \
+                 model wait qwen-1`\n"
+            )
+        );
+        drop(held);
+    }
+}
+
+#[test]
+fn wait_reopens_a_watch_the_manager_ends_as_unavailable() {
+    let manager = FakeManager::start(wait_site());
+    let first = manager.script_watch();
+    let second = manager.script_watch();
+
+    let child = spawn_model(&manager, &["wait", "qwen-1"], Timing::test());
+    first.wait_subscribed();
+    first.push_models(vec![qwen(ModelDeploymentStatus::Queued)]);
+    first.fail(Status::unavailable("the manager is shutting down"));
+    second.wait_subscribed();
+    second.push_models(vec![ready()]);
+    let output = child.wait_with_output().expect("dotc model wait");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stderr),
+        "Waiting for Qwen (qwen-1) on gb10-host\nQueued\nReady\n"
+    );
+    assert_eq!(
+        text(&output.stdout),
+        "✔ Qwen is ready (4m12s) · route qwen-chat\n"
+    );
+    assert_eq!(
+        manager
+            .calls()
+            .iter()
+            .filter(|call| call.rpc == Rpc::WatchResources)
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn wait_in_yaml_prints_the_ready_deployment_as_show_does() {
+    let mut site = wait_site();
+    site.model_deployments = vec![ready()];
+    let manager = FakeManager::start(site);
+    let watch = manager.script_watch();
+
+    let child = spawn_model(&manager, &["wait", "qwen-1", "--yaml"], Timing::test());
+    watch.wait_subscribed();
+    watch.push_models(vec![ready()]);
+    let waited = child.wait_with_output().expect("dotc model wait");
+    let shown = run(&manager, &["show", "qwen-1", "--yaml"]);
+
+    assert_eq!(text(&waited.stderr), "");
+    assert_eq!(waited.status.code(), Some(0));
+    assert_eq!(text(&shown.stderr), "");
+    assert_eq!(
+        yaml_documents(&text(&waited.stdout)),
+        yaml_documents(&text(&shown.stdout))
+    );
+    assert_eq!(
+        yaml_documents(&text(&waited.stdout))[0]["modelDeploymentId"],
+        "qwen-1"
+    );
+}
+
+#[test]
+fn deploy_with_wait_follows_the_new_deployment_past_a_read_that_predates_it() {
+    let manager = FakeManager::start(deploy_site());
+    let watch = manager.script_watch();
+
+    let child = spawn_model(
+        &manager,
+        &["deploy", "qwen", "--yes", "--wait"],
+        Timing::test(),
+    );
+    watch.wait_subscribed();
+    let created = manager.model_deployment("created-1");
+    let with_status = |status: ModelDeploymentStatus| ModelDeployment {
+        state: Some(ModelDeploymentState {
+            status: status as i32,
+            ..ModelDeploymentState::default()
+        }),
+        ..created.clone()
+    };
+    watch.push_models(vec![]);
+    watch.push_models(vec![with_status(ModelDeploymentStatus::Queued)]);
+    watch.push_models(vec![with_status(ModelDeploymentStatus::Ready)]);
+    let output = child.wait_with_output().expect("dotc model deploy");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stderr),
+        "Waiting for Qwen 3.8 27B (created-1) on gb10-host\nQueued\nReady\n"
+    );
+    assert_eq!(text(&output.stdout), "✔ Qwen 3.8 27B is ready\n");
+    assert_eq!(manager.state().catalog.create_requests.len(), 1);
+}
+
+#[test]
+fn wait_on_a_terminal_redraws_the_step_list_and_leaves_it_above_the_ready_line() {
+    let manager = FakeManager::start(wait_site());
+    let watch = manager.script_watch();
+    let driver = thread::spawn(move || {
+        watch.wait_subscribed();
+        for deployment in [
+            starting(ModelDeploymentStatus::Preparing, 0, None),
+            starting(
+                ModelDeploymentStatus::Downloading,
+                1,
+                Some(bytes(512 * 1024 * 1024, 1024 * 1024 * 1024, 50)),
+            ),
+            starting(ModelDeploymentStatus::Loading, 4, None),
+            ready(),
+        ] {
+            watch.push_models(vec![deployment]);
+        }
+    });
+
+    let Some(run) = run_in_pty(
+        rich_terminal_command(&manager, &["wait", "qwen-1"]),
+        Session::new([Step::Wait("is ready")])
+            .with_stdout_on_terminal()
+            .with_stderr_on_terminal(),
+    ) else {
+        return;
+    };
+    driver.join().expect("watch driver");
+
+    assert_eq!(run.code(), Some(0), "screen:\n{}", run.session());
+    let session = run.session();
+    let lines = session
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        lines,
+        [
+            "Waiting for Qwen (qwen-1) on gb10-host",
+            "  OK Checking artifacts",
+            "  OK Downloading artifacts",
+            "  OK Preparing engine",
+            "  OK Starting",
+            "  OK Loading model",
+            "OK Qwen is ready (4m12s) · route qwen-chat",
+        ],
+        "{session}"
+    );
+}
+
+#[test]
+fn ctrl_c_ends_the_wait_with_130_and_leaves_the_deployment_alone() {
+    let manager = FakeManager::start(wait_site());
+    let watch = manager.script_watch();
+    let driver = thread::spawn(move || {
+        watch.wait_subscribed();
+        watch.push_models(vec![qwen(ModelDeploymentStatus::Queued)]);
+        // The stream stays open until the test ends.
+        watch
+    });
+
+    let Some(run) = run_in_pty(
+        rich_terminal_command(&manager, &["wait", "qwen-1"]),
+        Session::new([Step::Wait("Queued"), Step::Send(b"\x03")]).with_stderr_on_terminal(),
+    ) else {
+        return;
+    };
+    let watch = driver.join().expect("watch driver");
+
+    assert_eq!(run.code(), Some(130), "screen:\n{}", run.session());
+    assert_eq!(run.stdout(), "");
+    assert_eq!(
+        manager
+            .calls()
+            .iter()
+            .map(|call| call.rpc)
+            .collect::<Vec<_>>(),
+        [
+            Rpc::ListModelDeployments,
+            Rpc::ListConfiguredExecutionTargets,
+            Rpc::WatchResources
+        ]
+    );
+    drop(watch);
+}
+
+#[test]
+fn wait_on_a_terminal_with_stderr_redirected_writes_plain_progress_lines() {
+    let manager = FakeManager::start(wait_site());
+    let watch = manager.script_watch();
+    let driver = thread::spawn(move || {
+        watch.wait_subscribed();
+        watch.push_models(vec![starting(ModelDeploymentStatus::Preparing, 2, None)]);
+        watch.push_models(vec![ready()]);
+    });
+
+    let Some(run) = run_in_pty(
+        rich_terminal_command(&manager, &["wait", "qwen-1"]),
+        Session::new([Step::Wait("is ready")]).with_stdout_on_terminal(),
+    ) else {
+        return;
+    };
+    driver.join().expect("watch driver");
+
+    assert_eq!(run.code(), Some(0), "screen:\n{}", run.session());
+    assert_eq!(
+        run.stderr(),
+        "Waiting for Qwen (qwen-1) on gb10-host\nPreparing engine\n"
+    );
+}
+
 fn create_request(
     configuration: LocalModelDeploymentConfiguration,
     route: Option<&str>,
@@ -1041,6 +1477,94 @@ fn placement() -> ExactPlacement {
         site_node_id: NODE_ID.to_owned(),
         execution_target_id: MODEL_TARGET_ID.to_owned(),
     }
+}
+
+/// A site with the queued deployment `Qwen` (`qwen-1`), a member of the route `qwen-chat`.
+fn wait_site() -> FakeState {
+    let mut state = FakeState::with_models(vec![qwen(ModelDeploymentStatus::Queued)]);
+    state.catalog.routes = vec![InferenceRouteView {
+        route: Some(InferenceRoute {
+            inference_route_id: "route-1".to_owned(),
+            name: "qwen-chat".to_owned(),
+            enabled: true,
+            fallback_groups: vec![FallbackGroup {
+                model_deployment_ids: vec!["qwen-1".to_owned()],
+                ..FallbackGroup::default()
+            }],
+            generation: 1,
+        }),
+        ..InferenceRouteView::default()
+    }];
+    state
+}
+
+/// The deployment `Qwen` (`qwen-1`) with an observed status and nothing else reported.
+fn qwen(status: ModelDeploymentStatus) -> ModelDeployment {
+    local_model_deployment(
+        "qwen-1",
+        "Qwen",
+        status,
+        ModelDeploymentDesiredState::Present,
+    )
+}
+
+/// `Qwen` starting with every step, on the step at `current`, reporting `progress`.
+fn starting(
+    status: ModelDeploymentStatus,
+    current: u32,
+    progress: Option<ModelDeploymentProgress>,
+) -> ModelDeployment {
+    let mut deployment = qwen(status);
+    let state = deployment.state.as_mut().expect("state");
+    state.progress = progress;
+    state.steps = Some(ModelDeploymentSteps {
+        steps: [
+            ModelDeploymentStep::CheckingArtifacts,
+            ModelDeploymentStep::DownloadingArtifacts,
+            ModelDeploymentStep::PreparingEngine,
+            ModelDeploymentStep::Starting,
+            ModelDeploymentStep::LoadingModel,
+        ]
+        .map(|step| step as i32)
+        .to_vec(),
+        current,
+    });
+    deployment
+}
+
+/// `Qwen` ready 4 minutes 12 seconds after it started.
+fn ready() -> ModelDeployment {
+    let mut deployment = qwen(ModelDeploymentStatus::Ready);
+    let state = deployment.state.as_mut().expect("state");
+    state.started_at = Some(Timestamp {
+        seconds: 1_000,
+        nanos: 0,
+    });
+    state.updated_at = Some(Timestamp {
+        seconds: 1_252,
+        nanos: 0,
+    });
+    deployment
+}
+
+fn bytes(completed: u64, total: u64, percent: u32) -> ModelDeploymentProgress {
+    ModelDeploymentProgress {
+        percent: Some(percent),
+        completed,
+        total: Some(total),
+        unit: ModelDeploymentProgressUnit::Bytes as i32,
+    }
+}
+
+/// Starts `dotc model <arguments>` against the manager without a terminal, on `timing`, with its
+/// output piped for the test to read once it exits.
+fn spawn_model(manager: &FakeManager, arguments: &[&str], timing: Timing) -> Child {
+    dotc_at("model", &manager.address().to_string(), arguments)
+        .env(TEST_TIMING_ENVIRONMENT, timing.to_environment())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start dotc model")
 }
 
 fn run(manager: &FakeManager, arguments: &[&str]) -> Output {

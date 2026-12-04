@@ -7,6 +7,7 @@
 mod deployment;
 mod document;
 mod logs;
+mod wait;
 
 use std::{collections::HashMap, fmt, str::FromStr, time::Duration};
 
@@ -23,12 +24,15 @@ use dotcore_proto::dotcore::{
         site_membership_service_client::SiteMembershipServiceClient,
         site_service_client::SiteServiceClient,
     },
+    watch::v1::resource_watch_service_client::ResourceWatchServiceClient,
 };
 use tonic::{
     Code, Status,
     codegen::http::uri::InvalidUri,
     transport::{Channel, Endpoint, Uri},
 };
+
+use crate::failure::shell_word;
 
 pub(crate) use deployment::{
     Lifecycle, ManagedDeployment, change_lifecycle, find_deployment, list_deployments, teardown,
@@ -37,6 +41,10 @@ pub(crate) use document::{DeploymentDocument, DeploymentListDocument};
 pub(crate) use logs::{
     LogEntry, LogEvent, LogEvents, LogPage, LogPosition, LogSource, LogSourceState,
     LoggedDeployment, LogsArgs, deployment_logs,
+};
+pub(crate) use wait::{
+    DeploymentFailure, WaitArgs, WaitError, WaitState, WaitTimeout, WaitView, WaitedDeployment,
+    deployment_wait, elapsed, wait_for,
 };
 
 /// How long connecting to the manager may take before the command reports it unreachable.
@@ -175,6 +183,11 @@ impl Manager {
         RouteServiceClient::new(self.channel.clone())
     }
 
+    /// Returns a client of the resource watch service, which streams reads as they change.
+    pub(crate) fn watch(&self) -> ResourceWatchServiceClient<Channel> {
+        ResourceWatchServiceClient::new(self.channel.clone())
+    }
+
     /// Returns a client of the scheduling rule service.
     pub(crate) fn scheduling(&self) -> SchedulingRuleServiceClient<Channel> {
         SchedulingRuleServiceClient::new(self.channel.clone())
@@ -293,6 +306,17 @@ impl DeploymentGroup {
             Self::Application => "an application deployment",
             Self::Rule => "a scheduling rule",
         }
+    }
+
+    /// The copyable command that runs `verb` of the group on `argument`, quoting the argument
+    /// when it needs it.
+    pub(crate) fn command(self, verb: &str, argument: &str) -> String {
+        let group = match self {
+            Self::Model => "dotc model",
+            Self::Application => "dotc application",
+            Self::Rule => "dotc scheduler",
+        };
+        format!("{group} {verb} {}", shell_word(argument))
     }
 
     /// The command that lists the group's deployments.

@@ -26,8 +26,10 @@ use super::{
 };
 use crate::{
     deploy::{Setting, parameter_accepts},
-    management::{DeploymentGroup, Manager, ManagerArgs, call_failed, single_line},
-    output::{OutputFormat, present, write_yaml},
+    management::{
+        DeploymentGroup, Manager, ManagerArgs, WaitTimeout, call_failed, single_line, wait_for,
+    },
+    output::{LazyTerminal, OutputFormat, present, write_yaml},
     parameters::{SECRET_MASK, mask_secret_values},
     terminal::{Message, TerminalCondition, controlling_terminal_condition, open_terminal},
 };
@@ -64,6 +66,15 @@ pub struct ApplicationDeployArgs {
     /// Resolve the deployment and list its parameters without creating it.
     #[arg(long)]
     dry_run: bool,
+
+    /// Wait until the deployment is ready or fails, showing its start steps, as `wait` does.
+    #[arg(long, conflicts_with = "dry_run")]
+    wait: bool,
+
+    /// With `--wait`, stop waiting after this long, such as 90s, 30m or 2h, and exit with code
+    /// 124.
+    #[arg(long, value_name = "DURATION", requires = "wait")]
+    timeout: Option<WaitTimeout>,
 
     /// Deploy without asking for confirmation.
     #[arg(long)]
@@ -126,6 +137,16 @@ pub(crate) async fn application_deploy(
             DeploymentGroup::Application,
             format!("deploy {name}"),
         ))?;
+    if arguments.wait {
+        return wait_for(
+            &manager,
+            &mut LazyTerminal::new(),
+            deployment,
+            arguments.timeout.as_ref(),
+            format,
+        )
+        .await;
+    }
     report_deployed(&manager, deployment, &name, format).await
 }
 

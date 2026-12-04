@@ -16,7 +16,7 @@
 use std::io::{self, IsTerminal, Write};
 
 use crossterm::{
-    cursor::MoveUp,
+    cursor::{MoveToColumn, MoveUp},
     terminal::{BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate},
 };
 
@@ -76,6 +76,26 @@ pub enum BlockContent {
 
     /// One status label, for work that has no steps at the moment.
     Status(String),
+}
+
+impl BlockContent {
+    /// The content as one plain line: the current step with its progress, or the status.
+    pub fn line(&self) -> String {
+        match self {
+            Self::Steps {
+                labels,
+                current,
+                progress,
+            } => {
+                let label = labels.get(*current).cloned().unwrap_or_default();
+                match progress {
+                    Some(progress) => format!("{label}: {}", progress.text),
+                    None => label,
+                }
+            }
+            Self::Status(label) => label.clone(),
+        }
+    }
 }
 
 /// How far the current step is: a sentence, with a percentage when the total is known.
@@ -209,8 +229,13 @@ impl RedrawnBlock {
 
         crossterm::queue!(self.writer, BeginSynchronizedUpdate)?;
         if self.rows > 0 {
+            // Echoed input such as `^C` moves the cursor right, and going up keeps the column, so
+            // the redraw returns to the first column first. Without raw mode or echo turned off,
+            // an Enter typed meanwhile moves the cursor down a row, which the redraw can't tell,
+            // just as a window narrowed meanwhile can wrap rows it counted as one.
             crossterm::queue!(
                 self.writer,
+                MoveToColumn(0),
                 MoveUp(self.rows),
                 Clear(ClearType::FromCursorDown)
             )?;
@@ -277,35 +302,24 @@ impl PlainBlock {
 
 impl LiveBlock for PlainBlock {
     fn show(&mut self, content: &BlockContent) -> io::Result<()> {
-        let (shown, text) = match content {
+        let shown = match content {
             BlockContent::Steps {
                 labels,
                 current,
                 progress,
-            } => {
-                let label = labels.get(*current).cloned().unwrap_or_default();
-                let shown = Shown {
-                    tenth: progress
-                        .as_ref()
-                        .and_then(|progress| progress.percent)
-                        .map(|percent| percent.min(100) / 10),
-                    label: label.clone(),
-                    step: Some(*current),
-                };
-                let text = match progress {
-                    Some(progress) => format!("{label}: {}", progress.text),
-                    None => label,
-                };
-                (shown, text)
-            }
-            BlockContent::Status(label) => (
-                Shown {
-                    label: label.clone(),
-                    step: None,
-                    tenth: None,
-                },
-                label.clone(),
-            ),
+            } => Shown {
+                tenth: progress
+                    .as_ref()
+                    .and_then(|progress| progress.percent)
+                    .map(|percent| percent.min(100) / 10),
+                label: labels.get(*current).cloned().unwrap_or_default(),
+                step: Some(*current),
+            },
+            BlockContent::Status(label) => Shown {
+                label: label.clone(),
+                step: None,
+                tenth: None,
+            },
         };
 
         let changed = match &self.last {
@@ -318,7 +332,7 @@ impl LiveBlock for PlainBlock {
             Some(last) => shown.tenth > last.tenth,
         };
         if changed {
-            writeln!(self.writer, "{text}")?;
+            writeln!(self.writer, "{}", content.line())?;
             self.writer.flush()?;
             self.last = Some(shown);
         }
@@ -624,6 +638,35 @@ mod tests {
             ]
         );
         assert_eq!(screen.screen().cursor_position(), (7, 0));
+    }
+
+    #[test]
+    fn redrawn_block_settles_from_the_first_column_after_an_echoed_interrupt() {
+        let written = Shared::default();
+        let mut block = RedrawnBlock::new(
+            Box::new(written.clone()),
+            TITLE,
+            Symbols::UNICODE,
+            false,
+            || Some(50),
+        );
+        let mut screen = vt100::Parser::new(
+            NonZeroU16::new(12).expect("rows"),
+            NonZeroU16::new(50).expect("columns"),
+            0,
+        );
+
+        block
+            .show(&BlockContent::Status("Queued".to_owned()))
+            .expect("show");
+        screen.process(&written.take());
+        // The terminal echoes the interrupt where the cursor waits.
+        screen.process(b"^C");
+        block.finish(BlockEnd::Stopped).expect("finish");
+        screen.process(&written.take());
+
+        assert_eq!(screen_rows(&screen), [TITLE, "  › Queued"]);
+        assert_eq!(screen.screen().cursor_position(), (2, 0));
     }
 
     #[test]

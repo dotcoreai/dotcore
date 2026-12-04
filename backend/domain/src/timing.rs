@@ -52,6 +52,8 @@ impl Timing {
                 tick_interval: Duration::from_secs(1),
                 tick_read_delay: Duration::from_millis(250),
                 heartbeat_interval: Duration::from_secs(15),
+                watcher_silence: Duration::from_secs(45),
+                watcher_reopen_delay: Duration::from_secs(1),
             },
             model: ModelTiming {
                 reconcile: ReconcileSchedule {
@@ -181,6 +183,9 @@ impl Timing {
         if missed_publications + control.stream_retry.max >= control.action_lease {
             return Err(TimingError::ActionLease);
         }
+        if self.watch.watcher_silence <= self.watch.heartbeat_interval {
+            return Err(TimingError::WatcherSilence);
+        }
         if self.deployment.crash_window.is_zero() {
             return Err(TimingError::CrashWindow);
         }
@@ -233,6 +238,7 @@ impl Timing {
             watch: WatchTiming {
                 tick_interval: Duration::from_millis(100),
                 tick_read_delay: Duration::from_millis(20),
+                watcher_reopen_delay: Duration::from_millis(20),
                 ..production.watch
             },
             model: ModelTiming {
@@ -350,6 +356,9 @@ pub enum TimingError {
     )]
     ActionLease,
 
+    #[error("a watcher must allow more silence than the watch's heartbeat interval")]
+    WatcherSilence,
+
     #[error("the crash window of deployments must be nonzero, or a crash loop never fails")]
     CrashWindow,
 
@@ -426,6 +435,14 @@ pub struct WatchTiming {
     /// Longest a watch stays silent; an idle watch then sends a heartbeat, so a vanished
     /// watcher's broken connection is noticed.
     pub heartbeat_interval: Duration,
+
+    /// Longest a watcher hears nothing, not even a heartbeat, before it treats the manager as
+    /// lost.
+    pub watcher_silence: Duration,
+
+    /// Pause before a watcher reopens a watch the manager ended as worth retrying, such as on
+    /// shutdown or after the watcher fell behind.
+    pub watcher_reopen_delay: Duration,
 }
 
 /// Timing of the model controller and its node-side realizers.
@@ -803,6 +820,14 @@ mod tests {
         timing.node_control.stream_retry.max = timing.node_control.action_lease;
 
         assert_eq!(timing.check(), Err(TimingError::ActionLease));
+    }
+
+    #[test]
+    fn a_watcher_silence_within_the_heartbeat_interval_is_rejected() {
+        let mut timing = Timing::test();
+        timing.watch.watcher_silence = timing.watch.heartbeat_interval;
+
+        assert_eq!(timing.check(), Err(TimingError::WatcherSilence));
     }
 
     #[test]

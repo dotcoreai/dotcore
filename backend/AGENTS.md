@@ -112,7 +112,7 @@ backend/
 
 ## CLI code
 
-- Commands are `dotc <noun> <verb>`. Reuse the existing verbs (`list`, `show`, `catalog`, `deploy`, `pause`, `resume`, `teardown`, `logs`) before adding one, with the same meaning in every group.
+- Commands are `dotc <noun> <verb>`. Reuse the existing verbs (`list`, `show`, `catalog`, `deploy`, `pause`, `resume`, `teardown`, `logs`, `wait`) before adding one, with the same meaning in every group. `wait` blocks until a deployment reaches an outcome and exits with it, which neither `show` (a snapshot) nor `logs --follow` (never ends) does.
 - Aliases follow one policy in every group: `ls` for `list`, and plural nouns (`models`) as hidden aliases. A group's help describes the group; clap lists its verbs.
 - Flags keep one name everywhere: `--name` for a display name, `--yes` to answer confirmations, `--manager` for the manager address, and the global `--yaml`.
 - Streams:

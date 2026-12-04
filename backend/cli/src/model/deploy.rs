@@ -33,8 +33,8 @@ use super::{
 };
 use crate::{
     deploy::{PlainValue, Setting},
-    management::{DeploymentGroup, Manager, ManagerArgs, call_failed},
-    output::{OutputFormat, present, require_consent, write_yaml},
+    management::{DeploymentGroup, Manager, ManagerArgs, WaitTimeout, call_failed, wait_for},
+    output::{LazyTerminal, OutputFormat, present, require_consent, write_yaml},
     terminal::{
         ConfirmPrompt, Message, PromptError, TerminalCondition, controlling_terminal_condition,
         open_terminal,
@@ -77,6 +77,15 @@ pub struct ModelDeployArgs {
     /// Estimate the deployment, list its parameters and report its fit without creating it.
     #[arg(long)]
     dry_run: bool,
+
+    /// Wait until the deployment is ready or fails, showing its start steps, as `wait` does.
+    #[arg(long, conflicts_with = "dry_run")]
+    wait: bool,
+
+    /// With `--wait`, stop waiting after this long, such as 90s, 30m or 2h, and exit with code
+    /// 124.
+    #[arg(long, value_name = "DURATION", requires = "wait")]
+    timeout: Option<WaitTimeout>,
 
     /// Deploy without asking for confirmation.
     #[arg(long)]
@@ -144,6 +153,16 @@ pub(crate) async fn model_deploy(
             DeploymentGroup::Model,
             format!("deploy {name}"),
         ))?;
+    if arguments.wait {
+        return wait_for(
+            &manager,
+            &mut LazyTerminal::new(),
+            deployment,
+            arguments.timeout.as_ref(),
+            format,
+        )
+        .await;
+    }
     report_deployed(&manager, deployment, &name, format).await
 }
 

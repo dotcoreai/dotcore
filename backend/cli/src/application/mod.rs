@@ -29,6 +29,7 @@ use dotcore_proto::dotcore::{
     },
     catalog::v1::StoragePlacement,
     deployment::v1::ExactPlacement,
+    watch::v1::{keyed_resource, resource_subscription},
 };
 use futures_util::StreamExt;
 use tonic::Status;
@@ -37,7 +38,8 @@ use crate::{
     management::{
         DeploymentDocument, DeploymentGroup, Lifecycle, LogEntry, LogEvent, LogEvents, LogPage,
         LogPosition, LogSource, LogSourceState, LoggedDeployment, LogsArgs, ManagedDeployment,
-        Manager, ManagerArgs, NodeNames, change_lifecycle, deployment_logs, single_line, teardown,
+        Manager, ManagerArgs, NodeNames, WaitArgs, WaitView, WaitedDeployment, change_lifecycle,
+        deployment_logs, deployment_wait, single_line, teardown,
     },
     output::OutputFormat,
 };
@@ -93,6 +95,14 @@ enum ApplicationSubcommand {
     /// source states to stderr.
     #[command(mut_arg("reference", |argument| argument.help("Name or ID of the application deployment")))]
     Logs(LogsArgs),
+
+    /// Wait for an application deployment to be ready or to fail
+    ///
+    /// Shows its start steps while it starts. Exits 0 once it is ready, 1 when it fails, is
+    /// paused, torn down or removed, or the manager is lost, and 124 when `--timeout` passes
+    /// first. Right after a resume, it can end at once on the failure from before the resume.
+    #[command(mut_arg("reference", |argument| argument.help("Name or ID of the application deployment")))]
+    Wait(WaitArgs),
 }
 
 impl ApplicationCommand {
@@ -140,6 +150,9 @@ impl ApplicationCommand {
             }
             Some(ApplicationSubcommand::Logs(arguments)) => {
                 deployment_logs::<ApplicationDeployment>(arguments, format).await
+            }
+            Some(ApplicationSubcommand::Wait(arguments)) => {
+                deployment_wait::<ApplicationDeployment>(arguments, format).await
             }
             None => anyhow::bail!("application command requires an action"),
         }
@@ -355,6 +368,28 @@ impl LoggedDeployment for ApplicationDeployment {
                 Err(status) => Some(Err(status)),
             }
         })))
+    }
+}
+
+impl WaitedDeployment for ApplicationDeployment {
+    fn subscription() -> resource_subscription::Kind {
+        resource_subscription::Kind::ApplicationDeployments(ListApplicationDeploymentsRequest {})
+    }
+
+    fn deployments(payload: keyed_resource::Payload) -> Option<Vec<Self>> {
+        match payload {
+            keyed_resource::Payload::ApplicationDeployments(read) => Some(read.deployments),
+            _ => None,
+        }
+    }
+
+    fn wait_view(&self) -> WaitView {
+        projection::wait_view(self)
+    }
+
+    async fn ready_detail(&self, _manager: &Manager) -> Option<String> {
+        let endpoint = single_line(projection::endpoint(self));
+        (!endpoint.is_empty()).then(|| format!("endpoint {endpoint}"))
     }
 }
 

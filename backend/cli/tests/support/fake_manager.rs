@@ -10,8 +10,9 @@
 //! rule changes: known target deployments, the exact generation, and a generation raised by one.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     net::SocketAddr,
+    pin::Pin,
     sync::{Arc, Mutex, MutexGuard, mpsc},
     thread,
     time::Duration,
@@ -79,8 +80,14 @@ use dotcore_proto::dotcore::{
         site_membership_service_server::{SiteMembershipService, SiteMembershipServiceServer},
         site_service_server::{SiteService, SiteServiceServer},
     },
+    watch::v1::{
+        KeyedResource, WatchResourcesRequest, WatchResourcesResponse, keyed_resource,
+        resource_subscription,
+        resource_watch_service_server::{ResourceWatchService, ResourceWatchServiceServer},
+        watch_resources_response,
+    },
 };
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc as async_mpsc, oneshot};
 use tonic::{
     Request, Response, Status,
     transport::{Server, server::TcpIncoming},
@@ -107,10 +114,14 @@ pub const APPLICATION_TARGET_NAME: &str = "Docker applications";
 /// How long starting the fake may take before the test fails.
 const START_DEADLINE: Duration = Duration::from_secs(30);
 
+/// How long a test waits for the client to open a watch before it fails.
+const WATCH_DEADLINE: Duration = Duration::from_secs(30);
+
 /// A running fake manager, stopped when dropped.
 pub struct FakeManager {
     address: SocketAddr,
     state: Arc<Mutex<FakeState>>,
+    watches: Arc<Mutex<VecDeque<PendingWatch>>>,
     shutdown: Option<oneshot::Sender<()>>,
     thread: Option<thread::JoinHandle<()>>,
 }
@@ -122,6 +133,8 @@ impl FakeManager {
         let (bound, address) = mpsc::channel();
         let (shutdown, stop) = oneshot::channel::<()>();
         let served = Arc::clone(&state);
+        let watches = Arc::new(Mutex::new(VecDeque::new()));
+        let served_watches = Arc::clone(&watches);
         let thread = thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -152,6 +165,10 @@ impl FakeManager {
                     .add_service(RouteServiceServer::new(FakeRoutes {
                         state: Arc::clone(&served),
                     }))
+                    .add_service(ResourceWatchServiceServer::new(FakeWatch {
+                        state: Arc::clone(&served),
+                        watches: served_watches,
+                    }))
                     .add_service(SiteMembershipServiceServer::new(FakeMembership {
                         state: served,
                     }))
@@ -169,6 +186,7 @@ impl FakeManager {
         Self {
             address,
             state,
+            watches,
             shutdown: Some(shutdown),
             thread: Some(thread),
         }
@@ -202,6 +220,22 @@ impl FakeManager {
             .find(|deployment| deployment.application_deployment_id == id)
             .cloned()
             .unwrap_or_else(|| panic!("fake manager has no application deployment {id:?}"))
+    }
+
+    /// Scripts the next `WatchResources` call the client opens, and returns the handle that drives
+    /// its stream. Scripted streams are taken in order, one per call; a call with none scripted
+    /// fails.
+    pub fn script_watch(&self) -> WatchStream {
+        let (steps, events) = async_mpsc::unbounded_channel();
+        let (subscribed_tx, subscribed) = mpsc::channel();
+        self.watches
+            .lock()
+            .expect("fake manager watches")
+            .push_back(PendingWatch {
+                events,
+                subscribed: subscribed_tx,
+            });
+        WatchStream { steps, subscribed }
     }
 
     /// Returns every call received so far, oldest first.
@@ -326,6 +360,8 @@ pub struct FakeCatalog {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Rpc {
     ListModelDeployments,
+
+    WatchResources,
 
     PauseModel,
 
@@ -473,6 +509,71 @@ pub enum Scripted {
 
     /// Answer with the deployment as it is, without changing it.
     Unchanged,
+}
+
+/// The test's handle on one scripted resource watch. The test pushes payloads, heartbeats and the
+/// end of the stream; nothing is sent until it does, so a stream stays silent and open between
+/// pushes. Dropping the handle ends the stream normally.
+pub struct WatchStream {
+    steps: async_mpsc::UnboundedSender<WatchStep>,
+    subscribed: mpsc::Receiver<WatchResourcesRequest>,
+}
+
+impl WatchStream {
+    /// Blocks until the client opens this stream, and returns its request.
+    pub fn wait_subscribed(&self) -> WatchResourcesRequest {
+        self.subscribed
+            .recv_timeout(WATCH_DEADLINE)
+            .expect("client opens the scripted watch")
+    }
+
+    /// Sends the model deployments as the next payload of the subscription key. The first payload
+    /// is followed by `snapshot_complete`.
+    pub fn push_models(&self, deployments: Vec<ModelDeployment>) {
+        self.send(WatchStep::Payload(
+            keyed_resource::Payload::ModelDeployments(ListModelDeploymentsResponse { deployments }),
+        ));
+    }
+
+    /// Sends the application deployments as the next payload of the subscription key.
+    pub fn push_applications(&self, deployments: Vec<ApplicationDeployment>) {
+        self.send(WatchStep::Payload(
+            keyed_resource::Payload::ApplicationDeployments(ListApplicationDeploymentsResponse {
+                deployments,
+            }),
+        ));
+    }
+
+    /// Sends a heartbeat event.
+    pub fn heartbeat(&self) {
+        self.send(WatchStep::Heartbeat);
+    }
+
+    /// Ends the stream normally, after everything pushed before.
+    pub fn end(self) {}
+
+    /// Ends the stream with `status`, after everything pushed before.
+    pub fn fail(self, status: Status) {
+        self.send(WatchStep::Fail(status));
+    }
+
+    fn send(&self, step: WatchStep) {
+        // A closed receiver means the client already left, which a test may do on purpose.
+        let _ = self.steps.send(step);
+    }
+}
+
+/// One scripted event of a watch stream.
+enum WatchStep {
+    Payload(keyed_resource::Payload),
+    Heartbeat,
+    Fail(Status),
+}
+
+/// A scripted watch waiting for the client to open it.
+struct PendingWatch {
+    events: async_mpsc::UnboundedReceiver<WatchStep>,
+    subscribed: mpsc::Sender<WatchResourcesRequest>,
 }
 
 /// A local model deployment on [`MODEL_TARGET_ID`] of model `Gemma 4 E4B`, with the given name,
@@ -1341,6 +1442,109 @@ impl RouteService for FakeRoutes {
     }
 }
 
+/// The resource watch service, which streams what the test pushes to the scripted stream the
+/// client opened.
+struct FakeWatch {
+    state: Arc<Mutex<FakeState>>,
+    watches: Arc<Mutex<VecDeque<PendingWatch>>>,
+}
+
+/// The state of one open watch stream: where its events come from, the key to name payloads
+/// with, and the counters stamping its responses.
+struct WatchProgress {
+    events: async_mpsc::UnboundedReceiver<WatchStep>,
+    key: String,
+    tick: u64,
+    sent_payload: bool,
+    pending: Option<WatchResourcesResponse>,
+}
+
+impl WatchProgress {
+    fn response(&mut self, event: watch_resources_response::Event) -> WatchResourcesResponse {
+        self.tick += 1;
+        WatchResourcesResponse {
+            manager_session_id: "fake-session".to_owned(),
+            tick_sequence: self.tick,
+            event: Some(event),
+        }
+    }
+
+    async fn next(&mut self) -> Option<Result<WatchResourcesResponse, Status>> {
+        if let Some(pending) = self.pending.take() {
+            return Some(Ok(pending));
+        }
+        match self.events.recv().await? {
+            WatchStep::Payload(payload) => {
+                let resource = watch_resources_response::Event::Resource(KeyedResource {
+                    key: self.key.clone(),
+                    payload: Some(payload),
+                });
+                let response = self.response(resource);
+                if !self.sent_payload {
+                    self.sent_payload = true;
+                    self.pending = Some(self.response(
+                        watch_resources_response::Event::SnapshotComplete(Default::default()),
+                    ));
+                }
+                Some(Ok(response))
+            }
+            WatchStep::Heartbeat => Some(Ok(self.response(
+                watch_resources_response::Event::Heartbeat(Default::default()),
+            ))),
+            WatchStep::Fail(status) => Some(Err(status)),
+        }
+    }
+}
+
+#[tonic::async_trait]
+impl ResourceWatchService for FakeWatch {
+    type WatchResourcesStream =
+        Pin<Box<dyn futures_util::Stream<Item = Result<WatchResourcesResponse, Status>> + Send>>;
+
+    async fn watch_resources(
+        &self,
+        request: Request<WatchResourcesRequest>,
+    ) -> Result<Response<Self::WatchResourcesStream>, Status> {
+        let request = request.into_inner();
+        record(
+            &mut self.state.lock().expect("fake manager state"),
+            Rpc::WatchResources,
+            None,
+        )?;
+        let key = request
+            .subscriptions
+            .first()
+            .map(|subscription| subscription.key.clone())
+            .ok_or_else(|| Status::invalid_argument("the watch has no subscription"))?;
+        let pending = self
+            .watches
+            .lock()
+            .expect("fake manager watches")
+            .pop_front()
+            .ok_or_else(|| Status::failed_precondition("no watch stream is scripted"))?;
+        let _ = pending.subscribed.send(request);
+
+        let progress = WatchProgress {
+            events: pending.events,
+            key,
+            tick: 0,
+            sent_payload: false,
+            pending: None,
+        };
+        Ok(Response::new(Box::pin(futures_util::stream::unfold(
+            Some(progress),
+            |progress| async move {
+                let mut progress = progress?;
+                match progress.next().await? {
+                    // An error ends the stream, as the manager's does.
+                    Err(status) => Some((Err(status), None)),
+                    Ok(response) => Some((Ok(response), Some(progress))),
+                }
+            },
+        ))))
+    }
+}
+
 /// Records one call and applies its script: a scripted failure is returned as the error, and a
 /// scripted unchanged answer is returned so the caller skips its change.
 fn record(state: &mut FakeState, rpc: Rpc, id: Option<&str>) -> Result<Option<Scripted>, Status> {
@@ -1508,4 +1712,150 @@ fn created_deployment(request: &CreateModelDeploymentRequest, count: usize) -> M
 
 fn not_faked() -> Status {
     Status::unimplemented("the fake manager does not serve this call")
+}
+
+#[cfg(test)]
+mod tests {
+    use dotcore_proto::dotcore::watch::v1::{
+        ResourceSubscription, resource_watch_service_client::ResourceWatchServiceClient,
+    };
+    use tonic::Code;
+
+    use super::*;
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime")
+    }
+
+    fn model_request() -> WatchResourcesRequest {
+        WatchResourcesRequest {
+            subscriptions: vec![ResourceSubscription {
+                key: "models".to_owned(),
+                kind: Some(resource_subscription::Kind::ModelDeployments(
+                    ListModelDeploymentsRequest::default(),
+                )),
+            }],
+        }
+    }
+
+    fn deployment(id: &str, status: ModelDeploymentStatus) -> ModelDeployment {
+        local_model_deployment(id, "gemma", status, ModelDeploymentDesiredState::Present)
+    }
+
+    fn keyed_models(response: &WatchResourcesResponse) -> (&str, &[ModelDeployment]) {
+        let Some(watch_resources_response::Event::Resource(resource)) = &response.event else {
+            panic!("expected a resource event, got {response:?}");
+        };
+        let Some(keyed_resource::Payload::ModelDeployments(models)) = &resource.payload else {
+            panic!("expected model deployments, got {resource:?}");
+        };
+        (resource.key.as_str(), &models.deployments)
+    }
+
+    #[test]
+    fn a_scripted_watch_streams_each_pushed_payload_and_marks_the_snapshot_after_the_first() {
+        let fake = FakeManager::start(FakeState::default());
+        let stream = fake.script_watch();
+        let starting = deployment("m1", ModelDeploymentStatus::Downloading);
+        let ready = deployment("m1", ModelDeploymentStatus::Ready);
+
+        runtime().block_on(async {
+            let mut client =
+                ResourceWatchServiceClient::connect(format!("http://{}", fake.address()))
+                    .await
+                    .expect("connect");
+            let mut events = client
+                .watch_resources(model_request())
+                .await
+                .expect("open watch")
+                .into_inner();
+            assert_eq!(stream.wait_subscribed(), model_request());
+
+            stream.push_models(vec![starting.clone()]);
+            stream.heartbeat();
+            stream.push_models(vec![ready.clone()]);
+            let first = events.message().await.expect("first").expect("event");
+            let complete = events.message().await.expect("complete").expect("event");
+            let heartbeat = events.message().await.expect("heartbeat").expect("event");
+            let second = events.message().await.expect("second").expect("event");
+
+            assert_eq!(
+                keyed_models(&first),
+                ("models", [starting.clone()].as_slice())
+            );
+            assert!(matches!(
+                complete.event,
+                Some(watch_resources_response::Event::SnapshotComplete(_))
+            ));
+            assert!(matches!(
+                heartbeat.event,
+                Some(watch_resources_response::Event::Heartbeat(_))
+            ));
+            assert_eq!(
+                keyed_models(&second),
+                ("models", [ready.clone()].as_slice())
+            );
+            assert_eq!(
+                [
+                    first.tick_sequence,
+                    complete.tick_sequence,
+                    heartbeat.tick_sequence,
+                    second.tick_sequence
+                ],
+                [1, 2, 3, 4]
+            );
+
+            stream.end();
+            assert!(events.message().await.expect("clean end").is_none());
+        });
+        assert_eq!(fake.calls().len(), 1);
+    }
+
+    #[test]
+    fn a_scripted_watch_failure_reaches_the_client_as_that_status_after_earlier_payloads() {
+        let fake = FakeManager::start(FakeState::default());
+        let stream = fake.script_watch();
+
+        runtime().block_on(async {
+            let mut client =
+                ResourceWatchServiceClient::connect(format!("http://{}", fake.address()))
+                    .await
+                    .expect("connect");
+            let mut events = client
+                .watch_resources(model_request())
+                .await
+                .expect("open watch")
+                .into_inner();
+
+            stream.push_models(vec![deployment("m1", ModelDeploymentStatus::Ready)]);
+            stream.fail(Status::unavailable("manager restarting"));
+            events.message().await.expect("payload").expect("event");
+            events.message().await.expect("snapshot").expect("event");
+            let error = events.message().await.expect_err("stream fails");
+
+            assert_eq!(error.code(), Code::Unavailable);
+            assert_eq!(error.message(), "manager restarting");
+        });
+    }
+
+    #[test]
+    fn a_watch_with_nothing_scripted_fails() {
+        let fake = FakeManager::start(FakeState::default());
+
+        runtime().block_on(async {
+            let mut client =
+                ResourceWatchServiceClient::connect(format!("http://{}", fake.address()))
+                    .await
+                    .expect("connect");
+            let error = client
+                .watch_resources(model_request())
+                .await
+                .expect_err("no stream scripted");
+
+            assert_eq!(error.code(), Code::FailedPrecondition);
+        });
+    }
 }

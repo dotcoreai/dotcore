@@ -204,14 +204,15 @@ pub fn report_failure(error: anyhow::Error, verbose: bool) -> ExitCode {
     }) {
         return ExitCode::from(130);
     }
-    let messages = failure::Failure::from_error(&error).messages(verbose);
+    let failure = failure::Failure::from_error(&error);
+    let messages = failure.messages(verbose);
     // A closed stderr loses the report; the exit code still tells the failure.
     let mut stderr = io::stderr().lock();
     let _ = match terminal::render_for_stderr(&messages) {
         Some(text) => write!(stderr, "{text}"),
         None => writeln!(stderr, "{}", format_failure(&error)),
     };
-    ExitCode::from(1)
+    ExitCode::from(failure.exit_code())
 }
 
 /// Formats a command failure as one line: every distinct source in its cause chain, each
@@ -765,6 +766,7 @@ mod tests {
         "dotc model resume: Resume a paused model deployment, without waiting for it to resume",
         "dotc model teardown: Remove a model deployment and its workload after confirmation",
         "dotc model logs: Print the recent log lines of a model deployment",
+        "dotc model wait: Wait for a model deployment to be ready or to fail",
         "dotc application list: List the application deployments with their state and node",
         "dotc application show: Show one application deployment by name or ID",
         "dotc application catalog: List the catalog applications you can deploy, with what each uses",
@@ -773,6 +775,7 @@ mod tests {
         "dotc application resume: Resume a paused application deployment, without waiting for it to resume",
         "dotc application teardown: Remove an application deployment and its workloads after confirmation",
         "dotc application logs: Print the recent log lines of an application deployment",
+        "dotc application wait: Wait for an application deployment to be ready or to fail",
         "dotc scheduler list: List the scheduling rules with their idle time and targets",
         "dotc scheduler show: Show one scheduling rule by name or ID, with the live status of its targets",
         "dotc scheduler create: Create an idle rule that pauses model deployments after an idle time",

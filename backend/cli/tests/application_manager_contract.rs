@@ -123,7 +123,7 @@ fn application_commands_drive_a_simulated_deployment_through_pause_resume_and_te
 }
 
 #[test]
-fn app_deploy_from_flags_runs_the_deployment_with_its_settings() {
+fn app_deploy_from_flags_with_wait_runs_the_deployment_with_its_settings() {
     let manager = SimulatedManager::start();
 
     let deployed = run(
@@ -132,6 +132,7 @@ fn app_deploy_from_flags_runs_the_deployment_with_its_settings() {
             "deploy",
             SETTINGS_APPLICATION_ID,
             "--yes",
+            "--wait",
             "--name",
             "Team chat",
             "--set",
@@ -143,20 +144,31 @@ fn app_deploy_from_flags_runs_the_deployment_with_its_settings() {
         ],
     );
 
-    assert_eq!(text(&deployed.stderr), "");
-    assert_eq!(deployed.status.code(), Some(0));
+    assert_eq!(
+        deployed.status.code(),
+        Some(0),
+        "{}",
+        text(&deployed.stderr)
+    );
     // The site's identity allocator makes the first deployment ID deterministic.
     let id = "settings-fixture-ysw2p";
     assert_eq!(
-        text(&deployed.stdout),
-        format!("✔ Deploying Team chat ({id})\n")
+        text(&deployed.stderr).lines().next(),
+        Some(format!("Waiting for Team chat ({id}) on {NODE_NAME}").as_str())
     );
     let endpoint = manager
-        .wait_for(id, "a current Ready state", is_ready)
+        .application(id)
         .and_then(|deployment| deployment.state)
         .and_then(|state| state.endpoint)
         .expect("published endpoint")
         .url;
+    // How long the start took varies between runs; the line around it doesn't.
+    let stdout = text(&deployed.stdout);
+    assert!(
+        stdout.starts_with("✔ Team chat is ready (")
+            && stdout.ends_with(&format!(") · endpoint {endpoint}\n")),
+        "{stdout}"
+    );
 
     let show = run(&manager, &["show", "Team chat"]);
 
