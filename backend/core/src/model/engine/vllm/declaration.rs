@@ -923,22 +923,17 @@ mod tests {
         let catalog = catalog_with_model(&not_sized);
         let mode = |mode: crate::model::memory_mode::MemoryMode| Some(mode.to_proto());
 
-        assert_eq!(
+        assert!(matches!(
             launch_in(
                 &catalog,
                 "text",
                 &[],
                 mode(crate::model::memory_mode::MemoryMode::ByContext)
-            )
-            .err()
-            .map(|error| error.to_string()),
-            Some(
-                "Catalog sizing is unavailable for binding \"snapshot\" with options mtp.token-count=0: engine parameter \"kv-cache-memory-bytes\" comes from sizing in by-context mode; deploy in full GPU mode, where the engine sizes it itself"
-                    .to_owned()
-            )
-        );
-        // Full GPU resolves without the size, and vLLM sizes its cache from the whole GPU and
-        // picks the longest context per request that fits.
+            ),
+            Err(ModelLaunchResolutionError::ByContextNeedsSizing)
+        ));
+        // Full GPU resolves without the size, and vLLM sizes its cache to the whole-pool claim
+        // and picks the longest context per request that fits.
         let launch = launch_in(
             &catalog,
             "text",
@@ -966,6 +961,8 @@ mod tests {
                 "fp8",
                 "--block-size",
                 "64",
+                "--gpu-memory-utilization",
+                "0.9842",
             ]
         );
     }

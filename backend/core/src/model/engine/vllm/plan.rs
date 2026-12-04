@@ -296,9 +296,10 @@ pub(crate) fn translate(
             &fixed.kv_cache_memory_bytes_parameter_id,
         )?);
     }
-    if let Some(utilization) = memory_utilization(snapshot, mode)? {
-        arguments.extend(literals(["--gpu-memory-utilization", &utilization]));
-    }
+    arguments.extend(literals([
+        "--gpu-memory-utilization",
+        &memory_utilization(snapshot, mode)?,
+    ]));
     // KV offloading is the host cache the release's context behavior names; without one, vLLM
     // keeps the KV cache on the accelerator.
     let kv_offloading_size = match host_cache_parameter_id(snapshot)? {
@@ -371,34 +372,21 @@ enum Speculative<'a> {
 }
 
 /// The share of the retained memory-pool total vLLM may use, rendered to four decimals and kept
-/// between 0.0001 and 1; none when vLLM takes its default share. vLLM scales the share by its own
-/// device total, which is at most the retained one.
+/// between 0.0001 and 1. vLLM scales the share by its own device total, which is at most the
+/// retained one.
 ///
 /// - By context: the retained footprint less the memory vLLM holds before its startup check,
 ///   rounded up. The explicit KV size governs the KV pool, so this share only gates that check: it
 ///   asks for the room the footprint still needs once vLLM has started.
-/// - Full GPU on dedicated memory: none, so vLLM sizes its cache from the memory it finds free.
-/// - Full GPU on unified memory: the whole-pool claim less the host memory vLLM's own processes
-///   take, rounded down, so the deployment stays within its claim and vLLM leaves the host the
-///   memory the claim keeps free. A claim that leaves nothing beside those processes fails.
+/// - Full GPU: the whole-pool claim less the memory vLLM takes outside its share, rounded down, so
+///   vLLM sizes its cache to the claim whatever its other values, and the deployment stays within
+///   it. Outside its share, vLLM holds memory before its startup check on dedicated memory, and its
+///   own host processes take memory from the same pool on unified memory. A claim that leaves
+///   nothing beside that memory fails.
 fn memory_utilization(
     snapshot: &ResolvedLocalModelDeploymentSnapshot,
     mode: MemoryMode,
-) -> Result<Option<String>, VllmPlanError> {
-    let unified = match mode {
-        MemoryMode::ByContext => false,
-        MemoryMode::FullGpu => match snapshot
-            .selected_target
-            .as_ref()
-            .map(|target| target.accelerator_memory_architecture())
-        {
-            Some(AcceleratorMemoryArchitecture::Dedicated) => return Ok(None),
-            Some(AcceleratorMemoryArchitecture::Unified) => true,
-            Some(AcceleratorMemoryArchitecture::Unspecified) | None => {
-                return Err(VllmPlanError::NoMemoryArchitecture);
-            }
-        },
-    };
+) -> Result<String, VllmPlanError> {
     let footprint = snapshot
         .sizing
         .as_ref()
@@ -410,24 +398,38 @@ fn memory_utilization(
         .and_then(|target| target.accelerator_memory_pool_total_bytes)
         .filter(|total| *total > 0)
         .ok_or(VllmPlanError::MemoryPoolTotalUnavailable)?;
-    let scaled = if unified {
-        let share = footprint
-            .checked_sub(UNIFIED_HOST_PROCESS_BYTES)
-            .filter(|share| *share > 0)
-            .ok_or(VllmPlanError::ClaimWithinHostProcesses {
-                claim_bytes: footprint,
-            })?;
-        u128::from(share) * UTILIZATION_SCALE / u128::from(total)
-    } else {
-        (u128::from(footprint.saturating_sub(STARTUP_HELD_BYTES)) * UTILIZATION_SCALE)
-            .div_ceil(u128::from(total))
+    let scaled = match mode {
+        MemoryMode::ByContext => (u128::from(footprint.saturating_sub(STARTUP_HELD_BYTES))
+            * UTILIZATION_SCALE)
+            .div_ceil(u128::from(total)),
+        MemoryMode::FullGpu => {
+            let outside_share_bytes = match snapshot
+                .selected_target
+                .as_ref()
+                .map(|target| target.accelerator_memory_architecture())
+            {
+                Some(AcceleratorMemoryArchitecture::Dedicated) => STARTUP_HELD_BYTES,
+                Some(AcceleratorMemoryArchitecture::Unified) => UNIFIED_HOST_PROCESS_BYTES,
+                Some(AcceleratorMemoryArchitecture::Unspecified) | None => {
+                    return Err(VllmPlanError::NoMemoryArchitecture);
+                }
+            };
+            let share = footprint
+                .checked_sub(outside_share_bytes)
+                .filter(|share| *share > 0)
+                .ok_or(VllmPlanError::ClaimWithinOutsideShare {
+                    claim_bytes: footprint,
+                    outside_share_bytes,
+                })?;
+            u128::from(share) * UTILIZATION_SCALE / u128::from(total)
+        }
     }
     .clamp(1, UTILIZATION_SCALE);
-    Ok(Some(format!(
+    Ok(format!(
         "{}.{:04}",
         scaled / UTILIZATION_SCALE,
         scaled % UTILIZATION_SCALE
-    )))
+    ))
 }
 
 fn resolved_state(
@@ -746,11 +748,13 @@ pub(crate) enum VllmPlanError {
     NoMemoryArchitecture,
 
     #[error(
-        "vLLM in full GPU mode on unified memory claims {claim_bytes} bytes, no more than the \
-         {UNIFIED_HOST_PROCESS_BYTES} bytes its own host processes take beside its share; free \
-         memory on the target"
+        "vLLM in full GPU mode claims {claim_bytes} bytes, no more than the \
+         {outside_share_bytes} bytes it takes outside its memory share; free memory on the target"
     )]
-    ClaimWithinHostProcesses { claim_bytes: u64 },
+    ClaimWithinOutsideShare {
+        claim_bytes: u64,
+        outside_share_bytes: u64,
+    },
     #[error(transparent)]
     MemoryMode(#[from] crate::model::memory_mode::NoMemoryMode),
 }
@@ -1521,7 +1525,7 @@ mod tests {
     }
 
     #[test]
-    fn full_gpu_leaves_the_kv_cache_and_a_dedicated_share_to_vllm() {
+    fn full_gpu_leaves_the_kv_cache_to_vllm_within_the_claim_on_dedicated_memory() {
         let tail = |fixture: &ResolvedLocalModelDeploymentSnapshot| {
             let literals = literal_values(&translate(fixture).expect("full GPU plan"));
             let start = literals
@@ -1552,11 +1556,29 @@ mod tests {
                 "fp8",
                 "--block-size",
                 "64",
+                // The whole pool less the 512 MiB vLLM holds before its startup check.
+                "--gpu-memory-utilization",
+                "0.9842",
                 "--kv-offloading-size",
                 "16",
                 "--kv-offloading-backend",
                 "native",
             ]
+        );
+
+        // A smaller claim gives a smaller share, rounded down where by context would round up:
+        // 20 GB less 512 MiB of 34.19 GB is 0.56925...
+        fixture
+            .sizing
+            .as_mut()
+            .expect("sizing")
+            .accelerator_memory_bytes = Some(20_000_000_000);
+        assert!(
+            tail(&fixture)
+                .windows(2)
+                .any(|pair| pair == ["--gpu-memory-utilization", "0.5692"]),
+            "{:?}",
+            tail(&fixture)
         );
 
         // Without a context per request, vLLM picks the longest one that fits.
@@ -1613,22 +1635,38 @@ mod tests {
     }
 
     #[test]
-    fn full_gpu_on_unified_memory_refuses_a_claim_vllms_own_processes_fill() {
-        let mut fixture = full_gpu(AcceleratorMemoryArchitecture::Unified, UNIFIED_TOTAL_BYTES);
-        fixture
-            .sizing
-            .as_mut()
-            .expect("sizing")
-            .accelerator_memory_bytes = Some(4 * 1024 * 1024 * 1024);
+    fn full_gpu_refuses_a_claim_the_memory_vllm_takes_outside_its_share_fills() {
+        for (architecture, total, outside_share_bytes) in [
+            (
+                AcceleratorMemoryArchitecture::Dedicated,
+                DEDICATED_TOTAL_BYTES,
+                512 * 1024 * 1024,
+            ),
+            (
+                AcceleratorMemoryArchitecture::Unified,
+                UNIFIED_TOTAL_BYTES,
+                4 * 1024 * 1024 * 1024,
+            ),
+        ] {
+            let mut fixture = full_gpu(architecture, total);
+            fixture
+                .sizing
+                .as_mut()
+                .expect("sizing")
+                .accelerator_memory_bytes = Some(outside_share_bytes);
 
-        assert_eq!(
-            translate(&fixture)
-                .expect_err("a claim no larger than vLLM's own processes")
-                .to_string(),
-            "vLLM in full GPU mode on unified memory claims 4294967296 bytes, no more than the \
-             4294967296 bytes its own host processes take beside its share; free memory on the \
-             target"
-        );
+            assert_eq!(
+                translate(&fixture)
+                    .expect_err("a claim no larger than what vLLM takes outside its share")
+                    .to_string(),
+                format!(
+                    "vLLM in full GPU mode claims {outside_share_bytes} bytes, no more than the \
+                     {outside_share_bytes} bytes it takes outside its memory share; free memory \
+                     on the target"
+                ),
+                "{architecture:?}"
+            );
+        }
     }
 
     /// The fixture resolved in full GPU on a target with `architecture` and a pool of
