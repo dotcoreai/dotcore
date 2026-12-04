@@ -106,34 +106,53 @@ pub fn derived_context_values(
 }
 
 /// Context values resolution derives for values that leave them out in full GPU, where the engine
-/// sizes its own memory, by the engine release's context `behavior`. No default applies, so a
-/// context per request left out stays out for the engine to decide. The total context follows a
-/// supplied context per request only where the behavior makes it that arithmetic; elsewhere the
-/// engine sizes it.
+/// sizes its own memory, by the engine release's context `behavior`. A context per request left out
+/// stays out for the engine to decide when the engine `sizes_context_per_request`; otherwise it
+/// starts at its engine default capped by the maximum context. The total context follows the
+/// context per request only where the behavior makes it that arithmetic; elsewhere the engine
+/// sizes it.
 pub fn full_gpu_context_values(
     schema: &EngineParameterSchema,
     values: &ParameterValues,
     maximum_context_tokens: u32,
     behavior: &ContextBehavior,
+    sizes_context_per_request: bool,
 ) -> Vec<ParameterValue> {
+    let maximum = u64::from(maximum_context_tokens);
+    let supplied_per_request = unsigned_value(values, CONTEXT_PER_REQUEST_PARAMETER_ID);
+
+    let mut derived = Vec::new();
+    let defaulted_per_request = if supplied_per_request.is_none() && !sizes_context_per_request {
+        engine_default(schema, CONTEXT_PER_REQUEST_PARAMETER_ID).map(|default| default.min(maximum))
+    } else {
+        None
+    };
+    if let Some(context_per_request) = defaulted_per_request {
+        derived.push(unsigned_parameter(
+            CONTEXT_PER_REQUEST_PARAMETER_ID,
+            context_per_request,
+        ));
+    }
+
     let declares_total = schema
         .parameters
         .iter()
         .any(|definition| definition.parameter_id == TOTAL_CONTEXT_PARAMETER_ID);
-    let Some(context_per_request) = unsigned_value(values, CONTEXT_PER_REQUEST_PARAMETER_ID)
+    if let Some(context_per_request) = supplied_per_request
+        .or(defaulted_per_request)
         .filter(|_| behavior.total_follows_requests() && declares_total)
         .filter(|_| unsigned_value(values, TOTAL_CONTEXT_PARAMETER_ID).is_none())
-    else {
-        return Vec::new();
-    };
-    vec![unsigned_parameter(
-        TOTAL_CONTEXT_PARAMETER_ID,
-        behavior.derived_total(
-            context_per_request,
-            parallel_requests(schema, values),
-            u64::from(maximum_context_tokens),
-        ),
-    )]
+    {
+        derived.push(unsigned_parameter(
+            TOTAL_CONTEXT_PARAMETER_ID,
+            behavior.derived_total(
+                context_per_request,
+                parallel_requests(schema, values),
+                maximum,
+            ),
+        ));
+    }
+    derived
 }
 
 /// Whether resolution applies the parameter's engine default rather than the default merge. The
@@ -684,7 +703,7 @@ mod tests {
     fn where_the_engine_sizes_itself_only_a_request_share_total_follows_the_context_per_request() {
         let schema = shared_schema();
         let derived = |supplied: &[(&str, u64)], behavior: &ContextBehavior| {
-            full_gpu_context_values(&schema, &values(supplied), 262_144, behavior)
+            full_gpu_context_values(&schema, &values(supplied), 262_144, behavior, true)
         };
         let per_request = [
             (CONTEXT_PER_REQUEST_PARAMETER_ID, 16_384),
@@ -709,6 +728,42 @@ mod tests {
         assert_eq!(
             derived(&per_request, &ContextBehavior::request_shares()),
             [unsigned_parameter(TOTAL_CONTEXT_PARAMETER_ID, 49_152)]
+        );
+    }
+
+    #[test]
+    fn an_engine_that_cant_pick_its_context_per_request_starts_at_the_engine_default_in_full_gpu() {
+        let schema = shared_schema();
+        let derived = |supplied: &[(&str, u64)], maximum, behavior: &ContextBehavior| {
+            full_gpu_context_values(&schema, &values(supplied), maximum, behavior, false)
+        };
+        let parallel = [(PARALLEL_REQUESTS_PARAMETER_ID, 3)];
+
+        assert_eq!(
+            derived(&parallel, 262_144, &shared_behavior()),
+            [unsigned_parameter(CONTEXT_PER_REQUEST_PARAMETER_ID, 32_768)]
+        );
+        // The maximum context caps the default.
+        assert_eq!(
+            derived(&parallel, 16_384, &shared_behavior()),
+            [unsigned_parameter(CONTEXT_PER_REQUEST_PARAMETER_ID, 16_384)]
+        );
+        // One fixed share per request keeps the total the defaulted value derives.
+        assert_eq!(
+            derived(&parallel, 262_144, &ContextBehavior::request_shares()),
+            [
+                unsigned_parameter(CONTEXT_PER_REQUEST_PARAMETER_ID, 32_768),
+                unsigned_parameter(TOTAL_CONTEXT_PARAMETER_ID, 98_304),
+            ]
+        );
+        // A supplied context per request is kept as given.
+        assert_eq!(
+            derived(
+                &[(CONTEXT_PER_REQUEST_PARAMETER_ID, 16_384)],
+                262_144,
+                &shared_behavior()
+            ),
+            []
         );
     }
 

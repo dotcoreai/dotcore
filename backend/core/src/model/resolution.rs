@@ -990,7 +990,7 @@ pub(crate) fn evaluate_values(
     memory_mode.check_available(available)?;
 
     // The derived context values count as derived, and sizing may read them. Where the engine
-    // sizes itself, no default applies and sizing derives nothing.
+    // sizes itself, sizing derives nothing.
     let derived_context_values = match memory_mode {
         MemoryMode::ByContext => selection
             .context
@@ -1048,13 +1048,7 @@ pub(crate) fn evaluate_values(
     if let Some(error) = parameter_errors.into_iter().next() {
         return Err(ModelLaunchResolutionError::InvalidParameterValues(error));
     }
-    let launch_rejection = memory_mode
-        .check_left_to_engine(
-            selection.context.sizes_context_per_request(),
-            &complete_values,
-        )
-        .and_then(|()| selection.context.check_launch(&complete_values))
-        .err();
+    let launch_rejection = selection.context.check_launch(&complete_values).err();
 
     let memory = resolve_memory(
         memory_mode,
@@ -1502,7 +1496,6 @@ fn launch_rejection_message(rejection: &LaunchRejection) -> ProtoLaunchRejection
         LaunchRejectionKind::AboveTotalContext { .. } => LaunchRejectionReason::AboveTotalContext,
         LaunchRejectionKind::AboveDerivedTotal { .. } => LaunchRejectionReason::AboveDerivedTotal,
         LaunchRejectionKind::NotStepMultiple { .. } => LaunchRejectionReason::NotStepMultiple,
-        LaunchRejectionKind::Required => LaunchRejectionReason::Required,
     };
     ProtoLaunchRejection {
         parameter_id: rejection.parameter_id.clone(),

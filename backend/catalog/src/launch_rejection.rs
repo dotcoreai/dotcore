@@ -46,25 +46,21 @@ pub enum LaunchRejectionKind {
 
     #[error("of {value} must be a multiple of {step}")]
     NotStepMultiple { value: u64, step: u64 },
-
-    #[error("is required, since the engine can't decide it; set it")]
-    Required,
 }
 
 impl LaunchRejectionKind {
-    /// The rejected value; 0 for a value left empty.
+    /// The rejected value.
     pub fn value(&self) -> u64 {
         match self {
             Self::AboveModelMaximum { value, .. }
             | Self::AboveTotalContext { value, .. }
             | Self::AboveDerivedTotal { value, .. }
             | Self::NotStepMultiple { value, .. } => *value,
-            Self::Required => 0,
         }
     }
 
     /// The limit the value breaks: a maximum, the share one request can take, the derived total
-    /// or the step; 0 for a value left empty.
+    /// or the step.
     pub fn limit(&self) -> u64 {
         match self {
             Self::AboveModelMaximum { maximum: limit, .. }
@@ -74,7 +70,6 @@ impl LaunchRejectionKind {
                 ..
             }
             | Self::NotStepMultiple { step: limit, .. } => *limit,
-            Self::Required => 0,
         }
     }
 }

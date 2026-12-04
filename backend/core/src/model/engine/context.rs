@@ -109,13 +109,15 @@ impl EngineContext {
     }
 
     /// Context values resolution derives for values that leave them out in full GPU, where the
-    /// engine sizes its own memory and no default applies.
+    /// engine sizes its own memory. Only an engine that can't pick each request's context itself
+    /// gets the default context per request.
     pub(crate) fn full_gpu_context_values(&self, values: &ParameterValues) -> Vec<ParameterValue> {
         shared_parameters::full_gpu_context_values(
             &self.schema,
             values,
             self.maximum_context_tokens,
             &self.behavior,
+            self.sizes_context_per_request(),
         )
     }
 

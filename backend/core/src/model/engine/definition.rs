@@ -88,7 +88,7 @@ pub(crate) trait EngineDefinition: Send + Sync {
     }
 
     /// Whether the engine picks each request's context limit itself when it sizes its own memory.
-    /// An engine that can't needs a full GPU deployment to set its context per request.
+    /// A full GPU deployment that sets none on an engine that can't starts at the release default.
     fn sizes_context_per_request(&self) -> bool {
         true
     }

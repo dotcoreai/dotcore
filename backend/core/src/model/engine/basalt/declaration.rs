@@ -431,7 +431,6 @@ mod tests {
             unsigned_parameter_values,
         },
     };
-    use dotcore_catalog::launch_rejection::{LaunchRejection, LaunchRejectionKind};
 
     #[test]
     fn accepts_the_synthetic_release_and_configuration() {
@@ -667,17 +666,35 @@ mod tests {
     }
 
     #[test]
-    fn full_gpu_needs_a_context_per_request() {
+    fn full_gpu_without_a_context_per_request_starts_at_the_release_default() {
         let catalog = load_catalog(CATALOG_ENGINE, CATALOG_MODEL).expect("Basalt catalog");
 
-        assert!(matches!(
-            launch(&catalog, MemoryMode::FullGpu, &[], MemoryArchitecture::Dedicated),
-            Err(ModelLaunchResolutionError::LaunchRejected(rejection))
-                if rejection == LaunchRejection::new(
-                    CONTEXT_PER_REQUEST_PARAMETER_ID,
-                    LaunchRejectionKind::Required,
-                )
-        ));
+        let launched = launch(
+            &catalog,
+            MemoryMode::FullGpu,
+            &[],
+            MemoryArchitecture::Dedicated,
+        )
+        .expect("full GPU launch");
+        let argv = launch_argv(&launched);
+        assert_eq!(
+            argv[argv.len() - 6..],
+            [
+                "--max-context",
+                "32768",
+                "--max-running",
+                "4",
+                "--vision",
+                "off"
+            ]
+        );
+        assert_eq!(
+            launched
+                .sizing
+                .as_ref()
+                .map(|sizing| sizing.derived_engine_parameter_ids.as_slice()),
+            Some([CONTEXT_PER_REQUEST_PARAMETER_ID.to_owned()].as_slice())
+        );
     }
 
     #[test]
