@@ -307,9 +307,6 @@ enum LaunchRejectionReason {
 
   // Not a multiple of the step the engine requires at this value; the limit is the step.
   LAUNCH_REJECTION_REASON_NOT_STEP_MULTIPLE = 4;
-
-  // Left empty where the engine can't decide it, so it must be set; the value and the limit are 0.
-  LAUNCH_REJECTION_REASON_REQUIRED = 5;
 }
 
 // Carries one generic advisory scalar resource estimate.

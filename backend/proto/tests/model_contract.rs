@@ -1763,7 +1763,6 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("LAUNCH_REJECTION_REASON_ABOVE_TOTAL_CONTEXT", 2),
             ("LAUNCH_REJECTION_REASON_ABOVE_DERIVED_TOTAL", 3),
             ("LAUNCH_REJECTION_REASON_NOT_STEP_MULTIPLE", 4),
-            ("LAUNCH_REJECTION_REASON_REQUIRED", 5),
         ]
     );
     assert_eq!(
