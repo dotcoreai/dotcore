@@ -2,13 +2,17 @@ import { create } from "@bufbuild/protobuf";
 import { DurationSchema } from "@bufbuild/protobuf/wkt";
 import { describe, expect, it } from "vitest";
 
-import { SchedulingRuleViewSchema } from "@/gen/dotcore/scheduling/v1/rules_pb";
+import {
+  SchedulingRuleViewSchema,
+  SwapGroupBackgroundWake,
+} from "@/gen/dotcore/scheduling/v1/rules_pb";
 
 import {
   membersLeftAsleep,
   newRuleEditor,
   ruleDeclaration,
   ruleEditorFromView,
+  type RuleEditorState,
   validateRuleEditor,
 } from "./rule-draft";
 
@@ -31,9 +35,27 @@ const wakingRule = create(SchedulingRuleViewSchema, {
   },
 });
 
+/** A swap group that pauses others for background wakes too, whose member `a` sleeps. */
+const swapGroup = create(SchedulingRuleViewSchema, {
+  members: [{ modelDeploymentId: "a", sleeping: true }, { modelDeploymentId: "b" }],
+  rule: {
+    displayName: "GPU 1 swap",
+    generation: 2n,
+    kind: { case: "swapGroup", value: { backgroundWake: SwapGroupBackgroundWake.SWAP } },
+    modelDeploymentIds: ["a", "b"],
+    schedulingRuleId: "rule-s",
+  },
+});
+
+/** A new rule's draft once the operator picked the idle kind. */
+function newIdleRule(): RuleEditorState {
+  return { ...newRuleEditor(), kind: "idle" };
+}
+
 describe("rule draft", () => {
-  it("starts a new rule pausing after 30 minutes and waking on request", () => {
+  it("starts a new rule with no kind, pausing after 30 minutes and waking on request", () => {
     expect(newRuleEditor()).toEqual({
+      backgroundWake: SwapGroupBackgroundWake.UNSPECIFIED,
       deploymentIds: [],
       idleTime: "30m",
       name: "",
@@ -48,6 +70,7 @@ describe("rule draft", () => {
     expect(editor).toMatchObject({
       deploymentIds: ["a", "b", "c"],
       idleTime: "1h30m",
+      kind: "idle",
       name: "Night owls",
       pauseWhenIdle: true,
       wakeOnRequest: true,
@@ -61,20 +84,21 @@ describe("rule draft", () => {
 
   it("declares no idle time while pausing is off", () => {
     const declaration = ruleDeclaration({
-      ...newRuleEditor(),
+      ...newIdleRule(),
       name: " Parked ",
       pauseWhenIdle: false,
     });
 
     expect(declaration.displayName).toBe("Parked");
+    const idle = declaration.kind.case === "idle" ? declaration.kind.value : undefined;
     expect(declaration.kind.case).toBe("idle");
-    expect(declaration.kind.value?.pauseAfterIdle).toBeUndefined();
-    expect(declaration.kind.value?.wakeOnRequest).toBe(true);
+    expect(idle?.pauseAfterIdle).toBeUndefined();
+    expect(idle?.wakeOnRequest).toBe(true);
   });
 
   it("flags each invalid field with its tag in form order", () => {
     const errors = validateRuleEditor(
-      { ...newRuleEditor(), idleTime: "soon", name: "Night owls" },
+      { ...newIdleRule(), idleTime: "soon", name: "Night owls" },
       new Set(["Night owls"]),
     );
 
@@ -85,7 +109,7 @@ describe("rule draft", () => {
     expect(
       [
         ...validateRuleEditor(
-          { ...newRuleEditor(), name: "x".repeat(129), pauseWhenIdle: false, wakeOnRequest: false },
+          { ...newIdleRule(), name: "x".repeat(129), pauseWhenIdle: false, wakeOnRequest: false },
           new Set(),
         ),
       ].map(([field, message]) => [field, message.tag]),
@@ -93,7 +117,7 @@ describe("rule draft", () => {
       ["name", "Too long"],
       ["wakeOnRequest", "Does nothing"],
     ]);
-    expect(validateRuleEditor({ ...newRuleEditor(), name: "Parked" }, new Set()).size).toBe(0);
+    expect(validateRuleEditor({ ...newIdleRule(), name: "Parked" }, new Set()).size).toBe(0);
   });
 
   it("names the sleeping members a save leaves paused", () => {
@@ -102,6 +126,42 @@ describe("rule draft", () => {
     expect(membersLeftAsleep(editor)).toEqual([]);
     expect(membersLeftAsleep({ ...editor, deploymentIds: ["b", "c"] })).toEqual(["a"]);
     expect(membersLeftAsleep({ ...editor, wakeOnRequest: false })).toEqual(["a", "c"]);
-    expect(membersLeftAsleep({ ...newRuleEditor(), deploymentIds: [] })).toEqual([]);
+    expect(membersLeftAsleep({ ...newIdleRule(), deploymentIds: [] })).toEqual([]);
+  });
+
+  it("edits a swap group as the server returned it and declares it back unchanged", () => {
+    const editor = ruleEditorFromView(swapGroup);
+
+    expect(editor).toMatchObject({
+      backgroundWake: SwapGroupBackgroundWake.SWAP,
+      deploymentIds: ["a", "b"],
+      kind: "swapGroup",
+      name: "GPU 1 swap",
+    });
+    expect(ruleDeclaration(editor)).toEqual({
+      displayName: "GPU 1 swap",
+      kind: swapGroup.rule!.kind,
+      modelDeploymentIds: ["a", "b"],
+    });
+  });
+
+  it("checks only the name of a swap group, whatever the idle settings hold", () => {
+    const draft: RuleEditorState = {
+      ...newRuleEditor(),
+      idleTime: "soon",
+      kind: "swapGroup",
+      name: "",
+      pauseWhenIdle: false,
+      wakeOnRequest: false,
+    };
+
+    expect([...validateRuleEditor(draft, new Set())].map(([field]) => field)).toEqual(["name"]);
+  });
+
+  it("names the sleeping members a swap group save leaves paused: only those it removes", () => {
+    const editor = ruleEditorFromView(swapGroup);
+
+    expect(membersLeftAsleep({ ...editor, wakeOnRequest: false })).toEqual([]);
+    expect(membersLeftAsleep({ ...editor, deploymentIds: ["b"] })).toEqual(["a"]);
   });
 });

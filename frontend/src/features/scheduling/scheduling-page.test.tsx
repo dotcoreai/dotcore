@@ -31,7 +31,9 @@ import {
   SchedulingRuleSchema,
   type SchedulingRuleView,
   SchedulingRuleViewSchema,
+  SwapGroupBackgroundWake,
 } from "@/gen/dotcore/scheduling/v1/rules_pb";
+import { ListMachinesResponseSchema, MachineSchema } from "@/gen/dotcore/site/v1/service_pb";
 import { ResourceWatchProvider } from "@/resource-watch/resource-watch-provider";
 import { FakeResourceWatch } from "@/test/fake-resource-watch";
 import { waitForInspectorFocus } from "@/test/inspector-actions";
@@ -134,9 +136,10 @@ class FakeSchedulingService {
   }
 }
 
-function deployment(id: string, name: string) {
+function deployment(id: string, name: string, siteNodeId: string) {
   return create(ModelDeploymentSchema, {
     desiredState: ModelDeploymentDesiredState.PRESENT,
+    intent: { placement: { siteNodeId } },
     modelDeploymentId: id,
     snapshot: create(ModelDeploymentSnapshotSchema, {
       source: {
@@ -184,10 +187,41 @@ function idleRule({
   });
 }
 
+function swapGroup({
+  backgroundWake = SwapGroupBackgroundWake.UNSPECIFIED,
+  id,
+  members,
+  memberStatus = [],
+  name,
+}: {
+  backgroundWake?: SwapGroupBackgroundWake;
+  id: string;
+  members: string[];
+  memberStatus?: MessageInitShape<typeof SchedulingRuleMemberStatusSchema>[];
+  name: string;
+}) {
+  return create(SchedulingRuleViewSchema, {
+    members: memberStatus,
+    rule: create(SchedulingRuleSchema, {
+      displayName: name,
+      generation: 2n,
+      kind: { case: "swapGroup", value: { backgroundWake } },
+      modelDeploymentIds: members,
+      schedulingRuleId: id,
+    }),
+  });
+}
+
+/** Gemma and Qwen run on gpu1, Flux on gpu2. */
 const deployments = [
-  deployment("deployment-a", "Gemma"),
-  deployment("deployment-b", "Qwen"),
-  deployment("deployment-c", "Flux"),
+  deployment("deployment-a", "Gemma", "node-1"),
+  deployment("deployment-b", "Qwen", "node-1"),
+  deployment("deployment-c", "Flux", "node-2"),
+];
+
+const machines = [
+  create(MachineSchema, { displayName: "gpu1", machineId: "node-1" }),
+  create(MachineSchema, { displayName: "gpu2", machineId: "node-2" }),
 ];
 
 /** One route, `chat`, serving Gemma and Qwen; Flux is in no route. */
@@ -205,13 +239,14 @@ const routes = [
 ];
 
 /**
- * The Scheduling page at `entry`, under a resource watch answering rules, model deployments and
- * routes from the fake service and fixed lists, read again on each `tick`.
+ * The Scheduling page at `entry`, under a resource watch answering rules, model deployments,
+ * machines and routes from the fake service and fixed lists, read again on each `tick`.
  */
 function renderPage(views: SchedulingRuleView[], entry = "/models/scheduling") {
   const service = new FakeSchedulingService(views);
   const watch = new FakeResourceWatch({
     sources: {
+      machines: () => Promise.resolve(create(ListMachinesResponseSchema, { machines })),
       modelDeployments: () =>
         Promise.resolve(create(ListModelDeploymentsResponseSchema, { deployments })),
       routes: () => Promise.resolve(create(ListRoutesResponseSchema, { routes })),
@@ -267,6 +302,7 @@ describe("SchedulingPage", () => {
     const empty = await screen.findByRole("status", { name: "" });
     expect(empty).toHaveTextContent("No rules yet");
     await user.click(within(empty).getByRole("button", { name: "New rule" }));
+    await user.click(await screen.findByRole("button", { name: "Idle rule" }));
 
     const form = await screen.findByRole("form", { name: "New rule" });
     expect(within(form).getByRole("textbox", { name: "Rule name" })).toHaveValue("");
@@ -298,6 +334,7 @@ describe("SchedulingPage", () => {
     const { client, router } = renderPage([]);
 
     await user.click(await screen.findByRole("button", { name: "New rule" }));
+    await user.click(await screen.findByRole("button", { name: "Idle rule" }));
     await waitForInspectorFocus(await screen.findByTestId("inspector-content"));
     await user.type(screen.getByRole("textbox", { name: "Rule name" }), "Night owls");
     const idleTime = screen.getByRole("textbox", { name: "Idle time" });
@@ -312,8 +349,9 @@ describe("SchedulingPage", () => {
     expect(request.displayName).toBe("Night owls");
     expect(request.modelDeploymentIds).toEqual(["deployment-a"]);
     expect(request.kind?.case).toBe("idle");
-    expect(request.kind?.value?.pauseAfterIdle?.seconds).toBe(5400n);
-    expect(request.kind?.value?.wakeOnRequest).toBe(true);
+    const idle = request.kind?.case === "idle" ? request.kind.value : undefined;
+    expect(idle?.pauseAfterIdle?.seconds).toBe(5400n);
+    expect(idle?.wakeOnRequest).toBe(true);
     const panel = await screen.findByRole("complementary", { name: "Night owls" });
     expect(within(panel).getByTestId("rule-inspector")).toHaveTextContent("After 1 h 30 min");
     expect(router.state.location.search).toBe("?panel=scheduling%2Frule%3Acreated-1");
@@ -325,6 +363,7 @@ describe("SchedulingPage", () => {
     const { client } = renderPage([]);
 
     await user.click(await screen.findByRole("button", { name: "New rule" }));
+    await user.click(await screen.findByRole("button", { name: "Idle rule" }));
     await waitForInspectorFocus(await screen.findByTestId("inspector-content"));
     await user.click(screen.getByRole("switch", { name: "Pause when idle" }));
     await user.click(screen.getByRole("switch", { name: "Wake on request" }));
@@ -372,10 +411,10 @@ describe("SchedulingPage", () => {
         schedulingRuleId: "rule-a",
       }),
     );
-    expect(
-      vi.mocked(client.rule.replaceSchedulingRule).mock.calls[0][0].kind?.value?.pauseAfterIdle
-        ?.seconds,
-    ).toBe(2700n);
+    const replaced = vi.mocked(client.rule.replaceSchedulingRule).mock.calls[0][0].kind;
+    expect(replaced?.case === "idle" ? replaced.value.pauseAfterIdle?.seconds : undefined).toBe(
+      2700n,
+    );
     expect(await screen.findByTestId("rule-inspector")).toHaveTextContent("After 45 min");
     expect(screen.getByRole("row", { name: "Night owls" })).toHaveTextContent(
       "Pauses after 45 min idle",
@@ -617,10 +656,229 @@ describe("SchedulingPage", () => {
       "/models/scheduling?panel=scheduling%2Fcreate",
     );
 
+    await user.click(await screen.findByRole("button", { name: "Idle rule" }));
     await waitForInspectorFocus(await screen.findByTestId("inspector-content"));
     await user.click(screen.getByRole("button", { name: "Show Models options" }));
     const gemma = await screen.findByRole("option", { name: /^Gemma/ });
     expect(gemma).toHaveAttribute("aria-disabled", "true");
     expect(gemma).toHaveTextContent("In another rule");
+  });
+
+  describe("swap groups", () => {
+    it("asks for the kind first, then opens that kind's form and can go back", async () => {
+      const user = setupUser();
+      renderPage([], "/models/scheduling?panel=scheduling%2Fcreate");
+
+      const kinds = await screen.findByRole("group", { name: "Rule kind" });
+      expect(within(kinds).getAllByRole("button")).toEqual([
+        within(kinds).getByRole("button", { name: "Idle rule" }),
+        within(kinds).getByRole("button", { name: "Swap group" }),
+      ]);
+      expect(within(kinds).getByRole("button", { name: "Swap group" })).toHaveAccessibleDescription(
+        "Lets models share memory: waking one pauses others in the group to make room.",
+      );
+      expect(screen.queryByRole("form")).not.toBeInTheDocument();
+
+      await user.click(within(kinds).getByRole("button", { name: "Swap group" }));
+      const panel = await screen.findByRole("complementary", { name: "New swap group" });
+      const form = within(panel).getByRole("form", { name: "New rule" });
+      expect(within(form).queryByRole("switch")).not.toBeInTheDocument();
+      expect(within(form).getByRole("radio", { name: "Only when it fits" })).toBeChecked();
+      expect(
+        within(form).getByRole("radio", { name: "May pause other members" }),
+      ).not.toBeChecked();
+
+      await user.type(within(form).getByRole("textbox", { name: "Rule name" }), "GPU 1 swap");
+      await user.click(within(form).getByRole("button", { name: "Change kind" }));
+      await user.click(await screen.findByRole("button", { name: "Idle rule" }));
+      expect(
+        await screen.findByRole("complementary", { name: "New idle rule" }),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("textbox", { name: "Rule name" })).toHaveValue("GPU 1 swap");
+      expect(screen.getByRole("switch", { name: "Pause when idle" })).toBeChecked();
+    });
+
+    it("creates a swap group with the exact declaration and opens it", async () => {
+      const user = setupUser();
+      const { client } = renderPage([]);
+
+      await user.click(await screen.findByRole("button", { name: "New rule" }));
+      await user.click(await screen.findByRole("button", { name: "Swap group" }));
+      await waitForInspectorFocus(await screen.findByTestId("inspector-content"));
+      await user.type(screen.getByRole("textbox", { name: "Rule name" }), "GPU 1 swap");
+      await user.click(screen.getByRole("button", { name: "Show Models options" }));
+      await user.click(await screen.findByRole("option", { name: "Gemma gpu1 Ready" }));
+      await user.click(screen.getByRole("button", { name: "Show Models options" }));
+      await user.click(await screen.findByRole("option", { name: "Qwen gpu1 Ready" }));
+      await user.click(screen.getByRole("radio", { name: "May pause other members" }));
+      await user.click(screen.getByRole("button", { name: "Save rule" }));
+
+      await waitFor(() => expect(client.rule.createSchedulingRule).toHaveBeenCalledOnce());
+      const request = vi.mocked(client.rule.createSchedulingRule).mock.calls[0][0];
+      expect(request.displayName).toBe("GPU 1 swap");
+      expect(request.modelDeploymentIds).toEqual(["deployment-a", "deployment-b"]);
+      expect(request.kind?.case).toBe("swapGroup");
+      expect(
+        request.kind?.case === "swapGroup" ? request.kind.value.backgroundWake : undefined,
+      ).toBe(SwapGroupBackgroundWake.SWAP);
+      const panel = await screen.findByRole("complementary", { name: "GPU 1 swap" });
+      expect(
+        within(panel)
+          .getAllByRole("term")
+          .map((term) => [term.textContent, term.nextElementSibling?.textContent]),
+      ).toEqual([
+        ["Wake on request", "Yes"],
+        ["Background wake", "May pause other members"],
+        ["Kind", "Swap group"],
+        ["Rule ID", "created-1"],
+      ]);
+    });
+
+    it("lists a swap group with its kind and behavior", async () => {
+      renderPage([
+        swapGroup({ id: "rule-s", members: ["deployment-a", "deployment-b"], name: "GPU 1 swap" }),
+        swapGroup({
+          backgroundWake: SwapGroupBackgroundWake.SWAP,
+          id: "rule-t",
+          members: ["deployment-c"],
+          name: "GPU 2 swap",
+        }),
+      ]);
+
+      await screen.findByRole("row", { name: "GPU 1 swap" });
+      expect(ruleRowCells()).toEqual([
+        [
+          "GPU 1 swap",
+          "Swap group",
+          "GemmaQwen",
+          "Wakes on requestPauses other members to make room",
+        ],
+        [
+          "GPU 2 swap",
+          "Swap group",
+          "Flux",
+          "Wakes on requestPauses other members to make roomBackground wakes may pause others",
+        ],
+      ]);
+    });
+
+    it("edits a swap group at its generation, keeping its kind", async () => {
+      const user = setupUser();
+      const { client } = renderPage(
+        [swapGroup({ id: "rule-s", members: ["deployment-a"], name: "GPU 1 swap" })],
+        "/models/scheduling?panel=scheduling%2Frule%3Arule-s",
+      );
+
+      const panel = await screen.findByRole("complementary", { name: "GPU 1 swap" });
+      await user.click(within(panel).getByRole("button", { name: "Edit" }));
+      const form = await screen.findByRole("form", { name: "Edit rule" });
+      expect(within(form).queryByRole("button", { name: "Change kind" })).not.toBeInTheDocument();
+      await waitForInspectorFocus(await screen.findByTestId("inspector-content"));
+      await user.click(within(form).getByRole("button", { name: "Show Models options" }));
+      await user.click(await screen.findByRole("option", { name: "Qwen gpu1 Ready" }));
+      await user.click(within(form).getByRole("radio", { name: "May pause other members" }));
+      await user.click(within(form).getByRole("button", { name: "Save" }));
+
+      await waitFor(() => expect(client.rule.replaceSchedulingRule).toHaveBeenCalledOnce());
+      const request = vi.mocked(client.rule.replaceSchedulingRule).mock.calls[0][0];
+      expect(request).toMatchObject({
+        displayName: "GPU 1 swap",
+        expectedGeneration: 2n,
+        modelDeploymentIds: ["deployment-a", "deployment-b"],
+        schedulingRuleId: "rule-s",
+      });
+      expect(
+        request.kind?.case === "swapGroup" ? request.kind.value.backgroundWake : undefined,
+      ).toBe(SwapGroupBackgroundWake.SWAP);
+      expect(await screen.findByTestId("rule-inspector")).toHaveTextContent(
+        "Background wakeMay pause other members",
+      );
+    });
+
+    it("deletes a swap group after listing its sleeping models, at its generation", async () => {
+      const user = setupUser();
+      const { client } = renderPage(
+        [
+          swapGroup({
+            id: "rule-s",
+            members: ["deployment-a", "deployment-b"],
+            memberStatus: [
+              { modelDeploymentId: "deployment-a" },
+              { modelDeploymentId: "deployment-b", sleeping: true },
+            ],
+            name: "GPU 1 swap",
+          }),
+        ],
+        "/models/scheduling?panel=scheduling%2Frule%3Arule-s",
+      );
+
+      const panel = await screen.findByRole("complementary", { name: "GPU 1 swap" });
+      await user.click(within(panel).getByRole("button", { name: "Delete…" }));
+      const confirmation = await screen.findByRole("dialog", { name: "Delete rule?" });
+      expect(
+        within(within(confirmation).getByRole("list", { name: "Sleeping models" }))
+          .getAllByRole("listitem")
+          .map((item) => item.textContent),
+      ).toEqual(["Qwen"]);
+
+      await user.click(within(confirmation).getByRole("button", { name: "Delete" }));
+      expect(client.rule.deleteSchedulingRule).toHaveBeenCalledWith({
+        expectedGeneration: 2n,
+        schedulingRuleId: "rule-s",
+      });
+      await waitFor(() => expect(screen.queryByTestId("rule-inspector")).not.toBeInTheDocument());
+    });
+
+    it("shows each member's machine and its draining, waking or sleeping state", async () => {
+      renderPage(
+        [
+          swapGroup({
+            id: "rule-s",
+            members: ["deployment-a", "deployment-b", "deployment-c"],
+            memberStatus: [
+              { draining: true, modelDeploymentId: "deployment-a" },
+              { modelDeploymentId: "deployment-b", waitingRequests: 3, waking: true },
+              { modelDeploymentId: "deployment-c", sleeping: true },
+            ],
+            name: "GPU 1 swap",
+          }),
+        ],
+        "/models/scheduling?panel=scheduling%2Frule%3Arule-s",
+      );
+
+      const models = await screen.findByRole("list", { name: "Rule models" });
+      await waitFor(() =>
+        expect(
+          within(models)
+            .getAllByRole("listitem")
+            .map((item) => item.textContent),
+        ).toEqual([
+          "Gemmagpu1Draining",
+          "Qwengpu1Waking · 3 waiting",
+          "Fluxgpu2 · In no route, so it never wakesWakes on request",
+        ]),
+      );
+    });
+
+    it("offers a model an idle rule schedules, but not one another swap group holds", async () => {
+      const user = setupUser();
+      renderPage(
+        [
+          idleRule({ id: "rule-a", members: ["deployment-a"], name: "Night owls" }),
+          swapGroup({ id: "rule-s", members: ["deployment-b"], name: "GPU 1 swap" }),
+        ],
+        "/models/scheduling?panel=scheduling%2Fcreate",
+      );
+
+      await user.click(await screen.findByRole("button", { name: "Swap group" }));
+      await waitForInspectorFocus(await screen.findByTestId("inspector-content"));
+      await user.click(screen.getByRole("button", { name: "Show Models options" }));
+      expect(await screen.findByRole("option", { name: "Gemma gpu1 Ready" })).not.toHaveAttribute(
+        "aria-disabled",
+      );
+      const qwen = screen.getByRole("option", { name: /^Qwen/ });
+      expect(qwen).toHaveAttribute("aria-disabled", "true");
+      expect(qwen).toHaveTextContent("In another rule");
+    });
   });
 });

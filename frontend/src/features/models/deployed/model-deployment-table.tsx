@@ -242,8 +242,8 @@ export function modelDeploymentRows(
           ? placementMachineName(siteNodeId, placementMachine(machines, siteNodeId))
           : undefined,
       scheduling: schedule.text,
-      status: schedule.waking
-        ? { label: schedule.waking, inProgress: true, tone: "info" }
+      status: schedule.activity
+        ? { label: schedule.activity, inProgress: true, tone: "info" }
         : projectModelDeploymentStatus(deployment),
       traffic: trafficOf(deployment.modelDeploymentId),
       vramBytes: deploymentVramBytes(deployment),
