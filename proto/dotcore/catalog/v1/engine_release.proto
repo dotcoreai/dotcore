@@ -21,6 +21,9 @@ message EngineRelease {
   // Engine software version.
   string version = 3;
 
+  // UTC calendar date of the upstream commit the release pins, as YYYY-MM-DD.
+  string released_on = 7;
+
   // Immutable artifacts available for this engine release.
   repeated EngineArtifact artifacts = 4;
 
