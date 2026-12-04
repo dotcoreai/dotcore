@@ -48,6 +48,9 @@ message CreateSchedulingRuleRequest {
   oneof kind {
     // Pauses idle deployments and wakes them on request.
     IdleRule idle = 3;
+
+    // Wakes paused members on request and pauses other members to make room.
+    SwapGroupRule swap_group = 4;
   }
 }
 
@@ -75,6 +78,9 @@ message ReplaceSchedulingRuleRequest {
   oneof kind {
     // Pauses idle deployments and wakes them on request.
     IdleRule idle = 5;
+
+    // Wakes paused members on request and pauses other members to make room.
+    SwapGroupRule swap_group = 6;
   }
 }
 
@@ -120,6 +126,9 @@ message SchedulingRule {
   oneof kind {
     // Pauses idle deployments and wakes them on request.
     IdleRule idle = 4;
+
+    // Wakes paused members on request and pauses other members to make room.
+    SwapGroupRule swap_group = 6;
   }
 
   // Monotonically increasing version of this scheduling rule declaration.
@@ -140,7 +149,7 @@ message SchedulingRuleMemberStatus {
   // The targeted model deployment identity.
   string model_deployment_id = 1;
 
-  // Whether the deployment is paused and an idle rule wakes it on request.
+  // Whether the deployment is paused and a rule wakes it on request.
   bool sleeping = 2;
 
   // Whether a resume started by a wake is still in progress.
@@ -151,4 +160,23 @@ message SchedulingRuleMemberStatus {
 
   // When the deployment next pauses by rule if no request arrives; absent when none is pending.
   optional google.protobuf.Timestamp pauses_at = 5;
+
+  // Whether a swap is closing the deployment to new requests while its admitted requests finish.
+  bool draining = 6;
+}
+
+// Lets models that share memory take turns: waking a paused member pauses just enough other
+// members to make room.
+message SwapGroupRule {
+  // What a wake that no request waits for may do.
+  SwapGroupBackgroundWake background_wake = 1;
+}
+
+// How far a wake that no request waits for may go, from least to most.
+enum SwapGroupBackgroundWake {
+  // Wakes the member only if it fits without pausing anyone.
+  SWAP_GROUP_BACKGROUND_WAKE_UNSPECIFIED = 0;
+
+  // Wakes the member and pauses other members to make room.
+  SWAP_GROUP_BACKGROUND_WAKE_SWAP = 1;
 }
