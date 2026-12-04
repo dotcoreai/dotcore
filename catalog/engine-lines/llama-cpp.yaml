@@ -8,4 +8,7 @@ pinned:
   #   retire this release.
   # CHECK(llama-cpp-2026-11-26): Bonsai 2.5 27B's sizing re-checked on the default -> unpin it.
   - "llama-cpp-2026-11-13"
+  # CHECK(llama-cpp-2026-11-26): the default is a release that supports Qwen4 -> unpin Qwen4 35B A3B and
+  #   retire this release.
+  - "llama-cpp-2026-12-04"
 retired: ["llama-cpp-2026-10-19"]
