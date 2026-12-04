@@ -1,3 +1,4 @@
+mod basalt 'basalt/Justfile'
 mod llama-cpp 'llama-cpp/Justfile'
 mod ninfer 'ninfer/Justfile'
 mod omlx 'omlx/Justfile'
@@ -18,8 +19,10 @@ image-load:
   done
   just strata image-load
   just ninfer image-load
+  just basalt image-load
 
 # Run the image tests of the engines that have one; loader tests are `just dev::docker-images-check`.
 test:
+  just basalt image-test
   just ninfer image-test
   just strata image-test

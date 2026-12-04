@@ -1,0 +1,15 @@
+import '../../nix/docker-images/dockerfile.just'
+
+# List Basalt engine recipes.
+help:
+    @just --list
+
+# Load the image, then check that basalt and tini run without a GPU (the engine itself needs libcuda, so no model launch).
+[group('image')]
+image-test:
+    #!/usr/bin/env sh
+    set -eu
+    image=$(cd ../.. && nix run .#{{image_package}} | jq -r .reference)
+    docker run --rm --entrypoint tini "$image" --version
+    docker run --rm --entrypoint tini "$image" -- basalt serve --help | head -n 5
+    echo "basalt runs under tini"
