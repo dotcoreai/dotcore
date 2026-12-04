@@ -37,8 +37,8 @@ flowchart TB
   EIR -->|"local binding"| W["Engine workload"]
   R -->|"upstream transport"| UP["Upstream endpoint"]
   R -->|"request metrics"| OBS["Observability"]
-  R -->|"request activity, wake signals"| MS["Model scheduler"]
-  MS -.->|"wake outcomes, wakeable deployments"| R
+  R -->|"request activity, wake signals, drained"| MS["Model scheduler"]
+  MS -.->|"wake outcomes, wakeable deployments, closes"| R
   MS -.->|"sleeping members"| RM
 ```
 
@@ -47,8 +47,8 @@ flowchart TB
 - The inference router carries live requests from the inference API. It applies the route policy to
   the eligible targets, dispatches to a node-hosted or upstream target, and records request metrics.
 - The inference controller publishes the deployments a route can use ([models](models.md)).
-- The model scheduler pauses idle deployments and wakes sleeping ones
-  ([scheduling](scheduling.md)).
+- The model scheduler pauses idle deployments, wakes sleeping ones and swaps members of a swap
+  group ([scheduling](scheduling.md)).
 
 ### Serving a request
 
@@ -124,7 +124,10 @@ scheduler to wake one and holds the request until a member is ready.
 
 - The router holds a request only when no group of its route has a ready member for it. Otherwise
   it serves the request from the ready member at once, in fallback order, and signals a background
-  wake for sleeping members of earlier groups, so a sleeping primary comes back.
+  wake for sleeping members of earlier groups, so a sleeping primary comes back. The scheduler may
+  skip a background wake ([scheduling](scheduling.md#waking-on-request)).
+- Requests for a deployment the scheduler closed to new requests before a pause are held like those
+  for a sleeping member, never refused, while its admitted requests finish.
 - It hands the scheduler the route's members that could serve the request, by request kind and
   declared capabilities, in fallback order. It never reads rules or desired state: the scheduler
   picks the member to wake.
@@ -233,7 +236,8 @@ flowchart LR
   [invariants](storage.md#invariants)).
 - Record each deployment's request activity, from admission until its answer ends and across
   fallback attempts, for the model scheduler. Admit no request to a deployment the scheduler closed
-  to new requests ([scheduling](scheduling.md#pausing-an-idle-deployment)).
+  to new requests, and tell the scheduler once its admitted requests have finished
+  ([scheduling](scheduling.md#waking-a-swap-group-member)).
 - Signal wakes and hold requests while a sleeping member wakes, within bounds
   ([waking a sleeping route](#waking-a-sleeping-route)).
 
@@ -246,8 +250,10 @@ flowchart LR
 #### Interfaces
 
 - Receive: route policy from the route manager, and eligible targets from the inference controller.
-- Receive: wake outcomes and the wakeable deployments from the model scheduler.
-- Provide: request activity and wake signals to the model scheduler.
+- Receive: wake outcomes, the wakeable deployments, and closes and reopens, from the model
+  scheduler.
+- Provide: request activity, wake signals, and when a closed deployment has no admitted request
+  left, to the model scheduler.
 
 ## Invariants
 

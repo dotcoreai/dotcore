@@ -19,8 +19,9 @@ Code: `frontend/` (its `AGENTS.md` holds the code map).
   on it until it's hidden. A use case whose deployment failed opens on that deployment as failed,
   with its logs, and offers to remove it before proposing the deployment again.
 - Create, edit and delete scheduling rules that pause idle model deployments and wake them on
-  request, and see which of a rule's deployments are sleeping or waking. A deployment's own view
-  shows the rules that target it, read-only ([scheduling](scheduling.md)).
+  request, or let models that share memory take turns in a swap group. See which of a rule's
+  deployments are draining, sleeping or waking. A deployment's own view shows the rules that target
+  it, read-only ([scheduling](scheduling.md)).
 - Check fit and preview memory before deploying, from the server's capacity answers.
 - Explore metric history across machines, devices, deployments and routes.
 - Try inference routes: conversations with chat routes, and typed questions to decision routes

@@ -163,7 +163,7 @@ Each backend realizes workloads for one kind of target:
   Its linux/arm64 target reports no GPU, so GPU apps run on the CPU there.
 - Native runs each workload as a host process on the host platform, darwin/arm64 included, held by a
   launcher process per workload.
-- Simulated runs workloads on the node's declared machine. Each model workload uses its resolved
+- Simulated runs workloads on the node's declared machine. Each running model workload uses its resolved
   estimate of that machine's memory, except a not-sized deployment by context and every full GPU
   deployment. Their claim is the whole pool, so they use the class's declared memory minimum, at
   most the claim, or half the claim without one, and observations stay within the machine's total.

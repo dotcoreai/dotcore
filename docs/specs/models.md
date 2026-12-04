@@ -45,8 +45,8 @@ flowchart TB
 ```
 
 - The inference controller owns model deployments, from intent to serving eligibility.
-- The model scheduler asks it to pause idle deployments and resume sleeping ones
-  ([scheduling](scheduling.md)).
+- The model scheduler asks it to pause idle deployments or swap group members that make room, and
+  resume sleeping ones ([scheduling](scheduling.md)).
 - The capacity component judges whether a configuration fits and previews its memory use
   ([machines](machines.md)).
 - The hosting node runs a deployment and reports its status, readiness and attributed memory
