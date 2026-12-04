@@ -5,6 +5,7 @@ use dotcore_proto::dotcore::{
     model::v1::{ModelDeploymentSnapshot, model_deployment_snapshot},
 };
 
+pub(crate) mod basalt;
 pub(crate) mod http;
 pub(crate) mod ninfer;
 pub(crate) mod nix;

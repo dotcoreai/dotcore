@@ -54,7 +54,16 @@ use tonic::Request;
 /// Engines whose model configurations each resolve on one Linux platform only; a model's
 /// configurations of such an engine together cover all of its platforms. Every other repository model configuration
 /// that declares a Linux platform must resolve on both linux/amd64 and linux/arm64.
-const SINGLE_PLATFORM_ENGINES: [SinglePlatformEngine; 2] = [
+const SINGLE_PLATFORM_ENGINES: [SinglePlatformEngine; 3] = [
+    SinglePlatformEngine {
+        engine_kind: EngineKind::Basalt,
+        platforms: &[
+            ExecutionPlatform::linux_amd64(),
+            ExecutionPlatform::linux_arm64(),
+        ],
+        reason: "each Basalt build carries kernels for its own GPUs, so each configuration pairs one \
+                 build with the hardware class it runs on",
+    },
     SinglePlatformEngine {
         engine_kind: EngineKind::Ninfer,
         platforms: &[ExecutionPlatform::linux_amd64()],
@@ -457,9 +466,9 @@ fn repository_largest_fits_fill_free_memory_on_every_simulated_choice() {
 /// are whole 1024-token steps unless at their floor, overcommitted holds exactly when the total is
 /// below the derived total, a context per request above its hard bound is rejected, and so is one
 /// above a total the operator set. Every profile also launches in full GPU, leaving the context
-/// values it isn't given to the engine, except a ninfer context per request, and rejects a total
-/// context there. A profile whose memory modes don't offer by context is refused by context for
-/// lacking sizing, and only its full GPU launch is checked.
+/// values it isn't given to the engine, except a context per request its engine needs, and rejects
+/// a total context there. A profile whose memory modes don't offer by context is refused by
+/// context for lacking sizing, and only its full GPU launch is checked.
 #[test]
 fn repository_context_answers_launch_and_round_on_every_simulated_choice() {
     use dotcore::testing::{by_context_needs_sizing, estimate_on_target, profile_compatibility};
@@ -579,8 +588,8 @@ fn repository_context_answers_launch_and_round_on_every_simulated_choice() {
                         .collect::<Vec<_>>();
                     (derived, response.derived_total_context_tokens)
                 };
-                // ninfer and oMLX can't pick each request's context themselves, so their full GPU
-                // launch needs one; every other engine launches the defaults with none.
+                // Basalt, ninfer and oMLX can't pick each request's context themselves, so their
+                // full GPU launch needs one; every other engine launches the defaults with none.
                 let needs_context_per_request = models[0]
                     .profiles
                     .iter()
@@ -597,7 +606,12 @@ fn repository_context_answers_launch_and_round_on_every_simulated_choice() {
                             .engine_configuration
                             .as_ref()
                             .map(|engine| engine.engine_kind())
-                            .filter(|kind| matches!(kind, EngineKind::Ninfer | EngineKind::Omlx))
+                            .filter(|kind| {
+                                matches!(
+                                    kind,
+                                    EngineKind::Basalt | EngineKind::Ninfer | EngineKind::Omlx
+                                )
+                            })
                     });
                 if let Some(engine_kind) = needs_context_per_request {
                     let rejection = estimate_in(Mode::FullGpu(FullGpuMemoryMode {}), &[])

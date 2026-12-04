@@ -1,0 +1,229 @@
+//! The Basalt engine: catalog declaration validation, launch-plan translation, OCI workload
+//! materialization, loopback readiness probing, and loopback inference binding.
+//!
+//! Basalt serves one model pack on one NVIDIA Blackwell GPU through an OpenAI-compatible HTTP
+//! server that runs its native engine as a child process. In full GPU it sizes its own memory: its
+//! expert cache takes the free memory, and one elastic context pool shared by every request grows
+//! out of that cache. It can't pick each request's context itself, and no setting bounds its memory
+//! to an estimate without sizing. Callers reach it only through its engine definition.
+
+mod binding;
+mod declaration;
+mod plan;
+mod readiness;
+mod realization;
+mod workload;
+
+use std::sync::Arc;
+
+use dotcore_artifact::PreparedModelArtifacts;
+use dotcore_domain::WorkloadArtifactKind;
+use dotcore_proto::dotcore::{
+    catalog::v1::{
+        EngineRelease, HardwareClass, InferenceRequestKind, Model, ModelArtifactBinding,
+        ModelEngineConfiguration, ModelOptionValues,
+    },
+    engine::{
+        basalt::v1::BasaltFixedModelSettings,
+        v1::{EngineKind, ResolvedEngineModelState},
+    },
+    model::v1::{PortableModelLaunchPlan, ResolvedLocalModelDeploymentSnapshot},
+};
+use dotcore_runtime::{ExecutionTarget, LoopbackEndpoint, WorkloadSpec};
+
+use super::{
+    definition::{CustomArgumentConflict, EngineDefinition},
+    realization::ResolvedEngineSelection,
+    started_context::StartupOutput,
+};
+use crate::{
+    inference::{
+        EngineReadinessProbe, EngineTransportFactory, InferenceFuture, ReportedContext,
+        StartedContextReadError,
+    },
+    model::resolved::ResolvedModelLaunch,
+};
+#[cfg(test)]
+pub(crate) use plan::translate;
+#[cfg(test)]
+pub(crate) use realization::realize_model;
+
+/// The Basalt engine.
+pub(crate) struct Basalt;
+
+/// Container port Basalt's server listens on.
+const SERVICE_PORT: u16 = 8080;
+
+/// File extension of a Basalt model pack.
+const PACK_EXTENSION: &str = ".basalt";
+
+/// Inference request kinds Basalt serves: chat only.
+const REQUEST_KINDS: &[InferenceRequestKind] = &[InferenceRequestKind::Chat];
+
+impl EngineDefinition for Basalt {
+    fn kind(&self) -> EngineKind {
+        EngineKind::Basalt
+    }
+
+    fn name(&self) -> &'static str {
+        "Basalt"
+    }
+
+    fn request_kinds(&self) -> &'static [InferenceRequestKind] {
+        REQUEST_KINDS
+    }
+
+    fn validate_engine_release(&self, engine: &EngineRelease) -> Vec<anyhow::Error> {
+        declaration::validate_engine_release(engine)
+    }
+
+    fn validate_model_configuration(
+        &self,
+        model: &Model,
+        configuration: &ModelEngineConfiguration,
+        engine: &EngineRelease,
+    ) -> Vec<anyhow::Error> {
+        declaration::validate_model_configuration(model, configuration, engine)
+    }
+
+    fn validate_hardware_support(
+        &self,
+        configuration: &ModelEngineConfiguration,
+        hardware_classes: &[&HardwareClass],
+    ) -> Vec<anyhow::Error> {
+        declaration::validate_hardware_support(configuration, hardware_classes)
+    }
+
+    /// Basalt caps each request at the context it is given and never lowers it to what fits, so
+    /// left empty it would run at its own small default whatever the memory holds.
+    fn sizes_context_per_request(&self) -> bool {
+        false
+    }
+
+    /// Nothing bounds Basalt's memory to an estimate but an expert cache budget, which by context
+    /// only sizing gives.
+    // TODO: replace with engine-sized expert cache parameters once Basalt configurations are sized.
+    fn by_context_needs_sizing(&self) -> bool {
+        true
+    }
+
+    fn realize_model(
+        &self,
+        model: &Model,
+        configuration: &ModelEngineConfiguration,
+        binding: &ModelArtifactBinding,
+        option_values: &[ModelOptionValues],
+    ) -> anyhow::Result<ResolvedEngineSelection> {
+        realization::realize_model(model, configuration, binding, option_values)
+    }
+
+    fn validate_snapshot(
+        &self,
+        snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    ) -> anyhow::Result<()> {
+        Ok(plan::validate_snapshot(snapshot)?)
+    }
+
+    fn translate(
+        &self,
+        snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    ) -> anyhow::Result<PortableModelLaunchPlan> {
+        plan::translate(snapshot).map_err(|error| match error {
+            plan::BasaltPlanError::CustomArgument(flag) => {
+                CustomArgumentConflict::unsupported("Basalt", &flag).into()
+            }
+            error => error.into(),
+        })
+    }
+
+    fn artifact_kinds(&self) -> &'static [WorkloadArtifactKind] {
+        workload::ARTIFACT_KINDS
+    }
+
+    fn workload(
+        &self,
+        model: &ResolvedModelLaunch,
+        target: &ExecutionTarget,
+        artifacts: &PreparedModelArtifacts,
+    ) -> anyhow::Result<WorkloadSpec> {
+        Ok(workload::workload(model, target, artifacts)?)
+    }
+
+    fn readiness_probe(
+        &self,
+        endpoint: LoopbackEndpoint,
+        served_model_id: String,
+        _resolved_engine_state: &ResolvedEngineModelState,
+    ) -> Arc<dyn EngineReadinessProbe> {
+        Arc::new(readiness::BasaltReadinessProbe::new(
+            endpoint,
+            served_model_id,
+        ))
+    }
+
+    /// Basalt reports the context per request it was given and the total its elastic pool can
+    /// hold. The total is the only report of what fits, so it is needed to serve.
+    fn started_context<'a>(
+        &'a self,
+        endpoint: LoopbackEndpoint,
+        _snapshot: &'a ResolvedLocalModelDeploymentSnapshot,
+        _output: &'a dyn StartupOutput,
+    ) -> InferenceFuture<'a, Result<ReportedContext, StartedContextReadError>> {
+        Box::pin(readiness::started_context(endpoint))
+    }
+
+    fn transport_factory(&self) -> Arc<dyn EngineTransportFactory> {
+        Arc::new(binding::BasaltTransportFactory)
+    }
+}
+
+/// Whether fixed settings name a pack Basalt can open: a `.basalt` file at a plain relative path
+/// within the model artifact.
+fn valid_fixed_settings(fixed: &BasaltFixedModelSettings) -> bool {
+    let name = fixed.pack_path.rsplit('/').next().unwrap_or_default();
+    plain_relative_path(&fixed.pack_path)
+        && name.ends_with(PACK_EXTENSION)
+        && name.len() > PACK_EXTENSION.len()
+}
+
+/// Whether `path` names a file below an artifact's root without leaving it. Basalt's server parses
+/// its arguments with argparse, so a path starting with '-' would read as an option.
+fn plain_relative_path(path: &str) -> bool {
+    !path.starts_with('-')
+        && path
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn basalt_needs_a_context_per_request_and_sizing_by_context() {
+        assert!(!Basalt.sizes_context_per_request());
+        assert!(Basalt.by_context_needs_sizing());
+    }
+
+    #[test]
+    fn fixed_settings_name_a_pack_file_inside_the_artifact() {
+        for (pack_path, valid) in [
+            ("Qwen4-35B-A3B-NVFP4.basalt", true),
+            ("packs/Qwen4-35B-A3B-NVFP4.basalt", true),
+            (".basalt", false),
+            ("model.gguf", false),
+            ("../model.basalt", false),
+            ("-model.basalt", false),
+            ("/model.basalt", false),
+            ("", false),
+        ] {
+            assert_eq!(
+                valid_fixed_settings(&BasaltFixedModelSettings {
+                    pack_path: pack_path.to_owned(),
+                }),
+                valid,
+                "{pack_path:?}"
+            );
+        }
+    }
+}

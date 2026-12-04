@@ -1,0 +1,792 @@
+//! Basalt-specific validation of catalog engine releases and model engine configurations.
+//!
+//! A release must declare well-formed unsigned-integer parameters, Linux artifacts only, and the
+//! deployment's data folder where Basalt keeps its logs and conversation cache. A configuration
+//! must bind model artifacts holding its pack, run on exactly one NVIDIA accelerator, keep exactly
+//! the context and parallel request parameters, and realize each option once: a vision option,
+//! which alone makes image input available, an MTP drafting option within the engine's draft
+//! window, a DFlash drafting switch, and a KV cache precision option offering precisions Basalt
+//! takes.
+
+use std::collections::BTreeSet;
+
+use dotcore_catalog::{
+    options::{SPECULATIVE_ENABLED_PARAMETER_ID, SPECULATIVE_TOKEN_COUNT_PARAMETER_ID},
+    shared_parameters::{
+        CONTEXT_PER_REQUEST_PARAMETER_ID, PARALLEL_REQUESTS_PARAMETER_ID,
+        TOTAL_CONTEXT_PARAMETER_ID,
+    },
+};
+use dotcore_domain::Accelerator;
+use dotcore_proto::dotcore::{
+    catalog::v1::{
+        EngineRelease, HardwareClass, Model, ModelConfigurationOption, ModelEngineConfiguration,
+        ModelInputModality, ModelParallelShape, SpeculativeDecodingMethod, StoragePlacement,
+        hugging_face_artifact_source::Content as HuggingFaceContent,
+        model_option::Kind as ModelOptionKind,
+        model_option_parameter_definition::ParameterType as ModelOptionParameterType,
+        parameter_definition::ParameterType,
+    },
+    engine::{
+        basalt::v1::{
+            BasaltFixedModelSettings, BasaltModelConfiguration,
+            basalt_option_realization::Realization,
+        },
+        v1::{EngineKind, engine_model_configuration::Configuration},
+    },
+};
+
+use super::plan::{KV_CACHE_PRECISIONS, MAXIMUM_MTP_DRAFT_TOKENS};
+use crate::model::engine::declaration::{classes_outside_vendors, offered_kv_cache_precisions};
+
+/// Container folder where Basalt keeps the deployment's engine log and conversation cache.
+const DATA_MOUNT_PATH: &str = "/data";
+
+/// Accepts a release of non-empty unsigned-integer parameters that ships only Linux artifacts and
+/// declares a deployment-scoped storage at the data folder. The catalog checks the shared
+/// parameters' fixed shape, and each release declares Basalt's own bounds.
+pub(crate) fn validate_engine_release(engine: &EngineRelease) -> Vec<anyhow::Error> {
+    let mut errors = Vec::new();
+    if engine.engine_kind != EngineKind::Basalt as i32 {
+        errors.push(anyhow::anyhow!(
+            "Basalt engine release has a mismatched engine kind"
+        ));
+    }
+    let valid = engine.parameter_schema.as_ref().is_some_and(|schema| {
+        !schema.parameters.is_empty()
+            && schema.parameters.iter().all(|definition| {
+                !definition.parameter_id.is_empty()
+                    && matches!(
+                        definition.parameter_type.as_ref(),
+                        Some(ParameterType::UnsignedInteger(range)) if !range.unit.is_empty()
+                    )
+            })
+    });
+    if !valid {
+        errors.push(anyhow::anyhow!(
+            "Basalt engine release requires non-empty unsigned-integer parameter definitions"
+        ));
+    }
+    let linux = engine.artifacts.iter().all(|artifact| {
+        !artifact.selectors.is_empty()
+            && artifact.selectors.iter().all(|selector| {
+                selector
+                    .platform
+                    .as_ref()
+                    .is_some_and(|platform| platform.operating_system == "linux")
+            })
+    });
+    if !linux {
+        errors.push(anyhow::anyhow!(
+            "Basalt engine release supports only Linux artifacts"
+        ));
+    }
+    let data_folder = engine.storage_bindings.iter().any(|binding| {
+        binding.mount_path == DATA_MOUNT_PATH
+            && binding.placements == [StoragePlacement::Deployment as i32]
+    });
+    if !data_folder {
+        errors.push(anyhow::anyhow!(
+            "Basalt engine release must declare deployment-placed storage at {DATA_MOUNT_PATH}"
+        ));
+    }
+    errors
+}
+
+/// Accepts supported hardware classes that select only NVIDIA accelerators. Selectors match
+/// single-device targets only, so Basalt runs on exactly one NVIDIA accelerator.
+pub(crate) fn validate_hardware_support(
+    configuration: &ModelEngineConfiguration,
+    hardware_classes: &[&HardwareClass],
+) -> Vec<anyhow::Error> {
+    classes_outside_vendors(hardware_classes, &[Accelerator::Nvidia])
+        .into_iter()
+        .map(|hardware_class_id| {
+            anyhow::anyhow!(
+                "configuration {:?} hardware class {hardware_class_id:?} must select only NVIDIA accelerators for Basalt",
+                configuration.configuration_id
+            )
+        })
+        .collect()
+}
+
+pub(crate) fn validate_model_configuration(
+    model: &Model,
+    configuration: &ModelEngineConfiguration,
+    engine: &EngineRelease,
+) -> Vec<anyhow::Error> {
+    let mut errors = Vec::new();
+    if engine.engine_kind != EngineKind::Basalt as i32
+        || configuration
+            .engine_configuration
+            .as_ref()
+            .is_none_or(|wrapper| wrapper.engine_kind != EngineKind::Basalt as i32)
+    {
+        errors.push(anyhow::anyhow!(
+            "Basalt configuration has a mismatched engine wrapper or release kind"
+        ));
+    }
+    let Some(payload) = configuration.engine_configuration.as_ref() else {
+        return errors;
+    };
+    let Some(Configuration::Basalt(payload)) = payload.configuration.as_ref() else {
+        errors.push(anyhow::anyhow!(
+            "configuration {:?} has a payload that does not match Basalt",
+            configuration.configuration_id
+        ));
+        return errors;
+    };
+
+    validate_payload(model, configuration, engine, payload, &mut errors);
+    errors
+}
+
+fn validate_payload(
+    model: &Model,
+    configuration: &ModelEngineConfiguration,
+    engine: &EngineRelease,
+    payload: &BasaltModelConfiguration,
+    errors: &mut Vec<anyhow::Error>,
+) {
+    let Some(fixed) = payload.fixed_settings.as_ref() else {
+        errors.push(anyhow::anyhow!(
+            "configuration {:?} requires fixed Basalt settings",
+            configuration.configuration_id
+        ));
+        return;
+    };
+    if !super::valid_fixed_settings(fixed) {
+        errors.push(anyhow::anyhow!(
+            "configuration {:?} has invalid fixed Basalt settings: the pack path names a .basalt \
+             file at a plain relative path",
+            configuration.configuration_id
+        ));
+    }
+
+    validate_parameters(configuration, engine, errors);
+    validate_artifacts(model, configuration, fixed, errors);
+    validate_execution_shape(configuration, errors);
+    validate_inputs_and_options(model, configuration, payload, errors);
+}
+
+/// Every parameter of the configuration must reach the launch plan, so none can be set without
+/// effect. The total context reaches it only as the pool Basalt sizes itself.
+fn validate_parameters(
+    configuration: &ModelEngineConfiguration,
+    engine: &EngineRelease,
+    errors: &mut Vec<anyhow::Error>,
+) {
+    let declared = engine
+        .parameter_schema
+        .as_ref()
+        .map(|schema| {
+            schema
+                .parameters
+                .iter()
+                .map(|definition| definition.parameter_id.as_str())
+                .collect::<BTreeSet<_>>()
+        })
+        .unwrap_or_default();
+    let launched = BTreeSet::from([
+        TOTAL_CONTEXT_PARAMETER_ID,
+        CONTEXT_PER_REQUEST_PARAMETER_ID,
+        PARALLEL_REQUESTS_PARAMETER_ID,
+    ]);
+    if declared != launched {
+        errors.push(anyhow::anyhow!(
+            "configuration {:?} must keep exactly the context and parallel request Basalt \
+             parameters",
+            configuration.configuration_id
+        ));
+    }
+}
+
+/// Accepts bindings that select no auxiliary artifact and whose model artifact is a snapshot
+/// holding the pack the fixed settings name.
+fn validate_artifacts(
+    model: &Model,
+    configuration: &ModelEngineConfiguration,
+    fixed: &BasaltFixedModelSettings,
+    errors: &mut Vec<anyhow::Error>,
+) {
+    if configuration.artifact_bindings.is_empty() {
+        errors.push(anyhow::anyhow!(
+            "configuration {:?} binds no model artifact",
+            configuration.configuration_id
+        ));
+    }
+    for binding in &configuration.artifact_bindings {
+        if !binding.auxiliary_artifact_ids.is_empty() {
+            errors.push(anyhow::anyhow!(
+                "configuration {:?} binding {:?} must select no auxiliary artifact, since Basalt \
+                 reads every option from the pack",
+                configuration.configuration_id,
+                binding.binding_id
+            ));
+        }
+        let holds_pack = model
+            .artifacts
+            .iter()
+            .find(|artifact| artifact.artifact_id == binding.model_artifact_id)
+            .and_then(|artifact| artifact.source.as_ref())
+            .and_then(|source| source.content.as_ref())
+            .is_some_and(|content| match content {
+                HuggingFaceContent::Snapshot(snapshot) => snapshot
+                    .files
+                    .iter()
+                    .any(|file| file.path == fixed.pack_path),
+                HuggingFaceContent::File(_) => false,
+            });
+        if !holds_pack {
+            errors.push(anyhow::anyhow!(
+                "configuration {:?} binding {:?} requires a model artifact that is a snapshot \
+                 holding the pack {:?}",
+                configuration.configuration_id,
+                binding.binding_id,
+                fixed.pack_path
+            ));
+        }
+    }
+}
+
+fn validate_execution_shape(
+    configuration: &ModelEngineConfiguration,
+    errors: &mut Vec<anyhow::Error>,
+) {
+    let one_target = configuration
+        .execution_capabilities
+        .as_ref()
+        .is_some_and(|capabilities| {
+            capabilities.supported_parallel_shapes == [ModelParallelShape::One as i32]
+        });
+    if !one_target {
+        errors.push(anyhow::anyhow!(
+            "configuration {:?} supports only one-target Basalt execution",
+            configuration.configuration_id
+        ));
+    }
+}
+
+/// Each declared option is realized once: at most one vision option, which makes image input
+/// available, at most one MTP drafting option drafting no more than the engine's window holds, at
+/// most one DFlash drafting switch, and at most one KV cache precision option offering precisions
+/// Basalt takes.
+fn validate_inputs_and_options(
+    model: &Model,
+    configuration: &ModelEngineConfiguration,
+    payload: &BasaltModelConfiguration,
+    errors: &mut Vec<anyhow::Error>,
+) {
+    let mut option_ids = BTreeSet::new();
+    let mut vision_count = 0;
+    let mut mtp_count = 0;
+    let mut dflash_count = 0;
+    let mut kv_cache_precision_count = 0;
+    for realization in &payload.option_realizations {
+        let option = configuration
+            .options
+            .iter()
+            .find(|option| option.option_id == realization.option_id);
+        let model_kind = model
+            .options
+            .iter()
+            .find(|option| option.option_id == realization.option_id)
+            .and_then(|option| option.kind.as_ref());
+        let valid = option_ids.insert(realization.option_id.as_str())
+            && option.is_some_and(
+                |option| match (model_kind, realization.realization.as_ref()) {
+                    (Some(ModelOptionKind::Vision(_)), Some(Realization::Vision(vision))) => {
+                        vision_count += 1;
+                        boolean_parameter(option, &vision.enabled_parameter_id)
+                    }
+                    (
+                        Some(ModelOptionKind::SpeculativeDecoding(kind)),
+                        Some(Realization::Drafting(_)),
+                    ) if kind.method == SpeculativeDecodingMethod::Mtp as i32 => {
+                        mtp_count += 1;
+                        token_count_maximum(option)
+                            .is_some_and(|maximum| maximum <= MAXIMUM_MTP_DRAFT_TOKENS)
+                    }
+                    (
+                        Some(ModelOptionKind::SpeculativeDecoding(kind)),
+                        Some(Realization::Drafting(_)),
+                    ) if kind.method == SpeculativeDecodingMethod::Dflash as i32 => {
+                        dflash_count += 1;
+                        boolean_parameter(option, SPECULATIVE_ENABLED_PARAMETER_ID)
+                    }
+                    (
+                        Some(ModelOptionKind::KvCachePrecision(_)),
+                        Some(Realization::KvCachePrecision(_)),
+                    ) => {
+                        kv_cache_precision_count += 1;
+                        offered_kv_cache_precisions(configuration, &option.option_id).is_some_and(
+                            |precisions| {
+                                precisions.iter().all(|precision| {
+                                    KV_CACHE_PRECISIONS.contains(&precision.as_str())
+                                })
+                            },
+                        )
+                    }
+                    _ => false,
+                },
+            );
+        if !valid {
+            errors.push(anyhow::anyhow!(
+                "configuration {:?} has invalid Basalt realization for option {:?}: vision needs \
+                 a boolean switch, MTP drafting up to {MAXIMUM_MTP_DRAFT_TOKENS} speculative \
+                 tokens, DFlash drafting a boolean switch, and KV cache precision offers only {}",
+                configuration.configuration_id,
+                realization.option_id,
+                KV_CACHE_PRECISIONS.join(", ")
+            ));
+        }
+    }
+    if configuration
+        .options
+        .iter()
+        .any(|option| !option_ids.contains(option.option_id.as_str()))
+        || vision_count > 1
+        || mtp_count > 1
+        || dflash_count > 1
+        || kv_cache_precision_count > 1
+    {
+        errors.push(anyhow::anyhow!(
+            "configuration {:?} requires one unambiguous Basalt realization per model option",
+            configuration.configuration_id
+        ));
+    }
+
+    let (image_modality, image_capacity) = configuration
+        .input_capabilities
+        .as_ref()
+        .map(|capabilities| {
+            (
+                capabilities
+                    .supported_modalities
+                    .contains(&(ModelInputModality::Image as i32)),
+                capabilities.image_input_capacity.is_some(),
+            )
+        })
+        .unwrap_or_default();
+    let vision = vision_count == 1;
+    if image_modality != vision || image_capacity != vision {
+        errors.push(anyhow::anyhow!(
+            "configuration {:?} must declare image input with its limits exactly when a Basalt \
+             vision option serves it",
+            configuration.configuration_id
+        ));
+    }
+}
+
+fn boolean_parameter(option: &ModelConfigurationOption, parameter_id: &str) -> bool {
+    option
+        .parameters
+        .iter()
+        .find(|parameter| parameter.parameter_id == parameter_id)
+        .is_some_and(|parameter| {
+            matches!(
+                parameter.parameter_type,
+                Some(ModelOptionParameterType::Boolean(_))
+            )
+        })
+}
+
+/// The declared maximum of an option's speculative-token count, when it declares one.
+fn token_count_maximum(option: &ModelConfigurationOption) -> Option<u64> {
+    option
+        .parameters
+        .iter()
+        .find(|parameter| parameter.parameter_id == SPECULATIVE_TOKEN_COUNT_PARAMETER_ID)
+        .and_then(|parameter| match parameter.parameter_type.as_ref() {
+            Some(ModelOptionParameterType::UnsignedInteger(range)) => Some(range.maximum),
+            _ => None,
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use dotcore_catalog::{CatalogModelId, test_support::vendor_hardware_class};
+    use dotcore_domain::{ExecutionPlatform, MemoryArchitecture};
+    use dotcore_proto::dotcore::{
+        catalog::v1::{
+            HuggingFaceFileArtifact, ParameterDefinition, UnsignedIntegerParameterSchema,
+            model_option_parameter_definition::ParameterType as OptionParameterType,
+        },
+        model::v1::{
+            LocalModelDeploymentConfiguration, ResolvedLocalModelDeploymentSnapshot,
+            portable_model_launch_argument_token::Value as ArgumentValue,
+        },
+    };
+
+    use super::*;
+    use crate::{
+        model::{
+            memory_mode::MemoryMode,
+            resolution::{
+                ModelLaunchResolutionError, apply_profile_defaults, resolve_local_launch,
+            },
+        },
+        test_support::{
+            basalt::{CATALOG_ENGINE, CATALOG_MODEL, configuration, load_catalog, model, release},
+            unsigned_parameter_values,
+        },
+    };
+    use dotcore_catalog::launch_rejection::{LaunchRejection, LaunchRejectionKind};
+
+    #[test]
+    fn accepts_the_synthetic_release_and_configuration() {
+        assert_eq!(
+            messages(validate_engine_release(&release())),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            messages(validate_model_configuration(
+                &model(),
+                &configuration(),
+                &release()
+            )),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn rejects_a_release_of_another_kind_without_linux_artifacts_or_data_folder() {
+        let mut release = release();
+        release.engine_kind = EngineKind::Strata as i32;
+        release
+            .parameter_schema
+            .as_mut()
+            .expect("schema")
+            .parameters[0]
+            .parameter_type = Some(ParameterType::UnsignedInteger(
+            UnsignedIntegerParameterSchema::default(),
+        ));
+        release.artifacts[0].selectors[0]
+            .platform
+            .as_mut()
+            .expect("platform")
+            .operating_system = "darwin".to_owned();
+        release.storage_bindings.clear();
+
+        assert_eq!(
+            messages(validate_engine_release(&release)),
+            [
+                "Basalt engine release has a mismatched engine kind",
+                "Basalt engine release requires non-empty unsigned-integer parameter definitions",
+                "Basalt engine release supports only Linux artifacts",
+                "Basalt engine release must declare deployment-placed storage at /data",
+            ]
+        );
+    }
+
+    #[test]
+    fn hardware_classes_must_select_only_nvidia() {
+        let nvidia = vendor_hardware_class("nvidia");
+        let apple = vendor_hardware_class("apple");
+
+        assert_eq!(
+            messages(validate_hardware_support(
+                &configuration(),
+                &[&nvidia, &apple]
+            )),
+            [
+                "configuration \"basalt-nvidia\" hardware class \"apple\" must select only NVIDIA accelerators for Basalt"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_binding_holds_the_pack_and_selects_no_auxiliary_artifact() {
+        let mut configuration = configuration();
+        configuration.artifact_bindings[0]
+            .auxiliary_artifact_ids
+            .push("drafter".to_owned());
+        let mut file = model();
+        file.artifacts[0].source.as_mut().expect("source").content =
+            Some(HuggingFaceContent::File(HuggingFaceFileArtifact {
+                path: "Fixture-NVFP4.basalt".to_owned(),
+                provenance_digest: String::new(),
+            }));
+
+        assert_eq!(
+            messages(validate_model_configuration(
+                &file,
+                &configuration,
+                &release()
+            )),
+            [
+                "configuration \"basalt-nvidia\" binding \"fixture-basalt-pack\" must select no auxiliary artifact, since Basalt reads every option from the pack",
+                "configuration \"basalt-nvidia\" binding \"fixture-basalt-pack\" requires a model artifact that is a snapshot holding the pack \"Fixture-NVFP4.basalt\"",
+            ]
+        );
+
+        let mut elsewhere = super::super::realization::basalt_payload(&self::configuration())
+            .expect("payload")
+            .clone();
+        elsewhere.fixed_settings = Some(BasaltFixedModelSettings {
+            pack_path: "Other.basalt".to_owned(),
+        });
+        let mut configuration = self::configuration();
+        configuration
+            .engine_configuration
+            .as_mut()
+            .expect("wrapper")
+            .configuration = Some(Configuration::Basalt(elsewhere));
+        assert_eq!(
+            messages(validate_model_configuration(
+                &model(),
+                &configuration,
+                &release()
+            )),
+            [
+                "configuration \"basalt-nvidia\" binding \"fixture-basalt-pack\" requires a model artifact that is a snapshot holding the pack \"Other.basalt\""
+            ]
+        );
+    }
+
+    #[test]
+    fn keeps_exactly_the_context_and_parallel_request_parameters() {
+        let mut release = release();
+        release
+            .parameter_schema
+            .as_mut()
+            .expect("schema")
+            .parameters
+            .push(ParameterDefinition {
+                parameter_id: "expert-cache-slots".to_owned(),
+                parameter_type: Some(ParameterType::UnsignedInteger(
+                    UnsignedIntegerParameterSchema {
+                        minimum: 1,
+                        unit: "slots".to_owned(),
+                        ..Default::default()
+                    },
+                )),
+                ..Default::default()
+            });
+
+        assert_eq!(
+            messages(validate_model_configuration(
+                &model(),
+                &configuration(),
+                &release
+            )),
+            [
+                "configuration \"basalt-nvidia\" must keep exactly the context and parallel request Basalt parameters"
+            ]
+        );
+    }
+
+    #[test]
+    fn options_realize_what_basalt_takes() {
+        let realization_problem = |option_id: &str| {
+            format!(
+                "configuration \"basalt-nvidia\" has invalid Basalt realization for option \
+                 {option_id:?}: vision needs a boolean switch, MTP drafting up to 7 speculative \
+                 tokens, DFlash drafting a boolean switch, and KV cache precision offers only \
+                 int8, fp16"
+            )
+        };
+        let set_parameter = |option_id: &str, parameter_type: OptionParameterType| {
+            let mut configuration = configuration();
+            configuration
+                .options
+                .iter_mut()
+                .find(|option| option.option_id == option_id)
+                .expect("option")
+                .parameters[0]
+                .parameter_type = Some(parameter_type);
+            configuration
+        };
+
+        let fp8 = set_parameter(
+            "kv-cache",
+            OptionParameterType::StringEnum(
+                dotcore_proto::dotcore::catalog::v1::StringEnumModelOptionParameterSchema {
+                    values: vec!["int8".to_owned(), "fp8".to_owned()],
+                },
+            ),
+        );
+        let long_mtp = set_parameter(
+            "mtp",
+            OptionParameterType::UnsignedInteger(
+                dotcore_proto::dotcore::catalog::v1::UnsignedIntegerModelOptionParameterSchema {
+                    minimum: 0,
+                    maximum: 8,
+                    unit: "tokens".to_owned(),
+                },
+            ),
+        );
+        for (configuration, option_id) in [(fp8, "kv-cache"), (long_mtp, "mtp")] {
+            assert_eq!(
+                messages(validate_model_configuration(
+                    &model(),
+                    &configuration,
+                    &release()
+                )),
+                [realization_problem(option_id)]
+            );
+        }
+
+        let mut unrealized = configuration();
+        let Some(Configuration::Basalt(payload)) = unrealized
+            .engine_configuration
+            .as_mut()
+            .and_then(|wrapper| wrapper.configuration.as_mut())
+        else {
+            panic!("Basalt payload");
+        };
+        payload
+            .option_realizations
+            .retain(|realization| realization.option_id != "vision");
+        assert_eq!(
+            messages(validate_model_configuration(
+                &model(),
+                &unrealized,
+                &release()
+            )),
+            [
+                "configuration \"basalt-nvidia\" requires one unambiguous Basalt realization per model option",
+                "configuration \"basalt-nvidia\" must declare image input with its limits exactly when a Basalt vision option serves it",
+            ]
+        );
+    }
+
+    #[test]
+    fn by_context_without_sizing_is_refused_and_points_to_full_gpu() {
+        let catalog = load_catalog(CATALOG_ENGINE, CATALOG_MODEL).expect("Basalt catalog");
+
+        assert!(matches!(
+            launch(
+                &catalog,
+                MemoryMode::ByContext,
+                &[],
+                MemoryArchitecture::Dedicated
+            ),
+            Err(ModelLaunchResolutionError::ByContextNeedsSizing)
+        ));
+    }
+
+    #[test]
+    fn full_gpu_needs_a_context_per_request() {
+        let catalog = load_catalog(CATALOG_ENGINE, CATALOG_MODEL).expect("Basalt catalog");
+
+        assert!(matches!(
+            launch(&catalog, MemoryMode::FullGpu, &[], MemoryArchitecture::Dedicated),
+            Err(ModelLaunchResolutionError::LaunchRejected(rejection))
+                if rejection == LaunchRejection::new(
+                    CONTEXT_PER_REQUEST_PARAMETER_ID,
+                    LaunchRejectionKind::Required,
+                )
+        ));
+    }
+
+    #[test]
+    fn full_gpu_launches_with_no_total_context_and_on_unified_memory_leaves_the_claim_margin() {
+        let catalog = load_catalog(CATALOG_ENGINE, CATALOG_MODEL).expect("Basalt catalog");
+        let values = [(CONTEXT_PER_REQUEST_PARAMETER_ID, 131_072)];
+
+        let dedicated = launch(
+            &catalog,
+            MemoryMode::FullGpu,
+            &values,
+            MemoryArchitecture::Dedicated,
+        )
+        .expect("dedicated full GPU launch");
+        let argv = launch_argv(&dedicated);
+        assert_eq!(
+            argv[argv.len() - 6..],
+            [
+                "--max-context",
+                "131072",
+                "--max-running",
+                "4",
+                "--vision",
+                "off"
+            ]
+        );
+        assert!(
+            dedicated
+                .engine_parameter_values
+                .iter()
+                .flat_map(|values| &values.values)
+                .all(|value| value.parameter_id != TOTAL_CONTEXT_PARAMETER_ID)
+        );
+
+        let unified = launch(
+            &catalog,
+            MemoryMode::FullGpu,
+            &values,
+            MemoryArchitecture::Unified,
+        )
+        .expect("unified full GPU launch");
+        let margin = unified
+            .sizing
+            .as_ref()
+            .and_then(|sizing| sizing.engine_margin_bytes)
+            .expect("the whole-pool claim's engine margin");
+        let argv = launch_argv(&unified);
+        assert_eq!(
+            argv[argv.len() - 2..],
+            [
+                "--vram-reserve-mib".to_owned(),
+                margin.div_ceil(1024 * 1024).to_string()
+            ]
+        );
+    }
+
+    /// Resolves the fixture profile in `mode` on an NVIDIA target of `architecture` with the
+    /// supplied engine parameter values after the profile and engine defaults fill the rest, as the
+    /// controller does.
+    fn launch(
+        catalog: &dotcore_catalog::Catalog,
+        mode: MemoryMode,
+        values: &[(&str, u64)],
+        architecture: MemoryArchitecture,
+    ) -> Result<ResolvedLocalModelDeploymentSnapshot, ModelLaunchResolutionError> {
+        let model_id = CatalogModelId("fixture-basalt-model".to_owned());
+        let configuration = apply_profile_defaults(
+            catalog,
+            &model_id,
+            "basalt",
+            &LocalModelDeploymentConfiguration {
+                memory_mode: Some(mode.to_proto()),
+                engine_parameter_values: Some(unsigned_parameter_values(values.iter().copied())),
+                ..Default::default()
+            },
+        )?;
+        let (target, inventory) = crate::test_support::execution_target_capabilities_with_memory(
+            ExecutionPlatform::linux_amd64(),
+            architecture,
+        );
+
+        resolve_local_launch(
+            catalog,
+            &model_id,
+            "basalt",
+            &configuration,
+            &target,
+            &inventory,
+            None,
+        )
+        .and_then(|resolution| resolution.into_snapshot())
+    }
+
+    /// Literal arguments of the launch plan, without the model binding.
+    fn launch_argv(launch: &ResolvedLocalModelDeploymentSnapshot) -> Vec<String> {
+        launch
+            .desired_launch_plan
+            .as_ref()
+            .expect("launch plan")
+            .arguments
+            .iter()
+            .filter_map(|argument| match argument.value.as_ref() {
+                Some(ArgumentValue::Literal(value)) => Some(value.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn messages(errors: Vec<anyhow::Error>) -> Vec<String> {
+        errors.into_iter().map(|error| error.to_string()).collect()
+    }
+}
