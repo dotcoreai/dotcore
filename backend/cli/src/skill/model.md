@@ -28,6 +28,8 @@ Without a terminal, `deploy` needs `--yes`; it never opens its step-by-step prom
 
 - Override one value: `dotc model deploy <model> --yes --set context-per-request=32768`. A model
   option's parameter is `--set option.<option-id>.<parameter-id>=<value>`, as the dry run lists it.
+- `--full-gpu` lets the engine size itself to the whole memory pool. Without it the server picks
+  the mode; the dry run says which.
 - `--name` sets the display name and `--route` the route name.
 - The server validates every value and names the one it rejects; `dotc` checks only that the
   parameter exists and has the right type.

@@ -11,11 +11,14 @@ use dotcore_proto::{
             parameter_definition::ParameterType, parameter_value::Value,
         },
         model::v1::{
+            ByContextMemoryMode, ContextOvercommit, ContextOvercommitConsequence,
             DeploymentLogEntry, DeploymentLogResumePosition, DeploymentLogSource,
-            DeploymentLogSourceEvent, DeploymentLogSourceState, FollowDeploymentLogsResponse,
-            ModelDeployment, ModelDeploymentDesiredState, ModelDeploymentFailure,
-            ModelDeploymentProgress, ModelDeploymentSnapshot, ModelDeploymentStatus,
-            ReadDeploymentLogsResponse, ResolvedSizing, UpstreamModelDesiredConfiguration,
+            DeploymentLogSourceEvent, DeploymentLogSourceState, DeploymentMemoryMode,
+            FollowDeploymentLogsResponse, FullGpuMemoryMode, ModelDeployment,
+            ModelDeploymentDesiredState, ModelDeploymentFailure, ModelDeploymentProgress,
+            ModelDeploymentSnapshot, ModelDeploymentStatus, ReadDeploymentLogsResponse,
+            ResolvedSizing, StartedContext, StartedContextAdvisory,
+            UpstreamModelDesiredConfiguration, deployment_memory_mode,
             follow_deployment_logs_response::Event, model_deployment_snapshot::Source,
         },
     },
@@ -94,6 +97,86 @@ fn show_prints_every_known_fact_for_a_ready_deployment() {
     assert_eq!(
         text(&output.stdout),
         "Model deployment Gemma\n  name       Gemma\n  id         model-1\n  state      Ready\n  desired    Present\n  node       gb10-host\n  target     Simulated models\n  target id  node-1-model\n  model      Gemma 4 E4B\n  profile    default\n  engine     llama-cpp\n"
+    );
+}
+
+#[test]
+fn show_prints_the_memory_mode_the_claim_and_the_started_context() {
+    let mut deployment = local_model_deployment("model-1", "Gemma", Ready, Present);
+    let Some(Source::Local(local)) = deployment
+        .snapshot
+        .as_mut()
+        .and_then(|snapshot| snapshot.source.as_mut())
+    else {
+        unreachable!("seeded local snapshot");
+    };
+    local.memory_mode = Some(DeploymentMemoryMode {
+        mode: Some(deployment_memory_mode::Mode::FullGpu(FullGpuMemoryMode {})),
+    });
+    local.sizing = Some(ResolvedSizing {
+        accelerator_memory_bytes: Some(56 << 30),
+        whole_pool_claim: true,
+        claim_while_running: true,
+        ..ResolvedSizing::default()
+    });
+    deployment.started_context = Some(StartedContext {
+        total_context_tokens: Some(65_536),
+        context_tokens_per_request: Some(65_536),
+        overcommit: Some(ContextOvercommit {
+            consequence: ContextOvercommitConsequence::ActiveRequestsFail as i32,
+        }),
+    });
+    let manager = FakeManager::start(FakeState::with_models(vec![deployment]));
+
+    let output = run(&manager, &["show", "Gemma"]);
+
+    assert_eq!(text(&output.stderr), "");
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        text(&output.stdout),
+        "Model deployment Gemma\n  name                 Gemma\n  id                   model-1\n  state                Ready\n  desired              Present\n  node                 gb10-host\n  target               Simulated models\n  target id            node-1-model\n  model                Gemma 4 E4B\n  profile              default\n  engine               llama-cpp\n  memory mode          full GPU\n  memory claim         56.0 GiB\n  total context        65536\n  context per request  65536\n  overcommitted        once the total context is full, active requests fail\n"
+    );
+}
+
+#[test]
+fn show_names_a_by_context_estimate_and_a_start_below_the_resolved_total() {
+    let mut deployment = local_model_deployment("model-1", "Gemma", Ready, Present);
+    let Some(Source::Local(local)) = deployment
+        .snapshot
+        .as_mut()
+        .and_then(|snapshot| snapshot.source.as_mut())
+    else {
+        unreachable!("seeded local snapshot");
+    };
+    local.memory_mode = Some(DeploymentMemoryMode {
+        mode: Some(deployment_memory_mode::Mode::ByContext(
+            ByContextMemoryMode {},
+        )),
+    });
+    local.sizing = Some(ResolvedSizing {
+        accelerator_memory_bytes: Some(10 << 30),
+        ..ResolvedSizing::default()
+    });
+    deployment.started_context = Some(StartedContext {
+        total_context_tokens: Some(4096),
+        ..StartedContext::default()
+    });
+    deployment.started_context_advisory = Some(StartedContextAdvisory {
+        resolved_total_context_tokens: 8192,
+    });
+    let manager = FakeManager::start(FakeState::with_models(vec![deployment]));
+
+    let output = run(&manager, &["show", "Gemma"]);
+
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        stdout.lines().skip(11).collect::<Vec<_>>(),
+        [
+            "  memory mode      by context",
+            "  memory estimate  10.0 GiB",
+            "  total context    4096",
+            "  advisory         started with less total context than the 8192 tokens resolved",
+        ]
     );
 }
 

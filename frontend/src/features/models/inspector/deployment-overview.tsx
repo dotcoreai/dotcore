@@ -24,6 +24,10 @@ import {
   type RouteMention,
   RouteMentions,
 } from "@/features/deployments/panel-mention";
+import {
+  startedBelowResolvedMessage,
+  startedOvercommitMessage,
+} from "@/features/models/runtime/context-answers";
 import { deploymentSpeculativeLabel } from "@/features/models/runtime/deployment-speculative";
 import {
   CONTEXT_PER_REQUEST_PARAMETER_ID,
@@ -32,6 +36,7 @@ import {
 } from "@/features/models/runtime/engine-parameter-values";
 import { DeploymentParametersSection } from "@/features/models/runtime/engine-parameters";
 import { deploymentKvCachePrecisionLabel } from "@/features/models/runtime/kv-cache-precision";
+import { memoryModeLabel } from "@/features/models/runtime/memory-mode";
 import { type Model } from "@/gen/dotcore/catalog/v1/model_pb";
 import {
   type ModelDeployment,
@@ -44,6 +49,7 @@ import {
   type ModelDeploymentSteps,
 } from "@/gen/dotcore/model/v1/state_pb";
 import { type ConfiguredExecutionTarget, type Machine } from "@/gen/dotcore/site/v1/service_pb";
+import { type FieldMessage } from "@/lib/field-message";
 import { formatBytes, formatCompactCount, formatRelativeTime } from "@/lib/format";
 
 /** A scheduling rule the deployment inspector mentions, with the link to its panel. */
@@ -105,6 +111,18 @@ export function DeploymentOverview({
     model?.engineParameterValues,
     CONTEXT_PER_REQUEST_PARAMETER_ID,
   );
+  const started = deployment.startedContext;
+  const startedTotal = started?.totalContextTokens;
+  const startedPerRequest = started?.contextTokensPerRequest;
+  const advisory = deployment.startedContextAdvisory;
+  const totalMessages = [
+    started?.overcommit ? startedOvercommitMessage(started.overcommit.consequence) : undefined,
+    advisory && startedTotal !== undefined
+      ? startedBelowResolvedMessage(startedTotal, advisory.resolvedTotalContextTokens)
+      : undefined,
+  ].filter((message) => message !== undefined);
+  const memoryMode = memoryModeLabel(model?.memoryMode);
+  const sizing = model?.sizing;
   const speculative = model ? deploymentSpeculativeLabel(model, catalogModel) : undefined;
   const kvCachePrecision = model ? deploymentKvCachePrecisionLabel(model, catalogModel) : undefined;
   const devices = state?.observedPlacements.flatMap((placement) => placement.acceleratorDeviceIds);
@@ -195,11 +213,30 @@ export function DeploymentOverview({
           />
           <DetailList>
             {quantization ? <Detail label="Quantization" value={quantization} /> : null}
-            {totalContext === undefined ? null : (
-              <ContextDetail label="Total context" tokens={totalContext} />
+            {memoryMode ? <Detail label="Memory mode" value={memoryMode} /> : null}
+            {sizing?.acceleratorMemoryBytes === undefined ? null : (
+              <Detail
+                label={sizing.wholePoolClaim ? "Memory claim" : "Memory estimate"}
+                title={
+                  sizing.claimWhileRunning
+                    ? "Counted against the machine's memory while the deployment runs."
+                    : "Counted against the machine's memory until the deployment is measured."
+                }
+                value={formatBytes(sizing.acceleratorMemoryBytes)}
+              />
             )}
-            {contextPerRequest === undefined ? null : (
-              <ContextDetail label="Context per request" tokens={contextPerRequest} />
+            {(startedTotal ?? totalContext) === undefined ? null : (
+              <ContextDetail
+                label="Total context"
+                messages={totalMessages}
+                tokens={startedTotal ?? totalContext!}
+              />
+            )}
+            {(startedPerRequest ?? contextPerRequest) === undefined ? null : (
+              <ContextDetail
+                label="Context per request"
+                tokens={startedPerRequest ?? contextPerRequest!}
+              />
             )}
             {kvCachePrecision ? (
               <Detail label="KV cache precision" value={kvCachePrecision} />
@@ -352,10 +389,19 @@ function DeploymentModelMention({
 }
 
 /** A context detail showing the compact token count, with the exact count on hover. */
-function ContextDetail({ label, tokens }: { label: string; tokens: bigint }) {
+function ContextDetail({
+  label,
+  messages,
+  tokens,
+}: {
+  label: string;
+  messages?: readonly FieldMessage[];
+  tokens: bigint;
+}) {
   return (
     <Detail
       label={label}
+      messages={messages}
       title={`${tokens.toLocaleString("en-US")} tokens`}
       value={formatCompactCount(Number(tokens))}
     />

@@ -16,9 +16,11 @@ import {
 import type { Application } from "@/gen/dotcore/catalog/v1/application_pb";
 import { UseCase } from "@/gen/dotcore/catalog/v1/recommendation_pb";
 import type { ExactPlacement } from "@/gen/dotcore/deployment/v1/placement_pb";
-import type { ModelDeployment } from "@/gen/dotcore/model/v1/deployment_pb";
 import type {
   ContextOvercommitConsequence,
+  ModelDeployment,
+} from "@/gen/dotcore/model/v1/deployment_pb";
+import type {
   ModelRecommendationFit,
   RecommendedModelProfile,
 } from "@/gen/dotcore/model/v1/service_pb";

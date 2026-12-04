@@ -1,16 +1,27 @@
-import { CpuIcon, FastForwardIcon, LayersIcon, ServerIcon, SparklesIcon } from "lucide-react";
+import {
+  CpuIcon,
+  FastForwardIcon,
+  LayersIcon,
+  RulerIcon,
+  ServerIcon,
+  SparklesIcon,
+} from "lucide-react";
 
 import type { DataTableFieldUi } from "@/components/data-table/data-table";
 import type { DataTableColumn, DataTableField } from "@/components/data-table/data-table-model";
 
 import { engineKindLabel, type ProfileRow } from "./model-row";
 import { type RunsOnScope, runsOnScopeKey } from "./profile-compatibility";
+import { sizedOnlyLevels, sizingLevels } from "./sizing-status";
 
 /** A filter field every table of model profiles shares. */
 export type ProfilePredicateField = "engine" | "quantization" | "capability" | "speculative";
 
 /** The Runs on filter field, which tables of model profiles add when they have compatibility. */
 export type RunsOnField = "runsOn";
+
+/** The Sizing filter field, which the catalog adds where profiles carry a sizing status. */
+export type SizingField = "sizing";
 
 /** A scope the Runs on filter offers, with its menu and chip label. */
 export interface RunsOnOption {
@@ -90,6 +101,25 @@ export const profileFieldUi: Record<ProfilePredicateField, DataTableFieldUi> = {
     renderValue: ({ label }) => <span className="truncate font-mono text-xs">{label}</span>,
   },
   speculative: { icon: FastForwardIcon },
+};
+
+/**
+ * The Sizing filter field, with the URL key `sizing`: a profile carries the level of its least
+ * established hardware class in view, so it is hidden until the catalog's sizing read lands.
+ */
+export const sizingField: DataTableField<ProfileRow, SizingField> = {
+  domain: { kind: "closed", values: [...sizingLevels] },
+  id: "sizing",
+  key: "sizing",
+  label: "Sizing",
+  match: "any",
+  values: (profile) => (profile.sizing ? [profile.sizing.status.level] : []),
+};
+
+/** The icon of the Sizing filter field and its "Sized only" preset, which leaves out not sized. */
+export const sizingFieldUi: DataTableFieldUi = {
+  icon: RulerIcon,
+  presets: [{ label: "Sized only", values: [...sizedOnlyLevels] }],
 };
 
 /**

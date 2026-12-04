@@ -8,8 +8,10 @@ import {
 } from "@/features/models/runtime/desired-arguments";
 import { desiredArgv } from "@/features/models/runtime/desired-argv";
 import { EngineParametersDetails } from "@/features/models/runtime/engine-parameters";
+import { memoryModeLabel } from "@/features/models/runtime/memory-mode";
 import { resolvedModelEngineDiagnostics } from "@/features/models/runtime/model-engine-diagnostics";
 import { type ResolvedLocalModelDeploymentSnapshot } from "@/gen/dotcore/model/v1/deployment_pb";
+import { formatBytes } from "@/lib/format";
 
 /**
  * A model deployment's Configuration screen: the resolved configuration, artifacts, engine
@@ -22,6 +24,8 @@ export function ResolvedDeploymentDetails({
 }) {
   const argv = desiredArgv(snapshot);
   const resolvedSettings = resolvedModelEngineDiagnostics(snapshot);
+  const mode = memoryModeLabel(snapshot.memoryMode);
+  const { sizing } = snapshot;
 
   return (
     <>
@@ -30,6 +34,13 @@ export function ResolvedDeploymentDetails({
         <DetailList>
           <Detail label="Configuration" value={snapshot.configurationId} />
           <Detail label="Model profile" value={snapshot.profileId} />
+          {mode ? <Detail label="Memory mode" value={mode} /> : null}
+          {sizing?.hostMemoryBytes === undefined ? null : (
+            <Detail label="Host memory" value={formatBytes(sizing.hostMemoryBytes)} />
+          )}
+          {sizing?.engineMarginBytes === undefined ? null : (
+            <Detail label="Engine margin" value={formatBytes(sizing.engineMarginBytes)} />
+          )}
           <Detail label="Artifact" value={snapshot.modelArtifact?.artifactId ?? "Unavailable"} />
           <Detail
             label="Weight quantization"

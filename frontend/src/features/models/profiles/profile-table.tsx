@@ -256,7 +256,13 @@ function profileTableUi(
         showFrom: "32rem",
       },
       memory: {
-        cell: ({ row }, table) => <MemoryValue memory={row.memory} pending={table.memoryPending} />,
+        cell: ({ row }, table) => (
+          <MemoryValue
+            memory={row.memory}
+            pending={table.memoryPending}
+            sizing={row.sizing?.status}
+          />
+        ),
       },
       profile: {
         cell: ({ availability, row }) => (

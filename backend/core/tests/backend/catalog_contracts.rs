@@ -458,10 +458,11 @@ fn repository_largest_fits_fill_free_memory_on_every_simulated_choice() {
 /// below the derived total, a context per request above its hard bound is rejected, and so is one
 /// above a total the operator set. Every profile also launches in full GPU, leaving the context
 /// values it isn't given to the engine, except a ninfer context per request, and rejects a total
-/// context there.
+/// context there. A profile whose memory modes don't offer by context is refused by context for
+/// lacking sizing, and only its full GPU launch is checked.
 #[test]
 fn repository_context_answers_launch_and_round_on_every_simulated_choice() {
-    use dotcore::testing::{estimate_on_target, profile_compatibility};
+    use dotcore::testing::{by_context_needs_sizing, estimate_on_target, profile_compatibility};
     use dotcore_node_hardware::MachineDescription;
     use dotcore_proto::dotcore::model::v1::{
         ByContextMemoryMode, ContextBoundReason, DeploymentMemoryMode,
@@ -475,6 +476,7 @@ fn repository_context_answers_launch_and_round_on_every_simulated_choice() {
     let mut checked = 0;
     let mut overcommitted = 0;
     let mut full_gpu = 0;
+    let mut full_gpu_only = 0;
     let mut required_full_gpu = std::collections::BTreeSet::new();
 
     for (machine, gpu) in MachineDescription::simulated_choices()
@@ -634,6 +636,42 @@ fn repository_context_answers_launch_and_round_on_every_simulated_choice() {
                 );
                 full_gpu += 1;
 
+                // By context runs only where the memory modes offer it; elsewhere it is refused
+                // for lacking sizing.
+                let modes = estimate_on_target(
+                    &catalog,
+                    &models[0].model_id,
+                    &entry.profile_id,
+                    &LocalModelDeploymentConfiguration::default(),
+                    &target,
+                    &inventory,
+                )
+                .unwrap_or_else(|error| panic!("{label}: the defaults don't resolve: {error:#}"))
+                .memory_modes
+                .unwrap_or_else(|| panic!("{label}: no memory modes"));
+                if modes.by_context.is_none() {
+                    let refusal = estimate_on_target(
+                        &catalog,
+                        &models[0].model_id,
+                        &entry.profile_id,
+                        &LocalModelDeploymentConfiguration {
+                            memory_mode: Some(DeploymentMemoryMode {
+                                mode: Some(Mode::ByContext(ByContextMemoryMode {})),
+                            }),
+                            ..Default::default()
+                        },
+                        &target,
+                        &inventory,
+                    );
+                    assert!(
+                        refusal.as_ref().is_err_and(by_context_needs_sizing),
+                        "{label}: by context without sizing resolves as {:?}",
+                        refusal.err()
+                    );
+                    full_gpu_only += 1;
+                    continue;
+                }
+
                 // The starting values launch, and are overcommitted exactly when the total is
                 // below their derived total. A start keeps the defaults' context per request
                 // unless it is lowered, and sends it with the total, as a deployment does.
@@ -727,7 +765,7 @@ fn repository_context_answers_launch_and_round_on_every_simulated_choice() {
 
     println!(
         "checked {checked} profile and machine pairs, {overcommitted} starting overcommitted, \
-         {full_gpu} in full GPU"
+         {full_gpu} in full GPU, {full_gpu_only} only in full GPU"
     );
     assert!(checked > 0, "no repository profile has context answers");
     assert!(

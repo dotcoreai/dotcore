@@ -1,7 +1,11 @@
 import type { Timestamp } from "@bufbuild/protobuf/wkt";
 
 import { applicationDeploymentPresentationName } from "@/domain/application-deployment-name";
-import { localModelSnapshot, modelDeploymentPresentationName } from "@/domain/model-projection";
+import {
+  deploymentStatus,
+  localModelSnapshot,
+  modelDeploymentPresentationName,
+} from "@/domain/model-projection";
 import type { ApplicationDeployment } from "@/gen/dotcore/application/v1/deployment_pb";
 import {
   type MemoryOwner,
@@ -10,6 +14,7 @@ import {
   MemorySegmentSource,
 } from "@/gen/dotcore/capacity/v1/memory_pb";
 import type { ModelDeployment } from "@/gen/dotcore/model/v1/deployment_pb";
+import { ModelDeploymentStatus } from "@/gen/dotcore/model/v1/state_pb";
 
 import type { MemoryRowCapacity } from "./memory-rows";
 import type {
@@ -141,6 +146,7 @@ export function deploymentRefs({
             deploymentId: owner.value,
             name: entry ? modelDeploymentPresentationName(entry) : "Model deployment",
             profileId: (entry && localModelSnapshot(entry.snapshot)?.profileId) || undefined,
+            ready: entry ? deploymentStatus(entry) === ModelDeploymentStatus.READY : undefined,
           };
         }
         case "applicationDeploymentId": {
@@ -236,6 +242,9 @@ function mergedSegments(
       ...ref,
       bytes: (existing?.bytes ?? 0n) + segment.bytes,
       machineId,
+      measuredBytes:
+        (existing?.measuredBytes ?? 0n) +
+        (segment.source === MemorySegmentSource.MEASURED ? segment.bytes : 0n),
       source:
         existing && sourceRank[existing.source] > sourceRank[source] ? existing.source : source,
     });

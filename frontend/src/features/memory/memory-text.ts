@@ -59,7 +59,7 @@ export function focusDetailLine(
     const subject = focused.source === "predicted" ? "This deployment" : "This model";
     return {
       ...line,
-      text: `${subject}: ${formatBytes(focused.bytes)}${sourceSuffix(focused)}`,
+      text: `${subject}: ${segmentText(focused)}`,
     };
   }
 
@@ -260,10 +260,21 @@ export function reasonText(usage: UnmeasuredUsage): string {
 }
 
 /**
- * Names a drawn size that is a catalog estimate, a starting deployment's expected use or a
- * prediction rather than memory observed for the model.
+ * A drawn size in words. A ready deployment holding its claim states what is measured and what the
+ * claim can still grow to; any other size names whether it is a catalog estimate, a starting
+ * deployment's expected use or a prediction rather than memory observed for the model.
  */
-export function sourceSuffix(segment: MemorySegment): string {
+export function segmentText(segment: MemorySegment): string {
+  if (segment.source === "claimed" && segment.ready) {
+    return segment.measuredBytes > 0n
+      ? `${formatBytes(segment.measuredBytes)} used, up to ${formatBytes(segment.bytes)} held`
+      : `up to ${formatBytes(segment.bytes)} held`;
+  }
+
+  return `${formatBytes(segment.bytes)}${sourceSuffix(segment)}`;
+}
+
+function sourceSuffix(segment: MemorySegment): string {
   switch (segment.source) {
     case "claimed":
       return " (starting)";

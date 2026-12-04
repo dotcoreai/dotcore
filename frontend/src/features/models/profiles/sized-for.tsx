@@ -30,16 +30,23 @@ import {
 /**
  * The Runs on chip's "Sized for" menu section: defaults, or a custom sizing scenario with the
  * context per request, the optional parallel requests that each profile's own replace when empty,
- * and the optional total context that follows the other two when empty. The size sliders span the
- * given ends, which cover every profile the scenario sizes. A custom scenario applies once its
- * inputs hold valid values and typing pauses, and at once when an input loses focus; defaults
- * apply at once.
+ * and the optional total context that follows the other two when empty, showing the total the
+ * server derives for the profiles, or that it varies among them. The size sliders span the given
+ * ends, which cover every profile the scenario sizes. A custom scenario applies once its inputs
+ * hold valid values and typing pauses, and at once when an input loses focus; defaults apply at
+ * once.
  */
 export function CatalogSizedFor({
+  derivedTotal,
+  derivedTotalVaries,
   ends,
   onChange,
   scenario,
 }: {
+  /** The total context the server derives for every sized profile; absent when unknown or varied. */
+  derivedTotal?: number;
+  /** Whether the server derives different total contexts for the profiles. */
+  derivedTotalVaries: boolean;
   ends: ContextSliderEnds;
   onChange: (scenario: SizingScenario | undefined) => void;
   scenario: SizingScenario | undefined;
@@ -118,13 +125,9 @@ export function CatalogSizedFor({
   };
   const fieldId = (input: ScenarioInput) => `${id}-${input}`;
   const whole = (input: string) => (/^\d+$/.test(input.trim()) ? Number(input.trim()) : undefined);
-  const perRequest = whole(inputs.perRequest);
-  const parallel = whole(inputs.parallel);
   // An empty total follows the other two; the toggle hands the total to the operator, empty for
   // them to type, or clears it to follow again.
   const totalFollows = !totalOwn && inputs.total.trim() === "";
-  const derivedTotal =
-    perRequest !== undefined && parallel !== undefined ? perRequest * parallel : undefined;
   // Both sliders share one scale, so the total context lines up under the context per request.
   const sliderRange = { maximum: Math.max(ends.perRequest, ends.total), minimum: ends.minimum };
   // The operator's own total caps the context per request; a following total never does, since it
@@ -218,8 +221,7 @@ export function CatalogSizedFor({
             {(control) => (
               <SizeInput
                 describedBy={control["aria-describedby"]}
-                // TODO: show the derived total capacity answers instead of per request × parallel,
-                // a context rule the console must not hold; it needs a target to ask.
+                emptyText={totalFollows && derivedTotalVaries ? "Varies" : undefined}
                 emptyValue={totalFollows ? derivedTotal : undefined}
                 following={totalFollows}
                 id={control.id}

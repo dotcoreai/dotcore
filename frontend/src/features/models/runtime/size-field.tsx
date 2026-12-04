@@ -14,6 +14,8 @@ interface SizeFieldProps {
   disabled?: boolean;
   /** The value an empty box stands for, for an optional parameter resolution fills in. */
   emptyValue?: number;
+  /** The placeholder of an empty box no value stands for, such as when the engine decides it. */
+  emptyText?: string;
   /** A named value offered as a last chip, such as the total a value is capped at. */
   equals?: { label: string; value: number };
   error?: FieldMessage;
@@ -53,6 +55,7 @@ interface SizeFieldProps {
 export function SizeField({
   bounded,
   disabled = false,
+  emptyText,
   emptyValue,
   equals,
   error,
@@ -93,6 +96,7 @@ export function SizeField({
           bounded={bounded}
           describedBy={control["aria-describedby"]}
           disabled={disabled}
+          emptyText={emptyText}
           emptyValue={emptyValue}
           equals={equals}
           following={following}

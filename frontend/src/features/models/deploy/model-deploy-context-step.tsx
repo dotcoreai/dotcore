@@ -1,6 +1,8 @@
 import type { RefObject } from "react";
 
+import { Field } from "@/components/ui/field";
 import { LinkToggle } from "@/components/ui/link-toggle";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import {
   DeploymentForm,
   DeploymentStepHeading,
@@ -11,13 +13,23 @@ import {
   runtimeParameterGroups,
 } from "@/features/models/runtime/engine-parameter-values";
 import { EngineParametersForm } from "@/features/models/runtime/engine-parameters";
+import {
+  engineDecidesText,
+  type MemoryModeKind,
+  memoryModeLabels,
+  type MemoryModeOffers,
+  offersMemoryMode,
+} from "@/features/models/runtime/memory-mode";
 import type { MemoryParameterSizes } from "@/features/models/runtime/memory-parameter-sizes";
 import { SizeField } from "@/features/models/runtime/size-field";
 import type { SizeRange } from "@/features/models/runtime/size-input";
 import type { Model, ModelEngineConfiguration } from "@/gen/dotcore/catalog/v1/model_pb";
 import type { ParameterDefinition, ParameterGroup } from "@/gen/dotcore/catalog/v1/parameter_pb";
+import { MemoryModeUnavailableReason } from "@/gen/dotcore/model/v1/service_pb";
+import type { FieldMessage } from "@/lib/field-message";
 import type { FieldErrors } from "@/lib/form-validation";
 import { parseSafeInteger } from "@/lib/safe-integer";
+import { cn } from "@/lib/utils";
 
 import type { ContextFieldView } from "./use-model-deploy-context";
 
@@ -29,6 +41,8 @@ interface ModelDeployContextStepProps {
   /** The total context capacity derives from the dialog's values. */
   derivedTotalContext?: number;
   disabled: boolean;
+  /** The parameters the launch's memory mode leaves to the engine. */
+  engineDecided: ReadonlySet<string>;
   engineParameterRefs: RefObject<Map<string, HTMLElement | null>>;
   /** The context parameters the profile exposes. */
   exposedParameters: readonly ParameterDefinition[];
@@ -36,6 +50,8 @@ interface ModelDeployContextStepProps {
   /** The context per request the backend fills while the input is empty, from the latest estimate. */
   filledContextPerRequest?: number;
   inputs: ReadonlyMap<string, string>;
+  /** The launch's memory mode, the modes the latest estimate offers, and the operator's choice. */
+  memoryMode: MemoryModeChoice;
   /** The latest estimate's memory parameter sizes, for the memory parameters' sliders. */
   memoryParameterSizes?: MemoryParameterSizes;
   model: Model;
@@ -59,21 +75,25 @@ interface ModelDeployContextStepProps {
 }
 
 /**
- * The Context step of the model deploy dialog: the total context the requests share, which follows
- * the other two until set, the requests served at once, and the context one request may use, then
- * the profile's other basic engine parameters. Each field shows only when the selected profile
- * exposes its engine parameter, and draws the bound and messages capacity answers for it.
+ * The Context step of the model deploy dialog: the memory mode, then the total context the requests
+ * share, which follows the other two until set, the requests served at once, and the context one
+ * request may use, then the profile's other basic engine parameters. Each context field shows only
+ * when the selected profile exposes its engine parameter, and draws the bound and messages capacity
+ * answers for it. In full GPU the engine decides the total context and the parameters the server
+ * names, so their fields hold none, and an empty context per request leaves that to the engine too.
  */
 export function ModelDeployContextStep({
   configuration,
   contextFields,
   derivedTotalContext,
   disabled,
+  engineDecided,
   engineParameterRefs,
   exposedParameters,
   fieldErrors,
   filledContextPerRequest,
   inputs,
+  memoryMode,
   memoryParameterSizes,
   model,
   onCustomizeTotal,
@@ -101,10 +121,12 @@ export function ModelDeployContextStep({
     maximum: Math.max(ends.perRequest, ends.total),
     minimum: ends.minimum,
   };
+  const fullGpu = memoryMode.mode === "fullGpu";
   // The operator's own total context caps the context per request; a following total never does,
-  // since it starts from that value times the parallel requests.
+  // since it starts from that value times the parallel requests, and neither does the engine's in
+  // full GPU.
   const ownTotal =
-    totalContext && !totalFollows
+    totalContext && !totalFollows && !fullGpu
       ? parseSafeInteger(inputs.get(totalContext.parameterId)?.trim() ?? "")
       : undefined;
   const perRequestMinimum =
@@ -121,6 +143,7 @@ export function ModelDeployContextStep({
     view: ContextFieldView,
     field: {
       emptyValue?: number;
+      engineDecides?: boolean;
       equals?: { label: string; value: number };
       following?: boolean;
       linked?: boolean;
@@ -129,7 +152,8 @@ export function ModelDeployContextStep({
     <SizeField
       // A range cut at the total offers the total as the pill, not as a second chip.
       bounded={view.end !== undefined && !(end !== undefined && view.end > end)}
-      disabled={disabled}
+      disabled={disabled || (field.engineDecides ?? false)}
+      emptyText={fullGpu ? engineDecidesText : undefined}
       emptyValue={field.emptyValue}
       equals={field.equals}
       error={view.error}
@@ -139,13 +163,20 @@ export function ModelDeployContextStep({
       inputRefs={engineParameterRefs}
       labelAddons={
         field.linked ? (
-          <LinkToggle
-            disabled={disabled}
-            following={totalFollows}
-            onCustomize={onCustomizeTotal}
-            onFollow={onFollowTotal}
-            source="the other context fields"
-          />
+          // Where the engine decides, nothing follows, but the toggle keeps its room so the label
+          // row keeps its height.
+          <span
+            aria-hidden={field.engineDecides || undefined}
+            className={cn("inline-flex", field.engineDecides && "invisible")}
+          >
+            <LinkToggle
+              disabled={disabled || (field.engineDecides ?? false)}
+              following={totalFollows}
+              onCustomize={onCustomizeTotal}
+              onFollow={onFollowTotal}
+              source="the other context fields"
+            />
+          </span>
         ) : undefined
       }
       message={view.message}
@@ -162,12 +193,14 @@ export function ModelDeployContextStep({
   return (
     <DeploymentForm className="gap-5">
       <DeploymentStepHeading>Context</DeploymentStepHeading>
+      <MemoryModeField disabled={disabled} {...memoryMode} />
       {totalContext || contextPerRequest ? null : (
         <p className="text-xs text-muted-foreground">This profile sets its context itself.</p>
       )}
       {totalContext
         ? contextField(totalContext, ends?.total, contextFields.total, {
-            following: totalFollows,
+            engineDecides: fullGpu,
+            following: totalFollows && !fullGpu,
             linked: true,
           })
         : null}
@@ -196,6 +229,7 @@ export function ModelDeployContextStep({
         : null}
       {parameters.shown.length ? (
         <EngineParametersForm
+          engineDecides={engineDecided}
           errors={fieldErrors}
           groups={parameters.groups}
           inputRefs={engineParameterRefs}
@@ -208,6 +242,100 @@ export function ModelDeployContextStep({
       ) : null}
     </DeploymentForm>
   );
+}
+
+/** The launch's memory mode as the Context step offers it. */
+export interface MemoryModeChoice {
+  /** The launch's mode; undefined until an estimate names one. */
+  mode?: MemoryModeKind;
+  /** The modes the latest estimate offers for the profile on the target. */
+  offers?: MemoryModeOffers;
+  onChange: (mode: MemoryModeKind) => void;
+}
+
+/**
+ * The memory mode choice: by context or full GPU, each pickable where the estimate offers it, with
+ * the reason in the label row when one isn't. It waits, disabled, for the first estimate.
+ */
+function MemoryModeField({
+  disabled,
+  mode,
+  offers,
+  onChange,
+}: MemoryModeChoice & { disabled: boolean }) {
+  return (
+    <Field
+      controlId="model-deploy-memory-mode"
+      help="By context, you set the context and the engine gets exact settings. In full GPU, the engine sizes itself to the memory free on the machine, which the deployment claims while it runs."
+      label="Memory mode"
+      summary="How the engine's memory is decided."
+      message={offers && unavailableModesMessage(offers)}
+    >
+      {(control) => (
+        <SegmentedControl
+          aria-describedby={control["aria-describedby"]}
+          aria-label="Memory mode"
+          className="justify-self-start"
+          disabled={disabled || !offers}
+          id={control.id}
+          onValueChange={onChange}
+          options={memoryModeKinds.map((kind) => ({
+            disabled: offers !== undefined && !offersMemoryMode(offers, kind),
+            label: memoryModeLabels[kind],
+            value: kind,
+          }))}
+          value={mode}
+        />
+      )}
+    </Field>
+  );
+}
+
+const memoryModeKinds: readonly MemoryModeKind[] = ["byContext", "fullGpu"];
+
+/**
+ * Why the modes the estimate doesn't offer can't be picked, as the server answers it; undefined
+ * when both are offered.
+ */
+function unavailableModesMessage(offers: MemoryModeOffers): FieldMessage | undefined {
+  const reasons = memoryModeKinds.flatMap((kind) => {
+    const reason = offers.unavailable?.[kind];
+    const words = !offersMemoryMode(offers, kind) && reason !== undefined && reasonWords(reason);
+    return words ? [words] : [];
+  });
+  if (reasons.length > 1)
+    return {
+      tag: "No mode available",
+      text: reasons.map(({ text }) => text).join(" "),
+      tone: "warning",
+    };
+
+  return reasons[0] && { ...reasons[0], tone: "note" };
+}
+
+/** A reason the server gives for a mode it doesn't offer, as the field's tag and sentence. */
+function reasonWords(
+  reason: MemoryModeUnavailableReason,
+): { tag: string; text: string } | undefined {
+  switch (reason) {
+    case MemoryModeUnavailableReason.NEEDS_SIZING:
+      return {
+        tag: "Needs sizing",
+        text: "By context needs sizing this profile doesn't have on this machine.",
+      };
+    case MemoryModeUnavailableReason.NO_FREE_MEMORY:
+      return {
+        tag: "No free memory",
+        text: "Full GPU needs free memory to claim, and this machine has none free.",
+      };
+    case MemoryModeUnavailableReason.FREE_MEMORY_UNKNOWN:
+      return {
+        tag: "Free memory unknown",
+        text: "Full GPU claims the memory free on this machine, which is unknown.",
+      };
+    case MemoryModeUnavailableReason.UNSPECIFIED:
+      return undefined;
+  }
 }
 
 /** The values a context field's slider spans: from its own minimum up to its derived end. */

@@ -63,10 +63,12 @@ fn named_machines_give_exact_pools_verdicts_and_largest_fits_under_each_occupanc
     const GB10_TOTAL: u64 = 130_596_048_896;
     const GB10_IDLE_USED: u64 = 7_938_146_304;
     const MAC_TOTAL: u64 = 64 * GIB;
+    const MAC_WORKING_SET_LIMIT: u64 = 48 * GIB;
     let device = |id: &str, total, used| Pool {
         kind: PoolKind::Device,
         device: Some(named_gpu(id)),
         total_bytes: Some(total),
+        working_set_limit_bytes: None,
         occupancy: Occupancy {
             measured_bytes: Some(used),
             ..Occupancy::default()
@@ -76,6 +78,10 @@ fn named_machines_give_exact_pools_verdicts_and_largest_fits_under_each_occupanc
         kind: PoolKind::Host,
         device: None,
         ..device("5090", total, used)
+    };
+    let mac_host = |used| Pool {
+        working_set_limit_bytes: Some(MAC_WORKING_SET_LIMIT),
+        ..host(MAC_TOTAL, used)
     };
     let case = |machine, gpu, occupancy, pools, fits: [MemoryFit; 2], largest: [Option<u64>; 2]| {
         MachineCase {
@@ -187,7 +193,7 @@ fn named_machines_give_exact_pools_verdicts_and_largest_fits_under_each_occupanc
             "mac-64g",
             0,
             "idle",
-            vec![host(MAC_TOTAL, 8 * GIB)],
+            vec![mac_host(8 * GIB)],
             [Fits, Fits],
             [Some(353_280), Some(484_352)],
         ),
@@ -195,7 +201,7 @@ fn named_machines_give_exact_pools_verdicts_and_largest_fits_under_each_occupanc
             "mac-64g",
             0,
             "one running model",
-            vec![host(MAC_TOTAL, 18 * GIB)],
+            vec![mac_host(18 * GIB)],
             [Fits, Fits],
             [Some(271_360), Some(484_352)],
         ),
@@ -203,7 +209,7 @@ fn named_machines_give_exact_pools_verdicts_and_largest_fits_under_each_occupanc
             "mac-64g",
             0,
             "busy desktop",
-            vec![host(MAC_TOTAL, 28 * GIB)],
+            vec![mac_host(28 * GIB)],
             [Fits, Fits],
             [Some(189_440), Some(484_352)],
         ),
@@ -483,6 +489,9 @@ fn a_whole_pool_claim_takes_the_free_memory_less_the_headroom_on_either_memory_a
     const RTX_5090_TOTAL: u64 = 32_607 * MIB;
     const GB10_TOTAL: u64 = 130_596_048_896;
     const GB10_IDLE_USED: u64 = 7_938_146_304;
+    const MAC_TOTAL: u64 = 64 * GIB;
+    const MAC_IDLE_USED: u64 = 8 * GIB;
+    const MAC_WORKING_SET_LIMIT: u64 = 48 * GIB;
     let target = |machine: &str, claims: &[Workload]| {
         let description = described(machine);
         let snapshot = description
@@ -562,6 +571,45 @@ fn a_whole_pool_claim_takes_the_free_memory_less_the_headroom_on_either_memory_a
         Some(WholePoolClaim {
             bytes: GB10_TOTAL - GB10_IDLE_USED - 20 * GIB - 10 * GIB,
             margin_bytes: Some(10 * GIB),
+            unknown_claim: None,
+        })
+    );
+
+    // Apple: the same, at most the Metal working-set limit, which the engine sizes itself
+    // against, so it is told to leave free what the limit holds beyond the claim.
+    let mac_gpu = described("mac-64g")
+        .gpu_ids()
+        .next()
+        .expect("a GPU")
+        .to_owned();
+    assert_eq!(
+        whole_pool_claim(&target("mac-64g", &[starting(Unified, &mac_gpu, 20 * GIB)])),
+        Some(WholePoolClaim {
+            bytes: MAC_TOTAL - MAC_IDLE_USED - 20 * GIB - 8 * GIB,
+            margin_bytes: Some(MAC_WORKING_SET_LIMIT - 28 * GIB),
+            unknown_claim: None,
+        })
+    );
+    let roomy_mac = NodeHardware {
+        devices: vec![DeviceMemory {
+            device: PoolDevice {
+                id: mac_gpu,
+                ..PoolDevice::default()
+            },
+            total_bytes: None,
+            used_bytes: None,
+            working_set_limit_bytes: Some(40 * GIB),
+        }],
+        host: Some(HostMemory {
+            total_bytes: MAC_TOTAL,
+            available_bytes: Some(60 * GIB),
+        }),
+    };
+    assert_eq!(
+        whole_pool_claim(&TargetCapacity::for_target(Unified, &roomy_mac, None)),
+        Some(WholePoolClaim {
+            bytes: 40 * GIB,
+            margin_bytes: Some(0),
             unknown_claim: None,
         })
     );
@@ -2228,6 +2276,7 @@ fn a_host_pool_leaves_a_fixed_reserve_where_a_device_pool_leaves_a_share_of_its_
             },
             total_bytes: Some(DEVICE_TOTAL),
             used_bytes: Some(0),
+            working_set_limit_bytes: None,
         }],
         host: Some(HostMemory {
             total_bytes: HOST_TOTAL,
@@ -2542,6 +2591,7 @@ fn a_stale_observation_keeps_its_totals_without_measured_use() {
         kind,
         device,
         total_bytes: Some(total),
+        working_set_limit_bytes: None,
         occupancy: Occupancy::default(),
     };
     assert_eq!(
@@ -2666,6 +2716,7 @@ fn capacity(
                 },
                 total_bytes: total,
                 used_bytes: total.zip(free).map(|(total, free)| total - free),
+                working_set_limit_bytes: None,
             }],
             host: Some(HostMemory {
                 total_bytes: HOST,

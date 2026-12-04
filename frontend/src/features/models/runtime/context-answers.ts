@@ -1,7 +1,7 @@
+import { ContextOvercommitConsequence } from "@/gen/dotcore/model/v1/deployment_pb";
 import {
   type ContextBound,
   ContextBoundReason,
-  ContextOvercommitConsequence,
   type LaunchRejection,
   LaunchRejectionReason,
 } from "@/gen/dotcore/model/v1/service_pb";
@@ -86,6 +86,32 @@ export function startingOvercommitMessage(
         tone: "warning",
       }
     : undefined;
+}
+
+/**
+ * What a deployed deployment's overcommitted started context means, as a warning on its total
+ * context; undefined when the engine moves requests to host memory instead.
+ */
+export function startedOvercommitMessage(
+  consequence: ContextOvercommitConsequence,
+): FieldMessage | undefined {
+  const what = overcommitConsequence(consequence);
+  return what
+    ? {
+        tag: what.tag,
+        text: `It started with less total context than all its parallel requests need at their full context per request. ${what.sentence}`,
+        tone: "warning",
+      }
+    : undefined;
+}
+
+/** A by-context deployment that started below its resolved total context, as a note on its total. */
+export function startedBelowResolvedMessage(started: bigint, resolved: bigint): FieldMessage {
+  return {
+    tag: "Below resolved",
+    text: `The engine started with ${formatCompactCount(Number(started))} total context, below the ${formatCompactCount(Number(resolved))} resolved.`,
+    tone: "note",
+  };
 }
 
 /**

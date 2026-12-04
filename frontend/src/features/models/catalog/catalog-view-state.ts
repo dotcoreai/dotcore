@@ -13,6 +13,8 @@ import {
   profileMetricColumns,
   type ProfilePredicateField,
   type RunsOnField,
+  type SizingField,
+  sizingField,
 } from "@/features/models/profiles/profile-fields";
 
 /** A column of the Catalog table, in display order. */
@@ -27,8 +29,10 @@ export type CatalogColumnId =
   | "speculative"
   | "license";
 
-/** A filter field of the Catalog table: the shared profile fields, and Runs on when known. */
-export type CatalogPredicateField = ProfilePredicateField | RunsOnField;
+/**
+ * A filter field of the Catalog table: the shared profile fields, Sizing, and Runs on when known.
+ */
+export type CatalogPredicateField = ProfilePredicateField | SizingField | RunsOnField;
 
 export type CatalogSort = DataTableSort<CatalogColumnId>;
 
@@ -66,7 +70,7 @@ export const catalogTableDefinition: DataTableDefinition<
   ],
   compareChildren: compareProfiles,
   defaultSort: { column: "intelligence", direction: "desc" },
-  fields: profileFields,
+  fields: [...profileFields, sizingField],
   rowId: (model) => model.modelId,
   rowName: (model) => model.displayName,
   searchText: (model) => [model.displayName, model.modelId],
@@ -86,12 +90,12 @@ const runsOnPlaceholder: DataTableField<ProfileRow, RunsOnField> = {
 /** The Catalog table with the Runs on field in its place, for a site that has model targets. */
 export const catalogRunsOnTableDefinition: typeof catalogTableDefinition = {
   ...catalogTableDefinition,
-  fields: [runsOnPlaceholder, ...profileFields],
+  fields: [runsOnPlaceholder, ...catalogTableDefinition.fields],
 };
 
 /**
  * The Catalog view in the URL for a site that has model targets: `q`, `f`, `runs`, `engine`,
- * `quant`, `cap`, `spec`, `sort`, and `cols`. The Runs on chip's sizing scenario rides beside it in
+ * `quant`, `cap`, `spec`, `sizing`, `sort`, and `cols`. The Runs on chip's sizing scenario rides beside it in
  * `ctx` and `req` (see `sizing-scenario.ts`). The default view starts with the "Runs on · this
  * site" chip, and `f=` records that it was removed.
  */

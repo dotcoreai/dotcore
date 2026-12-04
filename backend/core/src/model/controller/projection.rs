@@ -10,8 +10,8 @@ use dotcore_proto::dotcore::{
     deployment::v1::AcceleratorMemoryObservation,
     model::v1::{
         ListModelDeploymentsResponse, ModelDeployment, ModelDeploymentDeclaration,
-        ModelDeploymentIntent, ModelDeploymentState, ModelDeploymentStatus, StartedContextAdvisory,
-        model_deployment_snapshot::Source as ModelDeploymentSource,
+        ModelDeploymentIntent, ModelDeploymentState, ModelDeploymentStatus, StartedContext,
+        StartedContextAdvisory, model_deployment_snapshot::Source as ModelDeploymentSource,
     },
     site::v1::ExecutionTarget,
 };
@@ -30,7 +30,12 @@ use super::{
     state::{configuration, current_error, desired_error, desired_state},
 };
 use crate::model::{
-    engine::unsigned_parameter_value, memory_mode::MemoryMode, state::retain_start_steps,
+    engine::{
+        started_context::{overcommit_message, started_overcommit},
+        unsigned_parameter_value,
+    },
+    memory_mode::MemoryMode,
+    state::retain_start_steps,
 };
 
 /// Reads an inference controller's projected deployments as the list read does, without waiting
@@ -203,14 +208,29 @@ fn accelerator_memory(
     ))
 }
 
-/// Projects the context the hosting node reports its engine started with, and the advisory of a
-/// by-context deployment whose engine holds less total context than it resolved.
+/// Projects the context the hosting node reports its engine started with, whether it is
+/// overcommitted, and the advisory of a by-context deployment whose engine holds less total context
+/// than it resolved.
 fn project_started_context(
     deployment: &mut ModelDeployment,
     desired: &ModelDeploymentDeclaration,
     node: Option<&ModelStatusEvidence>,
 ) {
-    deployment.started_context = node.and_then(|node| node.started_context);
+    deployment.started_context = node.and_then(|node| node.started_context).map(|started| {
+        let local = desired
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| match &snapshot.source {
+                Some(ModelDeploymentSource::Local(local)) => Some(local),
+                _ => None,
+            });
+        StartedContext {
+            overcommit: local
+                .and_then(|local| started_overcommit(local, &started))
+                .map(overcommit_message),
+            ..started
+        }
+    });
     deployment.started_context_advisory = started_context_advisory(
         desired,
         deployment
@@ -356,6 +376,7 @@ fn sanitize_state(
 mod tests {
     use std::sync::{Arc, Mutex};
 
+    use dotcore_catalog::context_behavior::FullPool;
     use dotcore_domain::{clock::SystemClock, timing::Timing};
     use dotcore_proto::dotcore::{
         catalog::v1::parameter_value,
@@ -394,9 +415,12 @@ mod tests {
     };
 
     use super::desired_deployment;
-    use crate::model::controller::{
-        InferenceController,
-        test_support::{TestCurrent, TestDesired, current_deployment, test_desired_deployment},
+    use crate::model::{
+        controller::{
+            InferenceController,
+            test_support::{TestCurrent, TestDesired, current_deployment, test_desired_deployment},
+        },
+        engine::started_context::overcommit_message,
     };
 
     #[test]
@@ -764,19 +788,19 @@ mod tests {
                 local.memory_mode = Some(crate::model::memory_mode::MemoryMode::FullGpu.to_proto());
             }),
             with_snapshot("holds-its-total", |local| {
-                for value in &mut local
-                    .engine_parameter_values
-                    .as_mut()
-                    .expect("values")
-                    .values
-                {
-                    if value.parameter_id == "total-context" {
-                        value.value = Some(parameter_value::Value::UnsignedInteger(16_384));
-                    }
-                }
+                set_unsigned(local, "total-context", 16_384);
+            }),
+            with_snapshot("serves-one-request", |local| {
+                set_unsigned(local, "total-context", 16_384);
+                set_unsigned(local, "parallel-requests", 1);
             }),
         ]);
-        let ids = ["by-context", "full-gpu", "holds-its-total"];
+        let ids = [
+            "by-context",
+            "full-gpu",
+            "holds-its-total",
+            "serves-one-request",
+        ];
         let records = ids
             .iter()
             .map(|id| node_record(id, ModelDeploymentStatus::Ready, Some(1)))
@@ -795,22 +819,46 @@ mod tests {
                 .collect::<Vec<_>>()
         };
 
-        // The node's engines all started with a 16,384-token total; the by-context deployment
-        // resolved 32,768.
+        // The node's engines all started with a 16,384-token total, as each request's context;
+        // the by-context deployment resolved 32,768. Four parallel requests can't all hold that
+        // context at once, so they are overcommitted, with the engine's consequence; one can.
+        let overcommitted = StartedContext {
+            overcommit: Some(overcommit_message(FullPool::ActiveRequestsFail)),
+            ..reported_started_context()
+        };
         assert_eq!(
             projected(Some(&node_coordinator(Some(&ids.map(|id| (id, 1)))))),
             [
                 (
-                    Some(reported_started_context()),
+                    Some(overcommitted),
                     Some(StartedContextAdvisory {
                         resolved_total_context_tokens: 32_768,
                     })
                 ),
-                (Some(reported_started_context()), None),
+                (Some(overcommitted), None),
+                (Some(overcommitted), None),
                 (Some(reported_started_context()), None),
             ]
         );
-        assert_eq!(projected(None), [(None, None), (None, None), (None, None)]);
+        assert_eq!(projected(None), [(None, None); 4]);
+    }
+
+    /// Sets the unsigned engine parameter `parameter_id` of a snapshot to `value`.
+    fn set_unsigned(
+        local: &mut ResolvedLocalModelDeploymentSnapshot,
+        parameter_id: &str,
+        value: u64,
+    ) {
+        for parameter in &mut local
+            .engine_parameter_values
+            .as_mut()
+            .expect("values")
+            .values
+        {
+            if parameter.parameter_id == parameter_id {
+                parameter.value = Some(parameter_value::Value::UnsignedInteger(value));
+            }
+        }
     }
 
     fn node_deployment(
@@ -998,6 +1046,7 @@ mod tests {
         StartedContext {
             total_context_tokens: Some(16_384),
             context_tokens_per_request: Some(16_384),
+            overcommit: None,
         }
     }
 

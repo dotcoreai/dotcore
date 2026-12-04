@@ -28,6 +28,7 @@ import {
   projectModelRows,
   speculativeDefaultMethod,
 } from "./model-row";
+import type { SizingStatusView } from "./sizing-status";
 
 const { engines, hardwareClasses, models } = syntheticCatalog();
 
@@ -515,7 +516,9 @@ describe("projectModelRows", () => {
           classIds: () => classIds,
           fit: () => ({ fit: "unknown" }),
           location: "gpu-box",
+          sizingStatuses: () => undefined,
           totalContext: () => 409600,
+          totalContextAnswers: () => ({ bound: 524288, derived: 131072 }),
           unsupportedClassIds: () => unsupportedClassIds,
           unsupportedReason: () => undefined,
         },
@@ -533,6 +536,9 @@ describe("projectModelRows", () => {
       location: "gpu-box",
     });
     expect(atLocation(["nvidia"]).totalContext).toBe(409600);
+    // The server's answers before any machine: the derived total, and the total slider's end.
+    expect(atLocation(["nvidia"]).derivedTotalContext).toBe(131072);
+    expect(atLocation(["nvidia"]).contextSliderEnds?.total).toBe(524288);
     // A class with neither an estimate nor a minimum reads nothing.
     expect(atLocation(["gb10"]).memory).toBeUndefined();
     // Without a class at the location, every supported class applies.
@@ -544,6 +550,65 @@ describe("projectModelRows", () => {
     expect(atLocation(["nvidia"], ["nvidia"]).scenarioUnsupportedClasses).toEqual([
       { displayName: "NVIDIA", hardwareClassId: "nvidia" },
     ]);
+  });
+
+  it("reads a profile's sizing from the classes at the location, the weakest standing for it", () => {
+    const carried: SizingStatusView = {
+      carriedOver: true,
+      establishedOnReleaseId: "llama-0",
+      level: "fitted",
+    };
+    const notSized: SizingStatusView = { carriedOver: false, level: "not-sized" };
+    const validated: SizingStatusView = { carriedOver: false, level: "validated" };
+    const statuses = new Map([
+      ["nvidia", carried],
+      ["gb10", notSized],
+    ]);
+    const rowsAt = (classIds: string[], read: typeof statuses | undefined = statuses) =>
+      projectModelRows({
+        deployments: [],
+        engines,
+        estimates: new Map(),
+        hardwareClasses,
+        models,
+        sizing: {
+          basis: "total",
+          classIds: () => classIds,
+          fit: () => undefined,
+          location: "gpu-box",
+          sizingStatuses: (modelId, profileId) =>
+            modelId === "alpha-7b" && profileId === "fast"
+              ? read
+              : modelId === "alpha-7b" && profileId === "quality"
+                ? new Map([["nvidia", validated]])
+                : undefined,
+          totalContext: () => undefined,
+          totalContextAnswers: () => undefined,
+          unsupportedClassIds: () => [],
+          unsupportedReason: () => undefined,
+        },
+      })[0];
+    const fast = (classIds: string[]) =>
+      rowsAt(classIds).profiles.find((profile) => profile.profileId === "fast")!.sizing;
+
+    expect(fast(["nvidia"])).toEqual({
+      classes: [{ displayName: "NVIDIA", hardwareClassId: "nvidia", status: carried }],
+      status: carried,
+    });
+    // Without a class at the location, every class applies and the weakest stands for the profile.
+    expect(fast([])?.status).toBe(notSized);
+    expect(fast([])?.classes.map(({ hardwareClassId }) => hardwareClassId)).toEqual([
+      "nvidia",
+      "gb10",
+    ]);
+    // A profile the read gave no status has none; the model counts the profiles sized at any level.
+    expect(
+      rowsAt(["nvidia"]).profiles.find((profile) => profile.profileId === "sized")!.sizing,
+    ).toBeUndefined();
+    expect(rowsAt(["nvidia"]).sizedProfileCount).toBe(2);
+    expect(rowsAt(["gb10"]).sizedProfileCount).toBe(0);
+    // Before any sizing read, no profile or model carries a count.
+    expect(project()[0].sizedProfileCount).toBeUndefined();
   });
 
   it("counts local deployments in any state by model id and ignores upstream deployments", () => {

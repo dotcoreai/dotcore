@@ -1,15 +1,15 @@
 use std::time::{Duration, SystemTime};
 
-use dotcore_catalog::{
-    Catalog, CatalogLocalModelDeclarations, CatalogModelId, OciArtifactPolicy,
-    context_behavior::FullPool,
-};
+use dotcore_catalog::{Catalog, CatalogLocalModelDeclarations, CatalogModelId, OciArtifactPolicy};
 use dotcore_domain::{ExecutionPlatform, MemoryArchitecture, timing::Timing};
 use dotcore_proto::dotcore::{
-    catalog::v1::Model,
+    catalog::v1::{
+        Model, ParameterValue, ParameterValues, parameter_value::Value as EngineParameterValueKind,
+    },
     deployment::v1::{ExactPlacement, MemoryFit},
     model::v1::{
-        HardwareClassResourceEstimate, ListModelProfileCompatibilityResponse,
+        ContextBound, ContextBoundReason, HardwareClassResourceEstimate,
+        ListModelProfileCompatibilityResponse, LocalModelDeploymentAdvisory,
         LocalModelDeploymentConfiguration, ModelCompatibilityReason, ModelCompatibilityReasonCode,
         ModelCompatibilityStatus, ModelProfileCompatibility, ModelProfileSizing,
         ScalarResourceEstimate, SizingScenarioUnsupportedReason, StartingTotalContextSource,
@@ -21,10 +21,7 @@ use dotcore_site::node::target_inventory::{
     TargetCapabilityInventory, TargetCapabilityReconciler,
 };
 
-use super::{
-    InvalidSizingScenario, SizingDeclarations, SizingScenario, overcommit_message,
-    with_scenario_values,
-};
+use super::{InvalidSizingScenario, SizingDeclarations, SizingScenario, with_scenario_values};
 use crate::{
     model::compatibility::evaluate_profile_compatibility, test_support::unsigned_parameter_values,
 };
@@ -84,6 +81,7 @@ fn each_engine_sets_the_scenario_on_its_profile_values() {
                 ("total-context", 65_536),
                 ("context-per-request", 16_384),
             ],
+            bounded_total(65_536),
             llama_estimates(&[]),
         )]
     );
@@ -98,6 +96,7 @@ fn each_engine_sets_the_scenario_on_its_profile_values() {
                 ("total-context", 65_536),
                 ("context-per-request", 65_536),
             ],
+            bounded_total(262_144),
             llama_estimates(&[("context-per-request", 65_536)]),
         )]
     );
@@ -133,6 +132,7 @@ fn each_engine_sets_the_scenario_on_its_profile_values() {
             VLLM_MODEL,
             "text",
             vllm_values(32_768),
+            open_total(131_072),
             vllm_estimates(None)
         )]
     );
@@ -142,6 +142,7 @@ fn each_engine_sets_the_scenario_on_its_profile_values() {
             VLLM_MODEL,
             "text",
             vllm_values(131_072),
+            open_total(524_288),
             vllm_estimates(Some(131_072))
         )]
     );
@@ -152,6 +153,7 @@ fn each_engine_sets_the_scenario_on_its_profile_values() {
             VLLM_CAPPED_MODEL,
             "text",
             vllm_values(65_536),
+            open_total(262_144),
             vllm_estimates(Some(65_536))
         )]
     );
@@ -167,6 +169,11 @@ fn each_engine_sets_the_scenario_on_its_profile_values() {
                 Some(20_480 * MIB),
                 filled.map(|value| ("context-per-request", value)),
             )]
+        };
+        // ninfer keeps prompt prefixes above the derived total, up to its own maximum.
+        let total = || TotalContextAnswers {
+            derived: 4 * context_per_request.or(filled).expect("context per request"),
+            bound: Some((2_097_152, ContextBoundReason::EngineMaximum)),
         };
         let values = [
             ("parallel-requests", 4),
@@ -184,8 +191,8 @@ fn each_engine_sets_the_scenario_on_its_profile_values() {
                 Some(scenario(131_072, context_per_request))
             ),
             [
-                supported(NINFER_MODEL, "mtp", values, estimate(1_574_764)),
-                supported(NINFER_MODEL, "no-mtp", values, estimate(1_312_120)),
+                supported(NINFER_MODEL, "mtp", values, total(), estimate(1_574_764)),
+                supported(NINFER_MODEL, "no-mtp", values, total(), estimate(1_312_120)),
             ],
             "context per request {context_per_request:?}"
         );
@@ -342,6 +349,8 @@ fn a_derived_value_out_of_range_on_one_class_marks_only_that_class() {
                     ("total-context", 786_432),
                     ("context-per-request", 131_072),
                 ],
+                // The scenario's total sits above the derived total, kept for prompt prefixes.
+                open_total(524_288),
                 vec![class_estimate(
                     "dedicated",
                     56_039_607_552,
@@ -852,6 +861,7 @@ fn a_single_micro_batch_profile_sizes_and_fits_within_its_configuration_maximum(
                 ("context-per-request", 8192),
                 ("total-context", 16_384),
             ],
+            bounded_total(16_384),
             ["dedicated", "unified"]
                 .map(|class| class_estimate(
                     class,
@@ -903,34 +913,76 @@ fn a_single_micro_batch_profile_sizes_and_fits_within_its_configuration_maximum(
 }
 
 #[test]
-fn not_sized_profiles_claim_the_free_device_memory_and_profiles_that_cant_run_have_no_fit() {
+fn not_sized_profiles_fit_by_their_device_minimum_and_profiles_that_cant_run_have_no_fit() {
+    const GIB: u64 = 1 << 30;
     let catalog = scenario_catalog();
     let now = SystemTime::now();
     let target = target("dedicated", "node-a");
+    let busy = self::target("busy", "node-c");
+    let small_unified = self::target("small-unified", "node-d");
+    let large_unified = self::target("large-unified", "node-e");
     let two_devices = ExecutionTarget {
         accelerator_device_ids: vec!["0".to_owned(), "1".to_owned()],
         ..self::target("two-devices", "node-b")
     };
     let mut inventory = observed(&target, MemoryArchitecture::Dedicated, Some(1 << 40), now);
-    inventory.extend(observed(
-        &two_devices,
-        MemoryArchitecture::Dedicated,
-        Some(1 << 40),
-        now,
-    ));
-
-    // Not sized, a deployment starts from the derived total of the engine's 8192 tokens per
-    // request at the 4 parallel requests, or from the scenario's own total, which is below its
-    // derived total and so overcommitted.
-    for (scenario, starting_total, source, overcommit) in [
-        (None, 32_768, StartingTotalContextSource::DerivedTotal, None),
+    for (other, memory_architecture, total, free) in [
         (
-            Some(scenario(4096, None)),
-            4096,
-            StartingTotalContextSource::ScenarioTotal,
-            Some(overcommit_message(FullPool::ActiveRequestsFail)),
+            &two_devices,
+            MemoryArchitecture::Dedicated,
+            1 << 40,
+            1 << 40,
+        ),
+        (&busy, MemoryArchitecture::Dedicated, 1 << 40, 32 * GIB),
+        (
+            &small_unified,
+            MemoryArchitecture::Unified,
+            32 * GIB,
+            32 * GIB,
+        ),
+        (
+            &large_unified,
+            MemoryArchitecture::Unified,
+            128 * GIB,
+            128 * GIB,
         ),
     ] {
+        inventory.extend(observed_with_free(
+            other,
+            memory_architecture,
+            Some(total),
+            Some(free),
+            now,
+            now,
+        ));
+    }
+    let runs = |model_id: &str, target: &ExecutionTarget, hardware_class_id: &str, fits| {
+        let (memory_fit, free_memory_fit): (MemoryFit, MemoryFit) = fits;
+        ModelProfileCompatibility {
+            model_id: model_id.to_owned(),
+            profile_id: "chat".to_owned(),
+            target: Some(placement(target)),
+            status: ModelCompatibilityStatus::Runs as i32,
+            reason: None,
+            advisories: Vec::new(),
+            configuration_id: "llama".to_owned(),
+            hardware_class_id: hardware_class_id.to_owned(),
+            memory_fit: memory_fit as i32,
+            free_memory_fit: free_memory_fit as i32,
+            unsupported_reason: SizingScenarioUnsupportedReason::Unspecified as i32,
+            // Without sizing, nothing derives a context from memory: the engine decides.
+            all_at_once_context_tokens_per_request: None,
+            starting_context_tokens_per_request: None,
+            largest_total_context_tokens: None,
+            starting_total_context_tokens: None,
+            starting_total_context_source: StartingTotalContextSource::Unspecified as i32,
+            starting_overcommit: None,
+        }
+    };
+
+    // Without a declared minimum the fits are unknown, with or without a scenario, and a target
+    // whose device count the configuration can't run on gets no fit.
+    for scenario in [None, Some(scenario(4096, None))] {
         let response = evaluate(
             &catalog,
             UNSIZED_MODEL,
@@ -938,32 +990,15 @@ fn not_sized_profiles_claim_the_free_device_memory_and_profiles_that_cant_run_ha
             &[&target, &two_devices],
             &inventory,
         );
-
         assert_eq!(
             response.entries,
             [
-                ModelProfileCompatibility {
-                    model_id: UNSIZED_MODEL.to_owned(),
-                    profile_id: "chat".to_owned(),
-                    target: Some(placement(&target)),
-                    status: ModelCompatibilityStatus::Runs as i32,
-                    reason: None,
-                    advisories: Vec::new(),
-                    configuration_id: "llama".to_owned(),
-                    hardware_class_id: "dedicated".to_owned(),
-                    // The whole-pool claim is the device's free memory less its headroom, so it
-                    // fits both the hardware and what is free. Flat, it fits up to the engine's
-                    // maximum total context.
-                    memory_fit: MemoryFit::Fits as i32,
-                    free_memory_fit: MemoryFit::Fits as i32,
-                    unsupported_reason: SizingScenarioUnsupportedReason::Unspecified as i32,
-                    all_at_once_context_tokens_per_request: Some(262_144),
-                    starting_context_tokens_per_request: None,
-                    largest_total_context_tokens: Some(16_777_216),
-                    starting_total_context_tokens: Some(starting_total),
-                    starting_total_context_source: source as i32,
-                    starting_overcommit: overcommit,
-                },
+                runs(
+                    UNSIZED_MODEL,
+                    &target,
+                    "dedicated",
+                    (MemoryFit::Unknown, MemoryFit::Unknown)
+                ),
                 ModelProfileCompatibility {
                     model_id: UNSIZED_MODEL.to_owned(),
                     profile_id: "chat".to_owned(),
@@ -993,6 +1028,240 @@ fn not_sized_profiles_claim_the_free_device_memory_and_profiles_that_cant_run_ha
             "{scenario:?}"
         );
     }
+
+    // The 64 GiB device minimum fits a dedicated device's total and free memory, its total only
+    // once other use leaves 32 GiB free, and a unified pool by its size.
+    let response = evaluate(
+        &catalog,
+        UNSIZED_MINIMUM_MODEL,
+        None,
+        &[&target, &busy, &small_unified, &large_unified],
+        &inventory,
+    );
+    assert_eq!(
+        response.entries,
+        [
+            runs(
+                UNSIZED_MINIMUM_MODEL,
+                &target,
+                "dedicated",
+                (MemoryFit::Fits, MemoryFit::Fits)
+            ),
+            runs(
+                UNSIZED_MINIMUM_MODEL,
+                &busy,
+                "dedicated",
+                (MemoryFit::Fits, MemoryFit::Exceeds)
+            ),
+            ModelProfileCompatibility {
+                advisories: vec![
+                    LocalModelDeploymentAdvisory::UnifiedMemoryPoolBelowDeviceMinimum as i32
+                ],
+                ..runs(
+                    UNSIZED_MINIMUM_MODEL,
+                    &small_unified,
+                    "unified",
+                    (MemoryFit::Exceeds, MemoryFit::Exceeds),
+                )
+            },
+            runs(
+                UNSIZED_MINIMUM_MODEL,
+                &large_unified,
+                "unified",
+                (MemoryFit::Fits, MemoryFit::Fits)
+            ),
+        ]
+    );
+}
+
+#[test]
+fn only_full_gpu_is_offered_where_a_not_sized_engine_sizes_a_parameter_itself() {
+    use dotcore_proto::dotcore::model::v1::{
+        ByContextMemoryMode, ByContextMemoryModeOffer, DeploymentMemoryMode, FullGpuMemoryMode,
+        FullGpuMemoryModeOffer, MemoryModeUnavailableReason, MemoryModes,
+        deployment_memory_mode::Mode,
+    };
+
+    let catalog = scenario_catalog();
+    let now = SystemTime::now();
+    // The whole-pool claim is the idle pool less fit's headroom: 1% of the dedicated GPU, and an
+    // eighth of the unified pool.
+    const GIB: u64 = 1 << 30;
+    for (memory_architecture, pool, whole_pool_claim_bytes) in [
+        (
+            MemoryArchitecture::Dedicated,
+            32 * GIB,
+            32 * GIB - 32 * GIB / 100,
+        ),
+        (MemoryArchitecture::Unified, 64 * GIB, 56 * GIB),
+    ] {
+        let target = target("gpu", "node-a");
+        let inventory = observed(&target, memory_architecture, Some(pool), now);
+        let response = crate::testing::estimate_on_target(
+            &catalog,
+            VLLM_UNSIZED_MODEL,
+            "text",
+            &LocalModelDeploymentConfiguration::default(),
+            &target,
+            &inventory,
+        )
+        .expect("estimate on the target");
+        // Full GPU leaves the total context and the cache size to the engine.
+        assert_eq!(
+            response.memory_modes,
+            Some(MemoryModes {
+                default_mode: Some(DeploymentMemoryMode {
+                    mode: Some(Mode::FullGpu(FullGpuMemoryMode {})),
+                }),
+                by_context: None,
+                by_context_unavailable_reason: MemoryModeUnavailableReason::NeedsSizing as i32,
+                full_gpu: Some(FullGpuMemoryModeOffer {
+                    whole_pool_claim_bytes,
+                    engine_decided_parameter_ids: vec![
+                        "total-context".to_owned(),
+                        "kv-cache-memory-bytes".to_owned(),
+                    ],
+                }),
+                full_gpu_unavailable_reason: MemoryModeUnavailableReason::Unspecified as i32,
+            }),
+            "{memory_architecture:?}"
+        );
+        // Asked for by name, by context is refused for lacking sizing.
+        let refusal = crate::testing::estimate_on_target(
+            &catalog,
+            VLLM_UNSIZED_MODEL,
+            "text",
+            &LocalModelDeploymentConfiguration {
+                memory_mode: Some(DeploymentMemoryMode {
+                    mode: Some(Mode::ByContext(ByContextMemoryMode {})),
+                }),
+                ..Default::default()
+            },
+            &target,
+            &inventory,
+        );
+        assert!(
+            refusal
+                .as_ref()
+                .is_err_and(crate::testing::by_context_needs_sizing),
+            "{memory_architecture:?}: {:?}",
+            refusal.err()
+        );
+        // A set total asks for by context, so it is refused the same way, not taken to full GPU.
+        let with_total = crate::testing::estimate_on_target(
+            &catalog,
+            VLLM_UNSIZED_MODEL,
+            "text",
+            &LocalModelDeploymentConfiguration {
+                engine_parameter_values: Some(ParameterValues {
+                    values: vec![ParameterValue {
+                        parameter_id: "total-context".to_owned(),
+                        value: Some(EngineParameterValueKind::UnsignedInteger(32_768)),
+                    }],
+                }),
+                ..Default::default()
+            },
+            &target,
+            &inventory,
+        );
+        assert!(
+            with_total
+                .as_ref()
+                .is_err_and(crate::testing::by_context_needs_sizing),
+            "{memory_architecture:?}: {:?}",
+            with_total.err()
+        );
+
+        // With all its memory in use, the target offers neither mode, so no mode is the default.
+        let full = observed_with_free(&target, memory_architecture, Some(pool), Some(0), now, now);
+        let response = crate::testing::estimate_on_target(
+            &catalog,
+            VLLM_UNSIZED_MODEL,
+            "text",
+            &LocalModelDeploymentConfiguration::default(),
+            &target,
+            &full,
+        )
+        .expect("estimate on the full target");
+        assert_eq!(
+            response.memory_modes,
+            Some(MemoryModes {
+                by_context_unavailable_reason: MemoryModeUnavailableReason::NeedsSizing as i32,
+                full_gpu_unavailable_reason: MemoryModeUnavailableReason::NoFreeMemory as i32,
+                ..MemoryModes::default()
+            }),
+            "{memory_architecture:?}, full"
+        );
+    }
+
+    // Sized, vLLM gets its cache size from sizing, and llama.cpp sizes nothing itself, so both
+    // offer by context; only the sized one picks it.
+    let target = target("dedicated", "node-a");
+    let inventory = observed(&target, MemoryArchitecture::Dedicated, Some(32 * GIB), now);
+    let full_gpu = |engine_decided_parameter_ids: &[&str]| {
+        Some(FullGpuMemoryModeOffer {
+            whole_pool_claim_bytes: 32 * GIB - 32 * GIB / 100,
+            engine_decided_parameter_ids: engine_decided_parameter_ids
+                .iter()
+                .map(|id| (*id).to_owned())
+                .collect(),
+        })
+    };
+    let modes = |model_id: &str, profile_id: &str| {
+        crate::testing::estimate_on_target(
+            &catalog,
+            model_id,
+            profile_id,
+            &LocalModelDeploymentConfiguration::default(),
+            &target,
+            &inventory,
+        )
+        .expect("estimate on the target")
+        .memory_modes
+    };
+    assert_eq!(
+        modes(VLLM_MODEL, "text"),
+        Some(MemoryModes {
+            default_mode: Some(DeploymentMemoryMode {
+                mode: Some(Mode::ByContext(ByContextMemoryMode {})),
+            }),
+            by_context: Some(ByContextMemoryModeOffer {}),
+            full_gpu: full_gpu(&["total-context", "kv-cache-memory-bytes"]),
+            ..MemoryModes::default()
+        })
+    );
+    assert_eq!(
+        modes(UNSIZED_MODEL, "chat"),
+        Some(MemoryModes {
+            default_mode: Some(DeploymentMemoryMode {
+                mode: Some(Mode::FullGpu(FullGpuMemoryMode {})),
+            }),
+            by_context: Some(ByContextMemoryModeOffer {}),
+            full_gpu: full_gpu(&["total-context"]),
+            ..MemoryModes::default()
+        })
+    );
+
+    // A scenario sizes by context, which the engine can't do without sizing, so each class is
+    // listed with its status only.
+    let sizing = profiles(
+        &catalog,
+        VLLM_UNSIZED_MODEL,
+        Some(scenario(32_768, Some(8192))),
+    );
+    assert_eq!(
+        sizing
+            .iter()
+            .map(|profile| profile.hardware_class_estimates.clone())
+            .collect::<Vec<_>>(),
+        [
+            ["dedicated", "unified"].map(|hardware_class_id| HardwareClassResourceEstimate {
+                hardware_class_id: hardware_class_id.to_owned(),
+                sizing_status: crate::test_support::not_sized(),
+                ..Default::default()
+            })
+        ]
+    );
 }
 
 #[test]
@@ -1063,6 +1332,7 @@ fn without_a_scenario_out_of_range_classes_are_left_out_without_a_reason() {
                 ("context-per-request", 8192),
                 ("total-context", 32_768),
             ],
+            open_total(32_768),
             vec![class_estimate(
                 "dedicated",
                 6_647_483_648,
@@ -1093,6 +1363,8 @@ fn classes_whose_sizing_fails_dont_keep_a_scenario_supported() {
             model_id: VLLM_OVERFLOW_MODEL.to_owned(),
             profile_id: "text".to_owned(),
             engine_parameter_values: None,
+            derived_total_context_tokens: None,
+            total_context_bound: None,
             hardware_class_estimates: Vec::new(),
             unsupported_reason: SizingScenarioUnsupportedReason::DerivedParameterOutOfRange as i32,
             unsupported_hardware_class_ids: vec!["dedicated".to_owned()],
@@ -1514,9 +1786,11 @@ const LLAMA_OPEN_FLAT_MODEL: &str = "llama-open-flat-model";
 const LLAMA_MODEL: &str = "llama-model";
 const LLAMA_MICRO_BATCH_MODEL: &str = "llama-micro-batch-model";
 const UNSIZED_MODEL: &str = "unsized-model";
+const UNSIZED_MINIMUM_MODEL: &str = "unsized-minimum-model";
 const VLLM_CAPPED_MODEL: &str = "vllm-capped-model";
 const VLLM_LONG_MODEL: &str = "vllm-long-model";
 const VLLM_OVERFLOW_MODEL: &str = "vllm-overflow-model";
+const VLLM_UNSIZED_MODEL: &str = "vllm-unsized-model";
 const VLLM_MODEL: &str = "vllm-model";
 const NINFER_MODEL: &str = "ninfer-model";
 const NINFER_UNIFIED_MODEL: &str = "ninfer-unified-model";
@@ -1663,15 +1937,49 @@ fn supported<const N: usize>(
     model_id: &str,
     profile_id: &str,
     values: [(&str, u64); N],
+    total: TotalContextAnswers,
     hardware_class_estimates: Vec<HardwareClassResourceEstimate>,
 ) -> ModelProfileSizing {
     ModelProfileSizing {
         model_id: model_id.to_owned(),
         profile_id: profile_id.to_owned(),
         engine_parameter_values: Some(unsigned_parameter_values(values)),
+        derived_total_context_tokens: Some(total.derived),
+        total_context_bound: total.bound.map(|(tokens, reason)| {
+            let mut bound = ContextBound {
+                tokens,
+                ..Default::default()
+            };
+            bound.set_reason(reason);
+            bound
+        }),
         hardware_class_estimates,
         unsupported_reason: SizingScenarioUnsupportedReason::Unspecified as i32,
         unsupported_hardware_class_ids: Vec::new(),
+    }
+}
+
+/// A supported profile's derived total context, and the bound of its total context with what sets
+/// it.
+struct TotalContextAnswers {
+    derived: u64,
+    bound: Option<(u64, ContextBoundReason)>,
+}
+
+/// A derived total context the engine can use no more than.
+fn bounded_total(derived: u64) -> TotalContextAnswers {
+    TotalContextAnswers {
+        derived,
+        bound: Some((derived, ContextBoundReason::EngineCannotUseMore)),
+    }
+}
+
+/// A derived total context with no bound, where the engine keeps a larger total busy with prompt
+/// prefixes and declares no maximum.
+fn open_total(derived: u64) -> TotalContextAnswers {
+    TotalContextAnswers {
+        derived,
+        bound: None,
     }
 }
 
@@ -1698,6 +2006,7 @@ fn class_estimate<'a>(
         .collect(),
         derived_engine_parameter_values: Some(unsigned_parameter_values(derived)),
         launch_rejection: None,
+        sizing_status: crate::test_support::fitted_carried_over(),
     }
 }
 
@@ -1790,8 +2099,9 @@ fn placement(target: &ExecutionTarget) -> ExactPlacement {
     }
 }
 
-/// Loads a catalog with one sized model per engine, an unsized llama.cpp model, and NVIDIA
-/// dedicated and unified hardware classes.
+/// Loads a catalog with one sized model per engine, two unsized llama.cpp models, one with a 64 GiB
+/// device minimum on both classes, an unsized vLLM model, and NVIDIA dedicated and unified hardware
+/// classes.
 fn scenario_catalog() -> Catalog {
     let root = tempfile::tempdir().expect("catalog root");
     for (path, content) in [
@@ -1876,6 +2186,22 @@ fn scenario_catalog() -> Catalog {
                 "      - hardwareClassId: \"dedicated\"\n        evidence:\n          level: FITTED\n        bindingSizing: [{ bindingId: \"weights\" }]\n      - hardwareClassId: \"unified\"\n        evidence:\n          level: FITTED\n        bindingSizing: [{ bindingId: \"weights\" }]\n",
             ),
         ),
+        (
+            "models/unsized-minimum.yaml",
+            variant_of(
+                UNSIZED_MODEL_DECLARATION,
+                UNSIZED_MODEL,
+                UNSIZED_MINIMUM_MODEL,
+                "      - hardwareClassId: \"dedicated\"\n",
+                &["dedicated", "unified"]
+                    .map(|class| {
+                        format!(
+                            "      - hardwareClassId: \"{class}\"\n        hardwareRequirements: {{ minimumMemoryBytesPerDevice: \"68719476736\" }}\n"
+                        )
+                    })
+                    .concat(),
+            ),
+        ),
     ] {
         std::fs::write(root.path().join(path), content).expect("variant declaration");
     }
@@ -1894,6 +2220,35 @@ fn scenario_catalog() -> Catalog {
                 VLLM_LONG_MODEL,
                 "{ kvBytesPerToken: 131072 }",
                 "{ kvBytesPerToken: 4194304 }",
+            ),
+        ),
+        (
+            "models/vllm-unsized.yaml",
+            variant(
+                VLLM_UNSIZED_MODEL,
+                r#"    sizing:
+      classParameters: ["kvBytesPerToken"]
+      parameters: { baseBytes: 4000000000, kvBaseBytes: 500000000 }
+      derivedParameters:
+        kv-cache-memory-bytes: >-
+          ${kvBaseBytes} + ${kvBytesPerToken} * ${total-context}
+      estimates:
+        acceleratorMemory:
+          unit: bytes
+          equation: "${baseBytes} + ${kv-cache-memory-bytes}"
+    hardwareSupport:
+      - hardwareClassId: "dedicated"
+        parameters: { kvBytesPerToken: 65536 }
+        evidence:
+          level: FITTED
+        bindingSizing: [{ bindingId: "snapshot" }]
+      - hardwareClassId: "unified"
+        parameters: { kvBytesPerToken: 131072 }
+        evidence:
+          level: FITTED
+        bindingSizing: [{ bindingId: "snapshot" }]
+"#,
+                "    hardwareSupport:\n      - hardwareClassId: \"dedicated\"\n      - hardwareClassId: \"unified\"\n",
             ),
         ),
         (

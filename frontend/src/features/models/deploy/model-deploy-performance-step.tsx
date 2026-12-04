@@ -10,6 +10,8 @@ import type { ParameterDefinition, ParameterGroup } from "@/gen/dotcore/catalog/
 import type { FieldErrors } from "@/lib/form-validation";
 
 interface ModelDeployPerformanceStepProps {
+  /** The parameters the launch's memory mode leaves to the engine. */
+  engineDecided: ReadonlySet<string>;
   engineParameterRefs: RefObject<Map<string, HTMLElement | null>>;
   /** The advanced engine parameters outside the context. */
   exposedParameters: readonly ParameterDefinition[];
@@ -28,9 +30,10 @@ interface ModelDeployPerformanceStepProps {
 /**
  * The Performance & memory step of the model deploy dialog, shown in advanced mode: the profile's
  * advanced engine parameters laid out by the engine's parameter groups, then the advanced model
- * options.
+ * options. A parameter the engine decides shows so, with no value.
  */
 export function ModelDeployPerformanceStep({
+  engineDecided,
   engineParameterRefs,
   exposedParameters,
   fieldErrors,
@@ -46,6 +49,7 @@ export function ModelDeployPerformanceStep({
       <DeploymentStepHeading>Performance &amp; memory</DeploymentStepHeading>
       {exposedParameters.length ? (
         <EngineParametersForm
+          engineDecides={engineDecided}
           errors={fieldErrors}
           groups={parameterGroups}
           inputRefs={engineParameterRefs}

@@ -4,10 +4,13 @@
 //! out from the release's context behavior the deployment retains, so no engine rule lives in an
 //! adapter, then applies the failure rule: a deployment that sets a context per request can't be
 //! served by an engine that started below it, while one that leaves it empty takes what the engine
-//! started with.
+//! started with. It also says whether what the engine started with is overcommitted.
 
-use dotcore_catalog::context_behavior::ContextValues;
-use dotcore_proto::dotcore::model::v1::{ResolvedLocalModelDeploymentSnapshot, StartedContext};
+use dotcore_catalog::context_behavior::{ContextValues, FullPool};
+use dotcore_proto::dotcore::model::v1::{
+    ContextOvercommit, ContextOvercommitConsequence, ResolvedLocalModelDeploymentSnapshot,
+    StartedContext,
+};
 use dotcore_runtime::{RuntimeLogHistory, RuntimeLogQuery, WorkloadServiceAccess};
 use tracing::warn;
 
@@ -53,6 +56,37 @@ pub(crate) async fn read_started_context(
         check_started_context(snapshot, started)?;
     }
     Ok(StartedContextRead::Started(started))
+}
+
+/// What the engine does when its active requests fill the context it `started` with, when that
+/// total is below the derived total of the started context per request at the deployment's parallel
+/// requests; none when it isn't overcommitted or the snapshot's context behavior can't be read.
+pub(crate) fn started_overcommit(
+    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    started: &StartedContext,
+) -> Option<FullPool> {
+    let behavior = snapshot_context_behavior(snapshot).ok()?;
+    let values = context_values(snapshot);
+    behavior.overcommit(
+        &ContextValues {
+            context_per_request: started.context_tokens_per_request,
+            total_context: started.total_context_tokens,
+            ..values
+        },
+        snapshot.maximum_context_tokens,
+        behavior.host_cache_active(&snapshot.engine_parameter_values.clone().unwrap_or_default()),
+    )
+}
+
+/// The transport answer of an overcommitted start or configuration: what the engine then does.
+pub(crate) fn overcommit_message(full_pool: FullPool) -> ContextOvercommit {
+    let mut overcommit = ContextOvercommit::default();
+    overcommit.set_consequence(match full_pool {
+        FullPool::ActiveRequestsFail => ContextOvercommitConsequence::ActiveRequestsFail,
+        FullPool::RequestsRecompute => ContextOvercommitConsequence::RequestsRecomputed,
+        FullPool::RequestsSwapToHost => ContextOvercommitConsequence::RequestsSwapToHost,
+    });
+    overcommit
 }
 
 /// The output history of one started workload, read a page at a time from its newest entries.
@@ -132,6 +166,7 @@ fn started_context(
                 )
             })
         }),
+        overcommit: None,
     }))
 }
 
@@ -409,6 +444,7 @@ mod tests {
         StartedContext {
             total_context_tokens: Some(total),
             context_tokens_per_request: Some(per_request),
+            overcommit: None,
         }
     }
 

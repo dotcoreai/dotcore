@@ -1,9 +1,13 @@
 import type { ReactNode } from "react";
 
+import { FieldMessageTag } from "@/components/ui/field-message";
+import type { FieldMessage } from "@/lib/field-message";
 import { cn } from "@/lib/utils";
 
 interface DetailProps {
   label: string;
+  /** Messages about the value, as tags before it, so they never move the layout. */
+  messages?: readonly FieldMessage[];
   title?: string;
   value: ReactNode;
 }
@@ -31,13 +35,22 @@ function DetailList({ children, className }: DetailListProps) {
   );
 }
 
-/** One label/value row within a `DetailList`. `title` sets a tooltip on the value, e.g. a full timestamp behind a relative-time value. */
-function Detail({ label, title, value }: DetailProps) {
+/** One label/value row within a `DetailList`. `messages` tag the value; `title` sets a tooltip on the value, e.g. a full timestamp behind a relative-time value. */
+function Detail({ label, messages, title, value }: DetailProps) {
   return (
     <>
       <dt className="text-xs text-muted-foreground">{label}</dt>
       <dd className="break-words text-right text-[12.5px] font-medium" title={title}>
-        {value}
+        {messages?.length ? (
+          <span className="flex items-center justify-end gap-2">
+            {messages.map((message) => (
+              <FieldMessageTag key={message.tag} message={message} />
+            ))}
+            <span title={title}>{value}</span>
+          </span>
+        ) : (
+          value
+        )}
       </dd>
     </>
   );

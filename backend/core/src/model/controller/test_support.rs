@@ -657,6 +657,7 @@ impl DesiredDeploymentRepository for TestDesired {
                         ],
                         derived_engine_parameter_values: None,
                         launch_rejection: None,
+                        sizing_status: None,
                     },
                 ],
                 placement_preview: None,

@@ -3,10 +3,11 @@ import type {
   ParameterLaunchRejection,
 } from "@/features/models/runtime/context-answers";
 import { type LocalDeploymentConfigurationValues } from "@/features/models/runtime/local-deployment-configuration";
+import type { MemoryModeKind, MemoryModeOffers } from "@/features/models/runtime/memory-mode";
 import type { MemoryParameterSizes } from "@/features/models/runtime/memory-parameter-sizes";
 import { type PlacementPreview } from "@/gen/dotcore/capacity/v1/placement_preview_pb";
 import { type ExactPlacement } from "@/gen/dotcore/deployment/v1/placement_pb";
-import type { ContextOvercommitConsequence } from "@/gen/dotcore/model/v1/service_pb";
+import type { ContextOvercommitConsequence } from "@/gen/dotcore/model/v1/deployment_pb";
 import { useKeyedRead } from "@/hooks/use-keyed-read";
 
 /**
@@ -28,6 +29,7 @@ export function useResourceEstimate(
             estimate: await onEstimate(request.values),
             placement: request.values.placement,
             profileId: request.values.profileId,
+            requestedMemoryMode: request.values.configuration.memoryMode?.mode.case,
           }),
           revision: request.revision,
         }
@@ -41,15 +43,34 @@ export function useResourceEstimate(
     filledContextPerRequest: read.value?.estimate.filledContextPerRequest,
     launchRejection: read.value?.estimate.launchRejection,
     loadingVisible: read.loadingVisible,
+    memoryModes: read.value?.estimate.memoryModes,
     memoryParameterSizes: read.value?.estimate.memoryParameterSizes,
     overcommit: read.value?.estimate.overcommit,
     pending: read.pending,
     placement: read.value?.placement,
     placementPreview: read.value?.estimate.placementPreview,
     profileId: read.value?.profileId,
+    requestedMemoryMode: read.value?.requestedMemoryMode,
     stale: read.refreshFailed,
     totalContextBound: read.value?.estimate.totalContextBound,
   };
+}
+
+/**
+ * The estimate's answers when they were read for `profileId` on `placement`; undefined otherwise,
+ * such as while the first read for a new selection loads.
+ */
+export function estimateFor(
+  estimate: ResourceEstimate,
+  profileId: string,
+  placement: ExactPlacement | null,
+): ResourceEstimate | undefined {
+  return placement !== null &&
+    estimate.profileId === profileId &&
+    estimate.placement?.siteNodeId === placement.siteNodeId &&
+    estimate.placement.executionTargetId === placement.executionTargetId
+    ? estimate
+    : undefined;
 }
 
 /** Asks the model service for the estimate of one configuration. */
@@ -61,6 +82,8 @@ export type ResourceEstimateLoader = (
 export interface LocalResourceEstimate extends ContextAnswers {
   /** The context per request resolution fills when the configuration leaves it out. */
   filledContextPerRequest?: number;
+  /** The memory modes the configuration offers on the placement's target; absent without one. */
+  memoryModes?: MemoryModeOffers;
   /** The memory parameters' largest fits on the placement and the values sizing picks. */
   memoryParameterSizes?: MemoryParameterSizes;
   /** The placement's target memory with the configuration added; absent without a placement. */
@@ -111,6 +134,8 @@ export interface ResourceEstimate extends ContextAnswers {
   filledContextPerRequest?: number;
   /** Whether pending feedback should show, after the reveal delay and for its minimum time. */
   loadingVisible: boolean;
+  /** The memory modes the configuration offers on the placement's target. */
+  memoryModes?: MemoryModeOffers;
   memoryParameterSizes?: MemoryParameterSizes;
   pending: boolean;
   /** The placement the shown values were estimated for. */
@@ -118,6 +143,8 @@ export interface ResourceEstimate extends ContextAnswers {
   placementPreview?: PlacementPreview;
   /** The profile the shown values were estimated for. */
   profileId?: string;
+  /** The memory mode the shown values' read named; absent when it left the pick to the server. */
+  requestedMemoryMode?: MemoryModeKind;
   /** Whether the latest refresh failed, so the values may be outdated. */
   stale?: boolean;
 }

@@ -22,6 +22,7 @@ import {
   type MemoryRange,
 } from "./model-table-model";
 import type { ProfileStatus } from "./profile-fields";
+import { sizingBadge, type SizingStatusView } from "./sizing-status";
 
 /**
  * A profile's name cell: its name and pills (see `ProfilePills`), then its quantization and an
@@ -91,28 +92,43 @@ export function ProfilePills({ profile }: { profile: ProfileRow }) {
 /**
  * A memory value with its label, or a placeholder while estimates load. With a fit, the label says
  * whether the estimate fits the location's memory, and a profile that can't serve the scenario
- * reads "Unsupported".
+ * reads "Unsupported". A profile whose sizing is weak or reused on another release carries its
+ * sizing badge under the value.
  */
 export function MemoryValue({
   fit,
   memory,
   pending,
+  sizing,
   unsupported = false,
 }: {
   fit?: ProfileFit;
   memory: MemoryRange | ProfileMemory | undefined;
   pending: boolean;
+  sizing?: SizingStatusView;
   unsupported?: boolean;
 }) {
   if (pending) return <MemoryPlaceholder />;
   if (unsupported || fit?.fit === "unsupported") return <Metric value="Unsupported" />;
 
   const formatted = formatMemory(memory);
+  const badge = sizing && sizingBadge(sizing);
   return (
-    <Metric
-      label={fit ? formatMemoryFit(fit.fit, fit.basis) : formatted.label}
-      value={formatted.value}
-    />
+    <>
+      <Metric
+        label={fit ? formatMemoryFit(fit.fit, fit.basis) : formatted.label}
+        value={formatted.value}
+      />
+      {badge ? (
+        <Badge
+          className={cn(pillClassName, "mt-1")}
+          title="How well the catalog sizes this profile"
+          variant="neutral"
+        >
+          {badge}
+        </Badge>
+      ) : null}
+    </>
   );
 }
 

@@ -44,6 +44,7 @@ import {
   defaultCatalogChips,
   profileTableStart,
 } from "@/features/models/profiles/profile-table-seed";
+import { sizingStatusText } from "@/features/models/profiles/sizing-status";
 import { useSizedForChipSettings } from "@/features/models/profiles/use-sized-for-chip-settings";
 import type { Model, ModelProfile } from "@/gen/dotcore/catalog/v1/model_pb";
 import type { ConfiguredExecutionTarget } from "@/gen/dotcore/site/v1/service_pb";
@@ -197,6 +198,7 @@ export function CatalogProfileSections({
           {!memoryPending && (row.fit || row.scenarioUnsupported) ? (
             <Detail label="Memory fit" value={fitText(row)} />
           ) : null}
+          {row.sizing ? <Detail label="Sizing" value={<ProfileSizingText row={row} />} /> : null}
           <Detail label="Maximum context" value={formatContext(row.maximumContext)} />
           <Detail label="Total context" value={formatContext(row.totalContext)} />
           {row.speculativeOptions.length ? (
@@ -356,6 +358,23 @@ function ProfileMemoryText({ pending, row }: { pending: boolean; row: ProfileRow
       ))}
     </>
   );
+}
+
+/**
+ * A profile's sizing status: one value when the classes in view share it, otherwise one line per
+ * hardware class naming the class and its status.
+ */
+function ProfileSizingText({ row }: { row: ProfileRow }) {
+  const classes = row.sizing?.classes ?? [];
+  const first = classes[0] && sizingStatusText(classes[0].status);
+  if (classes.every(({ status }) => sizingStatusText(status) === first)) return first;
+
+  return classes.map(({ displayName, hardwareClassId, status }) => (
+    <span className="block" key={hardwareClassId}>
+      <span className="font-normal text-muted-foreground">{displayName}</span>{" "}
+      {sizingStatusText(status)}
+    </span>
+  ));
 }
 
 /** A memory value followed by its muted sub-label, or a placeholder while estimates load. */

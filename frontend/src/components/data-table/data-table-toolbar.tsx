@@ -254,8 +254,14 @@ function PredicateChip({
   const Icon = field.icon;
   const valueLabel = (value: string) =>
     facets.find((facet) => facet.value === value)?.label ?? value;
+  const preset = field.presets?.find(
+    ({ values: presetValues }) =>
+      presetValues.length === values.length &&
+      presetValues.every((value) => values.includes(value)),
+  );
   const summary =
-    values.length > 2 ? `${values.length} selected` : values.map(valueLabel).join(", ");
+    preset?.label ??
+    (values.length > 2 ? `${values.length} selected` : values.map(valueLabel).join(", "));
   const settingSummary = setting?.summary;
 
   return (
@@ -301,6 +307,19 @@ function PredicateChip({
               <p className="px-1.5 pb-1 text-xs text-muted-foreground pointer-coarse:hidden">
                 Shift-click to select more than one
               </p>
+            ) : null}
+            {field.presets?.length ? (
+              <>
+                {field.presets.map(({ label: presetLabel, values: presetValues }) => (
+                  <DropdownMenuItem
+                    key={presetLabel}
+                    onClick={() => onValuesChange([...presetValues])}
+                  >
+                    {presetLabel}
+                  </DropdownMenuItem>
+                ))}
+                <DropdownMenuSeparator />
+              </>
             ) : null}
             {facets.map((facet) => (
               <DropdownMenuCheckboxItem

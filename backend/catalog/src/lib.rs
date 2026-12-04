@@ -409,24 +409,6 @@ impl Catalog {
         }
     }
 
-    /// Whether a local selection is sized on one hardware class: its binding declares sizing
-    /// there.
-    pub fn is_sized(
-        &self,
-        model_id: &str,
-        configuration_id: &str,
-        hardware_class_id: &str,
-        binding_id: &str,
-    ) -> bool {
-        let key = SizingKey {
-            model_id: model_id.to_owned(),
-            configuration_id: configuration_id.to_owned(),
-            hardware_class_id: hardware_class_id.to_owned(),
-            binding_id: binding_id.to_owned(),
-        };
-        self.sizing.contains_key(&key)
-    }
-
     /// How well a configuration's binding is sized on one hardware class when it runs an engine
     /// release: the release it resolves to, or the one an override names.
     pub fn sizing_status(
@@ -1879,7 +1861,10 @@ mod tests {
                         )
                     };
                     let expected_status = if release == "fixture-engine" {
-                        SizingStatus::Sized(SizingLevel::Rough)
+                        SizingStatus::Sized {
+                            level: SizingLevel::Rough,
+                            established_on: release.to_owned(),
+                        }
                     } else {
                         SizingStatus::CarriedOver {
                             level: SizingLevel::Rough,

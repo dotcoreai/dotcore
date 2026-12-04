@@ -126,12 +126,14 @@ describe("separate catalog and model read contracts", () => {
       "PreviewLocalModelDeploymentResponse",
       "EstimateLocalModelResourcesRequest",
       "EstimateLocalModelResourcesResponse",
+      "MemoryModes",
+      "ByContextMemoryModeOffer",
+      "FullGpuMemoryModeOffer",
       "HardwareClassResourceEstimate",
       "LaunchRejection",
       "ScalarResourceEstimate",
       "MemoryParameterFit",
       "ContextBound",
-      "ContextOvercommit",
       "ListModelProfileCompatibilityRequest",
       "SizingScenario",
       "ListModelProfileCompatibilityResponse",
@@ -166,9 +168,9 @@ describe("separate catalog and model read contracts", () => {
     ]);
     expect(file_dotcore_model_v1_service.enums.map(({ name }) => name)).toEqual([
       "LocalModelDeploymentAdvisory",
+      "MemoryModeUnavailableReason",
       "LaunchRejectionReason",
       "ContextBoundReason",
-      "ContextOvercommitConsequence",
       "ModelRecommendationFit",
       "ModelCompatibilityStatus",
       "ModelCompatibilityReasonCode",
@@ -260,6 +262,7 @@ describe("separate catalog and model read contracts", () => {
     ]);
     expect(file_dotcore_model_v1_deployment.messages.map(({ name }) => name).sort()).toEqual([
       "ByContextMemoryMode",
+      "ContextOvercommit",
       "DeploymentMemoryMode",
       "FullGpuMemoryMode",
       "ModelDeployment",
@@ -276,6 +279,7 @@ describe("separate catalog and model read contracts", () => {
       "ResolvedModelOption",
       "ResolvedSelectedTarget",
       "ResolvedSizing",
+      "SizingStatus",
       "StartedContext",
       "StartedContextAdvisory",
       "UpstreamModelDeploymentSnapshot",

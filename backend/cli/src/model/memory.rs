@@ -10,7 +10,10 @@ use dotcore_catalog::typed_parameters::canonical_text;
 use dotcore_proto::dotcore::{
     capacity::v1::{MemoryPoolKind, MemoryPoolPreview, MemorySegmentSource},
     deployment::v1::MemoryFit,
-    model::v1::EstimateLocalModelResourcesResponse,
+    model::v1::{
+        ByContextMemoryMode, EstimateLocalModelResourcesResponse, FullGpuMemoryMode,
+        deployment_memory_mode::Mode,
+    },
 };
 
 use super::{
@@ -33,6 +36,70 @@ pub(super) fn verdict(estimate: &EstimateLocalModelResourcesResponse) -> Message
         Some(MemoryFit::Exceeds) => Message::Warning("Memory: exceeds the free memory".to_owned()),
         _ => Message::Info("Memory: fit unknown".to_owned()),
     }
+}
+
+/// The memory mode the deployment gets, as the estimate's offers say it: full GPU when asked for,
+/// else the mode the server picks for a request that names none. None without a target to offer
+/// modes on.
+pub(super) fn memory_mode_line(
+    estimate: &EstimateLocalModelResourcesResponse,
+    full_gpu: bool,
+) -> Option<Message> {
+    let modes = estimate.memory_modes.as_ref()?;
+    // Without a pick, only the flag names the mode.
+    if !full_gpu {
+        modes.default_mode.as_ref()?;
+    }
+    let full = deploys_in_full_gpu(estimate, full_gpu);
+    let label = memory_mode_label(if full {
+        &Mode::FullGpu(FullGpuMemoryMode {})
+    } else {
+        &Mode::ByContext(ByContextMemoryMode {})
+    });
+    Some(Message::Info(match (full, modes.full_gpu.as_ref()) {
+        (true, Some(offer)) => format!(
+            "Memory mode: {label}, claims {}",
+            gib(offer.whole_pool_claim_bytes)
+        ),
+        _ => format!("Memory mode: {label}"),
+    }))
+}
+
+/// A memory mode in operator words.
+pub(super) fn memory_mode_label(mode: &Mode) -> &'static str {
+    match mode {
+        Mode::ByContext(_) => "by context",
+        Mode::FullGpu(_) => "full GPU",
+    }
+}
+
+/// The parameters the deployment leaves to the engine, as the estimate's full GPU offer names
+/// them, when it runs in full GPU; none by context.
+pub(super) fn engine_decided(
+    estimate: &EstimateLocalModelResourcesResponse,
+    full_gpu: bool,
+) -> &[String] {
+    match estimate
+        .memory_modes
+        .as_ref()
+        .and_then(|modes| modes.full_gpu.as_ref())
+    {
+        Some(offer) if deploys_in_full_gpu(estimate, full_gpu) => {
+            &offer.engine_decided_parameter_ids
+        }
+        _ => &[],
+    }
+}
+
+/// Whether the deployment runs in full GPU: asked for with `full_gpu`, or the mode the estimate's
+/// server picks for a request that names none.
+fn deploys_in_full_gpu(estimate: &EstimateLocalModelResourcesResponse, full_gpu: bool) -> bool {
+    full_gpu
+        || estimate
+            .memory_modes
+            .as_ref()
+            .and_then(|modes| modes.default_mode.as_ref())
+            .is_some_and(|mode| matches!(mode.mode, Some(Mode::FullGpu(_))))
 }
 
 /// The pools' bars, then the context bounds, the largest fits and the derived values, then the

@@ -13,6 +13,7 @@ import {
 import { safeNumber } from "@/lib/safe-integer";
 
 import { type HardwareClassEstimate, profileEstimateKey, type ProfileEstimates } from "./model-row";
+import { type SizingStatusView, sizingStatusView } from "./sizing-status";
 
 /** One configured execution target, identified across the site. */
 export interface TargetIdentity {
@@ -111,11 +112,29 @@ export interface ProfileCompatibility {
    * not any target reports. A profile without such a class has no entry.
    */
   estimates: ProfileEstimates;
+  /**
+   * How well the catalog sizes each profile's default binding on each of its supported hardware
+   * classes, keyed like estimates, then by class. A class the catalog doesn't size reads not sized.
+   */
+  sizingStatuses: ReadonlyMap<string, ReadonlyMap<string, SizingStatusView>>;
   targetVerdicts: ReadonlyMap<string, CompatibilityVerdict>;
+  /**
+   * Each profile's total context answers for the read's scenario, before any machine, keyed like
+   * estimates. A profile the scenario can't serve has no entry.
+   */
+  totalContexts: ReadonlyMap<string, ProfileTotalContext>;
   /** Why each profile the scenario can't serve on any hardware class can't, keyed like estimates. */
   unsupported: ReadonlyMap<string, SizingScenarioUnsupportedReason>;
   /** The hardware classes each profile can't serve the scenario on, keyed like estimates. */
   unsupportedClasses: ReadonlyMap<string, readonly string[]>;
+}
+
+/** The total context answers of one profile under a sizing scenario, before any machine. */
+export interface ProfileTotalContext {
+  /** The total context derived from the scenario's context per request and parallel requests. */
+  derived?: number;
+  /** The most total context the model and engine take with the scenario's other values. */
+  bound?: number;
 }
 
 /** Indexes a compatibility read by target and by model, profile, and target. */
@@ -172,8 +191,38 @@ export function indexProfileCompatibility(
     ),
     entries,
     estimates: profileEstimates(response.profiles),
+    sizingStatuses: new Map(
+      response.profiles.flatMap(({ hardwareClassEstimates, modelId, profileId }) => {
+        const classes = hardwareClassEstimates.flatMap(({ hardwareClassId, sizingStatus }) => {
+          const status = sizingStatusView(sizingStatus);
+          return status ? [[hardwareClassId, status] as const] : [];
+        });
+        return classes.length
+          ? [[profileEstimateKey(modelId, profileId), new Map(classes)] as const]
+          : [];
+      }),
+    ),
     targetVerdicts,
     targets,
+    totalContexts: new Map(
+      response.profiles.flatMap(
+        ({ derivedTotalContextTokens, modelId, profileId, totalContextBound }) =>
+          derivedTotalContextTokens === undefined && !totalContextBound
+            ? []
+            : [
+                [
+                  profileEstimateKey(modelId, profileId),
+                  {
+                    bound: totalContextBound && safeNumber(totalContextBound.tokens),
+                    derived:
+                      derivedTotalContextTokens === undefined
+                        ? undefined
+                        : safeNumber(derivedTotalContextTokens),
+                  },
+                ] as const,
+              ],
+      ),
+    ),
     unsupportedClasses: new Map(
       response.profiles.flatMap(({ modelId, profileId, unsupportedHardwareClassIds }) =>
         unsupportedHardwareClassIds.length

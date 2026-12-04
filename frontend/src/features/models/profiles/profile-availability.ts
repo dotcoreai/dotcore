@@ -187,9 +187,9 @@ export function catalogLocation(
 
 /**
  * What the compatibility read says about each profile at a location: the hardware classes its
- * targets there select and the total context it is shown at, and, from the read that sized the
- * current scenario, its memory fit there on the memory basis (it fits when one of them fits) and
- * why it can't serve the scenario at all.
+ * targets there select, the total context it is shown at and its total context answers before any
+ * machine, and, from the read that sized the current scenario, its memory fit there on the memory
+ * basis (it fits when one of them fits) and why it can't serve the scenario at all.
  */
 export function catalogSizingView(
   compatibility: ProfileCompatibility,
@@ -218,8 +218,12 @@ export function catalogSizingView(
       );
     },
     location: location.name,
+    sizingStatuses: (modelId, profileId) =>
+      compatibility.sizingStatuses.get(profileEstimateKey(modelId, profileId)),
     totalContext: (modelId, profileId) =>
       profileTotalContext(compatibility, modelId, profileId, location.scopes, scenario),
+    totalContextAnswers: (modelId, profileId) =>
+      compatibility.totalContexts.get(profileEstimateKey(modelId, profileId)),
     unsupportedClassIds: (modelId, profileId) =>
       sizing?.unsupportedClasses.get(profileEstimateKey(modelId, profileId)) ?? [],
     unsupportedReason: (modelId, profileId) =>

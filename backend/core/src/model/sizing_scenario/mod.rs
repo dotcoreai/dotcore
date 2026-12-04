@@ -13,7 +13,7 @@
 
 use dotcore_catalog::{
     ACCELERATOR_MEMORY_RESOURCE, Catalog, CatalogLocalModelDeclarations, CatalogModelId,
-    HOST_MEMORY_RESOURCE,
+    HOST_MEMORY_RESOURCE, SizingStatus,
     context_behavior::round_fit,
     shared_parameters::{
         CONTEXT_PER_REQUEST_PARAMETER_ID, PARALLEL_REQUESTS_PARAMETER_ID,
@@ -28,15 +28,16 @@ use dotcore_proto::dotcore::{
     },
     deployment::v1::MemoryFit,
     model::v1::{
-        LocalModelDeploymentConfiguration, ModelProfileSizing,
-        ResolvedLocalModelDeploymentSnapshot, SizingScenarioUnsupportedReason,
+        HardwareClassResourceEstimate, LocalModelDeploymentConfiguration, ModelProfileSizing,
+        ResolvedLocalModelDeploymentSnapshot, SizingLevel, SizingScenarioUnsupportedReason,
     },
 };
 use tracing::debug;
 
 mod context_bounds;
 
-pub(crate) use context_bounds::{context_answers, overcommit_message};
+pub(crate) use context_bounds::context_answers;
+use context_bounds::values_context_answers;
 
 use crate::{
     hardware::{
@@ -50,9 +51,9 @@ use crate::{
         engine::{EngineContext, unsigned_parameter_range, unsigned_parameter_value},
         memory_mode::MemoryMode,
         resolution::{
-            ModelLaunchResolutionError, ResolvedLocalModelValues, apply_profile_defaults,
-            resolve_local_values_each_class, resolve_local_values_for_target,
-            select_profile_configuration,
+            HardwareClassResolution, ModelLaunchResolutionError, ResolvedLocalModelValues,
+            apply_profile_defaults, resolve_local_values_each_class,
+            resolve_local_values_for_target, select_profile_configuration,
         },
     },
 };
@@ -280,7 +281,12 @@ pub(crate) fn size_profile(
     // Only classes whose sizing produced a result count toward an unsupported profile.
     let mut sized_classes = 0;
     let mut out_of_range_classes = Vec::new();
-    for (hardware_class_id, resolved) in classes {
+    for class in classes {
+        let HardwareClassResolution {
+            hardware_class_id,
+            sizing_status,
+            resolved,
+        } = class;
         match resolved {
             Ok(resolved) => {
                 sized_classes += 1;
@@ -292,19 +298,43 @@ pub(crate) fn size_profile(
                 sized_classes += 1;
                 out_of_range_classes.push(hardware_class_id);
             }
+            // A class the catalog doesn't size is still listed, with its status and no estimates.
+            Err(error) if sizing_status == SizingStatus::NotSized => {
+                log_sizing_failure(model, profile, Some(&hardware_class_id), &error);
+                sizing
+                    .hardware_class_estimates
+                    .push(HardwareClassResourceEstimate {
+                        hardware_class_id,
+                        sizing_status: Some(sizing_status.to_proto()),
+                        ..Default::default()
+                    });
+            }
             Err(error) => log_sizing_failure(model, profile, Some(&hardware_class_id), &error),
         }
     }
     if scenario.is_some() && sized_classes > 0 && out_of_range_classes.len() == sized_classes {
         sizing.set_unsupported_reason(SizingScenarioUnsupportedReason::DerivedParameterOutOfRange);
     } else {
-        sizing.engine_parameter_values = Some(with_derived_context_values(
+        let values = with_derived_context_values(
             shared,
             configuration
                 .engine_parameter_values
                 .clone()
                 .unwrap_or_default(),
-        ));
+        );
+        // Sizing is by context and machine-free here, so the total's bound holds no largest fit.
+        if let Some(schema) = engine_parameter_schema(shared) {
+            let answers = values_context_answers(
+                &shared.context,
+                schema,
+                &values,
+                MemoryMode::ByContext,
+                &LargestContexts::default(),
+            );
+            sizing.derived_total_context_tokens = answers.derived_total_context_tokens;
+            sizing.total_context_bound = answers.total_context_bound;
+        }
+        sizing.engine_parameter_values = Some(values);
     }
     if scenario.is_some() {
         sizing.unsupported_hardware_class_ids = out_of_range_classes;
@@ -388,10 +418,13 @@ fn smallest_serving_total(
 
 /// Judges the memory fit of a profile that runs with its defaults, resolved as `snapshot`, on the
 /// target capabilities `selected_target` the compatibility read selected, the largest context
-/// values that fit there, and the context values a deployment of the scenario starts from. Both fits compare one estimate, of the profile's sizing scenario on the
-/// target's hardware class or the snapshot's own without a scenario: one with the target's total
-/// memory, the other with its free memory less a headroom. The minimums judged are the resolved
-/// hardware support's, raised by `extra_minimums` when a caller adds its own.
+/// values that fit there, and the context values a deployment of the scenario starts from. Both
+/// fits compare one estimate, of the profile's sizing scenario on the target's hardware class or
+/// the snapshot's own without a scenario: one with the target's total memory, the other with its
+/// free memory less a headroom. The minimums judged are the resolved hardware support's, raised by
+/// `extra_minimums` when a caller adds its own. A profile the catalog doesn't size on the target
+/// has no estimate: its fits judge its declared minimums alone, and it gets no context fits or
+/// starting values.
 pub(crate) fn target_memory_fit(
     catalog: &Catalog,
     profile_sizing: &ProfileSizing,
@@ -400,6 +433,9 @@ pub(crate) fn target_memory_fit(
     extra_minimums: Option<&HardwareRequirements>,
 ) -> TargetMemoryFit {
     let minimums = combined_minimums(hardware_requirements(snapshot), extra_minimums);
+    if !snapshot_sized(snapshot) {
+        return not_sized_memory_fit(profile_sizing, selected_target, minimums.as_ref());
+    }
     let (fits, unsupported_reason) = scenario_memory_fit(
         catalog,
         profile_sizing,
@@ -443,6 +479,48 @@ pub(crate) fn target_memory_fit(
         largest_total_context_tokens: largest.total_context_tokens,
         all_at_once_context_tokens_per_request: largest.all_at_once_context_tokens_per_request,
         starting_context,
+    }
+}
+
+/// The memory fit of a profile the catalog doesn't size on the target: its declared per-device
+/// minimum, taken on each of the target's accelerators, judged against the target's total and free
+/// memory, unknown without one; or unevaluated with the reason the profile's scenario is
+/// unsupported.
+fn not_sized_memory_fit(
+    profile_sizing: &ProfileSizing,
+    selected_target: &SelectedTargetCapabilities,
+    minimums: Option<&HardwareRequirements>,
+) -> TargetMemoryFit {
+    let unsupported_reason = profile_sizing.sizing.unsupported_reason();
+    let fits = if unsupported_reason != SizingScenarioUnsupportedReason::Unspecified {
+        MemoryFits::UNSPECIFIED
+    } else {
+        let capacity = &selected_target.capacity;
+        let devices = capacity.accelerator_pools().count() as u64;
+        let demand = minimums
+            .map(|minimums| minimums.minimum_memory_bytes_per_device)
+            .filter(|per_device| *per_device > 0)
+            .and_then(|per_device| {
+                demand(
+                    &Estimate {
+                        accelerator_bytes: Some(per_device.saturating_mul(devices)),
+                        host_bytes: None,
+                    },
+                    capacity,
+                )
+            });
+        MemoryFits {
+            on_total: fit(demand.as_ref(), capacity, minimums, Policy::TOTAL),
+            on_free: fit(demand.as_ref(), capacity, minimums, Policy::FREE_NOW),
+        }
+    };
+    TargetMemoryFit {
+        memory_fit: fits.on_total,
+        free_memory_fit: fits.on_free,
+        unsupported_reason,
+        largest_total_context_tokens: None,
+        all_at_once_context_tokens_per_request: None,
+        starting_context: None,
     }
 }
 
@@ -1206,6 +1284,15 @@ fn set_unsigned_value(values: &mut ParameterValues, parameter_id: &str, value: u
         Some(existing) => *existing = value,
         None => values.values.push(value),
     }
+}
+
+/// Whether the catalog sizes the snapshot's selection, as its resolved sizing status says.
+fn snapshot_sized(snapshot: &ResolvedLocalModelDeploymentSnapshot) -> bool {
+    snapshot
+        .sizing
+        .as_ref()
+        .and_then(|sizing| sizing.status.as_ref())
+        .is_some_and(|status| status.level() != SizingLevel::NotSized)
 }
 
 /// Memory minimums of the snapshot's resolved hardware support, absent when it declares none.

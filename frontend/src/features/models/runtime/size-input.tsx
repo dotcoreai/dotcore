@@ -26,6 +26,8 @@ interface SizeInputProps {
    * placeholder and the slider sits at it.
    */
   emptyValue?: number;
+  /** The placeholder of an empty box no value stands for, such as when the engine decides it. */
+  emptyText?: string;
   /**
    * A named value offered as a last chip beside the size chips, such as the total a value is capped
    * at; clicking it writes the value.
@@ -80,6 +82,7 @@ export function SizeInput({
   bounded = false,
   describedBy,
   disabled = false,
+  emptyText,
   emptyValue,
   equals,
   following = false,
@@ -154,7 +157,7 @@ export function SizeInput({
           }}
           onChange={(event) => type(event.target.value)}
           onKeyDown={onKeyDown}
-          placeholder={emptyValue === undefined ? undefined : exactSize(emptyValue, unit)}
+          placeholder={emptyValue === undefined ? emptyText : exactSize(emptyValue, unit)}
           ref={inputRef}
           value={text}
         />

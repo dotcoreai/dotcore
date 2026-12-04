@@ -38,9 +38,29 @@ describe("SegmentedControl", () => {
     expect(screen.getByRole("radio", { name: "6h" })).not.toBeChecked();
     expect(screen.getByText("Selected 15m")).toBeVisible();
   });
+
+  it("skips a disabled option for clicks and arrow keys", async () => {
+    const user = setupUser();
+    render(<Picker disabledOption="6h" />);
+
+    expect(screen.getByRole("radio", { name: "6h" })).toHaveAttribute("aria-disabled", "true");
+    await user.click(screen.getByRole("radio", { name: "6h" }));
+    expect(screen.getByText("Selected 15m")).toBeVisible();
+
+    await user.click(screen.getByRole("radio", { name: "15m" }));
+    await user.keyboard("{ArrowRight}");
+    expect(screen.getByRole("radio", { name: "48h" })).toBeChecked();
+    expect(screen.getByText("Selected 48h")).toBeVisible();
+  });
 });
 
-function Picker({ disabled }: { disabled?: boolean }) {
+function Picker({
+  disabled,
+  disabledOption,
+}: {
+  disabled?: boolean;
+  disabledOption?: "15m" | "6h" | "48h";
+}) {
   const [value, setValue] = useState<"15m" | "6h" | "48h">("15m");
 
   return (
@@ -49,11 +69,11 @@ function Picker({ disabled }: { disabled?: boolean }) {
         aria-label="History range"
         disabled={disabled}
         onValueChange={setValue}
-        options={[
-          { label: "15m", value: "15m" },
-          { label: "6h", value: "6h" },
-          { label: "48h", value: "48h" },
-        ]}
+        options={(["15m", "6h", "48h"] as const).map((value) => ({
+          disabled: value === disabledOption,
+          label: value,
+          value,
+        }))}
         value={value}
       />
       <p>Selected {value}</p>

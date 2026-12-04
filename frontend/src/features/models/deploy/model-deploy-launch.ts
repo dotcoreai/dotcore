@@ -29,6 +29,7 @@ import {
   type LocalDeploymentConfigurationValues,
   profileEngineRelease,
 } from "@/features/models/runtime/local-deployment-configuration";
+import type { MemoryModeKind } from "@/features/models/runtime/memory-mode";
 import {
   defaultSpeculativeChoice,
   overriddenSpeculativeChoice,
@@ -127,7 +128,10 @@ export const launchRejectionField = "launchRejection";
  * context behavior. The inputs overlay them with the operator's parameter edits, then the launch's
  * context: each value the operator chose, else the target's starting value, else the scenario's,
  * else the read's. A shown total context known from none of them is the context per request times
- * the parallel requests until a read answers.
+ * the parallel requests until a read answers. In full GPU the engine sizes itself: the launch
+ * holds none of the `engineDecided` values the server's offer leaves to the engine, the total
+ * context among them, even ones the operator set, and a context per request only the operator or
+ * the scenario chose.
  */
 export function useLaunchEngineValues(
   scenarioValues: ParameterValues | undefined,
@@ -136,25 +140,45 @@ export function useLaunchEngineValues(
   edits: ReadonlyMap<string, string>,
   context: LaunchContext,
   start: ContextStart | undefined,
+  memoryMode: MemoryModeKind | undefined,
+  engineDecided: ReadonlySet<string>,
 ) {
   return useMemo(() => {
     const read = scenarioValues ?? profileStartingValues(engineRelease, profile);
     const totalShown = effectiveEngineParameters(engineRelease, profile).some(
       (parameter) => parameter.parameterId === TOTAL_CONTEXT_PARAMETER_ID,
     );
+    const fullGpu = memoryMode === "fullGpu";
+    const leftToEngine = (parameterId: string) => fullGpu && engineDecided.has(parameterId);
     const startingValues =
-      read && !totalShown
+      read && (!totalShown || fullGpu)
         ? {
             ...read,
-            values: read.values.filter((value) => value.parameterId !== TOTAL_CONTEXT_PARAMETER_ID),
+            values: read.values.filter(
+              (value) =>
+                value.parameterId !== TOTAL_CONTEXT_PARAMETER_ID &&
+                !leftToEngine(value.parameterId),
+            ),
           }
         : read;
-    const inputs = new Map([...engineParameterInputsOf(read), ...edits]);
+    // An edit the engine decides stays for by context, but doesn't reach a full GPU launch.
+    const inputs = new Map([
+      ...engineParameterInputsOf(startingValues),
+      ...[...edits].filter(([parameterId]) => !leftToEngine(parameterId)),
+    ]);
     const set = (parameterId: string, input: string | undefined) => {
       if (input !== undefined) inputs.set(parameterId, input);
     };
     const { edits: chosen, scenario } = context;
     set(PARALLEL_REQUESTS_PARAMETER_ID, chosen.parallel ?? tokenInput(scenario?.parallelRequests));
+    if (fullGpu) {
+      inputs.set(
+        CONTEXT_PER_REQUEST_PARAMETER_ID,
+        chosen.perRequest ?? tokenInput(scenario?.contextTokensPerRequest) ?? "",
+      );
+      return { declaredValues: startingValues, engineParameterInputs: inputs };
+    }
+
     const ownTotal = chosen.total ?? tokenInput(scenario?.totalContextTokens);
     set(
       CONTEXT_PER_REQUEST_PARAMETER_ID,
@@ -185,7 +209,28 @@ export function useLaunchEngineValues(
         ),
     );
     return { declaredValues: startingValues, engineParameterInputs: inputs };
-  }, [context, edits, engineRelease, profile, scenarioValues, start]);
+  }, [context, edits, engineDecided, engineRelease, memoryMode, profile, scenarioValues, start]);
+}
+
+/**
+ * The engine parameter values a launch sends, for the estimate and the deploy alike. Until the
+ * server names the mode, a total that only follows the context per request isn't the operator's,
+ * so it is left out and the server picks the mode it would without it; otherwise `values` as is.
+ */
+export function launchModeValues(
+  values: ParameterValues | undefined,
+  memoryMode: MemoryModeKind | undefined,
+  totalFollows: boolean,
+): ParameterValues | undefined {
+  const totalOnlyFollows =
+    totalFollows &&
+    values?.values.some(({ parameterId }) => parameterId === CONTEXT_PER_REQUEST_PARAMETER_ID);
+  return values && memoryMode === undefined && totalOnlyFollows
+    ? {
+        ...values,
+        values: values.values.filter((value) => value.parameterId !== TOTAL_CONTEXT_PARAMETER_ID),
+      }
+    : values;
 }
 
 /** The context a scenario chooses, or the default context without one. */

@@ -521,6 +521,7 @@ mod tests {
                     vendor_index: Some(0),
                     total_bytes: Some(32_607 * MIB),
                     used_bytes: Some(497 * MIB + 10 * GIB),
+                    working_set_limit_bytes: None,
                 }],
                 host: Some(HostMemoryFacts {
                     total_bytes: 64 * GIB,

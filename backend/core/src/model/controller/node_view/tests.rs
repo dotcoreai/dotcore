@@ -1204,6 +1204,7 @@ fn started_context() -> StartedContext {
     StartedContext {
         total_context_tokens: Some(65_536),
         context_tokens_per_request: Some(16_384),
+        overcommit: None,
     }
 }
 

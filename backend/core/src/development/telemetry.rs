@@ -118,6 +118,7 @@ mod tests {
         let started = StartedContext {
             total_context_tokens: Some(172_480),
             context_tokens_per_request: Some(43_120),
+            overcommit: None,
         };
         let facts = EngineFacts::Vllm(VllmStartupFacts {
             extractor_version: 1,

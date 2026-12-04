@@ -41,15 +41,16 @@ use crate::{
     },
     model::{
         advisory::local_deployment_advisories,
-        engine::{EngineIntegrationRegistry, engine_artifact_kinds},
+        engine::{
+            EngineIntegrationRegistry, engine_artifact_kinds, started_context::overcommit_message,
+        },
         resolution::{
             ModelLaunchResolutionError, apply_profile_defaults,
             resolve_local_launch_on_selected_target, select_profile_configuration,
         },
         selection::{EngineArtifactSelectionError, engine_artifact_kind},
         sizing_scenario::{
-            ProfileSizing, SizingScenario, TargetMemoryFit, overcommit_message, size_profile,
-            target_memory_fit,
+            ProfileSizing, SizingScenario, TargetMemoryFit, size_profile, target_memory_fit,
         },
     },
 };
@@ -700,10 +701,11 @@ mod tests {
         catalog::v1::{OciPlatform, Selector},
         deployment::v1::{ExactPlacement, MemoryFit},
         model::v1::{
-            HardwareClassResourceEstimate, ListModelProfileCompatibilityResponse,
-            LocalModelDeploymentAdvisory, ModelCompatibilityReason, ModelCompatibilityReasonCode,
-            ModelCompatibilityStatus, ModelProfileCompatibility, ModelProfileSizing,
-            SizingScenarioUnsupportedReason, TargetCompatibility,
+            ContextBound, ContextBoundReason, HardwareClassResourceEstimate,
+            ListModelProfileCompatibilityResponse, LocalModelDeploymentAdvisory,
+            ModelCompatibilityReason, ModelCompatibilityReasonCode, ModelCompatibilityStatus,
+            ModelProfileCompatibility, ModelProfileSizing, SizingScenarioUnsupportedReason,
+            TargetCompatibility,
         },
         site::v1::{
             ExecutionTarget, ModelRuntimeBinding, execution_target::RuntimeBinding,
@@ -884,6 +886,7 @@ mod tests {
                         vendor_index: Some(0),
                         total_bytes: Some(32 * GIB),
                         used_bytes: Some(used_bytes),
+                        working_set_limit_bytes: None,
                     }],
                     host: Some(HostMemoryFacts {
                         total_bytes: 64 * GIB,
@@ -1005,12 +1008,12 @@ mod tests {
                 memory_fit: MemoryFit::Exceeds as i32,
                 free_memory_fit: MemoryFit::Exceeds as i32,
                 unsupported_reason: SizingScenarioUnsupportedReason::Unspecified as i32,
+                // A profile without sizing gets no context answers.
                 all_at_once_context_tokens_per_request: None,
                 starting_context_tokens_per_request: None,
                 largest_total_context_tokens: None,
-                // Without a largest fit, a deployment starts from the derived total.
-                starting_total_context_tokens: Some(32_768),
-                starting_total_context_source: StartingTotalContextSource::DerivedTotal as i32,
+                starting_total_context_tokens: None,
+                starting_total_context_source: StartingTotalContextSource::Unspecified as i32,
                 starting_overcommit: None,
             }
         };
@@ -1635,8 +1638,10 @@ mod tests {
     }
 
     #[test]
-    fn a_full_gpu_profile_on_unified_memory_of_unknown_free_memory_reads_unknown() {
-        // The fixture class declares no sizing, so its profile runs in full GPU.
+    fn a_not_sized_profile_on_unified_memory_of_unknown_free_memory_runs_by_context() {
+        // The fixture class declares no sizing, so full GPU would be its pick, but it has no claim
+        // to offer without a free memory reading; by context, which its engine runs without
+        // sizing, is the mode a launch naming none gets.
         let catalog = catalog(|model| model);
         let now = SystemTime::now();
         let target = docker_target("unified", "node-a", ExecutionPlatform::linux_amd64(), 1);
@@ -1667,12 +1672,7 @@ mod tests {
                 .iter()
                 .map(|entry| (entry.status, entry.reason.clone()))
                 .collect::<Vec<_>>(),
-            [(
-                ModelCompatibilityStatus::Unknown as i32,
-                Some(reason(
-                    ModelCompatibilityReasonCode::AcceleratorMemoryUnknown
-                ))
-            )]
+            [(ModelCompatibilityStatus::Runs as i32, None)]
         );
     }
 
@@ -1820,8 +1820,8 @@ mod tests {
     }
 
     /// Sizing of a fixture profile at its defaults: the given prompt cache, then the engine default
-    /// parallel requests, context per request and the total context derived from them, on the
-    /// fixture class, which declares no sizing.
+    /// parallel requests, context per request and the total context derived from them, which also
+    /// bounds the total, on the fixture class, which declares no sizing.
     fn unsized_profile(profile_id: &str, prompt_cache_mib: u64) -> ModelProfileSizing {
         ModelProfileSizing {
             model_id: "fixture-model".to_owned(),
@@ -1832,6 +1832,11 @@ mod tests {
                 ("context-per-request", 8192),
                 ("total-context", 32_768),
             ])),
+            derived_total_context_tokens: Some(32_768),
+            total_context_bound: Some(ContextBound {
+                tokens: 32_768,
+                reason: ContextBoundReason::EngineCannotUseMore as i32,
+            }),
             hardware_class_estimates: vec![HardwareClassResourceEstimate {
                 hardware_class_id: "fixture-nvidia".to_owned(),
                 estimates: Vec::new(),
@@ -1840,6 +1845,7 @@ mod tests {
                     ("total-context", 32_768),
                 ])),
                 launch_rejection: None,
+                sizing_status: crate::test_support::not_sized(),
             }],
             unsupported_reason: SizingScenarioUnsupportedReason::Unspecified as i32,
             unsupported_hardware_class_ids: Vec::new(),

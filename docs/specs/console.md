@@ -86,6 +86,11 @@ flowchart LR
   the server's starting value and follows the other two, capped at its largest fit, until you edit
   it. The context per request never goes above a total you set: the total caps its slider and
   presets, a Max chip sets it to the total, and a lower total lowers it.
+- Ask for the memory mode above the context fields, offering the modes the server answers for the
+  profile on the target, with the server's reason on a mode it doesn't offer, and starting at the
+  server's default. In full GPU the total context field and every field the server says the engine
+  sizes itself say the engine decides them, an empty context per request leaves it to the engine,
+  and what the deployment claims shows with the memory preview.
 - Place every message by one rule, and never let one shift the layout. Nothing is inserted as a box
   above or below other content.
   - A message on a field is a short tag in the field's label row, using the word the operator sees
@@ -103,11 +108,19 @@ flowchart LR
   a message about memory shows with the memory preview. Launch rejections show in the field's
   units.
 - Show an overcommitted start on Get started with its consequence.
+- Show a deployment's memory mode, its claim or estimate and the context its engine started with
+  on its inspector, all from the server's answers. An overcommitted started context, and one below
+  the resolved total, show as a tag on the total context, with the engine's consequence on hover.
+  A ready deployment that holds its claim while running shows its measured use and the claim it
+  can grow to as two labeled parts.
 - Hide Get started for the whole site once a ready step shows or the operator dismisses it. The
   profile menu still opens the page without changing the choice. The choice is a site-wide console
   setting, read from and updated through the site manager ([sites](sites.md#site-manager)).
 - Explain the impact of actions, confirm destructive ones, and show actionable failures
   ([README](README.md#principles)).
+- Show how well the catalog sizes each model profile, as the server answers it: a badge on weak or
+  carried-over profiles, a per-model roll-up, a Sizing filter with a sized-only preset, and where
+  each engine release stands.
 
 #### Boundaries
 

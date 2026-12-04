@@ -240,6 +240,8 @@ one model.
   doesn't except the configuration. Otherwise the sizing is carried over: it still estimates, with
   its level unchanged, and shows it was established elsewhere. A mark that names no release is
   always carried over.
+- Clients get this derived sizing status: not sized or the level, the release it was established
+  on, and whether it is carried over. Equations, constants and marks never leave the server.
 - A binding with no mark is not sized. Its configuration still deploys, and it is never recommended
   ([recommendations](recommendations.md)). Sizing is added later as evidence arrives.
 - Sizing produces estimates only. The capacity component turns them into demands and verdicts

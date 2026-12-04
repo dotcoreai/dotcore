@@ -76,13 +76,16 @@ pub(super) struct ViewParameter {
 }
 
 impl ParameterView {
-    /// The view of one previewed deployment of `model` on the target `compatibility` evaluates.
+    /// The view of one previewed deployment of `model` on the target `compatibility` evaluates,
+    /// without the `engine_decided` parameters, which the deployment's memory mode leaves to the
+    /// engine.
     pub(super) fn new(
         model: &Model,
         snapshot: &ResolvedLocalModelDeploymentSnapshot,
         compatibility: Option<&ModelProfileCompatibility>,
+        engine_decided: &[String],
     ) -> Self {
-        let mut parameters = engine_parameters(snapshot, compatibility);
+        let mut parameters = engine_parameters(snapshot, compatibility, engine_decided);
         parameters.extend(option_parameters(model, snapshot));
         Self { parameters }
     }
@@ -91,6 +94,7 @@ impl ParameterView {
 fn engine_parameters(
     snapshot: &ResolvedLocalModelDeploymentSnapshot,
     compatibility: Option<&ModelProfileCompatibility>,
+    engine_decided: &[String],
 ) -> Vec<ViewParameter> {
     let Some(schema) = snapshot.engine_parameter_schema.as_ref() else {
         return Vec::new();
@@ -110,6 +114,11 @@ fn engine_parameters(
         .parameters
         .iter()
         .filter_map(|definition| {
+            let id = definition.parameter_id.as_str();
+            if engine_decided.contains(&definition.parameter_id) {
+                return None;
+            }
+
             let visibility = snapshot
                 .profile_engine_parameter_visibility_overrides
                 .iter()
@@ -119,7 +128,6 @@ fn engine_parameters(
                 return None;
             }
 
-            let id = definition.parameter_id.as_str();
             let sized = compatibility.and_then(|entry| match id {
                 CONTEXT_PER_REQUEST => entry.starting_context_tokens_per_request,
                 TOTAL_CONTEXT => entry.starting_total_context_tokens,
@@ -258,7 +266,7 @@ mod tests {
 
     #[test]
     fn the_view_shows_visible_parameters_with_their_starting_values() {
-        let view = ParameterView::new(&model(), &snapshot(), Some(&sized(None)));
+        let view = ParameterView::new(&model(), &snapshot(), Some(&sized(None)), &[]);
 
         assert_eq!(
             view,
@@ -321,8 +329,43 @@ mod tests {
     }
 
     #[test]
+    fn the_view_hides_the_parameters_left_to_the_engine() {
+        let keys = |engine_decided: &[String]| {
+            ParameterView::new(&model(), &snapshot(), Some(&sized(None)), engine_decided)
+                .parameters
+                .into_iter()
+                .map(|parameter| parameter.key)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            keys(&["total-context".into(), "flash-attention".into()]),
+            [
+                "context-per-request",
+                "api-key",
+                "kv-cache-precision.precision"
+            ]
+        );
+        assert_eq!(
+            keys(&[]),
+            [
+                "context-per-request",
+                "total-context",
+                "flash-attention",
+                "api-key",
+                "kv-cache-precision.precision"
+            ]
+        );
+    }
+
+    #[test]
     fn a_total_context_capped_at_the_largest_fit_no_longer_follows() {
-        let view = ParameterView::new(&model(), &snapshot(), Some(&sized(Some((16384, 65536)))));
+        let view = ParameterView::new(
+            &model(),
+            &snapshot(),
+            Some(&sized(Some((16384, 65536)))),
+            &[],
+        );
 
         let context: Vec<_> = view.parameters[..2]
             .iter()

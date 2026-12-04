@@ -46,20 +46,23 @@ use dotcore_proto::{
             },
         },
         model::v1::{
-            ContextBound, ContextBoundReason, ContextOvercommit, ContextOvercommitConsequence,
-            CreateLocalModelDeploymentRequest, CreateModelDeploymentRequest,
-            EstimateLocalModelResourcesRequest, EstimateLocalModelResourcesResponse,
+            ByContextMemoryMode, ByContextMemoryModeOffer, ContextBound, ContextBoundReason,
+            ContextOvercommit, ContextOvercommitConsequence, CreateLocalModelDeploymentRequest,
+            CreateModelDeploymentRequest, DeploymentMemoryMode, EstimateLocalModelResourcesRequest,
+            EstimateLocalModelResourcesResponse, FullGpuMemoryModeOffer,
             HardwareClassResourceEstimate, LaunchRejection, LaunchRejectionReason,
-            ListModelDeploymentsResponse, MemoryParameterFit, ModelDeployment,
-            ModelDeploymentDeclaration, ModelDeploymentDesiredState, ModelDeploymentMetadata,
-            ModelDeploymentProgress, ModelDeploymentProgressUnit, ModelDeploymentSnapshot,
-            ModelDeploymentState, ModelDeploymentStatus, PauseModelRequest, PauseModelResponse,
+            ListModelDeploymentsResponse, MemoryModeUnavailableReason, MemoryModes,
+            MemoryParameterFit, ModelDeployment, ModelDeploymentDeclaration,
+            ModelDeploymentDesiredState, ModelDeploymentMetadata, ModelDeploymentProgress,
+            ModelDeploymentProgressUnit, ModelDeploymentSnapshot, ModelDeploymentState,
+            ModelDeploymentStatus, PauseModelRequest, PauseModelResponse,
             PortableModelArtifactBinding, PortableModelLaunchArgumentToken,
             PortableModelLaunchPlan, PreviewLocalModelDeploymentRequest,
             PreviewLocalModelDeploymentResponse, ResolvedEngineArtifact, ResolvedHardwareSupport,
             ResolvedLocalModelDeploymentSnapshot, ResolvedModelOption, ResumeModelRequest,
-            ResumeModelResponse, ScalarResourceEstimate, UpdateModelDeploymentMetadataRequest,
-            UpdateModelDeploymentMetadataResponse,
+            ResumeModelResponse, ScalarResourceEstimate, SizingLevel, SizingStatus,
+            UpdateModelDeploymentMetadataRequest, UpdateModelDeploymentMetadataResponse,
+            deployment_memory_mode::Mode as MemoryMode,
             model_deployment_snapshot::Source as ModelDeploymentSnapshotSource,
             portable_model_artifact_binding::Artifact as PortableModelArtifact,
             portable_model_launch_argument_token::Value as PortableArgumentValue,
@@ -394,6 +397,11 @@ fn generated_bindings_preserve_exact_ordered_custom_argument_tokens_in_preview_a
             claim_while_running: false,
             engine_margin_bytes: None,
             whole_pool_claim: false,
+            status: Some(SizingStatus {
+                level: SizingLevel::Validated as i32,
+                established_on_engine_release_id: "vllm-0.10.0".to_owned(),
+                carried_over: true,
+            }),
         }),
         desired_launch_plan: Some(PortableModelLaunchPlan {
             arguments: vec![
@@ -511,6 +519,11 @@ fn generated_bindings_preserve_minimal_generic_resource_estimates() {
                 value: 1_000,
                 limit: 128,
             }),
+            sizing_status: Some(SizingStatus {
+                level: SizingLevel::Fitted as i32,
+                established_on_engine_release_id: "vllm-0.11.0".to_owned(),
+                carried_over: false,
+            }),
         }],
         placement_preview: Some(PlacementPreview {
             pools: vec![
@@ -573,6 +586,21 @@ fn generated_bindings_preserve_minimal_generic_resource_estimates() {
         derived_total_context_tokens: Some(262_144),
         overcommit: Some(ContextOvercommit {
             consequence: ContextOvercommitConsequence::RequestsRecomputed as i32,
+        }),
+        memory_modes: Some(MemoryModes {
+            default_mode: Some(DeploymentMemoryMode {
+                mode: Some(MemoryMode::ByContext(ByContextMemoryMode {})),
+            }),
+            by_context: Some(ByContextMemoryModeOffer {}),
+            by_context_unavailable_reason: MemoryModeUnavailableReason::Unspecified as i32,
+            full_gpu: Some(FullGpuMemoryModeOffer {
+                whole_pool_claim_bytes: 33_849_008_456,
+                engine_decided_parameter_ids: vec![
+                    "total-context".to_owned(),
+                    "kv-cache-memory-bytes".to_owned(),
+                ],
+            }),
+            full_gpu_unavailable_reason: MemoryModeUnavailableReason::Unspecified as i32,
         }),
     };
     assert_eq!(
@@ -1515,6 +1543,45 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ),
             ("derived_total_context_tokens", 8, "TYPE_UINT64"),
             ("overcommit", 9, ".dotcore.model.v1.ContextOvercommit"),
+            ("memory_modes", 10, ".dotcore.model.v1.MemoryModes"),
+        ]
+    );
+    assert_eq!(
+        field_layout(service, "MemoryModes"),
+        [
+            ("default_mode", 1, ".dotcore.model.v1.DeploymentMemoryMode"),
+            (
+                "by_context",
+                2,
+                ".dotcore.model.v1.ByContextMemoryModeOffer"
+            ),
+            (
+                "by_context_unavailable_reason",
+                4,
+                ".dotcore.model.v1.MemoryModeUnavailableReason"
+            ),
+            ("full_gpu", 3, ".dotcore.model.v1.FullGpuMemoryModeOffer"),
+            (
+                "full_gpu_unavailable_reason",
+                5,
+                ".dotcore.model.v1.MemoryModeUnavailableReason"
+            ),
+        ]
+    );
+    assert_eq!(
+        field_layout(service, "FullGpuMemoryModeOffer"),
+        [
+            ("whole_pool_claim_bytes", 1, "TYPE_UINT64"),
+            ("engine_decided_parameter_ids", 2, "TYPE_STRING"),
+        ]
+    );
+    assert_eq!(
+        enum_values(service, "MemoryModeUnavailableReason"),
+        [
+            ("MEMORY_MODE_UNAVAILABLE_REASON_UNSPECIFIED", 0),
+            ("MEMORY_MODE_UNAVAILABLE_REASON_NEEDS_SIZING", 1),
+            ("MEMORY_MODE_UNAVAILABLE_REASON_NO_FREE_MEMORY", 2),
+            ("MEMORY_MODE_UNAVAILABLE_REASON_FREE_MEMORY_UNKNOWN", 3),
         ]
     );
     assert!(
@@ -1543,7 +1610,7 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
         ]
     );
     assert_eq!(
-        field_layout(service, "ContextOvercommit"),
+        field_layout(deployment, "ContextOvercommit"),
         [(
             "consequence",
             1,
@@ -1551,7 +1618,7 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
         )]
     );
     assert_eq!(
-        enum_values(service, "ContextOvercommitConsequence"),
+        enum_values(deployment, "ContextOvercommitConsequence"),
         [
             ("CONTEXT_OVERCOMMIT_CONSEQUENCE_UNSPECIFIED", 0),
             ("CONTEXT_OVERCOMMIT_CONSEQUENCE_ACTIVE_REQUESTS_FAIL", 1),
@@ -1676,6 +1743,7 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
                 ".dotcore.catalog.v1.ParameterValues"
             ),
             ("launch_rejection", 4, ".dotcore.model.v1.LaunchRejection"),
+            ("sizing_status", 5, ".dotcore.model.v1.SizingStatus"),
         ]
     );
     assert_eq!(
@@ -1814,6 +1882,8 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
                 3,
                 ".dotcore.catalog.v1.ParameterValues"
             ),
+            ("derived_total_context_tokens", 7, "TYPE_UINT64"),
+            ("total_context_bound", 8, ".dotcore.model.v1.ContextBound"),
             (
                 "hardware_class_estimates",
                 4,
@@ -1939,6 +2009,25 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("claim_while_running", 4),
             ("engine_margin_bytes", 5),
             ("whole_pool_claim", 6),
+            ("status", 7),
+        ]
+    );
+    assert_eq!(
+        field_layout(deployment, "SizingStatus"),
+        [
+            ("level", 1, ".dotcore.model.v1.SizingLevel"),
+            ("established_on_engine_release_id", 2, "TYPE_STRING"),
+            ("carried_over", 3, "TYPE_BOOL"),
+        ]
+    );
+    assert_eq!(
+        enum_values(deployment, "SizingLevel"),
+        [
+            ("SIZING_LEVEL_UNSPECIFIED", 0),
+            ("SIZING_LEVEL_NOT_SIZED", 1),
+            ("SIZING_LEVEL_ROUGH", 2),
+            ("SIZING_LEVEL_FITTED", 3),
+            ("SIZING_LEVEL_VALIDATED", 4),
         ]
     );
     assert_eq!(

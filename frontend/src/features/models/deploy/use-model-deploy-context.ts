@@ -13,6 +13,7 @@ import {
   PARALLEL_REQUESTS_PARAMETER_ID,
   TOTAL_CONTEXT_PARAMETER_ID,
 } from "@/features/models/runtime/engine-parameter-values";
+import type { MemoryModeKind } from "@/features/models/runtime/memory-mode";
 import type { ParameterDefinition } from "@/gen/dotcore/catalog/v1/parameter_pb";
 import type { ExactPlacement } from "@/gen/dotcore/deployment/v1/placement_pb";
 import type { DirtyFields } from "@/hooks/use-dirty-fields";
@@ -30,13 +31,13 @@ import {
   settledContext,
   totalFollows,
 } from "./model-deploy-launch";
-import type { ResourceEstimate } from "./use-resource-estimate";
+import { estimateFor, type ResourceEstimate } from "./use-resource-estimate";
 
 /**
  * The deploy dialog's Context step: edits to the launch's shared context, and what capacity
  * answers about it on the selected target: each context field's bound, whether the values are
  * overcommitted, and why a launch would reject them. A settled edit sizes the context's read,
- * which starts the other values from it.
+ * which starts the other values from it. In full GPU the engine decides the total context.
  */
 export function useModelDeployContext({
   contextParameters,
@@ -48,6 +49,7 @@ export function useModelDeployContext({
   exposedParameters,
   fieldErrors,
   context,
+  memoryMode,
   placement,
   profileId,
   setContext,
@@ -66,6 +68,8 @@ export function useModelDeployContext({
   /** Every engine parameter the profile exposes, which a launch rejection may name. */
   exposedParameters: readonly ParameterDefinition[];
   fieldErrors: FieldErrors;
+  /** The launch's memory mode; in full GPU the engine decides the total context. */
+  memoryMode?: MemoryModeKind;
   placement: ExactPlacement | null;
   profileId: string;
   setContext: Dispatch<SetStateAction<LaunchContext>>;
@@ -74,12 +78,7 @@ export function useModelDeployContext({
 }) {
   // Capacity's answers hold only for the estimate of the selected profile on the selected target;
   // while the next one loads, the last one for them stays.
-  const estimateMatches =
-    placement !== null &&
-    estimate.profileId === profileId &&
-    estimate.placement?.siteNodeId === placement.siteNodeId &&
-    estimate.placement.executionTargetId === placement.executionTargetId;
-  const answers = estimateMatches ? estimate : undefined;
+  const answers = estimateFor(estimate, profileId, placement);
   const shownTotal = tokens(engineParameterInputs.get(TOTAL_CONTEXT_PARAMETER_ID));
   const parameter = (parameterId: string) =>
     exposedParameters.find((candidate) => candidate.parameterId === parameterId);
@@ -125,9 +124,13 @@ export function useModelDeployContext({
         );
   };
   // A settled context per request above the operator's total context, from an edit of either, is
-  // lowered to the total.
+  // lowered to the total. In full GPU the total is the engine's, so a total kept from by context
+  // caps nothing.
   const settle = (next: LaunchContext, shownPerRequest: string) =>
-    settledContext(cappedPerRequestContext(next, shownPerRequest), shownPerRequest);
+    settledContext(
+      memoryMode === "fullGpu" ? next : cappedPerRequestContext(next, shownPerRequest),
+      shownPerRequest,
+    );
 
   return {
     // A typed context settles once left, as a settled change does.
@@ -189,11 +192,14 @@ export function useModelDeployContext({
     /** What the step draws on each context field. */
     fields: {
       perRequest: field(CONTEXT_PER_REQUEST_PARAMETER_ID, answers?.contextPerRequestBound),
-      total: {
-        ...field(TOTAL_CONTEXT_PARAMETER_ID, answers?.totalContextBound),
-        message: overcommit ?? unused,
-        tone: overcommit ? ("warning" as const) : undefined,
-      },
+      total:
+        memoryMode === "fullGpu"
+          ? { ...field(TOTAL_CONTEXT_PARAMETER_ID, undefined), message: engineDecidesTotal }
+          : {
+              ...field(TOTAL_CONTEXT_PARAMETER_ID, answers?.totalContextBound),
+              message: overcommit ?? unused,
+              tone: overcommit ? ("warning" as const) : undefined,
+            },
     },
     /** The derived total of the dialog's values, which the total slider reaches at least. */
     derivedTotalContext: answers?.derivedTotalContext,
@@ -216,6 +222,13 @@ export interface ContextFieldView {
   /** `warning` while the value is overcommitted. */
   tone?: "warning";
 }
+
+// In full GPU the total context is the engine's answer once it starts, so its field holds none.
+const engineDecidesTotal: FieldMessage = {
+  tag: "Engine decides",
+  text: "In full GPU the engine sizes its total context to the memory it claims when it starts.",
+  tone: "note",
+};
 
 function tokens(input: string | undefined): number | undefined {
   return parseSafeInteger(input?.trim() ?? "");

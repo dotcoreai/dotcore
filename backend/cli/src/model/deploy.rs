@@ -26,7 +26,7 @@ use super::{
     context::rejected,
     document,
     estimate::estimate,
-    memory::memory_block,
+    memory::{engine_decided, memory_block, memory_mode_line},
     payload::{ModelPayload, PayloadError},
     selection::{Choices, Selection, select},
     site::DeploySite,
@@ -67,6 +67,11 @@ pub struct ModelDeployArgs {
     /// lists them.
     #[arg(long = "set", value_name = "ID=VALUE", value_parser = Setting::parse)]
     settings: Vec<Setting>,
+
+    /// Let the engine size itself to the whole memory pool. Without it the server picks the
+    /// mode; the dry run says which.
+    #[arg(long)]
+    full_gpu: bool,
 
     /// Display name of the deployment.
     #[arg(long)]
@@ -116,6 +121,7 @@ pub(crate) async fn model_deploy(
                 name: arguments.name,
                 route: arguments.route,
                 settings: arguments.settings,
+                full_gpu: arguments.full_gpu,
             },
         )
         .await?;
@@ -267,6 +273,7 @@ async fn starting_selection(
     if arguments.route.is_some() {
         payload.route.clone_from(&arguments.route);
     }
+    payload.full_gpu = arguments.full_gpu;
     payload.apply(&arguments.settings)?;
     payload.configuration(&selection.schema())?;
     Ok((selection, payload))
@@ -370,8 +377,17 @@ fn report_dry_run(
             advisories,
         })?;
     } else {
-        let mut messages = dry_run_messages(selection, &estimate, &advisories_words(selection));
-        messages.extend(parameter_table(selection, payload));
+        let mut messages = dry_run_messages(
+            selection,
+            &estimate,
+            payload.full_gpu,
+            &advisories_words(selection),
+        );
+        messages.extend(parameter_table(
+            selection,
+            payload,
+            engine_decided(&estimate, payload.full_gpu),
+        ));
         present(&messages)?;
     }
     match rejection {
@@ -381,12 +397,17 @@ fn report_dry_run(
 }
 
 /// The parameters an override can set, each with the value the deployment would take and what it
-/// accepts.
-fn parameter_table(selection: &Selection, payload: &ModelPayload) -> Vec<Message> {
+/// accepts; without the `engine_decided` ones, which the memory mode leaves to the engine.
+fn parameter_table(
+    selection: &Selection,
+    payload: &ModelPayload,
+    engine_decided: &[String],
+) -> Vec<Message> {
     let view = ParameterView::new(
         &selection.model,
         &selection.snapshot,
         selection.compatibility.as_ref(),
+        engine_decided,
     );
     if view.parameters.is_empty() {
         return Vec::new();
@@ -455,6 +476,7 @@ fn parameter_accepts(parameter: &ViewParameter) -> String {
 fn dry_run_messages(
     selection: &Selection,
     estimate: &EstimateLocalModelResourcesResponse,
+    full_gpu: bool,
     advisories: &[&str],
 ) -> Vec<Message> {
     use dotcore_proto::dotcore::deployment::v1::MemoryFit;
@@ -475,6 +497,7 @@ fn dry_run_messages(
         Some(MemoryFit::Exceeds) => Message::Warning(format!("{place} exceeds the free memory")),
         _ => Message::Info(format!("{place}: fit unknown")),
     }];
+    messages.extend(memory_mode_line(estimate, full_gpu));
     messages.extend(memory_block(estimate));
     messages.extend(
         advisories

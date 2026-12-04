@@ -21,6 +21,7 @@ import {
   parameterLaunchRejection,
 } from "@/features/models/runtime/context-answers";
 import { CONTEXT_PER_REQUEST_PARAMETER_ID } from "@/features/models/runtime/engine-parameter-values";
+import { memoryModeOffers } from "@/features/models/runtime/memory-mode";
 import { memoryParameterSizes } from "@/features/models/runtime/memory-parameter-sizes";
 import {
   toUpstreamConfiguration,
@@ -328,6 +329,7 @@ export function modelDeployRequests(
             ? undefined
             : Number(response.derivedTotalContextTokens),
         launchRejection: parameterLaunchRejection(estimate?.launchRejection),
+        memoryModes: memoryModeOffers(response.memoryModes),
         memoryParameterSizes: memoryParameterSizes(
           response.memoryParameterFits,
           estimate?.derivedEngineParameterValues?.values,

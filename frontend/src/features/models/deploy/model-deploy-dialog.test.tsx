@@ -38,6 +38,7 @@ import {
   notReporting,
   targetCompatibility,
 } from "@/features/models/profiles/profile-compatibility-test-support";
+import { deploymentMemoryMode, type MemoryModeKind } from "@/features/models/runtime/memory-mode";
 import {
   runtimeSchemaModel,
   runtimeSchemaReleases,
@@ -77,9 +78,12 @@ import { setupUser } from "@/test/user";
 
 import { ModelDeployDialog } from "./model-deploy-dialog";
 import { goToStep, openAdvancedStep } from "./model-deploy-test-steps";
-import { compatibilityFitEstimates } from "./resource-estimate-test-support";
+import { compatibilityFitEstimates, sizedMemoryModes } from "./resource-estimate-test-support";
 import * as parametersModule from "./use-model-deploy-parameters";
-import { type LocalResourceEstimate } from "./use-resource-estimate";
+import {
+  type LocalResourceEstimate,
+  type LocalResourceEstimateValues,
+} from "./use-resource-estimate";
 
 const unifiedKvOffloadWarning =
   "KV cache offload adds no capacity on this machine. Its GPU already uses shared system memory, so offloaded cache takes memory from the same pool.";
@@ -198,6 +202,7 @@ describe("ModelDeployDialog", () => {
         ["Machine", "node / NVIDIA GeForce RTX 5090"],
         ["Profile", "Fast start"],
         ["Weights", "Q4_K_M"],
+        ["Memory mode", "By context"],
         ["Context", "16k per request · 16k total"],
       ]);
       expect(screen.getByRole("textbox", { name: "Route name" })).toHaveValue("custom-route");
@@ -319,6 +324,7 @@ describe("ModelDeployDialog", () => {
         ["Machine", "node / NVIDIA GeForce RTX 5090"],
         ["Profile", "NVFP4 text"],
         ["Weights", "NVFP4"],
+        ["Memory mode", "By context"],
         ["Context", "32k per request · 2 parallel · 32k total"],
         ["Prefix caching", "Enabled"],
       ]);
@@ -332,6 +338,7 @@ describe("ModelDeployDialog", () => {
         expect(onSubmit).toHaveBeenCalledWith({
           configuration: {
             customArgumentTokens: [],
+            memoryMode: byContextMode,
             engineParameterValues: {
               values: [
                 { parameterId: "total-context", value: { case: "unsignedInteger", value: 32768n } },
@@ -412,6 +419,7 @@ describe("ModelDeployDialog", () => {
         ["Machine", "node / NVIDIA GeForce RTX 5090"],
         ["Profile", "Fast start"],
         ["Weights", "Q4_K_M"],
+        ["Memory mode", "By context"],
         ["Context", "8k per request · 8k total"],
       ]);
     });
@@ -470,6 +478,7 @@ describe("ModelDeployDialog", () => {
         ["Machine", "node / NVIDIA GeForce RTX 5090"],
         ["Profile", "NVFP4 text"],
         ["Weights", "NVFP4"],
+        ["Memory mode", "By context"],
         ["Context", "32k per request · 4 parallel · 32k total"],
         ["Prefix caching", "Enabled"],
         ["Advanced", "Customized: 1 custom argument"],
@@ -2026,6 +2035,7 @@ describe("ModelDeployDialog", () => {
         expect(onSubmit).toHaveBeenCalledWith({
           configuration: {
             customArgumentTokens: [],
+            memoryMode: byContextMode,
             modelArtifactBindingId: "",
             optionOverrides: [],
             engineParameterValues: {
@@ -2050,9 +2060,10 @@ describe("ModelDeployDialog", () => {
       const user = setupUser();
       const onSubmit = vi.fn();
       const onPreview = vi.fn().mockResolvedValue(snapshot);
-      const onEstimate = vi
-        .fn()
-        .mockResolvedValue({ placementPreview: dedicatedPreview({ accelerator: 4_000_000_000n }) });
+      const onEstimate = vi.fn().mockResolvedValue({
+        memoryModes: sizedMemoryModes,
+        placementPreview: dedicatedPreview({ accelerator: 4_000_000_000n }),
+      });
       renderDialog({
         engines: singleReleaseLines(multiParameterReleases),
         model: multiParameterModel,
@@ -2092,6 +2103,7 @@ describe("ModelDeployDialog", () => {
             { parameterId: "enable-prefix-caching", value: { case: "boolean", value: true } },
           ],
         },
+        memoryMode: byContextMode,
         modelArtifactBindingId: "",
         optionOverrides: [],
       };
@@ -2127,9 +2139,10 @@ describe("ModelDeployDialog", () => {
       const user = setupUser();
       const onSubmit = vi.fn();
       const onPreview = vi.fn().mockResolvedValue(snapshot);
-      const onEstimate = vi
-        .fn()
-        .mockResolvedValue({ placementPreview: dedicatedPreview({ accelerator: 4_000_000_000n }) });
+      const onEstimate = vi.fn().mockResolvedValue({
+        memoryModes: sizedMemoryModes,
+        placementPreview: dedicatedPreview({ accelerator: 4_000_000_000n }),
+      });
       renderDialog({
         engines: singleReleaseLines(kvOffloadReleases),
         model: kvOffloadModel,
@@ -2161,6 +2174,7 @@ describe("ModelDeployDialog", () => {
             },
           ],
         },
+        memoryMode: byContextMode,
         modelArtifactBindingId: "",
         optionOverrides: [],
       };
@@ -2179,7 +2193,7 @@ describe("ModelDeployDialog", () => {
       await user.click(screen.getByRole("button", { name: "Next" }));
       await waitFor(() => expect(onPreview).toHaveBeenCalledOnce());
       await goToDeploy(user);
-      expect(summaryRows()[4]).toEqual(["KV offloading size", "32 GiB"]);
+      expect(summaryRows()[5]).toEqual(["KV offloading size", "32 GiB"]);
       await user.click(screen.getByRole("button", { name: "Deploy" }));
 
       const expectedRequest = {
@@ -2261,6 +2275,7 @@ describe("ModelDeployDialog", () => {
               },
             ],
           },
+          memoryMode: byContextMode,
           modelArtifactBindingId: "",
           optionOverrides: [],
         },
@@ -2411,12 +2426,14 @@ describe("ModelDeployDialog", () => {
 
     it("removes an estimate when custom arguments make the result absent", async () => {
       const user = setupUser();
-      const onEstimate = vi
-        .fn()
-        .mockResolvedValueOnce({
-          placementPreview: dedicatedPreview({ accelerator: 3_472_102_016n }),
-        })
-        .mockResolvedValue({ placementPreview: dedicatedPreview({}) });
+      const onEstimate = vi.fn(({ configuration }: LocalResourceEstimateValues) =>
+        Promise.resolve({
+          memoryModes: sizedMemoryModes,
+          placementPreview: dedicatedPreview(
+            configuration.customArgumentTokens.length ? {} : { accelerator: 3_472_102_016n },
+          ),
+        }),
+      );
       renderDialog({ onEstimate, deployments: [] });
 
       await waitFor(() => expect(onEstimate).toHaveBeenCalledOnce());
@@ -2430,9 +2447,9 @@ describe("ModelDeployDialog", () => {
       await user.type(screen.getByRole("textbox", { name: "Custom arguments" }), "--x");
       await waitFor(() =>
         expect(onEstimate).toHaveBeenLastCalledWith({
-          ...estimateRequest("default", 8192n),
+          ...estimateRequest("default", 8192n, "byContext"),
           configuration: {
-            ...estimateRequest("default", 8192n).configuration,
+            ...estimateRequest("default", 8192n, "byContext").configuration,
             customArgumentTokens: ["--x"],
           },
         }),
@@ -2476,6 +2493,7 @@ describe("ModelDeployDialog", () => {
         engines: singleReleaseLines(kvOffloadReleases),
         model: kvOffloadModel,
         onEstimate: vi.fn().mockResolvedValue({
+          memoryModes: sizedMemoryModes,
           placementPreview: dedicatedPreview({ accelerator: 3_478_131_000n }),
         }),
         onPreviewMemory,
@@ -3278,15 +3296,24 @@ function profileEstimates(acceleratorBytes: Record<string, bigint>) {
     });
 }
 
-function estimateRequest(profileId: string, contextSize: bigint) {
+const byContextMode = deploymentMemoryMode("byContext");
+
+function estimateRequest(profileId: string, contextSize?: bigint, memoryMode?: MemoryModeKind) {
   return {
     configuration: {
       customArgumentTokens: [] as string[],
       engineParameterValues: {
-        values: [
-          { parameterId: "total-context", value: { case: "unsignedInteger", value: contextSize } },
-        ],
+        values:
+          contextSize === undefined
+            ? []
+            : [
+                {
+                  parameterId: "total-context",
+                  value: { case: "unsignedInteger", value: contextSize },
+                },
+              ],
       },
+      memoryMode: memoryMode && deploymentMemoryMode(memoryMode),
       modelArtifactBindingId: "",
       optionOverrides: [],
     },
@@ -3295,7 +3322,7 @@ function estimateRequest(profileId: string, contextSize: bigint) {
   };
 }
 
-/** The estimate request of the KV offload model's untouched profile at a total context. */
+/** The estimate request of the KV offload model's untouched profile by context at a total context. */
 function kvOffloadRequest(contextSize: bigint) {
   return {
     configuration: {
@@ -3306,6 +3333,7 @@ function kvOffloadRequest(contextSize: bigint) {
           { parameterId: "kv-offloading-size-gib", value: { case: "unsignedInteger", value: 16n } },
         ],
       },
+      memoryMode: byContextMode,
       modelArtifactBindingId: "",
       optionOverrides: [],
     },

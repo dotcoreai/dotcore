@@ -6,7 +6,8 @@
 use dotcore_artifact::{ArtifactManager, LocalImageIdentityResolutionError};
 use dotcore_catalog::{
     ACCELERATOR_MEMORY_RESOURCE, Catalog, CatalogError, CatalogLocalModelDeclarations,
-    CatalogModelId, HOST_MEMORY_RESOURCE, ScalarResourceEstimate, SupportedHardwareClass,
+    CatalogModelId, HOST_MEMORY_RESOURCE, ScalarResourceEstimate, SizingStatus,
+    SupportedHardwareClass,
     context_behavior::ContextBehaviorError,
     launch_rejection::{LaunchRejection, LaunchRejectionKind},
     options::resolve_model_option_values,
@@ -50,7 +51,7 @@ use crate::{
             CustomArgumentConflict, EngineContext, EngineIntegrationError,
             EngineIntegrationRegistry, engine_artifact_kinds,
         },
-        memory_mode::{MemoryMode, ResolvedMemory, TargetMemory, resolve_memory},
+        memory_mode::{AvailableModes, MemoryMode, ResolvedMemory, TargetMemory, resolve_memory},
         resolved::ResolvedHardwareRequirementsValue,
         selection::{
             EngineArtifactSelectionError, MatchedEngineTarget, SelectedEngineArtifact,
@@ -74,6 +75,11 @@ pub(crate) struct ResolvedLocalModelValues {
     pub(crate) option_values: Vec<ModelOptionValues>,
     pub(crate) estimates: Vec<ScalarResourceEstimate>,
     pub(crate) memory: ResolvedMemory,
+
+    /// The memory modes the selection can launch in on its target with the supplied values.
+    pub(crate) available_modes: AvailableModes,
+
+    pub(crate) sizing_status: SizingStatus,
     pub(crate) launch_rejection: Option<LaunchRejection>,
 }
 
@@ -86,9 +92,8 @@ impl ResolvedLocalModelValues {
         }
     }
 
-    /// Engine-neutral memory estimate and claim retained by snapshots, absent when resolution
-    /// produced no estimate, derived nothing and holds no claim while running.
-    pub(crate) fn resolved_sizing(&self) -> Option<ResolvedSizing> {
+    /// Engine-neutral memory estimate, claim and sizing status retained by snapshots.
+    pub(crate) fn resolved_sizing(&self) -> ResolvedSizing {
         let estimate = |resource: &str| {
             self.estimates
                 .iter()
@@ -109,25 +114,27 @@ impl ResolvedLocalModelValues {
             whole_pool_claim,
             ..
         } = self.memory;
-        (accelerator_memory_bytes.is_some()
-            || host_memory_bytes.is_some()
-            || !derived_engine_parameter_ids.is_empty()
-            || claim_while_running
-            || engine_margin_bytes.is_some())
-        .then_some(ResolvedSizing {
+        ResolvedSizing {
             accelerator_memory_bytes,
             derived_engine_parameter_ids,
             host_memory_bytes,
             claim_while_running,
             engine_margin_bytes,
             whole_pool_claim,
-        })
+            status: Some(self.sizing_status.to_proto()),
+        }
     }
 
     /// The memory estimate the capacity component judges: the accelerator and host estimates,
     /// each absent when sizing gives none.
     pub(crate) fn estimate(&self) -> Estimate {
         memory_estimate(&self.estimates)
+    }
+
+    /// Whether the estimates come from catalog sizing, so they follow the context values: by
+    /// context on a sized selection, rather than the whole-pool claim.
+    pub(crate) fn estimates_from_sizing(&self) -> bool {
+        self.memory.mode == MemoryMode::ByContext && self.sizing_status != SizingStatus::NotSized
     }
 
     /// Advisory estimate of these values on their hardware class, with the derived engine
@@ -157,6 +164,7 @@ impl ResolvedLocalModelValues {
             },
             derived_engine_parameter_values: Some(self.derived_engine_parameter_values),
             launch_rejection: self.launch_rejection.as_ref().map(launch_rejection_message),
+            sizing_status: Some(self.sizing_status.to_proto()),
         }
     }
 }
@@ -169,6 +177,11 @@ pub(crate) struct EvaluatedValues {
     pub(crate) option_values: Vec<ModelOptionValues>,
     pub(crate) estimates: Vec<ScalarResourceEstimate>,
     pub(crate) memory: ResolvedMemory,
+
+    /// The memory modes the selection can launch in on its target with the supplied values.
+    pub(crate) available_modes: AvailableModes,
+
+    pub(crate) sizing_status: SizingStatus,
     pub(crate) launch_rejection: Option<LaunchRejection>,
 }
 
@@ -458,7 +471,7 @@ impl LocalLaunchResolution<'_> {
                 accelerator_memory_pool_total_bytes: selected_target.memory_pool_total_bytes(),
             }),
             memory_mode: Some(memory_mode.to_proto()),
-            sizing,
+            sizing: Some(sizing),
             request_kinds: selection.configuration.request_kinds,
             maximum_context_tokens,
         };
@@ -730,11 +743,13 @@ pub(crate) fn estimate_local_values_per_class(
     .collect()
 }
 
-/// Outcome of resolving one selection on one supported hardware class, keyed by the class id.
-pub(crate) type HardwareClassResolution = (
-    String,
-    Result<ResolvedLocalModelValues, ModelLaunchResolutionError>,
-);
+/// Outcome of resolving one selection on one supported hardware class, with the class and how
+/// well the catalog sizes the selection there, known even when resolution fails.
+pub(crate) struct HardwareClassResolution {
+    pub(crate) hardware_class_id: String,
+    pub(crate) sizing_status: SizingStatus,
+    pub(crate) resolved: Result<ResolvedLocalModelValues, ModelLaunchResolutionError>,
+}
 
 /// Resolves generic selection and values without a target like
 /// [`estimate_local_values_per_class`], but rejects values a launch can't start and keeps each
@@ -753,16 +768,14 @@ pub(crate) fn resolve_local_values_each_class(
         &configuration.model_artifact_binding_id,
     )?
     .into_iter()
-    .map(|selection| {
-        let hardware_class_id = selection
+    .map(|selection| HardwareClassResolution {
+        hardware_class_id: selection
             .hardware_support
             .hardware_class
             .hardware_class_id
-            .clone();
-        (
-            hardware_class_id,
-            resolve_selected_values(catalog, profile_id, configuration, selection),
-        )
+            .clone(),
+        sizing_status: selection_sizing_status(catalog, &selection),
+        resolved: resolve_selected_values(catalog, profile_id, configuration, selection),
     })
     .collect())
 }
@@ -896,6 +909,8 @@ fn evaluate_selected_values(
         option_values,
         estimates,
         memory,
+        available_modes,
+        sizing_status,
         launch_rejection,
     } = evaluate_values(catalog, profile_id, configuration, &selection)?;
     Ok(ResolvedLocalModelValues {
@@ -906,6 +921,8 @@ fn evaluate_selected_values(
         option_values,
         estimates,
         memory,
+        available_modes,
+        sizing_status,
         launch_rejection,
     })
 }
@@ -958,21 +975,19 @@ pub(crate) fn evaluate_values(
         .hardware_class
         .hardware_class_id
         .clone();
-    let sized = catalog.is_sized(
-        &selection.model.model_id,
-        &selection.configuration.configuration_id,
-        &hardware_class_id,
-        &selection.binding.binding_id,
-    );
+    let sizing_status = selection_sizing_status(catalog, selection);
+    let sized = sizing_status != SizingStatus::NotSized;
+    let available = AvailableModes::of(selection, &schema, sized, engine_parameter_values);
     let memory_mode = MemoryMode::resolve(
         configuration.memory_mode.as_ref(),
+        available,
         sized,
         engine_parameter_values,
     );
     memory_mode
         .check_supplied(&schema, engine_parameter_values)
         .map_err(ModelLaunchResolutionError::InvalidParameterValues)?;
-    memory_mode.check_sized(sized, selection.context.by_context_needs_sizing())?;
+    memory_mode.check_available(available)?;
 
     // The derived context values count as derived, and sizing may read them. Where the engine
     // sizes itself, no default applies and sizing derives nothing.
@@ -1078,8 +1093,22 @@ pub(crate) fn evaluate_values(
         option_values,
         estimates,
         memory,
+        available_modes: available,
+        sizing_status,
         launch_rejection,
     })
+}
+
+/// How well the catalog sizes a selection's binding on its hardware class for the engine release
+/// it runs.
+fn selection_sizing_status(catalog: &Catalog, selection: &LocalModelSelection) -> SizingStatus {
+    catalog.sizing_status(
+        &selection.model.model_id,
+        &selection.configuration.configuration_id,
+        &selection.hardware_support.hardware_class.hardware_class_id,
+        &selection.binding.binding_id,
+        &selection.engine_release.engine_release_id,
+    )
 }
 
 /// Reads one local selection's catalog declarations and picks the profile configuration, its
@@ -1437,7 +1466,7 @@ pub enum ModelLaunchResolutionError {
     #[error("the engine release's context behavior can't be read: {0}")]
     ContextBehavior(#[source] ContextBehaviorError),
 
-    /// By context, the engine is told a memory limit only the catalog's sizing gives, and the
+    /// By context, the launch needs a memory value only the catalog's sizing gives, and the
     /// catalog doesn't size this selection; the operator deploys it in full GPU instead.
     #[error(
         "by-context mode needs the catalog's sizing for this model on this hardware, and it has none; deploy in full GPU mode, where the engine's memory limit is the memory free on the target"
@@ -1891,6 +1920,7 @@ mod tests {
                 claim_while_running: false,
                 engine_margin_bytes: None,
                 whole_pool_claim: false,
+                status: crate::test_support::fitted_carried_over(),
             })
         );
         assert_eq!(values.engine_parameter_values, expected_values);
@@ -1900,7 +1930,7 @@ mod tests {
                 values: vec![filled_context_per_request(), prompt_cache_value(4096)],
             }
         );
-        assert_eq!(values.resolved_sizing(), snapshot.sizing);
+        assert_eq!(Some(values.resolved_sizing()), snapshot.sizing);
     }
 
     #[test]
@@ -1974,6 +2004,7 @@ mod tests {
                 claim_while_running: false,
                 engine_margin_bytes: None,
                 whole_pool_claim: false,
+                status: crate::test_support::fitted_carried_over(),
             })
         );
         assert_eq!(
@@ -2098,7 +2129,7 @@ mod tests {
 
         assert_eq!(
             sizing,
-            Some(ResolvedSizing {
+            ResolvedSizing {
                 accelerator_memory_bytes: Some(101),
                 derived_engine_parameter_ids: vec![
                     "context-per-request".to_owned(),
@@ -2108,7 +2139,8 @@ mod tests {
                 claim_while_running: false,
                 engine_margin_bytes: None,
                 whole_pool_claim: false,
-            })
+                status: crate::test_support::fitted_carried_over(),
+            }
         );
     }
 
@@ -2123,7 +2155,7 @@ mod tests {
 
         assert_eq!(
             sizing,
-            Some(ResolvedSizing {
+            ResolvedSizing {
                 accelerator_memory_bytes: Some(101),
                 derived_engine_parameter_ids: vec![
                     "context-per-request".to_owned(),
@@ -2133,7 +2165,8 @@ mod tests {
                 claim_while_running: false,
                 engine_margin_bytes: None,
                 whole_pool_claim: false,
-            })
+                status: crate::test_support::fitted_carried_over(),
+            }
         );
     }
 
@@ -2148,7 +2181,7 @@ mod tests {
 
         assert_eq!(
             sizing,
-            Some(ResolvedSizing {
+            ResolvedSizing {
                 accelerator_memory_bytes: None,
                 derived_engine_parameter_ids: vec![
                     "context-per-request".to_owned(),
@@ -2158,7 +2191,8 @@ mod tests {
                 claim_while_running: false,
                 engine_margin_bytes: None,
                 whole_pool_claim: false,
-            })
+                status: crate::test_support::fitted_carried_over(),
+            }
         );
     }
 
@@ -2210,6 +2244,7 @@ mod tests {
                 claim_while_running: false,
                 engine_margin_bytes: None,
                 whole_pool_claim: false,
+                status: crate::test_support::fitted_carried_over(),
             })
         );
     }
@@ -2633,15 +2668,13 @@ mod tests {
                     .expect("filled values");
             (
                 values.derived_engine_parameter_values.clone(),
-                values
-                    .resolved_sizing()
-                    .map(|sizing| sizing.derived_engine_parameter_ids),
+                values.resolved_sizing().derived_engine_parameter_ids,
             )
         };
         let filled = |context_per_request: u64| {
             (
                 unsigned_values(&[(CONTEXT_PER_REQUEST_PARAMETER_ID, context_per_request)]),
-                Some(vec![CONTEXT_PER_REQUEST_PARAMETER_ID.to_owned()]),
+                vec![CONTEXT_PER_REQUEST_PARAMETER_ID.to_owned()],
             )
         };
 
@@ -3479,14 +3512,15 @@ mod tests {
             assert_eq!(resolved.memory.mode, MemoryMode::FullGpu, "{memory:?}");
             assert_eq!(
                 resolved.resolved_sizing(),
-                Some(ResolvedSizing {
+                ResolvedSizing {
                     accelerator_memory_bytes: Some(accelerator_bytes),
                     derived_engine_parameter_ids: Vec::new(),
                     host_memory_bytes: host_bytes,
                     claim_while_running: true,
                     engine_margin_bytes: margin_bytes,
                     whole_pool_claim: true,
-                }),
+                    status: crate::test_support::not_sized(),
+                },
                 "{memory:?}"
             );
         }
@@ -3599,12 +3633,7 @@ mod tests {
             resolved.engine_parameter_values,
             unsigned_values(&[(PARALLEL_REQUESTS_PARAMETER_ID, 4)])
         );
-        assert_eq!(
-            resolved
-                .resolved_sizing()
-                .map(|sizing| sizing.host_memory_bytes),
-            Some(None)
-        );
+        assert_eq!(resolved.resolved_sizing().host_memory_bytes, None);
     }
 
     #[test]
@@ -3625,7 +3654,7 @@ mod tests {
         );
         assert_eq!(
             resolved.resolved_sizing(),
-            Some(ResolvedSizing {
+            ResolvedSizing {
                 accelerator_memory_bytes: Some(32 * GIB - 32 * GIB / 100),
                 derived_engine_parameter_ids: vec![
                     CONTEXT_PER_REQUEST_PARAMETER_ID.to_owned(),
@@ -3635,7 +3664,8 @@ mod tests {
                 claim_while_running: false,
                 engine_margin_bytes: None,
                 whole_pool_claim: true,
-            })
+                status: crate::test_support::not_sized(),
+            }
         );
 
         // Without a reading of the pool, by context runs with no accelerator estimate.
@@ -3644,10 +3674,11 @@ mod tests {
             available: None,
         });
         assert_eq!(
-            unknown
-                .resolved_sizing()
-                .map(|sizing| (sizing.accelerator_memory_bytes, sizing.whole_pool_claim)),
-            Some((None, false))
+            {
+                let sizing = unknown.resolved_sizing();
+                (sizing.accelerator_memory_bytes, sizing.whole_pool_claim)
+            },
+            (None, false)
         );
     }
 
@@ -3889,7 +3920,7 @@ mod tests {
         .expect("estimates catalog")
     }
 
-    fn resolved_sizing_for(estimates: &str) -> Option<ResolvedSizing> {
+    fn resolved_sizing_for(estimates: &str) -> ResolvedSizing {
         resolve_local_values(
             &estimates_catalog(estimates),
             &derived_model_id(),

@@ -1877,6 +1877,7 @@ fn full_gpu(
         .started_context = Some(StartedContext {
         total_context_tokens: started_total,
         context_tokens_per_request: started_total,
+        overcommit: None,
     });
     record
 }

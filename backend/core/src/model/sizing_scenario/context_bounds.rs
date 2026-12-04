@@ -1,23 +1,28 @@
-//! Answers how far each context field of a resolved configuration can go and why, the derived
+//! Answers how far each context field of a configuration can go and why, the derived
 //! total of its values, and whether those values are overcommitted.
 //!
 //! Each upper bound is the smallest of the limits that apply to the field: the model's maximum
 //! context, the engine's maximum, what the engine can use, and the largest fit on the target. The
 //! engine's part comes from its release's context behavior, so these answers hold no engine rule;
-//! they are advice and never block a launch.
+//! they are advice and never block a launch. Where the engine sizes itself, it decides the total
+//! context, so the total has no bound.
 
-use dotcore_catalog::{
-    context_behavior::FullPool,
-    shared_parameters::{CONTEXT_PER_REQUEST_PARAMETER_ID, TOTAL_CONTEXT_PARAMETER_ID},
+use dotcore_catalog::shared_parameters::{
+    CONTEXT_PER_REQUEST_PARAMETER_ID, TOTAL_CONTEXT_PARAMETER_ID,
 };
-use dotcore_proto::dotcore::model::v1::{
-    ContextBound, ContextBoundReason, ContextOvercommit, ContextOvercommitConsequence,
+use dotcore_proto::dotcore::{
+    catalog::v1::{EngineParameterSchema, ParameterValues},
+    model::v1::{ContextBound, ContextBoundReason, ContextOvercommit},
 };
 
 use super::LargestContexts;
-use crate::model::{engine::unsigned_parameter_range, resolution::ResolvedLocalModelValues};
+use crate::model::{
+    engine::{EngineContext, started_context::overcommit_message, unsigned_parameter_range},
+    memory_mode::MemoryMode,
+    resolution::ResolvedLocalModelValues,
+};
 
-/// The context answers for one resolved configuration.
+/// The context answers for one configuration.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ContextAnswers {
     /// Upper bound of the total context; none when nothing bounds it.
@@ -34,21 +39,42 @@ pub(crate) struct ContextAnswers {
 }
 
 /// Answers the context bounds, the derived total and the overcommit of `resolved`, with the
-/// largest fits found on a target, if any.
+/// largest fits found on a target, if any. In full GPU the total context has no bound, since the
+/// engine decides it.
 pub(crate) fn context_answers(
     resolved: &ResolvedLocalModelValues,
     largest: &LargestContexts,
 ) -> ContextAnswers {
-    let context = &resolved.selection.context;
+    values_context_answers(
+        &resolved.selection.context,
+        &resolved.engine_parameter_schema,
+        &resolved.engine_parameter_values,
+        resolved.memory.mode,
+        largest,
+    )
+}
+
+/// Answers the context bounds, the derived total and the overcommit of complete engine parameter
+/// `values` on a configuration's engine `context`, in a memory mode, with the largest fits found on
+/// a target, if any.
+pub(super) fn values_context_answers(
+    context: &EngineContext,
+    schema: &EngineParameterSchema,
+    engine_parameter_values: &ParameterValues,
+    mode: MemoryMode,
+    largest: &LargestContexts,
+) -> ContextAnswers {
     let behavior = context.behavior();
-    let schema = &resolved.engine_parameter_schema;
-    let values = context.values(&resolved.engine_parameter_values);
+    let values = context.values(engine_parameter_values);
     let maximum = context.maximum_context_tokens();
     let engine_maximum = |parameter_id| {
         unsigned_parameter_range(schema, parameter_id).and_then(|range| range.maximum)
     };
 
+    // In full GPU the engine decides the total context, which can't be set. Only an engine that
+    // splits its total into request shares resolves one, by arithmetic, so only it derives one.
     let total_context_bound = unsigned_parameter_range(schema, TOTAL_CONTEXT_PARAMETER_ID)
+        .filter(|_| mode != MemoryMode::FullGpu)
         .and_then(|_| {
             smallest([
                 (
@@ -91,21 +117,10 @@ pub(crate) fn context_answers(
             .overcommit(
                 &values,
                 maximum,
-                behavior.host_cache_active(&resolved.engine_parameter_values),
+                behavior.host_cache_active(engine_parameter_values),
             )
             .map(overcommit_message),
     }
-}
-
-/// The transport answer of an overcommitted start or configuration: what the engine then does.
-pub(crate) fn overcommit_message(full_pool: FullPool) -> ContextOvercommit {
-    let mut overcommit = ContextOvercommit::default();
-    overcommit.set_consequence(match full_pool {
-        FullPool::ActiveRequestsFail => ContextOvercommitConsequence::ActiveRequestsFail,
-        FullPool::RequestsRecompute => ContextOvercommitConsequence::RequestsRecomputed,
-        FullPool::RequestsSwapToHost => ContextOvercommitConsequence::RequestsSwapToHost,
-    });
-    overcommit
 }
 
 /// The smallest of the limits that apply, with its reason; on a tie, the lowest-numbered reason.

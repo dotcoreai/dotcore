@@ -11,6 +11,7 @@ import {
   TOTAL_CONTEXT_PARAMETER_ID,
 } from "@/features/models/runtime/engine-parameter-values";
 import type { ChangedEngineParameter } from "@/features/models/runtime/local-deployment-configuration";
+import { type MemoryModeKind, memoryModeLabels } from "@/features/models/runtime/memory-mode";
 import type { ParameterDefinition } from "@/gen/dotcore/catalog/v1/parameter_pb";
 import type { ConfiguredExecutionTarget } from "@/gen/dotcore/site/v1/service_pb";
 import type { FieldMessage } from "@/lib/field-message";
@@ -18,7 +19,7 @@ import { formatCompactCount } from "@/lib/format";
 
 /**
  * The deploy dialog's Review & deploy step: the deployment name and route, and a summary of the
- * machine, profile, weights, context, the basic capabilities, each changed parameter, the other
+ * machine, profile, weights, memory mode, context, the basic capabilities, each changed parameter, the other
  * customized advanced settings and every warning that stands for the launch.
  */
 export function ModelDeploySummaryStep({
@@ -30,6 +31,7 @@ export function ModelDeploySummaryStep({
   filledContextPerRequest,
   inputs,
   launchValuesLoadingVisible,
+  memoryMode,
   name,
   nameError,
   nameRef,
@@ -55,6 +57,7 @@ export function ModelDeploySummaryStep({
       <Detail label="Machine" value={target ? executionTargetName(target) : "None"} />
       <Detail label="Profile" value={profileName} />
       {weights ? <Detail label="Weights" value={weights} /> : null}
+      {memoryMode ? <Detail label="Memory mode" value={memoryModeLabels[memoryMode]} /> : null}
       <Detail
         label="Context"
         value={
@@ -109,6 +112,8 @@ export interface ModelDeploySummaryStepProps {
   /** The launch's engine parameter inputs. */
   inputs: ReadonlyMap<string, string>;
   launchValuesLoadingVisible: boolean;
+  /** The launch's memory mode; undefined while the server picks it. */
+  memoryMode?: MemoryModeKind;
   name: string;
   nameError?: FieldMessage;
   nameRef: RefObject<HTMLInputElement | null>;

@@ -119,8 +119,10 @@ keeps the result as the deployment's snapshot.
     and the engine gets exact context settings. Sizing, when declared, supplies the estimate.
   - **Full GPU**: you set parallel requests, and optionally context per request. The engine sizes
     itself against the memory it is given, and the total context is its answer.
-- A request that names no mode gets by context where the binding is sized or the request sets a
-  total context, and full GPU otherwise. The mode is always kept in the snapshot.
+- A request that names no mode and sets a total context asks for by context, since only by context
+  takes a total; where by context isn't offered it is rejected with that reason. One that sets no
+  total gets a mode the target offers: by context where the binding is sized, else full GPU, else
+  by context. The mode is always kept in the snapshot.
 - Full GPU never keeps a total context, applies no default to an empty context per request, runs no
   sizing derivation, and rejects a value for a parameter the engine sizes itself. An empty context
   per request stays empty: the engine decides.
@@ -140,6 +142,12 @@ keeps the result as the deployment's snapshot.
   behavior derives from a context per request that is set. That is arithmetic, not a memory input.
 - Mode rejections are resolution errors that name the parameter or the reason. They are not launch
   rejections, which check engine parameter values against a limit.
+- Resource estimates on a target answer which modes the configuration offers there, why each other
+  mode isn't offered, and the one a request naming none gets, so clients offer modes from that
+  answer and hold no mode rule. Full GPU is offered where the target's memory reading gives a
+  whole-pool claim, which the answer carries with the parameters full GPU leaves to the engine. By
+  context is offered where the binding is sized, or where the engine launches by context without
+  sizing.
 
 ### Admitting a deployment
 
@@ -192,8 +200,9 @@ sequenceDiagram
     deployment's.
   - A read an engine needs for correctness keeps the deployment loading and is read again. Any other
     failed read is logged, and the deployment serves without a started context.
-  - The deployment read shows the started context. By context, it also advises when the engine holds
-    less than the resolved total. The advice never fails a deployment.
+  - The deployment read shows the started context and whether it is overcommitted, with its
+    consequence, from the release's context behavior. By context, it also advises when the engine
+    holds less than the resolved total. Neither fails a deployment.
   - A restart reads again: the started context isn't pinned.
 - Any other readiness error is retried while the deployment keeps starting.
 - A failed deployment stays failed, with its diagnostics, until you act, also when the model
@@ -240,16 +249,28 @@ flowchart LR
   context) and report estimates per configuration and hardware class and the capacity component's
   two fits per target: on free memory and on total memory. Declared memory minimums always compare
   with the total.
+- For each profile, before any target, it reports the scenario's derived total and the total
+  context's bound from the model and engine alone, so a client sizing one scenario across profiles
+  holds no context rule.
 - For each running target, it reports the capacity component's largest fitting total context, the
   context per request every one of the scenario's parallel requests can use at once, and the
   starting context values with whether they're overcommitted. Narrowing by scenario uses the fit.
+- A profile not sized on a target still runs there. With no estimate, its two fits compare its
+  declared memory minimum with the total and free memory, or are unknown without one, and it gets no
+  largest fits or starting context values.
+- Estimates and the compatibility read carry each hardware class's sizing status
+  ([catalog](catalog.md#sizing)), on the engine release the configuration runs. Not-sized classes
+  are listed, without estimates.
 - Resource estimates for a launch configuration carry the capacity component's placement preview for
   the selected target, the largest fit of each engine memory parameter there, and each context
   field's bound with its reason, the derived total and whether the values are overcommitted
-  ([machines](machines.md#capacity-component)). These fits use the configuration's values as
-  given, so they follow the values an operator picks; the per-target read above stays on the
-  profile's defaults, to compare profiles and to start the context values. With custom arguments,
-  the preview carries no demand and the estimate no fits.
+  ([machines](machines.md#capacity-component)). In full GPU the engine decides the total context,
+  so it has no bound, and only an engine that splits it into request shares derives one. The
+  whole-pool claim doesn't follow the context values, so full GPU and a not-sized configuration
+  get no largest context fits. These fits use the configuration's values as given, so they follow
+  the values an operator picks; the per-target read above stays on the profile's defaults, to
+  compare profiles and to start the context values. With custom arguments, the preview carries no
+  demand and the estimate no fits.
 - Recommendations rank the catalog's lists with the same resolution and the capacity component's
   verdicts ([recommendations](recommendations.md#ranking-models-for-a-site)).
 
@@ -274,7 +295,7 @@ never redefine it.
 - The resolved memory mode.
 - The engine-neutral sizing result: the estimates when sizing is declared, and whether the
   accelerator claim is the whole pool and stays claimed while running. Which engine parameter values
-  were derived rather than supplied.
+  were derived rather than supplied. The sizing status at creation.
 - The engine parameter values and the selected profile's engine parameter defaults and visibility
   overrides, so clients read every value and its origin from the deployment alone.
 - The definitions of the configuration's engine parameters, from the release's schema: possibly a

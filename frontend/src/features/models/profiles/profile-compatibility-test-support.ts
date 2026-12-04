@@ -2,6 +2,7 @@ import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { vi } from "vitest";
 
 import { MemoryFit } from "@/gen/dotcore/deployment/v1/memory_fit_pb";
+import { type SizingStatusSchema } from "@/gen/dotcore/model/v1/deployment_pb";
 import {
   type ListModelProfileCompatibilityResponse,
   ListModelProfileCompatibilityResponseSchema,
@@ -133,6 +134,8 @@ export interface ClassEstimateInit {
   acceleratorMemoryBytes?: bigint;
   hardwareClassId: string;
   hostMemoryBytes?: bigint;
+  /** How well the catalog sizes the profile on the class; absent when the read gives no status. */
+  sizingStatus?: MessageInitShape<typeof SizingStatusSchema>;
 }
 
 /** The target-independent sizing of one profile, with the given estimates per hardware class. */
@@ -143,7 +146,7 @@ export function profileSizing(
 ): MessageInitShape<typeof ModelProfileSizingSchema> {
   return {
     hardwareClassEstimates: classes.map(
-      ({ acceleratorMemoryBytes, hardwareClassId, hostMemoryBytes }) => ({
+      ({ acceleratorMemoryBytes, hardwareClassId, hostMemoryBytes, sizingStatus }) => ({
         estimates: [
           ...(acceleratorMemoryBytes === undefined
             ? []
@@ -153,6 +156,7 @@ export function profileSizing(
             : [{ resource: "hostMemory", unit: "bytes", value: hostMemoryBytes }]),
         ],
         hardwareClassId,
+        sizingStatus,
       }),
     ),
     modelId,

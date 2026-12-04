@@ -18,8 +18,9 @@ use dotcore_proto::dotcore::{
         model_option_parameter_value,
     },
     model::v1::{
-        DirectRouteExposure, HiddenDeploymentExposure, LocalModelDeploymentConfiguration,
-        ModelDeploymentExposure, model_deployment_exposure,
+        DeploymentMemoryMode, DirectRouteExposure, FullGpuMemoryMode, HiddenDeploymentExposure,
+        LocalModelDeploymentConfiguration, ModelDeploymentExposure, deployment_memory_mode,
+        model_deployment_exposure,
     },
 };
 
@@ -55,6 +56,9 @@ pub(super) struct ModelPayload {
 
     /// Engine arguments appended to the launch as is.
     pub(super) custom_arguments: Vec<String>,
+
+    /// Asks for full GPU; otherwise no mode is named and the server picks.
+    pub(super) full_gpu: bool,
 }
 
 impl ModelPayload {
@@ -103,7 +107,9 @@ impl ModelPayload {
             engine_parameter_values: (!values.is_empty()).then_some(ParameterValues { values }),
             custom_argument_tokens: self.custom_arguments.clone(),
             option_overrides,
-            memory_mode: None,
+            memory_mode: self.full_gpu.then_some(DeploymentMemoryMode {
+                mode: Some(deployment_memory_mode::Mode::FullGpu(FullGpuMemoryMode {})),
+            }),
         })
     }
 

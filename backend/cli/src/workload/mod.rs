@@ -1133,6 +1133,7 @@ mod tests {
             started: Some(StartedContext {
                 total_context_tokens: Some(90_112),
                 context_tokens_per_request: None,
+                overcommit: None,
             }),
             failure: Some("started below the deployment".to_owned()),
         };

@@ -23,19 +23,21 @@ use dotcore_proto::{
         deployment::v1::{ExactPlacement, MemoryFit},
         inference::v1::{FallbackGroup, InferenceRoute, InferenceRouteView},
         model::v1::{
-            ContextBound, ContextBoundReason, ContextOvercommit, ContextOvercommitConsequence,
-            CreateLocalModelDeploymentRequest, CreateModelDeploymentRequest, DirectRouteExposure,
-            EstimateLocalModelResourcesResponse, HardwareClassResourceEstimate,
-            HiddenDeploymentExposure, LaunchRejection, LaunchRejectionReason,
-            ListModelProfileCompatibilityRequest, ListModelProfileCompatibilityResponse,
-            LocalModelDeploymentConfiguration, ModelCompatibilityStatus, ModelDeployment,
+            ByContextMemoryMode, ByContextMemoryModeOffer, ContextBound, ContextBoundReason,
+            ContextOvercommit, ContextOvercommitConsequence, CreateLocalModelDeploymentRequest,
+            CreateModelDeploymentRequest, DeploymentMemoryMode, DirectRouteExposure,
+            EstimateLocalModelResourcesResponse, FullGpuMemoryMode, FullGpuMemoryModeOffer,
+            HardwareClassResourceEstimate, HiddenDeploymentExposure, LaunchRejection,
+            LaunchRejectionReason, ListModelProfileCompatibilityRequest,
+            ListModelProfileCompatibilityResponse, LocalModelDeploymentConfiguration,
+            MemoryModeUnavailableReason, MemoryModes, ModelCompatibilityStatus, ModelDeployment,
             ModelDeploymentDesiredState, ModelDeploymentExposure, ModelDeploymentFailure,
             ModelDeploymentProgress, ModelDeploymentProgressUnit, ModelDeploymentState,
             ModelDeploymentStatus, ModelDeploymentStep, ModelDeploymentSteps,
             ModelProfileCompatibility, PreviewLocalModelDeploymentRequest,
             PreviewLocalModelDeploymentResponse, ResolvedLocalModelDeploymentSnapshot,
             ResolvedModelOption, StartingTotalContextSource, TargetCompatibility,
-            create_model_deployment_request, model_deployment_exposure,
+            create_model_deployment_request, deployment_memory_mode, model_deployment_exposure,
         },
     },
     google::protobuf::Timestamp,
@@ -389,16 +391,21 @@ fn deploy_with_yes_and_wait_starts_the_model_on_a_simulated_site() {
         text(&shown.stdout),
         format!(
             "Model deployment fixture model
-  name       fixture model
-  id         {id}
-  state      Ready
-  desired    Present
-  node       {node}
-  target     {target}
-  target id  {target}
-  model      fixture model
-  profile    fixture-profile
-  engine     fixture-engine
+  name                 fixture model
+  id                   {id}
+  state                Ready
+  desired              Present
+  node                 {node}
+  target               {target}
+  target id            {target}
+  model                fixture model
+  profile              fixture-profile
+  engine               fixture-engine
+  memory mode          full GPU
+  memory claim         31.0 GiB
+  total context        507904
+  context per request  262144
+  overcommitted        once the total context is full, active requests fail
 
 Parameters
   Context per request  8192 tokens
@@ -793,6 +800,147 @@ fn a_dry_run_reports_an_exceeding_fit_without_creating_and_exits_zero() {
          option.kv-cache-precision.precision  f16      one of f16 | q8_0\n"
     );
     assert_eq!(manager.state().catalog.create_requests, []);
+}
+
+#[test]
+fn a_dry_run_asks_for_full_gpu_with_the_flag_and_words_the_mode_from_the_estimate() {
+    let manager = FakeManager::start(modes_site(by_context_default()));
+
+    let output = run(&manager, &["deploy", "qwen", "--dry-run", "--full-gpu"]);
+
+    assert_eq!(text(&output.stderr), "");
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        stdout.lines().take(3).collect::<Vec<_>>(),
+        [
+            "✔ Qwen 3.8 27B (balanced) on gb10-host Simulated models fits now",
+            "Memory mode: full GPU, claims 12.5 GiB",
+            "  Total context up to  196608, the largest that fits",
+        ]
+    );
+    assert_eq!(
+        manager.state().catalog.estimate_requests[0]
+            .configuration
+            .as_ref()
+            .and_then(|configuration| configuration.memory_mode),
+        Some(DeploymentMemoryMode {
+            mode: Some(deployment_memory_mode::Mode::FullGpu(FullGpuMemoryMode {})),
+        })
+    );
+}
+
+#[test]
+fn without_a_mode_flag_the_server_default_stands_and_no_mode_is_sent() {
+    for (default, line) in [
+        (by_context_default(), "Memory mode: by context"),
+        (
+            DeploymentMemoryMode {
+                mode: Some(deployment_memory_mode::Mode::FullGpu(FullGpuMemoryMode {})),
+            },
+            "Memory mode: full GPU, claims 12.5 GiB",
+        ),
+    ] {
+        let manager = FakeManager::start(modes_site(default));
+
+        let output = run(&manager, &["deploy", "qwen", "--dry-run"]);
+
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(text(&output.stdout).lines().nth(1), Some(line));
+        assert_eq!(
+            manager.state().catalog.estimate_requests[0]
+                .configuration
+                .as_ref()
+                .and_then(|configuration| configuration.memory_mode),
+            None
+        );
+    }
+}
+
+#[test]
+fn a_full_gpu_only_profile_hides_the_parameters_its_offer_leaves_to_the_engine_and_deploys_in_full_gpu()
+ {
+    let mut state = deploy_site();
+    state.catalog.estimate.memory_modes = Some(MemoryModes {
+        default_mode: Some(DeploymentMemoryMode {
+            mode: Some(deployment_memory_mode::Mode::FullGpu(FullGpuMemoryMode {})),
+        }),
+        by_context: None,
+        by_context_unavailable_reason: MemoryModeUnavailableReason::NeedsSizing.into(),
+        full_gpu: Some(FullGpuMemoryModeOffer {
+            whole_pool_claim_bytes: 25 << 29,
+            engine_decided_parameter_ids: vec![
+                "total-context".to_owned(),
+                "parallel-requests".to_owned(),
+            ],
+        }),
+        full_gpu_unavailable_reason: MemoryModeUnavailableReason::Unspecified.into(),
+    });
+    state.catalog.estimate.total_context_bound = None;
+    let manager = FakeManager::start(state);
+
+    let dry_run = run(
+        &manager,
+        &["deploy", "qwen", "--dry-run", "--profile", "balanced"],
+    );
+    let deployed = run(
+        &manager,
+        &["deploy", "qwen", "--yes", "--profile", "balanced"],
+    );
+
+    assert_eq!(text(&dry_run.stderr), "");
+    assert_eq!(dry_run.status.code(), Some(0));
+    assert_eq!(
+        text(&dry_run.stdout),
+        "✔ Qwen 3.8 27B (balanced) on gb10-host Simulated models fits now\n\
+         Memory mode: full GPU, claims 12.5 GiB\n\
+         \n\
+         Parameters, set with --set <parameter>=<value>\n  \
+         Parameter                            Value   Accepts\n  \
+         context-per-request                  32768   4096-262144 tokens\n  \
+         flash-attention                      true    true or false, advanced\n  \
+         api-key                              secret  secret, generated when left out, advanced\n  \
+         option.kv-cache-precision.precision  f16     one of f16 | q8_0\n"
+    );
+    assert_eq!(deployed.status.code(), Some(0));
+    // No value or mode is sent, so the server's full GPU pick stands.
+    let state = manager.state();
+    assert_eq!(
+        state.catalog.estimate_requests[0].configuration,
+        Some(LocalModelDeploymentConfiguration::default())
+    );
+    assert_eq!(
+        state.catalog.create_requests,
+        [create_request(
+            LocalModelDeploymentConfiguration::default(),
+            Some("qwen3-8-27b"),
+            "Qwen 3.8 27B",
+        )]
+    );
+}
+
+#[test]
+fn deploying_with_the_full_gpu_flag_sends_the_mode() {
+    let manager = FakeManager::start(modes_site(by_context_default()));
+
+    let output = run(&manager, &["deploy", "qwen", "--full-gpu", "--yes"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let state = manager.state();
+    assert_eq!(state.catalog.create_requests.len(), 1);
+    let Some(create_model_deployment_request::Source::Local(local)) =
+        state.catalog.create_requests[0].source.clone()
+    else {
+        panic!("a local create request");
+    };
+    assert_eq!(
+        local
+            .configuration
+            .and_then(|configuration| configuration.memory_mode),
+        Some(DeploymentMemoryMode {
+            mode: Some(deployment_memory_mode::Mode::FullGpu(FullGpuMemoryMode {})),
+        })
+    );
 }
 
 #[test]
@@ -1333,9 +1481,33 @@ fn create_request(
     }
 }
 
+/// By context as the memory mode.
+fn by_context_default() -> DeploymentMemoryMode {
+    DeploymentMemoryMode {
+        mode: Some(deployment_memory_mode::Mode::ByContext(
+            ByContextMemoryMode {},
+        )),
+    }
+}
+
+/// The deploy site whose estimate offers both memory modes, with `default` as the server's pick.
+fn modes_site(default: DeploymentMemoryMode) -> FakeState {
+    let mut state = deploy_site();
+    state.catalog.estimate.memory_modes = Some(MemoryModes {
+        default_mode: Some(default),
+        by_context: Some(ByContextMemoryModeOffer {}),
+        full_gpu: Some(FullGpuMemoryModeOffer {
+            whole_pool_claim_bytes: 25 << 29,
+            engine_decided_parameter_ids: vec!["total-context".to_owned()],
+        }),
+        ..MemoryModes::default()
+    });
+    state
+}
+
 /// The catalog site whose balanced profile previews with context, sizing, advanced and secret
 /// parameters and a KV cache precision option, starting from 32768 tokens per request and a
-/// total context that follows, with the given largest fits.
+/// total context that follows.
 fn deploy_site() -> FakeState {
     let mut state = catalog_site();
     let model = &mut state.catalog.models[0];

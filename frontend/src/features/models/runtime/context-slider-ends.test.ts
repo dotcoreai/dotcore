@@ -1,9 +1,8 @@
-import { clone, create } from "@bufbuild/protobuf";
+import { clone } from "@bufbuild/protobuf";
 import { describe, expect, it } from "vitest";
 
 import { EngineReleaseSchema } from "@/gen/dotcore/catalog/v1/engine_release_pb";
 import { ModelSchema } from "@/gen/dotcore/catalog/v1/model_pb";
-import { ParameterValuesSchema } from "@/gen/dotcore/catalog/v1/parameter_pb";
 import { singleReleaseLines } from "@/test/engine-catalog";
 
 import {
@@ -15,20 +14,30 @@ import {
   ninferRelease,
   runtimeSchemaModel,
   runtimeSchemaReleases,
-  unsignedValue,
 } from "./runtime-schema-test-support";
 
 describe("profileContextSliderEnds", () => {
-  it("ends context per request at the model maximum below the engine's, and the total per request", () => {
-    // llama.cpp accepts up to 2147483647 tokens; the model stops at 262144, 4 requests at a time.
+  it("ends context per request at the model maximum below the engine's, and the total there without answers", () => {
+    // llama.cpp accepts up to 2147483647 tokens; the model stops at 262144.
     expect(ends(runtimeSchemaModel, "q4-xl")).toEqual({
+      minimum: 512,
+      perRequest: 262144,
+      total: 262144,
+    });
+  });
+
+  it("ends the total context at the answered bound, else at the answered derived total above the context per request", () => {
+    expect(ends(runtimeSchemaModel, "q4-xl", { derivedTotal: 131072, totalBound: 131072 })).toEqual(
+      { minimum: 512, perRequest: 262144, total: 131072 },
+    );
+    expect(ends(runtimeSchemaModel, "q4-xl", { derivedTotal: 1048576 })).toEqual({
       minimum: 512,
       perRequest: 262144,
       total: 1048576,
     });
   });
 
-  it("ends context per request at the engine maximum below the model's, within the total maximum", () => {
+  it("ends context per request at the engine maximum below the model's", () => {
     const model = clone(ModelSchema, runtimeSchemaModel);
     model.maximumContextTokens = 4_294_967_295;
 
@@ -43,25 +52,19 @@ describe("profileContextSliderEnds", () => {
     const model = clone(ModelSchema, runtimeSchemaModel);
     model.maximumContextTokens = 4_294_967_295;
 
-    // vLLM declares no maximum on either context, so only the model and parallel requests bound them.
+    // vLLM declares no maximum on either context, so only the model bounds them.
     expect(ends(model, "nvfp4-text")).toEqual({
       minimum: 512,
       perRequest: 4_294_967_295,
-      total: 17_179_869_180,
+      total: 4_294_967_295,
     });
   });
 });
 
 describe("widestContextSliderEnds", () => {
   it("covers every profile: the lowest minimum and the largest ends", () => {
-    const model = clone(ModelSchema, runtimeSchemaModel);
-    // ninfer runs 8 requests at once from a 1024-token minimum; llama.cpp and vLLM run 4 from 512.
-    model.profiles.find(
-      (profile) => profile.profileId === "ninfer-nvfp4",
-    )!.engineParameterDefaults = create(ParameterValuesSchema, {
-      values: [unsignedValue("parallel-requests", 8n)],
-    });
     const ninfer = clone(EngineReleaseSchema, ninferRelease);
+    // ninfer starts at a 1024-token minimum; llama.cpp and vLLM at 512.
     for (const parameter of ninfer.parameterSchema!.parameters)
       if (
         parameter.parameterType.case === "unsignedInteger" &&
@@ -71,11 +74,19 @@ describe("widestContextSliderEnds", () => {
     const releases = runtimeSchemaReleases.map((release) =>
       release.engineReleaseId === ninfer.engineReleaseId ? ninfer : release,
     );
+    const answers = (profileId: string) =>
+      profileId === "ninfer-nvfp4" ? { derivedTotal: 2_097_152, totalBound: 2_097_152 } : {};
 
     expect(
       widestContextSliderEnds(
-        model.profiles.flatMap(
-          (profile) => profileContextSliderEnds(model, profile, singleReleaseLines(releases)) ?? [],
+        runtimeSchemaModel.profiles.flatMap(
+          (profile) =>
+            profileContextSliderEnds(
+              runtimeSchemaModel,
+              profile,
+              singleReleaseLines(releases),
+              answers(profile.profileId),
+            ) ?? [],
         ),
       ),
     ).toEqual({ minimum: 512, perRequest: 262144, total: 2_097_152 });
@@ -94,7 +105,16 @@ describe("requestCount", () => {
   });
 });
 
-function ends(model: typeof runtimeSchemaModel, profileId: string) {
+function ends(
+  model: typeof runtimeSchemaModel,
+  profileId: string,
+  answers?: { derivedTotal?: number; totalBound?: number },
+) {
   const profile = model.profiles.find((candidate) => candidate.profileId === profileId)!;
-  return profileContextSliderEnds(model, profile, singleReleaseLines(runtimeSchemaReleases));
+  return profileContextSliderEnds(
+    model,
+    profile,
+    singleReleaseLines(runtimeSchemaReleases),
+    answers,
+  );
 }

@@ -157,6 +157,7 @@ impl ModelDeclarationRepository {
                 context_per_request_bound: answers.context_per_request_bound,
                 derived_total_context_tokens: answers.derived_total_context_tokens,
                 overcommit: answers.overcommit,
+                memory_modes: None,
             });
         };
 
@@ -776,22 +777,28 @@ pub(crate) fn estimate_on_execution_target(
         estimates_apply,
         observed_at,
     );
+    let memory_modes = crate::model::memory_mode::memory_modes(completed, &resolved);
     let (memory_parameter_fits, largest) = if estimates_apply {
         let fits = crate::model::memory_parameter_fit::memory_parameter_fits(
             catalog, profile_id, supplied, completed, &resolved, &selected,
         );
-        let largest = crate::model::sizing_scenario::configuration_largest_contexts(
-            catalog,
-            catalog_model_id,
-            profile_id,
-            completed,
-            &selected,
-            resolved
-                .selection
-                .hardware_support
-                .hardware_requirements
-                .as_ref(),
-        );
+        // The whole-pool claim doesn't follow the context values, so no context fits in it.
+        let largest = if resolved.estimates_from_sizing() {
+            crate::model::sizing_scenario::configuration_largest_contexts(
+                catalog,
+                catalog_model_id,
+                profile_id,
+                completed,
+                &selected,
+                resolved
+                    .selection
+                    .hardware_support
+                    .hardware_requirements
+                    .as_ref(),
+            )
+        } else {
+            Default::default()
+        };
         (fits, largest)
     } else {
         (Vec::new(), Default::default())
@@ -805,6 +812,7 @@ pub(crate) fn estimate_on_execution_target(
         context_per_request_bound: answers.context_per_request_bound,
         derived_total_context_tokens: answers.derived_total_context_tokens,
         overcommit: answers.overcommit,
+        memory_modes: Some(memory_modes),
     })
 }
 
@@ -863,7 +871,7 @@ fn recommendations_response(
                                     .starting_context_tokens_per_request,
                                 starting_overcommit: target
                                     .starting_overcommit
-                                    .map(crate::model::sizing_scenario::overcommit_message),
+                                    .map(crate::model::engine::started_context::overcommit_message),
                             })
                             .collect(),
                     })
@@ -2231,12 +2239,19 @@ mod tests {
                     model_id: "fixture-model".to_owned(),
                     profile_id: "fixture-profile".to_owned(),
                     engine_parameter_values: Some(resolved_values(profile_default_values())),
+                    derived_total_context_tokens: Some(32_768),
+                    total_context_bound: Some(dotcore_proto::dotcore::model::v1::ContextBound {
+                        tokens: 32_768,
+                        reason: dotcore_proto::dotcore::model::v1::ContextBoundReason::EngineCannotUseMore
+                            as i32,
+                    }),
                     hardware_class_estimates: vec![
                         dotcore_proto::dotcore::model::v1::HardwareClassResourceEstimate {
                             hardware_class_id: "fixture-nvidia".to_owned(),
                             estimates: Vec::new(),
                             derived_engine_parameter_values: Some(default_context_values()),
                             launch_rejection: None,
+                            sizing_status: crate::test_support::not_sized(),
                         }
                     ],
                     unsupported_reason: 0,
@@ -3587,6 +3602,291 @@ mod tests {
     }
 
     #[test]
+    fn estimates_and_profile_sizing_carry_each_class_sizing_status() {
+        use dotcore_domain::MemoryArchitecture::Dedicated;
+        use dotcore_proto::dotcore::model::v1::SizingLevel;
+
+        use crate::test_support::{not_sized, sizing_status};
+
+        // Rough on the release the configuration runs, fitted on no recorded release, validated
+        // on a retired release, and no mark.
+        let support = r#"    sizing:
+      parameters: { base: 100, rate: 3, host: 50 }
+      estimates:
+        acceleratorMemory: { unit: "bytes", equation: "${base} + ${rate} * ${total-context}" }
+        hostMemory: { unit: "bytes", equation: "${host} + ${prompt-cache-memory-mib} * MiB" }
+    hardwareSupport:
+      - hardwareClassId: "fixture-dedicated"
+        evidence: { level: ROUGH, engineReleaseId: "fixture-engine" }
+        bindingSizing: [{ bindingId: "fixture-artifact" }]
+      - hardwareClassId: "fixture-unified"
+        evidence: { level: FITTED }
+        bindingSizing: [{ bindingId: "fixture-artifact" }]
+      - hardwareClassId: "fixture-device-model"
+        evidence: { level: VALIDATED, engineReleaseId: "fixture-engine-0" }
+        bindingSizing: [{ bindingId: "fixture-artifact" }]
+      - hardwareClassId: "fixture-nvidia"
+"#;
+        let dedicated = fixture_target(Dedicated, support);
+        let classes = |estimates: Vec<HardwareClassResourceEstimate>| {
+            estimates
+                .into_iter()
+                .map(|class| {
+                    (
+                        class.hardware_class_id,
+                        class.sizing_status,
+                        class
+                            .estimates
+                            .iter()
+                            .map(|estimate| estimate.value)
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        // 100 + 3 × the profile's 32768-token derived total on the accelerator, 50 on the host.
+        let sized = vec![98_404, 50];
+        let expected = vec![
+            (
+                "fixture-dedicated".to_owned(),
+                sizing_status(SizingLevel::Rough, "fixture-engine", false),
+                sized.clone(),
+            ),
+            (
+                "fixture-unified".to_owned(),
+                sizing_status(SizingLevel::Fitted, "", true),
+                sized.clone(),
+            ),
+            (
+                "fixture-device-model".to_owned(),
+                sizing_status(SizingLevel::Validated, "fixture-engine-0", true),
+                sized,
+            ),
+            ("fixture-nvidia".to_owned(), not_sized(), Vec::new()),
+        ];
+
+        // Every class is listed, with no estimates where it isn't sized, both in the estimate
+        // without a target and in the profile sizing of the compatibility read.
+        let without_target = dedicated
+            .repository
+            .estimate_local_model_resources(
+                "fixture-model",
+                "fixture-profile",
+                &LocalModelDeploymentConfiguration::default(),
+                None,
+            )
+            .expect("estimate without a target");
+        assert_eq!(classes(without_target.hardware_class_estimates), expected);
+        let profile = dedicated
+            .compatibility_read()
+            .profiles
+            .into_iter()
+            .find(|profile| profile.profile_id == "fixture-profile")
+            .expect("fixture profile sizing");
+        assert_eq!(classes(profile.hardware_class_estimates), expected);
+    }
+
+    #[test]
+    fn estimates_offer_memory_modes_and_answer_contexts_in_full_gpu_and_without_sizing() {
+        use dotcore_domain::MemoryArchitecture::{Dedicated, Unified};
+        use dotcore_proto::dotcore::model::v1::{
+            ByContextMemoryMode, ByContextMemoryModeOffer, ContextBound, ContextBoundReason,
+            ContextOvercommitConsequence, DeploymentMemoryMode, FullGpuMemoryMode,
+            FullGpuMemoryModeOffer, MemoryModeUnavailableReason, MemoryModes,
+            deployment_memory_mode::Mode,
+        };
+
+        // 4 KiB per token: the GPU's room ends well below the engine's maximum total context.
+        let sizing = r#"      parameters: { base: 100, rate: 4096, host: 50 }
+      estimates:
+        acceleratorMemory:
+          unit: "bytes"
+          equation: "${base} + ${rate} * ${total-context} + ${prompt-cache-memory-mib} * MiB"
+        hostMemory: { unit: "bytes", equation: "${host}" }
+"#;
+        let configuration = |mode: Option<Mode>, values: &[(&str, u64)]| {
+            let mut configuration = crate::test_support::local_model_configuration();
+            configuration.engine_parameter_values = Some(unsigned_values(values));
+            configuration.memory_mode = mode.map(|mode| DeploymentMemoryMode { mode: Some(mode) });
+            configuration
+        };
+        let by_context = || Some(Mode::ByContext(ByContextMemoryMode {}));
+        let full_gpu = || Some(Mode::FullGpu(FullGpuMemoryMode {}));
+        let bound = |tokens, reason: ContextBoundReason| {
+            Some(ContextBound {
+                tokens,
+                reason: reason as i32,
+            })
+        };
+        let defaults = [
+            ("context-per-request", 8192),
+            ("parallel-requests", 4),
+            ("prompt-cache-memory-mib", 0),
+        ];
+        // Requests at the model's maximum context that derive the engine's maximum total, so only
+        // memory, where it is sized, bounds the total below it.
+        let long = [
+            ("context-per-request", 262_144),
+            ("parallel-requests", 64),
+            ("prompt-cache-memory-mib", 0),
+        ];
+        let overcommitted = [
+            ("total-context", 16_384),
+            ("context-per-request", 8192),
+            ("parallel-requests", 4),
+            ("prompt-cache-memory-mib", 0),
+        ];
+
+        // The whole-pool claim is what is free less fit's headroom: 1% of the dedicated GPU, and
+        // an eighth of the unified pool. The largest total fitting there at 4 KiB per token, in whole
+        // 1024-token steps, leaves out the base, and on unified memory the host estimate too.
+        const GIB: u64 = 1024 * 1024 * 1024;
+        for (memory_architecture, whole_pool_claim_bytes, largest_fit) in [
+            (Dedicated, 32 * GIB - 32 * GIB / 100, 8_304_640),
+            (Unified, 7 * GIB, 1_833_984),
+        ] {
+            for sized in [true, false] {
+                let label = format!("{memory_architecture:?}, sized: {sized}");
+                let target = if sized {
+                    sized_fixture_target(memory_architecture, sizing)
+                } else {
+                    unsized_fixture_target(memory_architecture)
+                };
+
+                // Both modes are offered, full GPU with the target's whole-pool claim and the
+                // total context it leaves to the engine; a request naming none gets by context
+                // where the binding is sized, full GPU otherwise.
+                let at_defaults = target.estimate(&configuration(None, &defaults));
+                let default_mode = if sized { by_context() } else { full_gpu() };
+                assert_eq!(
+                    at_defaults.memory_modes,
+                    Some(MemoryModes {
+                        default_mode: Some(DeploymentMemoryMode { mode: default_mode }),
+                        by_context: Some(ByContextMemoryModeOffer {}),
+                        by_context_unavailable_reason: MemoryModeUnavailableReason::Unspecified
+                            as i32,
+                        full_gpu: Some(FullGpuMemoryModeOffer {
+                            whole_pool_claim_bytes,
+                            engine_decided_parameter_ids: vec!["total-context".to_owned()],
+                        }),
+                        full_gpu_unavailable_reason: MemoryModeUnavailableReason::Unspecified
+                            as i32,
+                    }),
+                    "{label}"
+                );
+
+                // In full GPU the engine decides the total context: only the context per request
+                // is bounded, by the model's maximum, and nothing is derived or overcommitted.
+                // Its estimate is the whole-pool claim.
+                let in_full_gpu = target.estimate(&configuration(full_gpu(), &defaults));
+                assert_eq!(
+                    (
+                        in_full_gpu.total_context_bound,
+                        in_full_gpu.context_per_request_bound,
+                        in_full_gpu.derived_total_context_tokens,
+                        in_full_gpu.overcommit,
+                        in_full_gpu.hardware_class_estimates[0]
+                            .estimates
+                            .first()
+                            .map(|estimate| estimate.value),
+                    ),
+                    (
+                        None,
+                        bound(262_144, ContextBoundReason::ModelMaximum),
+                        None,
+                        None,
+                        Some(whole_pool_claim_bytes),
+                    ),
+                    "{label}"
+                );
+
+                // By context, only sized memory bounds the total below the engine's maximum.
+                let following = target.estimate(&configuration(by_context(), &long));
+                assert_eq!(
+                    following.total_context_bound,
+                    if sized {
+                        bound(largest_fit, ContextBoundReason::LargestFit)
+                    } else {
+                        bound(16_777_216, ContextBoundReason::EngineMaximum)
+                    },
+                    "{label}"
+                );
+
+                // By context, a total below the derived total is overcommitted, sized or not.
+                let set = target.estimate(&configuration(by_context(), &overcommitted));
+                assert_eq!(
+                    (
+                        set.derived_total_context_tokens,
+                        set.overcommit.map(|overcommit| overcommit.consequence()),
+                    ),
+                    (
+                        Some(32_768),
+                        Some(ContextOvercommitConsequence::ActiveRequestsFail)
+                    ),
+                    "{label}"
+                );
+
+                // The compatibility read answers context values only where the profile is
+                // sized; without sizing nor a device minimum, its fits are unknown.
+                let compatibility = target.compatibility();
+                assert_eq!(
+                    (
+                        compatibility.memory_fit(),
+                        compatibility.free_memory_fit(),
+                        compatibility.starting_total_context_tokens,
+                    ),
+                    if sized {
+                        (
+                            dotcore_proto::dotcore::deployment::v1::MemoryFit::Fits,
+                            dotcore_proto::dotcore::deployment::v1::MemoryFit::Fits,
+                            Some(32_768),
+                        )
+                    } else {
+                        (
+                            dotcore_proto::dotcore::deployment::v1::MemoryFit::Unknown,
+                            dotcore_proto::dotcore::deployment::v1::MemoryFit::Unknown,
+                            None,
+                        )
+                    },
+                    "{label}"
+                );
+
+                // With all its memory in use, the target has no memory to give the engine, so full
+                // GPU isn't offered, for that reason, and a request naming no mode gets by
+                // context, sized or not.
+                let full = fixture_target_with_free(
+                    memory_architecture,
+                    &if sized {
+                        sized_support(sizing)
+                    } else {
+                        UNSIZED_SUPPORT.to_owned()
+                    },
+                    false,
+                );
+                let unnamed = full.estimate(&configuration(None, &defaults));
+                assert_eq!(
+                    unnamed.memory_modes,
+                    Some(MemoryModes {
+                        default_mode: Some(DeploymentMemoryMode { mode: by_context() }),
+                        by_context: Some(ByContextMemoryModeOffer {}),
+                        by_context_unavailable_reason: MemoryModeUnavailableReason::Unspecified
+                            as i32,
+                        full_gpu: None,
+                        full_gpu_unavailable_reason: MemoryModeUnavailableReason::NoFreeMemory
+                            as i32,
+                    }),
+                    "{label}, full"
+                );
+                assert_eq!(
+                    unnamed,
+                    full.estimate(&configuration(by_context(), &defaults)),
+                    "{label}, full"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn profile_sizing_without_a_scenario_matches_the_profile_default_estimate() {
         let directory = test_directory();
         let fixture_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/simulated-site");
@@ -4134,6 +4434,17 @@ mod tests {
 
         /// The compatibility read of the fixture profile's defaults on the target.
         fn compatibility(&self) -> dotcore_proto::dotcore::model::v1::ModelProfileCompatibility {
+            self.compatibility_read()
+                .entries
+                .into_iter()
+                .find(|entry| entry.profile_id == "fixture-profile")
+                .expect("fixture profile entry")
+        }
+
+        /// The compatibility read of the fixture model's profiles on the target.
+        fn compatibility_read(
+            &self,
+        ) -> dotcore_proto::dotcore::model::v1::ListModelProfileCompatibilityResponse {
             self.repository
                 .profile_compatibility(
                     Some("fixture-model"),
@@ -4143,19 +4454,54 @@ mod tests {
                     &Default::default(),
                 )
                 .expect("compatibility on the target")
-                .entries
-                .into_iter()
-                .find(|entry| entry.profile_id == "fixture-profile")
-                .expect("fixture profile entry")
         }
     }
 
     /// An idle target running the fixture model: a 32 GiB GPU beside 16 GiB of host memory, or
-    /// 8 GiB of unified memory. The model is sized by `sizing`, the body of its sizing block, and
-    /// its profile sets a prompt cache of 0 unless sizing derives it.
+    /// 8 GiB of unified memory. The model is sized by `sizing`, the body of its sizing block, with
+    /// fitted marks on its dedicated and unified classes, and its profile sets a prompt cache of 0
+    /// unless sizing derives it.
     fn sized_fixture_target(
         memory_architecture: dotcore_domain::MemoryArchitecture,
         sizing: &str,
+    ) -> SizedFixtureTarget {
+        fixture_target(memory_architecture, &sized_support(sizing))
+    }
+
+    /// The sizing block `sizing` with fitted marks on the dedicated and unified classes.
+    fn sized_support(sizing: &str) -> String {
+        format!(
+            "    sizing:\n{sizing}    hardwareSupport:\n      - hardwareClassId: \"fixture-unified\"\n        evidence:\n          level: FITTED\n        bindingSizing: [{{ bindingId: \"fixture-artifact\" }}]\n      - hardwareClassId: \"fixture-dedicated\"\n        evidence:\n          level: FITTED\n        bindingSizing: [{{ bindingId: \"fixture-artifact\" }}]\n"
+        )
+    }
+
+    /// Like [`sized_fixture_target`], with no sizing on either class.
+    fn unsized_fixture_target(
+        memory_architecture: dotcore_domain::MemoryArchitecture,
+    ) -> SizedFixtureTarget {
+        fixture_target(memory_architecture, UNSIZED_SUPPORT)
+    }
+
+    /// Hardware support on the dedicated and unified classes, without sizing.
+    const UNSIZED_SUPPORT: &str = "    hardwareSupport:\n      - hardwareClassId: \"fixture-unified\"\n      - hardwareClassId: \"fixture-dedicated\"\n";
+
+    /// The idle target of [`sized_fixture_target`] with `sizing_and_support`, the model's sizing
+    /// and hardware support blocks. Beside the dedicated and unified classes, the catalog has a
+    /// class for one dedicated device model, and the fixture engine's line keeps a retired release
+    /// name.
+    fn fixture_target(
+        memory_architecture: dotcore_domain::MemoryArchitecture,
+        sizing_and_support: &str,
+    ) -> SizedFixtureTarget {
+        fixture_target_with_free(memory_architecture, sizing_and_support, true)
+    }
+
+    /// The target of [`fixture_target`], idle when `free`, or with all its accelerator memory in
+    /// use.
+    fn fixture_target_with_free(
+        memory_architecture: dotcore_domain::MemoryArchitecture,
+        sizing_and_support: &str,
+        free: bool,
     ) -> SizedFixtureTarget {
         const GIB: u64 = 1024 * 1024 * 1024;
         let directory = test_directory();
@@ -4165,15 +4511,28 @@ mod tests {
         let site = SiteRepository::load(&site_path, crate::test_support::site_declaration_rules())
             .expect("validated simulated site");
         let catalog_root = write_sizing_catalog(directory.path(), &fixture_root);
-        for (id, architecture) in [("unified", "UNIFIED"), ("dedicated", "DEDICATED")] {
+        for (id, architecture, extra) in [
+            ("unified", "UNIFIED", ""),
+            ("dedicated", "DEDICATED", ""),
+            (
+                "device-model",
+                "DEDICATED",
+                "  deviceModels: [\"fixture-gpu\"]\n",
+            ),
+        ] {
             fs::write(
                 catalog_root.join(format!("hardware-classes/fixture-{id}.yaml")),
                 format!(
-                    "hardwareClassId: \"fixture-{id}\"\ndisplayName: \"Fixture {id}\"\nselector:\n  accelerators: [\"nvidia\"]\n  memoryArchitecture: \"ACCELERATOR_MEMORY_ARCHITECTURE_{architecture}\"\n"
+                    "hardwareClassId: \"fixture-{id}\"\ndisplayName: \"Fixture {id}\"\nselector:\n  accelerators: [\"nvidia\"]\n  memoryArchitecture: \"ACCELERATOR_MEMORY_ARCHITECTURE_{architecture}\"\n{extra}"
                 ),
             )
             .expect("memory architecture class fixture");
         }
+        fs::write(
+            catalog_root.join("engine-lines/fixture-engine.yaml"),
+            "engineLineId: \"fixture-engine\"\ndefault: \"fixture-engine\"\nretired: [\"fixture-engine-0\"]\n",
+        )
+        .expect("engine line fixture");
         let source = fs::read_to_string(fixture_root.join("catalog/models/fixture-model.yaml"))
             .expect("model fixture");
         let support = "    hardwareSupport:\n      - hardwareClassId: \"fixture-nvidia\"\n        hardwareRequirements:\n          minimumSystemMemoryBytes: \"1\"\n";
@@ -4182,24 +4541,17 @@ mod tests {
             source.contains(support) && source.contains(profile_values),
             "model fixture"
         );
-        let model = source
-            .replace(
-                support,
-                &format!(
-                    "    sizing:\n{sizing}    hardwareSupport:\n      - hardwareClassId: \"fixture-unified\"\n        evidence:\n          level: FITTED\n        bindingSizing: [{{ bindingId: \"fixture-artifact\" }}]\n      - hardwareClassId: \"fixture-dedicated\"\n        evidence:\n          level: FITTED\n        bindingSizing: [{{ bindingId: \"fixture-artifact\" }}]\n"
-                ),
-            )
-            .replace(
-                profile_values,
-                if sizing.contains("derivedParameters") {
-                    "      values: []\n"
-                } else {
-                    profile_values
-                },
-            );
+        let model = source.replace(support, sizing_and_support).replace(
+            profile_values,
+            if sizing_and_support.contains("derivedParameters") {
+                "      values: []\n"
+            } else {
+                profile_values
+            },
+        );
         fs::write(catalog_root.join("models/fixture-model.yaml"), model)
             .expect("memory sizing model fixture");
-        if sizing.contains("derivedParameters") {
+        if sizing_and_support.contains("derivedParameters") {
             size_fixture_engine_cache_itself(&catalog_root);
         }
         let catalog = Catalog::load_with_policy(
@@ -4218,10 +4570,14 @@ mod tests {
             .with_memory_architecture(Some(memory_architecture));
         let accelerator = match memory_architecture {
             dotcore_domain::MemoryArchitecture::Dedicated => accelerator
-                .with_device_memory("GPU-0", Some(32 * GIB), Some(0))
+                .with_device_memory(
+                    "GPU-0",
+                    Some(32 * GIB),
+                    Some(if free { 0 } else { 32 * GIB }),
+                )
                 .with_host_memory(16 * GIB, 16 * GIB),
             dotcore_domain::MemoryArchitecture::Unified => {
-                accelerator.with_host_memory(8 * GIB, 8 * GIB)
+                accelerator.with_host_memory(8 * GIB, if free { 8 * GIB } else { 0 })
             }
         };
         let inventory = TargetCapabilityReconciler::reconcile_now(

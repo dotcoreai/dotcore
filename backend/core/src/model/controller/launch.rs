@@ -158,6 +158,7 @@ mod tests {
             claim_while_running: false,
             engine_margin_bytes: None,
             whole_pool_claim: false,
+            status: None,
         };
         let devices = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
 
@@ -201,6 +202,7 @@ mod tests {
             claim_while_running: true,
             engine_margin_bytes: None,
             whole_pool_claim: true,
+            status: None,
         };
         let devices = ["gpu-a".to_owned(), "gpu-b".to_owned()];
         let minimums = |per_device| HardwareRequirements {

@@ -87,7 +87,9 @@ export function ModelDeployDialog(props: ModelDeployDialogProps) {
         memory.predictedMemory ? (
           <ModelDeployMemoryStrip
             memory={memory.predictedMemory}
-            warnings={memory.memoryWarnings}
+            warnings={
+              memory.claim ? [...memory.memoryWarnings, memory.claim] : memory.memoryWarnings
+            }
           />
         ) : undefined
       }
@@ -194,11 +196,17 @@ export function ModelDeployDialog(props: ModelDeployDialogProps) {
           contextFields={context.fields}
           derivedTotalContext={context.derivedTotalContext}
           disabled={disabled}
+          engineDecided={form.memoryMode.engineDecided}
           engineParameterRefs={parameters.engineParameterRefs}
           exposedParameters={parameters.contextParameters}
           fieldErrors={fieldErrors}
           filledContextPerRequest={memory.estimate.filledContextPerRequest}
           inputs={parameters.engineParameterInputs}
+          memoryMode={{
+            mode: form.memoryMode.mode,
+            offers: form.memoryMode.offers,
+            onChange: form.memoryMode.choose,
+          }}
           memoryParameterSizes={memory.estimate.memoryParameterSizes}
           model={model}
           onCustomizeTotal={context.customizeTotal}
@@ -216,6 +224,7 @@ export function ModelDeployDialog(props: ModelDeployDialogProps) {
       ) : null}
       {step === "Performance & memory" ? (
         <ModelDeployPerformanceStep
+          engineDecided={form.memoryMode.engineDecided}
           engineParameterRefs={parameters.engineParameterRefs}
           exposedParameters={parameters.advancedParameters}
           fieldErrors={fieldErrors}
@@ -281,6 +290,7 @@ export function ModelDeployDialog(props: ModelDeployDialogProps) {
           filledContextPerRequest={memory.estimate.filledContextPerRequest}
           inputs={parameters.engineParameterInputs}
           launchValuesLoadingVisible={machine.launchValuesLoadingVisible}
+          memoryMode={form.memoryMode.mode}
           name={form.name}
           nameError={fieldErrors.get("name")}
           nameRef={form.nameRef}
