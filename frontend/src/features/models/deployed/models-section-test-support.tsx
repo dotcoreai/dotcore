@@ -19,6 +19,7 @@ import { idleMetricsClient } from "@/features/metrics/metric-test-support";
 import { ModelCatalogPage } from "@/features/models/catalog/model-catalog-page";
 import { MaintainerPage } from "@/features/models/maintainer/maintainer-page";
 import { ModelsPollingProvider } from "@/features/models/polling/models-polling-provider";
+import { withResolvedReleases } from "@/features/models/profiles/resolved-release-test-support";
 import { type NodeMemory, NodeMemoryState } from "@/gen/dotcore/capacity/v1/memory_pb";
 import {
   type EngineRelease,
@@ -169,7 +170,14 @@ export function renderModelsSection({
       createLocalModelDeployment: vi.fn(),
       createModelDeployment: vi.fn(),
       estimateLocalModelResources: estimate,
-      listModelProfileCompatibility: compatibility,
+      listModelProfileCompatibility:
+        compatibility &&
+        vi.fn(async (...read: Parameters<typeof compatibility>) =>
+          withResolvedReleases(
+            await compatibility(...read),
+            models.filter((model) => !read[0].modelId || model.modelId === read[0].modelId),
+          ),
+        ),
       updateModelDeployment: vi.fn(),
       updateModelDeploymentMetadata: vi.fn(),
       removeModelDeployment: vi.fn(),

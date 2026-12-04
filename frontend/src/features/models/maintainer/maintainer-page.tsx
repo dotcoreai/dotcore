@@ -89,6 +89,7 @@ function MaintainerContent() {
 
     const rows = projectModelRows({
       deployments: snapshot.runningModels,
+      engineReleaseIds: siteCompatibility.compatibility?.engineReleaseIds,
       engines,
       hardwareClasses: hardwareClasses ?? [],
       estimates: siteCompatibility.estimates.estimates,

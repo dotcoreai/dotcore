@@ -1,5 +1,5 @@
 import { type ValueRange, valueRange } from "@/components/data-table/data-table-model";
-import { configurationEngineRelease, type EngineCatalog } from "@/domain/engine-catalog";
+import { type EngineCatalog, engineReleaseById } from "@/domain/engine-catalog";
 import { localModelSnapshot, projectCatalogModelStatus } from "@/domain/model-projection";
 import { profileConfiguration, profileConfigurations } from "@/domain/profile-configuration";
 import { mergeRequestKinds } from "@/domain/request-kinds";
@@ -70,7 +70,7 @@ export interface ProfileRow {
   displayName: string;
   /** Engine kind keys such as "vllm" (see `engineKindLabel`). */
   engineKinds: string[];
-  /** The engine release the profile's first configuration runs, read through its engine line. */
+  /** The engine release the profile runs when a launch names none, as the server answers it. */
   engineReleaseId?: string;
   /** The profile's advisory memory fit at the catalog's location, when a target there runs it. */
   fit?: ProfileFit;
@@ -204,6 +204,11 @@ export interface ModelRowInput extends ProfileRowInput {
 }
 
 export interface ProfileRowInput {
+  /**
+   * The engine release each profile runs when a launch names none, from the compatibility read and
+   * keyed like estimates; without it, no profile shows its release.
+   */
+  engineReleaseIds?: ReadonlyMap<string, string>;
   engines: EngineCatalog;
   hardwareClasses: readonly HardwareClass[];
   estimates: ProfileEstimates;
@@ -429,10 +434,12 @@ function projectProfileRow(
           (candidate) => candidate.hardwareClassId === support.hardwareClassId,
         )?.selector ?? [],
     );
-  const releases = variants.flatMap((variant) => {
-    const release = configurationEngineRelease(input.engines, variant);
-    return release ? [{ release, variant }] : [];
-  });
+  // The profile's variants share one engine line and pin, so they run the same release.
+  const engineReleaseId = input.engineReleaseIds?.get(
+    profileEstimateKey(model.modelId, profile.profileId),
+  );
+  const release = engineReleaseById(input.engines, engineReleaseId);
+  const releases = release ? variants.map((variant) => ({ release, variant })) : [];
   const binding = configuration?.artifactBindings.find(
     (candidate) => candidate.bindingId === profile.defaultModelArtifactBindingId,
   );
@@ -492,8 +499,8 @@ function projectProfileRow(
   return {
     acceleratorRequirements,
     configurationId: configuration?.configurationId ?? "",
-    engineReleaseId: configurationEngineRelease(input.engines, configuration)?.engineReleaseId,
-    contextSliderEnds: profileContextSliderEnds(model, profile, input.engines, {
+    engineReleaseId: release?.engineReleaseId,
+    contextSliderEnds: profileContextSliderEnds(model, profile, release, {
       derivedTotal: totalContextAnswers?.derived,
       totalBound: totalContextAnswers?.bound,
     }),

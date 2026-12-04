@@ -104,6 +104,11 @@ export interface ProfileCompatibility {
    * scenario can't serve has no entry.
    */
   engineValues: ReadonlyMap<string, ParameterValues>;
+  /**
+   * The engine release each profile's configurations run when a launch names none, keyed like
+   * estimates. A profile the catalog resolves no release for has no entry.
+   */
+  engineReleaseIds: ReadonlyMap<string, string>;
   /** Evaluated configured model execution targets, ordered by node then target. */
   targets: readonly TargetIdentity[];
   entries: ReadonlyMap<string, CompatibilityVerdict>;
@@ -187,6 +192,11 @@ export function indexProfileCompatibility(
         engineParameterValues
           ? [[profileEstimateKey(modelId, profileId), engineParameterValues] as const]
           : [],
+      ),
+    ),
+    engineReleaseIds: new Map(
+      response.profiles.flatMap(({ engineReleaseId, modelId, profileId }) =>
+        engineReleaseId ? [[profileEstimateKey(modelId, profileId), engineReleaseId] as const] : [],
       ),
     ),
     entries,

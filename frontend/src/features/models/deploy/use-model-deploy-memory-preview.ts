@@ -38,6 +38,7 @@ export function useModelDeployMemoryPreview({
   compatibilityRead,
   customArgumentTokens,
   deployments,
+  engineReleaseId,
   launchValuesPending,
   memoryMode,
   model,
@@ -60,6 +61,7 @@ export function useModelDeployMemoryPreview({
       ? {
           customArgumentTokens,
           engineParameterValues: values,
+          engineReleaseId,
           memoryMode: memoryMode && deploymentMemoryMode(memoryMode),
           // Left unset, so resolution takes the profile's weights.
           modelArtifactBindingId: "",
@@ -76,6 +78,7 @@ export function useModelDeployMemoryPreview({
             .map((value) => `${value.parameterId}=${String(value.value.value)}`)
             .join("|"),
           memoryMode ?? "",
+          engineReleaseId ?? "",
           JSON.stringify(customArgumentTokens),
           optionOverrides
             .map(
@@ -222,6 +225,8 @@ export interface ModelDeployMemoryPreviewOptions {
   compatibilityRead?: ProfileCompatibility;
   customArgumentTokens: string[];
   deployments?: readonly ModelDeployment[];
+  /** The engine release the operator picked over the server's; undefined runs the server's. */
+  engineReleaseId?: string;
   launchValuesPending: boolean;
   /** The launch's memory mode; undefined leaves the pick to the server. */
   memoryMode?: MemoryModeKind;

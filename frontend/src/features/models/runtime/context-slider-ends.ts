@@ -1,5 +1,5 @@
-import type { EngineCatalog } from "@/domain/engine-catalog";
 import { profileConfiguration } from "@/domain/profile-configuration";
+import type { EngineRelease } from "@/gen/dotcore/catalog/v1/engine_release_pb";
 import type { Model, ModelProfile } from "@/gen/dotcore/catalog/v1/model_pb";
 import type { ParameterDefinition } from "@/gen/dotcore/catalog/v1/parameter_pb";
 import { parseSafeInteger, safeNumber } from "@/lib/safe-integer";
@@ -9,7 +9,6 @@ import {
   maximumContext,
   TOTAL_CONTEXT_PARAMETER_ID,
 } from "./engine-parameter-values";
-import { profileEngineRelease } from "./local-deployment-configuration";
 
 /**
  * Where the context size sliders start and end, in tokens: from the engine's context parameters
@@ -68,16 +67,15 @@ export function answeredContextSliderEnds({
 
 /**
  * The slider ends of a profile's configuration as the catalog sizes it, before any machine: the
- * engine release's context parameters, the model's maximum context, and the derived total and
+ * context parameters of the release it runs, the model's maximum context, and the derived total and
  * total bound capacity answers for the sizing scenario, when it answered them.
  */
 export function profileContextSliderEnds(
   model: Model,
   profile: ModelProfile,
-  engines: EngineCatalog,
+  release: EngineRelease | undefined,
   answers: { derivedTotal?: number; totalBound?: number } = {},
 ): ContextSliderEnds | undefined {
-  const release = profileEngineRelease(model, profile, engines);
   const configuration = profileConfiguration(model, profile);
   const parameter = (parameterId: string) =>
     release?.parameterSchema?.parameters.find(

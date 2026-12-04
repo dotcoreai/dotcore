@@ -142,6 +142,7 @@ export function useCatalogPanelSizing({
       return undefined;
     return projectModelRows({
       deployments: snapshot.runningModels,
+      engineReleaseIds: panelRowCompatibility.engineReleaseIds,
       engines: engines ?? EMPTY_ENGINE_CATALOG,
       hardwareClasses: hardwareClasses ?? [],
       estimates: panelRowEstimates,

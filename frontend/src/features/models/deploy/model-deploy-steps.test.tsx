@@ -12,8 +12,10 @@ import {
   compatibilityLoader,
   targetCompatibility,
 } from "@/features/models/profiles/profile-compatibility-test-support";
+import type { EngineReleaseChoice } from "@/features/models/runtime/engine-release-choices";
 import type { MemoryModeOffers } from "@/features/models/runtime/memory-mode";
 import {
+  llamaCppRelease,
   modelWithKvCachePrecision,
   modelWithStrata,
   modelWithVision,
@@ -22,6 +24,7 @@ import {
   strataRelease,
   unsignedValue,
 } from "@/features/models/runtime/runtime-schema-test-support";
+import { EngineReleaseSchema } from "@/gen/dotcore/catalog/v1/engine_release_pb";
 import {
   ModelConfigurationOptionSchema,
   ModelOptionSchema,
@@ -46,7 +49,12 @@ import { setupUser } from "@/test/user";
 import { ModelDeployDialog } from "./model-deploy-dialog";
 import type { LocalDeploymentValues } from "./model-deploy-launch";
 import { goToStep, openAdvancedStep } from "./model-deploy-test-steps";
-import { answeringEstimate, sharedContextEstimate } from "./resource-estimate-test-support";
+import {
+  answeringEstimate,
+  compatibilityFitEstimates,
+  sharedContextEstimate,
+  sizedMemoryModes,
+} from "./resource-estimate-test-support";
 import type { LocalResourceEstimateValues } from "./use-resource-estimate";
 
 const gib = 1024n ** 3n;
@@ -806,9 +814,10 @@ describe("ModelDeployDialog memory mode", () => {
     await waitFor(() =>
       expect(onEstimate.mock.lastCall?.[0].configuration.memoryMode?.mode.case).toBe("byContext"),
     );
+    // The edited context waits on its own compatibility read, then asks again in the server's pick.
     expect(
       onEstimate.mock.calls.map(([values]) => values.configuration.memoryMode?.mode.case),
-    ).toEqual([undefined, "byContext", "fullGpu", "fullGpu", undefined, "byContext"]);
+    ).toEqual([undefined, "byContext", "fullGpu", "fullGpu", undefined, undefined, "byContext"]);
   });
   it("shows what full GPU leaves to the engine as decided by it, and sends none of it, even edited", async () => {
     const user = setupUser();
@@ -1691,12 +1700,228 @@ describe("ModelDeployDialog reopened on an applied launch", () => {
   });
 });
 
+describe("ModelDeployDialog engine release", () => {
+  it("offers the release only in Advanced and only with more than one choice", async () => {
+    const user = setupUser();
+    const { unmount } = renderDialog({
+      engines: candidateEngines,
+      initialProfileId: "q4-xl",
+      onEstimate: vi.fn(sharedContextEstimate(runtimeSchemaModel)),
+    });
+
+    await openAdvancedStep(user, "Model & machine");
+    await waitFor(() => expect(screen.getByRole("radio", { name: /Q4_K_XL$/ })).toBeChecked());
+    expect(screen.queryByRole("combobox", { name: "Engine release" })).not.toBeInTheDocument();
+    unmount();
+
+    const onEstimate = releaseEstimate();
+    renderDialog({ engines: candidateEngines, initialProfileId: "q4-xl", onEstimate });
+    await screen.findByText("Step 1 of 3 — Model & machine");
+    await waitFor(() => expect(onEstimate).toHaveBeenCalled());
+    expect(screen.queryByRole("combobox", { name: "Engine release" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("checkbox", { name: "Advanced" }));
+    expect(await screen.findByRole("combobox", { name: "Engine release" })).toHaveValue(
+      llamaCppRelease.engineReleaseId,
+    );
+  });
+
+  it("lists the releases in the server's order by version and date, unsized where it has no sizing of its own, on the server's pick", async () => {
+    const user = setupUser();
+    renderDialog({
+      engines: candidateEngines,
+      initialProfileId: "q4-xl",
+      onEstimate: releaseEstimate(),
+    });
+
+    await openAdvancedStep(user, "Model & machine");
+    const release = await screen.findByRole("combobox", { name: "Engine release" });
+    expect(optionLabels(release)).toEqual(["b10500 · 2026-11-26 · unsized", "b10156 · 2026-11-13"]);
+    expect(release).toHaveValue(llamaCppRelease.engineReleaseId);
+  });
+
+  it("sends no release while the launch runs the server's, even after picking it back", async () => {
+    const user = setupUser();
+    const onEstimate = releaseEstimate();
+    const onSubmit = vi.fn();
+    renderDialog({ engines: candidateEngines, initialProfileId: "q4-xl", onEstimate, onSubmit });
+
+    await openAdvancedStep(user, "Model & machine");
+    const release = await screen.findByRole("combobox", { name: "Engine release" });
+    await user.selectOptions(release, candidateRelease.engineReleaseId);
+    await waitFor(() =>
+      expect(estimatedRelease(onEstimate)).toBe(candidateRelease.engineReleaseId),
+    );
+    await user.selectOptions(release, llamaCppRelease.engineReleaseId);
+    await waitFor(() => expect(estimatedRelease(onEstimate)).toBeUndefined());
+    await deployFromAdvanced(user);
+    expect(summaryRows().map(([label]) => label)).not.toContain("Engine release");
+    await user.click(screen.getByRole("button", { name: "Deploy" }));
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+    expect(
+      (onSubmit.mock.calls[0][0] as LocalDeploymentValues).configuration.engineReleaseId,
+    ).toBeUndefined();
+  });
+
+  it("re-estimates a carried-over pick in full GPU, keeps by context, names it on review and deploys it", async () => {
+    const user = setupUser();
+    const onEstimate = releaseEstimate();
+    const onSubmit = vi.fn();
+    renderDialog({ engines: candidateEngines, initialProfileId: "q4-xl", onEstimate, onSubmit });
+
+    await openAdvancedSettings(user);
+    await waitFor(() => expect(screen.getByRole("radio", { name: "By context" })).toBeChecked());
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    await user.selectOptions(
+      await screen.findByRole("combobox", { name: "Engine release" }),
+      candidateRelease.engineReleaseId,
+    );
+    await user.click(screen.getByRole("button", { name: "Next" }));
+
+    // The pick starts the mode over, so the server's default for the release takes it.
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Full GPU" })).toBeChecked());
+    expect(screen.getByRole("radio", { name: "By context" })).not.toHaveAttribute("aria-disabled");
+    expect(
+      onEstimate.mock.calls
+        .filter(([values]) => values.configuration.engineReleaseId)
+        .map(([values]) => values.configuration.memoryMode?.mode.case),
+    ).toEqual([undefined, "fullGpu"]);
+    await deployFromAdvanced(user);
+    expect(summaryRows().find(([label]) => label === "Engine release")).toEqual([
+      "Engine release",
+      "b10500 · unsized",
+    ]);
+    await user.click(screen.getByRole("button", { name: "Deploy" }));
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+    const { configuration } = onSubmit.mock.calls[0][0] as LocalDeploymentValues;
+    expect(configuration.engineReleaseId).toBe(candidateRelease.engineReleaseId);
+    expect(configuration.memoryMode?.mode.case).toBe("fullGpu");
+  });
+
+  it("drops an edit the picked release has no parameter for and starts from its defaults", async () => {
+    const user = setupUser();
+    const onEstimate = releaseEstimate();
+    renderDialog({ engines: candidateEngines, initialProfileId: "q4-xl", onEstimate });
+
+    await openAdvancedStep(user);
+    const promptCache = screen.getByRole("textbox", { name: "Prompt cache memory" });
+    await user.clear(promptCache);
+    await user.type(promptCache, "4 GiB");
+    await user.tab();
+    await goBackTo(user, "Model & machine");
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Engine release" }),
+      candidateRelease.engineReleaseId,
+    );
+    await waitFor(() =>
+      expect(estimatedRelease(onEstimate)).toBe(candidateRelease.engineReleaseId),
+    );
+
+    // The candidate has no prompt cache, so neither the edit nor the profile's default is sent,
+    // and the parallel requests start at the candidate's default.
+    await goToStep(user, "Context");
+    expect(screen.getByRole("textbox", { name: "Parallel requests" })).toHaveValue("2");
+    await goToStep(user, "Command");
+    expect(screen.queryByRole("textbox", { name: "Prompt cache memory" })).not.toBeInTheDocument();
+    expect(estimatedIds(onEstimate)).toEqual(["parallel-requests"]);
+
+    // Back on the server's release, the prompt cache starts from the profile again.
+    await goBackTo(user, "Model & machine");
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Engine release" }),
+      llamaCppRelease.engineReleaseId,
+    );
+    await goToStep(user, "Performance & memory");
+    expect(screen.getByRole("textbox", { name: "Prompt cache memory" })).toHaveValue("8 GiB");
+  });
+});
+
+// A candidate llama.cpp release without the prompt cache, running two parallel requests by default.
+const candidateRelease = (() => {
+  const release = clone(EngineReleaseSchema, llamaCppRelease);
+  release.engineReleaseId = "llama-cpp-candidate";
+  release.version = "b10500";
+  const parameters = release.parameterSchema!.parameters;
+  release.parameterSchema!.parameters = parameters.filter(
+    ({ parameterId }) => parameterId !== "prompt-cache-memory-mib",
+  );
+  const parallel = parameters.find(({ parameterId }) => parameterId === "parallel-requests")!;
+  if (parallel.parameterType.case === "unsignedInteger")
+    parallel.parameterType.value.defaultValue = 2n;
+  return release;
+})();
+
+const candidateEngines = singleReleaseLines([...runtimeSchemaReleases, candidateRelease]);
+
+// The server's choices for the llama.cpp profiles, newest first: a candidate whose sizing is
+// carried over, then its default, sized.
+const candidateChoices: EngineReleaseChoice[] = [
+  {
+    engineReleaseId: candidateRelease.engineReleaseId,
+    releasedOn: "2026-11-26",
+    unsized: true,
+    version: "b10500",
+  },
+  {
+    engineReleaseId: llamaCppRelease.engineReleaseId,
+    releasedOn: "2026-11-13",
+    unsized: false,
+    version: "b10156",
+  },
+];
+
+/**
+ * An estimate loader answering the choices, the llama.cpp release as the one the profile runs,
+ * and full GPU as the default on the carried-over candidate.
+ */
+function releaseEstimate(choices: readonly EngineReleaseChoice[] = candidateChoices) {
+  return vi.fn(
+    answeringEstimate(runtimeSchemaModel, ({ configuration }) => ({
+      engineReleases: { choices, resolvedId: llamaCppRelease.engineReleaseId },
+      memoryModes:
+        configuration.engineReleaseId === candidateRelease.engineReleaseId
+          ? { byContext: true, defaultMode: "fullGpu", fullGpuClaimBytes: 24n * gib }
+          : sizedMemoryModes,
+    })),
+  );
+}
+
+/** The engine release the last estimate named; undefined when it left it to the server. */
+function estimatedRelease(onEstimate: ReturnType<typeof releaseEstimate>) {
+  return onEstimate.mock.lastCall?.[0].configuration.engineReleaseId;
+}
+
+/** The engine parameters the last estimate sent, in order. */
+function estimatedIds(onEstimate: ReturnType<typeof releaseEstimate>) {
+  return onEstimate.mock.lastCall?.[0].configuration.engineParameterValues.values.map(
+    ({ parameterId }) => parameterId,
+  );
+}
+
+/** Presses Back until the dialog shows the step. */
+async function goBackTo(user: UserEvent, step: string) {
+  while (!screen.queryByText(new RegExp(`^Step \\d+ of \\d+ — ${step}$`)))
+    await user.click(screen.getByRole("button", { name: "Back" }));
+}
+
+/** Label and value of each review summary row, in display order. */
+function summaryRows() {
+  const list = screen.getByRole("region", { name: "Summary" }).querySelector("dl")!;
+  const values = within(list).getAllByRole("definition");
+  return within(list)
+    .getAllByRole("term")
+    .map((label, index) => [label.textContent, values[index]?.textContent]);
+}
+
 function renderDialog(props: Partial<ComponentProps<typeof ModelDeployDialog>> = {}) {
   return render(dialog(props));
 }
 
 function dialog(props: Partial<ComponentProps<typeof ModelDeployDialog>> = {}) {
   const listTargets = () => Promise.resolve({ executionTargets: [poolTarget()] });
+  const model = props.model ?? runtimeSchemaModel;
+  const fits = compatibilityFitEstimates(model, props.listProfileCompatibility);
 
   return (
     <ExecutionTargetsWatch watch={executionTargetsWatch(listTargets)}>
@@ -1705,13 +1930,14 @@ function dialog(props: Partial<ComponentProps<typeof ModelDeployDialog>> = {}) {
         hardwareClasses={[]}
         listConfiguredExecutionTargets={listTargets}
         model={runtimeSchemaModel}
-        onEstimate={sharedContextEstimate(props.model ?? runtimeSchemaModel)}
+        onEstimate={sharedContextEstimate(model)}
         onOpenChange={vi.fn()}
         onPreview={vi.fn()}
         onSubmit={vi.fn()}
         open
         pending={false}
         {...props}
+        listProfileCompatibility={fits.listProfileCompatibility}
       />
     </ExecutionTargetsWatch>
   );

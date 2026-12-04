@@ -21,6 +21,7 @@ import {
   parameterLaunchRejection,
 } from "@/features/models/runtime/context-answers";
 import { CONTEXT_PER_REQUEST_PARAMETER_ID } from "@/features/models/runtime/engine-parameter-values";
+import { engineReleaseChoices } from "@/features/models/runtime/engine-release-choices";
 import { memoryModeOffers } from "@/features/models/runtime/memory-mode";
 import { memoryParameterSizes } from "@/features/models/runtime/memory-parameter-sizes";
 import {
@@ -324,6 +325,7 @@ export function modelDeployRequests(
         filledContextPerRequest:
           filled?.case === "unsignedInteger" ? Number(filled.value) : undefined,
         contextPerRequestBound: contextFieldBound(response.contextPerRequestBound),
+        engineReleases: engineReleaseChoices(estimate),
         derivedTotalContext:
           response.derivedTotalContextTokens === undefined
             ? undefined

@@ -33,6 +33,7 @@ import {
   type CreateModelDeploymentResponse,
   CreateModelDeploymentResponseSchema,
   ListModelDeploymentsResponseSchema,
+  ListModelProfileCompatibilityResponseSchema,
 } from "@/gen/dotcore/model/v1/service_pb";
 import { ModelDeploymentStatus } from "@/gen/dotcore/model/v1/state_pb";
 import { isPanelHistoryState } from "@/panels/panel-stack";
@@ -383,6 +384,10 @@ describe("ModelCatalogPage deploy", () => {
     const release = llamaRelease();
     release.parameterSchema!.parameters[0].visibility = ParameterVisibility.BASIC;
     const { client } = renderModelsSection({
+      // A site that evaluates no target still answers the release each profile runs.
+      compatibility: vi.fn(() =>
+        Promise.resolve(create(ListModelProfileCompatibilityResponseSchema)),
+      ),
       engineReleases: [release],
       initialEntry: "/models/catalog",
       models: [deployableModel()],

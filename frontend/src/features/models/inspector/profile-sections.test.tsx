@@ -23,6 +23,7 @@ import {
   targetCompatibility,
 } from "@/features/models/profiles/profile-compatibility-test-support";
 import type { CatalogChips } from "@/features/models/profiles/profile-table-seed";
+import { resolvedReleaseIds } from "@/features/models/profiles/resolved-release-test-support";
 import { EngineReleaseSchema } from "@/gen/dotcore/catalog/v1/engine_release_pb";
 import { type Model, ModelSchema } from "@/gen/dotcore/catalog/v1/model_pb";
 import { MemoryFit } from "@/gen/dotcore/deployment/v1/memory_fit_pb";
@@ -116,6 +117,7 @@ function renderInspector({
 } = {}) {
   const [row] = projectModelRows({
     deployments: [],
+    engineReleaseIds: resolvedReleaseIds([model]),
     engines: catalogEngines,
     hardwareClasses,
     estimates,
@@ -398,7 +400,7 @@ describe("Catalog profile sub-screen", () => {
     expect(screen.queryByRole("region", { name: "Configuration" })).not.toBeInTheDocument();
   });
 
-  it("shows each hardware class's estimate and the release its configuration pins", () => {
+  it("shows each hardware class's estimate and the release the server says the profile runs", () => {
     const model = clone(ModelSchema, alpha);
     model.configurations.find(
       (configuration) => configuration.configurationId === "cuda-llama",

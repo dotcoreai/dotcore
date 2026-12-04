@@ -34,8 +34,9 @@ import type { ProfileSelection } from "./use-model-deploy-machine";
  * The deploy dialog's engine parameters: the inputs the launch shows over its starting values, the
  * values it submits, and where each parameter shows by the profile's visibility: the context
  * parameters, then the other basic ones, on Context; advanced ones on Performance & memory. A new
- * profile selection starts the edits from its values. A parameter the launch leaves to the engine
- * may stay empty, as a sizing-derived one may.
+ * profile selection starts the edits from its values, and a new engine release drops the edits of
+ * parameters it doesn't expose. A parameter the launch leaves to the engine may stay empty, as a
+ * sizing-derived one may.
  */
 export function useModelDeployParameters({
   context,
@@ -74,12 +75,33 @@ export function useModelDeployParameters({
   // The operator's engine parameter edits over the inputs the profile or scenario starts from.
   const [editedInputs, setEditedInputs] = useState<Map<string, string>>(selection.values.edits);
   const [shownSelection, setShownSelection] = useState(selection);
+  const [shownReleaseId, setShownReleaseId] = useState(engineRelease?.engineReleaseId);
   const engineParameterRefs = useRef<Map<string, HTMLElement | null>>(new Map());
 
   // Adjusting state during render starts a new selection's edits before the old ones render.
+  const releaseId = engineRelease?.engineReleaseId;
   if (shownSelection !== selection) {
     setShownSelection(selection);
+    setShownReleaseId(releaseId);
     setEditedInputs(selection.values.edits);
+  } else if (shownReleaseId !== releaseId) {
+    setShownReleaseId(releaseId);
+    // Switching between two known releases drops the edits the new one has no field for; the
+    // release arriving for the first time keeps the starting edits.
+    if (shownReleaseId !== undefined && releaseId !== undefined) {
+      const exposed = new Set(exposedParameters.map(({ parameterId }) => parameterId));
+      const dropped = [...editedInputs.keys()].filter((parameterId) => !exposed.has(parameterId));
+      if (dropped.length) {
+        setEditedInputs(
+          new Map([...editedInputs].filter(([parameterId]) => exposed.has(parameterId))),
+        );
+        setFieldErrors((errors) => {
+          const nextErrors = new Map(errors);
+          for (const parameterId of dropped) nextErrors.delete(parameterId);
+          return nextErrors;
+        });
+      }
+    }
   }
 
   const { declaredValues, engineParameterInputs } = useLaunchEngineValues(

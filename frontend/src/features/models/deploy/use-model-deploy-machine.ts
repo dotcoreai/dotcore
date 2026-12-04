@@ -15,7 +15,8 @@ import {
 } from "@/features/models/profiles/sizing-scenario";
 import { useProfileCompatibility } from "@/features/models/profiles/use-profile-compatibility";
 import { effectiveEngineParameters } from "@/features/models/runtime/engine-parameter-values";
-import { profileEngineRelease } from "@/features/models/runtime/local-deployment-configuration";
+import type { EngineReleaseChoices } from "@/features/models/runtime/engine-release-choices";
+import { configurationRelease } from "@/features/models/runtime/local-deployment-configuration";
 import type { ParameterValues } from "@/gen/dotcore/catalog/v1/parameter_pb";
 import type { ExactPlacement } from "@/gen/dotcore/deployment/v1/placement_pb";
 import { ExecutionTargetWorkloadKind } from "@/gen/dotcore/site/v1/service_pb";
@@ -124,7 +125,7 @@ export function useModelDeployMachine(
   // profile's defaults.
   const [start] = useState<ProfileSelection>(() => ({
     profileId: selectedInitialProfileId,
-    values: configurationStart(model, engines, selectedInitialProfileId, initialConfiguration),
+    values: configurationStart(model, selectedInitialProfileId, initialConfiguration),
   }));
   const [selection, setSelection] = useState<ProfileSelection>(start);
   const { profileId } = selection;
@@ -175,7 +176,29 @@ export function useModelDeployMachine(
   const frozenKey = profile ? `${profile.profileId}\0${sizingScenarioKey(scenario)}` : undefined;
   if (frozenKey && readValues && !frozenValues.has(frozenKey))
     setFrozenValues(new Map(frozenValues).set(frozenKey, readValues));
-  const scenarioValues = frozenKey ? (frozenValues.get(frozenKey) ?? readValues) : undefined;
+  // The operator's engine release pick over the server's, starting from the selection's, and the
+  // release the latest estimate says the selection runs without one. A new selection starts over.
+  const [releaseState, setReleaseState] = useState<ReleaseState>(() => ({
+    picked: start.values.engineReleaseId,
+    selection: start,
+  }));
+  const release: ReleaseState =
+    releaseState.selection === selection
+      ? releaseState
+      : { picked: selection.values.engineReleaseId, selection };
+  if (release !== releaseState) setReleaseState(release);
+  // The release the selection runs without a pick: the compatibility read's answer, else the
+  // estimate's while the read is missing.
+  const serverReleaseId =
+    (profileReadKey &&
+      (tableRead.compatibility ?? contextRead.compatibility)?.engineReleaseIds.get(
+        profileReadKey,
+      )) ||
+    release.answered;
+  // A picked release has its own starting values, so the read's values for the server's don't
+  // apply.
+  const scenarioValues =
+    frozenKey && !release.picked ? (frozenValues.get(frozenKey) ?? readValues) : undefined;
   // The launch values arrive with the read, so the first estimate and the deploy wait for them.
   const launchValuesPending =
     contextRead.estimates.pending ||
@@ -254,11 +277,12 @@ export function useModelDeployMachine(
         )?.configurationId
       : undefined;
   const configuration = profileConfiguration(model, profile, pickedConfigurationId);
+  const engineReleaseId = release.picked ?? serverReleaseId;
   // A configuration that excludes parameters gets a new release object per call, and the launch
   // values and previews built on it must keep their identity across renders.
   const engineRelease = useMemo(
-    () => profileEngineRelease(model, profile, engines, pickedConfigurationId),
-    [model, profile, engines, pickedConfigurationId],
+    () => configurationRelease(engines, engineReleaseId, configuration),
+    [configuration, engineReleaseId, engines],
   );
   const exposedParameters = effectiveEngineParameters(engineRelease, profile);
   const selectedProfileRow = profileRows.find((row) => row.profileId === profileId);
@@ -287,7 +311,7 @@ export function useModelDeployMachine(
   // Selects a profile with its runtime values, the profile's defaults unless given.
   const selectProfile = (
     nextProfileId: string,
-    values = configurationStart(model, engines, nextProfileId, undefined),
+    values = configurationStart(model, nextProfileId, undefined),
   ) => {
     setSelection({ profileId: nextProfileId, values });
     // A chosen target that can't launch the new profile gives way to the profile's own targets.
@@ -302,6 +326,30 @@ export function useModelDeployMachine(
       return nextErrors;
     });
   };
+  // Picks a release for the launch; the one the server runs anyway is no pick.
+  const pickEngineRelease = (engineReleaseId: string | undefined) =>
+    setReleaseState({
+      ...release,
+      picked: engineReleaseId === serverReleaseId ? undefined : engineReleaseId,
+    });
+  // Follows the estimate's answer for the selection, during render: records the release it runs
+  // without a pick, and drops a pick that is the server's or that it can't run.
+  const followEngineReleases = (answers: EngineReleaseChoices | undefined) => {
+    if (!answers) return;
+
+    const { picked } = release;
+    const keep =
+      picked !== undefined &&
+      picked !== answers.resolvedId &&
+      answers.choices.some((choice) => choice.engineReleaseId === picked);
+    if (release.answered !== answers.resolvedId || (picked !== undefined && !keep))
+      setReleaseState({
+        ...release,
+        answered: answers.resolvedId,
+        picked: keep ? picked : undefined,
+      });
+  };
+
   // The operator's own pick, which later reads then leave alone.
   const chooseProfile = (nextProfileId: string) => {
     operatorSelectedRef.current = true;
@@ -353,11 +401,15 @@ export function useModelDeployMachine(
     derivedParameterIds,
     effectiveTargetsError,
     engineRelease,
+    /** The engine release the operator picked over the server's; undefined for the server's. */
+    engineReleasePick: release.picked,
     executionTargets,
     executionTargetsCurrent: targetsRead.current,
     exposedParameters,
+    followEngineReleases,
     launchValuesLoadingVisible,
     launchValuesPending,
+    pickEngineRelease,
     pickedPlacement,
     profile,
     profileError,
@@ -403,5 +455,12 @@ type MachineOptions = Pick<
   | "scenario"
 > &
   Required<Pick<ModelDeployFormOptions, "catalogChips" | "memoryBasis">>;
+
+/** The engine release pick of one selection, and the release the server answered it runs. */
+interface ReleaseState {
+  answered?: string;
+  picked?: string;
+  selection: ProfileSelection;
+}
 
 const noDerivedParameterIds: ReadonlySet<string> = new Set();

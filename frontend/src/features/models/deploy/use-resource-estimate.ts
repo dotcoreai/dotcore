@@ -2,6 +2,7 @@ import type {
   ContextFieldBound,
   ParameterLaunchRejection,
 } from "@/features/models/runtime/context-answers";
+import type { EngineReleaseChoices } from "@/features/models/runtime/engine-release-choices";
 import { type LocalDeploymentConfigurationValues } from "@/features/models/runtime/local-deployment-configuration";
 import type { MemoryModeKind, MemoryModeOffers } from "@/features/models/runtime/memory-mode";
 import type { MemoryParameterSizes } from "@/features/models/runtime/memory-parameter-sizes";
@@ -26,6 +27,7 @@ export function useResourceEstimate(
           failureLabel: "Resource estimate unavailable",
           key: request.key,
           load: async () => ({
+            engineReleaseId: request.values.configuration.engineReleaseId,
             estimate: await onEstimate(request.values),
             placement: request.values.placement,
             profileId: request.values.profileId,
@@ -39,6 +41,8 @@ export function useResourceEstimate(
   return {
     contextPerRequestBound: read.value?.estimate.contextPerRequestBound,
     derivedTotalContext: read.value?.estimate.derivedTotalContext,
+    engineReleaseId: read.value?.engineReleaseId,
+    engineReleases: read.value?.estimate.engineReleases,
     error: read.error,
     filledContextPerRequest: read.value?.estimate.filledContextPerRequest,
     launchRejection: read.value?.estimate.launchRejection,
@@ -80,6 +84,8 @@ export type ResourceEstimateLoader = (
 
 /** What the model service estimated for one configuration. */
 export interface LocalResourceEstimate extends ContextAnswers {
+  /** The engine releases the configuration can run on the placement's target; absent without one. */
+  engineReleases?: EngineReleaseChoices;
   /** The context per request resolution fills when the configuration leaves it out. */
   filledContextPerRequest?: number;
   /** The memory modes the configuration offers on the placement's target; absent without one. */
@@ -129,6 +135,10 @@ export interface LocalResourceEstimateValues {
  * read for.
  */
 export interface ResourceEstimate extends ContextAnswers {
+  /** The engine release the shown values' read named; absent when it left it to the server. */
+  engineReleaseId?: string;
+  /** The engine releases the configuration can run on the placement's target. */
+  engineReleases?: EngineReleaseChoices;
   error?: string;
   /** The context per request resolution fills when the configuration leaves it out. */
   filledContextPerRequest?: number;

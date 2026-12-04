@@ -15,11 +15,17 @@ import { estimateFor, type ResourceEstimate } from "./use-resource-estimate";
  * unknown, so the first estimate names none and the server picks; the dialog then takes the mode
  * that answer picks, and the operator may choose another the answers offer. A chosen mode an answer
  * stops offering, such as full GPU once the target has no free memory, or one whose estimate fails,
- * gives way to the server's pick again; a failed mode isn't taken back from that pick. A new profile
- * or target starts over, since the offers are theirs.
+ * gives way to the server's pick again; a failed mode isn't taken back from that pick. A new profile,
+ * target or picked engine release starts over, since the offers are theirs.
  */
-export function useModelDeployMemoryMode(profileId: string, placement: ExactPlacement | null) {
-  const key = placement ? `${profileId}\0${executionTargetKey(placement)}` : undefined;
+export function useModelDeployMemoryMode(
+  profileId: string,
+  placement: ExactPlacement | null,
+  engineReleaseId: string | undefined,
+) {
+  const key = placement
+    ? `${profileId}\0${executionTargetKey(placement)}\0${engineReleaseId ?? ""}`
+    : undefined;
   const [chosen, setChosen] = useState<ChosenMode>({});
   const current: ChosenMode = key !== undefined && chosen.key === key ? chosen : { key };
   const { mode } = current;
@@ -56,7 +62,9 @@ export function useModelDeployMemoryMode(profileId: string, placement: ExactPlac
       if (mode === undefined) {
         // Only an answer that left the pick to the server says which mode it picks.
         const pick =
-          answers.requestedMemoryMode === undefined && offers.defaultMode !== current.failed
+          answers.requestedMemoryMode === undefined &&
+          answers.engineReleaseId === engineReleaseId &&
+          offers.defaultMode !== current.failed
             ? offers.defaultMode
             : undefined;
         if (pick !== undefined || decidedChanged) update({ engineDecided, mode: pick });

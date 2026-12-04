@@ -517,6 +517,9 @@ describe("ModelDeployDialog", () => {
       renderDialog({
         engines: singleReleaseLines(runtimeSchemaReleases),
         initialProfileId: "q4-xl",
+        listProfileCompatibility: compatibilityLoader(
+          targetCompatibility(poolPlacement, { "q4-xl": {}, "q4-xl-no-mtp": {} }),
+        ),
         model: runtimeSchemaModel,
       });
 

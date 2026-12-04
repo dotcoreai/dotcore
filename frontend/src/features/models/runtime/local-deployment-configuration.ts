@@ -1,7 +1,10 @@
-import { configurationEngineRelease, type EngineCatalog } from "@/domain/engine-catalog";
-import { profileConfiguration } from "@/domain/profile-configuration";
+import { type EngineCatalog, engineReleaseById } from "@/domain/engine-catalog";
 import type { EngineRelease } from "@/gen/dotcore/catalog/v1/engine_release_pb";
-import type { Model, ModelOptionValues, ModelProfile } from "@/gen/dotcore/catalog/v1/model_pb";
+import type {
+  ModelEngineConfiguration,
+  ModelOptionValues,
+  ModelProfile,
+} from "@/gen/dotcore/catalog/v1/model_pb";
 import type { ParameterDefinition, ParameterValues } from "@/gen/dotcore/catalog/v1/parameter_pb";
 import type { DeploymentMemoryMode } from "@/gen/dotcore/model/v1/deployment_pb";
 import { formatQuantity } from "@/lib/format";
@@ -19,6 +22,8 @@ import {
 export interface LocalDeploymentConfigurationValues {
   customArgumentTokens: string[];
   engineParameterValues: ParameterValues;
+  /** The engine release the operator picked over the server's; absent or empty runs the server's. */
+  engineReleaseId?: string;
   /** How the deployment's memory is decided; absent leaves the pick to the server. */
   memoryMode?: DeploymentMemoryMode;
   modelArtifactBindingId: string;
@@ -62,21 +67,6 @@ export function localDeploymentConfiguration(
     modelArtifactBindingId: "",
     optionOverrides: edits.optionOverrides ?? [],
   };
-}
-
-/**
- * Builds the configuration of an untouched profile: its default engine parameter inputs, and no
- * custom arguments or option overrides.
- */
-export function defaultLocalDeploymentConfiguration(
-  model: Model,
-  profile: ModelProfile,
-  engines: EngineCatalog,
-): LocalDeploymentConfigurationValues | undefined {
-  const engineRelease = profileEngineRelease(model, profile, engines);
-  return localDeploymentConfiguration(profile, engineRelease, {
-    inputs: engineParameterInputs(profileStartingValues(engineRelease, profile)),
-  });
 }
 
 /**
@@ -124,18 +114,16 @@ export function changedEngineParameters(
 }
 
 /**
- * The engine release a profile's configuration runs (the picked variant, else the first), read
- * through its engine line, with only the engine parameters the configuration keeps and the
- * parameter groups left with a member.
+ * The engine release `engineReleaseId` names, as one configuration runs it: with only the engine
+ * parameters the configuration keeps and the parameter groups left with a member. The server
+ * answers which release a configuration runs; undefined while it hasn't or the catalog lacks it.
  */
-export function profileEngineRelease(
-  model: Model,
-  profile: ModelProfile | undefined,
+export function configurationRelease(
   engines: EngineCatalog,
-  configurationId?: string,
+  engineReleaseId: string | undefined,
+  configuration: ModelEngineConfiguration | undefined,
 ): EngineRelease | undefined {
-  const configuration = profileConfiguration(model, profile, configurationId);
-  const release = configurationEngineRelease(engines, configuration);
+  const release = engineReleaseById(engines, engineReleaseId);
   const excluded = configuration?.excludedEngineParameterIds ?? [];
   if (!release?.parameterSchema || !excluded.length) return release;
 

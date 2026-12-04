@@ -21,6 +21,7 @@ import {
   ModelDeploymentDesiredState,
   ModelDeploymentSchema,
   PortableModelLaunchPlanSchema,
+  ResolvedEngineArtifactSchema,
   ResolvedLocalModelDeploymentSnapshotSchema,
   ResolvedSizingSchema,
 } from "@/gen/dotcore/model/v1/deployment_pb";
@@ -40,6 +41,7 @@ import { setupUser } from "@/test/user";
 
 import { CatalogModelInspector } from "./catalog-model-inspector";
 import { DeploymentModelInspector } from "./deployment-model-inspector";
+import { ResolvedDeploymentDetails } from "./resolved-deployment-details";
 
 const writeClipboard = vi.fn<typeof clipboard.writeClipboard>();
 beforeEach(() => {
@@ -609,6 +611,42 @@ describe("model inspectors", () => {
       ]);
     },
   );
+
+  it("shows the engine release as the Engine row of the resolved details, no overview row", () => {
+    const resolved = create(ResolvedLocalModelDeploymentSnapshotSchema, {
+      ...snapshot,
+      engineArtifact: create(ResolvedEngineArtifactSchema, {
+        engineReleaseId: "llama-cpp-candidate",
+        engineVersion: "b10500",
+      }),
+    });
+    render(
+      <DeploymentModelInspector
+        deployment={create(ModelDeploymentSchema, {
+          modelDeploymentId: "deployment-1",
+          snapshot: { source: { case: "local", value: resolved } },
+        })}
+        onOpenChange={vi.fn()}
+        onUnload={vi.fn()}
+        open
+        openerRef={createRef<HTMLElement>()}
+        pending={false}
+      />,
+    );
+    const configuration = screen.getByRole("region", { name: "Configuration" });
+    expect(
+      detailRows(configuration.querySelector("dl")!).find(([label]) => label === "Engine release"),
+    ).toBeUndefined();
+
+    render(<ResolvedDeploymentDetails snapshot={resolved} />);
+    const resolvedRows = detailRows(
+      screen.getByRole("region", { name: "Resolved" }).querySelector("dl")!,
+    );
+    expect(resolvedRows.find(([label]) => label === "Engine")).toEqual([
+      "Engine",
+      "llama-cpp-candidate / b10500",
+    ]);
+  });
 
   it("places the Scheduling section after Deployment and before Requests", () => {
     render(

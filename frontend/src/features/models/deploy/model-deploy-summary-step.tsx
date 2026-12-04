@@ -19,7 +19,7 @@ import { formatCompactCount } from "@/lib/format";
 
 /**
  * The deploy dialog's Review & deploy step: the deployment name and route, and a summary of the
- * machine, profile, weights, memory mode, context, the basic capabilities, each changed parameter, the other
+ * machine, profile, weights, a picked engine release, memory mode, context, the basic capabilities, each changed parameter, the other
  * customized advanced settings and every warning that stands for the launch.
  */
 export function ModelDeploySummaryStep({
@@ -27,6 +27,7 @@ export function ModelDeploySummaryStep({
   changedParameters,
   customizations,
   disabled,
+  engineRelease,
   exposureFields,
   filledContextPerRequest,
   inputs,
@@ -57,6 +58,7 @@ export function ModelDeploySummaryStep({
       <Detail label="Machine" value={target ? executionTargetName(target) : "None"} />
       <Detail label="Profile" value={profileName} />
       {weights ? <Detail label="Weights" value={weights} /> : null}
+      {engineRelease ? <Detail label="Engine release" value={engineRelease} /> : null}
       {memoryMode ? <Detail label="Memory mode" value={memoryModeLabels[memoryMode]} /> : null}
       <Detail
         label="Context"
@@ -105,6 +107,8 @@ export interface ModelDeploySummaryStepProps {
   /** The other advanced settings that differ from the defaults, in a few words each. */
   customizations: readonly string[];
   disabled: boolean;
+  /** The engine release the operator picked over the server's; absent for the server's. */
+  engineRelease?: string;
   /** The route fields shown under the name. */
   exposureFields: ReactNode;
   /** The context per request resolution fills in when the launch leaves it empty. */
