@@ -14,6 +14,14 @@ Callers reach it through its route: the name they pass as `model` to the OpenAI-
    unless you name them with `--profile` and `--node`.
 4. Follow it: `dotc model list`, `dotc model show <deployment>`, `dotc model logs <deployment>`.
 
+## Wait for it
+
+- Deploy and wait in one call: `dotc model deploy <model> --yes --wait --timeout 30m`. Always pass
+  `--timeout`; large downloads can take hours.
+- Follow an existing deployment: `dotc model wait <deployment> --timeout 30m`.
+- Read the exit code: 0 ready, 1 failed, paused, being torn down or removed (stderr says why),
+  124 timed out. After 124 the deployment keeps starting; run `wait` again.
+
 Without a terminal, `deploy` needs `--yes`; it never opens its step-by-step prompts.
 
 ## Change settings

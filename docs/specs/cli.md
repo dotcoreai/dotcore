@@ -15,6 +15,8 @@ Code: `backend/cli/`.
   deployment's choices, before creating it.
 - Deploy models and apps step by step on a terminal, asking the same choices as the console's deploy
   dialogs.
+- Follow a model or application deployment until it runs or fails, showing its start steps, so a
+  person or a script knows the outcome of a deploy.
 - Start coding agents that use the site's routes, and run one-off development workloads.
 - Let coding agents discover its commands and conventions from the installed binary.
 - Run exclusive administration on a stopped site: node removal when the site manager can't
