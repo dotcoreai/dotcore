@@ -6,7 +6,7 @@ import { type LocalDeploymentConfigurationValues } from "@/features/models/runti
 import type { MemoryParameterSizes } from "@/features/models/runtime/memory-parameter-sizes";
 import { type PlacementPreview } from "@/gen/dotcore/capacity/v1/placement_preview_pb";
 import { type ExactPlacement } from "@/gen/dotcore/deployment/v1/placement_pb";
-import type { ContextOvercommitConsequence } from "@/gen/dotcore/model/v1/service_pb";
+import type { ContextOvercommitConsequence } from "@/gen/dotcore/model/v1/deployment_pb";
 import { useKeyedRead } from "@/hooks/use-keyed-read";
 
 /**

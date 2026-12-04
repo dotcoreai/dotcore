@@ -29,10 +29,8 @@ import {
   SpeculativeDecodingMethod,
 } from "@/gen/dotcore/catalog/v1/model_pb";
 import { ParameterValuesSchema, ParameterVisibility } from "@/gen/dotcore/catalog/v1/parameter_pb";
-import {
-  ContextBoundReason,
-  ContextOvercommitConsequence,
-} from "@/gen/dotcore/model/v1/service_pb";
+import { ContextOvercommitConsequence } from "@/gen/dotcore/model/v1/deployment_pb";
+import { ContextBoundReason } from "@/gen/dotcore/model/v1/service_pb";
 import { AcceleratorMemoryArchitecture } from "@/gen/dotcore/observation/v1/observation_pb";
 import {
   ConfiguredExecutionTargetSchema,

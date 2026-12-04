@@ -1,7 +1,7 @@
+import { ContextOvercommitConsequence } from "@/gen/dotcore/model/v1/deployment_pb";
 import {
   type ContextBound,
   ContextBoundReason,
-  ContextOvercommitConsequence,
   type LaunchRejection,
   LaunchRejectionReason,
 } from "@/gen/dotcore/model/v1/service_pb";

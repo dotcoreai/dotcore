@@ -59,12 +59,12 @@ import {
   ListRoutesResponseSchema,
 } from "@/gen/dotcore/inference/v1/routes_pb";
 import {
+  ContextOvercommitConsequence,
   type ModelDeployment,
   ModelDeploymentDesiredState,
   ModelDeploymentSchema,
 } from "@/gen/dotcore/model/v1/deployment_pb";
 import {
-  ContextOvercommitConsequence,
   CreateLocalModelDeploymentRequestSchema,
   type CreateModelDeploymentResponse,
   CreateModelDeploymentResponseSchema,
