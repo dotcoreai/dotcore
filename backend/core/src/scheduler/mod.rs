@@ -7,15 +7,19 @@
 //! takes wake signals through a channel the router holds the other end of, so neither the router
 //! nor the controller reads rules.
 
+mod capacity;
 mod decision;
 mod idle;
 mod lifecycle;
+mod policy;
 mod repository;
 mod service;
+mod swap;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod wake;
 
+pub(crate) use capacity::{CapacityReadError, CapacitySnapshot, SchedulerCapacity};
 pub(crate) use decision::SchedulerTask;
 pub(crate) use lifecycle::ControllerLifecycle;
 pub(crate) use service::{ModelScheduler, SchedulingRuleService};

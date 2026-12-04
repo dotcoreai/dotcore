@@ -2,7 +2,7 @@
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Weak},
+    sync::{Arc, RwLock, Weak},
 };
 
 use dotcore_catalog::shared_parameters::TOTAL_CONTEXT_PARAMETER_ID;
@@ -42,15 +42,53 @@ use crate::model::{
 /// for a lifecycle operation and without keeping the controller alive, so a source the controller
 /// itself holds can read it. Once the controller is gone, it reads no deployment.
 #[derive(Clone)]
-pub(crate) struct DeploymentProjection(Weak<dyn ProjectsDeployments>);
+pub(crate) struct DeploymentProjection {
+    controller: Weak<dyn ProjectsDeployments>,
+    status_changes: Arc<StatusChangeObservers>,
+}
 
 impl DeploymentProjection {
     /// Projects the controller's deployments; a deployment being created or removed may be missing
     /// or still listed until the next read.
     pub(crate) fn deployments(&self) -> Result<Vec<ModelDeployment>, ModelLifecycleError> {
-        match self.0.upgrade() {
+        match self.controller.upgrade() {
             Some(controller) => controller.deployments(),
             None => Ok(Vec::new()),
+        }
+    }
+
+    /// Registers `observer`, called each time a hosting node's report changes a deployment's
+    /// observed state, such as when it reports paused or failed. Observers only signal; they read
+    /// the projection afterwards, never from inside the call.
+    pub(crate) fn register_status_observer(&self, observer: Arc<dyn Fn() + Send + Sync>) {
+        self.status_changes.register(observer);
+    }
+}
+
+/// Observers told when a node's report changed a deployment's observed state.
+#[derive(Default)]
+pub(super) struct StatusChangeObservers {
+    observers: RwLock<Vec<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl StatusChangeObservers {
+    fn register(&self, observer: Arc<dyn Fn() + Send + Sync>) {
+        self.observers
+            .write()
+            .unwrap_or_else(|value| value.into_inner())
+            .push(observer);
+    }
+
+    /// Tells every observer; called while the node's report is being accepted, so observers must
+    /// not read state from inside the call.
+    pub(super) fn notify(&self) {
+        let observers = self
+            .observers
+            .read()
+            .unwrap_or_else(|value| value.into_inner())
+            .clone();
+        for observer in observers {
+            observer();
         }
     }
 }
@@ -67,7 +105,10 @@ where
     /// Returns a reader of this controller's projected deployments that doesn't keep it alive.
     pub(crate) fn deployment_projection(&self) -> DeploymentProjection {
         let inner: Weak<super::ManagerInferenceControllerInner<D, S>> = Arc::downgrade(&self.inner);
-        DeploymentProjection(inner)
+        DeploymentProjection {
+            controller: inner,
+            status_changes: Arc::clone(&self.inner.status_changes),
+        }
     }
 }
 

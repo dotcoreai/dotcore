@@ -47,6 +47,7 @@ mod tests {
                 include_str!("capacity/evaluation.rs"),
             ),
             ("capacity/node.rs", include_str!("capacity/node.rs")),
+            ("capacity/snapshot.rs", include_str!("capacity/snapshot.rs")),
             ("workloads.rs", include_str!("workloads.rs")),
         ] {
             let production = source

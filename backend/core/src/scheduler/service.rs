@@ -32,14 +32,17 @@ use tonic::{Request, Response, Status};
 use tracing::{error, info, warn};
 
 use super::{
+    SchedulerCapacity,
     decision::SchedulerTask,
-    idle::{idle_times, pause_deadline, wakes_on_request},
+    idle::pause_deadline,
     lifecycle::{DeploymentLifecycle, DeploymentState},
+    policy::SchedulingPolicy,
     repository::{SchedulingRuleError, SchedulingRuleRepository},
     wake::{WakeBoard, WakeInbox, WakeReceivers},
 };
 use crate::{
-    model::controller::serving_targets::ServingTargetsSource, router::activity::ActivityTracker,
+    model::controller::serving_targets::ServingTargetsSource,
+    router::activity::{ActivityTracker, CloseOwner},
 };
 
 /// The model scheduler: owner of scheduling rules and of every automatic pause and wake
@@ -53,25 +56,31 @@ pub(crate) struct ModelScheduler {
 
 impl ModelScheduler {
     /// Builds the scheduler over the site's rules, following rule and site changes, the serving
-    /// targets' readiness and the router's wake signals from `wakes`. Idle time counts from now
-    /// at the earliest.
+    /// targets' readiness, deployment state changes and the router's wake signals from `wakes`,
+    /// and reading memory `capacity` to plan swaps. Idle time counts from now at the earliest.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is one owner's interface the scheduler depends on"
+    )]
     pub(crate) fn new(
         site: SiteRepository,
         serving_targets: &ServingTargetsSource,
         activity: ActivityTracker,
         wakes: WakeInbox,
         lifecycle: Arc<dyn DeploymentLifecycle>,
+        capacity: Arc<dyn SchedulerCapacity>,
         clock: Arc<dyn Clock>,
         timing: SchedulingTiming,
     ) -> Result<Self, SchedulingRuleError> {
         let repository = SchedulingRuleRepository::new(site);
         let shared = Arc::new(SchedulerShared {
-            rules: RwLock::new(Arc::new(repository.rules()?)),
+            rules: RwLock::new(Arc::new(ResolvedRules::new(repository.rules()?))),
             repository,
             activity,
             wakes: wakes.board,
             signals: Mutex::new(Some(wakes.receivers)),
             lifecycle,
+            capacity,
             started: clock.now(),
             clock,
             timing,
@@ -89,6 +98,13 @@ impl ModelScheduler {
         });
         let observed = Arc::downgrade(&shared);
         serving_targets.register_change_observer(Arc::new(move || {
+            if let Some(shared) = observed.upgrade() {
+                shared.changes.notify_one();
+            }
+        }));
+        // A swap waits for the members it pauses to report paused or failed.
+        let observed = Arc::downgrade(&shared);
+        shared.lifecycle.register_status_observer(Arc::new(move || {
             if let Some(shared) = observed.upgrade() {
                 shared.changes.notify_one();
             }
@@ -112,7 +128,7 @@ impl ModelScheduler {
     /// Lists every rule with its members' live status, sorted by display name, then identity.
     pub(crate) fn list(&self) -> Result<Vec<SchedulingRuleView>, SchedulingRuleError> {
         let rules = self.shared.rules();
-        let mut sorted = rules.iter().collect::<Vec<_>>();
+        let mut sorted = rules.declared.iter().collect::<Vec<_>>();
         sorted.sort_by(|left, right| {
             (&left.display_name, &left.scheduling_rule_id)
                 .cmp(&(&right.display_name, &right.scheduling_rule_id))
@@ -125,6 +141,7 @@ impl ModelScheduler {
     pub(crate) fn get(&self, rule_id: &str) -> Result<SchedulingRuleView, SchedulingRuleError> {
         let rules = self.shared.rules();
         let rule = rules
+            .declared
             .iter()
             .find(|rule| rule.scheduling_rule_id == rule_id)
             .ok_or_else(|| SchedulingRuleError::NotFound(rule_id.to_owned()))?;
@@ -138,6 +155,7 @@ impl ModelScheduler {
     ) -> Result<SchedulingRuleView, SchedulingRuleError> {
         let kind = request.kind.map(|kind| match kind {
             create_scheduling_rule_request::Kind::Idle(idle) => Kind::Idle(idle),
+            create_scheduling_rule_request::Kind::SwapGroup(swap) => Kind::SwapGroup(swap),
         });
         let result =
             self.shared
@@ -153,6 +171,7 @@ impl ModelScheduler {
     ) -> Result<SchedulingRuleView, SchedulingRuleError> {
         let kind = request.kind.map(|kind| match kind {
             replace_scheduling_rule_request::Kind::Idle(idle) => Kind::Idle(idle),
+            replace_scheduling_rule_request::Kind::SwapGroup(swap) => Kind::SwapGroup(swap),
         });
         let result = self.shared.repository.replace(
             &request.scheduling_rule_id,
@@ -206,7 +225,7 @@ impl ModelScheduler {
     /// Reads what member status needs once, for every view of one read.
     fn status_reader<'a>(
         &'a self,
-        rules: &'a [SchedulingRule],
+        rules: &'a ResolvedRules,
     ) -> Result<MemberStatusReader<'a>, SchedulingRuleError> {
         let states = self
             .shared
@@ -215,8 +234,7 @@ impl ModelScheduler {
             .map_err(SchedulingRuleError::Lifecycle)?;
         Ok(MemberStatusReader {
             shared: &self.shared,
-            rules,
-            idle_times: idle_times(rules),
+            policy: &rules.policy,
             states,
             now: self.shared.clock.now(),
             wall_now: self.shared.clock.wall_now(),
@@ -298,8 +316,8 @@ impl SchedulingRuleServiceContract for SchedulingRuleService {
 pub(super) struct SchedulerShared {
     repository: SchedulingRuleRepository,
 
-    /// The site's rules, replaced whole on every accepted change.
-    rules: RwLock<Arc<Vec<SchedulingRule>>>,
+    /// The site's rules and their policy, replaced whole on every accepted change.
+    rules: RwLock<Arc<ResolvedRules>>,
 
     pub(super) activity: ActivityTracker,
 
@@ -310,41 +328,60 @@ pub(super) struct SchedulerShared {
     signals: Mutex<Option<WakeReceivers>>,
 
     pub(super) lifecycle: Arc<dyn DeploymentLifecycle>,
+
+    /// Memory capacity, read to plan which swap group members pause.
+    pub(super) capacity: Arc<dyn SchedulerCapacity>,
     pub(super) clock: Arc<dyn Clock>,
     pub(super) timing: SchedulingTiming,
 
     /// When the scheduler started; idle time never counts from before it.
     pub(super) started: Instant,
 
-    /// Signalled when the rules or the serving targets change, or the site changes while a
-    /// deployment wakes, so the decision task decides again.
+    /// Signalled when the rules, the site, the serving targets or a deployment's observed state
+    /// change, so the decision task decides again.
     pub(super) changes: Notify,
 }
 
 impl SchedulerShared {
-    /// Returns the current rules.
-    pub(super) fn rules(&self) -> Arc<Vec<SchedulingRule>> {
+    /// Returns the current rules and their policy.
+    pub(super) fn rules(&self) -> Arc<ResolvedRules> {
         Arc::clone(&self.rules.read().unwrap_or_else(|value| value.into_inner()))
     }
 
-    /// Replaces the rules when they changed and wakes the decision task.
+    /// Replaces the rules and resolves their policy when they changed, and wakes the decision
+    /// task.
     fn publish_rules(&self, rules: &[SchedulingRule]) {
         let mut current = self
             .rules
             .write()
             .unwrap_or_else(|value| value.into_inner());
-        if current.as_slice() != rules {
-            *current = Arc::new(rules.to_vec());
+        if current.declared != rules {
+            *current = Arc::new(ResolvedRules::new(rules.to_vec()));
             self.changes.notify_one();
         }
+    }
+}
+
+/// The site's rules with the policy they resolve to, so every read of one sees both alike.
+pub(super) struct ResolvedRules {
+    /// The rules as declared, in site order.
+    pub(super) declared: Vec<SchedulingRule>,
+
+    /// What the rules ask of each deployment they target.
+    pub(super) policy: SchedulingPolicy,
+}
+
+impl ResolvedRules {
+    fn new(declared: Vec<SchedulingRule>) -> Self {
+        let policy = SchedulingPolicy::resolve(&declared);
+        Self { declared, policy }
     }
 }
 
 /// Projects rules with their members' live status from one read of deployment states.
 struct MemberStatusReader<'a> {
     shared: &'a SchedulerShared,
-    rules: &'a [SchedulingRule],
-    idle_times: BTreeMap<&'a str, std::time::Duration>,
+    policy: &'a SchedulingPolicy,
     states: BTreeMap<String, DeploymentState>,
     now: Instant,
     wall_now: SystemTime,
@@ -368,26 +405,23 @@ impl MemberStatusReader<'_> {
             .get(deployment_id)
             .map(|state| state.desired)
             .unwrap_or(ModelDeploymentDesiredState::Unspecified);
+        let activity = self.shared.activity.activity(deployment_id);
         let pauses_at = self
-            .idle_times
-            .get(deployment_id)
+            .policy
+            .idle_time(deployment_id)
             .filter(|_| desired == ModelDeploymentDesiredState::Present)
-            .and_then(|idle_time| {
-                pause_deadline(
-                    &self.shared.activity.activity(deployment_id),
-                    *idle_time,
-                    self.shared.started,
-                )
-            })
+            .and_then(|idle_time| pause_deadline(&activity, idle_time, self.shared.started))
             .map(|deadline| crate::metrics::timestamp(self.wall_time(deadline)));
         SchedulingRuleMemberStatus {
             model_deployment_id: deployment_id.to_owned(),
             sleeping: desired == ModelDeploymentDesiredState::Paused
-                && wakes_on_request(self.rules, deployment_id),
+                && self.policy.wakes_on_request(deployment_id),
             waking: self.shared.wakes.is_waking(deployment_id),
             waiting_requests: u32::try_from(self.shared.wakes.waiting(deployment_id))
                 .unwrap_or(u32::MAX),
             pauses_at,
+            draining: desired == ModelDeploymentDesiredState::Present
+                && activity.closed_by.contains(&CloseOwner::Swap),
         }
     }
 
@@ -459,7 +493,7 @@ mod tests {
 
     use super::*;
     use crate::scheduler::test_support::{
-        SchedulerFixture, UPSTREAM_DEPLOYMENT, idle_rule_request, idle_settings,
+        SchedulerFixture, UPSTREAM_DEPLOYMENT, idle_rule_request, idle_settings, swap_group_request,
     };
 
     #[tokio::test]
@@ -595,6 +629,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_deployment_joins_at_most_one_rule_of_each_kind() {
+        let fixture = SchedulerFixture::new(&["model-a", "model-b", "model-c"]);
+        let service = SchedulingRuleService::new(fixture.scheduler());
+        let idle = create(
+            &service,
+            idle_rule_request("Idle", &["model-a"], None, true),
+        )
+        .await
+        .expect("idle rule");
+        let group = create(
+            &service,
+            swap_group_request("Group", &["model-a", "model-b"], true),
+        )
+        .await
+        .expect("swap group beside an idle rule");
+
+        let twice = create(
+            &service,
+            swap_group_request("Twice", &["model-c", "model-b"], false),
+        )
+        .await
+        .expect_err("deployment in two swap groups");
+        assert_eq!(
+            (twice.code(), twice.message()),
+            (
+                Code::FailedPrecondition,
+                "model deployment \"model-b\" is already targeted by swap group \"rule-2\"; \
+                 remove it from that rule first"
+            )
+        );
+        let unknown = create(
+            &service,
+            CreateSchedulingRuleRequest {
+                kind: Some(create_scheduling_rule_request::Kind::SwapGroup(
+                    dotcore_proto::dotcore::scheduling::v1::SwapGroupRule { background_wake: 9 },
+                )),
+                ..swap_group_request("Unknown", &["model-c"], false)
+            },
+        )
+        .await
+        .expect_err("unknown background wake");
+        assert_eq!(
+            (unknown.code(), unknown.message()),
+            (
+                Code::InvalidArgument,
+                "swap group background wake 9 is unknown"
+            )
+        );
+        assert_eq!(list(&service).await, [group, idle]);
+    }
+
+    #[tokio::test]
     async fn member_status_shows_sleeping_members_and_when_ready_ones_pause() {
         let fixture = SchedulerFixture::new(&["ready", "paused", "starting", "paused-no-wake"]);
         fixture.ready(&["ready"]);
@@ -636,6 +722,7 @@ mod tests {
             pauses_at: pauses_at.map(|seconds| {
                 crate::metrics::timestamp(UNIX_EPOCH + Duration::from_secs(seconds))
             }),
+            draining: false,
         };
         assert_eq!(
             fixture.clock.wall_now(),

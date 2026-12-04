@@ -3,7 +3,7 @@
 //!
 //! A rule is named by id or display name and targets model deployments, which are named the same
 //! way. An idle rule pauses its deployments after an idle time and can wake them when a request
-//! arrives. On a terminal the commands print tables and messages, and as plain text without one.
+//! arrives. A swap group lets deployments that share memory take turns. On a terminal the commands print tables and messages, and as plain text without one.
 //! Asked for YAML, every command prints the manager's own rule view instead, with the names of
 //! the targeted model deployments added.
 
@@ -38,7 +38,7 @@ pub struct SchedulerCommand {
 /// Actions supported by the rule command group.
 #[derive(Debug, Subcommand)]
 enum SchedulerSubcommand {
-    /// List the scheduling rules with their idle time and targets
+    /// List the scheduling rules with their kind, settings and targets
     ///
     /// Runs against the running site manager.
     #[command(alias = "ls")]
@@ -47,14 +47,16 @@ enum SchedulerSubcommand {
     /// Show one scheduling rule by name or ID, with the live status of its targets
     Show(RuleShowArgs),
 
-    /// Create an idle rule that pauses model deployments after an idle time
+    /// Create a rule: idle (the default) or a swap group
     ///
-    /// The rule can also wake a paused deployment when a request for it arrives.
+    /// An idle rule pauses model deployments after an idle time and can wake a paused one when
+    /// a request for it arrives. A swap group lets deployments that share memory take turns:
+    /// waking one pauses others to make room.
     Create(RuleCreateArgs),
 
-    /// Change a scheduling rule's name, targets or idle settings
+    /// Change a scheduling rule's name, targets or settings
     ///
-    /// Only the settings given change, and `--model` replaces every target.
+    /// Only the settings given change, `--model` replaces every target, and the kind never changes.
     Edit(RuleEditArgs),
 
     /// Delete a scheduling rule after confirmation
@@ -76,9 +78,12 @@ impl SchedulerCommand {
         }
     }
 
-    /// Reports an argument combination clap cannot reject; this group has none.
+    /// Reports settings that do not belong to the kind a rule is created with.
     pub(crate) fn argument_contract_error(&self) -> Option<&'static str> {
-        None
+        match self.command.as_ref()? {
+            SchedulerSubcommand::Create(arguments) => arguments.contract_error(),
+            _ => None,
+        }
     }
 }
 

@@ -11,7 +11,7 @@ use dotcore_proto::{
         model::v1::ModelDeployment,
         scheduling::v1::{
             IdleRule, SchedulingRule, SchedulingRuleMemberStatus, SchedulingRuleView,
-            scheduling_rule::Kind,
+            SwapGroupBackgroundWake, scheduling_rule::Kind,
         },
     },
     google::protobuf::Duration as ProtoDuration,
@@ -120,10 +120,25 @@ impl Referable for SchedulingRuleView {
     }
 }
 
-/// The idle settings of a rule, or `None` for a kind this version does not know.
+/// The idle settings of a rule, or `None` for another kind.
 pub(super) fn idle_of(rule: &SchedulingRule) -> Option<&IdleRule> {
     match rule.kind.as_ref()? {
         Kind::Idle(idle) => Some(idle),
+        Kind::SwapGroup(_) => None,
+    }
+}
+
+/// How a swap group's background wake reads, or `None` for another kind.
+pub(super) fn background_wake_label(rule: &SchedulingRule) -> Option<&'static str> {
+    match rule.kind.as_ref()? {
+        Kind::SwapGroup(group) => Some(
+            if group.background_wake() == SwapGroupBackgroundWake::Swap {
+                "swap"
+            } else {
+                "if it fits"
+            },
+        ),
+        Kind::Idle(_) => None,
     }
 }
 
@@ -187,7 +202,9 @@ pub(super) fn idle_time_label(idle: Option<&IdleRule>) -> String {
 
 /// The status word of one target.
 pub(super) fn member_state(member: &SchedulingRuleMemberStatus) -> &'static str {
-    if member.waking {
+    if member.draining {
+        "Draining"
+    } else if member.waking {
         "Waking"
     } else if member.sleeping {
         "Sleeping"
@@ -214,6 +231,7 @@ pub(super) fn pauses_at_label(member: &SchedulingRuleMemberStatus) -> String {
 pub(super) fn kind_label(rule: &SchedulingRule) -> &'static str {
     match rule.kind {
         Some(Kind::Idle(_)) => "Idle",
+        Some(Kind::SwapGroup(_)) => "Swap group",
         None => "Unknown",
     }
 }

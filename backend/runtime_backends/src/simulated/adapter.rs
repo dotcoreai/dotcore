@@ -14,13 +14,13 @@ use dotcore_runtime::{
     RuntimeLogFuture, RuntimeLogHistory, RuntimeLogQuery, RuntimeLogSourceHistory,
     RuntimeLogSourceSelection, RuntimeLogSourceStream, RuntimeLogStream,
     RuntimeWorkloadLogFollowQuery, RuntimeWorkloadLogQuery, WorkloadCorrelation,
-    WorkloadGroupBackend, WorkloadGroupId, WorkloadGroupLaunch, WorkloadGroupObservation,
-    WorkloadId, WorkloadLaunch, WorkloadMaterializationRequirements, WorkloadObservation,
-    WorkloadServiceBinding, WorkloadStartupActivity, WorkloadStartupObserver, WorkloadStartupPhase,
-    WorkloadStartupProgress, WorkloadStartupProgressUnit, WorkloadStartupRequest,
-    WorkloadStorageAttachment, WorkloadStorageKey, WorkloadUnitName, WorkloadUnitObservation,
-    WorkloadUnitResourceObservation, WorkloadUnitResources, WorkloadUnitResourcesUnavailable,
-    WorkloadUnitState,
+    WorkloadExpectedMemory, WorkloadGroupBackend, WorkloadGroupId, WorkloadGroupLaunch,
+    WorkloadGroupObservation, WorkloadId, WorkloadLaunch, WorkloadMaterializationRequirements,
+    WorkloadObservation, WorkloadServiceBinding, WorkloadStartupActivity, WorkloadStartupObserver,
+    WorkloadStartupPhase, WorkloadStartupProgress, WorkloadStartupProgressUnit,
+    WorkloadStartupRequest, WorkloadStorageAttachment, WorkloadStorageKey, WorkloadUnitName,
+    WorkloadUnitObservation, WorkloadUnitResourceObservation, WorkloadUnitResources,
+    WorkloadUnitResourcesUnavailable, WorkloadUnitState,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -119,6 +119,16 @@ impl InMemoryRuntimeBackend {
                 .is_none_or(SimulatedRuntimeTestSupport::stop_released)
         {
             workload.state = FakeWorkloadState::Stopped;
+            // Like a real engine process, a stopped workload gives its memory back.
+            if let Some((machine, process)) = self
+                .config
+                .machine
+                .as_ref()
+                .zip(workload.machine_process.take())
+            {
+                machine.end_workload(&process);
+                workload.identity.host_process = None;
+            }
         }
         match workload.state {
             FakeWorkloadState::Loading => WorkloadObservation::Starting(workload.identity.clone()),
@@ -709,8 +719,12 @@ fn apply_group_drift(
 pub(super) struct FakeWorkload {
     pub(super) identity: ObservedWorkload,
 
-    /// Simulated process taking the workload's memory on the node's declared machine, if any.
+    /// Simulated process taking the workload's memory on the node's declared machine while it
+    /// runs, if any.
     pub(super) machine_process: Option<HostProcessIdentity>,
+
+    /// Memory the workload takes on the declared machine whenever it runs.
+    pub(super) expected_memory: WorkloadExpectedMemory,
 
     pub(super) transition_at: tokio::time::Instant,
     pub(super) state: FakeWorkloadState,
@@ -892,6 +906,7 @@ impl RuntimeBackend for InMemoryRuntimeBackend {
         let mut created = FakeWorkload {
             identity: identity.clone(),
             machine_process,
+            expected_memory: workload.spec.expected_memory.clone(),
             transition_at: self.config.clock.now() + delay,
             state: FakeWorkloadState::Loading,
         };
@@ -914,14 +929,40 @@ impl RuntimeBackend for InMemoryRuntimeBackend {
             .workloads
             .get_mut(&workload_id.0)
             .map(|workload| {
+                // A workload stopped earlier takes its memory again, as a new process.
+                if let Some((machine, node)) = self
+                    .config
+                    .machine
+                    .as_ref()
+                    .zip(self.config.managed_node_id.as_ref())
+                    .filter(|_| workload.machine_process.is_none())
+                {
+                    let process = machine
+                        .start_workload(node, &workload.expected_memory)
+                        .map_err(|error| {
+                            RuntimeBackendError::InvalidLaunch(
+                                anyhow::Error::new(error).context(
+                                    "simulated workload memory names a GPU the machine lacks",
+                                ),
+                            )
+                        })?;
+                    workload.identity.host_process =
+                        (!workload.expected_memory.device_bytes.is_empty())
+                            .then(|| process.clone());
+                    workload.machine_process = Some(process);
+                }
                 workload.state = FakeWorkloadState::Loading;
                 workload.transition_at = self.config.clock.now()
                     + self.config.transition_duration(
                         self.ready_delay_for(&workload.identity.correlation.owner_id),
                     );
-                self.observation(workload)
+                Ok(self.observation(workload))
             })
-            .ok_or_else(|| RuntimeBackendError::invalid_launch("simulated workload is unknown"));
+            .unwrap_or_else(|| {
+                Err(RuntimeBackendError::invalid_launch(
+                    "simulated workload is unknown",
+                ))
+            });
         Box::pin(std::future::ready(result))
     }
 

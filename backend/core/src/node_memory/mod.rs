@@ -7,6 +7,7 @@
 //! the next one. Unchanged state answers the same bytes; only each report's receipt time moves.
 
 mod conversion;
+mod scheduler_capacity;
 mod service;
 
 use std::sync::{
@@ -26,6 +27,7 @@ use tracing::{debug, info, warn};
 use crate::hardware::workloads::{SiteWorkloadSource, SiteWorkloadsError};
 pub(crate) use conversion::memory_pool;
 use conversion::node_memory;
+pub(crate) use scheduler_capacity::SchedulerCapacityRead;
 pub(crate) use service::CapacityService;
 
 /// Reads every site node's memory pools with what each lane's deployments hold there.

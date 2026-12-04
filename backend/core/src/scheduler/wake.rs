@@ -16,7 +16,7 @@ use std::{
 
 use dotcore_domain::{clock::Clock, timing::SchedulingTiming};
 use tokio::{
-    sync::{mpsc, oneshot, watch},
+    sync::{Notify, mpsc, oneshot, watch},
     time::Instant,
 };
 use tracing::debug;
@@ -81,6 +81,7 @@ impl WakeSignals {
         let signal = WakeSignal {
             candidates,
             reply: Some(reply),
+            deadline,
         };
         if self.held.try_send(signal).is_err() {
             return ended(WakeEnd::WaitingFull);
@@ -111,6 +112,7 @@ impl WakeSignals {
         let signal = WakeSignal {
             candidates,
             reply: None,
+            deadline: self.clock.now() + self.timing.wait_limit,
         };
         if self.background.try_send(signal).is_err() {
             debug!(
@@ -138,8 +140,8 @@ impl WakeSignals {
 }
 
 /// The deployments a request can still reach by waking them, as the model scheduler publishes
-/// them: paused, pausing or waking deployments that a rule wakes on request. Clones follow the
-/// same publication.
+/// them: paused, pausing, waking or swap-closed deployments that a rule wakes on request. Clones
+/// follow the same publication.
 #[derive(Clone)]
 pub(crate) struct WakeableDeployments(watch::Receiver<Arc<BTreeSet<String>>>);
 
@@ -296,6 +298,9 @@ pub(super) struct WakeSignal {
 
     /// Where the scheduler answers a held request; none for a background wake.
     pub(super) reply: Option<oneshot::Sender<WakeAnswer>>,
+
+    /// When the held request's wait limit passes, or a background wake's would.
+    pub(super) deadline: Instant,
 }
 
 /// The scheduler's answer to one held request's wake signal.
@@ -317,6 +322,9 @@ pub(super) struct WakeBoard {
 
     /// The deployments a wake signal may pick, as the decision task last published them.
     wakeable: watch::Sender<Arc<BTreeSet<String>>>,
+
+    /// Tells the decision task that the last request waiting for a deployment went away.
+    unwaited: Notify,
 }
 
 impl WakeBoard {
@@ -334,16 +342,28 @@ impl WakeBoard {
     /// Starts a wake of `deployment_id` and returns its outcome; a wake already in progress
     /// keeps its outcome.
     pub(super) fn begin(&self, deployment_id: &str) -> watch::Receiver<Option<WakeEnd>> {
+        let mut state = self.state();
+        let outcomes = state.wakes.entry(deployment_id.to_owned()).or_default();
+        if outcomes.is_empty() {
+            outcomes.push(watch::Sender::new(None));
+        }
+        outcomes[0].subscribe()
+    }
+
+    /// Starts a wake of `deployment_id` whose requests already watch `outcome`, such as a wake
+    /// that waited for its turn; a wake already in progress ends both alike.
+    pub(super) fn adopt(&self, deployment_id: &str, outcome: watch::Sender<Option<WakeEnd>>) {
         self.state()
             .wakes
             .entry(deployment_id.to_owned())
-            .or_insert_with(|| watch::Sender::new(None))
-            .subscribe()
+            .or_default()
+            .push(outcome);
     }
 
     /// Ends the wake of `deployment_id`, telling every request waiting on it.
     pub(super) fn end(&self, deployment_id: &str, end: WakeEnd) {
-        if let Some(outcome) = self.state().wakes.remove(deployment_id) {
+        let outcomes = self.state().wakes.remove(deployment_id);
+        for outcome in outcomes.into_iter().flatten() {
             outcome.send_replace(Some(end));
         }
     }
@@ -367,6 +387,12 @@ impl WakeBoard {
             .unwrap_or_default()
     }
 
+    /// Completes once the last request waiting for some deployment went away since the previous
+    /// call, such as the requests a wake held once the router admitted them.
+    pub(super) async fn unwaited(&self) {
+        self.unwaited.notified().await;
+    }
+
     fn state(&self) -> MutexGuard<'_, BoardState> {
         self.state.lock().unwrap_or_else(|value| value.into_inner())
     }
@@ -380,8 +406,9 @@ struct BoardState {
     /// Requests waiting for each deployment the scheduler named.
     waiting: HashMap<String, usize>,
 
-    /// Wakes in progress by deployment, each with the outcome its requests watch.
-    wakes: HashMap<String, watch::Sender<Option<WakeEnd>>>,
+    /// Wakes in progress by deployment, each with the outcomes its requests watch: one, or more
+    /// when a wake that waited for its turn joins one already in progress.
+    wakes: HashMap<String, Vec<watch::Sender<Option<WakeEnd>>>>,
 }
 
 enum Progress {
@@ -438,6 +465,7 @@ impl Drop for WaitSlot {
             *waiting = waiting.saturating_sub(1);
             if *waiting == 0 {
                 state.waiting.remove(deployment_id);
+                self.board.unwaited.notify_one();
             }
         }
     }

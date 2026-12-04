@@ -70,7 +70,7 @@ impl ModelStatusOwner
         node_incarnation: &NodeIncarnation,
         status_sequence: u64,
     ) -> Result<Vec<ControllerStatusReceipt>, ControllerStatusError> {
-        accept_node_status(
+        let accepted = accept_node_status(
             self.inner.desired.site_repository(),
             &self.inner.state,
             &NodeStatusReport {
@@ -84,7 +84,11 @@ impl ModelStatusOwner
             self.inner.timing,
             self.inner.clock.as_ref(),
         )
-        .map_err(ControllerStatusError::from)
+        .map_err(ControllerStatusError::from)?;
+        if accepted.records_changed {
+            self.inner.status_changes.notify();
+        }
+        Ok(accepted.receipts)
     }
 }
 
@@ -98,7 +102,17 @@ pub(crate) struct NodeStatusReport<'a> {
     pub status_sequence: u64,
 }
 
-/// Accepts one structurally valid report and returns one disposition per cleanup evidence entry.
+/// What accepting one node report did.
+pub(crate) struct AcceptedNodeStatus {
+    /// One disposition per cleanup evidence entry, in report order.
+    pub receipts: Vec<ControllerStatusReceipt>,
+
+    /// Whether the report changed a deployment's stored observation.
+    pub records_changed: bool,
+}
+
+/// Accepts one structurally valid report and returns one disposition per cleanup evidence entry,
+/// and whether it changed a stored observation.
 ///
 /// Evidence classification, conditional teardown removal, and current-record writes all run
 /// under the site guard (site, then current state), so no site mutation or manager pruning can
@@ -114,7 +128,7 @@ pub(crate) fn accept_node_status(
     report: &NodeStatusReport<'_>,
     timing: ModelTiming,
     clock: &dyn Clock,
-) -> Result<Vec<ControllerStatusReceipt>, RemoteStatusError> {
+) -> Result<AcceptedNodeStatus, RemoteStatusError> {
     validate_complete_status(report.projection, report.model)
         .map_err(RemoteStatusError::rejected)?;
     let records = report
@@ -169,7 +183,7 @@ pub(crate) fn accept_node_status(
             })
             .map(|(_, record)| record)
             .collect();
-        commit_changed_records(state, declared, timing, clock)?;
+        let records_changed = commit_changed_records(state, declared, timing, clock)?;
         let pinned = report
             .model
             .deployments
@@ -186,7 +200,7 @@ pub(crate) fn accept_node_status(
             })
             .collect();
         record_pins(teardowns, pinned, report.node_id);
-        Ok(report
+        let receipts = report
             .model
             .cleanup_evidence
             .iter()
@@ -207,7 +221,11 @@ pub(crate) fn accept_node_status(
                     ))),
                 }
             })
-            .collect())
+            .collect();
+        Ok(AcceptedNodeStatus {
+            receipts,
+            records_changed,
+        })
     })
     .map_err(site_error)?
 }
@@ -481,13 +499,13 @@ fn stored_progress(progress: &ModelPreparationProgress) -> ModelDeploymentProgre
 /// report leaves `state.pb` untouched. A change of stored progress alone waits until the retained
 /// record is as old as the node progress interval of `timing`. Written records keep the retained
 /// `started_at` (else the current wall time of `clock`) and get that wall time as `updated_at`;
-/// timestamps never take part in the comparison.
+/// timestamps never take part in the comparison. Returns whether any record was written.
 fn commit_changed_records(
     state: &impl CurrentStateRepository,
     records: Vec<CurrentModelDeployment>,
     timing: ModelTiming,
     clock: &dyn Clock,
-) -> Result<(), RemoteStatusError> {
+) -> Result<bool, RemoteStatusError> {
     let now = clock.wall_now();
     let snapshot = state.snapshot().map_err(state_error)?;
     let retained = snapshot
@@ -520,12 +538,12 @@ fn commit_changed_records(
         })
         .collect::<Vec<_>>();
     if changed.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     state
         .prepare(changed, snapshot.storage_revision)
         .map_err(state_error)?;
-    Ok(())
+    Ok(true)
 }
 
 /// Reports whether `record` differs from the retained `current` only in progress.
@@ -686,21 +704,23 @@ mod tests {
         let current = FileCurrentState::open(directory.path().join("site.yaml"), "site-one")
             .expect("manager current state");
         let ready = current_record(&status("model-one", 7)).expect("ready record");
-        commit(&current, vec![ready.clone()]).expect("first status");
+        assert!(commit(&current, vec![ready.clone()]).expect("first status"));
         let written_inode = std::fs::metadata(&state_path).expect("state.pb").ino();
         let written_revision = current.snapshot().expect("state").storage_revision;
 
-        commit(&current, vec![ready]).expect("unchanged status");
+        assert!(!commit(&current, vec![ready]).expect("unchanged status"));
         let unchanged_inode = std::fs::metadata(&state_path).expect("state.pb").ino();
         let unchanged_revision = current.snapshot().expect("state").storage_revision;
         let mut paused = status("model-one", 7);
         paused.lifecycle = ModelLifecycleObservation::Paused as i32;
         paused.binding_readiness = ModelBindingReadiness::NotReady as i32;
-        commit(
-            &current,
-            vec![current_record(&paused).expect("paused record")],
-        )
-        .expect("changed status");
+        assert!(
+            commit(
+                &current,
+                vec![current_record(&paused).expect("paused record")],
+            )
+            .expect("changed status")
+        );
         let changed = current.snapshot().expect("state");
 
         assert_eq!(unchanged_inode, written_inode);
@@ -1739,7 +1759,7 @@ mod tests {
             deployments: Vec<PrivateModelDeploymentStatus>,
             cleanup_evidence: Vec<ModelCleanupEvidence>,
         ) -> Result<Vec<(String, u64, ModelCleanupDisposition)>, RemoteStatusError> {
-            let receipts = accept_node_status(
+            let accepted = accept_node_status(
                 &self.site,
                 &self.state,
                 &NodeStatusReport {
@@ -1756,7 +1776,8 @@ mod tests {
                 Timing::test().model,
                 &SystemClock,
             )?;
-            Ok(receipts
+            Ok(accepted
+                .receipts
                 .into_iter()
                 .map(|receipt| match receipt.payload {
                     Some(controller_status_receipt::Payload::Model(receipt)) => (
@@ -2020,7 +2041,7 @@ applicationDeployments: []
     fn commit(
         state: &impl CurrentStateRepository,
         records: Vec<CurrentModelDeployment>,
-    ) -> Result<(), RemoteStatusError> {
+    ) -> Result<bool, RemoteStatusError> {
         commit_changed_records(state, records, Timing::test().model, &SystemClock)
     }
 }

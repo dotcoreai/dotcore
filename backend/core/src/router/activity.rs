@@ -1,10 +1,12 @@
-//! Request activity of each ready model deployment, and the pause fence that keeps an idle pause
-//! from racing a request being admitted.
+//! Request activity of each ready model deployment, and the closes that keep requests away from a
+//! deployment the model scheduler is about to pause.
 //!
 //! The router counts each request against the deployment serving it, from admission until its
 //! response ends, and records when the last one finished and since when the deployment has been
-//! ready. A pause fence can be set only while nothing is in flight, and admission skips a fenced
-//! deployment under the same lock, so no request is admitted between the check and the pause.
+//! ready. The scheduler closes a deployment to new requests for an idle pause or a swap, and only
+//! the one that closed it reopens it. Admission skips a closed deployment under the same lock as
+//! the close, so no request is admitted between a close and the pause it guards. Requests already
+//! admitted finish, and the scheduler is notified once a closed deployment has none left.
 //! Everything is kept in memory; after a restart, activity starts over.
 
 use std::{
@@ -13,14 +15,14 @@ use std::{
 };
 
 use dotcore_domain::clock::Clock;
-use tokio::time::Instant;
+use tokio::{sync::Notify, time::Instant};
 
 use crate::model::controller::serving_targets::ServingTargetsSource;
 
-/// Shared per-deployment request activity and pause fences; clones share the same state.
+/// Shared per-deployment request activity and closes; clones share the same state.
 ///
-/// The router records activity through admission, and the model scheduler reads it and sets
-/// fences, so neither depends on the other.
+/// The router records activity through admission, and the model scheduler reads it, closes and
+/// reopens deployments, and waits for closed ones to drain, so neither depends on the other.
 #[derive(Clone)]
 pub(crate) struct ActivityTracker {
     inner: Arc<TrackerState>,
@@ -38,18 +40,46 @@ pub(crate) struct DeploymentActivity {
     /// When the deployment's serving target appeared; none while it has none.
     pub(crate) ready_since: Option<Instant>,
 
-    /// Whether a pause fence keeps new requests from being admitted to the deployment.
-    pub(crate) fenced: bool,
+    /// Who closed the deployment to new requests; it admits none while any close holds.
+    pub(crate) closed_by: BTreeSet<CloseOwner>,
 }
 
-/// Why a pause fence could not be set.
+impl DeploymentActivity {
+    /// Whether any close keeps new requests from being admitted to the deployment.
+    pub(crate) fn is_closed(&self) -> bool {
+        !self.closed_by.is_empty()
+    }
+
+    /// Whether the tracker keeps the deployment: it is ready, has requests in flight or a close
+    /// that outlives its serving target. Others read as unknown.
+    fn is_kept(&self) -> bool {
+        self.ready_since.is_some() || self.in_flight > 0 || self.is_closed()
+    }
+}
+
+/// Who closed a deployment to new requests, ahead of a pause; only the same owner reopens it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum CloseOwner {
+    /// An idle pause, which closes a deployment only once nothing is in flight. Its close ends
+    /// when the deployment's serving target disappears, since nothing can be admitted then.
+    IdlePause,
+
+    /// A swap, which closes a deployment whatever is in flight and waits for it to drain. Its
+    /// close outlives the serving target, until the swap reopens the deployment.
+    Swap,
+}
+
+/// Why a deployment could not be closed.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum PauseFenceRefusal {
+pub(crate) enum CloseRefusal {
     #[error("the model deployment has requests in flight")]
     InFlight,
 
     #[error("the model deployment is not ready")]
     NotReady,
+
+    #[error("the model deployment is already closed to new requests")]
+    Closed,
 }
 
 impl ActivityTracker {
@@ -60,6 +90,7 @@ impl ActivityTracker {
                 clock,
                 deployments: Mutex::new(HashMap::new()),
                 readiness: Mutex::new(()),
+                drained: Notify::new(),
             }),
         }
     }
@@ -82,33 +113,53 @@ impl ActivityTracker {
             .unwrap_or_default()
     }
 
-    /// Sets the pause fence of a ready deployment with nothing in flight, so no request is
-    /// admitted to it until the fence is released or its serving target disappears.
+    /// Closes a ready deployment to new requests on behalf of `owner`, until that owner reopens
+    /// it. Requests already admitted go on and finish.
     ///
-    /// The model scheduler sets it before pausing the deployment and releases it when the pause
-    /// does not happen; a pause that withdraws the serving target clears it.
-    pub(crate) fn try_fence(&self, deployment_id: &str) -> Result<(), PauseFenceRefusal> {
+    /// An idle pause closes only an open deployment with nothing in flight, checked in the same
+    /// step, so its pause never cuts off an admitted request. A swap closes it whatever is in
+    /// flight, then waits for it to drain.
+    pub(crate) fn close(&self, deployment_id: &str, owner: CloseOwner) -> Result<(), CloseRefusal> {
         let mut deployments = self.deployments();
         let activity = deployments
             .get_mut(deployment_id)
             .filter(|activity| activity.ready_since.is_some())
-            .ok_or(PauseFenceRefusal::NotReady)?;
-        if activity.in_flight > 0 {
-            return Err(PauseFenceRefusal::InFlight);
+            .ok_or(CloseRefusal::NotReady)?;
+        if owner == CloseOwner::IdlePause {
+            if activity.is_closed() {
+                return Err(CloseRefusal::Closed);
+            }
+            if activity.in_flight > 0 {
+                return Err(CloseRefusal::InFlight);
+            }
         }
-        activity.fenced = true;
+        activity.closed_by.insert(owner);
         Ok(())
     }
 
-    /// Releases the pause fence of `deployment_id`, so requests are admitted to it again.
-    pub(crate) fn release_fence(&self, deployment_id: &str) {
-        if let Some(activity) = self.deployments().get_mut(deployment_id) {
-            activity.fenced = false;
+    /// Ends `owner`'s close of `deployment_id`; a close by another owner stays in place.
+    pub(crate) fn reopen(&self, deployment_id: &str, owner: CloseOwner) {
+        let mut deployments = self.deployments();
+        let Some(activity) = deployments.get_mut(deployment_id) else {
+            return;
+        };
+        activity.closed_by.remove(&owner);
+        if !activity.is_kept() {
+            deployments.remove(deployment_id);
         }
     }
 
+    /// Waits until a closed deployment's last request in flight ends, then returns; which one
+    /// drained is read from each deployment's activity.
+    ///
+    /// Meant for one waiter, the scheduler's decision loop: a notification while nothing waits
+    /// is kept for the next wait, and several merge into one.
+    pub(crate) async fn drained(&self) {
+        self.inner.drained.notified().await;
+    }
+
     /// Starts admitting one request: holds the tracker lock until the request is claimed or the
-    /// admission ends, so no fence can be set in between.
+    /// admission ends, so no close can be set in between.
     ///
     /// Lock order: callers take it while holding the serving-targets lock, never the reverse.
     pub(super) fn admission(&self) -> ActivityAdmission<'_> {
@@ -143,15 +194,17 @@ impl ActivityTracker {
         }
         for (deployment_id, activity) in deployments.iter_mut() {
             if !ready.contains(deployment_id) {
-                // Nothing can be admitted without a serving target, so its fence has done its job.
+                // Nothing can be admitted without a serving target, so an idle pause's close
+                // has done its job. A swap keeps its own until the swap is over.
                 activity.ready_since = None;
-                activity.fenced = false;
+                activity.closed_by.remove(&CloseOwner::IdlePause);
             }
         }
-        deployments.retain(|_, activity| activity.ready_since.is_some() || activity.in_flight > 0);
+        deployments.retain(|_, activity| activity.is_kept());
     }
 
-    /// Ends one request served by `deployment_id`.
+    /// Ends one request served by `deployment_id`, and notifies a drain when it was the last
+    /// one in flight on a closed deployment.
     fn finish(&self, deployment_id: &str) {
         let now = self.inner.clock.now();
         let mut deployments = self.deployments();
@@ -160,7 +213,10 @@ impl ActivityTracker {
         };
         activity.in_flight = activity.in_flight.saturating_sub(1);
         activity.last_finished = Some(now);
-        if activity.in_flight == 0 && activity.ready_since.is_none() {
+        if activity.in_flight == 0 && activity.is_closed() {
+            self.inner.drained.notify_one();
+        }
+        if !activity.is_kept() {
             deployments.remove(deployment_id);
         }
     }
@@ -187,11 +243,11 @@ pub(super) struct ActivityAdmission<'a> {
 }
 
 impl ActivityAdmission<'_> {
-    /// Whether a request may be admitted to `deployment_id`: it is not fenced.
+    /// Whether a request may be admitted to `deployment_id`: it is not closed.
     pub(super) fn admits(&self, deployment_id: &str) -> bool {
         self.deployments
             .get(deployment_id)
-            .is_none_or(|activity| !activity.fenced)
+            .is_none_or(|activity| !activity.is_closed())
     }
 
     /// Counts one request in flight on `deployment_id` and ends the admission.
@@ -225,6 +281,9 @@ struct TrackerState {
 
     /// Serializes readiness observations, each reading the serving targets then applying them.
     readiness: Mutex<()>,
+
+    /// Notified when a closed deployment's last request in flight ends.
+    drained: Notify,
 }
 
 #[cfg(test)]
@@ -232,6 +291,7 @@ mod tests {
     use std::time::Duration;
 
     use dotcore_domain::clock::VirtualClock;
+    use futures_util::FutureExt;
 
     use super::*;
     use crate::model::controller::serving_targets::{
@@ -289,53 +349,166 @@ mod tests {
     }
 
     #[test]
-    fn a_fence_needs_a_ready_deployment_with_nothing_in_flight() {
+    fn an_idle_pause_closes_only_a_ready_open_deployment_with_nothing_in_flight() {
         let fixture = Fixture::new();
         assert_eq!(
-            fixture.tracker.try_fence("model-a"),
-            Err(PauseFenceRefusal::NotReady)
+            fixture.tracker.close("model-a", CloseOwner::IdlePause),
+            Err(CloseRefusal::NotReady)
         );
         fixture.publish(&["model-a"]);
 
-        let claim = fixture.tracker.admission().claim("model-a");
+        let claim = fixture.tracker.claim_for_test("model-a");
         assert_eq!(
-            fixture.tracker.try_fence("model-a"),
-            Err(PauseFenceRefusal::InFlight)
+            fixture.tracker.close("model-a", CloseOwner::IdlePause),
+            Err(CloseRefusal::InFlight)
         );
-        assert!(!fixture.tracker.activity("model-a").fenced);
+        assert!(!fixture.tracker.activity("model-a").is_closed());
         drop(claim);
 
-        assert_eq!(fixture.tracker.try_fence("model-a"), Ok(()));
-        assert!(fixture.tracker.activity("model-a").fenced);
+        fixture
+            .tracker
+            .close("model-a", CloseOwner::Swap)
+            .expect("swap close");
+        assert_eq!(
+            fixture.tracker.close("model-a", CloseOwner::IdlePause),
+            Err(CloseRefusal::Closed)
+        );
+        fixture.tracker.reopen("model-a", CloseOwner::Swap);
+
+        assert_eq!(
+            fixture.tracker.close("model-a", CloseOwner::IdlePause),
+            Ok(())
+        );
+        assert_eq!(
+            fixture.tracker.activity("model-a").closed_by,
+            BTreeSet::from([CloseOwner::IdlePause])
+        );
     }
 
     #[test]
-    fn admission_skips_a_fenced_deployment_until_its_fence_is_released() {
+    fn admission_skips_a_closed_deployment_until_its_owner_reopens_it() {
         let fixture = Fixture::new();
         fixture.publish(&["model-a", "model-b"]);
-        fixture.tracker.try_fence("model-a").expect("fence");
+        fixture
+            .tracker
+            .close("model-a", CloseOwner::IdlePause)
+            .expect("idle close");
 
         let admission = fixture.tracker.admission();
         assert!(!admission.admits("model-a"));
         assert!(admission.admits("model-b"));
         drop(admission);
 
-        fixture.tracker.release_fence("model-a");
+        fixture.tracker.reopen("model-a", CloseOwner::Swap);
+        assert!(!fixture.tracker.admission().admits("model-a"));
+        fixture.tracker.reopen("model-a", CloseOwner::IdlePause);
         assert!(fixture.tracker.admission().admits("model-a"));
-        assert!(!fixture.tracker.activity("model-a").fenced);
+        assert!(!fixture.tracker.activity("model-a").is_closed());
     }
 
     #[test]
-    fn a_withdrawn_serving_target_clears_its_fence() {
+    fn a_withdrawn_serving_target_ends_an_idle_close() {
         let fixture = Fixture::new();
         fixture.publish(&["model-a"]);
-        fixture.tracker.try_fence("model-a").expect("fence");
+        fixture
+            .tracker
+            .close("model-a", CloseOwner::IdlePause)
+            .expect("idle close");
 
         fixture.publish(&[]);
+        assert_eq!(
+            fixture.tracker.activity("model-a"),
+            DeploymentActivity::default()
+        );
         fixture.publish(&["model-a"]);
 
         assert!(fixture.tracker.admission().admits("model-a"));
-        assert!(!fixture.tracker.activity("model-a").fenced);
+        assert!(!fixture.tracker.activity("model-a").is_closed());
+    }
+
+    #[test]
+    fn a_swap_closes_a_busy_deployment_whose_admitted_request_finishes() {
+        let fixture = Fixture::new();
+        fixture.publish(&["model-a"]);
+        let started = fixture.clock.now();
+        let claim = fixture.tracker.claim_for_test("model-a");
+
+        fixture
+            .tracker
+            .close("model-a", CloseOwner::Swap)
+            .expect("swap close");
+        assert!(!fixture.tracker.admission().admits("model-a"));
+        assert_eq!(fixture.tracker.activity("model-a").in_flight, 1);
+        fixture.clock.advance(Duration::from_secs(2));
+        drop(claim);
+
+        assert_eq!(
+            fixture.tracker.activity("model-a"),
+            DeploymentActivity {
+                in_flight: 0,
+                last_finished: Some(started + Duration::from_secs(2)),
+                ready_since: Some(started),
+                closed_by: BTreeSet::from([CloseOwner::Swap]),
+            }
+        );
+    }
+
+    #[test]
+    fn the_drain_is_notified_once_a_closed_deployment_has_nothing_in_flight() {
+        let fixture = Fixture::new();
+        fixture.publish(&["model-a", "model-b"]);
+        let first = fixture.tracker.claim_for_test("model-a");
+        let second = fixture.tracker.claim_for_test("model-a");
+        let open = fixture.tracker.claim_for_test("model-b");
+        fixture
+            .tracker
+            .close("model-a", CloseOwner::Swap)
+            .expect("swap close");
+
+        drop(first);
+        drop(open);
+        assert!(!fixture.drain_notified(), "a request is still in flight");
+        drop(second);
+
+        assert!(fixture.drain_notified());
+        assert!(!fixture.drain_notified(), "one drain, one notification");
+        assert_eq!(fixture.tracker.activity("model-a").in_flight, 0);
+    }
+
+    #[test]
+    fn an_idle_reopen_leaves_a_swap_close_in_place() {
+        let fixture = Fixture::new();
+        fixture.publish(&["model-a"]);
+        fixture
+            .tracker
+            .close("model-a", CloseOwner::Swap)
+            .expect("swap close");
+
+        fixture.tracker.reopen("model-a", CloseOwner::IdlePause);
+        assert!(!fixture.tracker.admission().admits("model-a"));
+
+        fixture.tracker.reopen("model-a", CloseOwner::Swap);
+        assert!(fixture.tracker.admission().admits("model-a"));
+    }
+
+    #[test]
+    fn a_swap_close_outlives_the_serving_target_until_the_swap_reopens() {
+        let fixture = Fixture::new();
+        fixture.publish(&["model-a"]);
+        let claim = fixture.tracker.claim_for_test("model-a");
+        fixture
+            .tracker
+            .close("model-a", CloseOwner::Swap)
+            .expect("swap close");
+
+        fixture.publish(&[]);
+        drop(claim);
+        assert!(fixture.drain_notified());
+        fixture.publish(&["model-a"]);
+        assert!(!fixture.tracker.admission().admits("model-a"));
+
+        fixture.tracker.reopen("model-a", CloseOwner::Swap);
+        assert!(fixture.tracker.admission().admits("model-a"));
     }
 
     #[test]
@@ -355,7 +528,7 @@ mod tests {
                 in_flight: 1,
                 last_finished: Some(started + Duration::from_secs(3)),
                 ready_since: Some(started),
-                fenced: false,
+                closed_by: BTreeSet::new(),
             }
         );
         fixture.clock.advance(Duration::from_secs(4));
@@ -367,7 +540,7 @@ mod tests {
                 in_flight: 0,
                 last_finished: Some(started + Duration::from_secs(7)),
                 ready_since: Some(started),
-                fenced: false,
+                closed_by: BTreeSet::new(),
             }
         );
     }
@@ -406,6 +579,11 @@ mod tests {
                 publisher,
                 tracker,
             }
+        }
+
+        /// Whether a drain was notified since the last check, consuming it.
+        fn drain_notified(&self) -> bool {
+            self.tracker.drained().now_or_never().is_some()
         }
 
         /// Publishes one upstream target for each of `deployment_ids`, replacing the view.

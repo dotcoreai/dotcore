@@ -31,7 +31,7 @@ use super::{
 use crate::{
     model::controller::serving_targets::ServingTargetsRevocationReason,
     router::{
-        activity::{ActivityTracker, DeploymentActivity, PauseFenceRefusal},
+        activity::{ActivityTracker, CloseOwner, CloseRefusal, DeploymentActivity},
         adapters::{AdapterAttempt, AdapterError, AdapterResponse},
         cancellation::{RequestCancellation, RequestCancellationReason},
         metrics::RequestOutcome,
@@ -1628,7 +1628,7 @@ async fn a_streamed_request_is_in_flight_until_its_response_ends_and_finishes_at
             in_flight: 0,
             last_finished: Some(ready_since + Duration::from_secs(5)),
             ready_since: Some(ready_since),
-            fenced: false,
+            closed_by: std::collections::BTreeSet::new(),
         }
     );
 }
@@ -1698,7 +1698,7 @@ async fn a_client_cancelling_mid_stream_ends_its_request_in_flight() {
 }
 
 #[tokio::test]
-async fn a_request_admitted_before_a_pause_fence_holds_it_off_and_is_answered_in_full() {
+async fn a_request_admitted_before_an_idle_close_holds_it_off_and_is_answered_in_full() {
     let router = MeteredRouter::start().await;
     let mut client = router.send("chat", true).await;
     let mut upstream = router.next_upstream_call().await;
@@ -1706,8 +1706,10 @@ async fn a_request_admitted_before_a_pause_fence_holds_it_off_and_is_answered_in
     client.read_until("Hi").await;
 
     assert_eq!(
-        router.activity.try_fence(UPSTREAM_DEPLOYMENT),
-        Err(PauseFenceRefusal::InFlight)
+        router
+            .activity
+            .close(UPSTREAM_DEPLOYMENT, CloseOwner::IdlePause),
+        Err(CloseRefusal::InFlight)
     );
     upstream.delta(" there").await;
     upstream.finish_stream().await;
@@ -1715,19 +1717,54 @@ async fn a_request_admitted_before_a_pause_fence_holds_it_off_and_is_answered_in
     let received = String::from_utf8(client.received.clone()).expect("UTF-8 response");
     router.finish(client).await;
 
-    assert!(received.starts_with("HTTP/1.1 200"), "{received}");
-    assert!(received.contains(" there"), "{received}");
-    assert!(received.ends_with("data: [DONE]\n\n"), "{received}");
-    assert_eq!(router.activity.try_fence(UPSTREAM_DEPLOYMENT), Ok(()));
+    assert_full_stream(&received);
+    assert_eq!(
+        router
+            .activity
+            .close(UPSTREAM_DEPLOYMENT, CloseOwner::IdlePause),
+        Ok(())
+    );
 }
 
 #[tokio::test]
-async fn a_request_arriving_after_a_pause_fence_gets_the_unavailable_answer() {
+async fn a_request_admitted_before_a_swap_close_is_answered_in_full_then_drains() {
+    let router = MeteredRouter::start().await;
+    let mut client = router.send("chat", true).await;
+    let mut upstream = router.next_upstream_call().await;
+    upstream.start_stream("Hi").await;
+    client.read_until("Hi").await;
+
+    router
+        .activity
+        .close(UPSTREAM_DEPLOYMENT, CloseOwner::Swap)
+        .expect("swap close");
+    let mut late = router.send("chat", false).await;
+    late.read_to_end().await;
+    let late_response = String::from_utf8(late.received.clone()).expect("UTF-8 response");
+    router.finish(late).await;
+    assert!(late_response.starts_with("HTTP/1.1 503"), "{late_response}");
+    assert_eq!(router.activity.activity(UPSTREAM_DEPLOYMENT).in_flight, 1);
+
+    upstream.delta(" there").await;
+    upstream.finish_stream().await;
+    client.read_to_end().await;
+    let received = String::from_utf8(client.received.clone()).expect("UTF-8 response");
+    router.finish(client).await;
+
+    assert_full_stream(&received);
+    tokio::time::timeout(WAIT_DEADLINE, router.activity.drained())
+        .await
+        .expect("drain notification");
+    assert_eq!(router.activity.activity(UPSTREAM_DEPLOYMENT).in_flight, 0);
+}
+
+#[tokio::test]
+async fn a_request_arriving_after_an_idle_close_gets_the_unavailable_answer() {
     let router = MeteredRouter::start().await;
     router
         .activity
-        .try_fence(UPSTREAM_DEPLOYMENT)
-        .expect("pause fence");
+        .close(UPSTREAM_DEPLOYMENT, CloseOwner::IdlePause)
+        .expect("idle close");
 
     let mut client = router.send("chat", false).await;
     client.read_to_end().await;
@@ -1737,6 +1774,13 @@ async fn a_request_arriving_after_a_pause_fence_gets_the_unavailable_answer() {
     assert!(response.starts_with("HTTP/1.1 503"), "{response}");
     assert!(response.contains("model_not_ready"), "{response}");
     assert_eq!(router.activity.activity(UPSTREAM_DEPLOYMENT).in_flight, 0);
+}
+
+/// Asserts `received` is a complete streamed answer carrying every delta.
+fn assert_full_stream(received: &str) {
+    assert!(received.starts_with("HTTP/1.1 200"), "{received}");
+    assert!(received.contains(" there"), "{received}");
+    assert!(received.ends_with("data: [DONE]\n\n"), "{received}");
 }
 
 /// A router metering into a capturing recorder on a clock that moves only when advanced, with
