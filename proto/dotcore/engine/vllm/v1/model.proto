@@ -30,7 +30,8 @@ message VllmFixedModelSettings {
   // Tool-call parser name passed to vLLM, or empty when disabled.
   string tool_call_parser = 3;
 
-  // Model-local auxiliary artifact containing the chat template.
+  // Model-local auxiliary artifact containing the chat template, or empty to use the model's own
+  // chat handling.
   string chat_template_auxiliary_artifact_id = 4;
 
   // KV-cache element type, or unspecified when a KV cache precision option sets it.
