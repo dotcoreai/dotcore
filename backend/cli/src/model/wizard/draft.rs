@@ -5,7 +5,8 @@
 //! payload, checking only each value's type, as `--set` does. A value equal to its
 //! starting one sets nothing, the total context follows the server's derived total until set, and
 //! the route follows the name until edited. Every fit, bound and warning it shows comes from the
-//! estimate.
+//! estimate, and so does the memory mode: the first estimate says it, and the fields leave out the
+//! parameters that mode leaves to the engine.
 
 use dotcore_proto::dotcore::model::v1::{
     EstimateLocalModelResourcesRequest, EstimateLocalModelResourcesResponse, LaunchRejectionReason,
@@ -18,6 +19,7 @@ use super::{
         context::{bound_text, overcommit_warning, rejected, unused_total},
         deploy::starting_payload,
         estimate::{estimate_request, fit_hints},
+        memory::engine_decided,
         payload::ModelPayload,
         selection::Selection,
         view::{
@@ -67,6 +69,10 @@ pub(super) struct Draft {
 
     /// The estimate shown, with the request it answered.
     pub(super) estimate: Option<Estimate>,
+
+    /// The parameters the memory mode leaves to the engine, which the view leaves out, as the first
+    /// estimate since the values started over says; none until it comes.
+    engine_decided: Option<Vec<String>>,
 
     /// Recent estimates, newest last, so values seen before need no new call.
     estimates: Vec<Estimate>,
@@ -123,6 +129,7 @@ impl Draft {
             route_follows: defaults.route.is_none(),
             advanced: false,
             estimate: None,
+            engine_decided: None,
             estimates: Vec::new(),
         };
         draft.payload.name = defaults.name.clone();
@@ -158,17 +165,25 @@ impl Draft {
         self.payload.apply(&defaults.settings)?;
         self.payload.configuration(&self.selection.schema())?;
 
+        self.show_parameters(Vec::new());
+        self.engine_decided = None;
+        (self.following, self.capped) = (None, false);
+        self.estimate = None;
+        Ok(())
+    }
+
+    /// Shows every parameter but the `engine_decided` ones, the total context following unless
+    /// set.
+    fn show_parameters(&mut self, engine_decided: Vec<String>) {
         self.view = ParameterView::new(
             &self.selection.model,
             &self.selection.snapshot,
             self.selection.compatibility.as_ref(),
-            self.payload.full_gpu,
+            &engine_decided,
         );
         self.total_follows =
             self.total_can_follow() && !self.payload.parameters.contains_key(TOTAL_CONTEXT);
-        (self.following, self.capped) = (None, false);
-        self.estimate = None;
-        Ok(())
+        self.engine_decided = Some(engine_decided);
     }
 
     /// The request estimating the values as they stand, without the total while it follows.
@@ -249,8 +264,13 @@ impl Draft {
             .find(|(kept, _)| kept == request)
     }
 
-    /// Keeps an estimate, so the values it answers need no new call.
+    /// Keeps an estimate, so the values it answers need no new call. The first one since the
+    /// values started over says the memory mode, as the dry run reads it, and so which parameters
+    /// the fields leave to the engine.
     pub(super) fn keep(&mut self, estimate: Estimate) {
+        if self.engine_decided.is_none() {
+            self.show_parameters(engine_decided(&estimate.1, self.payload.full_gpu).to_vec());
+        }
         self.estimates.retain(|(kept, _)| *kept != estimate.0);
         self.estimates.push(estimate);
         if self.estimates.len() > KEPT_ESTIMATES {

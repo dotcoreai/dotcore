@@ -5,13 +5,13 @@
 //! for YAML, it prints the deployment as the manager returns it, with secret values masked unless revealed.
 
 use clap::Args;
-use dotcore_proto::dotcore::model::v1::{
-    ModelDeployment, deployment_memory_mode, model_deployment_snapshot,
-};
+use dotcore_proto::dotcore::model::v1::{ModelDeployment, model_deployment_snapshot};
 
 use super::{
     context::overcommit_label,
-    document, node_of, parameters,
+    document,
+    memory::memory_mode_label,
+    node_of, parameters,
     projection::{
         desired_state_label, model_display_name, presentation_name, state_label, state_overridden,
     },
@@ -113,14 +113,10 @@ impl Details {
             Some(model_deployment_snapshot::Source::Local(local)) => Some(local),
             _ => None,
         };
-        let memory_mode = match local
+        let memory_mode = local
             .and_then(|local| local.memory_mode.as_ref())
             .and_then(|mode| mode.mode.as_ref())
-        {
-            Some(deployment_memory_mode::Mode::ByContext(_)) => "by context",
-            Some(deployment_memory_mode::Mode::FullGpu(_)) => "full GPU",
-            None => "",
-        };
+            .map_or("", memory_mode_label);
         let sizing = local.and_then(|local| local.sizing.as_ref());
         let started = deployment.started_context.as_ref();
         let tokens = |value: Option<u64>| value.map_or_else(String::new, |value| value.to_string());

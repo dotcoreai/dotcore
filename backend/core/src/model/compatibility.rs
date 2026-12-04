@@ -22,7 +22,7 @@ use dotcore_proto::dotcore::{
         ListModelProfileCompatibilityResponse, LocalModelDeploymentAdvisory,
         LocalModelDeploymentConfiguration, ModelCompatibilityReason, ModelCompatibilityReasonCode,
         ModelCompatibilityStatus, ModelDeployment, ModelDeploymentStatus,
-        ModelProfileCompatibility, SizingStatus, StartingTotalContextSource, TargetCompatibility,
+        ModelProfileCompatibility, StartingTotalContextSource, TargetCompatibility,
         model_deployment_snapshot,
     },
     site::v1::ExecutionTarget,
@@ -41,15 +41,16 @@ use crate::{
     },
     model::{
         advisory::local_deployment_advisories,
-        engine::{EngineIntegrationRegistry, engine_artifact_kinds},
+        engine::{
+            EngineIntegrationRegistry, engine_artifact_kinds, started_context::overcommit_message,
+        },
         resolution::{
             ModelLaunchResolutionError, apply_profile_defaults,
             resolve_local_launch_on_selected_target, select_profile_configuration,
         },
         selection::{EngineArtifactSelectionError, engine_artifact_kind},
         sizing_scenario::{
-            ProfileSizing, SizingScenario, TargetMemoryFit, overcommit_message, size_profile,
-            target_memory_fit,
+            ProfileSizing, SizingScenario, TargetMemoryFit, size_profile, target_memory_fit,
         },
     },
 };
@@ -215,9 +216,6 @@ pub(crate) struct RunningProfile {
     /// Hardware class the launch resolved to.
     pub(crate) hardware_class_id: String,
 
-    /// How well the catalog sizes the launch on that class, as the snapshot retains it.
-    pub(crate) sizing_status: Option<SizingStatus>,
-
     pub(crate) fit: TargetMemoryFit,
 }
 
@@ -297,7 +295,6 @@ pub(crate) fn evaluate_profile(
             .hardware_support
             .map(|support| support.hardware_class_id)
             .unwrap_or_default(),
-        sizing_status: snapshot.sizing.and_then(|sizing| sizing.status),
         fit,
     })
 }
@@ -463,7 +460,6 @@ fn profile_compatibility(
                 .map(|advisory| advisory as i32)
                 .collect();
             entry.hardware_class_id = running.hardware_class_id;
-            entry.sizing_status = running.sizing_status;
             entry.set_memory_fit(fit.memory_fit);
             entry.set_free_memory_fit(fit.free_memory_fit);
             entry.set_unsupported_reason(fit.unsupported_reason);
@@ -1008,7 +1004,6 @@ mod tests {
                 advisories,
                 configuration_id: "fixture-configuration".to_owned(),
                 hardware_class_id: "fixture-nvidia".to_owned(),
-                sizing_status: crate::test_support::not_sized(),
                 // The 64 GB per-device minimum is above both targets' memory.
                 memory_fit: MemoryFit::Exceeds as i32,
                 free_memory_fit: MemoryFit::Exceeds as i32,
@@ -1312,7 +1307,6 @@ mod tests {
                     advisories: Vec::new(),
                     configuration_id: configuration_id.to_owned(),
                     hardware_class_id: String::new(),
-                    sizing_status: None,
                     memory_fit: MemoryFit::Unspecified as i32,
                     free_memory_fit: MemoryFit::Unspecified as i32,
                     unsupported_reason: SizingScenarioUnsupportedReason::Unspecified as i32,

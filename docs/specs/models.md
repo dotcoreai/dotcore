@@ -119,9 +119,10 @@ keeps the result as the deployment's snapshot.
     and the engine gets exact context settings. Sizing, when declared, supplies the estimate.
   - **Full GPU**: you set parallel requests, and optionally context per request. The engine sizes
     itself against the memory it is given, and the total context is its answer.
-- A request that names no mode gets a mode the target offers: by context where the binding is
-  sized or the request sets a total context, else full GPU, else by context. The mode is always
-  kept in the snapshot.
+- A request that names no mode and sets a total context asks for by context, since only by context
+  takes a total; where by context isn't offered it is rejected with that reason. One that sets no
+  total gets a mode the target offers: by context where the binding is sized, else full GPU, else
+  by context. The mode is always kept in the snapshot.
 - Full GPU never keeps a total context, applies no default to an empty context per request, runs no
   sizing derivation, and rejects a value for a parameter the engine sizes itself. An empty context
   per request stays empty: the engine decides.
@@ -141,10 +142,11 @@ keeps the result as the deployment's snapshot.
   behavior derives from a context per request that is set. That is arithmetic, not a memory input.
 - Mode rejections are resolution errors that name the parameter or the reason. They are not launch
   rejections, which check engine parameter values against a limit.
-- Resource estimates on a target answer which modes the configuration offers there and the one a
-  request naming none gets, so clients offer modes from that answer and hold no mode rule. Full GPU
-  is offered where the target's memory reading gives a whole-pool claim, which the answer carries.
-  By context is offered where the binding is sized, or where the engine launches by context without
+- Resource estimates on a target answer which modes the configuration offers there, why each other
+  mode isn't offered, and the one a request naming none gets, so clients offer modes from that
+  answer and hold no mode rule. Full GPU is offered where the target's memory reading gives a
+  whole-pool claim, which the answer carries with the parameters full GPU leaves to the engine. By
+  context is offered where the binding is sized, or where the engine launches by context without
   sizing.
 
 ### Admitting a deployment

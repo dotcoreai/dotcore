@@ -36,8 +36,8 @@ use tracing::debug;
 
 mod context_bounds;
 
+pub(crate) use context_bounds::context_answers;
 use context_bounds::values_context_answers;
-pub(crate) use context_bounds::{context_answers, overcommit_message};
 
 use crate::{
     hardware::{
@@ -53,7 +53,7 @@ use crate::{
         resolution::{
             HardwareClassResolution, ModelLaunchResolutionError, ResolvedLocalModelValues,
             apply_profile_defaults, resolve_local_values_each_class,
-            resolve_local_values_for_target, select_profile_configuration, sizing_status_message,
+            resolve_local_values_for_target, select_profile_configuration,
         },
     },
 };
@@ -305,7 +305,7 @@ pub(crate) fn size_profile(
                     .hardware_class_estimates
                     .push(HardwareClassResourceEstimate {
                         hardware_class_id,
-                        sizing_status: Some(sizing_status_message(&sizing_status)),
+                        sizing_status: Some(sizing_status.to_proto()),
                         ..Default::default()
                     });
             }
@@ -1286,7 +1286,6 @@ fn set_unsigned_value(values: &mut ParameterValues, parameter_id: &str, value: u
     }
 }
 
-/// Memory minimums of the snapshot's resolved hardware support, absent when it declares none.
 /// Whether the catalog sizes the snapshot's selection, as its resolved sizing status says.
 fn snapshot_sized(snapshot: &ResolvedLocalModelDeploymentSnapshot) -> bool {
     snapshot
@@ -1296,6 +1295,7 @@ fn snapshot_sized(snapshot: &ResolvedLocalModelDeploymentSnapshot) -> bool {
         .is_some_and(|status| status.level() != SizingLevel::NotSized)
 }
 
+/// Memory minimums of the snapshot's resolved hardware support, absent when it declares none.
 fn hardware_requirements(
     snapshot: &ResolvedLocalModelDeploymentSnapshot,
 ) -> Option<&HardwareRequirements> {

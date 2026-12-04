@@ -128,7 +128,8 @@ pub(super) async fn run(
 // - After the review, the wizard waits for the deployment to run or fail, as `deploy --wait`
 //   does, showing its start steps; the console dialog closes after create and its inspector shows
 //   the step bar.
-// - The memory mode is not asked: the server's default stands unless the command line names full GPU.
+// - The memory mode is not asked: the server's pick stands unless the command line names full GPU,
+//   and the fields leave out what the first estimate's mode leaves to the engine.
 /// One step of the wizard. Advanced steps go between the context and the review.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Step {

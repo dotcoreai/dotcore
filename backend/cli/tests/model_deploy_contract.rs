@@ -29,8 +29,8 @@ use dotcore_proto::{
             EstimateLocalModelResourcesResponse, FullGpuMemoryMode, FullGpuMemoryModeOffer,
             HardwareClassResourceEstimate, HiddenDeploymentExposure, LaunchRejection,
             LaunchRejectionReason, ListModelProfileCompatibilityRequest,
-            ListModelProfileCompatibilityResponse, LocalModelDeploymentConfiguration, MemoryModes,
-            ModelCompatibilityStatus, ModelDeployment,
+            ListModelProfileCompatibilityResponse, LocalModelDeploymentConfiguration,
+            MemoryModeUnavailableReason, MemoryModes, ModelCompatibilityStatus, ModelDeployment,
             ModelDeploymentDesiredState, ModelDeploymentExposure, ModelDeploymentFailure,
             ModelDeploymentProgress, ModelDeploymentProgressUnit, ModelDeploymentState,
             ModelDeploymentStatus, ModelDeploymentStep, ModelDeploymentSteps,
@@ -858,26 +858,25 @@ fn without_a_mode_flag_the_server_default_stands_and_no_mode_is_sent() {
 }
 
 #[test]
-fn a_full_gpu_only_profile_hides_the_by_context_parameters_and_deploys_in_full_gpu() {
+fn a_full_gpu_only_profile_hides_the_parameters_its_offer_leaves_to_the_engine_and_deploys_in_full_gpu()
+ {
     let mut state = deploy_site();
     state.catalog.estimate.memory_modes = Some(MemoryModes {
         default_mode: Some(DeploymentMemoryMode {
             mode: Some(deployment_memory_mode::Mode::FullGpu(FullGpuMemoryMode {})),
         }),
         by_context: None,
+        by_context_unavailable_reason: MemoryModeUnavailableReason::NeedsSizing.into(),
         full_gpu: Some(FullGpuMemoryModeOffer {
             whole_pool_claim_bytes: 25 << 29,
+            engine_decided_parameter_ids: vec![
+                "total-context".to_owned(),
+                "parallel-requests".to_owned(),
+            ],
         }),
+        full_gpu_unavailable_reason: MemoryModeUnavailableReason::Unspecified.into(),
     });
     state.catalog.estimate.total_context_bound = None;
-    state
-        .catalog
-        .preview
-        .resolved_snapshot
-        .as_mut()
-        .and_then(|snapshot| snapshot.engine_parameter_schema.as_mut())
-        .expect("schema")
-        .engine_sized_parameter_ids = vec!["parallel-requests".to_owned()];
     let manager = FakeManager::start(state);
 
     let dry_run = run(
@@ -1499,7 +1498,9 @@ fn modes_site(default: DeploymentMemoryMode) -> FakeState {
         by_context: Some(ByContextMemoryModeOffer {}),
         full_gpu: Some(FullGpuMemoryModeOffer {
             whole_pool_claim_bytes: 25 << 29,
+            engine_decided_parameter_ids: vec!["total-context".to_owned()],
         }),
+        ..MemoryModes::default()
     });
     state
 }

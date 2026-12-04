@@ -871,7 +871,7 @@ fn recommendations_response(
                                     .starting_context_tokens_per_request,
                                 starting_overcommit: target
                                     .starting_overcommit
-                                    .map(crate::model::sizing_scenario::overcommit_message),
+                                    .map(crate::model::engine::started_context::overcommit_message),
                             })
                             .collect(),
                     })
@@ -3602,8 +3602,8 @@ mod tests {
     }
 
     #[test]
-    fn estimates_and_compatibility_carry_each_class_sizing_status() {
-        use dotcore_domain::MemoryArchitecture::{Dedicated, Unified};
+    fn estimates_and_profile_sizing_carry_each_class_sizing_status() {
+        use dotcore_domain::MemoryArchitecture::Dedicated;
         use dotcore_proto::dotcore::model::v1::SizingLevel;
 
         use crate::test_support::{not_sized, sizing_status};
@@ -3628,7 +3628,6 @@ mod tests {
       - hardwareClassId: "fixture-nvidia"
 "#;
         let dedicated = fixture_target(Dedicated, support);
-        let unified = fixture_target(Unified, support);
         let classes = |estimates: Vec<HardwareClassResourceEstimate>| {
             estimates
                 .into_iter()
@@ -3685,16 +3684,6 @@ mod tests {
             .find(|profile| profile.profile_id == "fixture-profile")
             .expect("fixture profile sizing");
         assert_eq!(classes(profile.hardware_class_estimates), expected);
-
-        // Each target's entry carries the status of the class it runs on.
-        assert_eq!(
-            dedicated.compatibility().sizing_status,
-            sizing_status(SizingLevel::Rough, "fixture-engine", false)
-        );
-        assert_eq!(
-            unified.compatibility().sizing_status,
-            sizing_status(SizingLevel::Fitted, "", true)
-        );
     }
 
     #[test]
@@ -3703,10 +3692,9 @@ mod tests {
         use dotcore_proto::dotcore::model::v1::{
             ByContextMemoryMode, ByContextMemoryModeOffer, ContextBound, ContextBoundReason,
             ContextOvercommitConsequence, DeploymentMemoryMode, FullGpuMemoryMode,
-            FullGpuMemoryModeOffer, MemoryModes, deployment_memory_mode::Mode,
+            FullGpuMemoryModeOffer, MemoryModeUnavailableReason, MemoryModes,
+            deployment_memory_mode::Mode,
         };
-
-        use crate::test_support::{fitted_carried_over, not_sized};
 
         // 4 KiB per token: the GPU's room ends well below the engine's maximum total context.
         let sizing = r#"      parameters: { base: 100, rate: 4096, host: 50 }
@@ -3765,8 +3753,9 @@ mod tests {
                     unsized_fixture_target(memory_architecture)
                 };
 
-                // Both modes are offered, full GPU with the target's whole-pool claim; a request
-                // naming none gets by context where the binding is sized, full GPU otherwise.
+                // Both modes are offered, full GPU with the target's whole-pool claim and the
+                // total context it leaves to the engine; a request naming none gets by context
+                // where the binding is sized, full GPU otherwise.
                 let at_defaults = target.estimate(&configuration(None, &defaults));
                 let default_mode = if sized { by_context() } else { full_gpu() };
                 assert_eq!(
@@ -3774,9 +3763,14 @@ mod tests {
                     Some(MemoryModes {
                         default_mode: Some(DeploymentMemoryMode { mode: default_mode }),
                         by_context: Some(ByContextMemoryModeOffer {}),
+                        by_context_unavailable_reason: MemoryModeUnavailableReason::Unspecified
+                            as i32,
                         full_gpu: Some(FullGpuMemoryModeOffer {
                             whole_pool_claim_bytes,
+                            engine_decided_parameter_ids: vec!["total-context".to_owned()],
                         }),
+                        full_gpu_unavailable_reason: MemoryModeUnavailableReason::Unspecified
+                            as i32,
                     }),
                     "{label}"
                 );
@@ -3837,21 +3831,18 @@ mod tests {
                 let compatibility = target.compatibility();
                 assert_eq!(
                     (
-                        compatibility.sizing_status.clone(),
                         compatibility.memory_fit(),
                         compatibility.free_memory_fit(),
                         compatibility.starting_total_context_tokens,
                     ),
                     if sized {
                         (
-                            fitted_carried_over(),
                             dotcore_proto::dotcore::deployment::v1::MemoryFit::Fits,
                             dotcore_proto::dotcore::deployment::v1::MemoryFit::Fits,
                             Some(32_768),
                         )
                     } else {
                         (
-                            not_sized(),
                             dotcore_proto::dotcore::deployment::v1::MemoryFit::Unknown,
                             dotcore_proto::dotcore::deployment::v1::MemoryFit::Unknown,
                             None,
@@ -3861,7 +3852,8 @@ mod tests {
                 );
 
                 // With all its memory in use, the target has no memory to give the engine, so full
-                // GPU isn't offered, and a request naming no mode gets by context, sized or not.
+                // GPU isn't offered, for that reason, and a request naming no mode gets by
+                // context, sized or not.
                 let full = fixture_target_with_free(
                     memory_architecture,
                     &if sized {
@@ -3877,7 +3869,11 @@ mod tests {
                     Some(MemoryModes {
                         default_mode: Some(DeploymentMemoryMode { mode: by_context() }),
                         by_context: Some(ByContextMemoryModeOffer {}),
+                        by_context_unavailable_reason: MemoryModeUnavailableReason::Unspecified
+                            as i32,
                         full_gpu: None,
+                        full_gpu_unavailable_reason: MemoryModeUnavailableReason::NoFreeMemory
+                            as i32,
                     }),
                     "{label}, full"
                 );

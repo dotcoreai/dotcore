@@ -11,11 +11,13 @@ use dotcore_proto::dotcore::{
     },
     model::v1::{
         ContextBound, ContextBoundReason, ContextOvercommit, ContextOvercommitConsequence,
-        CreateLocalModelDeploymentRequest, CreateModelDeploymentRequest, DirectRouteExposure,
-        EstimateLocalModelResourcesRequest, EstimateLocalModelResourcesResponse, LaunchRejection,
-        LaunchRejectionReason, LocalModelDeploymentConfiguration, ModelDeploymentExposure,
+        CreateLocalModelDeploymentRequest, CreateModelDeploymentRequest, DeploymentMemoryMode,
+        DirectRouteExposure, EstimateLocalModelResourcesRequest,
+        EstimateLocalModelResourcesResponse, FullGpuMemoryMode, FullGpuMemoryModeOffer,
+        LaunchRejection, LaunchRejectionReason, LocalModelDeploymentConfiguration,
+        MemoryModeUnavailableReason, MemoryModes, ModelDeploymentExposure,
         PreviewLocalModelDeploymentRequest, create_model_deployment_request,
-        model_deployment_exposure,
+        deployment_memory_mode, model_deployment_exposure,
     },
 };
 use tonic::Status;
@@ -209,6 +211,53 @@ async fn a_single_target_and_no_basic_option_skip_the_machine_and_capabilities()
             "qwen-3.8-27b"
         )]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_context_step_leaves_out_what_the_server_picked_full_gpu_leaves_to_the_engine() {
+    let mut site = FakeSite::one_machine();
+    site.estimate.memory_modes = Some(MemoryModes {
+        default_mode: Some(DeploymentMemoryMode {
+            mode: Some(deployment_memory_mode::Mode::FullGpu(FullGpuMemoryMode {})),
+        }),
+        full_gpu: Some(FullGpuMemoryModeOffer {
+            whole_pool_claim_bytes: 24 << 30,
+            engine_decided_parameter_ids: vec!["total-context".to_owned(), "batch-size".to_owned()],
+        }),
+        by_context_unavailable_reason: MemoryModeUnavailableReason::NeedsSizing.into(),
+        ..MemoryModes::default()
+    });
+    let mut terminal = ScriptedTerminal::interactive(accepting_answers());
+
+    run(&site, &mut terminal, named("qwen"))
+        .await
+        .expect("deployed");
+
+    assert_eq!(
+        titles(&terminal),
+        [
+            "select Profile",
+            "form Context: Parallel requests, Context per request, Advanced settings",
+            "form Review & deploy: Deployment name, Route name",
+        ]
+    );
+    // No mode is named, so the server's pick stands, with nothing left to the engine sent.
+    let requests = site.requests();
+    assert_eq!(
+        requests
+            .estimates
+            .iter()
+            .map(|request| (
+                total(request),
+                request
+                    .configuration
+                    .as_ref()
+                    .and_then(|configuration| configuration.memory_mode)
+            ))
+            .collect::<Vec<_>>(),
+        [(None, None)]
+    );
+    assert_eq!(created_total(&requests.creates), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]

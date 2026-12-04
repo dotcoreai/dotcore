@@ -7,7 +7,10 @@
 //! started with. It also says whether what the engine started with is overcommitted.
 
 use dotcore_catalog::context_behavior::{ContextValues, FullPool};
-use dotcore_proto::dotcore::model::v1::{ResolvedLocalModelDeploymentSnapshot, StartedContext};
+use dotcore_proto::dotcore::model::v1::{
+    ContextOvercommit, ContextOvercommitConsequence, ResolvedLocalModelDeploymentSnapshot,
+    StartedContext,
+};
 use dotcore_runtime::{RuntimeLogHistory, RuntimeLogQuery, WorkloadServiceAccess};
 use tracing::warn;
 
@@ -73,6 +76,17 @@ pub(crate) fn started_overcommit(
         snapshot.maximum_context_tokens,
         behavior.host_cache_active(&snapshot.engine_parameter_values.clone().unwrap_or_default()),
     )
+}
+
+/// The transport answer of an overcommitted start or configuration: what the engine then does.
+pub(crate) fn overcommit_message(full_pool: FullPool) -> ContextOvercommit {
+    let mut overcommit = ContextOvercommit::default();
+    overcommit.set_consequence(match full_pool {
+        FullPool::ActiveRequestsFail => ContextOvercommitConsequence::ActiveRequestsFail,
+        FullPool::RequestsRecompute => ContextOvercommitConsequence::RequestsRecomputed,
+        FullPool::RequestsSwapToHost => ContextOvercommitConsequence::RequestsSwapToHost,
+    });
+    overcommit
 }
 
 /// The output history of one started workload, read a page at a time from its newest entries.

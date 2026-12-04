@@ -76,16 +76,16 @@ pub(super) struct ViewParameter {
 }
 
 impl ParameterView {
-    /// The view of one previewed deployment of `model` on the target `compatibility` evaluates.
-    /// In `full_gpu` the engine sizes the total context and the parameters its release sizes
-    /// itself, so the view leaves them out.
+    /// The view of one previewed deployment of `model` on the target `compatibility` evaluates,
+    /// without the `engine_decided` parameters, which the deployment's memory mode leaves to the
+    /// engine.
     pub(super) fn new(
         model: &Model,
         snapshot: &ResolvedLocalModelDeploymentSnapshot,
         compatibility: Option<&ModelProfileCompatibility>,
-        full_gpu: bool,
+        engine_decided: &[String],
     ) -> Self {
-        let mut parameters = engine_parameters(snapshot, compatibility, full_gpu);
+        let mut parameters = engine_parameters(snapshot, compatibility, engine_decided);
         parameters.extend(option_parameters(model, snapshot));
         Self { parameters }
     }
@@ -94,7 +94,7 @@ impl ParameterView {
 fn engine_parameters(
     snapshot: &ResolvedLocalModelDeploymentSnapshot,
     compatibility: Option<&ModelProfileCompatibility>,
-    full_gpu: bool,
+    engine_decided: &[String],
 ) -> Vec<ViewParameter> {
     let Some(schema) = snapshot.engine_parameter_schema.as_ref() else {
         return Vec::new();
@@ -115,12 +115,7 @@ fn engine_parameters(
         .iter()
         .filter_map(|definition| {
             let id = definition.parameter_id.as_str();
-            if full_gpu
-                && (id == TOTAL_CONTEXT
-                    || schema
-                        .engine_sized_parameter_ids
-                        .contains(&definition.parameter_id))
-            {
+            if engine_decided.contains(&definition.parameter_id) {
                 return None;
             }
 
@@ -271,7 +266,7 @@ mod tests {
 
     #[test]
     fn the_view_shows_visible_parameters_with_their_starting_values() {
-        let view = ParameterView::new(&model(), &snapshot(), Some(&sized(None)), false);
+        let view = ParameterView::new(&model(), &snapshot(), Some(&sized(None)), &[]);
 
         assert_eq!(
             view,
@@ -334,16 +329,9 @@ mod tests {
     }
 
     #[test]
-    fn full_gpu_hides_the_total_context_and_the_engine_sized_parameters() {
-        let mut snapshot = snapshot();
-        snapshot
-            .engine_parameter_schema
-            .as_mut()
-            .expect("schema")
-            .engine_sized_parameter_ids = vec!["flash-attention".into()];
-
-        let keys = |full_gpu| {
-            ParameterView::new(&model(), &snapshot, Some(&sized(None)), full_gpu)
+    fn the_view_hides_the_parameters_left_to_the_engine() {
+        let keys = |engine_decided: &[String]| {
+            ParameterView::new(&model(), &snapshot(), Some(&sized(None)), engine_decided)
                 .parameters
                 .into_iter()
                 .map(|parameter| parameter.key)
@@ -351,7 +339,7 @@ mod tests {
         };
 
         assert_eq!(
-            keys(true),
+            keys(&["total-context".into(), "flash-attention".into()]),
             [
                 "context-per-request",
                 "api-key",
@@ -359,7 +347,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            keys(false),
+            keys(&[]),
             [
                 "context-per-request",
                 "total-context",
@@ -376,7 +364,7 @@ mod tests {
             &model(),
             &snapshot(),
             Some(&sized(Some((16384, 65536)))),
-            false,
+            &[],
         );
 
         let context: Vec<_> = view.parameters[..2]

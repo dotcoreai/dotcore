@@ -30,9 +30,11 @@ use super::{
     state::{configuration, current_error, desired_error, desired_state},
 };
 use crate::model::{
-    engine::{started_context::started_overcommit, unsigned_parameter_value},
+    engine::{
+        started_context::{overcommit_message, started_overcommit},
+        unsigned_parameter_value,
+    },
     memory_mode::MemoryMode,
-    sizing_scenario::overcommit_message,
     state::retain_start_steps,
 };
 
@@ -418,7 +420,7 @@ mod tests {
             InferenceController,
             test_support::{TestCurrent, TestDesired, current_deployment, test_desired_deployment},
         },
-        sizing_scenario::overcommit_message,
+        engine::started_context::overcommit_message,
     };
 
     #[test]

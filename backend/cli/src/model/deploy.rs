@@ -26,7 +26,7 @@ use super::{
     context::rejected,
     document,
     estimate::estimate,
-    memory::{deploys_in_full_gpu, memory_block, memory_mode_line},
+    memory::{engine_decided, memory_block, memory_mode_line},
     payload::{ModelPayload, PayloadError},
     selection::{Choices, Selection, select},
     site::DeploySite,
@@ -68,9 +68,8 @@ pub struct ModelDeployArgs {
     #[arg(long = "set", value_name = "ID=VALUE", value_parser = Setting::parse)]
     settings: Vec<Setting>,
 
-    /// Let the engine size itself to the whole accelerator memory pool, with no context values.
-    /// Without it the deployment is sized by context where the model is sized, and full GPU where
-    /// not.
+    /// Let the engine size itself to the whole memory pool. Without it the server picks the
+    /// mode; the dry run says which.
     #[arg(long)]
     full_gpu: bool,
 
@@ -387,7 +386,7 @@ fn report_dry_run(
         messages.extend(parameter_table(
             selection,
             payload,
-            deploys_in_full_gpu(&estimate, payload.full_gpu),
+            engine_decided(&estimate, payload.full_gpu),
         ));
         present(&messages)?;
     }
@@ -398,13 +397,17 @@ fn report_dry_run(
 }
 
 /// The parameters an override can set, each with the value the deployment would take and what it
-/// accepts; in `full_gpu`, without the ones the engine sizes.
-fn parameter_table(selection: &Selection, payload: &ModelPayload, full_gpu: bool) -> Vec<Message> {
+/// accepts; without the `engine_decided` ones, which the memory mode leaves to the engine.
+fn parameter_table(
+    selection: &Selection,
+    payload: &ModelPayload,
+    engine_decided: &[String],
+) -> Vec<Message> {
     let view = ParameterView::new(
         &selection.model,
         &selection.snapshot,
         selection.compatibility.as_ref(),
-        full_gpu,
+        engine_decided,
     );
     if view.parameters.is_empty() {
         return Vec::new();

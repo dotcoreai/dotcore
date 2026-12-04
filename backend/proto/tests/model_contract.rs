@@ -51,10 +51,11 @@ use dotcore_proto::{
             CreateModelDeploymentRequest, DeploymentMemoryMode, EstimateLocalModelResourcesRequest,
             EstimateLocalModelResourcesResponse, FullGpuMemoryModeOffer,
             HardwareClassResourceEstimate, LaunchRejection, LaunchRejectionReason,
-            ListModelDeploymentsResponse, MemoryModes, MemoryParameterFit, ModelDeployment,
-            ModelDeploymentDeclaration, ModelDeploymentDesiredState, ModelDeploymentMetadata,
-            ModelDeploymentProgress, ModelDeploymentProgressUnit, ModelDeploymentSnapshot,
-            ModelDeploymentState, ModelDeploymentStatus, PauseModelRequest, PauseModelResponse,
+            ListModelDeploymentsResponse, MemoryModeUnavailableReason, MemoryModes,
+            MemoryParameterFit, ModelDeployment, ModelDeploymentDeclaration,
+            ModelDeploymentDesiredState, ModelDeploymentMetadata, ModelDeploymentProgress,
+            ModelDeploymentProgressUnit, ModelDeploymentSnapshot, ModelDeploymentState,
+            ModelDeploymentStatus, PauseModelRequest, PauseModelResponse,
             PortableModelArtifactBinding, PortableModelLaunchArgumentToken,
             PortableModelLaunchPlan, PreviewLocalModelDeploymentRequest,
             PreviewLocalModelDeploymentResponse, ResolvedEngineArtifact, ResolvedHardwareSupport,
@@ -591,9 +592,15 @@ fn generated_bindings_preserve_minimal_generic_resource_estimates() {
                 mode: Some(MemoryMode::ByContext(ByContextMemoryMode {})),
             }),
             by_context: Some(ByContextMemoryModeOffer {}),
+            by_context_unavailable_reason: MemoryModeUnavailableReason::Unspecified as i32,
             full_gpu: Some(FullGpuMemoryModeOffer {
                 whole_pool_claim_bytes: 33_849_008_456,
+                engine_decided_parameter_ids: vec![
+                    "total-context".to_owned(),
+                    "kv-cache-memory-bytes".to_owned(),
+                ],
             }),
+            full_gpu_unavailable_reason: MemoryModeUnavailableReason::Unspecified as i32,
         }),
     };
     assert_eq!(
@@ -1548,12 +1555,34 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
                 2,
                 ".dotcore.model.v1.ByContextMemoryModeOffer"
             ),
+            (
+                "by_context_unavailable_reason",
+                4,
+                ".dotcore.model.v1.MemoryModeUnavailableReason"
+            ),
             ("full_gpu", 3, ".dotcore.model.v1.FullGpuMemoryModeOffer"),
+            (
+                "full_gpu_unavailable_reason",
+                5,
+                ".dotcore.model.v1.MemoryModeUnavailableReason"
+            ),
         ]
     );
     assert_eq!(
         field_layout(service, "FullGpuMemoryModeOffer"),
-        [("whole_pool_claim_bytes", 1, "TYPE_UINT64")]
+        [
+            ("whole_pool_claim_bytes", 1, "TYPE_UINT64"),
+            ("engine_decided_parameter_ids", 2, "TYPE_STRING"),
+        ]
+    );
+    assert_eq!(
+        enum_values(service, "MemoryModeUnavailableReason"),
+        [
+            ("MEMORY_MODE_UNAVAILABLE_REASON_UNSPECIFIED", 0),
+            ("MEMORY_MODE_UNAVAILABLE_REASON_NEEDS_SIZING", 1),
+            ("MEMORY_MODE_UNAVAILABLE_REASON_NO_FREE_MEMORY", 2),
+            ("MEMORY_MODE_UNAVAILABLE_REASON_FREE_MEMORY_UNKNOWN", 3),
+        ]
     );
     assert!(
         field_is_proto3_optional(
@@ -1816,7 +1845,6 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("reason", 5),
             ("advisories", 6),
             ("hardware_class_id", 7),
-            ("sizing_status", 18),
             ("configuration_id", 16),
             ("memory_fit", 8),
             ("free_memory_fit", 11),

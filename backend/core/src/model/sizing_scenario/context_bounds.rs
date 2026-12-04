@@ -7,20 +7,17 @@
 //! they are advice and never block a launch. Where the engine sizes itself, it decides the total
 //! context, so the total has no bound.
 
-use dotcore_catalog::{
-    context_behavior::FullPool,
-    shared_parameters::{CONTEXT_PER_REQUEST_PARAMETER_ID, TOTAL_CONTEXT_PARAMETER_ID},
+use dotcore_catalog::shared_parameters::{
+    CONTEXT_PER_REQUEST_PARAMETER_ID, TOTAL_CONTEXT_PARAMETER_ID,
 };
 use dotcore_proto::dotcore::{
     catalog::v1::{EngineParameterSchema, ParameterValues},
-    model::v1::{
-        ContextBound, ContextBoundReason, ContextOvercommit, ContextOvercommitConsequence,
-    },
+    model::v1::{ContextBound, ContextBoundReason, ContextOvercommit},
 };
 
 use super::LargestContexts;
 use crate::model::{
-    engine::{EngineContext, unsigned_parameter_range},
+    engine::{EngineContext, started_context::overcommit_message, unsigned_parameter_range},
     memory_mode::MemoryMode,
     resolution::ResolvedLocalModelValues,
 };
@@ -124,17 +121,6 @@ pub(super) fn values_context_answers(
             )
             .map(overcommit_message),
     }
-}
-
-/// The transport answer of an overcommitted start or configuration: what the engine then does.
-pub(crate) fn overcommit_message(full_pool: FullPool) -> ContextOvercommit {
-    let mut overcommit = ContextOvercommit::default();
-    overcommit.set_consequence(match full_pool {
-        FullPool::ActiveRequestsFail => ContextOvercommitConsequence::ActiveRequestsFail,
-        FullPool::RequestsRecompute => ContextOvercommitConsequence::RequestsRecomputed,
-        FullPool::RequestsSwapToHost => ContextOvercommitConsequence::RequestsSwapToHost,
-    });
-    overcommit
 }
 
 /// The smallest of the limits that apply, with its reason; on a tie, the lowest-numbered reason.

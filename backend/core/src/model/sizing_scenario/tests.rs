@@ -3,7 +3,9 @@ use std::time::{Duration, SystemTime};
 use dotcore_catalog::{Catalog, CatalogLocalModelDeclarations, CatalogModelId, OciArtifactPolicy};
 use dotcore_domain::{ExecutionPlatform, MemoryArchitecture, timing::Timing};
 use dotcore_proto::dotcore::{
-    catalog::v1::Model,
+    catalog::v1::{
+        Model, ParameterValue, ParameterValues, parameter_value::Value as EngineParameterValueKind,
+    },
     deployment::v1::{ExactPlacement, MemoryFit},
     model::v1::{
         ContextBound, ContextBoundReason, HardwareClassResourceEstimate,
@@ -965,7 +967,6 @@ fn not_sized_profiles_fit_by_their_device_minimum_and_profiles_that_cant_run_hav
             advisories: Vec::new(),
             configuration_id: "llama".to_owned(),
             hardware_class_id: hardware_class_id.to_owned(),
-            sizing_status: crate::test_support::not_sized(),
             memory_fit: memory_fit as i32,
             free_memory_fit: free_memory_fit as i32,
             unsupported_reason: SizingScenarioUnsupportedReason::Unspecified as i32,
@@ -1013,7 +1014,6 @@ fn not_sized_profiles_fit_by_their_device_minimum_and_profiles_that_cant_run_hav
                     // The device count fails the launch after the configuration is picked.
                     configuration_id: "llama".to_owned(),
                     hardware_class_id: String::new(),
-                    sizing_status: None,
                     memory_fit: MemoryFit::Unspecified as i32,
                     free_memory_fit: MemoryFit::Unspecified as i32,
                     unsupported_reason: SizingScenarioUnsupportedReason::Unspecified as i32,
@@ -1078,7 +1078,8 @@ fn not_sized_profiles_fit_by_their_device_minimum_and_profiles_that_cant_run_hav
 fn only_full_gpu_is_offered_where_a_not_sized_engine_sizes_a_parameter_itself() {
     use dotcore_proto::dotcore::model::v1::{
         ByContextMemoryMode, ByContextMemoryModeOffer, DeploymentMemoryMode, FullGpuMemoryMode,
-        FullGpuMemoryModeOffer, MemoryModes, deployment_memory_mode::Mode,
+        FullGpuMemoryModeOffer, MemoryModeUnavailableReason, MemoryModes,
+        deployment_memory_mode::Mode,
     };
 
     let catalog = scenario_catalog();
@@ -1105,6 +1106,7 @@ fn only_full_gpu_is_offered_where_a_not_sized_engine_sizes_a_parameter_itself() 
             &inventory,
         )
         .expect("estimate on the target");
+        // Full GPU leaves the total context and the cache size to the engine.
         assert_eq!(
             response.memory_modes,
             Some(MemoryModes {
@@ -1112,9 +1114,15 @@ fn only_full_gpu_is_offered_where_a_not_sized_engine_sizes_a_parameter_itself() 
                     mode: Some(Mode::FullGpu(FullGpuMemoryMode {})),
                 }),
                 by_context: None,
+                by_context_unavailable_reason: MemoryModeUnavailableReason::NeedsSizing as i32,
                 full_gpu: Some(FullGpuMemoryModeOffer {
                     whole_pool_claim_bytes,
+                    engine_decided_parameter_ids: vec![
+                        "total-context".to_owned(),
+                        "kv-cache-memory-bytes".to_owned(),
+                    ],
                 }),
+                full_gpu_unavailable_reason: MemoryModeUnavailableReason::Unspecified as i32,
             }),
             "{memory_architecture:?}"
         );
@@ -1139,6 +1147,30 @@ fn only_full_gpu_is_offered_where_a_not_sized_engine_sizes_a_parameter_itself() 
             "{memory_architecture:?}: {:?}",
             refusal.err()
         );
+        // A set total asks for by context, so it is refused the same way, not taken to full GPU.
+        let with_total = crate::testing::estimate_on_target(
+            &catalog,
+            VLLM_UNSIZED_MODEL,
+            "text",
+            &LocalModelDeploymentConfiguration {
+                engine_parameter_values: Some(ParameterValues {
+                    values: vec![ParameterValue {
+                        parameter_id: "total-context".to_owned(),
+                        value: Some(EngineParameterValueKind::UnsignedInteger(32_768)),
+                    }],
+                }),
+                ..Default::default()
+            },
+            &target,
+            &inventory,
+        );
+        assert!(
+            with_total
+                .as_ref()
+                .is_err_and(crate::testing::by_context_needs_sizing),
+            "{memory_architecture:?}: {:?}",
+            with_total.err()
+        );
 
         // With all its memory in use, the target offers neither mode, so no mode is the default.
         let full = observed_with_free(&target, memory_architecture, Some(pool), Some(0), now, now);
@@ -1153,7 +1185,11 @@ fn only_full_gpu_is_offered_where_a_not_sized_engine_sizes_a_parameter_itself() 
         .expect("estimate on the full target");
         assert_eq!(
             response.memory_modes,
-            Some(MemoryModes::default()),
+            Some(MemoryModes {
+                by_context_unavailable_reason: MemoryModeUnavailableReason::NeedsSizing as i32,
+                full_gpu_unavailable_reason: MemoryModeUnavailableReason::NoFreeMemory as i32,
+                ..MemoryModes::default()
+            }),
             "{memory_architecture:?}, full"
         );
     }
@@ -1162,9 +1198,15 @@ fn only_full_gpu_is_offered_where_a_not_sized_engine_sizes_a_parameter_itself() 
     // offer by context; only the sized one picks it.
     let target = target("dedicated", "node-a");
     let inventory = observed(&target, MemoryArchitecture::Dedicated, Some(32 * GIB), now);
-    let full_gpu = Some(FullGpuMemoryModeOffer {
-        whole_pool_claim_bytes: 32 * GIB - 32 * GIB / 100,
-    });
+    let full_gpu = |engine_decided_parameter_ids: &[&str]| {
+        Some(FullGpuMemoryModeOffer {
+            whole_pool_claim_bytes: 32 * GIB - 32 * GIB / 100,
+            engine_decided_parameter_ids: engine_decided_parameter_ids
+                .iter()
+                .map(|id| (*id).to_owned())
+                .collect(),
+        })
+    };
     let modes = |model_id: &str, profile_id: &str| {
         crate::testing::estimate_on_target(
             &catalog,
@@ -1184,7 +1226,8 @@ fn only_full_gpu_is_offered_where_a_not_sized_engine_sizes_a_parameter_itself() 
                 mode: Some(Mode::ByContext(ByContextMemoryMode {})),
             }),
             by_context: Some(ByContextMemoryModeOffer {}),
-            full_gpu,
+            full_gpu: full_gpu(&["total-context", "kv-cache-memory-bytes"]),
+            ..MemoryModes::default()
         })
     );
     assert_eq!(
@@ -1194,7 +1237,8 @@ fn only_full_gpu_is_offered_where_a_not_sized_engine_sizes_a_parameter_itself() 
                 mode: Some(Mode::FullGpu(FullGpuMemoryMode {})),
             }),
             by_context: Some(ByContextMemoryModeOffer {}),
-            full_gpu,
+            full_gpu: full_gpu(&["total-context"]),
+            ..MemoryModes::default()
         })
     );
 

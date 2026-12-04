@@ -8,7 +8,10 @@
 
 use std::collections::BTreeSet;
 
-use dotcore_proto::dotcore::catalog::v1::EngineLine;
+use dotcore_proto::dotcore::{
+    catalog::v1::EngineLine,
+    model::v1::{SizingLevel as ProtoSizingLevel, SizingStatus as ProtoSizingStatus},
+};
 
 use super::layers::{SizingEvidence, SizingLevel};
 
@@ -32,6 +35,34 @@ pub enum SizingStatus {
         level: SizingLevel,
         established_on: Option<String>,
     },
+}
+
+impl SizingStatus {
+    /// The transport form of the status: its level, the release it was established on and whether
+    /// it is carried over.
+    pub fn to_proto(&self) -> ProtoSizingStatus {
+        let level = |level: &SizingLevel| match level {
+            SizingLevel::Rough => ProtoSizingLevel::Rough,
+            SizingLevel::Fitted => ProtoSizingLevel::Fitted,
+            SizingLevel::Validated => ProtoSizingLevel::Validated,
+        };
+        let (level, established_on, carried_over) = match self {
+            Self::NotSized => (ProtoSizingLevel::NotSized, None, false),
+            Self::Sized {
+                level: sized,
+                established_on,
+            } => (level(sized), Some(established_on), false),
+            Self::CarriedOver {
+                level: sized,
+                established_on,
+            } => (level(sized), established_on.as_ref(), true),
+        };
+        ProtoSizingStatus {
+            level: level as i32,
+            established_on_engine_release_id: established_on.cloned().unwrap_or_default(),
+            carried_over,
+        }
+    }
 }
 
 /// Derives the status of the sizing a mark covers for a configuration of `line` that runs

@@ -6,7 +6,7 @@
 use dotcore_artifact::{ArtifactManager, LocalImageIdentityResolutionError};
 use dotcore_catalog::{
     ACCELERATOR_MEMORY_RESOURCE, Catalog, CatalogError, CatalogLocalModelDeclarations,
-    CatalogModelId, HOST_MEMORY_RESOURCE, ScalarResourceEstimate, SizingLevel, SizingStatus,
+    CatalogModelId, HOST_MEMORY_RESOURCE, ScalarResourceEstimate, SizingStatus,
     SupportedHardwareClass,
     context_behavior::ContextBehaviorError,
     launch_rejection::{LaunchRejection, LaunchRejectionKind},
@@ -31,8 +31,7 @@ use dotcore_proto::dotcore::{
         LaunchRejectionReason, LocalModelDeploymentConfiguration, ModelDeploymentSnapshot,
         ResolvedEngineArtifact, ResolvedHardwareSupport, ResolvedLocalModelDeploymentSnapshot,
         ResolvedModelOption, ResolvedSelectedTarget, ResolvedSizing,
-        ScalarResourceEstimate as ProtoScalarResourceEstimate, SizingLevel as ProtoSizingLevel,
-        SizingStatus as ProtoSizingStatus, UpstreamModelDeploymentSnapshot,
+        ScalarResourceEstimate as ProtoScalarResourceEstimate, UpstreamModelDeploymentSnapshot,
         model_deployment_snapshot::Source as ModelDeploymentSnapshotSource,
     },
 };
@@ -76,6 +75,10 @@ pub(crate) struct ResolvedLocalModelValues {
     pub(crate) option_values: Vec<ModelOptionValues>,
     pub(crate) estimates: Vec<ScalarResourceEstimate>,
     pub(crate) memory: ResolvedMemory,
+
+    /// The memory modes the selection can launch in on its target with the supplied values.
+    pub(crate) available_modes: AvailableModes,
+
     pub(crate) sizing_status: SizingStatus,
     pub(crate) launch_rejection: Option<LaunchRejection>,
 }
@@ -118,7 +121,7 @@ impl ResolvedLocalModelValues {
             claim_while_running,
             engine_margin_bytes,
             whole_pool_claim,
-            status: Some(sizing_status_message(&self.sizing_status)),
+            status: Some(self.sizing_status.to_proto()),
         }
     }
 
@@ -161,7 +164,7 @@ impl ResolvedLocalModelValues {
             },
             derived_engine_parameter_values: Some(self.derived_engine_parameter_values),
             launch_rejection: self.launch_rejection.as_ref().map(launch_rejection_message),
-            sizing_status: Some(sizing_status_message(&self.sizing_status)),
+            sizing_status: Some(self.sizing_status.to_proto()),
         }
     }
 }
@@ -174,6 +177,10 @@ pub(crate) struct EvaluatedValues {
     pub(crate) option_values: Vec<ModelOptionValues>,
     pub(crate) estimates: Vec<ScalarResourceEstimate>,
     pub(crate) memory: ResolvedMemory,
+
+    /// The memory modes the selection can launch in on its target with the supplied values.
+    pub(crate) available_modes: AvailableModes,
+
     pub(crate) sizing_status: SizingStatus,
     pub(crate) launch_rejection: Option<LaunchRejection>,
 }
@@ -902,6 +909,7 @@ fn evaluate_selected_values(
         option_values,
         estimates,
         memory,
+        available_modes,
         sizing_status,
         launch_rejection,
     } = evaluate_values(catalog, profile_id, configuration, &selection)?;
@@ -913,6 +921,7 @@ fn evaluate_selected_values(
         option_values,
         estimates,
         memory,
+        available_modes,
         sizing_status,
         launch_rejection,
     })
@@ -1084,6 +1093,7 @@ pub(crate) fn evaluate_values(
         option_values,
         estimates,
         memory,
+        available_modes: available,
         sizing_status,
         launch_rejection,
     })
@@ -1499,32 +1509,6 @@ fn launch_rejection_message(rejection: &LaunchRejection) -> ProtoLaunchRejection
         reason: reason as i32,
         value: rejection.kind.value(),
         limit: rejection.kind.limit(),
-    }
-}
-
-/// The transport form of a sizing status: its level, the release it was established on and whether
-/// it is carried over.
-pub(crate) fn sizing_status_message(status: &SizingStatus) -> ProtoSizingStatus {
-    let level = |level: &SizingLevel| match level {
-        SizingLevel::Rough => ProtoSizingLevel::Rough,
-        SizingLevel::Fitted => ProtoSizingLevel::Fitted,
-        SizingLevel::Validated => ProtoSizingLevel::Validated,
-    };
-    let (level, established_on, carried_over) = match status {
-        SizingStatus::NotSized => (ProtoSizingLevel::NotSized, None, false),
-        SizingStatus::Sized {
-            level: sized,
-            established_on,
-        } => (level(sized), Some(established_on), false),
-        SizingStatus::CarriedOver {
-            level: sized,
-            established_on,
-        } => (level(sized), established_on.as_ref(), true),
-    };
-    ProtoSizingStatus {
-        level: level as i32,
-        established_on_engine_release_id: established_on.cloned().unwrap_or_default(),
-        carried_over,
     }
 }
 
