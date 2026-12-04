@@ -21,7 +21,10 @@ pub enum SizingStatus {
 
     /// The sizing was established on the release it runs, or on one that holds memory the same way
     /// for this configuration.
-    Sized(SizingLevel),
+    Sized {
+        level: SizingLevel,
+        established_on: String,
+    },
 
     /// The sizing was established on another release, or on one the mark doesn't record, and is
     /// reused on this release unchecked.
@@ -50,7 +53,10 @@ pub(super) fn sizing_status(
                 engine_release_id,
             ) =>
         {
-            SizingStatus::Sized(evidence.level)
+            SizingStatus::Sized {
+                level: evidence.level,
+                established_on: established_on.clone(),
+            }
         }
         established_on => SizingStatus::CarriedOver {
             level: evidence.level,
@@ -123,7 +129,10 @@ mod tests {
 
         assert_eq!(
             status(Some("current")),
-            SizingStatus::Sized(SizingLevel::Fitted)
+            SizingStatus::Sized {
+                level: SizingLevel::Fitted,
+                established_on: "current".to_owned(),
+            }
         );
         assert_eq!(
             status(Some("previous")),
@@ -153,7 +162,10 @@ mod tests {
                 "local",
                 "current",
             ),
-            SizingStatus::Sized(SizingLevel::Validated)
+            SizingStatus::Sized {
+                level: SizingLevel::Validated,
+                established_on: "previous".to_owned(),
+            }
         );
     }
 

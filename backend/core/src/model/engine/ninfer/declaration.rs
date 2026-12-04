@@ -881,6 +881,7 @@ mod tests {
                 claim_while_running: false,
                 engine_margin_bytes: None,
                 whole_pool_claim: false,
+                status: crate::test_support::fitted_carried_over(),
             })
         );
     }

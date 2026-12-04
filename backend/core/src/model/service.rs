@@ -1606,6 +1606,7 @@ mod tests {
                     }],
                     derived_engine_parameter_values: None,
                     launch_rejection: None,
+                    sizing_status: None,
                 }
             ]
         );
@@ -2270,6 +2271,7 @@ mod tests {
                             ],
                             derived_engine_parameter_values: None,
                             launch_rejection: None,
+                            sizing_status: None,
                         },
                     ],
                     placement_preview: None,

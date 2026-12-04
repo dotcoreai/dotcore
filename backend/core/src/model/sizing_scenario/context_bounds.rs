@@ -4,7 +4,8 @@
 //! Each upper bound is the smallest of the limits that apply to the field: the model's maximum
 //! context, the engine's maximum, what the engine can use, and the largest fit on the target. The
 //! engine's part comes from its release's context behavior, so these answers hold no engine rule;
-//! they are advice and never block a launch.
+//! they are advice and never block a launch. Where the engine sizes itself, it decides the total
+//! context, so the total has no bound.
 
 use dotcore_catalog::{
     context_behavior::FullPool,
@@ -15,7 +16,9 @@ use dotcore_proto::dotcore::model::v1::{
 };
 
 use super::LargestContexts;
-use crate::model::{engine::unsigned_parameter_range, resolution::ResolvedLocalModelValues};
+use crate::model::{
+    engine::unsigned_parameter_range, memory_mode::MemoryMode, resolution::ResolvedLocalModelValues,
+};
 
 /// The context answers for one resolved configuration.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -34,7 +37,8 @@ pub(crate) struct ContextAnswers {
 }
 
 /// Answers the context bounds, the derived total and the overcommit of `resolved`, with the
-/// largest fits found on a target, if any.
+/// largest fits found on a target, if any. In full GPU the total context has no bound, since the
+/// engine decides it.
 pub(crate) fn context_answers(
     resolved: &ResolvedLocalModelValues,
     largest: &LargestContexts,
@@ -48,7 +52,10 @@ pub(crate) fn context_answers(
         unsigned_parameter_range(schema, parameter_id).and_then(|range| range.maximum)
     };
 
+    // In full GPU the engine decides the total context, which can't be set. Only an engine that
+    // splits its total into request shares resolves one, by arithmetic, so only it derives one.
     let total_context_bound = unsigned_parameter_range(schema, TOTAL_CONTEXT_PARAMETER_ID)
+        .filter(|_| resolved.memory.mode != MemoryMode::FullGpu)
         .and_then(|_| {
             smallest([
                 (

@@ -7,7 +7,8 @@
 //! holds while the deployment runs.
 
 use dotcore_catalog::{
-    ACCELERATOR_MEMORY_RESOURCE, HOST_MEMORY_RESOURCE, ScalarResourceEstimate,
+    ACCELERATOR_MEMORY_RESOURCE, Catalog, HOST_MEMORY_RESOURCE, ScalarResourceEstimate,
+    SizingStatus,
     launch_rejection::{LaunchRejection, LaunchRejectionKind},
     shared_parameters::{CONTEXT_PER_REQUEST_PARAMETER_ID, TOTAL_CONTEXT_PARAMETER_ID},
     typed_parameters::memory_bytes,
@@ -18,14 +19,18 @@ use dotcore_proto::dotcore::{
         EngineParameterSchema, MemoryPool, ParameterValues, parameter_definition::ParameterType,
     },
     model::v1::{
-        ByContextMemoryMode, DeploymentMemoryMode, FullGpuMemoryMode,
+        ByContextMemoryMode, ByContextMemoryModeOffer, DeploymentMemoryMode, FullGpuMemoryMode,
+        FullGpuMemoryModeOffer, LocalModelDeploymentConfiguration, MemoryModes,
         ResolvedLocalModelDeploymentSnapshot, deployment_memory_mode::Mode,
     },
 };
 
 use crate::{
     hardware::capacity::WholePoolClaim,
-    model::{engine::unsigned_parameter_value, resolution::ModelLaunchResolutionError},
+    model::{
+        engine::unsigned_parameter_value,
+        resolution::{ModelLaunchResolutionError, ResolvedLocalModelValues, evaluate_values},
+    },
 };
 
 /// How a local deployment's memory is sized.
@@ -172,6 +177,57 @@ impl MemoryMode {
                 .chain(schema.engine_sized_parameter_ids.iter().map(String::as_str))
                 .collect(),
         }
+    }
+}
+
+/// The memory modes a configuration offers on the target it was `resolved` on, from its complete
+/// `configuration`, and the mode a request naming none gets there. Full GPU is offered where the
+/// target's memory reading gives a whole-pool claim of some memory. By context is offered where the selection is
+/// sized, or where its engine launches by context without sizing.
+pub(crate) fn memory_modes(
+    catalog: &Catalog,
+    profile_id: &str,
+    configuration: &LocalModelDeploymentConfiguration,
+    resolved: &ResolvedLocalModelValues,
+) -> MemoryModes {
+    let sized = resolved.sizing_status != SizingStatus::NotSized;
+    let default_mode = MemoryMode::resolve(
+        None,
+        sized,
+        &configuration
+            .engine_parameter_values
+            .clone()
+            .unwrap_or_default(),
+    );
+    // Values that by context rejects for another reason still leave the mode to pick.
+    let by_context = sized
+        || resolved.memory.mode == MemoryMode::ByContext
+        || !matches!(
+            evaluate_values(
+                catalog,
+                profile_id,
+                &LocalModelDeploymentConfiguration {
+                    memory_mode: Some(MemoryMode::ByContext.to_proto()),
+                    ..configuration.clone()
+                },
+                &resolved.selection,
+            ),
+            Err(ModelLaunchResolutionError::ByContextNeedsSizing
+                | ModelLaunchResolutionError::SizingUnavailable { .. })
+        );
+    let whole_pool_claim = resolved
+        .selection
+        .target_memory
+        .as_ref()
+        .and_then(|target| target.whole_pool_claim.as_ref())
+        // A claim of nothing leaves the engine nothing to size itself into.
+        .filter(|claim| claim.bytes > 0);
+    MemoryModes {
+        default_mode: Some(default_mode.to_proto()),
+        by_context: by_context.then_some(ByContextMemoryModeOffer {}),
+        full_gpu: whole_pool_claim.map(|claim| FullGpuMemoryModeOffer {
+            whole_pool_claim_bytes: claim.bytes,
+        }),
     }
 }
 

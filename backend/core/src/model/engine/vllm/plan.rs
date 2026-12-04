@@ -849,6 +849,7 @@ mod tests {
                 claim_while_running: false,
                 engine_margin_bytes: None,
                 whole_pool_claim: false,
+                status: None,
             }),
             engine_parameter_schema: Some(
                 dotcore_proto::dotcore::catalog::v1::EngineParameterSchema {
@@ -1650,6 +1651,7 @@ mod tests {
             claim_while_running: true,
             engine_margin_bytes: None,
             whole_pool_claim: true,
+            status: None,
         });
         leave_out(&mut fixture, "bytes");
         fixture

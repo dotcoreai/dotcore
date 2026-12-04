@@ -22,7 +22,7 @@ use dotcore_proto::dotcore::{
         ListModelProfileCompatibilityResponse, LocalModelDeploymentAdvisory,
         LocalModelDeploymentConfiguration, ModelCompatibilityReason, ModelCompatibilityReasonCode,
         ModelCompatibilityStatus, ModelDeployment, ModelDeploymentStatus,
-        ModelProfileCompatibility, StartingTotalContextSource, TargetCompatibility,
+        ModelProfileCompatibility, SizingStatus, StartingTotalContextSource, TargetCompatibility,
         model_deployment_snapshot,
     },
     site::v1::ExecutionTarget,
@@ -215,6 +215,9 @@ pub(crate) struct RunningProfile {
     /// Hardware class the launch resolved to.
     pub(crate) hardware_class_id: String,
 
+    /// How well the catalog sizes the launch on that class, as the snapshot retains it.
+    pub(crate) sizing_status: Option<SizingStatus>,
+
     pub(crate) fit: TargetMemoryFit,
 }
 
@@ -294,6 +297,7 @@ pub(crate) fn evaluate_profile(
             .hardware_support
             .map(|support| support.hardware_class_id)
             .unwrap_or_default(),
+        sizing_status: snapshot.sizing.and_then(|sizing| sizing.status),
         fit,
     })
 }
@@ -459,6 +463,7 @@ fn profile_compatibility(
                 .map(|advisory| advisory as i32)
                 .collect();
             entry.hardware_class_id = running.hardware_class_id;
+            entry.sizing_status = running.sizing_status;
             entry.set_memory_fit(fit.memory_fit);
             entry.set_free_memory_fit(fit.free_memory_fit);
             entry.set_unsupported_reason(fit.unsupported_reason);
@@ -1001,16 +1006,17 @@ mod tests {
                 advisories,
                 configuration_id: "fixture-configuration".to_owned(),
                 hardware_class_id: "fixture-nvidia".to_owned(),
+                sizing_status: crate::test_support::not_sized(),
                 // The 64 GB per-device minimum is above both targets' memory.
                 memory_fit: MemoryFit::Exceeds as i32,
                 free_memory_fit: MemoryFit::Exceeds as i32,
                 unsupported_reason: SizingScenarioUnsupportedReason::Unspecified as i32,
+                // A profile without sizing gets no context answers.
                 all_at_once_context_tokens_per_request: None,
                 starting_context_tokens_per_request: None,
                 largest_total_context_tokens: None,
-                // Without a largest fit, a deployment starts from the derived total.
-                starting_total_context_tokens: Some(32_768),
-                starting_total_context_source: StartingTotalContextSource::DerivedTotal as i32,
+                starting_total_context_tokens: None,
+                starting_total_context_source: StartingTotalContextSource::Unspecified as i32,
                 starting_overcommit: None,
             }
         };
@@ -1304,6 +1310,7 @@ mod tests {
                     advisories: Vec::new(),
                     configuration_id: configuration_id.to_owned(),
                     hardware_class_id: String::new(),
+                    sizing_status: None,
                     memory_fit: MemoryFit::Unspecified as i32,
                     free_memory_fit: MemoryFit::Unspecified as i32,
                     unsupported_reason: SizingScenarioUnsupportedReason::Unspecified as i32,
@@ -1840,6 +1847,7 @@ mod tests {
                     ("total-context", 32_768),
                 ])),
                 launch_rejection: None,
+                sizing_status: crate::test_support::not_sized(),
             }],
             unsupported_reason: SizingScenarioUnsupportedReason::Unspecified as i32,
             unsupported_hardware_class_ids: Vec::new(),

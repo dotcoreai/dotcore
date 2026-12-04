@@ -6292,6 +6292,7 @@ async fn a_ready_engine_serves_with_its_started_context_read_once_per_realizatio
         [Some(dotcore_proto::dotcore::model::v1::StartedContext {
             total_context_tokens: Some(65_536),
             context_tokens_per_request: Some(32_768),
+            overcommit: None,
         })]
     );
 }
@@ -6364,6 +6365,7 @@ async fn a_full_gpu_deployment_without_a_context_per_request_serves_what_the_eng
         [Some(dotcore_proto::dotcore::model::v1::StartedContext {
             total_context_tokens: Some(16_384),
             context_tokens_per_request: Some(16_384),
+            overcommit: None,
         })]
     );
 }

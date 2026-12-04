@@ -434,6 +434,7 @@ async fn the_started_context_read_reports_the_mode_the_claim_and_what_the_engine
             started: Some(StartedContext {
                 total_context_tokens: Some(90_112),
                 context_tokens_per_request: Some(90_112),
+                overcommit: None,
             }),
             failure: None,
         }

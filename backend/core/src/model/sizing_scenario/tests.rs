@@ -1,18 +1,16 @@
 use std::time::{Duration, SystemTime};
 
-use dotcore_catalog::{
-    Catalog, CatalogLocalModelDeclarations, CatalogModelId, OciArtifactPolicy,
-    context_behavior::FullPool,
-};
+use dotcore_catalog::{Catalog, CatalogLocalModelDeclarations, CatalogModelId, OciArtifactPolicy};
 use dotcore_domain::{ExecutionPlatform, MemoryArchitecture, timing::Timing};
 use dotcore_proto::dotcore::{
     catalog::v1::Model,
     deployment::v1::{ExactPlacement, MemoryFit},
     model::v1::{
         HardwareClassResourceEstimate, ListModelProfileCompatibilityResponse,
-        LocalModelDeploymentConfiguration, ModelCompatibilityReason, ModelCompatibilityReasonCode,
-        ModelCompatibilityStatus, ModelProfileCompatibility, ModelProfileSizing,
-        ScalarResourceEstimate, SizingScenarioUnsupportedReason, StartingTotalContextSource,
+        LocalModelDeploymentAdvisory, LocalModelDeploymentConfiguration, ModelCompatibilityReason,
+        ModelCompatibilityReasonCode, ModelCompatibilityStatus, ModelProfileCompatibility,
+        ModelProfileSizing, ScalarResourceEstimate, SizingScenarioUnsupportedReason,
+        StartingTotalContextSource,
     },
     site::v1::ExecutionTarget,
 };
@@ -21,10 +19,7 @@ use dotcore_site::node::target_inventory::{
     TargetCapabilityInventory, TargetCapabilityReconciler,
 };
 
-use super::{
-    InvalidSizingScenario, SizingDeclarations, SizingScenario, overcommit_message,
-    with_scenario_values,
-};
+use super::{InvalidSizingScenario, SizingDeclarations, SizingScenario, with_scenario_values};
 use crate::{
     model::compatibility::evaluate_profile_compatibility, test_support::unsigned_parameter_values,
 };
@@ -903,34 +898,77 @@ fn a_single_micro_batch_profile_sizes_and_fits_within_its_configuration_maximum(
 }
 
 #[test]
-fn not_sized_profiles_claim_the_free_device_memory_and_profiles_that_cant_run_have_no_fit() {
+fn not_sized_profiles_fit_by_their_device_minimum_and_profiles_that_cant_run_have_no_fit() {
+    const GIB: u64 = 1 << 30;
     let catalog = scenario_catalog();
     let now = SystemTime::now();
     let target = target("dedicated", "node-a");
+    let busy = self::target("busy", "node-c");
+    let small_unified = self::target("small-unified", "node-d");
+    let large_unified = self::target("large-unified", "node-e");
     let two_devices = ExecutionTarget {
         accelerator_device_ids: vec!["0".to_owned(), "1".to_owned()],
         ..self::target("two-devices", "node-b")
     };
     let mut inventory = observed(&target, MemoryArchitecture::Dedicated, Some(1 << 40), now);
-    inventory.extend(observed(
-        &two_devices,
-        MemoryArchitecture::Dedicated,
-        Some(1 << 40),
-        now,
-    ));
-
-    // Not sized, a deployment starts from the derived total of the engine's 8192 tokens per
-    // request at the 4 parallel requests, or from the scenario's own total, which is below its
-    // derived total and so overcommitted.
-    for (scenario, starting_total, source, overcommit) in [
-        (None, 32_768, StartingTotalContextSource::DerivedTotal, None),
+    for (other, memory_architecture, total, free) in [
         (
-            Some(scenario(4096, None)),
-            4096,
-            StartingTotalContextSource::ScenarioTotal,
-            Some(overcommit_message(FullPool::ActiveRequestsFail)),
+            &two_devices,
+            MemoryArchitecture::Dedicated,
+            1 << 40,
+            1 << 40,
+        ),
+        (&busy, MemoryArchitecture::Dedicated, 1 << 40, 32 * GIB),
+        (
+            &small_unified,
+            MemoryArchitecture::Unified,
+            32 * GIB,
+            32 * GIB,
+        ),
+        (
+            &large_unified,
+            MemoryArchitecture::Unified,
+            128 * GIB,
+            128 * GIB,
         ),
     ] {
+        inventory.extend(observed_with_free(
+            other,
+            memory_architecture,
+            Some(total),
+            Some(free),
+            now,
+            now,
+        ));
+    }
+    let runs = |model_id: &str, target: &ExecutionTarget, hardware_class_id: &str, fits| {
+        let (memory_fit, free_memory_fit): (MemoryFit, MemoryFit) = fits;
+        ModelProfileCompatibility {
+            model_id: model_id.to_owned(),
+            profile_id: "chat".to_owned(),
+            target: Some(placement(target)),
+            status: ModelCompatibilityStatus::Runs as i32,
+            reason: None,
+            advisories: Vec::new(),
+            configuration_id: "llama".to_owned(),
+            hardware_class_id: hardware_class_id.to_owned(),
+            sizing_status: crate::test_support::not_sized(),
+            memory_fit: memory_fit as i32,
+            free_memory_fit: free_memory_fit as i32,
+            unsupported_reason: SizingScenarioUnsupportedReason::Unspecified as i32,
+            // Without sizing, nothing derives a context from memory: the engine decides.
+            all_at_once_context_tokens_per_request: None,
+            starting_context_tokens_per_request: None,
+            largest_total_context_tokens: None,
+            starting_total_context_tokens: None,
+            starting_total_context_source: StartingTotalContextSource::Unspecified as i32,
+            starting_overcommit: None,
+        }
+    };
+
+    // Without a declared minimum the fits are unknown, with or without a scenario, and a target
+    // whose device count the configuration can't run on gets no fit.
+    for scenario in [None, Some(scenario(4096, None))] {
         let response = evaluate(
             &catalog,
             UNSIZED_MODEL,
@@ -938,32 +976,15 @@ fn not_sized_profiles_claim_the_free_device_memory_and_profiles_that_cant_run_ha
             &[&target, &two_devices],
             &inventory,
         );
-
         assert_eq!(
             response.entries,
             [
-                ModelProfileCompatibility {
-                    model_id: UNSIZED_MODEL.to_owned(),
-                    profile_id: "chat".to_owned(),
-                    target: Some(placement(&target)),
-                    status: ModelCompatibilityStatus::Runs as i32,
-                    reason: None,
-                    advisories: Vec::new(),
-                    configuration_id: "llama".to_owned(),
-                    hardware_class_id: "dedicated".to_owned(),
-                    // The whole-pool claim is the device's free memory less its headroom, so it
-                    // fits both the hardware and what is free. Flat, it fits up to the engine's
-                    // maximum total context.
-                    memory_fit: MemoryFit::Fits as i32,
-                    free_memory_fit: MemoryFit::Fits as i32,
-                    unsupported_reason: SizingScenarioUnsupportedReason::Unspecified as i32,
-                    all_at_once_context_tokens_per_request: Some(262_144),
-                    starting_context_tokens_per_request: None,
-                    largest_total_context_tokens: Some(16_777_216),
-                    starting_total_context_tokens: Some(starting_total),
-                    starting_total_context_source: source as i32,
-                    starting_overcommit: overcommit,
-                },
+                runs(
+                    UNSIZED_MODEL,
+                    &target,
+                    "dedicated",
+                    (MemoryFit::Unknown, MemoryFit::Unknown)
+                ),
                 ModelProfileCompatibility {
                     model_id: UNSIZED_MODEL.to_owned(),
                     profile_id: "chat".to_owned(),
@@ -979,6 +1000,7 @@ fn not_sized_profiles_claim_the_free_device_memory_and_profiles_that_cant_run_ha
                     // The device count fails the launch after the configuration is picked.
                     configuration_id: "llama".to_owned(),
                     hardware_class_id: String::new(),
+                    sizing_status: None,
                     memory_fit: MemoryFit::Unspecified as i32,
                     free_memory_fit: MemoryFit::Unspecified as i32,
                     unsupported_reason: SizingScenarioUnsupportedReason::Unspecified as i32,
@@ -993,6 +1015,118 @@ fn not_sized_profiles_claim_the_free_device_memory_and_profiles_that_cant_run_ha
             "{scenario:?}"
         );
     }
+
+    // The 64 GiB device minimum fits a dedicated device's total and free memory, its total only
+    // once other use leaves 32 GiB free, and a unified pool by its size.
+    let response = evaluate(
+        &catalog,
+        UNSIZED_MINIMUM_MODEL,
+        None,
+        &[&target, &busy, &small_unified, &large_unified],
+        &inventory,
+    );
+    assert_eq!(
+        response.entries,
+        [
+            runs(
+                UNSIZED_MINIMUM_MODEL,
+                &target,
+                "dedicated",
+                (MemoryFit::Fits, MemoryFit::Fits)
+            ),
+            runs(
+                UNSIZED_MINIMUM_MODEL,
+                &busy,
+                "dedicated",
+                (MemoryFit::Fits, MemoryFit::Exceeds)
+            ),
+            ModelProfileCompatibility {
+                advisories: vec![
+                    LocalModelDeploymentAdvisory::UnifiedMemoryPoolBelowDeviceMinimum as i32
+                ],
+                ..runs(
+                    UNSIZED_MINIMUM_MODEL,
+                    &small_unified,
+                    "unified",
+                    (MemoryFit::Exceeds, MemoryFit::Exceeds),
+                )
+            },
+            runs(
+                UNSIZED_MINIMUM_MODEL,
+                &large_unified,
+                "unified",
+                (MemoryFit::Fits, MemoryFit::Fits)
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_not_sized_engine_that_needs_sizing_offers_only_full_gpu_and_lists_its_classes() {
+    use dotcore_proto::dotcore::model::v1::{
+        DeploymentMemoryMode, FullGpuMemoryMode, FullGpuMemoryModeOffer, MemoryModes,
+        deployment_memory_mode::Mode,
+    };
+
+    let catalog = scenario_catalog();
+    let now = SystemTime::now();
+    // The whole-pool claim is the idle pool less fit's headroom: 1% of the dedicated GPU, and an
+    // eighth of the unified pool.
+    const GIB: u64 = 1 << 30;
+    for (memory_architecture, pool, whole_pool_claim_bytes) in [
+        (
+            MemoryArchitecture::Dedicated,
+            32 * GIB,
+            32 * GIB - 32 * GIB / 100,
+        ),
+        (MemoryArchitecture::Unified, 64 * GIB, 56 * GIB),
+    ] {
+        let target = target("gpu", "node-a");
+        let inventory = observed(&target, memory_architecture, Some(pool), now);
+        let response = crate::testing::estimate_on_target(
+            &catalog,
+            VLLM_UNSIZED_MODEL,
+            "text",
+            &LocalModelDeploymentConfiguration::default(),
+            &target,
+            &inventory,
+        )
+        .expect("estimate on the target");
+        assert_eq!(
+            response.memory_modes,
+            Some(MemoryModes {
+                default_mode: Some(DeploymentMemoryMode {
+                    mode: Some(Mode::FullGpu(FullGpuMemoryMode {})),
+                }),
+                by_context: None,
+                full_gpu: Some(FullGpuMemoryModeOffer {
+                    whole_pool_claim_bytes,
+                }),
+            }),
+            "{memory_architecture:?}"
+        );
+    }
+
+    // A scenario sizes by context, which the engine can't do without sizing, so each class is
+    // listed with its status only.
+    let sizing = profiles(
+        &catalog,
+        VLLM_UNSIZED_MODEL,
+        Some(scenario(32_768, Some(8192))),
+    );
+    assert_eq!(
+        sizing
+            .iter()
+            .map(|profile| profile.hardware_class_estimates.clone())
+            .collect::<Vec<_>>(),
+        [
+            ["dedicated", "unified"].map(|hardware_class_id| HardwareClassResourceEstimate {
+                hardware_class_id: hardware_class_id.to_owned(),
+                sizing_status: crate::test_support::not_sized(),
+                ..Default::default()
+            })
+        ]
+    );
 }
 
 #[test]
@@ -1514,9 +1648,11 @@ const LLAMA_OPEN_FLAT_MODEL: &str = "llama-open-flat-model";
 const LLAMA_MODEL: &str = "llama-model";
 const LLAMA_MICRO_BATCH_MODEL: &str = "llama-micro-batch-model";
 const UNSIZED_MODEL: &str = "unsized-model";
+const UNSIZED_MINIMUM_MODEL: &str = "unsized-minimum-model";
 const VLLM_CAPPED_MODEL: &str = "vllm-capped-model";
 const VLLM_LONG_MODEL: &str = "vllm-long-model";
 const VLLM_OVERFLOW_MODEL: &str = "vllm-overflow-model";
+const VLLM_UNSIZED_MODEL: &str = "vllm-unsized-model";
 const VLLM_MODEL: &str = "vllm-model";
 const NINFER_MODEL: &str = "ninfer-model";
 const NINFER_UNIFIED_MODEL: &str = "ninfer-unified-model";
@@ -1698,6 +1834,7 @@ fn class_estimate<'a>(
         .collect(),
         derived_engine_parameter_values: Some(unsigned_parameter_values(derived)),
         launch_rejection: None,
+        sizing_status: crate::test_support::fitted_carried_over(),
     }
 }
 
@@ -1790,8 +1927,9 @@ fn placement(target: &ExecutionTarget) -> ExactPlacement {
     }
 }
 
-/// Loads a catalog with one sized model per engine, an unsized llama.cpp model, and NVIDIA
-/// dedicated and unified hardware classes.
+/// Loads a catalog with one sized model per engine, two unsized llama.cpp models, one with a 64 GiB
+/// device minimum on both classes, an unsized vLLM model, and NVIDIA dedicated and unified hardware
+/// classes.
 fn scenario_catalog() -> Catalog {
     let root = tempfile::tempdir().expect("catalog root");
     for (path, content) in [
@@ -1876,6 +2014,22 @@ fn scenario_catalog() -> Catalog {
                 "      - hardwareClassId: \"dedicated\"\n        evidence:\n          level: FITTED\n        bindingSizing: [{ bindingId: \"weights\" }]\n      - hardwareClassId: \"unified\"\n        evidence:\n          level: FITTED\n        bindingSizing: [{ bindingId: \"weights\" }]\n",
             ),
         ),
+        (
+            "models/unsized-minimum.yaml",
+            variant_of(
+                UNSIZED_MODEL_DECLARATION,
+                UNSIZED_MODEL,
+                UNSIZED_MINIMUM_MODEL,
+                "      - hardwareClassId: \"dedicated\"\n",
+                &["dedicated", "unified"]
+                    .map(|class| {
+                        format!(
+                            "      - hardwareClassId: \"{class}\"\n        hardwareRequirements: {{ minimumMemoryBytesPerDevice: \"68719476736\" }}\n"
+                        )
+                    })
+                    .concat(),
+            ),
+        ),
     ] {
         std::fs::write(root.path().join(path), content).expect("variant declaration");
     }
@@ -1894,6 +2048,35 @@ fn scenario_catalog() -> Catalog {
                 VLLM_LONG_MODEL,
                 "{ kvBytesPerToken: 131072 }",
                 "{ kvBytesPerToken: 4194304 }",
+            ),
+        ),
+        (
+            "models/vllm-unsized.yaml",
+            variant(
+                VLLM_UNSIZED_MODEL,
+                r#"    sizing:
+      classParameters: ["kvBytesPerToken"]
+      parameters: { baseBytes: 4000000000, kvBaseBytes: 500000000 }
+      derivedParameters:
+        kv-cache-memory-bytes: >-
+          ${kvBaseBytes} + ${kvBytesPerToken} * ${total-context}
+      estimates:
+        acceleratorMemory:
+          unit: bytes
+          equation: "${baseBytes} + ${kv-cache-memory-bytes}"
+    hardwareSupport:
+      - hardwareClassId: "dedicated"
+        parameters: { kvBytesPerToken: 65536 }
+        evidence:
+          level: FITTED
+        bindingSizing: [{ bindingId: "snapshot" }]
+      - hardwareClassId: "unified"
+        parameters: { kvBytesPerToken: 131072 }
+        evidence:
+          level: FITTED
+        bindingSizing: [{ bindingId: "snapshot" }]
+"#,
+                "    hardwareSupport:\n      - hardwareClassId: \"dedicated\"\n      - hardwareClassId: \"unified\"\n",
             ),
         ),
         (

@@ -830,6 +830,7 @@ mod tests {
                 StartedContext {
                     total_context_tokens: context.map(|context| context * 4),
                     context_tokens_per_request: context,
+                    overcommit: None,
                 },
             ))
         };

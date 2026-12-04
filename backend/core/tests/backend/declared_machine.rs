@@ -46,15 +46,15 @@ use dotcore_proto::dotcore::{
         metrics_service_client::MetricsServiceClient,
     },
     model::v1::{
-        CreateLocalModelDeploymentRequest, CreateModelDeploymentRequest, DeploymentMemoryMode,
-        DirectRouteExposure, EstimateLocalModelResourcesRequest, FullGpuMemoryMode,
-        ListModelDeploymentsRequest, ListModelProfileCompatibilityRequest,
-        LocalModelDeploymentConfiguration, MemoryParameterFit, ModelDeployment,
-        ModelDeploymentExposure, ModelDeploymentStatus, ModelProfileCompatibility,
-        RemoveModelDeploymentRequest, ResolvedSizing, SizingScenario, StartedContext,
-        StartingTotalContextSource, create_model_deployment_request,
-        deployment_memory_mode::Mode as MemoryMode, model_deployment_exposure,
-        model_deployment_snapshot,
+        ContextOvercommit, ContextOvercommitConsequence, CreateLocalModelDeploymentRequest,
+        CreateModelDeploymentRequest, DeploymentMemoryMode, DirectRouteExposure,
+        EstimateLocalModelResourcesRequest, FullGpuMemoryMode, ListModelDeploymentsRequest,
+        ListModelProfileCompatibilityRequest, LocalModelDeploymentConfiguration,
+        MemoryParameterFit, ModelDeployment, ModelDeploymentExposure, ModelDeploymentStatus,
+        ModelProfileCompatibility, RemoveModelDeploymentRequest, ResolvedSizing, SizingLevel,
+        SizingScenario, SizingStatus, StartedContext, StartingTotalContextSource,
+        create_model_deployment_request, deployment_memory_mode::Mode as MemoryMode,
+        model_deployment_exposure, model_deployment_snapshot,
     },
     observation::v1::{
         AcceleratorFacts, AcceleratorMemoryArchitecture, HardwareSnapshot, accelerator_observation,
@@ -1300,7 +1300,8 @@ async fn full_gpu_serves_its_started_context(minimum: Option<u64>) {
     .await;
 
     // The deployment read shows full GPU, picked for a configuration without sizing, its claim, and
-    // the context the engine started with, which each request can fill.
+    // the context the engine started with, which each request can fill, though not all the parallel
+    // requests at once.
     let deployment = wait_for_deployment(&backend, &deployment_id, |_| true).await;
     let Some(model_deployment_snapshot::Source::Local(snapshot)) =
         deployment.snapshot.and_then(|snapshot| snapshot.source)
@@ -1322,6 +1323,10 @@ async fn full_gpu_serves_its_started_context(minimum: Option<u64>) {
             claim_while_running: true,
             engine_margin_bytes: None,
             whole_pool_claim: true,
+            status: Some(SizingStatus {
+                level: SizingLevel::NotSized as i32,
+                ..Default::default()
+            }),
         })
     );
     assert_eq!(
@@ -1329,6 +1334,9 @@ async fn full_gpu_serves_its_started_context(minimum: Option<u64>) {
         Some(StartedContext {
             total_context_tokens: Some(FULL_GPU_STARTED_TOKENS),
             context_tokens_per_request: Some(FULL_GPU_STARTED_TOKENS),
+            overcommit: Some(ContextOvercommit {
+                consequence: ContextOvercommitConsequence::ActiveRequestsFail as i32,
+            }),
         })
     );
     assert_eq!(deployment.started_context_advisory, None);

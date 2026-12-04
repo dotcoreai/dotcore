@@ -396,6 +396,7 @@ mod tests {
                 started_context: Some(StartedContext {
                     total_context_tokens: Some(172_480),
                     context_tokens_per_request: Some(43_120),
+                    overcommit: None,
                 }),
                 engine_facts: Some(EngineFacts::Vllm(VllmStartupFacts {
                     extractor_version: 1,
