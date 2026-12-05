@@ -4,17 +4,20 @@
 //! It builds the pools an execution target draws from, and every pool of a node, out of a node's
 //! reconciled memory facts and what each workload holds there, turns an estimate into a demand on
 //! those pools, and judges whether the demand fits, how large a total context or a memory
-//! parameter's value fits, and what a view draws for it. Every answer is advice: nothing here
-//! reserves, admits, or places a workload, and unknown or stale facts give an unknown answer
-//! rather than a guess.
+//! parameter's value fits, what would fit as if some workloads released what they hold, and what a
+//! view draws for it. Every answer is advice: nothing here reserves, admits, or places a workload,
+//! and unknown or stale facts give an unknown answer rather than a guess.
 
 mod evaluation;
 mod node;
+mod snapshot;
 
 use std::collections::BTreeMap;
 
 use dotcore_domain::MemoryArchitecture;
-use dotcore_site::node::target_inventory::{CapabilityObservation, NodeMemoryFacts};
+use dotcore_site::node::target_inventory::{
+    CapabilityObservation, DeviceMemoryFacts, NodeMemoryFacts, NodeMemoryReading,
+};
 
 use evaluation::device_share;
 #[cfg(any(test, feature = "test-support"))]
@@ -26,6 +29,9 @@ pub(crate) use evaluation::{
     largest_total_context, preview, starting_context, steps_within, whole_pool_claim,
 };
 pub(crate) use node::NodeCapacity;
+#[cfg(test)]
+pub(crate) use snapshot::PoolIdentity;
+pub(crate) use snapshot::{DrawnPools, NodeSnapshot};
 
 /// What the workloads of each site node hold of its memory, by node.
 pub(crate) type NodeWorkloads = BTreeMap<String, Vec<Workload>>;
@@ -72,6 +78,17 @@ impl TargetCapacity {
     /// workload's estimate where nothing is attributed.
     pub(crate) fn with_workloads(mut self, workloads: &[Workload]) -> Self {
         occupy(&mut self.pools, workloads);
+        self
+    }
+
+    /// The pools as if `workloads` released what they hold, once counted with
+    /// [`Self::with_workloads`]: their measured or estimated use leaves the measured use, and their
+    /// claims, known or unknown, leave the claims. Answers on the result say what would fit once
+    /// they stop; a pool whose measured use is unknown stays unknown.
+    pub(crate) fn released(mut self, workloads: &[WorkloadKey]) -> Self {
+        for pool in &mut self.pools {
+            pool.occupancy.release(workloads);
+        }
         self
     }
 
@@ -285,6 +302,32 @@ impl Occupancy {
             .map(|segment| segment.bytes)
             .sum::<u64>();
         Some(self.measured_bytes?.saturating_sub(accounted))
+    }
+
+    /// Takes out what `workloads` hold: their segments, the use and claims those segments count,
+    /// and their claims of unknown size.
+    fn release(&mut self, workloads: &[WorkloadKey]) {
+        let releases = |key: Option<&WorkloadKey>| key.is_some_and(|key| workloads.contains(key));
+        for segment in &self.workloads {
+            if !releases(segment.workload.as_ref()) {
+                continue;
+            }
+            match segment.source {
+                SegmentSource::Claimed => {
+                    self.known_claimed_bytes =
+                        self.known_claimed_bytes.saturating_sub(segment.bytes);
+                }
+                SegmentSource::Measured | SegmentSource::Estimated => {
+                    self.measured_bytes = self
+                        .measured_bytes
+                        .map(|measured| measured.saturating_sub(segment.bytes));
+                }
+                SegmentSource::Other | SegmentSource::Previewed => {}
+            }
+        }
+        self.workloads
+            .retain(|segment| !releases(segment.workload.as_ref()));
+        self.unknown_claims.retain(|key| !workloads.contains(key));
     }
 }
 
@@ -624,6 +667,36 @@ impl NodeHardware {
             CapabilityObservation::Stale(facts) => Self::read(facts, false),
             CapabilityObservation::Unavailable => Self::default(),
         }
+    }
+
+    /// Reads a node's own memory report: its devices with dedicated memory and its host. A device
+    /// of unknown memory architecture is read with unknown size, since its memory may be the
+    /// host's; a stale report keeps its totals only.
+    fn reported(memory: &CapabilityObservation<NodeMemoryReading>) -> Self {
+        let (reading, fresh) = match memory {
+            CapabilityObservation::Available(reading) => (reading, true),
+            CapabilityObservation::Stale(reading) => (reading, false),
+            CapabilityObservation::Unavailable => return Self::default(),
+        };
+        let devices = reading
+            .devices()
+            .filter_map(|device| match device.memory_architecture {
+                Some(MemoryArchitecture::Dedicated) => Some(device.memory.clone()),
+                Some(MemoryArchitecture::Unified) => None,
+                None => Some(DeviceMemoryFacts {
+                    total_bytes: None,
+                    used_bytes: None,
+                    ..device.memory.clone()
+                }),
+            })
+            .collect();
+        Self::read(
+            &NodeMemoryFacts {
+                devices,
+                host: reading.host(),
+            },
+            fresh,
+        )
     }
 
     /// Reads memory facts, keeping measured use only when `fresh`.

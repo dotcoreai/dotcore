@@ -6,10 +6,7 @@
 //! workloads it can't size in a pool, and how far drawn use goes past each total. Like every
 //! capacity answer it is advice built from the latest reading and retains nothing.
 
-use dotcore_domain::MemoryArchitecture;
-use dotcore_site::node::target_inventory::{
-    CapabilityObservation, DeviceMemoryFacts, NodeMemoryFacts, NodeMemoryReading,
-};
+use dotcore_site::node::target_inventory::{CapabilityObservation, NodeMemoryReading};
 
 use super::{NodeHardware, Pool, PoolView, Workload, WorkloadKey, occupy};
 
@@ -29,30 +26,10 @@ impl NodeCapacity {
         memory: &CapabilityObservation<NodeMemoryReading>,
         workloads: &[Workload],
     ) -> Self {
-        let (reading, fresh) = match memory {
-            CapabilityObservation::Available(reading) => (reading, true),
-            CapabilityObservation::Stale(reading) => (reading, false),
-            CapabilityObservation::Unavailable => return Self::default(),
-        };
-        let devices = reading
-            .devices()
-            .filter_map(|device| match device.memory_architecture {
-                Some(MemoryArchitecture::Dedicated) => Some(device.memory.clone()),
-                Some(MemoryArchitecture::Unified) => None,
-                None => Some(DeviceMemoryFacts {
-                    total_bytes: None,
-                    used_bytes: None,
-                    ..device.memory.clone()
-                }),
-            })
-            .collect();
-        let hardware = NodeHardware::read(
-            &NodeMemoryFacts {
-                devices,
-                host: reading.host(),
-            },
-            fresh,
-        );
+        if matches!(memory, CapabilityObservation::Unavailable) {
+            return Self::default();
+        }
+        let hardware = NodeHardware::reported(memory);
         let mut pools = hardware
             .devices
             .iter()

@@ -24,18 +24,22 @@ use dotcore_proto::{
             UpstreamModelDesiredConfiguration, UpstreamModelInputCapabilities,
             model_deployment_snapshot::Source,
         },
-        scheduling::v1::{CreateSchedulingRuleRequest, IdleRule, create_scheduling_rule_request},
+        scheduling::v1::{
+            CreateSchedulingRuleRequest, IdleRule, SchedulingRuleMemberStatus,
+            SwapGroupBackgroundWake, SwapGroupRule, create_scheduling_rule_request,
+        },
     },
     google::protobuf,
 };
 use dotcore_site::repository::SiteRepository;
 use futures_util::future::BoxFuture;
-use tokio::{sync::watch, time::Instant};
+use tokio::{sync::watch, task::JoinHandle, time::Instant};
 
 use super::{
-    ModelScheduler,
+    ModelScheduler, SchedulerCapacity,
+    capacity::fake::FakeCapacity,
     lifecycle::{DeploymentLifecycle, DeploymentState, LifecycleError},
-    wake::{WakeInbox, WakeSignals, wake_channel},
+    wake::{WakeEnd, WakeHandle, WakeInbox, WakeSignals, wake_channel},
 };
 use crate::{
     model::controller::{
@@ -49,7 +53,7 @@ use crate::{
 pub(crate) const UPSTREAM_DEPLOYMENT: &str = "upstream-model";
 
 /// Real-time bound on progress a test waits for; never reached when the scheduler works.
-const PROGRESS_DEADLINE: Duration = Duration::from_secs(10);
+pub(crate) const PROGRESS_DEADLINE: Duration = Duration::from_secs(10);
 
 /// A site with local deployments and one upstream deployment, and what a scheduler over it reads.
 pub(crate) struct SchedulerFixture {
@@ -57,6 +61,9 @@ pub(crate) struct SchedulerFixture {
     pub(crate) activity: ActivityTracker,
     pub(crate) lifecycle: Arc<FakeLifecycle>,
     pub(crate) site: SiteRepository,
+
+    /// Memory capacity the scheduler reads; empty until a test places deployments.
+    pub(crate) capacity: FakeCapacity,
 
     /// The router's end of the scheduler's wake channel.
     pub(crate) signals: WakeSignals,
@@ -103,6 +110,7 @@ impl SchedulerFixture {
             activity,
             lifecycle,
             site,
+            capacity: FakeCapacity::default(),
             signals,
             inbox: Mutex::new(Some(inbox)),
             timing,
@@ -125,6 +133,7 @@ impl SchedulerFixture {
             self.activity.clone(),
             inbox,
             Arc::clone(&self.lifecycle) as Arc<dyn DeploymentLifecycle>,
+            Arc::new(self.capacity.clone()) as Arc<dyn SchedulerCapacity>,
             Arc::new(self.clock.clone()),
             self.timing,
         )
@@ -165,6 +174,93 @@ pub(crate) fn idle_rule_request(
     }
 }
 
+/// A request creating a swap group named `name` over `members`, whose background wakes swap
+/// when `background_swaps`.
+pub(crate) fn swap_group_request(
+    name: &str,
+    members: &[&str],
+    background_swaps: bool,
+) -> CreateSchedulingRuleRequest {
+    let background_wake = if background_swaps {
+        SwapGroupBackgroundWake::Swap
+    } else {
+        SwapGroupBackgroundWake::Unspecified
+    };
+    CreateSchedulingRuleRequest {
+        display_name: name.to_owned(),
+        model_deployment_ids: members.iter().map(|id| (*id).to_owned()).collect(),
+        kind: Some(create_scheduling_rule_request::Kind::SwapGroup(
+            SwapGroupRule {
+                background_wake: background_wake as i32,
+            },
+        )),
+    }
+}
+
+/// The candidate members of a wake signal, in fallback order.
+pub(crate) fn candidates(deployment_ids: &[&str]) -> Vec<String> {
+    deployment_ids.iter().map(|id| (*id).to_owned()).collect()
+}
+
+/// Waits for `handle` to end, as a held request does.
+pub(crate) async fn ended(mut handle: WakeHandle) -> WakeEnd {
+    tokio::time::timeout(PROGRESS_DEADLINE, handle.ended())
+        .await
+        .expect("wake end deadline")
+}
+
+/// Follows `handle` beside the test, as a held request does, until it ends.
+pub(crate) fn wait_in_background(mut handle: WakeHandle) -> JoinHandle<WakeEnd> {
+    tokio::spawn(async move { handle.ended().await })
+}
+
+/// Waits for a request followed beside the test to end, and returns how.
+pub(crate) async fn join(waiter: JoinHandle<WakeEnd>) -> WakeEnd {
+    tokio::time::timeout(PROGRESS_DEADLINE, waiter)
+        .await
+        .expect("wake end deadline")
+        .expect("waiting request")
+}
+
+/// Polls `condition` until it holds.
+pub(crate) async fn until(description: &str, condition: impl Fn() -> bool) {
+    let reached = tokio::time::timeout(PROGRESS_DEADLINE, async {
+        while !condition() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await;
+    assert!(reached.is_ok(), "{description}");
+}
+
+/// Polls the scheduler's status of `deployment_id` until `expected` holds, and returns it.
+pub(crate) async fn until_member(
+    scheduler: &ModelScheduler,
+    deployment_id: &str,
+    expected: impl Fn(&SchedulingRuleMemberStatus) -> bool,
+) -> SchedulingRuleMemberStatus {
+    let read = || {
+        scheduler
+            .list()
+            .expect("rules")
+            .into_iter()
+            .flat_map(|view| view.members)
+            .find(|member| member.model_deployment_id == deployment_id)
+            .expect("rule member")
+    };
+    let reached = tokio::time::timeout(PROGRESS_DEADLINE, async {
+        loop {
+            let member = read();
+            if expected(&member) {
+                return member;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await;
+    reached.unwrap_or_else(|_| panic!("member status not reached; last: {:?}", read()))
+}
+
 /// Idle rule settings pausing after `pause_after` when set.
 pub(crate) fn idle_settings(pause_after: Option<Duration>, wake_on_request: bool) -> IdleRule {
     IdleRule {
@@ -202,6 +298,12 @@ pub(crate) struct FakeLifecycle {
 
     /// Whether lifecycle requests panic once recorded.
     panics: Mutex<bool>,
+
+    /// Whether an accepted pause also reports the deployment paused, as its node would.
+    reports_paused: Mutex<bool>,
+
+    /// Observers told when an observed status changes.
+    status_observers: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl FakeLifecycle {
@@ -216,6 +318,8 @@ impl FakeLifecycle {
             pauses_settle: watch::Sender::new(true),
             resumes_settle: watch::Sender::new(true),
             panics: Mutex::new(false),
+            reports_paused: Mutex::new(false),
+            status_observers: Mutex::new(Vec::new()),
         }
     }
 
@@ -238,11 +342,21 @@ impl FakeLifecycle {
         }
     }
 
-    /// Sets the observed status of `deployment_id`.
+    /// Sets the observed status of `deployment_id` and tells status observers, as a node report
+    /// would.
     pub(crate) fn set_status(&self, deployment_id: &str, status: ModelDeploymentStatus) {
         if let Some(state) = self.states.lock().expect("states").get_mut(deployment_id) {
             state.status = status;
         }
+        let observers = self.status_observers.lock().expect("observers").clone();
+        for observer in observers {
+            observer();
+        }
+    }
+
+    /// Removes `deployment_id`, as a finished teardown does.
+    pub(crate) fn remove(&self, deployment_id: &str) {
+        self.states.lock().expect("states").remove(deployment_id);
     }
 
     /// The desired state of `deployment_id`.
@@ -274,6 +388,11 @@ impl FakeLifecycle {
         self.resumes_settle.send_replace(settle);
     }
 
+    /// Makes later accepted pauses also report the deployment paused at once.
+    pub(crate) fn report_paused(&self, reports: bool) {
+        *self.reports_paused.lock().expect("reports paused") = reports;
+    }
+
     /// Makes later pause and resume requests panic once recorded.
     pub(crate) fn panic_requests(&self, panics: bool) {
         *self.panics.lock().expect("panics") = panics;
@@ -291,12 +410,12 @@ impl FakeLifecycle {
 
     /// Waits until `count` pauses were requested and returns them.
     pub(crate) async fn until_pauses(&self, count: usize) -> Vec<(String, Instant)> {
-        until(&self.pauses, count, "pauses").await
+        until_recorded(&self.pauses, count, "pauses").await
     }
 
     /// Waits until `count` resumes were requested and returns them.
     pub(crate) async fn until_resumes(&self, count: usize) -> Vec<(String, Instant)> {
-        until(&self.resumes, count, "resumes").await
+        until_recorded(&self.resumes, count, "resumes").await
     }
 }
 
@@ -316,6 +435,9 @@ impl DeploymentLifecycle for FakeLifecycle {
                 ));
             }
             self.set_all([deployment_id], ModelDeploymentDesiredState::Paused);
+            if *self.reports_paused.lock().expect("reports paused") {
+                self.set_status(deployment_id, ModelDeploymentStatus::Paused);
+            }
             Ok(())
         })
     }
@@ -337,6 +459,13 @@ impl DeploymentLifecycle for FakeLifecycle {
             Ok(())
         })
     }
+
+    fn register_status_observer(&self, observer: Arc<dyn Fn() + Send + Sync>) {
+        self.status_observers
+            .lock()
+            .expect("observers")
+            .push(observer);
+    }
 }
 
 /// Waits until `gate` lets a recorded request settle, then panics when `panics` is set.
@@ -352,7 +481,7 @@ async fn settle(gate: &watch::Sender<bool>, panics: &Mutex<bool>) {
 }
 
 /// Waits until `record` holds `count` requests and returns them.
-async fn until(
+async fn until_recorded(
     record: &watch::Sender<Vec<(String, Instant)>>,
     count: usize,
     name: &str,

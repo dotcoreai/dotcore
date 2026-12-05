@@ -37,6 +37,7 @@ flowchart TB
   IC["Inference controller"] -->|"resolved sizing estimates"| CAP
   CAP -->|"verdicts, previews, largest fits, starting values"| IC
   CAP -->|"node memory projection"| API["Management API"]
+  CAP -->|"fit as if members released"| MS["Model scheduler"]
   IC -->|"compatibility, recommendations, estimates"| CL["Clients"]
   API -->|"memory views"| CL
 ```
@@ -45,7 +46,8 @@ flowchart TB
   per node, device and target.
 - Workload controllers attribute measured memory to their deployments from each hosting node's
   status and hand it to the capacity component as occupancy.
-- The capacity component evaluates the inventory and answers every memory question.
+- The capacity component evaluates the inventory and answers every memory question, the model
+  scheduler's included ([scheduling](scheduling.md#waking-a-swap-group-member)).
 
 ### From observations to an answer
 
@@ -177,8 +179,9 @@ What is in use in a pool.
 - Application deployments occupy pools by the GPU memory attributed to them, in the host pool on
   unified GPUs. They carry no estimate and claim nothing.
 - A sleeping model deployment ([scheduling](scheduling.md#scheduling-rule)) is outside occupancy: it
-  has no measured use and no claim until it wakes. A wake runs no fit check, so a deployment started
-  while another sleeps can make the next wake fail.
+  has no measured use and no claim until it wakes. Fit never refuses a wake
+  ([scheduling](scheduling.md#waking-a-swap-group-member)), so a deployment started while another
+  sleeps can make the next wake fail.
 
 ### Demand
 
@@ -234,6 +237,9 @@ The description a node reports instead of its real hardware.
   demand and the fit line.
 - Produce the node memory projection that site memory views draw for each node: every pool with its
   occupancy, use past the total, and the deployments it can't measure.
+- Judge whether a demand fits a target as if chosen workloads released what they hold, their
+  measured use and their claims alike. All the questions of one scheduling decision read one
+  snapshot of the node, so they see the same readings.
 
 #### Boundaries
 
@@ -247,10 +253,11 @@ The description a node reports instead of its real hardware.
 - Receive: the site manager's reconciled memory facts and target-to-device mapping; each workload
   controller's deployments with the memory their hosting nodes attribute to them and their claims;
   and the inference controller's resolved sizing estimates.
-- Provide: verdicts, previews, largest fits and starting values to the inference controller, and the
-  node memory projection to the management API. Each context field's bound and reason go on the
-  resource estimate the deploy dialogs redraw from; whether values are overcommitted, and its
-  consequence, go on every answer that carries context values.
+- Provide: verdicts, previews, largest fits and starting values to the inference controller, the
+  node memory projection to the management API, and fit as if chosen workloads released what they
+  hold to the model scheduler. Each context field's bound and reason go on the resource estimate
+  the deploy dialogs redraw from; whether values are overcommitted, and its consequence, go on every
+  answer that carries context values.
 
 ## Invariants
 
@@ -265,8 +272,6 @@ The description a node reports instead of its real hardware.
 
 ## Future direction
 
-- A scheduler as the capacity component's named consumer, using the same inputs and rules: the
-  reconciled inventory, with attributable identity and freshness.
 - Compatibility checks, placement controls, compatible placement and moves, scheduling constraints
   and automated placement.
 - Models coordinated across several machines.
@@ -277,7 +282,6 @@ The description a node reports instead of its real hardware.
 ## Open decisions
 
 - Whether admission or a scheduler ever enforces fit, and how claims then become reservations.
-- Whether the model scheduler ([scheduling](scheduling.md)) is the scheduler named above as the
-  capacity component's consumer, and whether sleeping deployments then hold memory.
+- Whether sleeping deployments hold memory.
 - GPU sharing modes, interconnects and scheduling.
 - Placement automation, quotas, reservations and tenant isolation policy.

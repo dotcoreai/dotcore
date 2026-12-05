@@ -61,8 +61,8 @@ use dotcore_proto::dotcore::{
         DeleteSchedulingRuleResponse, GetSchedulingRuleRequest, GetSchedulingRuleResponse,
         IdleRule, ListSchedulingRulesRequest, ListSchedulingRulesResponse,
         ReplaceSchedulingRuleRequest, ReplaceSchedulingRuleResponse, SchedulingRule,
-        SchedulingRuleMemberStatus, SchedulingRuleView, create_scheduling_rule_request,
-        replace_scheduling_rule_request,
+        SchedulingRuleMemberStatus, SchedulingRuleView, SwapGroupRule,
+        create_scheduling_rule_request, replace_scheduling_rule_request,
         scheduling_rule::Kind as RuleKind,
         scheduling_rule_service_server::{SchedulingRuleService, SchedulingRuleServiceServer},
     },
@@ -656,12 +656,39 @@ pub fn idle_rule_view(
     deployments: &[&str],
     idle: IdleRule,
 ) -> SchedulingRuleView {
+    rule_view(id, name, generation, deployments, RuleKind::Idle(idle))
+}
+
+/// A swap group at generation `generation` targeting `deployments`, with every target awake.
+pub fn swap_group_view(
+    id: &str,
+    name: &str,
+    generation: u64,
+    deployments: &[&str],
+    group: SwapGroupRule,
+) -> SchedulingRuleView {
+    rule_view(
+        id,
+        name,
+        generation,
+        deployments,
+        RuleKind::SwapGroup(group),
+    )
+}
+
+fn rule_view(
+    id: &str,
+    name: &str,
+    generation: u64,
+    deployments: &[&str],
+    kind: RuleKind,
+) -> SchedulingRuleView {
     SchedulingRuleView {
         rule: Some(SchedulingRule {
             scheduling_rule_id: id.to_owned(),
             display_name: name.to_owned(),
             model_deployment_ids: deployments.iter().map(|id| (*id).to_owned()).collect(),
-            kind: Some(RuleKind::Idle(idle)),
+            kind: Some(kind),
             generation,
         }),
         members: deployments
@@ -982,8 +1009,12 @@ impl SchedulingRuleService for FakeScheduling {
         Self::check_targets(&state, &request.model_deployment_ids)?;
         state.scheduling.created.push(request.clone());
         state.scheduling.created_count += 1;
-        let Some(create_scheduling_rule_request::Kind::Idle(idle)) = request.kind else {
-            return Err(Status::invalid_argument("scheduling rule needs a kind"));
+        let kind = match request.kind {
+            Some(create_scheduling_rule_request::Kind::Idle(idle)) => RuleKind::Idle(idle),
+            Some(create_scheduling_rule_request::Kind::SwapGroup(group)) => {
+                RuleKind::SwapGroup(group)
+            }
+            None => return Err(Status::invalid_argument("scheduling rule needs a kind")),
         };
         let ids = request
             .model_deployment_ids
@@ -991,7 +1022,7 @@ impl SchedulingRuleService for FakeScheduling {
             .map(String::as_str)
             .collect::<Vec<_>>();
         let id = format!("rule-{}", state.scheduling.created_count);
-        let view = idle_rule_view(&id, &request.display_name, 1, &ids, idle);
+        let view = rule_view(&id, &request.display_name, 1, &ids, kind);
         state.scheduling.rules.push(view.clone());
         Ok(Response::new(CreateSchedulingRuleResponse {
             rule: Some(view),
@@ -1016,20 +1047,24 @@ impl SchedulingRuleService for FakeScheduling {
             request.expected_generation,
         )?;
         Self::check_targets(&state, &request.model_deployment_ids)?;
-        let Some(replace_scheduling_rule_request::Kind::Idle(idle)) = request.kind else {
-            return Err(Status::invalid_argument("scheduling rule needs a kind"));
+        let kind = match request.kind {
+            Some(replace_scheduling_rule_request::Kind::Idle(idle)) => RuleKind::Idle(idle),
+            Some(replace_scheduling_rule_request::Kind::SwapGroup(group)) => {
+                RuleKind::SwapGroup(group)
+            }
+            None => return Err(Status::invalid_argument("scheduling rule needs a kind")),
         };
         let ids = request
             .model_deployment_ids
             .iter()
             .map(String::as_str)
             .collect::<Vec<_>>();
-        let replaced = idle_rule_view(
+        let replaced = rule_view(
             &request.scheduling_rule_id,
             &request.display_name,
             request.expected_generation + 1,
             &ids,
-            idle,
+            kind,
         );
         *Self::rule_at(
             &mut state,

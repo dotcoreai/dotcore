@@ -1,13 +1,15 @@
 //! The model scheduler's decision task, the one place that pauses and wakes deployments.
 //!
-//! The task decides when the earliest idle time ends, a rule, the site or the serving targets
-//! change, a wake signal arrives, a lifecycle request settles, or a bounded recheck interval
-//! passes. It pauses every ready deployment whose idle time has ended, first closing it to new
-//! requests in the step that confirms none is in flight, so an idle pause never cuts off an
-//! admitted request. It wakes the deployment a signal picks, once however many signals name it,
-//! and ends each wake when the deployment is ready, fails or stops running by intent. After each
-//! decision it publishes which deployments a wake could bring back. Lifecycle requests run beside
-//! the task, one at a time per deployment, so a slow one never delays another decision.
+//! The task decides when the earliest idle time or swap deadline ends, a rule, the site, the
+//! serving targets or a deployment's observed state change, a wake signal arrives, a closed
+//! deployment drains, a lifecycle request settles, or a bounded recheck interval passes. It pauses
+//! every ready deployment whose idle time has ended, first closing it to new requests in the step
+//! that confirms none is in flight, so an idle pause never cuts off an admitted request. It wakes
+//! the deployment a signal picks, once however many signals name it, making room first for a swap
+//! group member, and ends each wake when the deployment is ready, fails or stops running by
+//! intent. After each decision it publishes which deployments a wake could bring back. Lifecycle
+//! requests run beside the task, one at a time per deployment, so a slow one never delays another
+//! decision.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -16,20 +18,20 @@ use std::{
 };
 
 use dotcore_domain::{background_loop::log_unexpected_loop_end, diagnostic::diagnostic_chain};
-use dotcore_proto::dotcore::{
-    model::v1::{ModelDeploymentDesiredState, ModelDeploymentStatus},
-    scheduling::v1::SchedulingRule,
-};
+use dotcore_proto::dotcore::model::v1::{ModelDeploymentDesiredState, ModelDeploymentStatus};
 use tokio::{sync::mpsc, time::Instant};
 use tracing::{Instrument, Span, debug, info, info_span, warn};
 
 use super::{
-    idle::{idle_times, pause_deadline, wakes_on_request},
+    CapacitySnapshot,
+    idle::pause_deadline,
     lifecycle::{DeploymentState, LifecycleError},
+    policy::{BackgroundWake, SchedulingPolicy},
     service::SchedulerShared,
+    swap::{SwapAction, SwapContext, SwapQueues},
     wake::{WakeAnswer, WakeEnd, WakeReceivers, WakeSignal},
 };
-use crate::router::activity::DeploymentActivity;
+use crate::router::activity::{CloseOwner, DeploymentActivity};
 
 /// Running decision task of one scheduler; dropping it stops the task.
 pub(crate) struct SchedulerTask {
@@ -54,6 +56,7 @@ impl SchedulerTask {
             pause_retries: BTreeMap::new(),
             resuming: BTreeSet::new(),
             queued: BTreeSet::new(),
+            swaps: SwapQueues::default(),
         };
         let task =
             tokio::spawn(log_unexpected_loop_end("model_scheduler", task.run()).instrument(span));
@@ -86,6 +89,9 @@ struct DecisionTask {
 
     /// Waking deployments whose resume waits for their pause request in flight to settle.
     queued: BTreeSet<String>,
+
+    /// The swap running on each node, and the wakes waiting there for their turn.
+    swaps: SwapQueues,
 }
 
 /// A lifecycle request that settled beside the decision task.
@@ -103,8 +109,9 @@ enum LifecycleRequest {
 }
 
 impl DecisionTask {
-    /// Decides and publishes the wakeable deployments, then waits for the next idle deadline, a
-    /// change, a wake signal, a settled lifecycle request or the recheck bound.
+    /// Decides and publishes the wakeable deployments, then waits for the next deadline, a
+    /// change, a wake signal, a drained deployment, a settled lifecycle request or the recheck
+    /// bound.
     async fn run(mut self) {
         loop {
             let next_deadline = self.decide();
@@ -114,6 +121,8 @@ impl DecisionTask {
             tokio::select! {
                 () = self.shared.clock.sleep_until(wake_at) => {}
                 () = self.shared.changes.notified() => {}
+                () = self.shared.activity.drained() => {}
+                () = self.shared.wakes.unwaited() => {}
                 Some(signal) = self.signals.held.recv() => self.wake(signal),
                 Some(signal) = self.signals.background.recv() => self.wake(signal),
                 Some(settled) = self.settled.recv() => self.settle(settled),
@@ -121,17 +130,17 @@ impl DecisionTask {
         }
     }
 
-    /// Ends the wakes that reached their end, pauses every deployment whose idle time has ended,
-    /// and returns when the next idle time ends.
+    /// Ends the wakes that reached their end, moves every swap on, pauses every deployment whose
+    /// idle time has ended, and returns when the next idle time or swap deadline ends.
     fn decide(&mut self) -> Option<Instant> {
         let rules = self.shared.rules();
         let now = self.shared.clock.now();
         let mut next_deadline: Option<Instant> = None;
         let mut due = Vec::new();
-        let idle_times = idle_times(&rules);
+        let policy = &rules.policy;
         self.pause_retries
-            .retain(|deployment_id, _| idle_times.contains_key(deployment_id.as_str()));
-        for (deployment_id, idle_time) in idle_times {
+            .retain(|deployment_id, _| policy.idle_time(deployment_id).is_some());
+        for (deployment_id, idle_time) in policy.idle_times() {
             // A deployment with a lifecycle request in flight, a wake under way or requests
             // waiting on it is never paused, so a pause never overlaps a resume.
             if self.pausing.contains(deployment_id)
@@ -139,6 +148,7 @@ impl DecisionTask {
                 || self.queued.contains(deployment_id)
                 || self.shared.wakes.is_waking(deployment_id)
                 || self.shared.wakes.waiting(deployment_id) > 0
+                || self.swaps.involves(deployment_id)
             {
                 continue;
             }
@@ -155,7 +165,7 @@ impl DecisionTask {
             }
         }
         let waking = self.shared.wakes.waking();
-        if due.is_empty() && waking.is_empty() {
+        if due.is_empty() && waking.is_empty() && self.swaps.is_empty() {
             return next_deadline;
         }
 
@@ -166,24 +176,39 @@ impl DecisionTask {
                     event_kind = "scheduler_decision_deferred",
                     reason = "states_unavailable",
                     error = %diagnostic_chain(&error),
-                    "idle pauses and wake ends wait for deployment states to be readable"
+                    "idle pauses, swaps and wake ends wait for deployment states to be readable"
                 );
-                return next_deadline;
+                return earliest(next_deadline, self.swaps.next_deadline());
             }
         };
         for deployment_id in waking {
             self.end_wake_when_done(&deployment_id, states.get(&deployment_id));
         }
+        let actions = self.swaps.advance(&SwapContext {
+            activity: &self.shared.activity,
+            wakes: &self.shared.wakes,
+            capacity: self.shared.capacity.as_ref(),
+            policy,
+            states: &states,
+            pausing: &self.pausing,
+            now,
+            wait_limit: self.shared.timing.wait_limit,
+        });
+        self.apply(actions);
         for (deployment_id, idle_time) in due {
             self.pause_idle(deployment_id, idle_time, states.get(deployment_id), now);
         }
-        next_deadline
+        earliest(next_deadline, self.swaps.next_deadline())
     }
 
     /// Ends the wake of `deployment_id` once its resume was accepted and it is ready, failed or
     /// no longer running by intent.
     fn end_wake_when_done(&self, deployment_id: &str, state: Option<&DeploymentState>) {
-        if self.resuming.contains(deployment_id) || self.queued.contains(deployment_id) {
+        // A swap still making room ends its own wake when the deployment goes away first.
+        if self.resuming.contains(deployment_id)
+            || self.queued.contains(deployment_id)
+            || self.swaps.awaits_resume(deployment_id)
+        {
             return;
         }
         let activity = self.shared.activity.activity(deployment_id);
@@ -192,7 +217,7 @@ impl DecisionTask {
             Some(state) if state.desired != ModelDeploymentDesiredState::Present => {
                 WakeEnd::Withdrawn
             }
-            Some(_) if activity.ready_since.is_some() && !activity.fenced => WakeEnd::Ready,
+            Some(_) if activity.ready_since.is_some() && !activity.is_closed() => WakeEnd::Ready,
             Some(state) if state.status == ModelDeploymentStatus::Failed => WakeEnd::Failed,
             Some(_) => return,
         };
@@ -232,7 +257,7 @@ impl DecisionTask {
             return;
         }
         let activity = &self.shared.activity;
-        if let Err(refusal) = activity.try_fence(deployment_id) {
+        if let Err(refusal) = activity.close(deployment_id, CloseOwner::IdlePause) {
             debug!(
                 event_kind = "scheduler_idle_pause_deferred",
                 deployment_id,
@@ -241,13 +266,13 @@ impl DecisionTask {
             );
             return;
         }
-        // A request may have finished between the deadline check and the fence.
-        let unfenced = DeploymentActivity {
-            fenced: false,
+        // A request may have finished between the deadline check and the close.
+        let open = DeploymentActivity {
+            closed_by: BTreeSet::new(),
             ..activity.activity(deployment_id)
         };
-        if pause_deadline(&unfenced, idle_time, self.shared.started).is_none_or(|due| due > now) {
-            activity.release_fence(deployment_id);
+        if pause_deadline(&open, idle_time, self.shared.started).is_none_or(|due| due > now) {
+            activity.reopen(deployment_id, CloseOwner::IdlePause);
             return;
         }
 
@@ -261,10 +286,12 @@ impl DecisionTask {
         self.request(LifecycleRequest::Pause, deployment_id.to_owned());
     }
 
-    /// Answers one wake signal: picks the first wakeable candidate and wakes it, or answers that
-    /// none is wakeable.
+    /// Answers one wake signal: picks the candidate to wake and wakes it, or answers that none is
+    /// wakeable. A swap group member waits for its node's turn to make room; a member a running
+    /// swap closed is woken only after that swap.
     fn wake(&mut self, signal: WakeSignal) {
         let rules = self.shared.rules();
+        let policy = &rules.policy;
         let states = match self.shared.lifecycle.deployment_states() {
             Ok(states) => states,
             Err(error) => {
@@ -277,10 +304,19 @@ impl DecisionTask {
                 BTreeMap::new()
             }
         };
-        let chosen = signal
+        let wakeable = signal
             .candidates
             .iter()
-            .find(|candidate| self.wakeable(candidate, &rules, &states));
+            .map(String::as_str)
+            .filter(|candidate| self.wakeable(candidate, policy, &states))
+            .collect::<Vec<_>>();
+        let snapshot = wakeable
+            .first()
+            .filter(|first| policy.swap_group(first).is_some())
+            .and_then(|first| self.node_snapshot(first));
+        let chosen =
+            self.swaps
+                .preferred(&wakeable, policy, &self.shared.wakes, snapshot.as_deref());
         let Some(deployment_id) = chosen else {
             debug!(
                 event_kind = "scheduler_wake_not_wakeable",
@@ -293,20 +329,51 @@ impl DecisionTask {
             return;
         };
 
-        let waking = self.shared.wakes.is_waking(deployment_id);
-        let outcome = self.shared.wakes.begin(deployment_id);
-        if !waking {
+        let held = signal.reply.is_some();
+        let swap_node = policy
+            .swap_group(deployment_id)
+            .and(snapshot.as_ref())
+            .map(|snapshot| snapshot.site_node_id().to_owned());
+        let outcome = if let Some(node) = self.swaps.closing_node(deployment_id) {
+            // A member a running swap closed stays committed to it: it wakes after that swap,
+            // and only for held requests, so a background signal never swaps it back.
+            if !held {
+                debug!(
+                    event_kind = "scheduler_background_wake_skipped",
+                    deployment_id, "background wake skipped: a running swap closed the member"
+                );
+                return;
+            }
+            self.swaps
+                .enqueue(&node, deployment_id, signal.deadline, held)
+        } else if self.shared.wakes.is_waking(deployment_id) {
+            self.swaps.join(deployment_id, signal.deadline, held);
+            self.shared.wakes.begin(deployment_id)
+        } else if let Some(node) = swap_node {
+            self.swaps
+                .enqueue(&node, deployment_id, signal.deadline, held)
+        } else if !held
+            && policy.swap_group(deployment_id).is_some()
+            && policy.background_wake(deployment_id) == BackgroundWake::WhenItFits
+        {
+            // Without its node's memory fit is unknown, which counts as not fitting.
+            debug!(
+                event_kind = "scheduler_background_wake_skipped",
+                deployment_id, "background wake skipped: the member's fit is unknown"
+            );
+            return;
+        } else {
             info!(
                 event_kind = "scheduler_wake_started",
-                deployment_id = %deployment_id,
-                held = signal.reply.is_some(),
-                "sleeping model deployment wakes on request"
+                deployment_id, held, "sleeping model deployment wakes on request"
             );
-            self.resume(deployment_id.clone());
-        }
+            let outcome = self.shared.wakes.begin(deployment_id);
+            self.resume(deployment_id.to_owned());
+            outcome
+        };
         if let Some(reply) = signal.reply {
             let _ = reply.send(WakeAnswer::Waking {
-                deployment_id: deployment_id.clone(),
+                deployment_id: deployment_id.to_owned(),
                 outcome,
             });
         }
@@ -316,11 +383,7 @@ impl DecisionTask {
     /// availability. Keeps the last publication while deployment states can't be read.
     fn publish_wakeable(&self) {
         let rules = self.shared.rules();
-        let targets = rules
-            .iter()
-            .flat_map(|rule| &rule.model_deployment_ids)
-            .filter(|deployment_id| wakes_on_request(&rules, deployment_id))
-            .collect::<BTreeSet<_>>();
+        let targets = rules.policy.woken_on_request().collect::<BTreeSet<_>>();
         if targets.is_empty() {
             self.shared.wakes.publish_wakeable(BTreeSet::new());
             return;
@@ -339,26 +402,67 @@ impl DecisionTask {
         };
         let wakeable = targets
             .into_iter()
-            .filter(|deployment_id| self.wakeable(deployment_id, &rules, &states))
-            .cloned()
+            .filter(|deployment_id| self.wakeable(deployment_id, &rules.policy, &states))
+            .map(str::to_owned)
             .collect();
         self.shared.wakes.publish_wakeable(wakeable);
     }
 
-    /// Whether a wake signal may pick `deployment_id`: an idle rule wakes it on request, and it
-    /// is paused, pausing, or already waking.
+    /// Whether a wake signal may pick `deployment_id`: a rule wakes it on request, and it is
+    /// paused, pausing, closed by a swap, or already waking.
     fn wakeable(
         &self,
         deployment_id: &str,
-        rules: &[SchedulingRule],
+        policy: &SchedulingPolicy,
         states: &BTreeMap<String, DeploymentState>,
     ) -> bool {
-        wakes_on_request(rules, deployment_id)
+        policy.wakes_on_request(deployment_id)
             && (self.shared.wakes.is_waking(deployment_id)
                 || self.pausing.contains(deployment_id)
                 || states
                     .get(deployment_id)
-                    .is_some_and(|state| state.desired == ModelDeploymentDesiredState::Paused))
+                    .is_some_and(|state| state.desired == ModelDeploymentDesiredState::Paused)
+                || self
+                    .shared
+                    .activity
+                    .activity(deployment_id)
+                    .closed_by
+                    .contains(&CloseOwner::Swap))
+    }
+
+    /// A snapshot of the memory of the node `deployment_id` is placed on; none when it can't be
+    /// read or the deployment isn't placed.
+    fn node_snapshot(&self, deployment_id: &str) -> Option<Box<dyn CapacitySnapshot>> {
+        self.shared
+            .capacity
+            .node_snapshot(deployment_id)
+            .inspect_err(|error| {
+                warn!(
+                    event_kind = "scheduler_capacity_unavailable",
+                    deployment_id,
+                    error = %diagnostic_chain(error),
+                    "memory capacity can't be read for a swap group member's wake"
+                );
+            })
+            .ok()
+            .flatten()
+    }
+
+    /// Makes the lifecycle requests the swaps asked for.
+    fn apply(&mut self, actions: Vec<SwapAction>) {
+        for action in actions {
+            match action {
+                SwapAction::Pause(deployment_id) => {
+                    debug!(
+                        event_kind = "scheduler_swap_pause_requested",
+                        deployment_id, "drained swap group member pausing"
+                    );
+                    self.pausing.insert(deployment_id.clone());
+                    self.request(LifecycleRequest::Pause, deployment_id);
+                }
+                SwapAction::Resume(deployment_id) => self.resume(deployment_id),
+            }
+        }
     }
 
     /// Requests the resume of a waking deployment beside the task, after its pause in flight
@@ -410,25 +514,10 @@ impl DecisionTask {
         match request {
             LifecycleRequest::Pause => {
                 self.pausing.remove(&deployment_id);
-                match result {
-                    Ok(()) => {
-                        self.pause_retries.remove(&deployment_id);
-                        info!(
-                            event_kind = "scheduler_idle_pause_accepted",
-                            deployment_id, "model deployment paused after its idle time"
-                        );
-                    }
-                    Err(error) => {
-                        self.shared.activity.release_fence(&deployment_id);
-                        let retry = self.shared.clock.now() + self.shared.timing.recheck_interval;
-                        self.pause_retries.insert(deployment_id.clone(), retry);
-                        warn!(
-                            event_kind = "scheduler_idle_pause_failed",
-                            deployment_id,
-                            error = %diagnostic_chain(&error),
-                            "idle pause failed; it is tried again later"
-                        );
-                    }
+                if self.swaps.owns_pause(&deployment_id) {
+                    self.settle_swap_pause(&deployment_id, result);
+                } else {
+                    self.settle_idle_pause(&deployment_id, result);
                 }
                 if self.queued.remove(&deployment_id) {
                     self.resume(deployment_id);
@@ -437,10 +526,12 @@ impl DecisionTask {
             LifecycleRequest::Resume => {
                 self.resuming.remove(&deployment_id);
                 match result {
-                    // The scheduler's own pause is over, so its fence no longer applies; a pause
+                    // The scheduler's own pause is over, so its close no longer applies; a pause
                     // in flight keeps its own.
                     Ok(()) if !self.pausing.contains(&deployment_id) => {
-                        self.shared.activity.release_fence(&deployment_id);
+                        self.shared
+                            .activity
+                            .reopen(&deployment_id, CloseOwner::IdlePause);
                     }
                     Ok(()) => {}
                     Err(error) => {
@@ -456,6 +547,60 @@ impl DecisionTask {
                 }
             }
         }
+    }
+
+    /// Applies a settled idle pause: a refused or failed one reopens the deployment and is tried
+    /// again later.
+    fn settle_idle_pause(&mut self, deployment_id: &str, result: Result<(), LifecycleError>) {
+        match result {
+            Ok(()) => {
+                self.pause_retries.remove(deployment_id);
+                info!(
+                    event_kind = "scheduler_idle_pause_accepted",
+                    deployment_id, "model deployment paused after its idle time"
+                );
+            }
+            Err(error) => {
+                self.shared
+                    .activity
+                    .reopen(deployment_id, CloseOwner::IdlePause);
+                let retry = self.shared.clock.now() + self.shared.timing.recheck_interval;
+                self.pause_retries.insert(deployment_id.to_owned(), retry);
+                warn!(
+                    event_kind = "scheduler_idle_pause_failed",
+                    deployment_id,
+                    error = %diagnostic_chain(&error),
+                    "idle pause failed; it is tried again later"
+                );
+            }
+        }
+    }
+
+    /// Applies a settled swap pause: a refused or failed one ends the swap's wait for the member,
+    /// which is never tried again for that swap.
+    fn settle_swap_pause(&mut self, deployment_id: &str, result: Result<(), LifecycleError>) {
+        match &result {
+            Ok(()) => info!(
+                event_kind = "scheduler_swap_pause_accepted",
+                deployment_id, "swap group member paused to make room"
+            ),
+            Err(error) => warn!(
+                event_kind = "scheduler_swap_pause_failed",
+                deployment_id,
+                error = %diagnostic_chain(error),
+                "swap group member pause failed; the swap goes on without it"
+            ),
+        }
+        self.swaps
+            .pause_settled(deployment_id, result.is_ok(), &self.shared.activity);
+    }
+}
+
+/// The earlier of two optional deadlines.
+fn earliest(left: Option<Instant>, right: Option<Instant>) -> Option<Instant> {
+    match (left, right) {
+        (Some(left), Some(right)) => Some(left.min(right)),
+        (left, right) => left.or(right),
     }
 }
 
@@ -491,19 +636,15 @@ mod tests {
         DeleteSchedulingRuleRequest, ReplaceSchedulingRuleRequest, SchedulingRuleMemberStatus,
         replace_scheduling_rule_request,
     };
-    use tokio::task::JoinHandle;
 
     use super::*;
-    use crate::scheduler::{
-        ModelScheduler,
-        test_support::{SchedulerFixture, UPSTREAM_DEPLOYMENT, idle_rule_request, idle_settings},
-        wake::WakeHandle,
+    use crate::scheduler::test_support::{
+        PROGRESS_DEADLINE, SchedulerFixture, UPSTREAM_DEPLOYMENT, candidates, ended,
+        idle_rule_request, idle_settings, join, swap_group_request, until, until_member,
+        wait_in_background,
     };
 
     const IDLE: Duration = Duration::from_millis(500);
-
-    /// Real-time bound on progress a test waits for; never reached when the scheduler works.
-    const PROGRESS_DEADLINE: Duration = Duration::from_secs(10);
 
     #[tokio::test]
     async fn pauses_a_ready_deployment_at_the_first_decision_its_idle_time_ends() {
@@ -522,7 +663,7 @@ mod tests {
             fixture.lifecycle.until_pauses(1).await,
             [("model-a".to_owned(), started + IDLE)]
         );
-        assert!(fixture.activity.activity("model-a").fenced);
+        assert!(fixture.activity.activity("model-a").is_closed());
     }
 
     #[tokio::test]
@@ -590,7 +731,7 @@ mod tests {
             [("idle".to_owned(), started + IDLE)]
         );
         for skipped in ["paused", "tearing-down", "starting"] {
-            assert!(!fixture.activity.activity(skipped).fenced, "{skipped}");
+            assert!(!fixture.activity.activity(skipped).is_closed(), "{skipped}");
         }
     }
 
@@ -673,8 +814,8 @@ mod tests {
         assert_eq!(fixture.clock.advance_to_next_wake().await, started + IDLE);
         fixture.lifecycle.until_pauses(1).await;
         // The refused pause settles beside the decision task, then reopens the deployment.
-        until("the fence is released", || {
-            !fixture.activity.activity("model-a").fenced
+        until("the close is released", || {
+            !fixture.activity.activity("model-a").is_closed()
         })
         .await;
         assert_eq!(fixture.clock.next_wake().await, started + IDLE + recheck);
@@ -688,7 +829,7 @@ mod tests {
                 ("model-a".to_owned(), started + IDLE + recheck),
             ]
         );
-        assert!(fixture.activity.activity("model-a").fenced);
+        assert!(fixture.activity.activity("model-a").is_closed());
     }
 
     #[tokio::test]
@@ -844,10 +985,10 @@ mod tests {
         );
         assert_eq!(fixture.lifecycle.resumes(), []);
 
-        fixture.lifecycle.settle_pauses(true);
-        fixture.lifecycle.until_resumes(1).await;
         // The pause withdraws the serving target; the resumed deployment publishes it again.
         fixture.ready(&[]);
+        fixture.lifecycle.settle_pauses(true);
+        fixture.lifecycle.until_resumes(1).await;
         fixture.ready(&["model-a"]);
 
         assert_eq!(join(waiter).await, WakeEnd::Ready);
@@ -856,7 +997,7 @@ mod tests {
             Some(ModelDeploymentDesiredState::Present)
         );
         assert_eq!(fixture.lifecycle.pauses().len(), 1);
-        assert!(!fixture.activity.activity("model-a").fenced);
+        assert!(!fixture.activity.activity("model-a").is_closed());
     }
 
     #[tokio::test]
@@ -1041,6 +1182,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_paused_swap_group_member_is_wakeable_without_an_idle_rule() {
+        let fixture = SchedulerFixture::new(&["member", "running", "unruled"]);
+        fixture
+            .lifecycle
+            .set_all(["member", "unruled"], ModelDeploymentDesiredState::Paused);
+        fixture.ready(&["running"]);
+        let scheduler = fixture.scheduler();
+        scheduler
+            .create(swap_group_request("Group", &["member", "running"], false))
+            .expect("rule");
+        let mut wakeable = fixture.signals.wakeable();
+        let _task = scheduler.start();
+
+        assert_eq!(until_wakeable(&mut wakeable, &["member"]).await, ["member"]);
+        assert_eq!(
+            until_member(&scheduler, "member", |member| member.sleeping).await,
+            member("member", true, false, 0)
+        );
+        assert_eq!(
+            until_member(&scheduler, "running", |member| !member.sleeping).await,
+            member("running", false, false, 0)
+        );
+    }
+
+    #[tokio::test]
     async fn an_idle_pause_never_overlaps_a_resume_in_flight() {
         let fixture = SchedulerFixture::new(&["model-a"]);
         let started = fixture.now();
@@ -1068,8 +1234,8 @@ mod tests {
         // resume is still in flight.
         fixture.lifecycle.settle_pauses(true);
         fixture.lifecycle.until_resumes(1).await;
-        until("the refused pause releases its fence", || {
-            !fixture.activity.activity("model-a").fenced
+        until("the refused pause releases its close", || {
+            !fixture.activity.activity("model-a").is_closed()
         })
         .await;
         assert_eq!(
@@ -1080,7 +1246,7 @@ mod tests {
         fixture.clock.next_wake().await;
 
         assert_eq!(fixture.lifecycle.pauses().len(), 1);
-        assert!(!fixture.activity.activity("model-a").fenced);
+        assert!(!fixture.activity.activity("model-a").is_closed());
         fixture.lifecycle.settle_resumes(true);
         until_member(&scheduler, "model-a", |member| !member.waking).await;
     }
@@ -1109,8 +1275,8 @@ mod tests {
             started + IDLE
         );
         fixture.lifecycle.until_pauses(1).await;
-        until("the abandoned pause releases its fence", || {
-            !fixture.activity.activity("model-a").fenced
+        until("the abandoned pause releases its close", || {
+            !fixture.activity.activity("model-a").is_closed()
         })
         .await;
         assert_eq!(
@@ -1161,8 +1327,8 @@ mod tests {
             started + IDLE
         );
         fixture.lifecycle.until_pauses(1).await;
-        until("the refused pause releases its fence", || {
-            !fixture.activity.activity("model-a").fenced
+        until("the refused pause releases its close", || {
+            !fixture.activity.activity("model-a").is_closed()
         })
         .await;
 
@@ -1194,29 +1360,6 @@ mod tests {
         );
     }
 
-    fn candidates(deployment_ids: &[&str]) -> Vec<String> {
-        deployment_ids.iter().map(|id| (*id).to_owned()).collect()
-    }
-
-    /// Waits for `handle` to end, as a held request does.
-    async fn ended(mut handle: WakeHandle) -> WakeEnd {
-        tokio::time::timeout(PROGRESS_DEADLINE, handle.ended())
-            .await
-            .expect("wake end deadline")
-    }
-
-    /// Follows `handle` beside the test, as a held request does, until it ends.
-    fn wait_in_background(mut handle: WakeHandle) -> JoinHandle<WakeEnd> {
-        tokio::spawn(async move { handle.ended().await })
-    }
-
-    async fn join(waiter: JoinHandle<WakeEnd>) -> WakeEnd {
-        tokio::time::timeout(PROGRESS_DEADLINE, waiter)
-            .await
-            .expect("wake end deadline")
-            .expect("waiting request")
-    }
-
     fn member(
         deployment_id: &str,
         sleeping: bool,
@@ -1229,6 +1372,7 @@ mod tests {
             waking,
             waiting_requests,
             pauses_at: None,
+            draining: false,
         }
     }
 
@@ -1249,44 +1393,5 @@ mod tests {
                 wakeable.current()
             ),
         }
-    }
-
-    /// Polls `condition` until it holds.
-    async fn until(description: &str, condition: impl Fn() -> bool) {
-        let reached = tokio::time::timeout(PROGRESS_DEADLINE, async {
-            while !condition() {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        })
-        .await;
-        assert!(reached.is_ok(), "{description}");
-    }
-
-    /// Polls the scheduler's status of `deployment_id` until `expected` holds, and returns it.
-    async fn until_member(
-        scheduler: &ModelScheduler,
-        deployment_id: &str,
-        expected: impl Fn(&SchedulingRuleMemberStatus) -> bool,
-    ) -> SchedulingRuleMemberStatus {
-        let read = || {
-            scheduler
-                .list()
-                .expect("rules")
-                .into_iter()
-                .flat_map(|view| view.members)
-                .find(|member| member.model_deployment_id == deployment_id)
-                .expect("rule member")
-        };
-        let reached = tokio::time::timeout(PROGRESS_DEADLINE, async {
-            loop {
-                let member = read();
-                if expected(&member) {
-                    return member;
-                }
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        })
-        .await;
-        reached.unwrap_or_else(|_| panic!("member status not reached; last: {:?}", read()))
     }
 }

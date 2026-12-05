@@ -6,6 +6,7 @@ import {
   SchedulingRuleMemberStatusSchema,
   SchedulingRuleSchema,
   SchedulingRuleViewSchema,
+  SwapGroupBackgroundWake,
 } from "@/gen/dotcore/scheduling/v1/rules_pb";
 
 import {
@@ -16,6 +17,7 @@ import {
   memberScheduleLabel,
   parseIdleTime,
   ruleBehaviorLabels,
+  ruleKindLabel,
   sleepingMemberIds,
   wakesOnRequest,
 } from "./scheduling-rules";
@@ -34,6 +36,20 @@ function idleRule(id: string, members: string[], pauseSeconds?: bigint, wake = t
         wakeOnRequest: wake,
       },
     },
+    modelDeploymentIds: members,
+    schedulingRuleId: id,
+  });
+}
+
+function swapGroup(
+  id: string,
+  members: string[],
+  backgroundWake = SwapGroupBackgroundWake.UNSPECIFIED,
+) {
+  return create(SchedulingRuleSchema, {
+    displayName: id,
+    generation: 1n,
+    kind: { case: "swapGroup", value: { backgroundWake } },
     modelDeploymentIds: members,
     schedulingRuleId: id,
   });
@@ -152,5 +168,80 @@ describe("scheduling rules", () => {
     expect(deploymentScheduleSummary(views, "a", now)).toEqual({ text: "Pauses in 18 minutes" });
     expect(deploymentScheduleSummary(views, "b", now)).toEqual({ text: "Night owls" });
     expect(deploymentScheduleSummary(views, "z", now)).toEqual({});
+  });
+
+  it("names each kind and describes what a swap group does", () => {
+    expect(ruleKindLabel(idleRule("a", []))).toBe("Idle");
+    expect(ruleKindLabel(swapGroup("s", []))).toBe("Swap group");
+    expect(ruleBehaviorLabels(swapGroup("s", []))).toEqual([
+      "Wakes on request",
+      "Pauses other members to make room",
+    ]);
+    expect(ruleBehaviorLabels(swapGroup("t", [], SwapGroupBackgroundWake.SWAP))).toEqual([
+      "Wakes on request",
+      "Pauses other members to make room",
+      "Background wakes may pause others",
+    ]);
+  });
+
+  it("words a draining member with the requests it holds", () => {
+    const member = (init: Parameters<typeof create<typeof SchedulingRuleMemberStatusSchema>>[1]) =>
+      create(SchedulingRuleMemberStatusSchema, { modelDeploymentId: "a", ...init });
+
+    expect(memberScheduleLabel(member({ draining: true }))).toBe("Draining");
+    expect(memberScheduleLabel(member({ draining: true, waitingRequests: 1 }))).toBe(
+      "Draining · 1 waiting",
+    );
+  });
+
+  it("summarizes a swap group member: its partners, its wake and its drain", () => {
+    const now = new Date("2026-12-02T10:00:00Z");
+    const pausesAt = create(TimestampSchema, {
+      seconds: BigInt(Date.parse("2026-12-02T10:18:00Z") / 1000),
+    });
+    const names = new Map([
+      ["a", "Gemma"],
+      ["b", "Qwen"],
+    ]);
+    const views = [
+      create(SchedulingRuleViewSchema, {
+        members: [{ modelDeploymentId: "a", pausesAt }],
+        rule: idleRule("Night owls", ["a"], 1800n, true),
+      }),
+      create(SchedulingRuleViewSchema, {
+        members: [
+          { draining: true, modelDeploymentId: "a" },
+          { modelDeploymentId: "b", sleeping: true },
+          { modelDeploymentId: "c", waitingRequests: 2, waking: true },
+        ],
+        rule: swapGroup("GPU 1 swap", ["a", "b", "c"]),
+      }),
+    ];
+
+    expect(deploymentRuleSummaries(views, "a", now, (id) => names.get(id))).toEqual([
+      {
+        behavior: ["Pauses after 30 min idle", "Wakes on request"],
+        name: "Night owls",
+        next: "Pauses in 18 minutes",
+        ruleId: "Night owls",
+      },
+      {
+        behavior: ["Swaps with Qwen, c", "Wakes on request", "Pauses other members to make room"],
+        name: "GPU 1 swap",
+        next: "Draining",
+        ruleId: "GPU 1 swap",
+      },
+    ]);
+    expect(deploymentScheduleSummary(views, "a", now)).toEqual({
+      activity: "Draining",
+      text: "Night owls, GPU 1 swap",
+    });
+    expect(deploymentScheduleSummary(views, "b", now)).toEqual({ text: "Wakes on request" });
+    expect(deploymentScheduleSummary(views, "c", now)).toEqual({
+      activity: "Waking · 2 waiting",
+      text: "GPU 1 swap",
+    });
+    expect(wakesOnRequest(views, "b")).toBe(true);
+    expect(sleepingMemberIds(views[1])).toEqual(["b"]);
   });
 });

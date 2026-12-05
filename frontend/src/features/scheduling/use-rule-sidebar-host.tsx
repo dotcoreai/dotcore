@@ -6,13 +6,16 @@ import { useClients } from "@/api/clients";
 import { InspectorShell } from "@/components/ui/inspector-shell";
 import { ResourceMarker, ResourceTitle } from "@/components/ui/resource-marker";
 import {
+  deploymentSiteNodeId,
   modelDeploymentPresentationName,
   projectModelDeploymentStatus,
 } from "@/domain/model-projection";
-import { idleRuleOf, sleepingMemberIds } from "@/domain/scheduling-rules";
+import { placementMachine, placementMachineName } from "@/domain/placement";
+import { ruleWakesOnRequest, sleepingMemberIds } from "@/domain/scheduling-rules";
 import { deploymentOptions } from "@/features/inference-routes/deployment-options";
 import type { ModelDeployment } from "@/gen/dotcore/model/v1/deployment_pb";
 import type { SchedulingRuleView } from "@/gen/dotcore/scheduling/v1/rules_pb";
+import type { Machine } from "@/gen/dotcore/site/v1/service_pb";
 import {
   type StreamedListKeys,
   useAcceptedMutations,
@@ -34,6 +37,7 @@ import {
 import { panelTitle } from "@/panels/panel-titles";
 import { usePublishPanelTitles } from "@/panels/panel-titles-context";
 import {
+  useWatchedMachines,
   useWatchedModelDeployments,
   useWatchedRoutes,
   useWatchedSchedulingRules,
@@ -45,8 +49,9 @@ import {
   ruleDeclaration,
   ruleEditorFromView,
   type RuleEditorState,
+  type RuleKind,
 } from "./rule-draft";
-import { RuleEditor } from "./rule-editor";
+import { RuleEditor, RuleKindStep } from "./rule-editor";
 import { RuleDetails, RuleInspectorActions, type RuleMemberMention } from "./rule-inspector";
 import { SleepingModelsDialog } from "./sleeping-models-dialog";
 
@@ -121,6 +126,7 @@ export function useRuleSidebarHost({
   const rules = useAcceptedMutations(watchedRules?.value?.rules, hold, ruleKeys);
   const deployments = useHeld(useWatchedModelDeployments()?.value?.deployments, hold);
   const routes = useWatchedRoutes()?.value?.routes;
+  const machines = useWatchedMachines()?.value?.machines;
   const selectedRule = rules.items?.find((view) => view.rule?.schedulingRuleId === ruleId);
   const loadingVisible = useDelayedLoading(rules.items === undefined);
 
@@ -237,7 +243,7 @@ export function useRuleSidebarHost({
     if (!rule || mutationPending) return;
     setDeleteError(undefined);
     setDeleteRequest({
-      asleep: idleRuleOf(rule)?.wakeOnRequest ? sleepingMemberIds(selectedRule) : [],
+      asleep: ruleWakesOnRequest(rule) ? sleepingMemberIds(selectedRule) : [],
       generation: rule.generation,
       id: rule.schedulingRuleId,
       name: rule.displayName,
@@ -293,6 +299,7 @@ export function useRuleSidebarHost({
           resourceId: deployment.modelDeploymentId,
           screen: "deployment",
         }),
+        machineName: deploymentMachineName(deployment, machines),
         name: modelDeploymentPresentationName(deployment),
         status: projectModelDeploymentStatus(deployment),
       },
@@ -316,7 +323,9 @@ export function useRuleSidebarHost({
     localDeployments,
     editor?.deploymentIds ?? [],
     rules.items ?? [],
+    editor?.kind,
     editedRuleId,
+    machines,
   );
   usePublishPanelTitles([
     ...(rules.items ?? []).flatMap((view) =>
@@ -335,7 +344,7 @@ export function useRuleSidebarHost({
   ]);
 
   const title = isCreate ? (
-    "New rule"
+    newRuleTitle(editor?.kind)
   ) : selectedRule?.rule ? (
     <ResourceTitle
       colorKey={selectedRule.rule.schedulingRuleId}
@@ -352,7 +361,9 @@ export function useRuleSidebarHost({
     <>
       <InspectorShell
         body={
-          editor ? (
+          editor && !editor.kind ? (
+            <RuleKindStep onPick={(kind) => setEditor({ ...editor, kind })} />
+          ) : editor ? (
             <RuleEditor
               deployments={editorOptions}
               editor={editor}
@@ -362,6 +373,14 @@ export function useRuleSidebarHost({
                 setEditorDirty(true);
                 setEditor(next);
               }}
+              onChangeKind={
+                isCreate
+                  ? () => {
+                      setFieldErrors(new Map());
+                      setEditor({ ...editor, kind: undefined });
+                    }
+                  : undefined
+              }
               onErrors={setFieldErrors}
               onSave={requestSave}
               pending={mutationPending}
@@ -390,7 +409,11 @@ export function useRuleSidebarHost({
             />
           ) : undefined
         }
-        focusKey={entry ? `${entry.screen}:${entry.resourceId ?? ""}` : undefined}
+        // The kind step and the form of a new rule are one screen, so the kind joins the key to
+        // move focus to the heading when the step changes.
+        focusKey={
+          entry ? `${entry.screen}:${entry.resourceId ?? ""}:${editor?.kind ?? ""}` : undefined
+        }
         id={rulePanelId}
         navigationDisabledReason={mutationPending ? savingReason : undefined}
         onBack={popInspector}
@@ -480,31 +503,69 @@ function editEntry(resourceId: string): PanelEntry {
   return { page: "scheduling", resourceId, screen: "edit" };
 }
 
+function newRuleTitle(kind: RuleKind | undefined): string {
+  switch (kind) {
+    case "idle":
+      return "New idle rule";
+    case "swapGroup":
+      return "New swap group";
+    default:
+      return "New rule";
+  }
+}
+
 /**
- * The local model deployments the rule's model picker offers. A deployment another idle rule
- * already targets can't be picked, since a deployment has at most one rule of each kind.
+ * The local model deployments the rule's model picker offers. A deployment another rule of the
+ * same kind already targets can't be picked, since a deployment has at most one rule of each kind.
+ * A swap group's options name each deployment's machine, since members on one machine are the ones
+ * that pause each other.
  */
 function ruleDeploymentOptions(
   deployments: readonly ModelDeployment[],
   selectedIds: readonly string[],
   rules: readonly SchedulingRuleView[],
+  kind: RuleKind | undefined,
   editedRuleId: string | undefined,
+  machines: readonly Machine[] | undefined,
 ) {
-  const otherRules = rules.filter((view) => view.rule?.schedulingRuleId !== editedRuleId);
+  const sameKind = rules.filter(
+    (view) => view.rule?.kind.case === kind && view.rule?.schedulingRuleId !== editedRuleId,
+  );
+  const machineNames = new Map(
+    deployments.map((deployment) => [
+      deployment.modelDeploymentId,
+      deploymentMachineName(deployment, machines),
+    ]),
+  );
 
   return deploymentOptions(deployments, selectedIds).map((option) => {
-    const owner = otherRules.find((view) => view.rule?.modelDeploymentIds.includes(option.id));
+    const machineName = kind === "swapGroup" ? machineNames.get(option.id) : undefined;
+    const described = machineName
+      ? { ...option, detail: [option.detail, machineName].filter(Boolean).join(" · ") }
+      : option;
+    const owner = sameKind.find((view) => view.rule?.modelDeploymentIds.includes(option.id));
     return owner && !selectedIds.includes(option.id)
       ? {
-          ...option,
+          ...described,
           disabled: true,
           reason: {
             tag: "In another rule",
             text: `${owner.rule!.displayName} already schedules this model.`,
           },
         }
-      : option;
+      : described;
   });
+}
+
+/** The name of the machine a deployment runs on, or undefined while it has none. */
+function deploymentMachineName(
+  deployment: ModelDeployment,
+  machines: readonly Machine[] | undefined,
+): string | undefined {
+  const siteNodeId = deploymentSiteNodeId(deployment);
+  return siteNodeId
+    ? placementMachineName(siteNodeId, placementMachine(machines, siteNodeId))
+    : undefined;
 }
 
 function describeError(action: string, error: unknown): string {

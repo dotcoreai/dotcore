@@ -96,6 +96,65 @@ async fn bounded_stop_failures_preserve_workload_until_a_later_stop() {
 }
 
 #[tokio::test]
+async fn a_stopped_model_workload_gives_its_memory_back_and_takes_it_again_when_started() {
+    use dotcore_domain::hardware_observation::HardwareSnapshotSource;
+    use dotcore_proto::dotcore::observation::v1::HardwareSnapshot;
+
+    const GPU: &str = "GPU-00000000-0000-0000-0000-000000005090";
+    let machine = super::DeclaredMachine::new(
+        dotcore_node_hardware::MachineDescription::simulated(&["rtx-5090".to_owned()], "amd64")
+            .expect("named machine"),
+        std::sync::Arc::new(dotcore_domain::clock::SystemClock),
+    );
+    let runtime = InMemoryRuntimeBackend::with_config(SimulatedRuntimeConfig {
+        managed_node_id: Some(SiteNodeId::for_test("node-01")),
+        machine: Some(machine.clone()),
+        ..Default::default()
+    });
+    let mut launch = individual_workload_launch();
+    launch.spec.expected_memory = dotcore_runtime::WorkloadExpectedMemory {
+        device_bytes: BTreeMap::from([(GPU.to_owned(), 7_000)]),
+        host_bytes: 11,
+    };
+    let snapshot = || HardwareSnapshot {
+        observed_at: None,
+        ..machine.collect_snapshot()
+    };
+    let idle = snapshot();
+
+    let created = runtime.create_workload(&launch).await.expect("create");
+    let WorkloadObservation::Running(observed) = created else {
+        panic!("a created workload with no ready delay runs: {created:?}");
+    };
+    let running = snapshot();
+    assert_ne!(running, idle);
+
+    runtime
+        .stop_workload(&observed.workload_id)
+        .await
+        .expect("stop");
+    let stopped = runtime
+        .inspect_workload(&observed.workload_id)
+        .await
+        .expect("inspect");
+    assert!(
+        matches!(stopped, WorkloadObservation::Stopped { .. }),
+        "{stopped:?}"
+    );
+    assert_eq!(snapshot(), idle);
+
+    let started = runtime
+        .start_workload(&observed.workload_id)
+        .await
+        .expect("start");
+    assert!(
+        matches!(started, WorkloadObservation::Running(_)),
+        "{started:?}"
+    );
+    assert_eq!(snapshot(), running);
+}
+
+#[tokio::test]
 async fn a_model_workload_takes_its_expected_memory_on_the_declared_machine_until_removed() {
     use dotcore_domain::hardware_observation::{
         AcceleratorProcessObservation, AcceleratorVendorProcessResult, HardwareSnapshotSource,
@@ -804,6 +863,7 @@ fn workload(id: &str) -> FakeWorkload {
             host_process: None,
         },
         machine_process: None,
+        expected_memory: Default::default(),
         transition_at: tokio::time::Instant::now(),
         state: FakeWorkloadState::Stopped,
     }

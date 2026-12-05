@@ -379,6 +379,13 @@ export function DeploymentSidebar({
             schedulingRules={deploymentRuleSummaries(
               schedulingRules ?? [],
               selectedDeployment.modelDeploymentId,
+              undefined,
+              (id) => {
+                const member = snapshot?.runningModels.find(
+                  (deployment) => deployment.modelDeploymentId === id,
+                );
+                return member && modelDeploymentPresentationName(member);
+              },
             ).map((rule) => ({
               ...rule,
               href: appendPanelHref(location, {

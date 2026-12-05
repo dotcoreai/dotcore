@@ -481,7 +481,7 @@ function ComboboxPopup({
                       )}
                       {/* A disabled option dims its name and facts but keeps its reason readable
                           and hoverable. */}
-                      <span className="min-w-0 flex-1 wrap-anywhere group-data-disabled/option:opacity-50 sm:truncate">
+                      <span className="min-w-1/3 flex-1 wrap-anywhere group-data-disabled/option:opacity-50 sm:truncate">
                         <OptionMarker colorKey={option.markerColorKey} />
                         {option.label}
                       </span>

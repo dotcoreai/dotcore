@@ -91,7 +91,7 @@ export function SchedulingPage() {
           ) : (
             <EmptyState
               action={<AddAction label="New rule" onClick={host.openCreate} />}
-              description="Pause models when they're idle and wake them when a request arrives."
+              description="Pause idle models, or let models that share memory take turns."
               icon={SchedulingSectionIcon}
               title="No rules yet"
             />

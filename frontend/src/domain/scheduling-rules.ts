@@ -1,10 +1,12 @@
 import type { Duration } from "@bufbuild/protobuf/wkt";
 
-import type {
-  IdleRule,
-  SchedulingRule,
-  SchedulingRuleMemberStatus,
-  SchedulingRuleView,
+import {
+  type IdleRule,
+  type SchedulingRule,
+  type SchedulingRuleMemberStatus,
+  type SchedulingRuleView,
+  SwapGroupBackgroundWake,
+  type SwapGroupRule,
 } from "@/gen/dotcore/scheduling/v1/rules_pb";
 import { formatRelativeTime } from "@/lib/format";
 
@@ -13,33 +15,64 @@ export function idleRuleOf(rule: SchedulingRule | undefined): IdleRule | undefin
   return rule?.kind.case === "idle" ? rule.kind.value : undefined;
 }
 
-/** The short name of a rule's kind, such as "Idle". */
-export function ruleKindLabel(rule: SchedulingRule): string {
-  return rule.kind.case === "idle" ? "Idle" : "Unknown";
+/** The swap group settings of a rule, or undefined for a rule of another kind. */
+export function swapGroupRuleOf(rule: SchedulingRule | undefined): SwapGroupRule | undefined {
+  return rule?.kind.case === "swapGroup" ? rule.kind.value : undefined;
 }
 
-/**
- * What a rule does to its models, one phrase per effect: when it pauses them and whether a request
- * wakes them.
- */
+/** The short name of a rule's kind, such as "Idle". */
+export function ruleKindLabel(rule: SchedulingRule): string {
+  switch (rule.kind.case) {
+    case "idle":
+      return "Idle";
+    case "swapGroup":
+      return "Swap group";
+    default:
+      return "Unknown";
+  }
+}
+
 /** Wording for a deployment that is paused and wakes when a request arrives. */
 export const wakesOnRequestLabel = "Wakes on request";
 
+/**
+ * What a rule does to its models, one phrase per effect. An idle rule says when it pauses them and
+ * whether a request wakes them; a swap group says that a request wakes them by pausing other
+ * members, and whether a wake no request waits for may pause them too.
+ */
 export function ruleBehaviorLabels(rule: SchedulingRule): string[] {
   const idle = idleRuleOf(rule);
-  if (!idle) return [];
+  if (idle) {
+    return [
+      idle.pauseAfterIdle
+        ? `Pauses after ${formatIdleTime(idle.pauseAfterIdle)} idle`
+        : "Never pauses on its own",
+      idle.wakeOnRequest ? wakesOnRequestLabel : "Stays paused until resumed",
+    ];
+  }
 
-  return [
-    idle.pauseAfterIdle
-      ? `Pauses after ${formatIdleTime(idle.pauseAfterIdle)} idle`
-      : "Never pauses on its own",
-    idle.wakeOnRequest ? wakesOnRequestLabel : "Stays paused until resumed",
-  ];
+  const swapGroup = swapGroupRuleOf(rule);
+  if (swapGroup) {
+    return [
+      wakesOnRequestLabel,
+      "Pauses other members to make room",
+      ...(swapGroup.backgroundWake === SwapGroupBackgroundWake.SWAP
+        ? ["Background wakes may pause others"]
+        : []),
+    ];
+  }
+
+  return [];
+}
+
+/** Whether a rule wakes its paused models when a request reaches one of their routes. */
+export function ruleWakesOnRequest(rule: SchedulingRule | undefined): boolean {
+  return Boolean(idleRuleOf(rule)?.wakeOnRequest || swapGroupRuleOf(rule));
 }
 
 /**
- * A member's scheduling state as the server reports it: waking with the requests it holds,
- * sleeping, or when it next pauses. Undefined when the scheduler reports nothing pending.
+ * A member's scheduling state as the server reports it: waking or draining with the requests it
+ * holds, sleeping, or when it next pauses. Undefined when the scheduler reports nothing pending.
  */
 export function memberScheduleLabel(
   member: SchedulingRuleMemberStatus | undefined,
@@ -47,8 +80,9 @@ export function memberScheduleLabel(
 ): string | undefined {
   if (!member) return undefined;
   if (member.waking) {
-    return member.waitingRequests > 0 ? `Waking · ${member.waitingRequests} waiting` : "Waking";
+    return withWaiting("Waking", member);
   }
+  if (member.draining) return withWaiting("Draining", member);
   if (member.sleeping) return wakesOnRequestLabel;
   if (member.pausesAt) return `Pauses ${formatRelativeTime(member.pausesAt, now).text}`;
 
@@ -68,9 +102,7 @@ export function wakesOnRequest(
   views: readonly SchedulingRuleView[],
   modelDeploymentId: string,
 ): boolean {
-  return rulesTargeting(views, modelDeploymentId).some(
-    (view) => idleRuleOf(view.rule)?.wakeOnRequest,
-  );
+  return rulesTargeting(views, modelDeploymentId).some((view) => ruleWakesOnRequest(view.rule));
 }
 
 /** A rule targeting a model deployment, as the deployment's views word it. */
@@ -83,37 +115,55 @@ export interface DeploymentRuleSummary {
   ruleId: string;
 }
 
-/** The rules targeting a model deployment, each with its behavior and the deployment's next event. */
+/**
+ * The rules targeting a model deployment, each with its behavior and the deployment's next event.
+ * A swap group also names the other members it takes turns with; `deploymentName` names a model
+ * deployment by its ID, which shows when it gives none.
+ */
 export function deploymentRuleSummaries(
   views: readonly SchedulingRuleView[],
   modelDeploymentId: string,
   now: Date = new Date(),
+  deploymentName: (id: string) => string | undefined = () => undefined,
 ): DeploymentRuleSummary[] {
-  return rulesTargeting(views, modelDeploymentId).flatMap((view) =>
-    view.rule
-      ? [
-          {
-            behavior: ruleBehaviorLabels(view.rule),
-            name: view.rule.displayName,
-            next: memberScheduleLabel(memberOf(view, modelDeploymentId), now),
-            ruleId: view.rule.schedulingRuleId,
-          },
-        ]
-      : [],
-  );
+  return rulesTargeting(views, modelDeploymentId).flatMap((view) => {
+    const rule = view.rule;
+    if (!rule) return [];
+
+    const others = swapGroupRuleOf(rule)
+      ? rule.modelDeploymentIds.filter((id) => id !== modelDeploymentId)
+      : [];
+
+    return [
+      {
+        behavior: [
+          ...(others.length
+            ? [`Swaps with ${others.map((id) => deploymentName(id) ?? id).join(", ")}`]
+            : []),
+          ...ruleBehaviorLabels(rule),
+        ],
+        name: rule.displayName,
+        next: memberScheduleLabel(memberOf(view, modelDeploymentId), now),
+        ruleId: rule.schedulingRuleId,
+      },
+    ];
+  });
 }
 
 /** What the Models list shows of a deployment's scheduling. */
 export interface DeploymentScheduleSummary {
-  /** The server's wake state, such as "Waking · 2 waiting", while a wake is in progress. */
-  waking?: string;
+  /**
+   * What the scheduler is doing to the deployment now, such as "Waking · 2 waiting" or "Draining",
+   * while a wake or a drain is in progress.
+   */
+  activity?: string;
   /** The next event, or the names of the rules targeting the deployment; absent with no rule. */
   text?: string;
 }
 
 /**
- * The scheduling of a model deployment for a list row: the wake in progress, then the next pause
- * or the wake-on-request state, else the names of its rules.
+ * The scheduling of a model deployment for a list row: the wake or drain in progress, then the
+ * next pause or the wake-on-request state, else the names of its rules.
  */
 export function deploymentScheduleSummary(
   views: readonly SchedulingRuleView[],
@@ -123,8 +173,9 @@ export function deploymentScheduleSummary(
   const targeting = rulesTargeting(views, modelDeploymentId);
   const members = targeting.flatMap((view) => memberOf(view, modelDeploymentId) ?? []);
   const names = targeting.flatMap((view) => view.rule?.displayName ?? []).join(", ");
-  const waking = members.find((member) => member.waking);
-  if (waking) return { text: names || undefined, waking: memberScheduleLabel(waking, now) };
+  const active =
+    members.find((member) => member.waking) ?? members.find((member) => member.draining);
+  if (active) return { activity: memberScheduleLabel(active, now), text: names || undefined };
 
   const pausing = members.find((member) => member.pausesAt);
   if (pausing) return { text: memberScheduleLabel(pausing, now) };
@@ -178,6 +229,10 @@ function durationParts(duration: Duration): { count: bigint; unit: string }[] {
     { count: (seconds % 3600n) / 60n, unit: "min" },
     { count: seconds % 60n, unit: "s" },
   ].filter(({ count }) => count > 0n);
+}
+
+function withWaiting(state: string, member: SchedulingRuleMemberStatus): string {
+  return member.waitingRequests > 0 ? `${state} · ${member.waitingRequests} waiting` : state;
 }
 
 function memberOf(

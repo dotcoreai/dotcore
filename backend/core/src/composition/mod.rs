@@ -412,6 +412,10 @@ where
             }),
         );
         model_controller.set_site_workloads(Arc::clone(&site_workloads));
+        let scheduler_capacity = Arc::new(crate::node_memory::SchedulerCapacityRead::new(
+            Arc::new(manager_node_registry.clone()),
+            Arc::clone(&site_workloads),
+        ));
         let node_memory = Arc::new(crate::node_memory::NodeMemoryRead::new(
             Arc::new(manager_node_registry.clone()),
             site_workloads,
@@ -503,6 +507,7 @@ where
                 model_controller.clone(),
                 model_controller.deployment_projection(),
             )),
+            scheduler_capacity,
             Arc::clone(&clock),
             timing.scheduling,
         )

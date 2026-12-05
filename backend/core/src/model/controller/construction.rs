@@ -134,6 +134,7 @@ where
                 remote_status: std::sync::RwLock::new(None),
                 node_logs: std::sync::RwLock::new(None),
                 site_workloads: std::sync::RwLock::new(None),
+                status_changes: Arc::default(),
                 timing,
                 clock,
             }),

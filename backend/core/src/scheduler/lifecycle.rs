@@ -5,7 +5,7 @@
 //! change is an ordinary lifecycle change the controller accepts or refuses. A request the
 //! controller accepted in memory counts as accepted even when writing the site failed.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use dotcore_proto::dotcore::model::v1::{ModelDeploymentDesiredState, ModelDeploymentStatus};
 use futures_util::future::BoxFuture;
@@ -27,6 +27,10 @@ pub(crate) trait DeploymentLifecycle: Send + Sync {
 
     /// Asks the controller to resume one paused deployment.
     fn resume<'a>(&'a self, deployment_id: &'a str) -> BoxFuture<'a, Result<(), LifecycleError>>;
+
+    /// Registers `observer`, called each time a deployment's observed state may have changed,
+    /// such as when it reports paused or failed. It only signals; states are read afterwards.
+    fn register_status_observer(&self, observer: Arc<dyn Fn() + Send + Sync>);
 }
 
 /// What the scheduler reads of one deployment's lifecycle.
@@ -140,5 +144,9 @@ impl<M: ModelLifecycleController> DeploymentLifecycle for ControllerLifecycle<M>
                 .map(|_| ());
             self.settle(deployment_id, ModelDeploymentDesiredState::Present, result)
         })
+    }
+
+    fn register_status_observer(&self, observer: Arc<dyn Fn() + Send + Sync>) {
+        self.projection.register_status_observer(observer);
     }
 }

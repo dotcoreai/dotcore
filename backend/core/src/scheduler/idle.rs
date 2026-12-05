@@ -4,39 +4,22 @@
 //! became ready and the scheduler's start. It pauses once that idle time reaches its rule's, but
 //! only while it is ready, nothing is in flight and no pause is already under way.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::time::Duration;
 
-use dotcore_proto::dotcore::scheduling::v1::{IdleRule, SchedulingRule, scheduling_rule::Kind};
+use dotcore_proto::dotcore::scheduling::v1::IdleRule;
 use tokio::time::Instant;
 
 use crate::router::activity::DeploymentActivity;
 
-/// The idle time after which each deployment an idle rule targets pauses, by identity; a
-/// deployment whose rule never pauses is absent.
-pub(super) fn idle_times(rules: &[SchedulingRule]) -> BTreeMap<&str, Duration> {
-    rules
-        .iter()
-        .filter_map(|rule| {
-            let idle_time = idle_rule(rule).and_then(pause_after_idle)?;
-            Some(
-                rule.model_deployment_ids
-                    .iter()
-                    .map(move |deployment_id| (deployment_id.as_str(), idle_time)),
-            )
-        })
-        .flatten()
-        .collect()
-}
-
 /// When a deployment with `activity` pauses after `idle_time`, counting from no earlier than
-/// `started`; none while it isn't ready, has a request in flight or is fenced for a pause.
+/// `started`; none while it isn't ready, has a request in flight or is closed for a pause.
 pub(super) fn pause_deadline(
     activity: &DeploymentActivity,
     idle_time: Duration,
     started: Instant,
 ) -> Option<Instant> {
     let ready_since = activity.ready_since?;
-    if activity.in_flight > 0 || activity.fenced {
+    if activity.in_flight > 0 || activity.is_closed() {
         return None;
     }
     let idle_since = [Some(ready_since), activity.last_finished, Some(started)]
@@ -46,26 +29,9 @@ pub(super) fn pause_deadline(
     Some(idle_since + idle_time)
 }
 
-/// Whether an idle rule in `rules` wakes `deployment_id` on request.
-pub(super) fn wakes_on_request(rules: &[SchedulingRule], deployment_id: &str) -> bool {
-    rules.iter().any(|rule| {
-        idle_rule(rule).is_some_and(|idle| idle.wake_on_request)
-            && rule
-                .model_deployment_ids
-                .iter()
-                .any(|id| id == deployment_id)
-    })
-}
-
-fn idle_rule(rule: &SchedulingRule) -> Option<&IdleRule> {
-    match &rule.kind {
-        Some(Kind::Idle(idle)) => Some(idle),
-        None => None,
-    }
-}
-
-/// An accepted rule's idle time is positive; one that isn't never pauses.
-fn pause_after_idle(idle: &IdleRule) -> Option<Duration> {
+/// The idle time after which `idle`'s deployments pause; none when it never pauses. An accepted
+/// rule's idle time is positive; one that isn't never pauses.
+pub(super) fn pause_after_idle(idle: &IdleRule) -> Option<Duration> {
     let duration = idle.pause_after_idle.as_ref()?;
     let seconds = u64::try_from(duration.seconds).ok()?;
     let nanos = u32::try_from(duration.nanos).ok()?;
@@ -102,7 +68,7 @@ mod tests {
     }
 
     #[test]
-    fn no_deadline_while_not_ready_busy_or_fenced() {
+    fn no_deadline_while_not_ready_busy_or_closed() {
         let base = Instant::now();
         let ready = DeploymentActivity {
             ready_since: Some(base),
@@ -128,7 +94,7 @@ mod tests {
         assert_eq!(
             pause_deadline(
                 &DeploymentActivity {
-                    fenced: true,
+                    closed_by: [crate::router::activity::CloseOwner::Swap].into(),
                     ..ready.clone()
                 },
                 idle,

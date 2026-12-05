@@ -130,11 +130,12 @@ pub(crate) enum SchedulingRuleError {
     TearingDown(String),
 
     #[error(
-        "model deployment {deployment_id:?} is already targeted by idle rule {rule_id:?}; remove \
-         it from that rule first"
+        "model deployment {deployment_id:?} is already targeted by {kind} {rule_id:?}; remove it \
+         from that rule first"
     )]
     AlreadyTargeted {
         deployment_id: String,
+        kind: &'static str,
         rule_id: String,
     },
 
@@ -209,13 +210,15 @@ fn validate_rule(
         if deployment.desired_state == ModelDeploymentDesiredState::Teardown as i32 {
             return Err(SchedulingRuleError::TearingDown(deployment_id.clone()));
         }
-        if let Some(other) = transaction.rules.iter().find(|other| {
-            other.scheduling_rule_id != rule.scheduling_rule_id
-                && same_kind(other, rule)
-                && other.model_deployment_ids.contains(deployment_id)
+        if let Some((other, kind)) = transaction.rules.iter().find_map(|other| {
+            let kind = same_kind(other, rule)?;
+            (other.scheduling_rule_id != rule.scheduling_rule_id
+                && other.model_deployment_ids.contains(deployment_id))
+            .then_some((other, kind))
         }) {
             return Err(SchedulingRuleError::AlreadyTargeted {
                 deployment_id: deployment_id.clone(),
+                kind: kind_name(kind),
                 rule_id: other.scheduling_rule_id.clone(),
             });
         }
@@ -223,10 +226,17 @@ fn validate_rule(
     Ok(())
 }
 
-fn same_kind(left: &SchedulingRule, right: &SchedulingRule) -> bool {
-    match (&left.kind, &right.kind) {
-        (Some(Kind::Idle(_)), Some(Kind::Idle(_))) => true,
-        (None, _) | (_, None) => false,
+/// The kind both rules share; none when they differ or either has none.
+fn same_kind<'a>(left: &'a SchedulingRule, right: &SchedulingRule) -> Option<&'a Kind> {
+    let (left_kind, right_kind) = (left.kind.as_ref()?, right.kind.as_ref()?);
+    (std::mem::discriminant(left_kind) == std::mem::discriminant(right_kind)).then_some(left_kind)
+}
+
+/// The kind's name in operator words.
+fn kind_name(kind: &Kind) -> &'static str {
+    match kind {
+        Kind::Idle(_) => "idle rule",
+        Kind::SwapGroup(_) => "swap group",
     }
 }
 

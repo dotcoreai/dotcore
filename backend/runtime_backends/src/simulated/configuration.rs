@@ -348,6 +348,14 @@ impl SimulatedRuntimeTestSupport {
             .release();
     }
 
+    /// Closes the stop gate again, so the next workload to stop waits for a new release.
+    pub fn close_stop_gate(&self) {
+        self.stop_gate
+            .as_ref()
+            .expect("workload stop gate is not enabled")
+            .close();
+    }
+
     /// Whether workloads of this test support report the representative startup sequence.
     pub fn representative_startup(&self) -> bool {
         self.representative_startup

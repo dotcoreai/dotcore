@@ -301,6 +301,9 @@ in the same change that adds, removes or renames a folder it lists.
 - **scheduling rule**: an operator's policy that pauses and wakes the model deployments it targets
   by identity; it stands apart from them and never changes their configuration. A deployment has at
   most one rule of each kind.
+- **swap group**: a scheduling rule kind whose model deployments take turns in memory. A request
+  for a paused member pauses just enough running members that share its memory pools, by the
+  capacity estimate, then wakes it; fit chooses who pauses, never refuses the wake.
 - **`SiteNode`**: a node's stable membership in a site; not its health or workloads.
 - **execution target**: where workloads run on one node: one platform, its devices, one model or
   application runtime. Its platform is the workloads' (linux/arm64 for Docker Desktop on a Mac),

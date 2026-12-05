@@ -11,9 +11,14 @@ import {
   idleRuleOf,
   memberScheduleLabel,
   ruleKindLabel,
+  ruleWakesOnRequest,
+  swapGroupRuleOf,
 } from "@/domain/scheduling-rules";
 import { PanelMention } from "@/features/deployments/panel-mention";
-import type { SchedulingRuleView } from "@/gen/dotcore/scheduling/v1/rules_pb";
+import {
+  type SchedulingRuleView,
+  SwapGroupBackgroundWake,
+} from "@/gen/dotcore/scheduling/v1/rules_pb";
 import type { StatusProjection } from "@/lib/status-projection";
 
 /**
@@ -51,19 +56,21 @@ export function RuleInspectorActions({
 
 /**
  * One model deployment the console knows: its identity-marker color key, its name, the link to its
- * panel, and its status.
+ * panel, the machine it runs on, and its status.
  */
 export interface RuleMemberMention {
   colorKey: string;
   href?: string;
+  machineName?: string;
   name: string;
   status: StatusProjection;
 }
 
 /**
- * A rule's settings, its models with what the scheduler reports for each, and its identity. A model
- * of a rule that wakes on request but in no route says it never wakes, since no request can reach
- * it. `routedDeploymentIds` is undefined until routes are read, and then hints nothing.
+ * A rule's settings, its models with what the scheduler reports for each, and its identity. A swap
+ * group names each model's machine, since models on one machine are the ones that pause each other.
+ * A model of a rule that wakes on request but in no route says it never wakes, since no request can
+ * reach it. `routedDeploymentIds` is undefined until routes are read, and then hints nothing.
  */
 export function RuleDetails({
   deploymentMentions,
@@ -76,18 +83,33 @@ export function RuleDetails({
 }) {
   const rule = view.rule!;
   const idle = idleRuleOf(rule);
-  const wakes = Boolean(idle?.wakeOnRequest);
+  const swapGroup = swapGroupRuleOf(rule);
+  const wakes = ruleWakesOnRequest(rule);
 
   return (
     <div className="inspector-sections" data-testid="rule-inspector">
       <section aria-labelledby="rule-behavior-heading">
         <InspectorSectionHeader headingId="rule-behavior-heading" title="Behavior" />
         <DetailList>
-          <Detail
-            label="Pause when idle"
-            value={idle?.pauseAfterIdle ? `After ${formatIdleTime(idle.pauseAfterIdle)}` : "Never"}
-          />
+          {swapGroup ? null : (
+            <Detail
+              label="Pause when idle"
+              value={
+                idle?.pauseAfterIdle ? `After ${formatIdleTime(idle.pauseAfterIdle)}` : "Never"
+              }
+            />
+          )}
           <Detail label="Wake on request" value={wakes ? "Yes" : "No"} />
+          {swapGroup ? (
+            <Detail
+              label="Background wake"
+              value={
+                swapGroup.backgroundWake === SwapGroupBackgroundWake.SWAP
+                  ? "May pause other members"
+                  : "Only when it fits"
+              }
+            />
+          ) : null}
         </DetailList>
       </section>
       <section aria-labelledby="rule-models-heading">
@@ -100,13 +122,17 @@ export function RuleDetails({
                 view.members.find((member) => member.modelDeploymentId === id),
               );
 
+              const unrouted = wakes && routedDeploymentIds && !routedDeploymentIds.has(id);
+              const description = [
+                swapGroup ? mention?.machineName : undefined,
+                unrouted ? "In no route, so it never wakes" : undefined,
+              ]
+                .filter(Boolean)
+                .join(" · ");
+
               return (
                 <InspectorRow
-                  description={
-                    wakes && routedDeploymentIds && !routedDeploymentIds.has(id)
-                      ? "In no route, so it never wakes"
-                      : undefined
-                  }
+                  description={description || undefined}
                   key={id}
                   label={
                     mention ? (

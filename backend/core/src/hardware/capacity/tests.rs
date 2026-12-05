@@ -2608,6 +2608,205 @@ fn a_stale_observation_keeps_its_totals_without_measured_use() {
     );
 }
 
+#[test]
+fn releasing_a_ready_workload_frees_its_attributed_and_estimated_use_and_leaves_the_rest() {
+    let gpu = "GPU-a".to_owned();
+    let ready = |workload_id: &str, attributed: Option<u64>| Workload {
+        key: WorkloadKey::inference(workload_id),
+        phase: WorkloadPhase::Ready,
+        expects_use: true,
+        claim_while_running: false,
+        memory_architecture: Dedicated,
+        device_ids: vec![gpu.clone()],
+        estimate: Estimate {
+            accelerator_bytes: Some(8 * GIB),
+            host_bytes: Some(GIB),
+        },
+        attributed: attributed.map(|bytes| BTreeMap::from([(gpu.clone(), bytes)])),
+    };
+    let mut target = capacity(Dedicated, Some(24 * GIB), Some(13 * GIB));
+    target.pools[1].occupancy.measured_bytes = Some(3 * GIB);
+    let target = target.with_workloads(&[
+        ready("measured", Some(7 * GIB)),
+        ready("estimated", None),
+        ready("kept", Some(GIB)),
+    ]);
+    let demand = demand(
+        &Estimate {
+            accelerator_bytes: Some(14 * GIB),
+            host_bytes: None,
+        },
+        &target,
+    );
+    assert_eq!(
+        fit(demand.as_ref(), &target, None, Policy::FREE_NOW),
+        Exceeds
+    );
+
+    let released = target.released(&[WorkloadKey::inference("measured")]);
+
+    // Its 7 GiB leave the GPU's measured use and its host estimate the host's; the others keep
+    // their segments.
+    assert_eq!(released.pools[0].occupancy.measured_bytes, Some(4 * GIB));
+    assert_eq!(released.pools[0].free_bytes(), Some(20 * GIB));
+    assert_eq!(
+        released.pools[0].occupancy.workloads,
+        vec![
+            segment(SegmentSource::Estimated, "estimated", 3 * GIB),
+            segment(SegmentSource::Measured, "kept", GIB),
+        ]
+    );
+    assert_eq!(released.pools[1].occupancy.measured_bytes, Some(2 * GIB));
+    assert_eq!(
+        released.pools[1].occupancy.workloads,
+        vec![
+            segment(SegmentSource::Estimated, "estimated", GIB),
+            segment(SegmentSource::Estimated, "kept", GIB),
+        ]
+    );
+    assert_eq!(
+        fit(demand.as_ref(), &released, None, Policy::FREE_NOW),
+        Fits
+    );
+
+    // A ready workload with nothing attributed frees the estimate standing for its use.
+    let both = released.released(&[WorkloadKey::inference("estimated")]);
+    assert_eq!(both.pools[0].occupancy.measured_bytes, Some(GIB));
+    assert_eq!(both.pools[1].occupancy.measured_bytes, Some(GIB));
+}
+
+#[test]
+fn releasing_a_claiming_workload_frees_its_claim_known_or_unknown() {
+    let gpu = "GPU-a".to_owned();
+    let claiming = |workload_id: &str, phase, claim_while_running, accelerator_bytes| Workload {
+        key: WorkloadKey::inference(workload_id),
+        phase,
+        expects_use: true,
+        claim_while_running,
+        memory_architecture: Dedicated,
+        device_ids: vec![gpu.clone()],
+        estimate: Estimate {
+            accelerator_bytes,
+            host_bytes: Some(GIB),
+        },
+        attributed: Some(BTreeMap::from([(gpu.clone(), 2 * GIB)])),
+    };
+    let target = capacity(Dedicated, Some(24 * GIB), Some(18 * GIB)).with_workloads(&[
+        claiming("starting", WorkloadPhase::Starting, false, Some(6 * GIB)),
+        claiming("growing", WorkloadPhase::Ready, true, Some(5 * GIB)),
+        claiming("unsized", WorkloadPhase::Starting, false, None),
+    ]);
+    assert_eq!(
+        target.pools[0].occupancy.known_claimed_bytes,
+        4 * GIB + 3 * GIB
+    );
+    assert_eq!(
+        target.pools[0].occupancy.unknown_claims,
+        vec![WorkloadKey::inference("unsized")]
+    );
+    assert_eq!(target.pools[0].free_bytes(), None);
+
+    // The starting workload's claim and attributed use leave; the unknown claim still hides
+    // what is free.
+    let starting = target
+        .clone()
+        .released(&[WorkloadKey::inference("starting")]);
+    assert_eq!(starting.pools[0].occupancy.measured_bytes, Some(4 * GIB));
+    assert_eq!(starting.pools[0].occupancy.known_claimed_bytes, 3 * GIB);
+    assert_eq!(starting.pools[0].free_bytes(), None);
+    // Its host estimate, held whole while it starts, leaves the host's claims.
+    assert_eq!(target.pools[1].occupancy.known_claimed_bytes, 2 * GIB);
+    assert_eq!(starting.pools[1].occupancy.known_claimed_bytes, GIB);
+
+    // Releasing the unknown claim too makes the pool known again, with only the growing
+    // workload's measured use and claim left.
+    let all_but_growing = target.released(&[
+        WorkloadKey::inference("starting"),
+        WorkloadKey::inference("unsized"),
+    ]);
+    assert_eq!(all_but_growing.pools[0].occupancy.unknown_claims, vec![]);
+    assert_eq!(
+        all_but_growing.pools[0].occupancy.workloads,
+        vec![
+            segment(SegmentSource::Measured, "growing", 2 * GIB),
+            segment(SegmentSource::Claimed, "growing", 3 * GIB),
+        ]
+    );
+    assert_eq!(all_but_growing.pools[0].free_bytes(), Some(19 * GIB));
+    let growing = all_but_growing.released(&[WorkloadKey::inference("growing")]);
+    assert_eq!(growing.pools[0].free_bytes(), Some(24 * GIB));
+}
+
+#[test]
+fn releasing_a_unified_workload_frees_the_shared_host_pool() {
+    let unified = |workload_id: &str, attributed: u64| Workload {
+        key: WorkloadKey::inference(workload_id),
+        phase: WorkloadPhase::Ready,
+        expects_use: true,
+        claim_while_running: false,
+        memory_architecture: Unified,
+        device_ids: vec!["GPU-a".to_owned()],
+        estimate: Estimate {
+            accelerator_bytes: Some(6 * GIB),
+            host_bytes: Some(GIB),
+        },
+        attributed: Some(BTreeMap::from([("GPU-a".to_owned(), attributed)])),
+    };
+    let target = capacity(Unified, Some(64 * GIB), Some(40 * GIB))
+        .with_workloads(&[unified("first", 7 * GIB), unified("second", 5 * GIB)]);
+    let demand = demand(
+        &Estimate {
+            accelerator_bytes: Some(36 * GIB),
+            host_bytes: Some(GIB),
+        },
+        &target,
+    );
+    assert_eq!(
+        fit(demand.as_ref(), &target, None, Policy::FREE_NOW),
+        Exceeds
+    );
+
+    let released = target.released(&[WorkloadKey::inference("first")]);
+
+    assert_eq!(released.pools.len(), 1);
+    assert_eq!(released.pools[0].free_bytes(), Some(47 * GIB));
+    assert_eq!(
+        released.pools[0].occupancy.workloads,
+        vec![segment(SegmentSource::Measured, "second", 5 * GIB)]
+    );
+    assert_eq!(
+        fit(demand.as_ref(), &released, None, Policy::FREE_NOW),
+        Fits
+    );
+}
+
+#[test]
+fn releasing_on_a_pool_without_measured_use_stays_unknown() {
+    let ready = Workload {
+        key: WorkloadKey::inference("ready"),
+        phase: WorkloadPhase::Ready,
+        expects_use: true,
+        claim_while_running: false,
+        memory_architecture: Dedicated,
+        device_ids: vec!["GPU-a".to_owned()],
+        estimate: Estimate {
+            accelerator_bytes: Some(8 * GIB),
+            host_bytes: None,
+        },
+        attributed: Some(BTreeMap::from([("GPU-a".to_owned(), 8 * GIB)])),
+    };
+    let target = capacity(Dedicated, Some(24 * GIB), None)
+        .with_workloads(&[ready])
+        .released(&[WorkloadKey::inference("ready")]);
+
+    assert_eq!(target.pools[0].occupancy.measured_bytes, None);
+    let demand = demand(&accelerator(GIB).expect("estimate"), &target);
+    assert_eq!(
+        fit(demand.as_ref(), &target, None, Policy::FREE_NOW),
+        Unknown
+    );
+}
+
 /// The GPU of a named machine whose id ends in `suffix`, as its pool names it.
 fn named_gpu(suffix: &str) -> PoolDevice {
     let (model, vendor_index) = match suffix {

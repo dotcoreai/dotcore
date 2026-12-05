@@ -22,7 +22,9 @@ use dotcore_proto::dotcore::{
         ModelDeploymentDeclaration, ModelDeploymentDesiredState, ModelDeploymentSnapshot,
         model_deployment_snapshot,
     },
-    scheduling::v1::{IdleRule, SchedulingRule, scheduling_rule},
+    scheduling::v1::{
+        IdleRule, SchedulingRule, SwapGroupBackgroundWake, SwapGroupRule, scheduling_rule,
+    },
     site::v1::{
         ApplicationRuntimeBinding, ConsoleSettings, ExecutionTarget, ModelRuntimeBinding,
         SchedulingRuleIdentityAllocator, SimulatedApplicationRuntimeAdapter,
@@ -472,14 +474,15 @@ fn scheduling_rules_round_trip_through_site_yaml_and_never_reuse_identities() {
     let site = SiteRepository::load(&path, crate::test_support::site_declaration_rules())
         .expect("desired site");
 
-    let create = |targets: &[&str]| {
+    let create_rule = |rule: fn(&str, &[&str]) -> SchedulingRule, targets: &[&str]| {
         site.mutate_scheduling_rules(|transaction| {
             let id = transaction.allocate_rule_id();
-            transaction.rules.push(idle_rule(&id, targets));
+            transaction.rules.push(rule(&id, targets));
             Ok::<String, std::convert::Infallible>(id)
         })
         .expect("accepted scheduler mutation")
     };
+    let create = |targets: &[&str]| create_rule(idle_rule, targets);
     assert_eq!(create(&["deployment-one"]), "rule-1");
     assert_eq!(create(&["deployment-two"]), "rule-2");
     site.mutate_scheduling_rules(|transaction| {
@@ -490,6 +493,10 @@ fn scheduling_rules_round_trip_through_site_yaml_and_never_reuse_identities() {
     })
     .expect("deleted rule");
     assert_eq!(create(&["deployment-two"]), "rule-3");
+    assert_eq!(
+        create_rule(swap_group, &["deployment-one", "deployment-two"]),
+        "rule-4"
+    );
 
     let reopened = SiteRepository::load(&path, crate::test_support::site_declaration_rules())
         .expect("reopened desired site")
@@ -502,6 +509,7 @@ fn scheduling_rules_round_trip_through_site_yaml_and_never_reuse_identities() {
         [
             idle_rule("rule-1", &["deployment-one"]),
             idle_rule("rule-3", &["deployment-two"]),
+            swap_group("rule-4", &["deployment-one", "deployment-two"]),
         ]
     );
     assert_eq!(
@@ -509,7 +517,7 @@ fn scheduling_rules_round_trip_through_site_yaml_and_never_reuse_identities() {
             .scheduling_rule_identity_allocator
             .expect("persisted allocator")
             .next_sequence,
-        4
+        5
     );
     assert_eq!(
         reopened.model_deployments,
@@ -573,11 +581,12 @@ fn deployment_unload_removes_the_deployment_from_every_rule_and_keeps_the_rules(
     let path = directory.join("site.yaml");
     let mut original = site_with_deployments();
     original.scheduling_rule_identity_allocator =
-        Some(SchedulingRuleIdentityAllocator { next_sequence: 4 });
+        Some(SchedulingRuleIdentityAllocator { next_sequence: 5 });
     original.scheduling_rules = vec![
         idle_rule("rule-1", &["deployment-one", "deployment-two"]),
         idle_rule("rule-2", &["deployment-one"]),
         idle_rule("rule-3", &["deployment-three"]),
+        swap_group("rule-4", &["deployment-one", "deployment-three"]),
     ];
     fs::write(
         &path,
@@ -596,9 +605,16 @@ fn deployment_unload_removes_the_deployment_from_every_rule_and_keeps_the_rules(
     shrunk.generation = 2;
     let mut emptied = idle_rule("rule-2", &[]);
     emptied.generation = 2;
+    let mut group = swap_group("rule-4", &["deployment-three"]);
+    group.generation = 2;
     assert_eq!(
         after.scheduling_rules,
-        [shrunk, emptied, idle_rule("rule-3", &["deployment-three"])]
+        [
+            shrunk,
+            emptied,
+            idle_rule("rule-3", &["deployment-three"]),
+            group
+        ]
     );
     assert_eq!(
         after.scheduling_rule_identity_allocator,
@@ -1618,6 +1634,18 @@ fn idle_rule(id: &str, targets: &[&str]) -> SchedulingRule {
                 nanos: 0,
             }),
             wake_on_request: true,
+        })),
+        generation: 1,
+    }
+}
+
+fn swap_group(id: &str, members: &[&str]) -> SchedulingRule {
+    SchedulingRule {
+        scheduling_rule_id: id.to_owned(),
+        display_name: format!("Group {id}"),
+        model_deployment_ids: members.iter().map(|id| (*id).to_owned()).collect(),
+        kind: Some(scheduling_rule::Kind::SwapGroup(SwapGroupRule {
+            background_wake: SwapGroupBackgroundWake::Swap as i32,
         })),
         generation: 1,
     }

@@ -10,8 +10,9 @@ use std::{sync::Arc, time::Duration};
 
 use dotcore::{
     composition::BackendTestSupport,
-    testing::{ManualClock, Timing},
+    testing::{ManualClock, SimulatedInferenceTestSupport, Timing},
 };
+use dotcore_node_hardware::{MachineDescription, MachineWorkload};
 use dotcore_proto::{
     dotcore::{
         inference::v1::{
@@ -26,7 +27,7 @@ use dotcore_proto::{
         scheduling::v1::{
             CreateSchedulingRuleRequest, DeleteSchedulingRuleRequest, IdleRule,
             ListSchedulingRulesRequest, SchedulingRule, SchedulingRuleMemberStatus,
-            create_scheduling_rule_request,
+            SwapGroupBackgroundWake, SwapGroupRule, create_scheduling_rule_request,
         },
     },
     google::protobuf,
@@ -35,10 +36,15 @@ use dotcore_runtime_backends::simulated::SimulatedRuntimeTestSupport;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::{
-    CONVERGENCE_DEADLINE, RunningBackend, TemporaryFixture, configuration, exact_placement,
-    hidden_model_exposure, instant_startup_timing, local_model_configuration,
-    temporary_fast_fixture,
+    CONVERGENCE_DEADLINE, RunningBackend, SIZED_FIXTURE_MODEL, TemporaryFixture, configuration,
+    declare_fixture_machine, exact_placement, hidden_model_exposure, instant_startup_timing,
+    local_model_configuration, temporary_fast_fixture, wait_for_listed_hardware,
 };
+
+const MIB: u64 = 1024 * 1024;
+
+/// Host memory each deployment of the sized fixture model takes, whatever its context.
+const SWAP_MEMBER_HOST_BYTES: u64 = 256 * MIB;
 
 /// The route a sleeping-route check usually serves.
 pub const SLEEPING_ROUTE: &str = "sleeping-route";
@@ -52,6 +58,9 @@ pub struct SleepingRoute {
 
     /// The deployments, in creation order.
     pub deployments: Vec<String>,
+
+    /// The machine the node declares, when the route runs on one.
+    machine: Option<MachineDescription>,
     _fixture: TemporaryFixture,
 }
 
@@ -66,7 +75,56 @@ impl SleepingRoute {
     /// Starts a backend with `count` ready deployments, on the test timing as `adjust` changes
     /// it. `stop_gate` holds stopping workloads until the test releases them.
     pub async fn start(count: usize, adjust: impl FnOnce(&mut Timing), stop_gate: bool) -> Self {
+        Self::start_in(
+            temporary_fast_fixture(),
+            None,
+            &vec![32_768; count],
+            adjust,
+            stop_gate,
+            None,
+        )
+        .await
+    }
+
+    /// Starts a backend on a declared RTX 5090 machine with one ready deployment per entry of
+    /// `members_mib`, each taking that many MiB of GPU memory, so a machine of about 31 GiB holds
+    /// 20 GiB and 3 GiB members together but not two of 20 GiB. `inference`, when given, holds
+    /// every chat request after its admission until the test releases it.
+    pub async fn start_on_gpu(
+        members_mib: &[u64],
+        adjust: impl FnOnce(&mut Timing),
+        stop_gate: bool,
+        inference: Option<SimulatedInferenceTestSupport>,
+    ) -> Self {
         let fixture = temporary_fast_fixture();
+        let machine = declare_fixture_machine(&fixture, &["rtx-5090"]);
+        // The estimate takes one MiB of GPU memory per token of total context.
+        let model = SIZED_FIXTURE_MODEL.replace(
+            "equation: \"${modelBytes}\"",
+            "equation: \"${total-context} * MiB\"",
+        );
+        assert_ne!(model, SIZED_FIXTURE_MODEL, "sized fixture model equation");
+        std::fs::write(fixture.join("catalog/models/fixture-model.yaml"), model)
+            .expect("sized fixture model");
+        Self::start_in(
+            fixture,
+            Some(machine),
+            members_mib,
+            adjust,
+            stop_gate,
+            inference,
+        )
+        .await
+    }
+
+    async fn start_in(
+        fixture: TemporaryFixture,
+        machine: Option<MachineDescription>,
+        total_contexts: &[u64],
+        adjust: impl FnOnce(&mut Timing),
+        stop_gate: bool,
+        inference: Option<SimulatedInferenceTestSupport>,
+    ) -> Self {
         let mut runtime = SimulatedRuntimeTestSupport::with_stop_failures(0)
             .with_representative_startup()
             .with_lifecycle_delays(Duration::ZERO, Duration::ZERO)
@@ -83,6 +141,7 @@ impl SleepingRoute {
             configuration(&fixture),
             BackendTestSupport {
                 simulated_runtime: Some(runtime.clone()),
+                simulated_inference: inference,
                 timing,
                 clock: Some(Arc::new(clock.clone())),
                 ..BackendTestSupport::test()
@@ -90,7 +149,7 @@ impl SleepingRoute {
         )
         .await;
         let mut deployments = Vec::new();
-        for _ in 0..count {
+        for total_context in total_contexts {
             let deployment = backend
                 .model_client()
                 .create_model_deployment(CreateModelDeploymentRequest {
@@ -101,7 +160,7 @@ impl SleepingRoute {
                             placement: Some(exact_placement("fixture-node", "fixture-target")),
                             configuration: Some(local_model_configuration(
                                 "fixture-artifact",
-                                32_768,
+                                *total_context,
                             )),
                         },
                     )),
@@ -121,6 +180,7 @@ impl SleepingRoute {
             clock,
             timing,
             deployments,
+            machine,
             _fixture: fixture,
         };
         for deployment_id in &route.deployments {
@@ -134,6 +194,13 @@ impl SleepingRoute {
     /// Creates route `name` with one fallback group per deployment of `members`, in order, and
     /// waits until it answers.
     pub async fn route(&self, name: &str, members: &[&str]) {
+        self.declare_route(name, members).await;
+        self.until_answered(&chat(name)).await;
+    }
+
+    /// Creates route `name` like [`Self::route`] and waits until it is listed available, without
+    /// sending it a request.
+    pub async fn declare_route(&self, name: &str, members: &[&str]) {
         self.backend
             .route_client()
             .create_route(CreateRouteRequest {
@@ -149,7 +216,8 @@ impl SleepingRoute {
             })
             .await
             .expect("create route");
-        self.until_answered(&chat(name)).await;
+        self.until_route_availability(name, |availability| availability.available)
+            .await;
     }
 
     /// The deployment created `index`th.
@@ -192,6 +260,49 @@ impl SleepingRoute {
             .rule
             .and_then(|view| view.rule)
             .expect("created scheduling rule")
+    }
+
+    /// Creates a swap group over `deployment_ids` with `background_wake`, and returns it.
+    pub async fn swap_group(
+        &self,
+        deployment_ids: &[&str],
+        background_wake: SwapGroupBackgroundWake,
+    ) -> SchedulingRule {
+        self.backend
+            .scheduling_rule_client()
+            .create_scheduling_rule(CreateSchedulingRuleRequest {
+                display_name: "Swap group".to_owned(),
+                model_deployment_ids: deployment_ids.iter().map(|id| (*id).to_owned()).collect(),
+                kind: Some(create_scheduling_rule_request::Kind::SwapGroup(
+                    SwapGroupRule {
+                        background_wake: background_wake as i32,
+                    },
+                )),
+            })
+            .await
+            .expect("create swap group")
+            .into_inner()
+            .rule
+            .and_then(|view| view.rule)
+            .expect("created swap group")
+    }
+
+    /// Waits until the node reports exactly the memory of the deployments of `running_mib` on
+    /// the declared machine, each holding that many MiB of GPU memory and its host memory.
+    pub async fn until_memory_held(&self, running_mib: &[u64]) {
+        let machine = self.machine.as_ref().expect("a declared machine");
+        let gpu = machine.gpu_ids().next().expect("a GPU").to_owned();
+        let workloads: Vec<_> = running_mib
+            .iter()
+            .map(|mib| MachineWorkload {
+                gpu_bytes: [(gpu.clone(), mib * MIB)].into(),
+                host_bytes: SWAP_MEMBER_HOST_BYTES,
+            })
+            .collect();
+        let expected = machine
+            .render(&workloads, std::time::UNIX_EPOCH)
+            .expect("declared machine snapshot");
+        wait_for_listed_hardware(self.backend.management_address(), "fixture-node", expected).await;
     }
 
     /// Deletes `rule` at the generation it was read.

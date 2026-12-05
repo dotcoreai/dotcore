@@ -22,6 +22,7 @@ use std::{
 use dotcore::{
     application::repository::CurrentApplicationRepository,
     composition::{BackendTestSupport, catalog_service_for},
+    testing::SimulatedInferenceTestSupport,
 };
 use dotcore_proto::dotcore::{
     application::v1::{
@@ -54,6 +55,7 @@ use dotcore_proto::dotcore::{
         model_deployment_service_server::ModelDeploymentService as ModelServiceContract,
         model_deployment_snapshot::Source as ModelDeploymentSnapshotSource,
     },
+    scheduling::v1::SwapGroupBackgroundWake,
     site::store::v1::SiteCurrentState,
     site::v1::Site,
 };
@@ -78,6 +80,13 @@ use crate::support::{
 };
 
 const FAST_TEST_SCENARIO: &str = support::FAST_RUNTIME_SCENARIO;
+
+/// GPU memory of a swap group member that fills most of the declared RTX 5090: two of them never
+/// fit together, but one fits beside a [`SMALL_MEMBER_MIB`] one.
+const LARGE_MEMBER_MIB: u64 = 20 * 1024;
+
+/// GPU memory of a swap group member that fits beside a [`LARGE_MEMBER_MIB`] one.
+const SMALL_MEMBER_MIB: u64 = 3 * 1024;
 
 #[tokio::test]
 async fn simulated_download_progress_precedes_runtime_loading_through_management_api() {
@@ -1662,6 +1671,248 @@ async fn an_idle_rule_pauses_a_ready_deployment_and_a_chat_request_wakes_it() {
         route.lifecycle_generation(&deployment_id),
         ready_generation + 2
     );
+    route.backend.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_for_a_paused_swap_member_pauses_the_running_one_and_waits_for_it_to_stop() {
+    let inference = SimulatedInferenceTestSupport::blocked();
+    let route = SleepingRoute::start_on_gpu(
+        &[LARGE_MEMBER_MIB, LARGE_MEMBER_MIB],
+        |_| {},
+        true,
+        Some(inference.clone()),
+    )
+    .await;
+    let running = route.deployment_id(0).to_owned();
+    let paused = route.deployment_id(1).to_owned();
+    route.declare_route("running-route", &[&running]).await;
+    route.declare_route("paused-route", &[&paused]).await;
+    route
+        .swap_group(&[&running, &paused], SwapGroupBackgroundWake::Unspecified)
+        .await;
+    park(&route, &paused).await;
+    route.until_memory_held(&[LARGE_MEMBER_MIB]).await;
+    let running_generation = route.lifecycle_generation(&running);
+    let paused_generation = route.lifecycle_generation(&paused);
+
+    // A request is in flight on the running member when the paused member is asked for.
+    let in_flight = route.send(&chat("running-route")).await;
+    deadline(inference.wait_for_blocked_inference(), "in-flight request").await;
+    let held = route.send(&chat("paused-route")).await;
+    route
+        .until_member(&paused, |member| member.waiting_requests == 1)
+        .await;
+    route.until_member(&running, |member| member.draining).await;
+    SleepingRoute::assert_unanswered(&in_flight);
+    SleepingRoute::assert_unanswered(&held);
+    assert_eq!(
+        route.lifecycle_generation(&running),
+        running_generation,
+        "the running member pauses only after its request ends"
+    );
+
+    // The outgoing member's request is answered in full, then it pauses.
+    inference.release_blocked_inference();
+    let answer = SleepingRoute::answer(in_flight).await;
+    assert_eq!(answer.status, 200, "{:?}", answer.body);
+    assert_eq!(
+        answer.body["choices"][0]["message"]["content"],
+        "Simulated response."
+    );
+    deadline(
+        route.runtime.wait_for_stop_gate(),
+        "running member stopping",
+    )
+    .await;
+    route
+        .until_status(&running, ModelDeploymentStatus::Pausing)
+        .await;
+
+    // The paused member stays asleep and its request held while the other one stops.
+    SleepingRoute::assert_unanswered(&held);
+    assert_eq!(
+        route
+            .deployment(&paused)
+            .await
+            .state
+            .map(|state| state.status),
+        Some(ModelDeploymentStatus::Paused as i32)
+    );
+    assert_eq!(
+        route.lifecycle_generation(&paused),
+        paused_generation,
+        "the paused member wakes only after the running one reports paused"
+    );
+    assert_eq!(route.lifecycle_generation(&running), running_generation + 1);
+
+    route.runtime.release_stop_gate();
+    deadline(
+        route.runtime.wait_for_readiness_gate(),
+        "woken member loading",
+    )
+    .await;
+    SleepingRoute::assert_unanswered(&held);
+    route.runtime.release_readiness_gate();
+    let answer = SleepingRoute::answer(held).await;
+    assert_eq!(answer.status, 200, "{:?}", answer.body);
+    route
+        .until_status(&running, ModelDeploymentStatus::Paused)
+        .await;
+    route
+        .until_status(&paused, ModelDeploymentStatus::Ready)
+        .await;
+    assert_eq!(
+        route.lifecycle_generation(&running),
+        running_generation + 1,
+        "one pause"
+    );
+    assert_eq!(
+        route.lifecycle_generation(&paused),
+        paused_generation + 1,
+        "one resume"
+    );
+    route.until_memory_held(&[LARGE_MEMBER_MIB]).await;
+    route.backend.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_swap_pauses_only_the_members_needed_to_make_the_woken_one_fit() {
+    let route = SleepingRoute::start_on_gpu(
+        &[LARGE_MEMBER_MIB, SMALL_MEMBER_MIB, LARGE_MEMBER_MIB],
+        |_| {},
+        true,
+        None,
+    )
+    .await;
+    let unused = route.deployment_id(0).to_owned();
+    let used = route.deployment_id(1).to_owned();
+    let paused = route.deployment_id(2).to_owned();
+    route.declare_route("used-route", &[&used]).await;
+    route.declare_route("paused-route", &[&paused]).await;
+    route
+        .swap_group(
+            &[&unused, &used, &paused],
+            SwapGroupBackgroundWake::Unspecified,
+        )
+        .await;
+    park(&route, &paused).await;
+    route
+        .until_memory_held(&[LARGE_MEMBER_MIB, SMALL_MEMBER_MIB])
+        .await;
+    let used_generation = route.lifecycle_generation(&used);
+    let unused_generation = route.lifecycle_generation(&unused);
+    let paused_generation = route.lifecycle_generation(&paused);
+
+    // The small member was used last, so the least recently used one pauses, and that is enough.
+    let answer = route.request(&chat("used-route")).await;
+    assert_eq!(answer.status, 200, "{:?}", answer.body);
+    route.runtime.close_readiness_gate();
+    route.runtime.release_stop_gate();
+    let held = route.send(&chat("paused-route")).await;
+    deadline(
+        route.runtime.wait_for_readiness_gate(),
+        "woken member loading",
+    )
+    .await;
+    route
+        .until_status(&unused, ModelDeploymentStatus::Paused)
+        .await;
+    route.runtime.release_readiness_gate();
+    let answer = SleepingRoute::answer(held).await;
+    assert_eq!(answer.status, 200, "{:?}", answer.body);
+
+    route
+        .until_status(&paused, ModelDeploymentStatus::Ready)
+        .await;
+    assert_eq!(
+        route
+            .deployment(&used)
+            .await
+            .state
+            .map(|state| state.status),
+        Some(ModelDeploymentStatus::Ready as i32)
+    );
+    assert_eq!(route.lifecycle_generation(&used), used_generation);
+    assert_eq!(route.lifecycle_generation(&unused), unused_generation + 1);
+    assert_eq!(route.lifecycle_generation(&paused), paused_generation + 1);
+    route
+        .until_memory_held(&[SMALL_MEMBER_MIB, LARGE_MEMBER_MIB])
+        .await;
+    route.backend.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_background_wake_wakes_a_swap_member_only_when_it_fits_beside_the_running_ones() {
+    let route = SleepingRoute::start_on_gpu(
+        &[LARGE_MEMBER_MIB, LARGE_MEMBER_MIB, SMALL_MEMBER_MIB],
+        |_| {},
+        true,
+        None,
+    )
+    .await;
+    let running = route.deployment_id(0).to_owned();
+    let too_large = route.deployment_id(1).to_owned();
+    let small = route.deployment_id(2).to_owned();
+    // A ready fallback serves each request while the paused first choice wakes in the background.
+    route
+        .declare_route("large-route", &[&too_large, &running])
+        .await;
+    route
+        .declare_route("small-route", &[&small, &running])
+        .await;
+    route
+        .swap_group(
+            &[&running, &too_large, &small],
+            SwapGroupBackgroundWake::Unspecified,
+        )
+        .await;
+    park(&route, &too_large).await;
+    park(&route, &small).await;
+    route.until_memory_held(&[LARGE_MEMBER_MIB]).await;
+    let running_generation = route.lifecycle_generation(&running);
+    let too_large_generation = route.lifecycle_generation(&too_large);
+    let small_generation = route.lifecycle_generation(&small);
+
+    // The one that doesn't fit stays asleep and pauses no one.
+    let answer = route.request(&chat("large-route")).await;
+    assert_eq!(answer.status, 200, "{:?}", answer.body);
+
+    // The one that fits wakes, which shows the first request was processed by then.
+    let answer = route.request(&chat("small-route")).await;
+    assert_eq!(answer.status, 200, "{:?}", answer.body);
+    deadline(
+        route.runtime.wait_for_readiness_gate(),
+        "background wake loading",
+    )
+    .await;
+    route.runtime.release_readiness_gate();
+    route
+        .until_status(&small, ModelDeploymentStatus::Ready)
+        .await;
+
+    assert_eq!(
+        route
+            .deployment(&too_large)
+            .await
+            .state
+            .map(|state| state.status),
+        Some(ModelDeploymentStatus::Paused as i32)
+    );
+    assert_eq!(
+        route
+            .deployment(&running)
+            .await
+            .state
+            .map(|state| state.status),
+        Some(ModelDeploymentStatus::Ready as i32)
+    );
+    assert_eq!(route.lifecycle_generation(&running), running_generation);
+    assert_eq!(route.lifecycle_generation(&too_large), too_large_generation);
+    assert_eq!(route.lifecycle_generation(&small), small_generation + 1);
+    route
+        .until_memory_held(&[LARGE_MEMBER_MIB, SMALL_MEMBER_MIB])
+        .await;
     route.backend.stop().await;
 }
 
@@ -5637,4 +5888,23 @@ impl DockerConnector for UnreachableDockerDaemon {
             ))
         })
     }
+}
+
+/// Pauses `deployment_id` by hand through the stop gate, leaving the stop gate closed again and
+/// the readiness gate closed, so the next stop and the next load wait for the test.
+async fn park(route: &SleepingRoute, deployment_id: &str) {
+    route.pause(deployment_id).await;
+    deadline(route.runtime.wait_for_stop_gate(), "parked member stopping").await;
+    route.runtime.release_stop_gate();
+    route
+        .until_status(deployment_id, ModelDeploymentStatus::Paused)
+        .await;
+    route.runtime.close_stop_gate();
+}
+
+/// Waits for `future` up to the diagnostic deadlock watchdog and fails naming `what` otherwise.
+async fn deadline<T>(future: impl std::future::Future<Output = T>, what: &str) -> T {
+    tokio::time::timeout(support::DIAGNOSTIC_DEADLOCK_WATCHDOG, future)
+        .await
+        .unwrap_or_else(|_| panic!("deadlock watchdog: {what}"))
 }

@@ -2,8 +2,8 @@
 // @generated from file dotcore/scheduling/v1/rules.proto (package dotcore.scheduling.v1, syntax proto3)
 /* eslint-disable */
 
-import type { GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
-import { fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
+import type { GenEnum, GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
+import { enumDesc, fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
 import type { Duration, Timestamp } from "@bufbuild/protobuf/wkt";
 import { file_google_protobuf_duration, file_google_protobuf_timestamp } from "@bufbuild/protobuf/wkt";
 import type { Message } from "@bufbuild/protobuf";
@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file dotcore/scheduling/v1/rules.proto.
  */
 export const file_dotcore_scheduling_v1_rules: GenFile = /*@__PURE__*/
-  fileDesc("CiFkb3Rjb3JlL3NjaGVkdWxpbmcvdjEvcnVsZXMucHJvdG8SFWRvdGNvcmUuc2NoZWR1bGluZy52MSIcChpMaXN0U2NoZWR1bGluZ1J1bGVzUmVxdWVzdCJXChtMaXN0U2NoZWR1bGluZ1J1bGVzUmVzcG9uc2USOAoFcnVsZXMYASADKAsyKS5kb3Rjb3JlLnNjaGVkdWxpbmcudjEuU2NoZWR1bGluZ1J1bGVWaWV3IjYKGEdldFNjaGVkdWxpbmdSdWxlUmVxdWVzdBIaChJzY2hlZHVsaW5nX3J1bGVfaWQYASABKAkiVAoZR2V0U2NoZWR1bGluZ1J1bGVSZXNwb25zZRI3CgRydWxlGAEgASgLMikuZG90Y29yZS5zY2hlZHVsaW5nLnYxLlNjaGVkdWxpbmdSdWxlVmlldyKKAQobQ3JlYXRlU2NoZWR1bGluZ1J1bGVSZXF1ZXN0EhQKDGRpc3BsYXlfbmFtZRgBIAEoCRIcChRtb2RlbF9kZXBsb3ltZW50X2lkcxgCIAMoCRIvCgRpZGxlGAMgASgLMh8uZG90Y29yZS5zY2hlZHVsaW5nLnYxLklkbGVSdWxlSABCBgoEa2luZCJXChxDcmVhdGVTY2hlZHVsaW5nUnVsZVJlc3BvbnNlEjcKBHJ1bGUYASABKAsyKS5kb3Rjb3JlLnNjaGVkdWxpbmcudjEuU2NoZWR1bGluZ1J1bGVWaWV3IsQBChxSZXBsYWNlU2NoZWR1bGluZ1J1bGVSZXF1ZXN0EhoKEnNjaGVkdWxpbmdfcnVsZV9pZBgBIAEoCRIbChNleHBlY3RlZF9nZW5lcmF0aW9uGAIgASgEEhQKDGRpc3BsYXlfbmFtZRgDIAEoCRIcChRtb2RlbF9kZXBsb3ltZW50X2lkcxgEIAMoCRIvCgRpZGxlGAUgASgLMh8uZG90Y29yZS5zY2hlZHVsaW5nLnYxLklkbGVSdWxlSABCBgoEa2luZCJYCh1SZXBsYWNlU2NoZWR1bGluZ1J1bGVSZXNwb25zZRI3CgRydWxlGAEgASgLMikuZG90Y29yZS5zY2hlZHVsaW5nLnYxLlNjaGVkdWxpbmdSdWxlVmlldyJWChtEZWxldGVTY2hlZHVsaW5nUnVsZVJlcXVlc3QSGgoSc2NoZWR1bGluZ19ydWxlX2lkGAEgASgJEhsKE2V4cGVjdGVkX2dlbmVyYXRpb24YAiABKAQiHgocRGVsZXRlU2NoZWR1bGluZ1J1bGVSZXNwb25zZSKNAQoSU2NoZWR1bGluZ1J1bGVWaWV3EjMKBHJ1bGUYASABKAsyJS5kb3Rjb3JlLnNjaGVkdWxpbmcudjEuU2NoZWR1bGluZ1J1bGUSQgoHbWVtYmVycxgCIAMoCzIxLmRvdGNvcmUuc2NoZWR1bGluZy52MS5TY2hlZHVsaW5nUnVsZU1lbWJlclN0YXR1cyKtAQoOU2NoZWR1bGluZ1J1bGUSGgoSc2NoZWR1bGluZ19ydWxlX2lkGAEgASgJEhQKDGRpc3BsYXlfbmFtZRgCIAEoCRIcChRtb2RlbF9kZXBsb3ltZW50X2lkcxgDIAMoCRIvCgRpZGxlGAQgASgLMh8uZG90Y29yZS5zY2hlZHVsaW5nLnYxLklkbGVSdWxlSAASEgoKZ2VuZXJhdGlvbhgFIAEoBEIGCgRraW5kInIKCElkbGVSdWxlEjgKEHBhdXNlX2FmdGVyX2lkbGUYASABKAsyGS5nb29nbGUucHJvdG9idWYuRHVyYXRpb25IAIgBARIXCg93YWtlX29uX3JlcXVlc3QYAiABKAhCEwoRX3BhdXNlX2FmdGVyX2lkbGUitwEKGlNjaGVkdWxpbmdSdWxlTWVtYmVyU3RhdHVzEhsKE21vZGVsX2RlcGxveW1lbnRfaWQYASABKAkSEAoIc2xlZXBpbmcYAiABKAgSDgoGd2FraW5nGAMgASgIEhgKEHdhaXRpbmdfcmVxdWVzdHMYBCABKA0SMgoJcGF1c2VzX2F0GAUgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcEgAiAEBQgwKCl9wYXVzZXNfYXQylAUKFVNjaGVkdWxpbmdSdWxlU2VydmljZRJ8ChNMaXN0U2NoZWR1bGluZ1J1bGVzEjEuZG90Y29yZS5zY2hlZHVsaW5nLnYxLkxpc3RTY2hlZHVsaW5nUnVsZXNSZXF1ZXN0GjIuZG90Y29yZS5zY2hlZHVsaW5nLnYxLkxpc3RTY2hlZHVsaW5nUnVsZXNSZXNwb25zZRJ2ChFHZXRTY2hlZHVsaW5nUnVsZRIvLmRvdGNvcmUuc2NoZWR1bGluZy52MS5HZXRTY2hlZHVsaW5nUnVsZVJlcXVlc3QaMC5kb3Rjb3JlLnNjaGVkdWxpbmcudjEuR2V0U2NoZWR1bGluZ1J1bGVSZXNwb25zZRJ/ChRDcmVhdGVTY2hlZHVsaW5nUnVsZRIyLmRvdGNvcmUuc2NoZWR1bGluZy52MS5DcmVhdGVTY2hlZHVsaW5nUnVsZVJlcXVlc3QaMy5kb3Rjb3JlLnNjaGVkdWxpbmcudjEuQ3JlYXRlU2NoZWR1bGluZ1J1bGVSZXNwb25zZRKCAQoVUmVwbGFjZVNjaGVkdWxpbmdSdWxlEjMuZG90Y29yZS5zY2hlZHVsaW5nLnYxLlJlcGxhY2VTY2hlZHVsaW5nUnVsZVJlcXVlc3QaNC5kb3Rjb3JlLnNjaGVkdWxpbmcudjEuUmVwbGFjZVNjaGVkdWxpbmdSdWxlUmVzcG9uc2USfwoURGVsZXRlU2NoZWR1bGluZ1J1bGUSMi5kb3Rjb3JlLnNjaGVkdWxpbmcudjEuRGVsZXRlU2NoZWR1bGluZ1J1bGVSZXF1ZXN0GjMuZG90Y29yZS5zY2hlZHVsaW5nLnYxLkRlbGV0ZVNjaGVkdWxpbmdSdWxlUmVzcG9uc2ViBnByb3RvMw", [file_google_protobuf_duration, file_google_protobuf_timestamp]);
+  fileDesc("CiFkb3Rjb3JlL3NjaGVkdWxpbmcvdjEvcnVsZXMucHJvdG8SFWRvdGNvcmUuc2NoZWR1bGluZy52MSIcChpMaXN0U2NoZWR1bGluZ1J1bGVzUmVxdWVzdCJXChtMaXN0U2NoZWR1bGluZ1J1bGVzUmVzcG9uc2USOAoFcnVsZXMYASADKAsyKS5kb3Rjb3JlLnNjaGVkdWxpbmcudjEuU2NoZWR1bGluZ1J1bGVWaWV3IjYKGEdldFNjaGVkdWxpbmdSdWxlUmVxdWVzdBIaChJzY2hlZHVsaW5nX3J1bGVfaWQYASABKAkiVAoZR2V0U2NoZWR1bGluZ1J1bGVSZXNwb25zZRI3CgRydWxlGAEgASgLMikuZG90Y29yZS5zY2hlZHVsaW5nLnYxLlNjaGVkdWxpbmdSdWxlVmlldyLGAQobQ3JlYXRlU2NoZWR1bGluZ1J1bGVSZXF1ZXN0EhQKDGRpc3BsYXlfbmFtZRgBIAEoCRIcChRtb2RlbF9kZXBsb3ltZW50X2lkcxgCIAMoCRIvCgRpZGxlGAMgASgLMh8uZG90Y29yZS5zY2hlZHVsaW5nLnYxLklkbGVSdWxlSAASOgoKc3dhcF9ncm91cBgEIAEoCzIkLmRvdGNvcmUuc2NoZWR1bGluZy52MS5Td2FwR3JvdXBSdWxlSABCBgoEa2luZCJXChxDcmVhdGVTY2hlZHVsaW5nUnVsZVJlc3BvbnNlEjcKBHJ1bGUYASABKAsyKS5kb3Rjb3JlLnNjaGVkdWxpbmcudjEuU2NoZWR1bGluZ1J1bGVWaWV3IoACChxSZXBsYWNlU2NoZWR1bGluZ1J1bGVSZXF1ZXN0EhoKEnNjaGVkdWxpbmdfcnVsZV9pZBgBIAEoCRIbChNleHBlY3RlZF9nZW5lcmF0aW9uGAIgASgEEhQKDGRpc3BsYXlfbmFtZRgDIAEoCRIcChRtb2RlbF9kZXBsb3ltZW50X2lkcxgEIAMoCRIvCgRpZGxlGAUgASgLMh8uZG90Y29yZS5zY2hlZHVsaW5nLnYxLklkbGVSdWxlSAASOgoKc3dhcF9ncm91cBgGIAEoCzIkLmRvdGNvcmUuc2NoZWR1bGluZy52MS5Td2FwR3JvdXBSdWxlSABCBgoEa2luZCJYCh1SZXBsYWNlU2NoZWR1bGluZ1J1bGVSZXNwb25zZRI3CgRydWxlGAEgASgLMikuZG90Y29yZS5zY2hlZHVsaW5nLnYxLlNjaGVkdWxpbmdSdWxlVmlldyJWChtEZWxldGVTY2hlZHVsaW5nUnVsZVJlcXVlc3QSGgoSc2NoZWR1bGluZ19ydWxlX2lkGAEgASgJEhsKE2V4cGVjdGVkX2dlbmVyYXRpb24YAiABKAQiHgocRGVsZXRlU2NoZWR1bGluZ1J1bGVSZXNwb25zZSKNAQoSU2NoZWR1bGluZ1J1bGVWaWV3EjMKBHJ1bGUYASABKAsyJS5kb3Rjb3JlLnNjaGVkdWxpbmcudjEuU2NoZWR1bGluZ1J1bGUSQgoHbWVtYmVycxgCIAMoCzIxLmRvdGNvcmUuc2NoZWR1bGluZy52MS5TY2hlZHVsaW5nUnVsZU1lbWJlclN0YXR1cyLpAQoOU2NoZWR1bGluZ1J1bGUSGgoSc2NoZWR1bGluZ19ydWxlX2lkGAEgASgJEhQKDGRpc3BsYXlfbmFtZRgCIAEoCRIcChRtb2RlbF9kZXBsb3ltZW50X2lkcxgDIAMoCRIvCgRpZGxlGAQgASgLMh8uZG90Y29yZS5zY2hlZHVsaW5nLnYxLklkbGVSdWxlSAASOgoKc3dhcF9ncm91cBgGIAEoCzIkLmRvdGNvcmUuc2NoZWR1bGluZy52MS5Td2FwR3JvdXBSdWxlSAASEgoKZ2VuZXJhdGlvbhgFIAEoBEIGCgRraW5kInIKCElkbGVSdWxlEjgKEHBhdXNlX2FmdGVyX2lkbGUYASABKAsyGS5nb29nbGUucHJvdG9idWYuRHVyYXRpb25IAIgBARIXCg93YWtlX29uX3JlcXVlc3QYAiABKAhCEwoRX3BhdXNlX2FmdGVyX2lkbGUiyQEKGlNjaGVkdWxpbmdSdWxlTWVtYmVyU3RhdHVzEhsKE21vZGVsX2RlcGxveW1lbnRfaWQYASABKAkSEAoIc2xlZXBpbmcYAiABKAgSDgoGd2FraW5nGAMgASgIEhgKEHdhaXRpbmdfcmVxdWVzdHMYBCABKA0SMgoJcGF1c2VzX2F0GAUgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcEgAiAEBEhAKCGRyYWluaW5nGAYgASgIQgwKCl9wYXVzZXNfYXQiWAoNU3dhcEdyb3VwUnVsZRJHCg9iYWNrZ3JvdW5kX3dha2UYASABKA4yLi5kb3Rjb3JlLnNjaGVkdWxpbmcudjEuU3dhcEdyb3VwQmFja2dyb3VuZFdha2UqagoXU3dhcEdyb3VwQmFja2dyb3VuZFdha2USKgomU1dBUF9HUk9VUF9CQUNLR1JPVU5EX1dBS0VfVU5TUEVDSUZJRUQQABIjCh9TV0FQX0dST1VQX0JBQ0tHUk9VTkRfV0FLRV9TV0FQEAEylAUKFVNjaGVkdWxpbmdSdWxlU2VydmljZRJ8ChNMaXN0U2NoZWR1bGluZ1J1bGVzEjEuZG90Y29yZS5zY2hlZHVsaW5nLnYxLkxpc3RTY2hlZHVsaW5nUnVsZXNSZXF1ZXN0GjIuZG90Y29yZS5zY2hlZHVsaW5nLnYxLkxpc3RTY2hlZHVsaW5nUnVsZXNSZXNwb25zZRJ2ChFHZXRTY2hlZHVsaW5nUnVsZRIvLmRvdGNvcmUuc2NoZWR1bGluZy52MS5HZXRTY2hlZHVsaW5nUnVsZVJlcXVlc3QaMC5kb3Rjb3JlLnNjaGVkdWxpbmcudjEuR2V0U2NoZWR1bGluZ1J1bGVSZXNwb25zZRJ/ChRDcmVhdGVTY2hlZHVsaW5nUnVsZRIyLmRvdGNvcmUuc2NoZWR1bGluZy52MS5DcmVhdGVTY2hlZHVsaW5nUnVsZVJlcXVlc3QaMy5kb3Rjb3JlLnNjaGVkdWxpbmcudjEuQ3JlYXRlU2NoZWR1bGluZ1J1bGVSZXNwb25zZRKCAQoVUmVwbGFjZVNjaGVkdWxpbmdSdWxlEjMuZG90Y29yZS5zY2hlZHVsaW5nLnYxLlJlcGxhY2VTY2hlZHVsaW5nUnVsZVJlcXVlc3QaNC5kb3Rjb3JlLnNjaGVkdWxpbmcudjEuUmVwbGFjZVNjaGVkdWxpbmdSdWxlUmVzcG9uc2USfwoURGVsZXRlU2NoZWR1bGluZ1J1bGUSMi5kb3Rjb3JlLnNjaGVkdWxpbmcudjEuRGVsZXRlU2NoZWR1bGluZ1J1bGVSZXF1ZXN0GjMuZG90Y29yZS5zY2hlZHVsaW5nLnYxLkRlbGV0ZVNjaGVkdWxpbmdSdWxlUmVzcG9uc2ViBnByb3RvMw", [file_google_protobuf_duration, file_google_protobuf_timestamp]);
 
 /**
  * Requests every scheduling rule sorted by display name, then identity.
@@ -125,6 +125,14 @@ export type CreateSchedulingRuleRequest = Message<"dotcore.scheduling.v1.CreateS
      */
     value: IdleRule;
     case: "idle";
+  } | {
+    /**
+     * Wakes paused members on request and pauses other members to make room.
+     *
+     * @generated from field: dotcore.scheduling.v1.SwapGroupRule swap_group = 4;
+     */
+    value: SwapGroupRule;
+    case: "swapGroup";
   } | { case: undefined; value?: undefined };
 };
 
@@ -203,6 +211,14 @@ export type ReplaceSchedulingRuleRequest = Message<"dotcore.scheduling.v1.Replac
      */
     value: IdleRule;
     case: "idle";
+  } | {
+    /**
+     * Wakes paused members on request and pauses other members to make room.
+     *
+     * @generated from field: dotcore.scheduling.v1.SwapGroupRule swap_group = 6;
+     */
+    value: SwapGroupRule;
+    case: "swapGroup";
   } | { case: undefined; value?: undefined };
 };
 
@@ -345,6 +361,14 @@ export type SchedulingRule = Message<"dotcore.scheduling.v1.SchedulingRule"> & {
      */
     value: IdleRule;
     case: "idle";
+  } | {
+    /**
+     * Wakes paused members on request and pauses other members to make room.
+     *
+     * @generated from field: dotcore.scheduling.v1.SwapGroupRule swap_group = 6;
+     */
+    value: SwapGroupRule;
+    case: "swapGroup";
   } | { case: undefined; value?: undefined };
 
   /**
@@ -404,7 +428,7 @@ export type SchedulingRuleMemberStatus = Message<"dotcore.scheduling.v1.Scheduli
   modelDeploymentId: string;
 
   /**
-   * Whether the deployment is paused and an idle rule wakes it on request.
+   * Whether the deployment is paused and a rule wakes it on request.
    *
    * @generated from field: bool sleeping = 2;
    */
@@ -430,6 +454,13 @@ export type SchedulingRuleMemberStatus = Message<"dotcore.scheduling.v1.Scheduli
    * @generated from field: optional google.protobuf.Timestamp pauses_at = 5;
    */
   pausesAt?: Timestamp;
+
+  /**
+   * Whether a swap is closing the deployment to new requests while its admitted requests finish.
+   *
+   * @generated from field: bool draining = 6;
+   */
+  draining: boolean;
 };
 
 /**
@@ -438,6 +469,55 @@ export type SchedulingRuleMemberStatus = Message<"dotcore.scheduling.v1.Scheduli
  */
 export const SchedulingRuleMemberStatusSchema: GenMessage<SchedulingRuleMemberStatus> = /*@__PURE__*/
   messageDesc(file_dotcore_scheduling_v1_rules, 13);
+
+/**
+ * Lets models that share memory take turns: waking a paused member pauses just enough other
+ * members to make room.
+ *
+ * @generated from message dotcore.scheduling.v1.SwapGroupRule
+ */
+export type SwapGroupRule = Message<"dotcore.scheduling.v1.SwapGroupRule"> & {
+  /**
+   * What a wake that no request waits for may do.
+   *
+   * @generated from field: dotcore.scheduling.v1.SwapGroupBackgroundWake background_wake = 1;
+   */
+  backgroundWake: SwapGroupBackgroundWake;
+};
+
+/**
+ * Describes the message dotcore.scheduling.v1.SwapGroupRule.
+ * Use `create(SwapGroupRuleSchema)` to create a new message.
+ */
+export const SwapGroupRuleSchema: GenMessage<SwapGroupRule> = /*@__PURE__*/
+  messageDesc(file_dotcore_scheduling_v1_rules, 14);
+
+/**
+ * How far a wake that no request waits for may go, from least to most.
+ *
+ * @generated from enum dotcore.scheduling.v1.SwapGroupBackgroundWake
+ */
+export enum SwapGroupBackgroundWake {
+  /**
+   * Wakes the member only if it fits without pausing anyone.
+   *
+   * @generated from enum value: SWAP_GROUP_BACKGROUND_WAKE_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * Wakes the member and pauses other members to make room.
+   *
+   * @generated from enum value: SWAP_GROUP_BACKGROUND_WAKE_SWAP = 1;
+   */
+  SWAP = 1,
+}
+
+/**
+ * Describes the enum dotcore.scheduling.v1.SwapGroupBackgroundWake.
+ */
+export const SwapGroupBackgroundWakeSchema: GenEnum<SwapGroupBackgroundWake> = /*@__PURE__*/
+  enumDesc(file_dotcore_scheduling_v1_rules, 0);
 
 /**
  * Management API for model-scheduler-owned scheduling rules. Reads are served from memory with no

@@ -12,12 +12,15 @@ Or run `dotc model deploy` from a terminal.
 
 ## Schedule models
 
-Scheduling rules pause and wake model deployments for you, so models you aren't using give their memory back. A rule targets model deployments by name or id and never changes their configuration.
+Scheduling rules pause and wake model deployments for you, so models you aren't using give their memory back. A rule targets model deployments by name or id and never changes their configuration. There are two kinds.
 
-An idle rule pauses its deployments after they have had no requests for a set time, and can wake them when a request arrives; the request waits until the model is ready. A deployment belongs to at most one idle rule.
+- **Idle rule**: pauses its deployments after they have had no requests for a set time, and can wake them when a request arrives. The request waits until the model is ready. A deployment belongs to at most one idle rule.
+- **Swap group**: models that share memory take turns. When a request needs a paused member, the group pauses the least recently used members that share its memory, after they finish their requests, then wakes the one that was asked for. Members on other machines are never paused. A deployment belongs to at most one swap group, and can also belong to an idle rule, which adds its idle pause.
 
-- To set one up, open **Scheduling** under **Models** and use **New rule**, or run `dotc scheduler create`. Pick the deployments, how long they stay idle and whether a request wakes them.
-- To see what each rule does and which of its deployments are sleeping or waking, look at the **Scheduling** page, or run `dotc scheduler list` or `dotc scheduler show`.
+A swap group can also decide what happens when a wake isn't urgent, because another model already answered the request. **Background wake** is **Only when it fits** by default; **May pause other members** lets it swap too.
+
+- To set one up, open **Scheduling** under **Models** and use **New rule**, or run `dotc scheduler create`. Pick the kind and the deployments.
+- To see what each rule does and which of its deployments are draining, sleeping or waking, look at the **Scheduling** page, or run `dotc scheduler list` or `dotc scheduler show`.
 - To change or remove a rule, select it on the **Scheduling** page, or run `dotc scheduler edit` or `dotc scheduler delete`. A change is refused if someone else changed the rule since you read it; reopen the rule or run the command again. Removing a rule leaves its deployments running as they are.
 
 In the terminal, run `dotc scheduler <command> --help` for the options.

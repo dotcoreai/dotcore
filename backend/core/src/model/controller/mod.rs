@@ -634,6 +634,9 @@ pub(super) struct ManagerInferenceControllerInner<D, S> {
     /// until then estimates count only this controller's deployments.
     site_workloads: std::sync::RwLock<Option<Arc<dyn SiteWorkloadSource>>>,
 
+    /// Observers told when a node's report changes a deployment's observed state.
+    status_changes: Arc<projection::StatusChangeObservers>,
+
     /// Timing of the stored records of node-hosted models.
     timing: ModelTiming,
 

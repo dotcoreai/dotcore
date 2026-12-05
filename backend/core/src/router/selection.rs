@@ -146,7 +146,7 @@ impl InferenceRouter {
         self
     }
 
-    /// Counts each admitted request in flight on `activity` and never admits a fenced deployment.
+    /// Counts each admitted request in flight on `activity` and never admits a closed deployment.
     pub(crate) fn with_activity(mut self, activity: ActivityTracker) -> Self {
         self.activity = Some(activity);
         self
@@ -332,8 +332,8 @@ impl InferenceRouter {
             error_kind = field::Empty,
         );
         // Lock order: the serving targets, then the activity tracker, then the route counters.
-        // Holding the tracker from the fence check to the claim means a pause fence is set
-        // either before this admission sees the deployment or after it counts in flight.
+        // Holding the tracker from the close check to the claim means a close is set either
+        // before this admission sees the deployment or after it counts in flight.
         let admitted = self.source.admit(|targets| {
             let activity = self.activity.as_ref().map(ActivityTracker::admission);
             let targets = targets
@@ -458,7 +458,7 @@ impl InferenceRouter {
                 && self
                     .activity
                     .as_ref()
-                    .is_none_or(|activity| !activity.activity(deployment_id).fenced)
+                    .is_none_or(|activity| !activity.activity(deployment_id).is_closed())
         };
         let requires_image = request_requires_image(request);
         let mut candidates = Vec::new();
@@ -784,6 +784,7 @@ mod tests {
             },
             domain::ModelDeploymentId,
         },
+        router::{activity::CloseOwner, hold::Admission, metrics::RequestMeter},
         test_support::private_tls::TestAuthority,
     };
 
@@ -1075,7 +1076,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fenced_deployment_is_not_admitted_and_its_request_falls_to_another_member() {
+    fn a_closed_deployment_is_not_admitted_and_its_request_falls_to_another_member() {
         let routing = KindRouting::new();
         // Both members of the mixed route serve chat.
         routing.publisher.replace_node_targets(vec![
@@ -1088,7 +1089,10 @@ mod tests {
                 .admit(&request(route))
                 .map(|lease| lease.deployment_id().to_owned())
         };
-        routing.activity.try_fence("chat-model").expect("fence");
+        routing
+            .activity
+            .close("chat-model", CloseOwner::IdlePause)
+            .expect("idle close");
 
         assert_eq!(admitted("mixed").ok(), Some("decision-model".to_owned()));
         assert!(matches!(
@@ -1097,7 +1101,7 @@ mod tests {
         ));
         assert_eq!(routing.activity.activity("chat-model").in_flight, 0);
 
-        routing.activity.release_fence("chat-model");
+        routing.activity.reopen("chat-model", CloseOwner::IdlePause);
         assert_eq!(admitted("chat-only").ok(), Some("chat-model".to_owned()));
     }
 
@@ -1500,7 +1504,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fenced_deployment_drops_out_of_discovery() {
+    fn a_closed_deployment_drops_out_of_discovery() {
         let routing = KindRouting::new();
         routing
             .publisher
@@ -1516,11 +1520,65 @@ mod tests {
         };
         assert_eq!(listed(), ["chat-only", "mixed"]);
 
-        routing.activity.try_fence("chat-model").expect("fence");
+        routing
+            .activity
+            .close("chat-model", CloseOwner::IdlePause)
+            .expect("idle close");
         assert_eq!(listed(), [] as [String; 0]);
 
-        routing.activity.release_fence("chat-model");
+        routing.activity.reopen("chat-model", CloseOwner::IdlePause);
         assert_eq!(listed(), ["chat-only", "mixed"]);
+    }
+
+    #[tokio::test]
+    async fn a_request_for_a_swap_closed_member_is_held_until_it_is_back() {
+        let (signals, _inbox) = crate::scheduler::wake_channel(
+            Arc::new(dotcore_domain::clock::VirtualClock::starting_at(
+                std::time::UNIX_EPOCH,
+            )),
+            Timing::test().scheduling,
+        );
+        let routing = KindRouting::new();
+        let router = routing.router.clone().with_wakes(signals);
+        routing
+            .publisher
+            .replace_node_targets(vec![node_target_for_test("chat-model", &"b".repeat(64))]);
+        let admitted = routing.activity.claim_for_test("chat-model");
+        routing
+            .activity
+            .close("chat-model", CloseOwner::Swap)
+            .expect("swap close");
+
+        let request = request("chat-only");
+        let (_cancel, mut cancellation) = watch::channel(None);
+        let mut meter = RequestMeter::unmetered(request.kind());
+        let (routes, route) = router.resolve_route(&request).expect("route");
+        let mut admission = std::pin::pin!(router.admit_or_hold(
+            routes,
+            route,
+            &request,
+            &mut cancellation,
+            &mut meter,
+        ));
+        assert!(futures_util::poll!(admission.as_mut()).is_pending());
+
+        // The member drains and pauses; the swap then reopens it and its wake brings it back.
+        drop(admitted);
+        routing.publisher.replace_node_targets(vec![]);
+        assert!(futures_util::poll!(admission.as_mut()).is_pending());
+        assert_eq!(routing.activity.activity("chat-model").in_flight, 0);
+
+        routing.activity.reopen("chat-model", CloseOwner::Swap);
+        routing
+            .publisher
+            .replace_node_targets(vec![node_target_for_test("chat-model", &"b".repeat(64))]);
+        let std::task::Poll::Ready(Admission::Admitted(lease)) =
+            futures_util::poll!(admission.as_mut())
+        else {
+            panic!("the held request is admitted once the member is back");
+        };
+        assert_eq!(lease.deployment_id(), "chat-model");
+        assert_eq!(routing.activity.activity("chat-model").in_flight, 1);
     }
 
     fn peer_client() -> PeerInferenceClient {
