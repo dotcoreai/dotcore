@@ -1223,11 +1223,12 @@ mod tests {
 
         let waiter = wait_in_background(fixture.signals.wake(candidates(&["idling"])));
         until_member(&scheduler, "idling", |member| member.waiting_requests == 1).await;
-        // The pause withdraws the serving target; the resumed member publishes it again.
-        fixture.ready(&["other"]);
         fixture.lifecycle.settle_pauses(true);
 
         assert_eq!(names(fixture.lifecycle.until_resumes(1).await), ["idling"]);
+        // The accepted pause withdrew the old target, so the wake waits for the resumed one.
+        assert_eq!(fixture.activity.activity("idling").ready_since, None);
+        assert!(!waiter.is_finished());
         fixture.ready(&["idling", "other"]);
         assert_eq!(join(waiter).await, WakeEnd::Ready);
     }
