@@ -266,12 +266,21 @@ configurations:
         modelArtifactId: "q5-xl"
       - bindingId: "q8"
         modelArtifactId: "q8"
+    # Not sized: each minimum is the q4-xl weights' floor, not an estimate. Unified memory holds both
+    # shards (36.2 GB); a dedicated GPU holds the first (24.7 GB) and reads the n-gram table from disk.
     hardwareSupport:
       - hardwareClassId: "nvidia-unified"
+        hardwareRequirements:
+          minimumMemoryBytesPerDevice: "37000000000"
+          minimumSystemMemoryBytes: "37000000000"
       - hardwareClassId: "nvidia-dedicated"
+        hardwareRequirements:
+          minimumMemoryBytesPerDevice: "25000000000"
       # Untested: the only test Mac had 36 GiB, and on unified memory the n-gram table loads into
       # memory (about 11.5 GB at Q4) beside the weights.
       - hardwareClassId: "apple"
+        hardwareRequirements:
+          minimumSystemMemoryBytes: "37000000000"
     engineConfiguration:
       engineKind: "ENGINE_KIND_LLAMA_CPP"
       llamaCpp:
@@ -339,8 +348,13 @@ configurations:
         modelArtifactId: "nvfp4"
     # Dedicated GPUs only. The GB10 waits until the n-gram table can be read from disk: vLLM keeps
     # the table (about 20 GB) in host memory, which on unified memory is the GPU's own pool.
+    # Not sized: the minimums are the nvfp4 weights' floor, not an estimate: 23.4 GiB on the GPU and
+    # the table pinned in host memory (33 GB measured on an RTX 5090 host).
     hardwareSupport:
       - hardwareClassId: "nvidia-dedicated"
+        hardwareRequirements:
+          minimumMemoryBytesPerDevice: "26000000000"
+          minimumSystemMemoryBytes: "34000000000"
     engineConfiguration:
       engineKind: "ENGINE_KIND_VLLM"
       vllm:

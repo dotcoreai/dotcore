@@ -7,11 +7,13 @@ description: Size a Dotcore catalog model, from a first estimate for a new confi
 
 Size the catalog model requested by the user, then write the resulting sizing equation back to its catalog declaration. `dotc dev workload` launches, measures and tears down transient workloads, each measurement writes a telemetry record, `dotc dev telemetry fit` fits equation constants from those records, and `dotc dev telemetry check` compares stored constants with them; their `--help` owns the flags.
 
-A model reaches sizing in tiers; each tier is its own task and change. A not-sized model already deploys by context without an estimate, and only a sized model is recommended:
+A model reaches sizing in tiers; each tier is its own task and change. A not-sized model already deploys in full GPU, and by context only where its engine needs no sized value; only a sized model is recommended:
 
 * Rough: arithmetic from the weight files, runtime overhead and KV bytes per token (step 1), or a fit over the records the model's own deployments already left, with a generous allowance. No new hardware time. The lowest tier a model can be recommended at.
 * Fitted: the measurement plan (steps 2 to 9) and the fit.
 * Validated: the run at the line (step 10).
+
+A full GPU record, from a smoke test or a live deployment, counts at the total its engine started with; `fit` lists the records it leaves out and why. Use it as one cheap measurement point and a cross-check only: it never sets an evidence level on its own, never stands in for validation, and never feeds placement. Its engine kept its own headroom, not Dotcore's, and vLLM sized from the memory free at that instant, so two starts on one host can differ. Settings that take activation memory move the started total, such as vLLM's maximum batched tokens: note them with the record. Drop a start capped at the model's maximum context as a fit point: it says nothing about how far memory goes.
 
 Each tier sets the sizing evidence mark of every class and binding it sizes, with its level and the release it was established on, by the rules in `catalog/AGENTS.md`.
 
@@ -19,7 +21,7 @@ Do only the tier asked for. Fastest safe path: stop at the lowest tier that answ
 
 Placement and the deploy wizard trust the estimate. Too low, and deployments fail to start; too high, and users get less context than their machine can hold. Aim for the smallest estimate that covers what every start needs. Sizing decisions (terms, which records count, margins, class constants, hardware requirements) are yours: make them from measurements rather than asking the user.
 
-1. Without a request to measure, derive a first estimate from the weight files, runtime overhead and KV bytes per token, and say so in a comment; set hardware requirements from the smallest tier. Check it against the memory one launch observes, and stop there.
+1. Without a request to measure, derive a first estimate from the weight files, runtime overhead and KV bytes per token, and say so in a comment; set hardware requirements from the smallest tier. Check it against the memory one launch observes, and stop there. A full GPU record of the class is that launch; one record is a single operating point, so the mark stays rough. For vLLM, also check the derived KV bytes per token against the record's reserved KV bytes over its token capacity.
 2. Measure the profiles named by the user, or every profile when none are specified.
 3. Set `DOTCORE_TELEMETRY_DIR` to a durable local directory on each measuring host, and check each measurement reports its telemetry as recorded.
    * Live local deployments also record there, or under the site directory's `telemetry/` when unset; those records are valid fit input, and a site reset deletes the site directory's copy.
@@ -28,6 +30,8 @@ Placement and the deploy wizard trust the estimate. Too low, and deployments fai
 5. Plan the fewest launches that pin each unknown term, and measure them after one warm request. Launch each value of a memory-changing option explicitly.
    * Derive terms the engine's own layout determines, such as vLLM's KV blocks, and let launches confirm them rather than fit them.
    * Hardware time is the cost: never sweep a dense grid. Two values per variable per tier separate a linear term, plus one launch at the largest offered context to confirm it. Extrapolate the rest and spot-check one point. Stop once the points trace the equation within the margin; add launches only where they don't.
+   * A full GPU record can be the plan's large-context point: add only the small by-context launches the slope needs. vLLM can't launch by context before an estimate exists, so write the rough estimate first. Check in the engine log that a llama.cpp full GPU start kept every layer on the GPU before using it.
+   * A full GPU start can fill host memory the record never sees (a lookup table in RAM, a prompt cache). Measure it from the host's available memory before the launch and after Ready.
    * Vary a parameter only where memory follows it: contexts where memory grows with context (llama.cpp compute buffers), option combinations where it is flat across context (vLLM outside its KV pool). Include the cases the engine checks at start and a representative load.
    * Measure fully on the host that reads highest in a hardware class and check the others; each class constant takes its term's largest value across hosts.
    * On unified-memory GPUs, read the engine's accelerator measurement against the host's memory total, not a GPU total. The host's used memory rises above that reading by the engine's own process memory, which sizing doesn't estimate. Compute a card's real capacity from `nvidia-smi` rather than its marketed size.
@@ -57,5 +61,6 @@ Placement and the deploy wizard trust the estimate. Too low, and deployments fai
      * Pass: the engine reaches Ready at the offered context at full speed, and every peak is at or under the estimate, except first-start memory taken only when free (step 5). On the host that reads highest in the class, headroom is also at most the margin plus 256 MiB; other hosts read lower by design, since class constants take each term's largest value.
      * A larger headroom is fixed, not reported as a choice: find the term holding the slack by comparing the option-off and option-on launches, then refit it. A constant may cover a range of a setting (batched tokens, image size) only when its measured spread over that range is within the margin; otherwise it becomes a term over that setting. Never shrink the margin to win context back.
      * An engine refusing an offered context at start (its own free-memory check) is a flaw in how Dotcore drives that engine: record it once for the engine and report it, and don't pad a model's estimate around it.
+     * A full GPU start on the same free device cross-checks the wizard's largest fit: report the gap between its started total and the offered context. It never passes or fails the line and never replaces a launch above.
      * Bring to the user only defaults that trade a feature for context (an option on by default that costs memory) and cases these rules don't cover.
 11. Run the catalog validation and tests, then report the equation and the fit and check output that supports it.
