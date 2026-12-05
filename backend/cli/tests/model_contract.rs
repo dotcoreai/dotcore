@@ -33,7 +33,7 @@ use ModelDeploymentDesiredState::{Paused, Present, Teardown};
 use ModelDeploymentStatus::{Downloading, Failed, Ready};
 
 use support::{
-    command::{detach_from_controlling_terminal, dotc_at, isolated_dotc},
+    command::{detach_from_controlling_terminal, dotc_at, dotc_completing, isolated_dotc},
     fake_manager::{Call, FakeManager, FakeState, Rpc, Scripted, local_model_deployment},
     pty::{Session, Step, run_in_pty},
 };
@@ -84,6 +84,65 @@ fn list_of_an_empty_site_says_there_are_no_deployments() {
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(text(&output.stdout), "No model deployments\n");
     assert_eq!(text(&output.stderr), "");
+}
+
+#[test]
+fn deployment_arguments_complete_with_the_deployment_ids_and_names() {
+    let manager = FakeManager::start(FakeState::with_models(mixed_deployments()));
+
+    for command in ["show", "pause", "logs", "wait"] {
+        let output = dotc_completing(
+            &manager.address().to_string(),
+            &["model", command, "model-"],
+        )
+        .output()
+        .expect("complete");
+
+        assert_eq!(text(&output.stderr), "", "{command}");
+        assert_eq!(output.status.code(), Some(0), "{command}");
+        assert_eq!(
+            text(&output.stdout),
+            "model-1\tGemma\nmodel-2\tQwen\nmodel-3\tLlama\nmodel-4\tMistral\nmodel-5\tPhi\n",
+            "{command}"
+        );
+    }
+    let narrowed = dotc_completing(
+        &manager.address().to_string(),
+        &["model", "show", "model-3"],
+    )
+    .output()
+    .expect("complete");
+    assert_eq!(text(&narrowed.stdout), "model-3\tLlama\n");
+}
+
+#[test]
+fn deployment_arguments_complete_with_nothing_when_the_manager_is_down_or_silent() {
+    let reserved = dotcore::testing::reserve_port();
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], reserved.port())).to_string();
+    let down = dotc_completing(&address, &["model", "show", "model-"])
+        .output()
+        .expect("complete");
+
+    // A listener that never answers holds the read until its one-second limit.
+    let silent = std::net::TcpListener::bind(&address).expect("bind the reserved port");
+    let started = std::time::Instant::now();
+    let unanswered = dotc_completing(&address, &["model", "show", "model-"])
+        .output()
+        .expect("complete");
+    let elapsed = started.elapsed();
+    drop(silent);
+
+    for output in [down, unanswered] {
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(text(&output.stdout), "");
+        assert_eq!(text(&output.stderr), "");
+    }
+    assert!(
+        elapsed >= std::time::Duration::from_secs(1),
+        "the read ended before its limit: {elapsed:?}"
+    );
+    // Room past the limit for a loaded machine.
+    assert!(elapsed < std::time::Duration::from_secs(10), "{elapsed:?}");
 }
 
 #[test]

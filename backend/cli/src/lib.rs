@@ -20,6 +20,7 @@ use tokio::runtime::{Builder, Runtime};
 
 mod application;
 mod code;
+mod completion;
 mod config;
 mod deploy;
 mod failure;
@@ -47,6 +48,7 @@ pub mod terminal;
 mod test_support;
 mod workload;
 
+pub use completion::complete_shell_request;
 pub use paths::RootPathArgs;
 
 /// The top-level command tree for `dotc`.

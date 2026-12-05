@@ -48,7 +48,7 @@ use tonic::Status;
 mod support;
 
 use support::{
-    command::{dotc_at, isolated_dotc},
+    command::{dotc_at, dotc_completing, isolated_dotc},
     fake_manager::{
         FakeManager, FakeState, MODEL_TARGET_ID, NODE_ID, Rpc, Scripted, local_model_deployment,
     },
@@ -56,6 +56,25 @@ use support::{
     simulated_manager::{self, SimulatedManager},
     yaml_documents,
 };
+
+#[test]
+fn catalog_model_arguments_complete_with_the_catalog_ids_and_names() {
+    let manager = FakeManager::start(catalog_site());
+
+    for command in ["deploy", "catalog"] {
+        let output = dotc_completing(&manager.address().to_string(), &["model", command, "qw"])
+            .output()
+            .expect("complete");
+
+        assert_eq!(text(&output.stderr), "", "{command}");
+        assert_eq!(output.status.code(), Some(0), "{command}");
+        assert_eq!(
+            text(&output.stdout),
+            "qwen3-8-27b\tQwen 3.8 27B\n",
+            "{command}"
+        );
+    }
+}
 
 #[test]
 fn catalog_lists_each_profile_with_its_fit_on_each_target() {

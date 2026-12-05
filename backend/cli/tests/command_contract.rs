@@ -2248,6 +2248,28 @@ fn site_init_simulated_creates_a_complete_bundle_with_exact_output_and_defaults(
 }
 
 #[test]
+fn each_shell_registers_completion_through_dotc_on_the_search_path() {
+    for (shell, call) in [
+        ("bash", "COMPLETE=\"bash\""),
+        ("zsh", "COMPLETE=\"zsh\""),
+        ("fish", "COMPLETE=fish dotc --"),
+    ] {
+        let output = isolated_dotc()
+            .env("COMPLETE", shell)
+            .output()
+            .expect("print the registration script");
+        let script = text(&output.stdout);
+
+        assert_eq!(output.status.code(), Some(0), "{shell}");
+        assert_eq!(text(&output.stderr), "", "{shell}");
+        assert!(script.contains(call), "{shell}:\n{script}");
+        // The binary under test runs from a build folder; the script must not name it.
+        let binary = env!("CARGO_BIN_EXE_dotc");
+        assert!(!script.contains(binary), "{shell}:\n{script}");
+    }
+}
+
+#[test]
 fn site_init_names_the_start_command_unless_the_launcher_runs_it() {
     let fixture = TemporarySite::empty();
     let site_from_environment = |name: &str, launcher: bool| {

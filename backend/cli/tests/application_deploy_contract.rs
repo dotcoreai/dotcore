@@ -32,7 +32,7 @@ use tonic::Status;
 mod support;
 
 use support::{
-    command::{dotc_at, isolated_dotc},
+    command::{dotc_at, dotc_completing, isolated_dotc},
     fake_manager::{
         APPLICATION_TARGET_ID, FakeManager, FakeState, NODE_ID, Rpc, Scripted,
         application_execution_target, local_application_deployment,
@@ -40,6 +40,35 @@ use support::{
     pty::{Session, Step, run_in_pty},
     yaml_documents,
 };
+
+#[test]
+fn app_arguments_complete_with_the_catalog_and_deployment_ids_and_names() {
+    let mut state = app_site();
+    state.application_deployments = vec![local_application_deployment(
+        "chat-1",
+        "Chat",
+        ApplicationLifecycleState::Ready,
+        ApplicationDeploymentDesiredState::Present,
+    )];
+    let manager = FakeManager::start(state);
+    let address = manager.address().to_string();
+    let complete = |words: &[&str]| {
+        let output = dotc_completing(&address, words).output().expect("complete");
+        assert_eq!(text(&output.stderr), "", "{words:?}");
+        assert_eq!(output.status.code(), Some(0), "{words:?}");
+        text(&output.stdout)
+    };
+
+    assert_eq!(
+        complete(&["app", "deploy", "op"]),
+        "open-webui\tOpen WebUI\n"
+    );
+    assert_eq!(
+        complete(&["application", "catalog", "no"]),
+        "notebook\tNotebook\n"
+    );
+    assert_eq!(complete(&["app", "show", "ch"]), "chat-1\tChat\n");
+}
 
 #[test]
 fn catalog_lists_every_application_with_what_it_uses() {

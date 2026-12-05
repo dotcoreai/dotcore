@@ -7,6 +7,8 @@
 use std::{process::ExitCode, time::Duration};
 
 fn main() -> ExitCode {
+    // A shell asking for completions reads the answer on stdout, so this runs first.
+    dotc::complete_shell_request();
     dotc::initialize_tracing();
 
     let command = match dotc::Cli::parse_process() {
