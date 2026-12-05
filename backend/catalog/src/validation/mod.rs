@@ -170,6 +170,13 @@ pub(super) fn validate_catalog(
     );
     let engine_defaults = configuration_engine_defaults(&model_index, engine_catalog);
     validate_sizing_coverage(&model_index, engine_catalog, &sizing, diagnostics);
+    let pinned_release_problems = pinned_release_problems(
+        &model_index,
+        engine_catalog,
+        &hardware_class_index,
+        &sizing,
+        engine_validator,
+    );
     let duplicate_recommendations = report_duplicates(
         &recommendations,
         "model recommendations for hardware class",
@@ -231,11 +238,16 @@ pub(super) fn validate_catalog(
         upstream_model_templates: upstream_model_template_index,
         sizing,
         engine_defaults,
+        pinned_release_problems,
     }
 }
 
 /// Engine parameter defaults of each configuration, keyed by model and configuration id.
 pub(super) type ConfigurationEngineDefaults = BTreeMap<(String, String), ParameterValues>;
+
+/// Why a model can't run each pinned release of the engine lines its configurations name, in place
+/// of the releases they resolve to, keyed by model and release id; no problems when it can.
+pub(super) type PinnedReleaseProblems = BTreeMap<(String, String), Vec<String>>;
 
 pub(super) struct ValidatedCatalog {
     pub(super) models: BTreeMap<String, Model>,
@@ -247,6 +259,7 @@ pub(super) struct ValidatedCatalog {
     pub(super) upstream_model_templates: BTreeMap<String, UpstreamModelTemplate>,
     pub(super) sizing: BTreeMap<SizingKey, CompiledSizing>,
     pub(super) engine_defaults: ConfigurationEngineDefaults,
+    pub(super) pinned_release_problems: PinnedReleaseProblems,
 }
 
 #[derive(Debug)]
@@ -595,6 +608,43 @@ pub(crate) fn validate_release_override(
         &mut diagnostics,
     );
     diagnostics
+}
+
+/// Checks every model against each pinned release of the engine lines its configurations name, the
+/// way a development override is checked, so an operator can pick a pin of another configuration.
+/// The default and the candidate need no check: loading validates every configuration against them.
+fn pinned_release_problems(
+    models: &BTreeMap<String, Model>,
+    engines: EngineCatalog<'_>,
+    hardware_classes: &BTreeMap<String, HardwareClass>,
+    sizing: &BTreeMap<SizingKey, CompiledSizing>,
+    engine_validator: &dyn EngineDeclarationValidator,
+) -> PinnedReleaseProblems {
+    let mut problems = BTreeMap::new();
+    for model in models.values() {
+        let pinned = model
+            .configurations
+            .iter()
+            .filter_map(|configuration| engines.line(configuration))
+            .flat_map(|line| &line.pinned)
+            .collect::<BTreeSet<_>>();
+        for release_id in pinned {
+            let mut model_problems = validate_release_override(
+                model,
+                release_id,
+                engines,
+                hardware_classes,
+                sizing,
+                engine_validator,
+            )
+            .into_iter()
+            .map(|diagnostic| format!("{:#}", diagnostic.error))
+            .collect::<Vec<_>>();
+            model_problems.sort();
+            problems.insert((model.model_id.clone(), release_id.clone()), model_problems);
+        }
+    }
+    problems
 }
 
 /// Returns the engine parameter defaults a configuration takes from a release, narrowed to the

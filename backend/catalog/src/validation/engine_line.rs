@@ -3,7 +3,8 @@
 //!
 //! A configuration names a line and runs the line's default, or the pinned release it names. It is
 //! validated against every release it can resolve to without an override: the default, the
-//! candidate and its own pin. The releases of a line may differ in bounds, defaults and new
+//! candidate and its own pin; the line's other pins are checked before an operator may pick them.
+//! The releases of a line may differ in bounds, defaults and new
 //! parameters, but share their engine kind and each shared parameter's type, unit and memory pool.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -541,6 +542,7 @@ mod tests {
                 &CatalogModelId("fixture-model".to_owned()),
                 "balanced",
                 "weights",
+                &crate::EngineReleasePick::default(),
             )
             .expect("local declarations")
             .remove(0);
@@ -790,24 +792,26 @@ mod tests {
     }
 
     #[test]
-    fn a_profile_value_applies_only_where_its_release_declares_it() {
+    fn profile_values_and_engine_defaults_apply_only_on_the_release_that_declares_them() {
         let mut candidate = release("candidate-engine");
-        schema(&mut candidate).parameters.push(ParameterDefinition {
-            parameter_id: "batch-size".to_owned(),
-            display_name: "Batch size".to_owned(),
-            description: "Tokens processed per step.".to_owned(),
-            summary: "Summary.".to_owned(),
-            visibility: ParameterVisibility::Advanced as i32,
-            parameter_type: Some(ParameterType::UnsignedInteger(
-                UnsignedIntegerParameterSchema {
-                    minimum: 1,
-                    unit: "tokens".to_owned(),
-                    default_value: Some(512),
-                    ..Default::default()
-                },
-            )),
-            ..Default::default()
-        });
+        for (parameter_id, default_value) in [("batch-size", 512), ("micro-batch-size", 256)] {
+            schema(&mut candidate).parameters.push(ParameterDefinition {
+                parameter_id: parameter_id.to_owned(),
+                display_name: "Batch size".to_owned(),
+                description: "Tokens processed per step.".to_owned(),
+                summary: "Summary.".to_owned(),
+                visibility: ParameterVisibility::Advanced as i32,
+                parameter_type: Some(ParameterType::UnsignedInteger(
+                    UnsignedIntegerParameterSchema {
+                        minimum: 1,
+                        unit: "tokens".to_owned(),
+                        default_value: Some(default_value),
+                        ..Default::default()
+                    },
+                )),
+                ..Default::default()
+            });
+        }
         let mut profiled = model(None);
         profiled.profiles[0]
             .engine_parameter_defaults
@@ -818,22 +822,46 @@ mod tests {
                 parameter_id: "batch-size".to_owned(),
                 value: Some(parameter_value::Value::UnsignedInteger(1024)),
             });
-
         let catalog = build(
             &[with_candidate(line("fixture-line", "default-engine", &[]))],
             &[release("default-engine"), candidate],
             &[profiled],
         )
         .expect("a profile value only the candidate declares");
-        let (_, defaults) = catalog
-            .local_defaults_for(&CatalogModelId("fixture-model".to_owned()), "balanced")
-            .expect("profile defaults");
-        assert!(
+        let model_id = CatalogModelId("fixture-model".to_owned());
+        let batch_values = |picked: &crate::EngineReleasePick| {
+            let (_, defaults) = catalog
+                .local_defaults_for(&model_id, "balanced", picked)
+                .expect("profile defaults");
             defaults
                 .values
-                .iter()
-                .all(|value| value.parameter_id != "batch-size"),
-            "{defaults:?}"
+                .into_iter()
+                .filter(|value| value.parameter_id.contains("batch-size"))
+                .map(|value| (value.parameter_id, value.value))
+                .collect::<Vec<_>>()
+        };
+
+        // The default release declares neither batch parameter.
+        assert_eq!(batch_values(&crate::EngineReleasePick::default()), []);
+
+        // On the candidate picked in its place, the profile value and the candidate's own engine
+        // default apply.
+        let picked = catalog
+            .pick_engine_release(&model_id, "balanced", "candidate-engine")
+            .expect("the line's candidate");
+        assert!(picked.is_override());
+        assert_eq!(
+            batch_values(&picked),
+            [
+                (
+                    "batch-size".to_owned(),
+                    Some(parameter_value::Value::UnsignedInteger(1024))
+                ),
+                (
+                    "micro-batch-size".to_owned(),
+                    Some(parameter_value::Value::UnsignedInteger(256))
+                ),
+            ]
         );
     }
 
@@ -943,6 +971,7 @@ mod tests {
             r#"engineReleaseId: "{engine_release_id}"
 engineKind: "ENGINE_KIND_LLAMA_CPP"
 version: "{engine_release_id}"
+releasedOn: "2026-11-01"
 parameterSchema:
   contextBehavior:
     shared:

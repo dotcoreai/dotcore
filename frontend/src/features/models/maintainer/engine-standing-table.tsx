@@ -8,10 +8,10 @@ import {
   TableRow,
 } from "@/components/ui/table";
 
-import type { EngineReleaseRole, EngineStandingRow } from "./engine-standing";
+import type { EngineStandingRole, EngineStandingRow } from "./engine-standing";
 
 /**
- * The engines' standing on the catalog page: each live engine release with its role in its line
+ * The engines' standing on the Maintainer page: each live engine release with its role in its line
  * and how many catalog profiles run it, by how well the catalog sizes them.
  */
 export function EngineStandingTable({ rows }: { rows: readonly EngineStandingRow[] }) {
@@ -65,7 +65,7 @@ const numberHeadClassName = `${headClassName} text-right`;
 
 const numberCellClassName = "px-3 py-2 text-right text-[13px] tabular-nums";
 
-const roleLabels: Record<EngineReleaseRole, string> = {
+const roleLabels: Record<EngineStandingRole, string> = {
   candidate: "Candidate",
   default: "Default",
   pinned: "Pinned",

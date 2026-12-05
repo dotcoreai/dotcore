@@ -220,6 +220,25 @@ describe("profile compatibility", () => {
     );
   });
 
+  it("keeps the release each profile runs, and none for a profile the read resolves none for", () => {
+    const { engineReleaseIds } = indexProfileCompatibility(
+      create(ListModelProfileCompatibilityResponseSchema, {
+        profiles: [
+          { engineReleaseId: "llama-cpp-2026-11-13", modelId: "lab", profileId: "pinned" },
+          { engineReleaseId: "llama-cpp-2026-11-26", modelId: "lab", profileId: "llama" },
+          { modelId: "lab", profileId: "unresolved" },
+        ],
+      }),
+    );
+
+    expect(engineReleaseIds).toEqual(
+      new Map([
+        [profileEstimateKey("lab", "pinned"), "llama-cpp-2026-11-13"],
+        [profileEstimateKey("lab", "llama"), "llama-cpp-2026-11-26"],
+      ]),
+    );
+  });
+
   it("keeps each profile's per-class estimates, with or without a reporting target", () => {
     const { estimates } = indexProfileCompatibility(
       create(ListModelProfileCompatibilityResponseSchema, {

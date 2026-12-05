@@ -189,6 +189,7 @@ export function useCatalogView({
       snapshot
         ? projectModelRows({
             deployments: snapshot.runningModels,
+            engineReleaseIds: siteCompatibility.compatibility?.engineReleaseIds,
             engines: engines ?? EMPTY_ENGINE_CATALOG,
             hardwareClasses: hardwareClasses ?? [],
             estimates: profileEstimates.estimates,
@@ -196,7 +197,14 @@ export function useCatalogView({
             sizing: sizingView,
           })
         : [],
-    [engines, hardwareClasses, profileEstimates.estimates, sizingView, snapshot],
+    [
+      engines,
+      hardwareClasses,
+      profileEstimates.estimates,
+      siteCompatibility.compatibility?.engineReleaseIds,
+      sizingView,
+      snapshot,
+    ],
   );
   const catalogTable = useMemo(
     () =>

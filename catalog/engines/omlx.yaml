@@ -6,6 +6,7 @@
 engineReleaseId: "omlx-0-8-4"
 engineKind: "ENGINE_KIND_OMLX"
 version: "0.8.4"
+releasedOn: "2026-11-26"
 parameterSchema:
   # How oMLX uses the total context, at 0.8.4. It takes no total: the launcher passes a context per
   # request, which oMLX enforces on each request, and a cap on requests generated at once, and each

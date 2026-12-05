@@ -1961,7 +1961,11 @@ async fn facade_launches_a_strata_workload_with_a_generated_api_key() {
         .with_test_model_artifact_digests_omitted("fixture-strata-model");
     let model_id = CatalogModelId("fixture-strata-model".to_owned());
     let (binding, parameters) = catalog
-        .local_defaults_for(&model_id, "strata-q4")
+        .local_defaults_for(
+            &model_id,
+            "strata-q4",
+            &dotcore_catalog::EngineReleasePick::default(),
+        )
         .expect("profile defaults");
     let configuration = LocalModelDeploymentConfiguration {
         model_artifact_binding_id: binding,
@@ -2156,6 +2160,7 @@ fn selected_configuration(catalog: &Catalog) -> LocalModelDeploymentConfiguratio
         .local_defaults_for(
             &CatalogModelId(FIXTURE_MODEL_ID.to_owned()),
             FIXTURE_PROFILE_ID,
+            &dotcore_catalog::EngineReleasePick::default(),
         )
         .expect("profile defaults");
     LocalModelDeploymentConfiguration {
@@ -2165,6 +2170,7 @@ fn selected_configuration(catalog: &Catalog) -> LocalModelDeploymentConfiguratio
         option_overrides: Vec::new(),
         // The fixture target reports no memory, so there is no pool for full GPU to claim.
         memory_mode: Some(crate::model::memory_mode::MemoryMode::ByContext.to_proto()),
+        engine_release_id: String::new(),
     }
 }
 

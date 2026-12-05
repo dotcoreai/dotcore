@@ -149,7 +149,7 @@ impl ModelDeclarationRepository {
             return Ok(EstimateLocalModelResourcesResponse {
                 hardware_class_estimates: resolved
                     .into_iter()
-                    .map(|resolved| resolved.into_hardware_class_estimate(estimates_apply))
+                    .map(|resolved| class_estimate(&self.catalog, resolved, estimates_apply))
                     .collect(),
                 placement_preview: None,
                 memory_parameter_fits: Vec::new(),
@@ -805,7 +805,7 @@ pub(crate) fn estimate_on_execution_target(
     };
     let answers = crate::model::sizing_scenario::context_answers(&resolved, &largest);
     Ok(EstimateLocalModelResourcesResponse {
-        hardware_class_estimates: vec![resolved.into_hardware_class_estimate(estimates_apply)],
+        hardware_class_estimates: vec![class_estimate(catalog, resolved, estimates_apply)],
         placement_preview: Some(placement_preview),
         memory_parameter_fits,
         total_context_bound: answers.total_context_bound,
@@ -814,6 +814,34 @@ pub(crate) fn estimate_on_execution_target(
         overcommit: answers.overcommit,
         memory_modes: Some(memory_modes),
     })
+}
+
+/// The class estimate of `resolved`, with the engine releases its configuration can run on the
+/// class and the one it resolves to.
+fn class_estimate(
+    catalog: &Catalog,
+    resolved: crate::model::resolution::ResolvedLocalModelValues,
+    estimates_apply: bool,
+) -> dotcore_proto::dotcore::model::v1::HardwareClassResourceEstimate {
+    let selection = &resolved.selection;
+    let engine_release_choices = catalog.engine_release_choices(
+        &selection.model.model_id,
+        &selection.configuration.configuration_id,
+        &selection.hardware_support.hardware_class.hardware_class_id,
+        &selection.binding.binding_id,
+    );
+    let resolved_engine_release_id = catalog
+        .configuration_engine_release_id(
+            &selection.model.model_id,
+            &selection.configuration.configuration_id,
+        )
+        .unwrap_or_default()
+        .to_owned();
+    dotcore_proto::dotcore::model::v1::HardwareClassResourceEstimate {
+        engine_release_choices,
+        resolved_engine_release_id,
+        ..resolved.into_hardware_class_estimate(estimates_apply)
+    }
 }
 
 /// Returns the execution target named by an exact placement when its SiteNode owns it.
@@ -954,6 +982,7 @@ pub(crate) fn launch_resolution_error(
         error @ (crate::model::resolution::ModelLaunchResolutionError::ProfileDefaultsUnavailable {
             ..
         }
+        | crate::model::resolution::ModelLaunchResolutionError::EngineReleaseNotRunnable(_)
         | crate::model::resolution::ModelLaunchResolutionError::InvalidParameterValues(_)
         | crate::model::resolution::ModelLaunchResolutionError::InvalidOptionValues(_)
         | crate::model::resolution::ModelLaunchResolutionError::ConflictingCustomArgument(_)
@@ -2252,10 +2281,13 @@ mod tests {
                             derived_engine_parameter_values: Some(default_context_values()),
                             launch_rejection: None,
                             sizing_status: crate::test_support::not_sized(),
+                            engine_release_choices: Vec::new(),
+                            resolved_engine_release_id: String::new(),
                         }
                     ],
                     unsupported_reason: 0,
                     unsupported_hardware_class_ids: Vec::new(),
+                    engine_release_id: "fixture-engine".to_owned(),
                 }],
             }
         );
@@ -2286,6 +2318,7 @@ mod tests {
             ],
             option_overrides: Vec::new(),
             memory_mode: None,
+            engine_release_id: String::new(),
         };
 
         let declaration = repository
@@ -3887,6 +3920,344 @@ mod tests {
     }
 
     #[test]
+    fn a_configuration_runs_a_release_its_profile_can_run_and_refuses_any_other() {
+        let target = release_fixture_target();
+
+        // Each live release of its line a profile can run resolves on it, another configuration's
+        // pin included; naming the one it resolves to anyway is no pick.
+        for (profile_id, named, expected) in [
+            ("fixture-profile", "", ("fixture-engine", "1")),
+            (
+                "fixture-profile",
+                "fixture-engine-pinned",
+                ("fixture-engine-pinned", "0"),
+            ),
+            ("fixture-profile", "fixture-engine", ("fixture-engine", "1")),
+            (
+                "fixture-profile",
+                "fixture-engine-candidate",
+                ("fixture-engine-candidate", "2"),
+            ),
+            ("fixture-pinned-profile", "", ("fixture-engine-pinned", "0")),
+            (
+                "fixture-pinned-profile",
+                "fixture-engine-pinned",
+                ("fixture-engine-pinned", "0"),
+            ),
+            (
+                "fixture-pinned-profile",
+                "fixture-engine",
+                ("fixture-engine", "1"),
+            ),
+            (
+                "fixture-pinned-profile",
+                "fixture-engine-candidate",
+                ("fixture-engine-candidate", "2"),
+            ),
+        ] {
+            let artifact = target
+                .preview(profile_id, &release_configuration(named))
+                .engine_artifact
+                .expect("resolved engine artifact");
+            assert_eq!(
+                (
+                    artifact.engine_release_id.as_str(),
+                    artifact.engine_version.as_str(),
+                ),
+                expected,
+                "{profile_id} naming {named:?}"
+            );
+        }
+
+        // Another line's release, a retired release and one the catalog doesn't hold are refused
+        // with the reason, naming the releases the profile runs.
+        for (named, reason) in [
+            (
+                "other-engine",
+                "it belongs to engine line \"other-engine\", not \"fixture-engine\"",
+            ),
+            (
+                "fixture-engine-0",
+                "it is retired from engine line \"fixture-engine\"",
+            ),
+            ("missing-engine", "it is not in the catalog"),
+        ] {
+            let error = target
+                .repository
+                .estimate_local_model_resources(
+                    "fixture-model",
+                    "fixture-profile",
+                    &release_configuration(named),
+                    None,
+                )
+                .expect_err(named);
+            let ModelDeclarationRepositoryError::ConfigurationRejected(rejection) = &error else {
+                panic!("{named}: {error:?}");
+            };
+            assert!(
+                matches!(
+                    **rejection,
+                    crate::model::resolution::ModelLaunchResolutionError::EngineReleaseNotRunnable(
+                        _
+                    )
+                ),
+                "{named}: {rejection:?}"
+            );
+            assert_eq!(
+                rejection.to_string(),
+                format!(
+                    "engine release {named:?} is not one profile \"fixture-profile\" of model \"fixture-model\" can run: {reason}; it runs \"fixture-engine\", \"fixture-engine-candidate\", \"fixture-engine-pinned\""
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn estimates_list_the_releases_a_configuration_can_run_per_class() {
+        use dotcore_proto::dotcore::model::v1::{EngineReleaseChoice, SizingLevel};
+
+        use crate::test_support::{not_sized, sizing_status};
+
+        let target = release_fixture_target();
+        let choice = |id: &str, version: &str, status| EngineReleaseChoice {
+            engine_release_id: id.to_owned(),
+            engine_version: version.to_owned(),
+            released_on: if id == "fixture-engine-candidate" {
+                "2026-11-20"
+            } else {
+                "2026-11-01"
+            }
+            .to_owned(),
+            sizing_status: status,
+        };
+        let sized = || sizing_status(SizingLevel::Fitted, "fixture-engine", false);
+        let carried_over = || sizing_status(SizingLevel::Fitted, "fixture-engine", true);
+        let releases = |profile_id: &str| {
+            target
+                .repository
+                .estimate_local_model_resources(
+                    "fixture-model",
+                    profile_id,
+                    &release_configuration(""),
+                    None,
+                )
+                .expect("estimate per class")
+                .hardware_class_estimates
+                .into_iter()
+                .map(|class| {
+                    (
+                        class.hardware_class_id,
+                        class.resolved_engine_release_id,
+                        class.engine_release_choices,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+
+        // Newest first: the candidate, then the default and the pin, which share a date, by ID.
+        // The sizing established on the default is carried over to the other releases on the
+        // sized class, another configuration's pin included; the other class isn't sized on any.
+        assert_eq!(
+            releases("fixture-profile"),
+            [
+                (
+                    "fixture-dedicated".to_owned(),
+                    "fixture-engine".to_owned(),
+                    vec![
+                        choice("fixture-engine-candidate", "2", carried_over()),
+                        choice("fixture-engine", "1", sized()),
+                        choice("fixture-engine-pinned", "0", carried_over()),
+                    ]
+                ),
+                (
+                    "fixture-unified".to_owned(),
+                    "fixture-engine".to_owned(),
+                    vec![
+                        choice("fixture-engine-candidate", "2", not_sized()),
+                        choice("fixture-engine", "1", not_sized()),
+                        choice("fixture-engine-pinned", "0", not_sized()),
+                    ]
+                ),
+            ]
+        );
+
+        // A pinned configuration runs its pin, listed last by its date, and can also run the
+        // default and the candidate.
+        assert_eq!(
+            releases("fixture-pinned-profile"),
+            [
+                (
+                    "fixture-dedicated".to_owned(),
+                    "fixture-engine-pinned".to_owned(),
+                    vec![
+                        choice("fixture-engine-candidate", "2", carried_over()),
+                        choice("fixture-engine", "1", sized()),
+                        choice("fixture-engine-pinned", "0", carried_over()),
+                    ]
+                ),
+                (
+                    "fixture-unified".to_owned(),
+                    "fixture-engine-pinned".to_owned(),
+                    vec![
+                        choice("fixture-engine-candidate", "2", not_sized()),
+                        choice("fixture-engine", "1", not_sized()),
+                        choice("fixture-engine-pinned", "0", not_sized()),
+                    ]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_release_pick_onto_carried_over_sizing_defaults_to_full_gpu() {
+        use dotcore_proto::dotcore::model::v1::{
+            ByContextMemoryMode, ByContextMemoryModeOffer, DeploymentMemoryMode, FullGpuMemoryMode,
+            FullGpuMemoryModeOffer, MemoryModeUnavailableReason, MemoryModes,
+            deployment_memory_mode::Mode,
+        };
+
+        const GIB: u64 = 1024 * 1024 * 1024;
+        let target = release_fixture_target();
+        let modes = |default_mode| {
+            Some(MemoryModes {
+                default_mode: Some(DeploymentMemoryMode {
+                    mode: Some(default_mode),
+                }),
+                by_context: Some(ByContextMemoryModeOffer {}),
+                by_context_unavailable_reason: MemoryModeUnavailableReason::Unspecified as i32,
+                full_gpu: Some(FullGpuMemoryModeOffer {
+                    whole_pool_claim_bytes: 32 * GIB - 32 * GIB / 100,
+                    engine_decided_parameter_ids: vec!["total-context".to_owned()],
+                }),
+                full_gpu_unavailable_reason: MemoryModeUnavailableReason::Unspecified as i32,
+            })
+        };
+        let by_context = || Mode::ByContext(ByContextMemoryMode {});
+        let full_gpu = || Mode::FullGpu(FullGpuMemoryMode {});
+        let memory_modes = |profile_id: &str, configuration| {
+            target
+                .estimate_profile(profile_id, &configuration)
+                .memory_modes
+        };
+
+        // Without a pick, sized and carried-over sizing both default to by context; a pick onto
+        // a release the sizing was established on too.
+        for (profile_id, named) in [
+            ("fixture-profile", ""),
+            ("fixture-pinned-profile", ""),
+            ("fixture-pinned-profile", "fixture-engine"),
+        ] {
+            assert_eq!(
+                memory_modes(profile_id, release_configuration(named)),
+                modes(by_context()),
+                "{profile_id} naming {named:?}"
+            );
+        }
+
+        // A pick onto a release the sizing is only carried over to defaults to full GPU, and
+        // still offers by context, another configuration's pin included.
+        for (profile_id, named) in [
+            ("fixture-profile", "fixture-engine-candidate"),
+            ("fixture-profile", "fixture-engine-pinned"),
+            ("fixture-pinned-profile", "fixture-engine-candidate"),
+        ] {
+            assert_eq!(
+                memory_modes(profile_id, release_configuration(named)),
+                modes(full_gpu()),
+                "{profile_id} naming {named:?}"
+            );
+        }
+
+        // A supplied total context still asks for by context under the pick.
+        let mut with_total = release_configuration("fixture-engine-candidate");
+        with_total.engine_parameter_values = Some(unsigned_values(&[("total-context", 32_768)]));
+        assert_eq!(
+            memory_modes("fixture-profile", with_total),
+            modes(by_context())
+        );
+
+        // Naming the release the profile resolves to keeps the estimate as it is without a pick.
+        for (profile_id, resolved) in [
+            ("fixture-profile", "fixture-engine"),
+            ("fixture-pinned-profile", "fixture-engine-pinned"),
+        ] {
+            assert_eq!(
+                target.estimate_profile(profile_id, &release_configuration(resolved)),
+                target.estimate_profile(profile_id, &release_configuration("")),
+                "{profile_id}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_release_pick_bounds_the_context_fits_by_the_picked_release() {
+        use dotcore_proto::dotcore::model::v1::{
+            ByContextMemoryMode, ContextBound, ContextBoundReason, DeploymentMemoryMode,
+            deployment_memory_mode::Mode,
+        };
+
+        let target = release_fixture_target();
+        let total_context_bound = |named: &str, context_per_request: u64| {
+            let mut configuration = release_configuration(named);
+            configuration.engine_parameter_values = Some(unsigned_values(&[
+                ("context-per-request", context_per_request),
+                ("parallel-requests", 64),
+                ("prompt-cache-memory-mib", 0),
+            ]));
+            configuration.memory_mode = Some(DeploymentMemoryMode {
+                mode: Some(Mode::ByContext(ByContextMemoryMode {})),
+            });
+            target
+                .estimate_profile("fixture-profile", &configuration)
+                .total_context_bound
+        };
+        let bound = |tokens, reason: ContextBoundReason| {
+            Some(ContextBound {
+                tokens,
+                reason: reason as i32,
+            })
+        };
+
+        // The default's own maximum bounds its total below what memory fits.
+        assert_eq!(
+            total_context_bound("", 65_536),
+            bound(4_194_304, ContextBoundReason::EngineMaximum)
+        );
+
+        // The picked candidate holds more, so memory bounds its total: 4 KiB per token in what
+        // the 32 GiB GPU has free less the headroom.
+        assert_eq!(
+            total_context_bound("fixture-engine-candidate", 262_144),
+            bound(8_304_640, ContextBoundReason::LargestFit)
+        );
+    }
+
+    #[test]
+    fn profile_sizing_answers_each_profile_resolved_release() {
+        let target = release_fixture_target();
+
+        let releases = target
+            .repository
+            .profile_compatibility(Some("fixture-model"), None, None, None, &Default::default())
+            .expect("compatibility")
+            .profiles
+            .into_iter()
+            .map(|profile| (profile.profile_id, profile.engine_release_id))
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            releases,
+            [
+                ("fixture-profile".to_owned(), "fixture-engine".to_owned()),
+                (
+                    "fixture-pinned-profile".to_owned(),
+                    "fixture-engine-pinned".to_owned()
+                ),
+            ]
+        );
+    }
+
+    #[test]
     fn profile_sizing_without_a_scenario_matches_the_profile_default_estimate() {
         let directory = test_directory();
         let fixture_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/simulated-site");
@@ -3944,7 +4315,16 @@ mod tests {
             [(
                 "fixture-profile".to_owned(),
                 Some(resolved_values(profile_default_values())),
-                estimate.hardware_class_estimates
+                estimate
+                    .hardware_class_estimates
+                    .into_iter()
+                    // Only the resource estimate lists the releases the configuration can run.
+                    .map(|class| HardwareClassResourceEstimate {
+                        engine_release_choices: Vec::new(),
+                        resolved_engine_release_id: String::new(),
+                        ..class
+                    })
+                    .collect::<Vec<_>>()
             )]
         );
     }
@@ -4418,10 +4798,19 @@ mod tests {
             &self,
             configuration: &LocalModelDeploymentConfiguration,
         ) -> EstimateLocalModelResourcesResponse {
+            self.estimate_profile("fixture-profile", configuration)
+        }
+
+        /// The resource estimate of `configuration` of one fixture model profile on the target.
+        fn estimate_profile(
+            &self,
+            profile_id: &str,
+            configuration: &LocalModelDeploymentConfiguration,
+        ) -> EstimateLocalModelResourcesResponse {
             self.repository
                 .estimate_local_model_resources(
                     "fixture-model",
-                    "fixture-profile",
+                    profile_id,
                     configuration,
                     Some(super::EstimateTarget {
                         placement: &self.placement,
@@ -4430,6 +4819,23 @@ mod tests {
                     }),
                 )
                 .expect("estimate on the target")
+        }
+
+        /// The resolution preview of `configuration` of one fixture model profile on the target.
+        fn preview(
+            &self,
+            profile_id: &str,
+            configuration: &LocalModelDeploymentConfiguration,
+        ) -> dotcore_proto::dotcore::model::v1::ResolvedLocalModelDeploymentSnapshot {
+            self.repository
+                .preview_local_model(
+                    "fixture-model",
+                    profile_id,
+                    &self.placement,
+                    configuration,
+                    &Default::default(),
+                )
+                .expect("preview on the target")
         }
 
         /// The compatibility read of the fixture profile's defaults on the target.
@@ -4503,6 +4909,17 @@ mod tests {
         sizing_and_support: &str,
         free: bool,
     ) -> SizedFixtureTarget {
+        fixture_target_with_catalog(memory_architecture, sizing_and_support, free, |_| {})
+    }
+
+    /// The target of [`fixture_target_with_free`], whose catalog `edit_catalog` changes in its
+    /// root before it loads.
+    fn fixture_target_with_catalog(
+        memory_architecture: dotcore_domain::MemoryArchitecture,
+        sizing_and_support: &str,
+        free: bool,
+        edit_catalog: impl FnOnce(&Path),
+    ) -> SizedFixtureTarget {
         const GIB: u64 = 1024 * 1024 * 1024;
         let directory = test_directory();
         let fixture_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/simulated-site");
@@ -4554,6 +4971,7 @@ mod tests {
         if sizing_and_support.contains("derivedParameters") {
             size_fixture_engine_cache_itself(&catalog_root);
         }
+        edit_catalog(&catalog_root);
         let catalog = Catalog::load_with_policy(
             &catalog_root,
             OciArtifactPolicy::Development,
@@ -4604,6 +5022,138 @@ mod tests {
             inventory,
             placement,
         }
+    }
+
+    /// A configuration of a fixture profile's defaults that names `engine_release_id`, none when
+    /// empty.
+    fn release_configuration(engine_release_id: &str) -> LocalModelDeploymentConfiguration {
+        LocalModelDeploymentConfiguration {
+            engine_release_id: engine_release_id.to_owned(),
+            ..Default::default()
+        }
+    }
+
+    /// Sizing of [`release_fixture_target`]: 4 KiB per token, established on the line's default
+    /// on the dedicated class, and none on the unified class.
+    const RELEASE_SIZING: &str = r#"    sizing:
+      parameters: { base: 100, rate: 4096, host: 50 }
+      estimates:
+        acceleratorMemory:
+          unit: "bytes"
+          equation: "${base} + ${rate} * ${total-context} + ${prompt-cache-memory-mib} * MiB"
+        hostMemory: { unit: "bytes", equation: "${host}" }
+    hardwareSupport:
+      - hardwareClassId: "fixture-dedicated"
+        evidence: { level: FITTED, engineReleaseId: "fixture-engine" }
+        bindingSizing: [{ bindingId: "fixture-artifact" }]
+      - hardwareClassId: "fixture-unified"
+"#;
+
+    /// An idle dedicated target of the fixture model whose engine line holds a default (version
+    /// 1, its total context capped below what the target fits), a candidate (version 2) and a release (version 0) that a second profile's
+    /// configuration pins, and keeps a retired name. Another line holds a release no
+    /// configuration of the model runs. The model is sized by [`RELEASE_SIZING`].
+    fn release_fixture_target() -> SizedFixtureTarget {
+        fixture_target_with_catalog(
+            dotcore_domain::MemoryArchitecture::Dedicated,
+            RELEASE_SIZING,
+            true,
+            |root| {
+                let release =
+                    fs::read_to_string(root.join("engines/fixture.yaml")).expect("engine fixture");
+                // The candidate is newer than the default; the pin shares the default's date.
+                for (id, version, released_on, digest) in [
+                    ("fixture-engine-candidate", "2", "2026-11-20", "a"),
+                    ("fixture-engine-pinned", "0", "2026-11-01", "b"),
+                    ("other-engine", "1", "2026-11-01", "c"),
+                ] {
+                    let declaration = release
+                        .replace(
+                            "engineReleaseId: \"fixture-engine\"",
+                            &format!("engineReleaseId: \"{id}\""),
+                        )
+                        .replace("version: \"1\"", &format!("version: \"{version}\""))
+                        .replace(
+                            "releasedOn: \"2026-11-01\"",
+                            &format!("releasedOn: \"{released_on}\""),
+                        )
+                        .replace(
+                            "artifactId: \"fixture-linux\"",
+                            &format!("artifactId: \"{id}-linux\""),
+                        )
+                        .replace(
+                            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                            &digest.repeat(64),
+                        );
+                    assert_ne!(declaration, release, "engine release fixture");
+                    fs::write(root.join(format!("engines/{id}.yaml")), declaration)
+                        .expect("engine release fixture");
+                }
+                // The default holds a smaller total context than the target fits.
+                let total_context = "unsignedInteger: { minimum: \"512\", maximum: \"16777216\", unit: \"tokens\" }";
+                assert!(release.contains(total_context), "default release fixture");
+                fs::write(
+                    root.join("engines/fixture.yaml"),
+                    release.replace(
+                        total_context,
+                        "unsignedInteger: { minimum: \"512\", maximum: \"4194304\", unit: \"tokens\" }",
+                    ),
+                )
+                .expect("default engine release fixture");
+                fs::write(
+                    root.join("engine-lines/fixture-engine.yaml"),
+                    "engineLineId: \"fixture-engine\"\ndefault: \"fixture-engine\"\ncandidate: \"fixture-engine-candidate\"\npinned: [\"fixture-engine-pinned\"]\nretired: [\"fixture-engine-0\"]\n",
+                )
+                .expect("engine line fixture");
+                fs::write(
+                    root.join("engine-lines/other-engine.yaml"),
+                    "engineLineId: \"other-engine\"\ndefault: \"other-engine\"\n",
+                )
+                .expect("other engine line fixture");
+
+                let path = root.join("models/fixture-model.yaml");
+                let model = fs::read_to_string(&path).expect("model fixture");
+                let configuration = model
+                    .find("  - configurationId: \"fixture-configuration\"")
+                    .expect("fixture configuration");
+                let profiles = model.find("profiles:\n").expect("fixture profiles");
+                let profile = model
+                    .find("  - profileId: \"fixture-profile\"")
+                    .expect("fixture profile");
+                let pinned_configuration = model[configuration..profiles]
+                    .replace(
+                        "configurationId: \"fixture-configuration\"",
+                        "configurationId: \"fixture-pinned-configuration\"",
+                    )
+                    .replace(
+                        "    engineLineId: \"fixture-engine\"\n",
+                        "    engineLineId: \"fixture-engine\"\n    pinnedEngineReleaseId: \"fixture-engine-pinned\"\n",
+                    );
+                let pinned_profile = model[profile..]
+                    .replace(
+                        "profileId: \"fixture-profile\"",
+                        "profileId: \"fixture-pinned-profile\"",
+                    )
+                    .replace(
+                        "configurationIds: [\"fixture-configuration\"]",
+                        "configurationIds: [\"fixture-pinned-configuration\"]",
+                    );
+                assert!(
+                    pinned_configuration.contains("pinnedEngineReleaseId")
+                        && pinned_profile.contains("fixture-pinned-configuration"),
+                    "pinned configuration fixture"
+                );
+                fs::write(
+                    &path,
+                    format!(
+                        "{}{pinned_configuration}{}{pinned_profile}",
+                        &model[..profiles],
+                        &model[profiles..]
+                    ),
+                )
+                .expect("pinned model fixture");
+            },
+        )
     }
 
     /// Copies the simulated-site fixture, whose NVIDIA target runs Strata, into `directory`.

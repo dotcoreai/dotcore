@@ -501,6 +501,7 @@ pub(crate) const CATALOG_ENGINE: &str = r#"
 engineReleaseId: "fixture-basalt"
 engineKind: "ENGINE_KIND_BASALT"
 version: "1"
+releasedOn: "2026-11-01"
 parameterSchema:
   contextBehavior:
     shared:

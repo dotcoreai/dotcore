@@ -18,6 +18,10 @@ import {
 } from "@/features/models/deployment-exposure";
 import { defaultMemoryBasis } from "@/features/models/profiles/profile-compatibility";
 import { defaultCatalogChips } from "@/features/models/profiles/profile-table-seed";
+import {
+  type EngineReleaseChoice,
+  engineReleaseChoiceLabel,
+} from "@/features/models/runtime/engine-release-choices";
 import { deploymentMemoryMode } from "@/features/models/runtime/memory-mode";
 import { ParameterVisibility } from "@/gen/dotcore/catalog/v1/parameter_pb";
 import type { ExactPlacement } from "@/gen/dotcore/deployment/v1/placement_pb";
@@ -46,6 +50,7 @@ import { useModelDeployMemoryMode } from "./use-model-deploy-memory-mode";
 import { useModelDeployMemoryPreview } from "./use-model-deploy-memory-preview";
 import { useModelDeployOptions } from "./use-model-deploy-options";
 import { useModelDeployParameters } from "./use-model-deploy-parameters";
+import { estimateFor } from "./use-resource-estimate";
 
 /**
  * The deploy dialog's form: the launch the operator builds across the steps, its validation and
@@ -109,7 +114,7 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
     setReplacedPlacement(undefined);
     setFieldError("placement", undefined);
   }
-  const memoryMode = useModelDeployMemoryMode(profileId, placement);
+  const memoryMode = useModelDeployMemoryMode(profileId, placement, machine.engineReleasePick);
   const parameters = useModelDeployParameters({
     context,
     contextStart: machine.start,
@@ -146,6 +151,7 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
     compatibilityRead: machine.tableRead.compatibility,
     customArgumentTokens,
     deployments,
+    engineReleaseId: machine.engineReleasePick,
     launchValuesPending: machine.launchValuesPending,
     memoryMode: memoryMode.mode,
     model,
@@ -162,6 +168,8 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
     values,
   });
   const memoryModeOffers = memoryMode.follow(memory.estimate);
+  const engineReleases = estimateFor(memory.estimate, profileId, placement)?.engineReleases;
+  machine.followEngineReleases(engineReleases);
   const contextStep = useModelDeployContext({
     context,
     contextParameters: parameters.contextParameters,
@@ -213,6 +221,7 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
           configuration: {
             customArgumentTokens,
             engineParameterValues: values,
+            engineReleaseId: machine.engineReleasePick,
             memoryMode: memoryMode.mode && deploymentMemoryMode(memoryMode.mode),
             // Left unset, so resolution takes the profile's weights.
             modelArtifactBindingId: "",
@@ -302,6 +311,7 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
     // Advanced inputs never reach a basic launch, so leaving advanced mode returns them to the
     // profile's values.
     onAdvancedOff: () => {
+      machine.pickEngineRelease(undefined);
       parameters.resetAdvanced();
       modelOptions.resetAdvanced();
       customArguments.reset();
@@ -394,6 +404,17 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
     checkingMachine,
     customArguments,
     dirtyFields,
+    /**
+     * The engine releases the launch can run, as the estimate answers them, the one it runs, and
+     * whether the operator picked it over the server's.
+     */
+    engineRelease: {
+      choices: engineReleases?.choices ?? [],
+      choose: machine.pickEngineRelease,
+      /** The picked release as the review names it; undefined while the launch runs the server's. */
+      pickedLabel: pickedReleaseLabel(machine.engineReleasePick, engineReleases?.choices ?? []),
+      value: machine.engineReleasePick ?? engineReleases?.resolvedId,
+    },
     executionTargetRef,
     exposureValues,
     fieldErrors,
@@ -433,6 +454,17 @@ export function useModelDeployForm(options: ModelDeployFormOptions) {
     validateRoute,
     wizard,
   };
+}
+
+// The picked release as its choice reads, or its ID while the choices are unknown.
+function pickedReleaseLabel(
+  picked: string | undefined,
+  choices: readonly EngineReleaseChoice[],
+): string | undefined {
+  if (picked === undefined) return undefined;
+
+  const choice = choices.find(({ engineReleaseId }) => engineReleaseId === picked);
+  return choice ? engineReleaseChoiceLabel(choice) : picked;
 }
 
 // Deploy found a setting the launch needs without a usable value, with no field showing why.

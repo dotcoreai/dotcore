@@ -17,6 +17,7 @@ import {
   other,
 } from "@/features/memory/node-memory-test-support";
 import { ModelsPollingProvider } from "@/features/models/polling/models-polling-provider";
+import { withResolvedReleases } from "@/features/models/profiles/resolved-release-test-support";
 import {
   runtimeSchemaModel,
   runtimeSchemaReleases,
@@ -1521,13 +1522,18 @@ async function renderPage(site: Site) {
           return Promise.reject(new Error("unavailable"));
         }
         return Promise.resolve(
-          compatibility(
-            request.modelId ?? "",
-            site,
-            request.scenario &&
-              Number(
-                request.scenario.totalContextTokens ?? request.scenario.contextTokensPerRequest,
-              ),
+          withResolvedReleases(
+            compatibility(
+              request.modelId ?? "",
+              site,
+              request.scenario &&
+                Number(
+                  request.scenario.totalContextTokens ?? request.scenario.contextTokensPerRequest,
+                ),
+            ),
+            [qwen, runtimeSchemaModel].filter(
+              ({ modelId }) => !request.modelId || modelId === request.modelId,
+            ),
           ),
         );
       }),

@@ -1476,6 +1476,166 @@ async fn paused_model_restart_retains_exact_records_and_recovers_after_catalog_r
     restarted.stop().await;
 }
 
+/// A deployment on a release the operator picked keeps the release and its version across pause, resume and restarts, after the catalog promotes the release and then removes it;
+/// a release the profile can't run is refused before anything is created.
+#[tokio::test]
+async fn a_release_pick_survives_promotion_and_removal_across_restarts() {
+    let root = support::temporary_fast_fixture();
+    let catalog = root.join("catalog");
+    let default_release = fs::read_to_string(catalog.join("engines/fixture.yaml"))
+        .expect("default engine release fixture");
+    let set_line = |line: &str| {
+        fs::write(
+            catalog.join("engine-lines/fixture-engine.yaml"),
+            format!("engineLineId: \"fixture-engine\"\n{line}"),
+        )
+        .expect("engine line fixture");
+    };
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fixtures/development-catalog/engines/fixture-candidate.yaml"),
+        catalog.join("engines/fixture-candidate.yaml"),
+    )
+    .expect("candidate engine release fixture");
+    set_line("default: \"fixture-engine\"\ncandidate: \"fixture-engine-candidate\"\n");
+    let configuration = support::configuration(&root);
+    let backend = support::RunningBackend::start(configuration.clone()).await;
+    let mut client = backend.model_client();
+    let request = |engine_release_id: &str| CreateModelDeploymentRequest {
+        source: Some(create_model_deployment_request::Source::Local(
+            CreateLocalModelDeploymentRequest {
+                model_id: "fixture-model".to_owned(),
+                profile_id: "fixture-profile".to_owned(),
+                placement: Some(support::exact_placement("fixture-node", "fixture-target")),
+                configuration: Some(
+                    dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration {
+                        engine_release_id: engine_release_id.to_owned(),
+                        ..support::local_model_configuration("fixture-artifact", 32_768)
+                    },
+                ),
+            },
+        )),
+        exposure: Some(support::hidden_model_exposure()),
+        model_deployment_name: None,
+    };
+
+    let refused = client
+        .create_model_deployment(request("missing-engine"))
+        .await
+        .expect_err("a release the profile can't run");
+    assert_eq!(
+        (refused.code(), refused.message()),
+        (
+            tonic::Code::InvalidArgument,
+            "engine release \"missing-engine\" is not one profile \"fixture-profile\" of model \"fixture-model\" can run: it is not in the catalog; it runs \"fixture-engine\", \"fixture-engine-candidate\""
+        )
+    );
+
+    let loaded = client
+        .create_model_deployment(request("fixture-engine-candidate"))
+        .await
+        .expect("load model on the candidate")
+        .into_inner()
+        .deployment
+        .expect("loaded model deployment");
+    let engine = |deployment: &ModelDeployment| {
+        let Some(ModelDeploymentSnapshotSource::Local(local)) = deployment
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.source.as_ref())
+        else {
+            panic!("local snapshot: {deployment:?}");
+        };
+        let artifact = local.engine_artifact.as_ref().expect("engine artifact");
+        (
+            artifact.engine_release_id.clone(),
+            artifact.engine_version.clone(),
+        )
+    };
+    assert_eq!(
+        engine(&loaded),
+        ("fixture-engine-candidate".to_owned(), "2".to_owned())
+    );
+    wait_for_lifecycle_client(
+        &mut client,
+        &loaded.model_deployment_id,
+        ModelDeploymentStatus::Ready,
+    )
+    .await;
+
+    // The catalog promotes the candidate to the default, then removes it, each while the
+    // deployment is paused across a restart.
+    let promote = || {
+        set_line("default: \"fixture-engine-candidate\"\nretired: [\"fixture-engine\"]\n");
+        fs::remove_file(catalog.join("engines/fixture.yaml")).expect("retire the old default");
+    };
+    let remove = || {
+        fs::write(catalog.join("engines/fixture.yaml"), &default_release)
+            .expect("restore the default release");
+        fs::remove_file(catalog.join("engines/fixture-candidate.yaml"))
+            .expect("remove the picked release");
+        set_line("default: \"fixture-engine\"\nretired: [\"fixture-engine-candidate\"]\n");
+    };
+    let mut backend = backend;
+    for change_catalog in [&promote as &dyn Fn(), &remove] {
+        let mut client = backend.model_client();
+        client
+            .pause_model(PauseModelRequest {
+                model_deployment_id: loaded.model_deployment_id.clone(),
+            })
+            .await
+            .expect("pause model");
+        let paused = wait_for_lifecycle_client(
+            &mut client,
+            &loaded.model_deployment_id,
+            ModelDeploymentStatus::Paused,
+        )
+        .await;
+        assert_eq!(paused.snapshot, loaded.snapshot);
+        backend.stop().await;
+        support::wait_for_site_store_release(&configuration).await;
+        change_catalog();
+
+        // The restarted deployment stays paused, its status Paused or Unavailable depending on
+        // what the node last reported; only resuming it starts it again.
+        backend = support::RunningBackend::start(configuration.clone()).await;
+        let mut client = backend.model_client();
+        let restarted = deployment_from_client(&mut client, &loaded.model_deployment_id).await;
+        assert_eq!(
+            restarted.desired_state,
+            ModelDeploymentDesiredState::Paused as i32
+        );
+        assert_eq!(restarted.snapshot, loaded.snapshot);
+        client
+            .resume_model(ResumeModelRequest {
+                model_deployment_id: loaded.model_deployment_id.clone(),
+            })
+            .await
+            .expect("resume from the snapshot");
+        let ready = wait_for_lifecycle_client(
+            &mut client,
+            &loaded.model_deployment_id,
+            ModelDeploymentStatus::Ready,
+        )
+        .await;
+        assert_eq!(
+            engine(&ready),
+            ("fixture-engine-candidate".to_owned(), "2".to_owned())
+        );
+        assert_eq!(ready.snapshot, loaded.snapshot);
+    }
+
+    let mut client = backend.model_client();
+    client
+        .remove_model_deployment(RemoveModelDeploymentRequest {
+            model_deployment_id: loaded.model_deployment_id,
+        })
+        .await
+        .expect("remove the deployment");
+    wait_for_deployment_removal_client(&mut client).await;
+    backend.stop().await;
+}
+
 #[tokio::test]
 async fn paused_model_stop_retry_converges_from_pausing_to_paused() {
     let root = support::temporary_fast_fixture();

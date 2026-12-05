@@ -1,6 +1,8 @@
 import { useId } from "react";
 
+import { Field } from "@/components/ui/field";
 import { FieldMessageTag } from "@/components/ui/field-message";
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Status } from "@/components/ui/status";
 import { DeploymentStepHeading } from "@/features/deployments/deployment-form-layout";
@@ -9,17 +11,23 @@ import { hiddenByFitNote } from "@/features/models/profiles/profile-availability
 import type { MemoryBasis } from "@/features/models/profiles/profile-compatibility";
 import { ProfileTable, type ProfileTableProps } from "@/features/models/profiles/profile-table";
 import type { ProfileValueColumnId } from "@/features/models/profiles/profile-table-model";
+import {
+  type EngineReleaseChoice,
+  engineReleaseOptionLabel,
+} from "@/features/models/runtime/engine-release-choices";
 import type { FieldMessage } from "@/lib/field-message";
 
 /**
  * The deploy dialog's Model & machine step: the machine to run on, then the model's profiles as a
  * selectable table showing each one's weights and how much context per request it fits, with the memory basis they are judged on in its toolbar. The Profile label row
  * carries the profile's error, or says when the site's compatibility or the opening context
- * couldn't be checked, or that a profile change resets runtime settings.
+ * couldn't be checked, or that a profile change resets runtime settings. With an engine release
+ * choice, the engine release the profile runs follows the table.
  */
 export function ModelDeployMachineStep({
   basis,
   compatibilityCheck,
+  engineRelease,
   error,
   onBasisChange,
   resetsRuntime,
@@ -80,6 +88,7 @@ export function ModelDeployMachineStep({
           footnote={hiddenByFitNote}
         />
       </section>
+      {engineRelease ? <EngineReleaseField {...engineRelease} /> : null}
     </div>
   );
 }
@@ -88,6 +97,8 @@ export interface ModelDeployMachineStepProps {
   basis: MemoryBasis;
   /** Where the read of which profiles run on the site stands, while it can't judge them yet. */
   compatibilityCheck?: "checking" | "failed";
+  /** The engine releases the profile can run, to pick one; none shows without it. */
+  engineRelease?: EngineReleaseFieldProps;
   /** The profile's error. */
   error?: FieldMessage;
   /** Changes the memory basis; without it, such as before compatibility is known, none shows. */
@@ -98,6 +109,41 @@ export interface ModelDeployMachineStepProps {
   sizingFailed: boolean;
   table: Omit<ProfileTableProps, "columns" | "defaultColumns" | "footnote">;
   target: MachinePickerProps;
+}
+
+/** The engine releases the profile can run on the machine, and the one the launch runs. */
+export interface EngineReleaseFieldProps {
+  choices: readonly EngineReleaseChoice[];
+  disabled: boolean;
+  onChange: (engineReleaseId: string) => void;
+  value: string;
+}
+
+/** Picks the engine release the profile runs among those the server says it can run. */
+function EngineReleaseField({ choices, disabled, onChange, value }: EngineReleaseFieldProps) {
+  return (
+    <Field
+      controlId="model-deploy-engine-release"
+      help="Which engine version runs the profile. It starts on the release Dotcore picks; one marked unsized starts in full GPU."
+      label="Engine release"
+    >
+      {(control) => (
+        <NativeSelect
+          {...control}
+          className="w-full"
+          disabled={disabled}
+          onChange={(event) => onChange(event.target.value)}
+          value={value}
+        >
+          {choices.map((choice) => (
+            <NativeSelectOption key={choice.engineReleaseId} value={choice.engineReleaseId}>
+              {engineReleaseOptionLabel(choice)}
+            </NativeSelectOption>
+          ))}
+        </NativeSelect>
+      )}
+    </Field>
+  );
 }
 
 const compatibilityUncheckedWarning: FieldMessage = {

@@ -1023,6 +1023,7 @@ mod tests {
 engineReleaseId: "fixture-ninfer"
 engineKind: "ENGINE_KIND_NINFER"
 version: "1"
+releasedOn: "2026-11-01"
 parameterSchema:
   contextBehavior:
     shared:

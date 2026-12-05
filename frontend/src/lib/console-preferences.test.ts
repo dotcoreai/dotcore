@@ -438,6 +438,7 @@ describe("Developer settings preferences", () => {
     latencyEnabled: true,
     latencyMinMs: 250,
     latencyMaxMs: 1_500,
+    maintainerViewEnabled: false,
   };
 
   it("reads the disabled defaults from empty storage", () => {
@@ -446,6 +447,7 @@ describe("Developer settings preferences", () => {
       latencyEnabled: false,
       latencyMinMs: 0,
       latencyMaxMs: 0,
+      maintainerViewEnabled: false,
     });
   });
 
@@ -496,6 +498,7 @@ describe("Developer settings preferences", () => {
       latencyEnabled: true,
       latencyMinMs: MAX_LATENCY_MS,
       latencyMaxMs: MAX_LATENCY_MS,
+      maintainerViewEnabled: true,
     };
 
     expect(writeDeveloperSettings(storage, atCap)).toBe(true);
@@ -517,6 +520,31 @@ describe("Developer settings preferences", () => {
     );
 
     expect(readDeveloperSettings(storage)).toEqual(DEFAULT_DEVELOPER_SETTINGS);
+  });
+
+  it("keeps the maintainer view choice when the stored latency range is out of range", () => {
+    const storage = new MapStorage();
+    storage.setItem(
+      CONSOLE_PREFERENCES_STORAGE_KEY,
+      encodeBytes(
+        toBinary(
+          ConsolePreferencesSchema,
+          create(ConsolePreferencesSchema, {
+            developerSettings: {
+              latencyEnabled: true,
+              latencyMinMs: 5_000,
+              latencyMaxMs: 100,
+              maintainerViewEnabled: true,
+            },
+          }),
+        ),
+      ),
+    );
+
+    expect(readDeveloperSettings(storage)).toEqual({
+      ...DEFAULT_DEVELOPER_SETTINGS,
+      maintainerViewEnabled: true,
+    });
   });
 
   it("notifies same-tab writes and other-tab storage events, and stops after unsubscribe", () => {
@@ -544,6 +572,7 @@ describe("Developer settings preferences", () => {
       latencyEnabled: true,
       latencyMinMs: 10,
       latencyMaxMs: 20,
+      maintainerViewEnabled: false,
     });
     expect(subscriber).toHaveBeenCalledTimes(2);
 

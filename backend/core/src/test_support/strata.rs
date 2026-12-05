@@ -814,6 +814,7 @@ pub(crate) const CATALOG_ENGINE: &str = r#"
 engineReleaseId: "fixture-strata"
 engineKind: "ENGINE_KIND_STRATA"
 version: "1"
+releasedOn: "2026-11-01"
 parameterSchema:
   engineSizedParameterIds: ["expert-vram-mib", "expert-host-memory-mib"]
   contextBehavior:

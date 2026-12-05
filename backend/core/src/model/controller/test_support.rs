@@ -658,6 +658,8 @@ impl DesiredDeploymentRepository for TestDesired {
                         derived_engine_parameter_values: None,
                         launch_rejection: None,
                         sizing_status: None,
+                        engine_release_choices: Vec::new(),
+                        resolved_engine_release_id: String::new(),
                     },
                 ],
                 placement_preview: None,

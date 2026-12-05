@@ -1,3 +1,6 @@
+import { create } from "@bufbuild/protobuf";
+
+import { withResolvedReleases } from "@/features/models/profiles/resolved-release-test-support";
 import type { ProfileCompatibilityLoader } from "@/features/models/profiles/use-profile-compatibility";
 import { maximumContext } from "@/features/models/runtime/engine-parameter-values";
 import type { MemoryModeOffers } from "@/features/models/runtime/memory-mode";
@@ -5,7 +8,9 @@ import type { Model } from "@/gen/dotcore/catalog/v1/model_pb";
 import {
   ContextBoundReason,
   type ListModelProfileCompatibilityResponse,
+  ListModelProfileCompatibilityResponseSchema,
 } from "@/gen/dotcore/model/v1/service_pb";
+import { syntheticReleaseId } from "@/test/engine-catalog";
 
 import type {
   LocalResourceEstimate,
@@ -17,7 +22,7 @@ import type {
  * An estimate loader for `model` that answers with the context per request the backend fills for
  * engines whose requests share the total context: the total context, capped by the maximum context,
  * when the configuration leaves the context per request out. It offers both memory modes and picks
- * by context, as for a sized profile.
+ * by context, as for a sized profile, and answers the profile's release as its only choice.
  */
 export function sharedContextEstimate(model: Model): ResourceEstimateLoader {
   return ({ configuration, profileId }) => {
@@ -36,7 +41,24 @@ export function sharedContextEstimate(model: Model): ResourceEstimateLoader {
       total === undefined || unsigned("context-per-request") !== undefined
         ? undefined
         : Math.min(total, maximum ?? total);
-    return Promise.resolve({ filledContextPerRequest: filled, memoryModes: sizedMemoryModes });
+    const resolvedId = syntheticReleaseId(model, profileId);
+    return Promise.resolve({
+      engineReleases: resolvedId
+        ? {
+            choices: [
+              {
+                engineReleaseId: resolvedId,
+                releasedOn: "2026-11-01",
+                unsized: false,
+                version: resolvedId,
+              },
+            ],
+            resolvedId,
+          }
+        : undefined,
+      filledContextPerRequest: filled,
+      memoryModes: sizedMemoryModes,
+    });
   };
 }
 
@@ -44,26 +66,28 @@ export function sharedContextEstimate(model: Model): ResourceEstimateLoader {
  * Pairs `listProfileCompatibility` with an estimate loader answering like the backend at a
  * profile's values: the context per request `sharedContextEstimate` fills, and the largest total
  * context of the latest compatibility read's entry for the profile and placement as the total
- * context's bound. The pass-through
- * loader records each read without adding calls, so tests keep counting the reads they asked for.
+ * context's bound. The pass-through loader records each read without adding calls, so tests keep
+ * counting the reads they asked for, and answers the release each profile runs. Without a loader,
+ * a site that evaluates no target answers the releases alone.
  */
 export function compatibilityFitEstimates(
   model: Model,
   listProfileCompatibility: ProfileCompatibilityLoader | undefined,
 ): {
-  listProfileCompatibility?: ProfileCompatibilityLoader;
+  listProfileCompatibility: ProfileCompatibilityLoader;
   onEstimate: ResourceEstimateLoader;
 } {
   let latest: ListModelProfileCompatibilityResponse | undefined;
   const filled = sharedContextEstimate(model);
   return {
-    listProfileCompatibility:
-      listProfileCompatibility &&
-      (async (...read: Parameters<ProfileCompatibilityLoader>) => {
-        const response = await listProfileCompatibility(...read);
-        latest = response;
-        return response;
-      }),
+    listProfileCompatibility: async (...read: Parameters<ProfileCompatibilityLoader>) => {
+      const response = withResolvedReleases(
+        await (listProfileCompatibility ?? noTargets)(...read),
+        [model],
+      );
+      latest = response;
+      return response;
+    },
     onEstimate: async (values) => {
       const entry = latest?.entries.find(
         (candidate) =>
@@ -83,6 +107,11 @@ export function compatibilityFitEstimates(
       };
     },
   };
+}
+
+// A compatibility read of a site that evaluates no target.
+function noTargets(): Promise<ListModelProfileCompatibilityResponse> {
+  return Promise.resolve(create(ListModelProfileCompatibilityResponseSchema));
 }
 
 /**

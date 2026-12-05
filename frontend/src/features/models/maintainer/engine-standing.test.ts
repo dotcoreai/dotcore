@@ -2,12 +2,12 @@ import { clone, create } from "@bufbuild/protobuf";
 import { describe, expect, it } from "vitest";
 
 import type { EngineCatalog } from "@/domain/engine-catalog";
+import { syntheticCatalog } from "@/features/models/catalog/catalog-table-test-support";
 import type { ModelRow, ProfileRow } from "@/features/models/profiles/model-row";
 import type { SizingStatusView } from "@/features/models/profiles/sizing-status";
 import { EngineLineSchema } from "@/gen/dotcore/catalog/v1/engine_line_pb";
 import { ModelSchema } from "@/gen/dotcore/catalog/v1/model_pb";
 
-import { syntheticCatalog } from "./catalog-table-test-support";
 import { engineStanding } from "./engine-standing";
 
 const { engines: single, models } = syntheticCatalog();

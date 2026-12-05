@@ -73,6 +73,12 @@ The controller resolves a create request against the catalog and the target's ob
 keeps the result as the deployment's snapshot.
 
 - Each configuration runs the release its engine line resolves: its pin, else the line's default.
+  A request may pick another live release of the line the model fits, another configuration's pin
+  included ([catalog](catalog.md#capabilities)); any other is rejected saying why (the model doesn't
+  fit it, it is retired, it is on another line or not in the catalog) and naming the ones it can
+  run.
+  Naming the release it resolves to is no pick. Profile defaults and engine parameter defaults
+  then come from the picked release.
 - It picks one of the profile's configurations for the target. The candidates hold the requested
   binding and have an engine artifact of their release matching the target's platform, of a kind
   its runtime binding can realize. Among them, the one supporting the most specific matching
@@ -123,7 +129,9 @@ keeps the result as the deployment's snapshot.
 - A request that names no mode and sets a total context asks for by context, since only by context
   takes a total; where by context isn't offered it is rejected with that reason. One that sets no
   total gets a mode the target offers: by context where the binding is sized, else full GPU, else
-  by context. The mode is always kept in the snapshot.
+  by context. A picked release whose sizing is only carried over counts as not sized for this
+  choice, so it gets full GPU where offered; by context stays offered. The mode is always kept in
+  the snapshot.
 - Full GPU never keeps a total context, runs no sizing derivation, and rejects a value for a
   parameter the engine sizes itself. Where the engine can pick each request's context itself, an
   empty context per request stays empty: the engine decides.
@@ -265,6 +273,11 @@ flowchart LR
 - Estimates and the compatibility read carry each hardware class's sizing status
   ([catalog](catalog.md#sizing)), on the engine release the configuration runs. Not-sized classes
   are listed, without estimates.
+- Resource estimates list, on each hardware class, the releases the configuration can run, newest
+  upstream date first and ties by release ID, each with its version, its upstream date and its
+  sizing status there, and the one it resolves to wherever it sits.
+  The compatibility read gives each profile's resolved release, so clients compute no release
+  rule.
 - Resource estimates for a launch configuration carry the capacity component's placement preview for
   the selected target, the largest fit of each engine memory parameter there, and each context
   field's bound with its reason, the derived total and whether the values are overcommitted
@@ -297,6 +310,8 @@ never redefine it.
 - Concrete engine state and capabilities.
 - The portable launch plan.
 - The resolved memory mode.
+- The engine release and its version, recorded at creation and never worked out again from the
+  catalog.
 - The engine-neutral sizing result: the estimates when sizing is declared, and whether the
   accelerator claim is the whole pool and stays claimed while running. Which engine parameter values
   were derived rather than supplied. The sizing status at creation.

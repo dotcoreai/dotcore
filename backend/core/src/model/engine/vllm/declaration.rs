@@ -1307,6 +1307,7 @@ mod tests {
 engineReleaseId: "fixture-vllm"
 engineKind: "ENGINE_KIND_VLLM"
 version: "1"
+releasedOn: "2026-11-01"
 parameterSchema:
   engineSizedParameterIds: ["kv-cache-memory-bytes"]
   contextBehavior:

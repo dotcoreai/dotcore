@@ -130,6 +130,7 @@ describe("separate catalog and model read contracts", () => {
       "ByContextMemoryModeOffer",
       "FullGpuMemoryModeOffer",
       "HardwareClassResourceEstimate",
+      "EngineReleaseChoice",
       "LaunchRejection",
       "ScalarResourceEstimate",
       "MemoryParameterFit",

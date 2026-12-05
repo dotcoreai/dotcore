@@ -19,7 +19,7 @@ message ConsolePreferences {
   DeveloperSettings developer_settings = 4;
 }
 
-// Configures the synthetic latency the Console adds to its own API calls.
+// Configures the developer tools of the Console: synthetic API latency and the maintainer view.
 message DeveloperSettings {
   // Delays every API call when true; calls are untouched when false.
   bool latency_enabled = 1;
@@ -29,6 +29,9 @@ message DeveloperSettings {
 
   // Upper bound of the delay in whole milliseconds; never below the lower bound.
   uint32 latency_max_ms = 3;
+
+  // Shows the Maintainer page and its Models menu entry when true.
+  bool maintainer_view_enabled = 4;
 }
 
 // Identifies an explicit application color scheme.

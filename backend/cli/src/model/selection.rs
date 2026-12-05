@@ -66,6 +66,9 @@ pub(super) struct Selection {
 
     /// The preview's non-blocking advisories.
     pub(super) advisories: Vec<LocalModelDeploymentAdvisory>,
+
+    /// The engine release the preview was made for; none for the one the server picks.
+    pub(super) engine_release: Option<String>,
 }
 
 impl Selection {
@@ -79,6 +82,38 @@ impl Selection {
                 .map_or(&[][..], |schema| &schema.parameters),
             options: self.options(),
         }
+    }
+
+    /// The same selection previewed for an engine release, so the parameters and starting values
+    /// are the release's; none previews the server's pick.
+    pub(super) async fn on_release(
+        &self,
+        site: &dyn DeploySite,
+        release: Option<&str>,
+    ) -> anyhow::Result<Selection> {
+        let preview = site
+            .preview(PreviewLocalModelDeploymentRequest {
+                local: Some(CreateLocalModelDeploymentRequest {
+                    model_id: self.model.model_id.clone(),
+                    profile_id: self.profile.profile_id.clone(),
+                    placement: Some(self.placement.clone()),
+                    configuration: Some(LocalModelDeploymentConfiguration {
+                        engine_release_id: release.unwrap_or_default().to_owned(),
+                        ..LocalModelDeploymentConfiguration::default()
+                    }),
+                }),
+            })
+            .await
+            .map_err(call_failed(
+                DeploymentGroup::Model,
+                format!("preview {} on {}", self.model.display_name, self.node_name),
+            ))?;
+        Ok(Selection {
+            advisories: preview.advisories().collect(),
+            snapshot: preview.resolved_snapshot.unwrap_or_default(),
+            engine_release: release.map(str::to_owned),
+            ..self.clone()
+        })
     }
 
     fn options(&self) -> &[ModelConfigurationOption] {
@@ -155,6 +190,7 @@ pub(super) async fn preview(
         shared_node,
         advisories: preview.advisories().collect(),
         snapshot: preview.resolved_snapshot.unwrap_or_default(),
+        engine_release: None,
     })
 }
 

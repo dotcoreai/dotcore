@@ -1542,7 +1542,7 @@ describe("ModelDeployDialog scenario polling", () => {
   });
 
   it("says the context couldn't be sized when its read fails, and starts the other values from the defaults", async () => {
-    const onEstimate = vi.fn().mockResolvedValue({});
+    const onEstimate = vi.fn(sharedContextEstimate(runtimeSchemaModel));
     renderDialog({
       initialProfileId: "ninfer-nvfp4",
       listProfileCompatibility: vi.fn(() => Promise.reject(new Error("read failed"))),
@@ -1555,10 +1555,11 @@ describe("ModelDeployDialog scenario polling", () => {
         name: "Not checked: Couldn't check which profiles can run on this site. Couldn't size this context, so other settings start from the profile defaults.",
       }),
     ).toHaveTextContent("Not checked");
-    await waitFor(() => expect(onEstimate).toHaveBeenCalledOnce());
+    // Without the read, the first estimate names the release, whose defaults the launch then takes.
+    await waitFor(() => expect(onEstimate).toHaveBeenCalledTimes(2));
     expect(
       pairs(
-        (onEstimate.mock.calls[0][0] as EstimateCall).configuration.engineParameterValues.values,
+        (onEstimate.mock.calls[1][0] as EstimateCall).configuration.engineParameterValues.values,
       ),
     ).toEqual([
       ["parallel-requests", 4n],

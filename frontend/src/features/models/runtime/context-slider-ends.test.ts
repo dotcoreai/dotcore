@@ -1,9 +1,13 @@
 import { clone } from "@bufbuild/protobuf";
 import { describe, expect, it } from "vitest";
 
-import { EngineReleaseSchema } from "@/gen/dotcore/catalog/v1/engine_release_pb";
+import { engineReleaseById } from "@/domain/engine-catalog";
+import {
+  type EngineRelease,
+  EngineReleaseSchema,
+} from "@/gen/dotcore/catalog/v1/engine_release_pb";
 import { ModelSchema } from "@/gen/dotcore/catalog/v1/model_pb";
-import { singleReleaseLines } from "@/test/engine-catalog";
+import { singleReleaseLines, syntheticReleaseId } from "@/test/engine-catalog";
 
 import {
   profileContextSliderEnds,
@@ -84,7 +88,7 @@ describe("widestContextSliderEnds", () => {
             profileContextSliderEnds(
               runtimeSchemaModel,
               profile,
-              singleReleaseLines(releases),
+              releaseOf(runtimeSchemaModel, profile.profileId, releases),
               answers(profile.profileId),
             ) ?? [],
         ),
@@ -114,7 +118,16 @@ function ends(
   return profileContextSliderEnds(
     model,
     profile,
-    singleReleaseLines(runtimeSchemaReleases),
+    releaseOf(model, profileId, runtimeSchemaReleases),
     answers,
   );
+}
+
+// The release the server answers for the profile, looked up among `releases`.
+function releaseOf(
+  model: typeof runtimeSchemaModel,
+  profileId: string,
+  releases: readonly EngineRelease[],
+) {
+  return engineReleaseById(singleReleaseLines(releases), syntheticReleaseId(model, profileId));
 }

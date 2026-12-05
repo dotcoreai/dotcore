@@ -1588,6 +1588,7 @@ mod tests {
                         custom_argument_tokens: Vec::new(),
                         option_overrides: Vec::new(),
                         memory_mode: None,
+                        engine_release_id: String::new(),
                     },
                 ),
                 placement: None,
@@ -1610,6 +1611,8 @@ mod tests {
                     derived_engine_parameter_values: None,
                     launch_rejection: None,
                     sizing_status: None,
+                    engine_release_choices: Vec::new(),
+                    resolved_engine_release_id: String::new(),
                 }
             ]
         );
@@ -2275,6 +2278,8 @@ mod tests {
                             derived_engine_parameter_values: None,
                             launch_rejection: None,
                             sizing_status: None,
+                            engine_release_choices: Vec::new(),
+                            resolved_engine_release_id: String::new(),
                         },
                     ],
                     placement_preview: None,

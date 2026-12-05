@@ -4,6 +4,7 @@
 engineReleaseId: "ninfer-40dec5f"
 engineKind: "ENGINE_KIND_NINFER"
 version: "40dec5f"
+releasedOn: "2026-11-25"
 parameterSchema:
   # How ninfer uses the total context, at 40dec5f.
   contextBehavior:

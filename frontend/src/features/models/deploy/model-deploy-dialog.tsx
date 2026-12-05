@@ -112,6 +112,16 @@ export function ModelDeployDialog(props: ModelDeployDialogProps) {
                   : undefined
               : undefined
           }
+          engineRelease={
+            advanced && form.engineRelease.choices.length > 1 && form.engineRelease.value
+              ? {
+                  choices: form.engineRelease.choices,
+                  disabled,
+                  onChange: form.engineRelease.choose,
+                  value: form.engineRelease.value,
+                }
+              : undefined
+          }
           error={fieldErrors.get("profileId")}
           onBasisChange={compatibility ? machine.setBasis : undefined}
           resetsRuntime={form.resetsRuntime}
@@ -261,6 +271,7 @@ export function ModelDeployDialog(props: ModelDeployDialogProps) {
           changedParameters={parameters.changedParameters}
           customizations={form.summaryCustomizations}
           disabled={disabled}
+          engineRelease={form.engineRelease.pickedLabel}
           exposureFields={
             <DeploymentExposureFields
               advanced={advanced}

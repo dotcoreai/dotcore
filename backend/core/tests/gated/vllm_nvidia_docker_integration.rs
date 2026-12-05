@@ -319,6 +319,7 @@ async fn qualify_inkling_images(
         .local_defaults_for(
             &CatalogModelId(INKLING_MODEL_ID.to_owned()),
             INKLING_PROFILE_ID,
+            &dotcore_catalog::EngineReleasePick::default(),
         )
         .context("the master catalog has no Inkling vLLM profile")?;
     let local = CreateLocalModelDeploymentRequest {
@@ -340,6 +341,7 @@ async fn qualify_inkling_images(
                 }],
             }],
             memory_mode: None,
+            engine_release_id: String::new(),
         }),
     };
     let mut service = backend.model_client();
@@ -879,7 +881,11 @@ fn qualification_case(
 ) -> anyhow::Result<QualificationCase> {
     // Engine defaults fill the shared context parameters the profile leaves out.
     let (model_artifact_binding_id, engine_parameter_values) = catalog
-        .local_defaults_for(&CatalogModelId(MODEL_ID.to_owned()), profile_id)
+        .local_defaults_for(
+            &CatalogModelId(MODEL_ID.to_owned()),
+            profile_id,
+            &dotcore_catalog::EngineReleasePick::default(),
+        )
         .with_context(|| {
             format!("required vLLM catalog model {MODEL_ID:?} profile {profile_id:?} is absent")
         })?;
@@ -892,6 +898,7 @@ fn qualification_case(
         ],
         option_overrides: Vec::new(),
         memory_mode: None,
+        engine_release_id: String::new(),
     };
     let (execution_target, target_inventory) =
         qualification_target_capabilities(platform, node_nvidia);

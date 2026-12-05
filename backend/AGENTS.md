@@ -133,5 +133,6 @@ backend/
 - Agent guides (`dotc --skill`) teach coding agents to use `dotc`; every agent reads the root one, so keep it small:
   - The root guide (`cli/src/skill/guide.md`) holds only what every command group shares: what `dotc` is, output and `--yaml` rules, references. The command list is generated.
   - A group's workflow goes in its own guide (`cli/src/skill/<group>.md`, listed in `GROUP_GUIDES`, printed by `dotc <group> --skill`), never in the root. Add one only when the group has a workflow its command list doesn't make obvious.
-  - A guide says which commands to run in which order and the rules an agent would get wrong. It never lists flags, defaults, ranges or output formats, which `--help` and the server own. Short sentences and lists; aim for under 60 lines.
-  - Keep guides true: a change to a command's flags, verbs, defaults or workflow updates the guide that mentions it in the same change. A contract test parses every `dotc` line a guide shows, but only a reader catches a wrong explanation.
+  - A guide is a map, not a reference: which commands to run in which order, and the few rules an agent would get wrong. It points to `--help` for everything else and never lists flags, their syntax, defaults, ranges, exit codes or output formats, which `--help` and the server own. Short sentences and lists; at most 40 lines.
+  - A new flag, option or feature adds nothing to a guide: `--help` documents it. Add a line only when an agent would misuse a command without it, and cut or merge another so the guide doesn't grow.
+  - Keep guides true: a change that makes a guide line wrong fixes or deletes it in the same change. A contract test parses every `dotc` line a guide shows, but only a reader catches a wrong explanation.

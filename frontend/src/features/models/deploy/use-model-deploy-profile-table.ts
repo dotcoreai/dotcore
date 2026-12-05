@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 
 import type { DataTablePredicate } from "@/components/data-table/data-table-view";
-import type { EngineCatalog } from "@/domain/engine-catalog";
+import { type EngineCatalog, engineReleaseById } from "@/domain/engine-catalog";
 import {
   profileEstimateKey,
   type ProfileFitsPerRequest,
@@ -30,7 +30,6 @@ import {
   PARALLEL_REQUESTS_PARAMETER_ID,
   profileStartingValues,
 } from "@/features/models/runtime/engine-parameter-values";
-import { profileEngineRelease } from "@/features/models/runtime/local-deployment-configuration";
 import type { Model } from "@/gen/dotcore/catalog/v1/model_pb";
 import type { ParameterValues } from "@/gen/dotcore/catalog/v1/parameter_pb";
 import type { ConfiguredExecutionTarget } from "@/gen/dotcore/site/v1/service_pb";
@@ -115,14 +114,12 @@ export function useModelDeployProfileTable({
         const rowProfile = model.profiles.find(
           (candidate) => candidate.profileId === row.profileId,
         );
+        const rowRelease = engineReleaseById(engines, row.engineReleaseId);
         const parallelRequests =
           parallelRequestsOf(
             compatibilityRead?.engineValues.get(profileEstimateKey(model.modelId, row.profileId)),
             scenario,
-          ) ??
-          parallelRequestsOf(
-            profileStartingValues(profileEngineRelease(model, rowProfile, engines), rowProfile),
-          );
+          ) ?? parallelRequestsOf(profileStartingValues(rowRelease, rowProfile));
         return {
           ...row,
           fitsPerRequest: fitsPerRequest(

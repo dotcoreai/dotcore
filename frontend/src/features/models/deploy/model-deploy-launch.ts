@@ -1,7 +1,6 @@
 import { create } from "@bufbuild/protobuf";
 import { useMemo } from "react";
 
-import type { EngineCatalog } from "@/domain/engine-catalog";
 import { profileConfiguration } from "@/domain/profile-configuration";
 import type { deploymentExposure } from "@/features/models/deployment-exposure";
 import { configurationSpeculativeOptions } from "@/features/models/profiles/model-row";
@@ -25,10 +24,7 @@ import {
   configurationKvCachePrecision,
   overriddenKvCachePrecision,
 } from "@/features/models/runtime/kv-cache-precision";
-import {
-  type LocalDeploymentConfigurationValues,
-  profileEngineRelease,
-} from "@/features/models/runtime/local-deployment-configuration";
+import type { LocalDeploymentConfigurationValues } from "@/features/models/runtime/local-deployment-configuration";
 import type { MemoryModeKind } from "@/features/models/runtime/memory-mode";
 import {
   defaultSpeculativeChoice,
@@ -325,12 +321,12 @@ export function scenarioInput(parameterId: string): ScenarioInput | undefined {
 /**
  * The runtime fields a launch starts from on a profile: a configuration the dialog submitted
  * before, read back into its fields, or the profile's defaults without one. Its engine parameters
- * become edits, except the context and parallel requests, which the launch's context holds. The
- * weights always come from the profile, so a configuration's model artifact is not read back.
+ * become edits, except the context and parallel requests, which the launch's context holds; the
+ * dialog applies only those the launch's release exposes. The weights always come from the
+ * profile, so a configuration's model artifact is not read back.
  */
 export function configurationStart(
   model: Model,
-  engines: EngineCatalog,
   profileId: string,
   configuration: LocalDeploymentConfigurationValues | undefined,
 ): ConfigurationStart {
@@ -344,11 +340,6 @@ export function configurationStart(
 
   const profile = model.profiles.find((candidate) => candidate.profileId === profileId);
   const modelConfiguration = profileConfiguration(model, profile);
-  const exposedIds = new Set(
-    effectiveEngineParameters(profileEngineRelease(model, profile, engines), profile).map(
-      (parameter) => parameter.parameterId,
-    ),
-  );
   const inputs = engineParameterInputsOf(configuration.engineParameterValues);
   const { optionOverrides } = configuration;
 
@@ -357,11 +348,10 @@ export function configurationStart(
     edits: new Map(
       [...inputs].filter(
         ([parameterId]) =>
-          exposedIds.has(parameterId) &&
-          !CONTEXT_PARAMETER_IDS.has(parameterId) &&
-          parameterId !== PARALLEL_REQUESTS_PARAMETER_ID,
+          !CONTEXT_PARAMETER_IDS.has(parameterId) && parameterId !== PARALLEL_REQUESTS_PARAMETER_ID,
       ),
     ),
+    engineReleaseId: configuration.engineReleaseId || undefined,
     kvCachePrecision: overriddenKvCachePrecision(
       configurationKvCachePrecision(model, modelConfiguration, profile),
       optionOverrides,
@@ -382,6 +372,8 @@ export interface ConfigurationStart {
   customArgumentTokens: string[];
   /** Engine parameter inputs over the profile's starting values. */
   edits: Map<string, string>;
+  /** The engine release the operator picked over the server's; absent for the server's. */
+  engineReleaseId?: string;
   /** The picked KV cache precision; empty for the profile's default. */
   kvCachePrecision: string;
   speculativeChoice: SpeculativeChoice;

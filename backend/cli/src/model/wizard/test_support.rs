@@ -52,6 +52,10 @@ pub(super) struct FakeSite {
     /// Rejects a preview the server would refuse, with its status.
     pub(super) preview_rejection: fn(&PreviewLocalModelDeploymentRequest) -> Option<Status>,
 
+    /// Adjusts the fixed preview to the engine release it is asked for, as the server's
+    /// resolution of that release would.
+    pub(super) release_preview: fn(&str, &mut PreviewLocalModelDeploymentResponse),
+
     /// Failures the next creations return, in order, before any succeeds.
     pub(super) create_failures: Mutex<VecDeque<Status>>,
     requests: Mutex<Requests>,
@@ -178,6 +182,7 @@ impl FakeSite {
             estimate: estimate(),
             answer: |_, _| {},
             preview_rejection: |_| None,
+            release_preview: |_, _| {},
             create_failures: Mutex::new(VecDeque::new()),
             requests: Mutex::new(Requests::default()),
         }
@@ -237,6 +242,15 @@ impl DeploySite for FakeSite {
         let rejection = (self.preview_rejection)(&request);
         // The launch command ends with the custom arguments, as the server's does.
         let mut preview = self.preview.clone();
+        let release = request
+            .local
+            .as_ref()
+            .and_then(|local| local.configuration.as_ref())
+            .map(|configuration| configuration.engine_release_id.clone())
+            .unwrap_or_default();
+        if !release.is_empty() {
+            (self.release_preview)(&release, &mut preview);
+        }
         let custom = request
             .local
             .as_ref()

@@ -2,25 +2,37 @@ import { clone, create } from "@bufbuild/protobuf";
 import { render, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
+import { type EngineCatalog } from "@/domain/engine-catalog";
+import { profileConfiguration } from "@/domain/profile-configuration";
 import {
   ExecutionTargetsWatch,
   executionTargetsWatch,
 } from "@/features/deployments/execution-targets-watch-test-support";
 import { syntheticCatalog } from "@/features/models/catalog/catalog-table-test-support";
 import { ModelDeployDialog } from "@/features/models/deploy/model-deploy-dialog";
+import { withResolvedReleases } from "@/features/models/profiles/resolved-release-test-support";
 import { EngineReleaseSchema } from "@/gen/dotcore/catalog/v1/engine_release_pb";
-import { ModelProfileSchema, ModelSchema } from "@/gen/dotcore/catalog/v1/model_pb";
+import {
+  type Model,
+  type ModelProfile,
+  ModelProfileSchema,
+  ModelSchema,
+} from "@/gen/dotcore/catalog/v1/model_pb";
 import { ParameterVisibility } from "@/gen/dotcore/catalog/v1/parameter_pb";
+import { ListModelProfileCompatibilityResponseSchema } from "@/gen/dotcore/model/v1/service_pb";
 import { fieldError } from "@/lib/field-message";
-import { singleReleaseLines } from "@/test/engine-catalog";
+import { singleReleaseLines, syntheticReleaseId } from "@/test/engine-catalog";
 
-import { engineParameterError, engineParameterInputs } from "./engine-parameter-values";
+import {
+  engineParameterError,
+  engineParameterInputs,
+  profileStartingValues,
+} from "./engine-parameter-values";
 import {
   changedEngineParameters,
-  defaultLocalDeploymentConfiguration,
+  configurationRelease,
   localDeploymentConfiguration,
   type LocalDeploymentConfigurationEdits,
-  profileEngineRelease,
   runtimeCustomizations,
 } from "./local-deployment-configuration";
 import {
@@ -39,7 +51,7 @@ const fast = alpha.profiles[0];
 
 describe("local deployment configuration", () => {
   it("builds the untouched profile configuration from its defaults", () => {
-    expect(defaultLocalDeploymentConfiguration(alpha, fast, engines)).toMatchObject({
+    expect(untouchedConfiguration(alpha, fast, engines)).toMatchObject({
       customArgumentTokens: [],
       engineParameterValues: {
         values: [
@@ -58,7 +70,7 @@ describe("local deployment configuration", () => {
 
     expect(
       pairs(
-        defaultLocalDeploymentConfiguration(
+        untouchedConfiguration(
           runtimeSchemaModel,
           profile,
           singleReleaseLines(runtimeSchemaReleases),
@@ -92,7 +104,7 @@ describe("local deployment configuration", () => {
     });
 
     expect(
-      profileEngineRelease(
+      profileRelease(
         model,
         profile,
         singleReleaseLines(runtimeSchemaReleases),
@@ -104,16 +116,13 @@ describe("local deployment configuration", () => {
     );
     // The host memory group loses its only member, so it goes too.
     expect(
-      profileEngineRelease(model, profile, singleReleaseLines(runtimeSchemaReleases))
-        ?.parameterSchema?.parameterGroups,
+      profileRelease(model, profile, singleReleaseLines(runtimeSchemaReleases))?.parameterSchema
+        ?.parameterGroups,
     ).toEqual([]);
     expect(
       pairs(
-        defaultLocalDeploymentConfiguration(
-          model,
-          profile,
-          singleReleaseLines(runtimeSchemaReleases),
-        )?.engineParameterValues,
+        untouchedConfiguration(model, profile, singleReleaseLines(runtimeSchemaReleases))
+          ?.engineParameterValues,
       ),
     ).toEqual([
       ["maximum-batched-tokens", 4096n],
@@ -126,7 +135,7 @@ describe("local deployment configuration", () => {
   it("keeps a parameter group while the configuration keeps one of its members", () => {
     const model = modelWithStrata({ excludedEngineParameterIds: ["expert-host-memory-mib"] });
     const profile = model.profiles.find(({ profileId }) => profileId === "strata");
-    const schema = profileEngineRelease(
+    const schema = profileRelease(
       model,
       profile,
       singleReleaseLines([strataRelease]),
@@ -185,6 +194,11 @@ describe("local deployment configuration", () => {
           engines={engines}
           hardwareClasses={[]}
           initialProfileId="fast"
+          listProfileCompatibility={() =>
+            Promise.resolve(
+              withResolvedReleases(create(ListModelProfileCompatibilityResponseSchema), [alpha]),
+            )
+          }
           model={alpha}
           onEstimate={onEstimate}
           onOpenChange={vi.fn()}
@@ -198,7 +212,7 @@ describe("local deployment configuration", () => {
 
     await waitFor(() => expect(onEstimate).toHaveBeenCalledOnce());
     expect(onEstimate).toHaveBeenCalledWith({
-      configuration: defaultLocalDeploymentConfiguration(alpha, fast, engines),
+      configuration: untouchedConfiguration(alpha, fast, engines),
       profileId: "fast",
     });
   });
@@ -336,6 +350,23 @@ describe("secret engine parameters", () => {
     expect(configured("short")).toBeUndefined();
   });
 });
+
+// The release the server answers for the profile, as the console looks it up.
+function profileRelease(model: Model, profile: ModelProfile | undefined, engines: EngineCatalog) {
+  return configurationRelease(
+    engines,
+    profile && syntheticReleaseId(model, profile.profileId),
+    profileConfiguration(model, profile),
+  );
+}
+
+// The configuration of an untouched profile: its starting values and nothing else.
+function untouchedConfiguration(model: Model, profile: ModelProfile, engines: EngineCatalog) {
+  const release = profileRelease(model, profile, engines);
+  return localDeploymentConfiguration(profile, release, {
+    inputs: engineParameterInputs(profileStartingValues(release, profile)),
+  });
+}
 
 function pairs(values: LocalDeploymentConfigurationEdits["declaredValues"]) {
   return values?.values.map(({ parameterId, value }) => [parameterId, value.value]);

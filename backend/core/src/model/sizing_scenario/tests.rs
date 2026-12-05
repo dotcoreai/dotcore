@@ -1368,6 +1368,7 @@ fn classes_whose_sizing_fails_dont_keep_a_scenario_supported() {
             hardware_class_estimates: Vec::new(),
             unsupported_reason: SizingScenarioUnsupportedReason::DerivedParameterOutOfRange as i32,
             unsupported_hardware_class_ids: vec!["dedicated".to_owned()],
+            engine_release_id: "vllm".to_owned(),
         }]
     );
 }
@@ -1693,7 +1694,12 @@ fn scenarios_without_a_shared_context_definition_leave_the_profile_unsized() {
     let catalog = scenario_catalog();
     let declarations = |model_id: &str, profile_id: &str, binding_id: &str| {
         catalog
-            .local_model_declarations(&CatalogModelId(model_id.to_owned()), profile_id, binding_id)
+            .local_model_declarations(
+                &CatalogModelId(model_id.to_owned()),
+                profile_id,
+                binding_id,
+                &dotcore_catalog::EngineReleasePick::default(),
+            )
             .expect("declarations")
             .remove(0)
     };
@@ -1956,6 +1962,20 @@ fn supported<const N: usize>(
         hardware_class_estimates,
         unsupported_reason: SizingScenarioUnsupportedReason::Unspecified as i32,
         unsupported_hardware_class_ids: Vec::new(),
+        engine_release_id: fixture_engine_release(model_id).to_owned(),
+    }
+}
+
+/// The engine release a fixture model's profiles resolve to: the only release of its line.
+fn fixture_engine_release(model_id: &str) -> &'static str {
+    if model_id == LLAMA_OPEN_FLAT_MODEL {
+        "llama-open"
+    } else if model_id.starts_with("vllm") {
+        "vllm"
+    } else if model_id.starts_with("ninfer") {
+        "ninfer"
+    } else {
+        "llama"
     }
 }
 
@@ -2007,6 +2027,8 @@ fn class_estimate<'a>(
         derived_engine_parameter_values: Some(unsigned_parameter_values(derived)),
         launch_rejection: None,
         sizing_status: crate::test_support::fitted_carried_over(),
+        engine_release_choices: Vec::new(),
+        resolved_engine_release_id: String::new(),
     }
 }
 
@@ -2291,6 +2313,7 @@ const LLAMA_ENGINE: &str = r#"
 engineReleaseId: "llama"
 engineKind: "ENGINE_KIND_LLAMA_CPP"
 version: "1"
+releasedOn: "2026-11-01"
 parameterSchema:
   contextBehavior:
     shared:
@@ -2408,6 +2431,7 @@ const VLLM_ENGINE: &str = r#"
 engineReleaseId: "vllm"
 engineKind: "ENGINE_KIND_VLLM"
 version: "1"
+releasedOn: "2026-11-01"
 parameterSchema:
   engineSizedParameterIds: ["kv-cache-memory-bytes"]
   contextBehavior:
@@ -2509,6 +2533,7 @@ const NINFER_ENGINE: &str = r#"
 engineReleaseId: "ninfer"
 engineKind: "ENGINE_KIND_NINFER"
 version: "1"
+releasedOn: "2026-11-01"
 parameterSchema:
   contextBehavior:
     shared:

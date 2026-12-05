@@ -16,7 +16,7 @@ type LatencyKey = "max" | "min";
 /** Latency range applied when simulation is switched on with no range configured yet. */
 const SUGGESTED_RANGE = { latencyMinMs: 500, latencyMaxMs: 2_000 };
 
-/** Developer tools for this browser: synthetic API latency for reproducing slow backends. */
+/** Developer tools for this browser: synthetic API latency and the maintainer view. */
 export function DeveloperSection() {
   const settings = useDeveloperSettings();
   // A field shows its typed draft only while that draft is not a stored value, so edits made in
@@ -55,6 +55,7 @@ export function DeveloperSection() {
       latencyEnabled: settings.latencyEnabled,
       latencyMinMs: parseMs(minText)!,
       latencyMaxMs: parseMs(maxText)!,
+      maintainerViewEnabled: settings.maintainerViewEnabled,
     });
   }
 
@@ -66,6 +67,10 @@ export function DeveloperSection() {
       ...(latencyEnabled && unconfigured ? SUGGESTED_RANGE : {}),
       latencyEnabled,
     });
+  }
+
+  function setMaintainerView(maintainerViewEnabled: boolean) {
+    writeDeveloperSettings(getBrowserStorage(), { ...settings, maintainerViewEnabled });
   }
 
   return (
@@ -102,6 +107,18 @@ export function DeveloperSection() {
             value={maxText}
           />
         </div>
+        <PreferenceRow
+          description="Show the Maintainer page under Models, with the engine release standing."
+          label="Show maintainer view"
+        >
+          {(labelledBy) => (
+            <Switch
+              aria-labelledby={labelledBy}
+              checked={settings.maintainerViewEnabled}
+              onCheckedChange={setMaintainerView}
+            />
+          )}
+        </PreferenceRow>
       </Card>
     </section>
   );

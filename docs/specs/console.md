@@ -93,6 +93,12 @@ flowchart LR
   sizes itself say the engine decides them, an empty context per request shows the value the server
   starts it at or, where it answers none, leaves it to the engine, and what the deployment claims
   shows with the memory preview.
+- Under Advanced, offer the engine releases the server answers a profile can run on the target,
+  only when there is more than one, in the server's order, each by its version and upstream date,
+  marked unsized where the configuration has no sizing of its own on it, starting at the server's
+  pick. Another pick goes with the estimate and the deployment, starts the memory mode and the
+  engine parameters over from that release, and shows on the review step and the deployment's
+  views. The console never works out which release a configuration runs.
 - Place every message by one rule, and never let one shift the layout. Nothing is inserted as a box
   above or below other content.
   - A message on a field is a short tag in the field's label row, using the word the operator sees
@@ -121,8 +127,9 @@ flowchart LR
 - Explain the impact of actions, confirm destructive ones, and show actionable failures
   ([README](README.md#principles)).
 - Show how well the catalog sizes each model profile, as the server answers it: a badge on weak or
-  carried-over profiles, a per-model roll-up, a Sizing filter with a sized-only preset, and where
-  each engine release stands.
+  carried-over profiles, a per-model roll-up and a Sizing filter with a sized-only preset.
+- Show where each engine release stands on a maintainer page under Models. A per-browser developer
+  preference shows the page and its menu entry; it is off by default.
 
 #### Boundaries
 

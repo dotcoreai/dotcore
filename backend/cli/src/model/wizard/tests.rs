@@ -6,18 +6,19 @@
 
 use dotcore_proto::dotcore::{
     catalog::v1::{
-        ModelOptionParameterValue, ModelOptionValues, ParameterValues,
-        model_option_parameter_value, parameter_value,
+        ModelOptionParameterValue, ModelOptionValues, ParameterDefinition, ParameterValues,
+        ParameterVisibility, UnsignedIntegerParameterSchema, model_option_parameter_value,
+        parameter_definition, parameter_value,
     },
     model::v1::{
         ContextBound, ContextBoundReason, ContextOvercommit, ContextOvercommitConsequence,
         CreateLocalModelDeploymentRequest, CreateModelDeploymentRequest, DeploymentMemoryMode,
-        DirectRouteExposure, EstimateLocalModelResourcesRequest,
+        DirectRouteExposure, EngineReleaseChoice, EstimateLocalModelResourcesRequest,
         EstimateLocalModelResourcesResponse, FullGpuMemoryMode, FullGpuMemoryModeOffer,
         LaunchRejection, LaunchRejectionReason, LocalModelDeploymentConfiguration,
         MemoryModeUnavailableReason, MemoryModes, ModelDeploymentExposure,
-        PreviewLocalModelDeploymentRequest, create_model_deployment_request,
-        deployment_memory_mode, model_deployment_exposure,
+        PreviewLocalModelDeploymentRequest, SizingLevel, SizingStatus,
+        create_model_deployment_request, deployment_memory_mode, model_deployment_exposure,
     },
 };
 use tonic::Status;
@@ -746,6 +747,355 @@ async fn turning_advanced_settings_off_returns_their_values_to_the_profile() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_engine_release_is_an_advanced_field_sent_only_when_it_differs_from_the_pick() {
+    let site = site_with_releases();
+    let mut terminal = ScriptedTerminal::interactive([
+        ScriptedAnswer::SelectDefault,
+        next(&[
+            ("Advanced settings", "yes"),
+            ("Engine release", "2026-11-13"),
+        ]),
+        next(&[]),
+        next(&[]),
+        next(&[]),
+    ]);
+
+    run(&site, &mut terminal, named("qwen"))
+        .await
+        .expect("deployed");
+
+    // The field starts on the server's pick and keeps its order, newest first.
+    let context = form(&terminal, 1);
+    let release = &context.fields[context.fields.len() - 1];
+    assert_eq!(
+        (
+            release.label.as_str(),
+            release.value.as_str(),
+            release.accepts.as_str(),
+            release.choices.as_slice(),
+            release.hidden
+        ),
+        (
+            "Engine release",
+            "2026-10-02",
+            "b7001 · 2026-10-01",
+            ["2026-11-13".to_owned(), "2026-10-02".to_owned()].as_slice(),
+            true
+        )
+    );
+    let review = form(&terminal, 4);
+    let facts = review
+        .notes
+        .iter()
+        .flat_map(Message::plain_lines)
+        .collect::<Vec<_>>();
+    assert!(
+        facts
+            .iter()
+            .any(|line| line.contains("Engine release") && line.contains("2026-11-13")),
+        "{facts:?}"
+    );
+    let sent = &site.requests().creates;
+    assert_eq!(sent.len(), 1);
+    let Some(create_model_deployment_request::Source::Local(local)) = &sent[0].source else {
+        panic!("not a local deployment");
+    };
+    assert_eq!(
+        local
+            .configuration
+            .as_ref()
+            .map(|configuration| configuration.engine_release_id.as_str()),
+        Some("2026-11-13")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_without_a_set_parameter_drops_it_and_starts_from_its_own_values() {
+    let mut site = site_with_releases();
+    // The candidate declares no batch size and starts with 2 parallel requests.
+    site.release_preview = |_, preview| {
+        let snapshot = preview.resolved_snapshot.as_mut().expect("snapshot");
+        snapshot
+            .engine_parameter_schema
+            .as_mut()
+            .expect("schema")
+            .parameters
+            .retain(|definition| definition.parameter_id != "batch-size");
+        let values = &mut snapshot
+            .engine_parameter_values
+            .as_mut()
+            .expect("values")
+            .values;
+        values.retain(|value| value.parameter_id != "batch-size");
+        for value in values.iter_mut() {
+            if value.parameter_id == "parallel-requests" {
+                value.value = Some(parameter_value::Value::UnsignedInteger(2));
+            }
+        }
+    };
+    let mut terminal = ScriptedTerminal::interactive([
+        ScriptedAnswer::SelectDefault,
+        next(&[
+            ("Advanced settings", "yes"),
+            ("Engine release", "2026-11-13"),
+            ("Batch size", "1024"),
+        ]),
+        next(&[]),
+        next(&[]),
+        next(&[]),
+    ]);
+
+    run(&site, &mut terminal, named("qwen"))
+        .await
+        .expect("deployed");
+
+    let requests = site.requests();
+    assert_eq!(
+        requests.previews[..2]
+            .iter()
+            .map(|request| {
+                request
+                    .local
+                    .as_ref()
+                    .and_then(|local| local.configuration.as_ref())
+                    .map(|configuration| configuration.engine_release_id.as_str())
+            })
+            .collect::<Vec<_>>(),
+        [Some(""), Some("2026-11-13")]
+    );
+    assert!(
+        terminal
+            .lines()
+            .contains(&"! Dropped batch-size: 2026-11-13 doesn't declare it".to_owned()),
+        "{:?}",
+        terminal.lines()
+    );
+    let Some(create_model_deployment_request::Source::Local(local)) = &requests.creates[0].source
+    else {
+        panic!("not a local deployment");
+    };
+    let configuration = local.configuration.as_ref().expect("configuration");
+    assert_eq!(configuration.engine_release_id, "2026-11-13");
+    assert_eq!(configuration.engine_parameter_values, None);
+    // The fields after the change are the release's: no batch size, its own starting values.
+    assert_eq!(
+        titles(&terminal)[2],
+        "form Performance & memory: Flash attention, Vision enabled"
+    );
+    let review = form(&terminal, 4);
+    let facts = review
+        .notes
+        .iter()
+        .flat_map(Message::plain_lines)
+        .collect::<Vec<_>>();
+    assert!(
+        facts
+            .iter()
+            .any(|line| line.contains("Context") && line.contains("2 parallel")),
+        "{facts:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_line_value_is_checked_against_the_named_release() {
+    let mut site = site_with_releases();
+    // Only the candidate declares a turbo parameter.
+    site.release_preview = |release, preview| {
+        if release != "2026-11-13" {
+            return;
+        }
+        let snapshot = preview.resolved_snapshot.as_mut().expect("snapshot");
+        snapshot
+            .engine_parameter_schema
+            .as_mut()
+            .expect("schema")
+            .parameters
+            .push(ParameterDefinition {
+                parameter_id: "turbo".to_owned(),
+                display_name: "Turbo".to_owned(),
+                visibility: ParameterVisibility::Basic.into(),
+                parameter_type: Some(parameter_definition::ParameterType::UnsignedInteger(
+                    UnsignedIntegerParameterSchema::default(),
+                )),
+                ..ParameterDefinition::default()
+            });
+    };
+    let defaults = |release: Option<&str>| WizardDefaults {
+        engine_release: release.map(str::to_owned),
+        settings: vec![Setting::parse("turbo=4").expect("setting")],
+        ..named("qwen")
+    };
+
+    let mut terminal = ScriptedTerminal::interactive(accepting_answers());
+    run(&site, &mut terminal, defaults(Some("2026-11-13")))
+        .await
+        .expect("deployed");
+    let sent = &site.requests().creates;
+    let Some(create_model_deployment_request::Source::Local(local)) = &sent[0].source else {
+        panic!("not a local deployment");
+    };
+    let configuration = local.configuration.as_ref().expect("configuration");
+    assert_eq!(configuration.engine_release_id, "2026-11-13");
+    assert_eq!(
+        configuration.engine_parameter_values,
+        Some(ParameterValues {
+            values: vec![value("turbo", parameter_value::Value::UnsignedInteger(4))],
+        })
+    );
+
+    // Without the release, or on one that doesn't declare it, the value is refused as `--yes` does.
+    for release in [None, Some("2026-10-02")] {
+        let mut terminal = ScriptedTerminal::interactive(accepting_answers());
+        let error = run(&site, &mut terminal, defaults(release))
+            .await
+            .expect_err("unknown parameter");
+        assert_eq!(
+            error.to_string(),
+            "unknown parameter \"turbo\"; the parameters are: context-per-request, \
+             parallel-requests, total-context, batch-size, flash-attention",
+            "{release:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_review_names_a_release_only_when_it_is_sent() {
+    let named_release = |release: &str| WizardDefaults {
+        engine_release: Some(release.to_owned()),
+        ..named("qwen")
+    };
+    for (release, listed, sent) in [
+        // The server's own pick is no override.
+        ("2026-10-02", false, ""),
+        ("2026-11-13", true, "2026-11-13"),
+    ] {
+        let site = site_with_releases();
+        let mut terminal = ScriptedTerminal::interactive(accepting_answers());
+
+        run(&site, &mut terminal, named_release(release))
+            .await
+            .expect("deployed");
+
+        let review = form(&terminal, 2);
+        let facts = review
+            .notes
+            .iter()
+            .flat_map(Message::plain_lines)
+            .filter(|line| line.contains("Engine release"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            facts,
+            if listed {
+                vec![format!("  Engine release  {sent}")]
+            } else {
+                Vec::new()
+            },
+            "{release}"
+        );
+        let creates = site.requests().creates;
+        let Some(create_model_deployment_request::Source::Local(local)) = &creates[0].source else {
+            panic!("not a local deployment");
+        };
+        assert_eq!(
+            local
+                .configuration
+                .as_ref()
+                .map(|configuration| configuration.engine_release_id.as_str()),
+            Some(sent)
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn leaving_the_engine_release_on_the_pick_or_off_the_advanced_path_sends_none() {
+    for answers in [
+        vec![
+            ScriptedAnswer::SelectDefault,
+            next(&[("Advanced settings", "yes")]),
+            next(&[]),
+            next(&[]),
+            next(&[]),
+        ],
+        // A release picked, then Advanced settings turned off again.
+        vec![
+            ScriptedAnswer::SelectDefault,
+            next(&[
+                ("Advanced settings", "yes"),
+                ("Engine release", "2026-11-13"),
+            ]),
+            back(),
+            next(&[("Advanced settings", "no")]),
+            next(&[]),
+        ],
+    ] {
+        let site = site_with_releases();
+        let mut terminal = ScriptedTerminal::interactive(answers);
+
+        run(&site, &mut terminal, named("qwen"))
+            .await
+            .expect("deployed");
+
+        let sent = &site.requests().creates;
+        let Some(create_model_deployment_request::Source::Local(local)) = &sent[0].source else {
+            panic!("not a local deployment");
+        };
+        assert_eq!(
+            local
+                .configuration
+                .as_ref()
+                .map(|configuration| configuration.engine_release_id.as_str()),
+            Some("")
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_single_release_offers_no_field_and_a_named_one_is_not_asked() {
+    let mut single = site_with_releases();
+    single.estimate.hardware_class_estimates[0]
+        .engine_release_choices
+        .truncate(1);
+    let mut terminal = ScriptedTerminal::interactive(accepting_answers());
+    run(&single, &mut terminal, named("qwen"))
+        .await
+        .expect("deployed");
+    assert!(
+        !titles(&terminal)[1].contains("Engine release"),
+        "{:?}",
+        titles(&terminal)
+    );
+
+    let site = site_with_releases();
+    let mut terminal = ScriptedTerminal::interactive(accepting_answers());
+    run(
+        &site,
+        &mut terminal,
+        WizardDefaults {
+            engine_release: Some("2026-11-13".to_owned()),
+            ..named("qwen")
+        },
+    )
+    .await
+    .expect("deployed");
+    assert!(
+        !titles(&terminal)[1].contains("Engine release"),
+        "{:?}",
+        titles(&terminal)
+    );
+    let sent = &site.requests().creates;
+    let Some(create_model_deployment_request::Source::Local(local)) = &sent[0].source else {
+        panic!("not a local deployment");
+    };
+    assert_eq!(
+        local
+            .configuration
+            .as_ref()
+            .map(|configuration| configuration.engine_release_id.as_str()),
+        Some("2026-11-13")
+    );
+}
+
 #[test]
 fn routes_follow_a_slug_of_the_name() {
     assert_eq!(route_name("Qwen 3.8 27B"), "qwen-3.8-27b");
@@ -946,6 +1296,32 @@ async fn a_line_terminal_clears_a_set_total_with_a_dash() {
 }
 
 /// The answers that keep every default on the one-machine site, then deploy.
+/// The single-machine site whose estimate offers, newest first, an unsized candidate and the
+/// sized default release, which the server picks.
+fn site_with_releases() -> FakeSite {
+    let mut site = FakeSite::one_machine();
+    let class = &mut site.estimate.hardware_class_estimates[0];
+    class.resolved_engine_release_id = "2026-10-02".to_owned();
+    class.engine_release_choices = vec![
+        EngineReleaseChoice {
+            engine_release_id: "2026-11-13".to_owned(),
+            engine_version: "b7120".to_owned(),
+            released_on: "2026-11-12".to_owned(),
+            sizing_status: None,
+        },
+        EngineReleaseChoice {
+            engine_release_id: "2026-10-02".to_owned(),
+            engine_version: "b7001".to_owned(),
+            released_on: "2026-10-01".to_owned(),
+            sizing_status: Some(SizingStatus {
+                level: SizingLevel::Fitted.into(),
+                ..SizingStatus::default()
+            }),
+        },
+    ];
+    site
+}
+
 fn accepting_answers() -> Vec<ScriptedAnswer> {
     vec![ScriptedAnswer::SelectDefault, next(&[]), next(&[])]
 }

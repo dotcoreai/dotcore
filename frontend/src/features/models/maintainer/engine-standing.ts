@@ -4,7 +4,7 @@ import type { ModelRow } from "@/features/models/profiles/model-row";
 import type { Model } from "@/gen/dotcore/catalog/v1/model_pb";
 
 /** The role an engine line gives one of its live releases. */
-export type EngineReleaseRole = "default" | "candidate" | "pinned";
+export type EngineStandingRole = "default" | "candidate" | "pinned";
 
 /**
  * Where one live engine release stands: its role in its line and the catalog profiles whose
@@ -21,7 +21,7 @@ export interface EngineStandingRow {
   /** Profiles whose configuration pins the release rather than following the line's default. */
   pinned: number;
   releaseId: string;
-  role: EngineReleaseRole;
+  role: EngineStandingRole;
   /** Profiles sized on the release itself, at any level. */
   sized: number;
 }
@@ -40,7 +40,7 @@ export function engineStanding(
   const profiles = rows.flatMap(({ profiles: modelProfiles }) => modelProfiles);
 
   return engines.lines.flatMap((line) => {
-    const releases: { releaseId: string; role: EngineReleaseRole }[] = [
+    const releases: { releaseId: string; role: EngineStandingRole }[] = [
       { releaseId: line.default, role: "default" },
       ...(line.candidate ? [{ releaseId: line.candidate, role: "candidate" as const }] : []),
       ...line.pinned.map((releaseId) => ({ releaseId, role: "pinned" as const })),

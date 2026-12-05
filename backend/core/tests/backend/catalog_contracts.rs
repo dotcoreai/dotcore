@@ -126,7 +126,11 @@ fn repository_catalog_profiles_resolve_their_declared_defaults() {
 
             for profile in catalog.profiles_for_model(&model_id) {
                 let (binding_id, defaults) = catalog
-                    .local_defaults_for(&model_id, &profile.profile_id)
+                    .local_defaults_for(
+                        &model_id,
+                        &profile.profile_id,
+                        &dotcore_catalog::EngineReleasePick::default(),
+                    )
                     .expect("validated profile defaults");
                 assert_eq!(binding_id, profile.default_model_artifact_binding_id);
                 let deployment_configuration = LocalModelDeploymentConfiguration {
@@ -926,7 +930,11 @@ fn repository_profiles_resolve_one_engine_build_per_platform_and_hardware_class(
         let model_id = CatalogModelId(model.model_id.clone());
         for profile in catalog.profiles_for_model(&model_id) {
             let (binding_id, defaults) = catalog
-                .local_defaults_for(&model_id, &profile.profile_id)
+                .local_defaults_for(
+                    &model_id,
+                    &profile.profile_id,
+                    &dotcore_catalog::EngineReleasePick::default(),
+                )
                 .expect("validated profile defaults");
             let deployment = LocalModelDeploymentConfiguration {
                 model_artifact_binding_id: binding_id,
@@ -986,7 +994,11 @@ fn catalog_sizing_resolves_estimates_into_the_deployment_snapshot() {
     let (target, inventory) = target_capabilities(ExecutionPlatform::linux_amd64());
     let resolve = |parameters: &[(&str, u64)]| {
         let (binding_id, mut defaults) = catalog
-            .local_defaults_for(&model_id, "balanced")
+            .local_defaults_for(
+                &model_id,
+                "balanced",
+                &dotcore_catalog::EngineReleasePick::default(),
+            )
             .expect("profile defaults");
         // Resolution derives the context values the defaults leave out, so a given one is added.
         for (parameter_id, value) in parameters {
@@ -2622,7 +2634,11 @@ fn vllm_launch_rejects_a_context_per_request_above_the_model_maximum() {
     // The total context holds one request at the context per request.
     let launch = |context_per_request: u64| {
         let (binding_id, mut values) = catalog
-            .local_defaults_for(&model_id, "small-text")
+            .local_defaults_for(
+                &model_id,
+                "small-text",
+                &dotcore_catalog::EngineReleasePick::default(),
+            )
             .expect("profile defaults");
         values
             .values
@@ -2773,7 +2789,11 @@ fn catalog_retains_boolean_engine_parameters_and_their_schema() {
     let model_id = CatalogModelId("fixture-model".to_owned());
     let (target, inventory) = target_capabilities(ExecutionPlatform::linux_amd64());
     let (_, defaults) = catalog
-        .local_defaults_for(&model_id, "balanced")
+        .local_defaults_for(
+            &model_id,
+            "balanced",
+            &dotcore_catalog::EngineReleasePick::default(),
+        )
         .expect("validated boolean defaults");
 
     let snapshot = dotcore::model::resolution::resolve_local_launch(
@@ -3813,6 +3833,7 @@ fn synthetic_engine_release() -> EngineRelease {
         r#"engineReleaseId: "fixture-engine"
 engineKind: "ENGINE_KIND_LLAMA_CPP"
 version: "fixture"
+releasedOn: "2026-11-01"
 parameterSchema:
   contextBehavior:
     shared:
@@ -3970,7 +3991,11 @@ fn darwin_store_path() -> NixSystemStorePath {
 
 fn default_configuration(catalog: &Catalog, profile_id: &str) -> LocalModelDeploymentConfiguration {
     let (binding_id, defaults) = catalog
-        .local_defaults_for(&CatalogModelId("fixture-model".to_owned()), profile_id)
+        .local_defaults_for(
+            &CatalogModelId("fixture-model".to_owned()),
+            profile_id,
+            &dotcore_catalog::EngineReleasePick::default(),
+        )
         .expect("profile defaults");
     LocalModelDeploymentConfiguration {
         model_artifact_binding_id: binding_id,
@@ -4165,6 +4190,7 @@ fn omlx_catalog() -> Catalog {
 engineReleaseId: "fixture-omlx"
 engineKind: "ENGINE_KIND_OMLX"
 version: "0.8.4"
+releasedOn: "2026-11-01"
 parameterSchema:
   contextBehavior: { requestShares: {} }
   parameters:

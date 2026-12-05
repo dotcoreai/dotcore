@@ -11,6 +11,7 @@ import {
   ChatSectionIcon,
   GetStartedSectionIcon,
   MachinesSectionIcon,
+  MaintainerSectionIcon,
   ModelsSectionIcon,
   OverviewSectionIcon,
   RoutesSectionIcon,
@@ -33,6 +34,7 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 import { useGetStartedHidden } from "@/features/get-started/use-get-started-hidden";
+import { useDeveloperSettings } from "@/hooks/use-developer-settings";
 import { timing } from "@/lib/timing";
 import { usePanelNavigationPending } from "@/panels/panel-navigation-pending";
 
@@ -58,6 +60,8 @@ const getStartedNavItem: NavItem = {
   path: "/get-started",
 };
 
+const maintainerPath = "/models/maintainer";
+
 const primaryNavItems: NavItem[] = [
   getStartedNavItem,
   { icon: OverviewSectionIcon, label: "Overview", path: "/overview" },
@@ -69,6 +73,7 @@ const primaryNavItems: NavItem[] = [
       { icon: ModelsSectionIcon, label: "Models", path: "/models" },
       { icon: CatalogSectionIcon, label: "Catalog", path: "/models/catalog" },
       { icon: SchedulingSectionIcon, label: "Scheduling", path: "/models/scheduling" },
+      { icon: MaintainerSectionIcon, label: "Maintainer", path: maintainerPath },
     ],
   },
   { icon: RoutesSectionIcon, label: "Routes", path: "/routes" },
@@ -106,9 +111,16 @@ export function ConsoleSidebar({
   const { pathname } = useLocation();
   const { hidden: getStartedHidden } = useGetStartedHidden();
   // Until the site's settings load the item stays out: a site that hid it never sees it flash.
+  const { maintainerViewEnabled } = useDeveloperSettings();
   const navItems =
     items ??
-    primaryNavItems.filter((item) => !(getStartedHidden !== false && item === getStartedNavItem));
+    primaryNavItems
+      .filter((item) => !(getStartedHidden !== false && item === getStartedNavItem))
+      .map((item) =>
+        maintainerViewEnabled || !item.children
+          ? item
+          : { ...item, children: item.children.filter(({ path }) => path !== maintainerPath) },
+      );
   const { state } = useSidebar();
   const { hovering, onPointerEnter, onPointerLeave, suppressHover } = useHoverPeek();
   const { focusWithin, onBlur, onFocus, onKeyDown, onPointerDown, suppressFocus } =

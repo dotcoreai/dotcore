@@ -125,8 +125,9 @@ export function effectiveVisibility(
 }
 
 /**
- * The values a launch of `profile` starts from: the profile's defaults, then the engine default of
- * each parameter of the release schema the profile leaves out.
+ * The values a launch of `profile` starts from: the profile's defaults the release declares, then
+ * the engine default of each parameter of the release schema the profile leaves out. A profile
+ * may default parameters only some releases of its line declare.
  */
 export function profileStartingValues(
   release: EngineRelease | undefined,
@@ -134,7 +135,10 @@ export function profileStartingValues(
 ): ParameterValues | undefined {
   if (!profile) return undefined;
 
-  const values = [...(profile.engineParameterDefaults?.values ?? [])];
+  const schema = release?.parameterSchema?.parameters;
+  const values = (profile.engineParameterDefaults?.values ?? []).filter(
+    (value) => !schema || schema.some((parameter) => parameter.parameterId === value.parameterId),
+  );
   for (const parameter of release?.parameterSchema?.parameters ?? []) {
     const engineDefault = parameterDefaultValue(parameter);
     if (

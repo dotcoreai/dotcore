@@ -1876,6 +1876,7 @@ fn pack_engine_profile_defaults(
             custom_argument_tokens: Vec::new(),
             option_overrides: case.option_overrides(),
             memory_mode: None,
+            engine_release_id: String::new(),
         },
     )
 }

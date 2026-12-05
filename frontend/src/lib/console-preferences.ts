@@ -16,11 +16,12 @@ export type SidebarCollapsedSubscriber = (collapsed: boolean) => void;
 export type MemoryViewSubscriber = (memoryView: MemoryView) => void;
 export type DeveloperSettingsSubscriber = (settings: DeveloperSettings) => void;
 
-/** Synthetic latency applied to every Console API call while enabled. */
+/** Developer tools of this browser: synthetic API latency and the maintainer view. */
 export interface DeveloperSettings {
   latencyEnabled: boolean;
   latencyMinMs: number;
   latencyMaxMs: number;
+  maintainerViewEnabled: boolean;
 }
 
 /** Upper bound of the synthetic latency, above every request deadline the Console uses. */
@@ -30,6 +31,7 @@ export const DEFAULT_DEVELOPER_SETTINGS: DeveloperSettings = {
   latencyEnabled: false,
   latencyMinMs: 0,
   latencyMaxMs: 0,
+  maintainerViewEnabled: false,
 };
 
 // Same-tab writes fire no `storage` event, so writers notify in-process listeners directly.
@@ -328,9 +330,13 @@ function decodeDeveloperSettings(value: string | null): DeveloperSettings {
     latencyEnabled: stored.latencyEnabled,
     latencyMinMs: stored.latencyMinMs,
     latencyMaxMs: stored.latencyMaxMs,
+    maintainerViewEnabled: stored.maintainerViewEnabled,
   };
 
-  return isValidDeveloperSettings(settings) ? settings : { ...DEFAULT_DEVELOPER_SETTINGS };
+  // An invalid latency range resets the latency alone; the maintainer view choice is independent.
+  return isValidDeveloperSettings(settings)
+    ? settings
+    : { ...DEFAULT_DEVELOPER_SETTINGS, maintainerViewEnabled: stored.maintainerViewEnabled };
 }
 
 function decodePreferences(value: string | null): ConsolePreferences | undefined {

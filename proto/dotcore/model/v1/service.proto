@@ -84,8 +84,8 @@ message CreateLocalModelDeploymentRequest {
   LocalModelDeploymentConfiguration configuration = 4;
 }
 
-// Supplies the editable local deployment values without exposing an engine or
-// engine-configuration selector; omitted values take the selected profile's defaults.
+// Supplies the editable local deployment values without exposing an engine-configuration
+// selector; omitted values take the selected profile's defaults.
 message LocalModelDeploymentConfiguration {
   // Selected artifact binding from the profile's engine configuration; empty selects the profile's default binding.
   string model_artifact_binding_id = 1;
@@ -99,8 +99,11 @@ message LocalModelDeploymentConfiguration {
   // Sparse option values overlaid on the selected profile defaults.
   repeated dotcore.catalog.v1.ModelOptionValues option_overrides = 4;
 
-  // How the deployment's memory is sized; unset asks for by context when given a total context, else picks among the modes the target offers: by context when sized, else full GPU, else by context.
+  // How the deployment's memory is sized; unset asks for by context when given a total context, else picks among the modes the target offers: by context when sized, except under an engine release pick its sizing is only carried over to, else full GPU, else by context.
   DeploymentMemoryMode memory_mode = 5;
+
+  // Engine release to run in place of the one the profile's configuration resolves to, among the releases it can run; empty, or the resolved one, runs the resolved one.
+  string engine_release_id = 6;
 }
 
 // Requests creation of one upstream model deployment from an immutable catalog template.
@@ -273,6 +276,27 @@ message HardwareClassResourceEstimate {
 
   // How well the catalog sizes the configuration's binding on this class for the engine release it runs.
   SizingStatus sizing_status = 5;
+
+  // Engine releases the configuration can run on this class, newest first, ties by release ID; empty in the profile compatibility read.
+  repeated EngineReleaseChoice engine_release_choices = 6;
+
+  // Engine release the configuration resolves to when the request names none; empty in the profile compatibility read.
+  string resolved_engine_release_id = 7;
+}
+
+// One engine release a configuration can run, with what an operator needs to pick it.
+message EngineReleaseChoice {
+  // Stable engine release identifier.
+  string engine_release_id = 1;
+
+  // Engine release version.
+  string engine_version = 2;
+
+  // UTC calendar date of the upstream commit the release pins, as YYYY-MM-DD.
+  string released_on = 3;
+
+  // How well the catalog sizes the configuration's binding on the class when it runs this release.
+  SizingStatus sizing_status = 4;
 }
 
 // Why a launch rejects a configuration's engine parameter values, as data every client words in
@@ -572,6 +596,9 @@ message ModelProfileSizing {
 
   // Supported hardware classes on which the scenario's derived engine parameter values fall outside their bounds.
   repeated string unsupported_hardware_class_ids = 6;
+
+  // Engine release the profile's configurations resolve to when a request names none; empty when the catalog resolves none.
+  string engine_release_id = 9;
 }
 
 // Whether a profile or target can run, from the rules deployment admission applies.

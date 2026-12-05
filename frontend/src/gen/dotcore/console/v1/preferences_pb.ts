@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file dotcore/console/v1/preferences.proto.
  */
 export const file_dotcore_console_v1_preferences: GenFile = /*@__PURE__*/
-  fileDesc("CiRkb3Rjb3JlL2NvbnNvbGUvdjEvcHJlZmVyZW5jZXMucHJvdG8SEmRvdGNvcmUuY29uc29sZS52MSLeAQoSQ29uc29sZVByZWZlcmVuY2VzEjUKDGNvbG9yX3NjaGVtZRgBIAEoDjIfLmRvdGNvcmUuY29uc29sZS52MS5Db2xvclNjaGVtZRIZChFzaWRlYmFyX2NvbGxhcHNlZBgCIAEoCBIzCgttZW1vcnlfdmlldxgDIAEoDjIeLmRvdGNvcmUuY29uc29sZS52MS5NZW1vcnlWaWV3EkEKEmRldmVsb3Blcl9zZXR0aW5ncxgEIAEoCzIlLmRvdGNvcmUuY29uc29sZS52MS5EZXZlbG9wZXJTZXR0aW5ncyJcChFEZXZlbG9wZXJTZXR0aW5ncxIXCg9sYXRlbmN5X2VuYWJsZWQYASABKAgSFgoObGF0ZW5jeV9taW5fbXMYAiABKA0SFgoObGF0ZW5jeV9tYXhfbXMYAyABKA0qWgoLQ29sb3JTY2hlbWUSHAoYQ09MT1JfU0NIRU1FX1VOU1BFQ0lGSUVEEAASFgoSQ09MT1JfU0NIRU1FX0xJR0hUEAESFQoRQ09MT1JfU0NIRU1FX0RBUksQAipjCgpNZW1vcnlWaWV3EhsKF01FTU9SWV9WSUVXX1VOU1BFQ0lGSUVEEAASHAoYTUVNT1JZX1ZJRVdfQUxMX01BQ0hJTkVTEAESGgoWTUVNT1JZX1ZJRVdfQllfTUFDSElORRACYgZwcm90bzM");
+  fileDesc("CiRkb3Rjb3JlL2NvbnNvbGUvdjEvcHJlZmVyZW5jZXMucHJvdG8SEmRvdGNvcmUuY29uc29sZS52MSLeAQoSQ29uc29sZVByZWZlcmVuY2VzEjUKDGNvbG9yX3NjaGVtZRgBIAEoDjIfLmRvdGNvcmUuY29uc29sZS52MS5Db2xvclNjaGVtZRIZChFzaWRlYmFyX2NvbGxhcHNlZBgCIAEoCBIzCgttZW1vcnlfdmlldxgDIAEoDjIeLmRvdGNvcmUuY29uc29sZS52MS5NZW1vcnlWaWV3EkEKEmRldmVsb3Blcl9zZXR0aW5ncxgEIAEoCzIlLmRvdGNvcmUuY29uc29sZS52MS5EZXZlbG9wZXJTZXR0aW5ncyJ9ChFEZXZlbG9wZXJTZXR0aW5ncxIXCg9sYXRlbmN5X2VuYWJsZWQYASABKAgSFgoObGF0ZW5jeV9taW5fbXMYAiABKA0SFgoObGF0ZW5jeV9tYXhfbXMYAyABKA0SHwoXbWFpbnRhaW5lcl92aWV3X2VuYWJsZWQYBCABKAgqWgoLQ29sb3JTY2hlbWUSHAoYQ09MT1JfU0NIRU1FX1VOU1BFQ0lGSUVEEAASFgoSQ09MT1JfU0NIRU1FX0xJR0hUEAESFQoRQ09MT1JfU0NIRU1FX0RBUksQAipjCgpNZW1vcnlWaWV3EhsKF01FTU9SWV9WSUVXX1VOU1BFQ0lGSUVEEAASHAoYTUVNT1JZX1ZJRVdfQUxMX01BQ0hJTkVTEAESGgoWTUVNT1JZX1ZJRVdfQllfTUFDSElORRACYgZwcm90bzM");
 
 /**
  * Stores browser-local console preferences.
@@ -57,7 +57,7 @@ export const ConsolePreferencesSchema: GenMessage<ConsolePreferences> = /*@__PUR
   messageDesc(file_dotcore_console_v1_preferences, 0);
 
 /**
- * Configures the synthetic latency the Console adds to its own API calls.
+ * Configures the developer tools of the Console: synthetic API latency and the maintainer view.
  *
  * @generated from message dotcore.console.v1.DeveloperSettings
  */
@@ -82,6 +82,13 @@ export type DeveloperSettings = Message<"dotcore.console.v1.DeveloperSettings"> 
    * @generated from field: uint32 latency_max_ms = 3;
    */
   latencyMaxMs: number;
+
+  /**
+   * Shows the Maintainer page and its Models menu entry when true.
+   *
+   * @generated from field: bool maintainer_view_enabled = 4;
+   */
+  maintainerViewEnabled: boolean;
 };
 
 /**

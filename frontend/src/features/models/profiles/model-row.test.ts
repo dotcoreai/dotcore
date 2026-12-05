@@ -28,12 +28,20 @@ import {
   projectModelRows,
   speculativeDefaultMethod,
 } from "./model-row";
+import { resolvedReleaseIds } from "./resolved-release-test-support";
 import type { SizingStatusView } from "./sizing-status";
 
 const { engines, hardwareClasses, models } = syntheticCatalog();
 
 function project(estimates: ProfileEstimates = new Map(), deployments = []) {
-  return projectModelRows({ deployments, engines, estimates, hardwareClasses, models });
+  return projectModelRows({
+    deployments,
+    engineReleaseIds: resolvedReleaseIds(models),
+    engines,
+    estimates,
+    hardwareClasses,
+    models,
+  });
 }
 
 function alphaProfile(profileId: string, estimates?: ProfileEstimates) {
@@ -123,6 +131,32 @@ describe("projectModelRows", () => {
       memory: { kind: "minimum", max: 24_000_000_000, min: 24_000_000_000 },
       platforms: [{ architecture: "amd64", operatingSystem: "linux" }],
       quantization: "NVFP4",
+    });
+  });
+
+  it("reads the release a profile runs from the server's answer, never from the engine lines", () => {
+    const fast = (engineReleaseIds?: ReadonlyMap<string, string>) =>
+      projectModelRows({
+        deployments: [],
+        engineReleaseIds,
+        engines,
+        estimates: new Map(),
+        hardwareClasses,
+        models,
+      })[0].profiles.find((profile) => profile.profileId === "fast")!;
+
+    // The server names a release the profile's line doesn't hold as its default.
+    expect(fast(new Map([[profileEstimateKey("alpha-7b", "fast"), "vllm-1"]]))).toMatchObject({
+      engineKinds: ["llama-cpp", "vllm"],
+      engineReleaseId: "vllm-1",
+      platforms: [{ architecture: "amd64", operatingSystem: "linux" }],
+    });
+    // Without the server's answer, the row names no release.
+    expect(fast()).toMatchObject({
+      contextSliderEnds: undefined,
+      engineKinds: ["llama-cpp"],
+      engineReleaseId: undefined,
+      platforms: [],
     });
   });
 
@@ -507,6 +541,7 @@ describe("projectModelRows", () => {
     const atLocation = (classIds: string[], unsupportedClassIds: string[] = []) =>
       projectModelRows({
         deployments: [],
+        engineReleaseIds: resolvedReleaseIds(models),
         engines,
         estimates,
         hardwareClasses,
