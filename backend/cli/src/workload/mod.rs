@@ -45,6 +45,7 @@ use crate::{
     RootPathArgs,
     deploy::Setting,
     model::payload::{self, ParameterSchema},
+    output::OutputFormat,
 };
 
 mod teardown_all;
@@ -65,6 +66,9 @@ enum DevSubcommand {
 
     /// Work with recorded workload resource telemetry.
     Telemetry(crate::telemetry::TelemetryCommand),
+
+    /// Read the catalog's sizing work.
+    Sizing(crate::sizing::SizingCommand),
 }
 
 #[derive(Debug, Args)]
@@ -243,8 +247,15 @@ impl WorkloadCommandError {
 }
 
 impl DevCommand {
-    pub async fn dispatch(self, paths: &RootPathArgs) -> Result<()> {
+    /// Whether the action prints its result as YAML. Workloads and telemetry speak their own
+    /// JSON protocol.
+    pub(crate) fn prints_yaml(&self) -> bool {
+        matches!(self.command, Some(DevSubcommand::Sizing(_)))
+    }
+
+    pub(crate) async fn dispatch(self, paths: &RootPathArgs, format: OutputFormat) -> Result<()> {
         match self.command {
+            Some(DevSubcommand::Sizing(command)) => command.dispatch(paths, format),
             Some(DevSubcommand::Workload(command)) => command.dispatch(paths).await,
             Some(DevSubcommand::Telemetry(command)) => command.dispatch(paths).await,
             None => bail!("dev command requires an action"),

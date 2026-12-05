@@ -193,6 +193,34 @@ where
         .instrument(span)
     }
 
+    fn list_catalog_support(
+        &self,
+    ) -> impl std::future::Future<
+        Output = Result<
+            dotcore_proto::dotcore::model::v1::ListCatalogSupportResponse,
+            super::ModelLifecycleError,
+        >,
+    > + Send {
+        let inner = self.inner.clone();
+        // The console polls this read, so its span stays at debug.
+        let span = debug_span!(
+            "catalog_support",
+            operation = "catalog_support",
+            outcome = field::Empty,
+            error_kind = field::Empty,
+        );
+        let operation_span = span.clone();
+        async move {
+            let result = inner
+                .desired
+                .catalog_support()
+                .map_err(ModelLifecycleError::from_model_repository);
+            record_operation_result(&operation_span, &result);
+            result
+        }
+        .instrument(span)
+    }
+
     fn load_model(
         &self,
         model_id: dotcore_catalog::CatalogModelId,

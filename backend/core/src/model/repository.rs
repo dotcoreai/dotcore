@@ -18,11 +18,11 @@ use dotcore_proto::dotcore::{
     deployment::v1::ExactPlacement,
     model::v1::{
         CreateUpstreamModelDeploymentRequest, EstimateLocalModelResourcesResponse,
-        ListModelProfileCompatibilityResponse, ListModelRecommendationsResponse,
-        LocalModelDeploymentConfiguration, ModelDeployment, ModelDeploymentDeclaration,
-        ModelDeploymentDesiredState, ModelDeploymentLifecycleTransition, ModelRecommendationFit,
-        RecommendedModelProfile, RecommendedProfileTarget, UpstreamModelDesiredConfiguration,
-        UseCaseModelRecommendations,
+        ListCatalogSupportResponse, ListModelProfileCompatibilityResponse,
+        ListModelRecommendationsResponse, LocalModelDeploymentConfiguration, ModelDeployment,
+        ModelDeploymentDeclaration, ModelDeploymentDesiredState,
+        ModelDeploymentLifecycleTransition, ModelRecommendationFit, RecommendedModelProfile,
+        RecommendedProfileTarget, UpstreamModelDesiredConfiguration, UseCaseModelRecommendations,
         model_deployment_snapshot::Source as ModelDeploymentSnapshotSource,
     },
 };
@@ -337,6 +337,12 @@ impl ModelDeclarationRepository {
         );
 
         Ok(recommendations_response(recommendations))
+    }
+
+    /// How well the catalog supports each model configuration on each hardware class, in sizing
+    /// work order, with its declared recommendation lists; reads no site state.
+    pub(crate) fn catalog_support(&self) -> ListCatalogSupportResponse {
+        self.catalog.list_catalog_support()
     }
 
     pub(crate) fn load_upstream_model(

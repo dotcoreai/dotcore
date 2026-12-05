@@ -21,11 +21,11 @@ use dotcore_proto::dotcore::catalog::v1::UseCase;
 use dotcore_proto::dotcore::model::v1::{
     CreateModelDeploymentRequest, CreateModelDeploymentResponse,
     EstimateLocalModelResourcesRequest, EstimateLocalModelResourcesResponse,
-    FollowDeploymentLogsRequest, FollowDeploymentLogsResponse, ListModelDeploymentsRequest,
-    ListModelDeploymentsResponse, ListModelProfileCompatibilityRequest,
-    ListModelProfileCompatibilityResponse, ListModelRecommendationsRequest,
-    ListModelRecommendationsResponse, PauseModelRequest, PauseModelResponse,
-    PreviewLocalModelDeploymentRequest, PreviewLocalModelDeploymentResponse,
+    FollowDeploymentLogsRequest, FollowDeploymentLogsResponse, ListCatalogSupportRequest,
+    ListCatalogSupportResponse, ListModelDeploymentsRequest, ListModelDeploymentsResponse,
+    ListModelProfileCompatibilityRequest, ListModelProfileCompatibilityResponse,
+    ListModelRecommendationsRequest, ListModelRecommendationsResponse, PauseModelRequest,
+    PauseModelResponse, PreviewLocalModelDeploymentRequest, PreviewLocalModelDeploymentResponse,
     ReadDeploymentLogsRequest, ReadDeploymentLogsResponse, RemoveModelDeploymentRequest,
     RemoveModelDeploymentResponse, ResumeModelRequest, ResumeModelResponse,
     UpdateModelDeploymentMetadataRequest, UpdateModelDeploymentMetadataResponse,
@@ -355,6 +355,17 @@ where
         let (use_cases, can_start_now) = parse_model_recommendations_request(request.into_inner())?;
         self.controller
             .list_model_recommendations(use_cases, can_start_now)
+            .await
+            .map(Response::new)
+            .map_err(Self::translate_controller_error)
+    }
+
+    async fn list_catalog_support(
+        &self,
+        _request: Request<ListCatalogSupportRequest>,
+    ) -> Result<Response<ListCatalogSupportResponse>, Status> {
+        self.controller
+            .list_catalog_support()
             .await
             .map(Response::new)
             .map_err(Self::translate_controller_error)

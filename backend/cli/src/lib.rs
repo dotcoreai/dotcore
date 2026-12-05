@@ -41,6 +41,7 @@ mod runtime_confirmation;
 mod scheduler;
 mod server;
 mod site;
+mod sizing;
 mod skill;
 mod telemetry;
 pub mod terminal;
@@ -187,7 +188,7 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
         Command::Application(command) => command.dispatch(format).await,
         Command::Scheduler(command) => command.dispatch(format).await,
         Command::Code(command) => command.dispatch(paths).await,
-        Command::Dev(command) => command.dispatch(paths).await,
+        Command::Dev(command) => command.dispatch(paths, format).await,
         Command::Gc(command) => command.dispatch(paths, format).await,
         Command::Hardware(command) => command.dispatch(paths, format),
     }
@@ -333,7 +334,8 @@ impl Command {
             | Self::Scheduler(_)
             | Self::Gc(_)
             | Self::Hardware(_) => true,
-            Self::Server(_) | Self::Code(_) | Self::Dev(_) => false,
+            Self::Dev(command) => command.prints_yaml(),
+            Self::Server(_) | Self::Code(_) => false,
         }
     }
 }
@@ -402,9 +404,16 @@ impl Cli {
         };
 
         let mut command = Self::command();
-        for group in ["server", "code", "dev"] {
+        for group in ["server", "code"] {
             command = command.mut_subcommand(group, |group| group.arg(hidden_yaml()));
         }
+        command = command.mut_subcommand("dev", |dev| {
+            ["workload", "telemetry"]
+                .into_iter()
+                .fold(dev, |dev, group| {
+                    dev.mut_subcommand(group, |group| group.arg(hidden_yaml()))
+                })
+        });
         for guide in skill::GROUP_GUIDES {
             command = command.mut_subcommand(guide.group, |group| {
                 group.arg(
@@ -792,6 +801,7 @@ mod tests {
         "dotc dev workload teardown: Stop and remove the owned workload",
         "dotc dev telemetry fit: Fit a model binding's sizing constants from recorded workload resources",
         "dotc dev telemetry check: Check a model binding's sizing constants against recorded workload resources",
+        "dotc dev sizing list: List the catalog's sizing work in the order to do it",
         "dotc gc: Remove unused Docker image names from this machine after confirmation",
         "dotc hardware show: Show this machine's hardware and the hardware class of each model target",
         "dotc hardware recommend: Rank the master catalog's models for each use case on this machine",
@@ -823,12 +833,14 @@ mod tests {
 
         for arguments in [
             &["dev", "workload", "launch"][..],
+            &["dev", "telemetry", "fit"],
             &["server", "start"],
             &["code"],
         ] {
             assert!(!help(arguments).contains("--yaml"), "{arguments:?}");
         }
         assert!(help(&["model", "list"]).contains("--yaml"));
+        assert!(help(&["dev", "sizing", "list"]).contains("--yaml"));
     }
 
     #[test]

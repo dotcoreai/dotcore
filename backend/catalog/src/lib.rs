@@ -20,9 +20,9 @@ use dotcore_proto::dotcore::catalog::v1::{
     HardwareRequirements, Model, ModelArtifact, ModelArtifactBinding, ModelEngineConfiguration,
     ModelOptionValues, ModelProfile, ParameterValues, UpstreamModelTemplate,
 };
-use dotcore_proto::dotcore::model::v1::EngineReleaseChoice;
 #[cfg(test)]
 use dotcore_proto::dotcore::model::v1::ResolvedLocalModelDeploymentSnapshot;
+use dotcore_proto::dotcore::model::v1::{EngineReleaseChoice, ListCatalogSupportResponse};
 
 pub mod context_behavior;
 pub mod launch_rejection;
@@ -269,6 +269,13 @@ impl Catalog {
     /// class id, each list in its declared priority order.
     pub fn list_hardware_class_recommendations(&self) -> Vec<HardwareClassRecommendations> {
         self.recommendations.values().cloned().collect()
+    }
+
+    /// How well the catalog supports each model configuration on each hardware class it supports,
+    /// in sizing work order, with the declared recommendation lists and the rows each entry
+    /// resolves to. Advisory, and read from the catalog alone.
+    pub fn list_catalog_support(&self) -> ListCatalogSupportResponse {
+        sizing::catalog_support(self)
     }
 
     /// Returns cloned application declarations in deterministic identity order.

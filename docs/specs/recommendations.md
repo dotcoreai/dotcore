@@ -72,6 +72,9 @@ case proposes a model, an app or both.
   every problem, not only the first.
 - The classes that declare lists are disjoint or strictly nested, so a target's list is never
   ambiguous.
+- The lists are readable as declared, without a site: each entry with the configurations and
+  classes it resolves to, the memory minimums its ranking compares there and their sizing status
+  ([models](models.md#advisory-reads)). Advisory, for people maintaining the catalog.
 
 ### Ranking models for a site
 

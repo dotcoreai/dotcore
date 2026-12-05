@@ -20,7 +20,7 @@ use dotcore_catalog::CatalogModelId;
 use dotcore_domain::{clock::Clock, diagnostic::truncate_utf8_with_ellipsis, timing::ModelTiming};
 use dotcore_proto::dotcore::model::v1::{
     CreateLocalModelDeploymentRequest, CreateUpstreamModelDeploymentRequest,
-    EstimateLocalModelResourcesResponse, ListModelDeploymentsResponse,
+    EstimateLocalModelResourcesResponse, ListCatalogSupportResponse, ListModelDeploymentsResponse,
     ListModelProfileCompatibilityResponse, ListModelRecommendationsResponse, ModelDeployment,
     ModelDeploymentDeclaration, ResolvedLocalModelDeploymentSnapshot,
     UpstreamModelDesiredConfiguration,
@@ -230,6 +230,14 @@ pub(crate) trait DesiredDeploymentRepository: ModelRealizationInput {
         ))
     }
 
+    fn catalog_support(
+        &self,
+    ) -> Result<ListCatalogSupportResponse, ModelDeclarationRepositoryError> {
+        Err(ModelDeclarationRepositoryError::InvalidState(
+            "catalog support is unavailable",
+        ))
+    }
+
     fn load_upstream_model(
         &self,
         _request: &CreateUpstreamModelDeploymentRequest,
@@ -349,6 +357,16 @@ pub trait ModelLifecycleController: Send + Sync {
     {
         std::future::ready(Err(ModelLifecycleError::configuration(
             "model recommendations are unavailable",
+        )))
+    }
+
+    /// Reports how well the catalog supports each model configuration on each hardware class, in
+    /// sizing work order, with its declared recommendation lists. Advisory, from the catalog alone.
+    fn list_catalog_support(
+        &self,
+    ) -> impl Future<Output = Result<ListCatalogSupportResponse, ModelLifecycleError>> + Send {
+        std::future::ready(Err(ModelLifecycleError::configuration(
+            "catalog support is unavailable",
         )))
     }
 
@@ -505,6 +523,12 @@ impl DesiredDeploymentRepository for crate::model::repository::ModelDeclarationR
         deployments: &[ModelDeployment],
     ) -> Result<ListModelRecommendationsResponse, ModelDeclarationRepositoryError> {
         self.model_recommendations(use_cases, can_start_now, inventory, deployments)
+    }
+
+    fn catalog_support(
+        &self,
+    ) -> Result<ListCatalogSupportResponse, ModelDeclarationRepositoryError> {
+        Ok(self.catalog_support())
     }
 
     fn load_upstream_model(

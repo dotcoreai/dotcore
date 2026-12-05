@@ -255,6 +255,11 @@ fn source_specific_deployment_contract_keeps_resolved_local_snapshot_and_upstrea
                 "ListModelRecommendationsResponse",
             ),
             (
+                "ListCatalogSupport",
+                "ListCatalogSupportRequest",
+                "ListCatalogSupportResponse",
+            ),
+            (
                 "UpdateModelDeployment",
                 "UpdateModelDeploymentRequest",
                 "UpdateModelDeploymentResponse",

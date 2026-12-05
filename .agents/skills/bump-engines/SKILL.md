@@ -7,7 +7,7 @@ description: Bump Dotcore's inference engine pins to newer upstream versions and
 
 Each engine's `engines/<engine>/AGENTS.md` owns its pin folders, release id convention and update steps; read the ones in scope first. The engine's line in `catalog/engine-lines/` owns its roles (default, candidate, pinned, retired); [`catalog/AGENTS.md`](../../../catalog/AGENTS.md) says how its comments read.
 
-A bump adds the release as the line's candidate, samples it, then decides by rule: promote, pin or hold.
+A bump adds the release as the line's candidate, samples it, then decides by rule: promote, pin or hold. It takes rows to the Re-check stage of the sizing work list (`dotc dev sizing list`): sizing established on another release is confirmed on the new one (same sizing) or sent to `model-sizing` (re-sizing).
 
 1. Pick each target per artifact, not per upstream release: an artifact can lag its release (a llama.cpp tag without its CUDA image, a ninfer commit its Dockerfile cannot build).
 

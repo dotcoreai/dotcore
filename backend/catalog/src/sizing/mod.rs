@@ -18,11 +18,13 @@ use serde::Deserialize;
 mod expression;
 mod layers;
 mod status;
+mod support;
 
 pub use layers::SizingLevel;
 pub(super) use layers::{CatalogSizingSource, ConfigurationSizingSource, SupportSizingSource};
 pub use status::SizingStatus;
 pub(super) use status::shares_sizing;
+pub(super) use support::catalog_support;
 
 /// Canonical estimate naming a binding's total accelerator memory footprint.
 pub const ACCELERATOR_MEMORY_RESOURCE: &str = "acceleratorMemory";

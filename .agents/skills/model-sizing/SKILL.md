@@ -7,6 +7,8 @@ description: Size a Dotcore catalog model, from a first estimate for a new confi
 
 Size the catalog model requested by the user, then write the resulting sizing equation back to its catalog declaration. `dotc dev workload` launches, measures and tears down transient workloads, each measurement writes a telemetry record, `dotc dev telemetry fit` fits equation constants from those records, and `dotc dev telemetry check` compares stored constants with them; their `--help` owns the flags.
 
+`dotc dev sizing list` ranks the sizing work and names each row's next stage. This workflow takes a row through Size (first estimate), Fit (measure and fit) and Validate (the stored constants checked against records on the release the row runs, step 10); `bump-engines` owns Re-check.
+
 A model reaches sizing in tiers; each tier is its own task and change. A not-sized model already deploys in full GPU, and by context only where its engine needs no sized value; only a sized model is recommended:
 
 * Rough: arithmetic from the weight files, runtime overhead and KV bytes per token (step 1), or a fit over the records the model's own deployments already left, with a generous allowance. No new hardware time. The lowest tier a model can be recommended at.

@@ -262,6 +262,14 @@ one model.
   always carried over.
 - Clients get this derived sizing status: not sized or the level, the release it was established
   on, and whether it is carried over. Equations, constants and marks never leave the server.
+- The status is readable per configuration, hardware class and binding, without a site
+  ([models](models.md#advisory-reads)). A configuration on a class takes its weakest binding's
+  status: the lowest level.
+- Sizing work follows one order, which the server computes: not sized, then sizing established on
+  another release (re-checked on the release it runs, whatever its level), then rough, then fitted.
+  A mark naming no release counts by its level, since there is nothing to re-check against.
+  Validated on the release it runs is no work. Within a step: the best recommendation position,
+  then the model's intelligence, a model with no score first, then identifiers.
 - A binding with no mark is not sized. Its configuration still deploys, and it is never recommended
   ([recommendations](recommendations.md)). Sizing is added later as evidence arrives.
 - Sizing produces estimates only. The capacity component turns them into demands and verdicts
