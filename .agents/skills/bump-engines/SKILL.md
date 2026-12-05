@@ -40,6 +40,7 @@ A bump adds the release as the line's candidate, samples it, then decides by rul
      * one configuration per release whose `contextBehavior` changed in this bump (step 2);
      * the largest and the smallest model.
    * Check each sized row against the estimate with `dotc dev telemetry check --engine-release-id <candidate>` (see `--help`) and the `model-sizing` skill's check, and the started context against the resolved total context. Without the flag, `check` and `fit` read the release the configuration resolves to.
+   * Optional, report only: compare a not-sized row's started total with the one its smoke test or the last bump noted for the same hardware class and free memory before the launch, and report a drop beyond the tolerance. It never pins, holds or promotes: free memory at that instant and the engine's own headroom move it.
    * Decide by rule, with no discretion:
      * Every row reads within tolerance (not low by more than 5% or 500 MiB) and passes: promote. The candidate becomes the line's `default`, and a `sameSizing` entry links it to the old default, so existing marks keep their level.
      * A row reads low, fails to start or misbehaves: pin that configuration and the others of its feature family on the previous release (`pinnedEngineReleaseId`, under a `CHECK` comment that says what to watch and "unpin and re-check sizing"), list them in the `sameSizing` entry's `except`, and promote the rest. The previous release stays in the tree as `pinned`.
