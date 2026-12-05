@@ -4,6 +4,7 @@
 engineReleaseId: "strata-0-2-23"
 engineKind: "ENGINE_KIND_STRATA"
 version: "0.2.23"
+releasedOn: "2026-11-27"
 parameterSchema:
   # How Strata uses the total context, at 0.2.23; observed in Dotcore's wrapper and adapter, since
   # the engine's internals aren't public. The wrapper passes only a context per request and a

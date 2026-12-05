@@ -19,6 +19,8 @@ A bump adds the release as the line's candidate, samples it, then decides by rul
 
 3. Add the release as the candidate. Bump each engine per its `AGENTS.md`: a new release file, its pin folder, and `candidate` on the line. Nobody runs a candidate by default; the developer tool's release override selects it.
 
+   * Set the release's `releasedOn` by the rule in `catalog/AGENTS.md`, looked up on the upstream repository.
+
    * Check the schema change against this table. When a new release needs a new line, stop and report; never edit every model's `engineLineId` in a bump.
 
      | Schema change in the release | Cost |

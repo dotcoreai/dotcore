@@ -10,6 +10,7 @@
 engineReleaseId: "llama-cpp-2026-12-04"
 engineKind: "ENGINE_KIND_LLAMA_CPP"
 version: "b12977" # v1.1.1
+releasedOn: "2026-12-04"
 parameterSchema:
   # How llama.cpp uses the total context, at b12977.
   contextBehavior:

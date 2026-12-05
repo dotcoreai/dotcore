@@ -3,6 +3,7 @@
 engineReleaseId: "vllm-v0-34-0"
 engineKind: "ENGINE_KIND_VLLM"
 version: "v0.34.0"
+releasedOn: "2026-11-14"
 parameterSchema:
   # How vLLM uses the total context, at v0.34.0.
   contextBehavior:

@@ -4,6 +4,7 @@
 engineReleaseId: "basalt-a362ba4"
 engineKind: "ENGINE_KIND_BASALT"
 version: "a362ba4"
+releasedOn: "2026-12-04"
 parameterSchema:
   # How Basalt uses the total context, at a362ba4.
   contextBehavior:

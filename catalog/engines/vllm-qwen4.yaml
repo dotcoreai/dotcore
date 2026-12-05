@@ -5,6 +5,7 @@
 engineReleaseId: "vllm-qwen4"
 engineKind: "ENGINE_KIND_VLLM"
 version: "0.1.dev26393+gf247de72b"
+releasedOn: "2026-12-03" # the image build date: the commit it was built from is not public
 parameterSchema:
   # How vLLM uses the total context, at v0.34.0.
   contextBehavior:
