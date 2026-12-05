@@ -483,6 +483,7 @@ impl LocalLaunchResolution<'_> {
             memory_mode: Some(memory_mode.to_proto()),
             sizing: Some(sizing),
             request_kinds: selection.configuration.request_kinds,
+            thinking: selection.configuration.thinking,
             maximum_context_tokens,
         };
         local.desired_launch_plan = Some(
@@ -1641,7 +1642,9 @@ mod tests {
         catalog::v1::{
             HardwareRequirements, ModelOptionParameterValue, ModelOptionValues, NixSystemStorePath,
             ParameterValue, ParameterValues, Selector, StorageBinding, StorageEnvironmentVariable,
-            StorageKind, StoragePlacement, model_option_parameter_value, parameter_value,
+            StorageKind, StoragePlacement, ThinkingDeclaration, ThinkingEffort,
+            ThinkingEffortLevel, ThinkingLevel, model_option_parameter_value, parameter_value,
+            thinking_declaration,
         },
         engine::{
             llama_cpp::v1::LlamaCppResolvedModelState, v1::resolved_engine_model_state::State,
@@ -1666,8 +1669,8 @@ mod tests {
     use crate::test_support::TAG_ONLY_ENGINE_REFERENCE;
 
     #[test]
-    fn resolved_snapshot_retains_the_selected_target_and_the_declared_request_kinds() {
-        let catalog = fixture_catalog(&fixture_catalog_root());
+    fn resolved_snapshot_retains_the_selected_target_and_the_declared_request_kinds_and_thinking() {
+        let catalog = thinking_catalog();
         let (target, inventory) = crate::test_support::execution_target_capabilities_with_memory(
             dotcore_domain::ExecutionPlatform::linux_arm64(),
             dotcore_domain::MemoryArchitecture::Unified,
@@ -1707,6 +1710,18 @@ mod tests {
         assert_eq!(
             snapshot.request_kinds,
             [dotcore_proto::dotcore::catalog::v1::InferenceRequestKind::Chat as i32]
+        );
+        assert_eq!(
+            snapshot.thinking,
+            Some(ThinkingDeclaration {
+                control: Some(thinking_declaration::Control::Effort(ThinkingEffort {
+                    levels: vec![ThinkingEffortLevel {
+                        level: ThinkingLevel::High as i32,
+                        value: "deep".to_owned(),
+                    }],
+                    off: Some("quiet".to_owned()),
+                })),
+            })
         );
     }
 
@@ -4379,6 +4394,28 @@ mod tests {
             ),
         )
         .expect("snapshot model fixture");
+
+        fixture_catalog(root.path())
+    }
+
+    /// The simulated-site fixture catalog with its configuration declaring one effort level and an
+    /// off value.
+    fn thinking_catalog() -> Catalog {
+        let root = copied_fixture_catalog();
+        let model_path = root.path().join("models/fixture-model.yaml");
+        let model = fs::read_to_string(&model_path).expect("fixture model");
+        let request_kinds = "    requestKinds: ['INFERENCE_REQUEST_KIND_CHAT']\n";
+        assert!(model.contains(request_kinds), "fixture model request kinds");
+        fs::write(
+            &model_path,
+            model.replace(
+                request_kinds,
+                &format!(
+                    "{request_kinds}    thinking:\n      effort:\n        levels: [{{ level: THINKING_LEVEL_HIGH, value: deep }}]\n        off: quiet\n"
+                ),
+            ),
+        )
+        .expect("thinking model fixture");
 
         fixture_catalog(root.path())
     }

@@ -15,7 +15,7 @@ use dotcore_proto::dotcore::{
     catalog::v1::{
         EngineParameterSchema, EngineRelease, HardwareClass, InferenceRequestKind, Model,
         ModelArtifactBinding, ModelEngineConfiguration, ModelOptionValues, ParameterValues,
-        UnsignedIntegerParameterSchema, parameter_definition, parameter_value,
+        ThinkingEffort, UnsignedIntegerParameterSchema, parameter_definition, parameter_value,
     },
     engine::v1::{EngineKind, ResolvedEngineModelState},
     model::v1::{PortableModelLaunchPlan, ResolvedLocalModelDeploymentSnapshot},
@@ -72,6 +72,12 @@ pub(crate) trait EngineDefinition: Send + Sync {
         configuration: &ModelEngineConfiguration,
         hardware_classes: &[&HardwareClass],
     ) -> Vec<anyhow::Error>;
+
+    /// Template values of a configuration's thinking effort levels the engine's writer can't send,
+    /// in declaration order. Engines that pass template values through unchanged carry them all.
+    fn uncarried_thinking_values<'a>(&self, _effort: &'a ThinkingEffort) -> Vec<&'a str> {
+        Vec::new()
+    }
 
     /// Whether a configuration with these settings can't use more than one request's context in
     /// total, so its derived total stops at the maximum context; glue for what the release's

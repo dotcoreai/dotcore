@@ -15,12 +15,13 @@ use dotcore_proto::dotcore::catalog::v1::{
     IntelligenceScore, Model, ModelArtifact, ModelConfigurationOption, ModelEngineConfiguration,
     ModelImageInputCapacity, ModelInputCapabilities, ModelInputModality,
     ModelOptionParameterDefinition, ModelOptionValues, ModelProfile, ParameterValue,
-    ParameterValues, ParameterVisibility, SpeculativeDecodingMethod,
+    ParameterValues, ParameterVisibility, SpeculativeDecodingMethod, ThinkingLevel,
     hugging_face_artifact_source::Content as HuggingFaceContent,
     model_option::Kind as ModelOptionKind,
     model_option_parameter_definition::ParameterType as ModelOptionParameterType,
     parameter_definition::ParameterType as EngineParameterType,
     parameter_value::Value as EngineParameterValueKind,
+    thinking_declaration::Control as ThinkingControl,
 };
 
 use super::common::{lower_hex, validate_license};
@@ -314,6 +315,7 @@ fn validate_configuration(
             configuration.configuration_id
         ));
     }
+    validate_thinking(configuration, errors);
     let supported_classes =
         validate_hardware_support(model, configuration, hardware_classes, errors);
     validate_configuration_options(model, configuration, &binding_ids, errors);
@@ -379,6 +381,68 @@ fn validate_excluded_engine_parameters(
             "configuration {:?} excludes engine parameter {parameter_id:?} {problem}",
             configuration.configuration_id
         ));
+    }
+}
+
+/// Checks a configuration's thinking declaration: it is effort levels or an on and off switch, and
+/// effort levels are known well-known levels, strictly weakest to strongest, each with a non-empty
+/// template value, and a non-empty off value, distinct from every level's, when one is declared.
+fn validate_thinking(configuration: &ModelEngineConfiguration, errors: &mut Vec<anyhow::Error>) {
+    let Some(thinking) = &configuration.thinking else {
+        return;
+    };
+    let configuration_id = &configuration.configuration_id;
+    let effort = match &thinking.control {
+        Some(ThinkingControl::Effort(effort)) => effort,
+        Some(ThinkingControl::Toggle(_)) => return,
+        None => {
+            errors.push(anyhow::anyhow!(
+                "configuration {configuration_id:?} thinking declares neither effort levels nor a toggle"
+            ));
+            return;
+        }
+    };
+
+    if effort.levels.is_empty() {
+        errors.push(anyhow::anyhow!(
+            "configuration {configuration_id:?} thinking effort levels are empty; declare at least one"
+        ));
+    }
+    let mut previous = None;
+    for (index, entry) in effort.levels.iter().enumerate() {
+        let position = index + 1;
+        if entry.value.is_empty() {
+            errors.push(anyhow::anyhow!(
+                "configuration {configuration_id:?} thinking effort level {position} has an empty value"
+            ));
+        }
+        let level = match ThinkingLevel::try_from(entry.level) {
+            Ok(ThinkingLevel::Unspecified) | Err(_) => {
+                errors.push(anyhow::anyhow!(
+                    "configuration {configuration_id:?} thinking effort level {position} names no known level"
+                ));
+                continue;
+            }
+            Ok(level) => level,
+        };
+        if previous.is_some_and(|previous| level <= previous) {
+            errors.push(anyhow::anyhow!(
+                "configuration {configuration_id:?} thinking effort level {position} ({}) is not stronger than the one before it; list levels weakest to strongest, each once",
+                level.as_str_name()
+            ));
+        }
+        previous = Some(level);
+    }
+    if let Some(off) = &effort.off {
+        if off.is_empty() {
+            errors.push(anyhow::anyhow!(
+                "configuration {configuration_id:?} thinking effort off value is empty; leave it out when the model can't turn thinking off"
+            ));
+        } else if effort.levels.iter().any(|entry| &entry.value == off) {
+            errors.push(anyhow::anyhow!(
+                "configuration {configuration_id:?} thinking effort off value {off:?} is also a level's value; a request naming it couldn't tell them apart"
+            ));
+        }
     }
 }
 
@@ -787,10 +851,10 @@ fn validate_profile_configuration(
 
 /// Validates that the configurations one profile names are variants of one launch recipe, so the
 /// profile reads the same on every target and only the configuration resolution picks changes.
-/// They share the engine line and pinned release, request kinds, input modalities, maximum context, execution
-/// capabilities, option schemas and defaults, and merged engine parameter defaults; a binding
-/// they share names the same artifacts, and their hardware classes are distinct and disjoint or
-/// strictly nested, so a target picks at most one of them.
+/// They share the engine line and pinned release, request kinds, input modalities, thinking
+/// declaration, maximum context, execution capabilities, option schemas and defaults, and merged
+/// engine parameter defaults; a binding they share names the same artifacts, and their hardware
+/// classes are distinct and disjoint or strictly nested, so a target picks at most one of them.
 fn validate_profile_variants(
     model: &Model,
     profile: &ModelProfile,
@@ -829,6 +893,9 @@ fn validate_profile_variants(
         }
         if first.execution_capabilities != other.execution_capabilities {
             differ("execution capabilities");
+        }
+        if first.thinking != other.thinking {
+            differ("thinking declaration");
         }
         if option_schemas(first) != option_schemas(other) {
             differ("options");
@@ -1285,10 +1352,12 @@ mod tests {
             ModelOptionParameterDefinition, ModelOptionParameterValue, ModelOptionValues,
             ModelProfile, OciPlatform, ParameterDefinition, ParameterValues, ParameterVisibility,
             Selector, SpeculativeDecodingMethod, SpeculativeDecodingModelOption,
-            StringEnumModelOptionParameterSchema, UnsignedIntegerModelOptionParameterSchema,
-            model_option, model_option_parameter_definition::ParameterType,
-            model_option_parameter_value::Value,
+            StringEnumModelOptionParameterSchema, ThinkingDeclaration, ThinkingEffort,
+            ThinkingEffortLevel, ThinkingLevel, ThinkingToggle,
+            UnsignedIntegerModelOptionParameterSchema, model_option,
+            model_option_parameter_definition::ParameterType, model_option_parameter_value::Value,
             parameter_definition::ParameterType as EngineParameterType,
+            thinking_declaration::Control as ThinkingControl,
         },
         observation::v1::AcceleratorMemoryArchitecture,
     };
@@ -1296,7 +1365,7 @@ mod tests {
     use super::{
         EngineCatalog, engine_default_values, valid_request_kinds,
         validate_class_artifact_coverage, validate_configuration_options, validate_model_options,
-        validate_profiles,
+        validate_profiles, validate_thinking,
     };
     use crate::test_support::vendor_hardware_class;
 
@@ -1807,13 +1876,107 @@ mod tests {
     }
 
     #[test]
+    fn thinking_declarations_need_one_control_and_ordered_named_levels_with_values() {
+        let error = |problem: &str| format!("configuration \"local\" thinking {problem}");
+        let cases: [(&str, ThinkingMutation, Vec<String>); 10] = [
+            ("valid effort levels", |_| {}, Vec::new()),
+            (
+                "valid toggle",
+                |thinking| thinking.control = Some(ThinkingControl::Toggle(ThinkingToggle {})),
+                Vec::new(),
+            ),
+            (
+                "no control",
+                |thinking| thinking.control = None,
+                vec![error("declares neither effort levels nor a toggle")],
+            ),
+            (
+                "no levels",
+                |thinking| effort(thinking).levels.clear(),
+                vec![error("effort levels are empty; declare at least one")],
+            ),
+            (
+                "unspecified level",
+                |thinking| effort(thinking).levels[1].level = ThinkingLevel::Unspecified as i32,
+                vec![error("effort level 2 names no known level")],
+            ),
+            (
+                "repeated level",
+                |thinking| effort(thinking).levels[1].level = ThinkingLevel::Low as i32,
+                vec![error(
+                    "effort level 2 (THINKING_LEVEL_LOW) is not stronger than the one before it; list levels weakest to strongest, each once",
+                )],
+            ),
+            (
+                "strongest first",
+                |thinking| effort(thinking).levels.reverse(),
+                vec![error(
+                    "effort level 2 (THINKING_LEVEL_LOW) is not stronger than the one before it; list levels weakest to strongest, each once",
+                )],
+            ),
+            (
+                "empty level value",
+                |thinking| effort(thinking).levels[0].value.clear(),
+                vec![error("effort level 1 has an empty value")],
+            ),
+            (
+                "empty off value",
+                |thinking| effort(thinking).off = Some(String::new()),
+                vec![error(
+                    "effort off value is empty; leave it out when the model can't turn thinking off",
+                )],
+            ),
+            (
+                "off value shared with a level",
+                |thinking| effort(thinking).off = Some("deep".to_owned()),
+                vec![error(
+                    "effort off value \"deep\" is also a level's value; a request naming it couldn't tell them apart",
+                )],
+            ),
+        ];
+
+        for (case, mutate, expected) in cases {
+            let mut thinking = ThinkingDeclaration {
+                control: Some(ThinkingControl::Effort(ThinkingEffort {
+                    levels: vec![
+                        ThinkingEffortLevel {
+                            level: ThinkingLevel::Low as i32,
+                            value: "low".to_owned(),
+                        },
+                        ThinkingEffortLevel {
+                            level: ThinkingLevel::Xhigh as i32,
+                            value: "deep".to_owned(),
+                        },
+                    ],
+                    off: Some("off".to_owned()),
+                })),
+            };
+            mutate(&mut thinking);
+            let configuration = ModelEngineConfiguration {
+                configuration_id: "local".to_owned(),
+                thinking: Some(thinking),
+                ..Default::default()
+            };
+            let mut errors = Vec::new();
+
+            validate_thinking(&configuration, &mut errors);
+
+            assert_eq!(
+                errors.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                expected,
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
     fn profile_variants_must_share_their_launch_recipe_and_split_the_hardware() {
         let differ = |what: &str| {
             format!(
                 "profile \"balanced\" configurations \"dedicated\" and \"unified\" differ in {what}; the configurations of one profile share it"
             )
         };
-        let cases: [(&str, VariantMutation, Vec<String>); 11] = [
+        let cases: [(&str, VariantMutation, Vec<String>); 12] = [
             ("valid variants", |_| {}, Vec::new()),
             (
                 "engine line",
@@ -1866,6 +2029,15 @@ mod tests {
                 "maximum context",
                 |model| model.configurations[1].maximum_context_tokens = Some(4096),
                 vec![differ("maximum context")],
+            ),
+            (
+                "thinking declaration",
+                |model| {
+                    model.configurations[1].thinking = Some(ThinkingDeclaration {
+                        control: Some(ThinkingControl::Toggle(ThinkingToggle {})),
+                    });
+                },
+                vec![differ("thinking declaration")],
             ),
             (
                 "options",
@@ -1996,6 +2168,17 @@ mod tests {
 
     /// Edit applied to a valid two-configuration profile.
     type VariantMutation = fn(&mut Model);
+
+    /// Edit applied to a valid thinking declaration with effort levels and an off value.
+    type ThinkingMutation = fn(&mut ThinkingDeclaration);
+
+    /// The effort levels of a declaration that declares them.
+    fn effort(thinking: &mut ThinkingDeclaration) -> &mut ThinkingEffort {
+        match &mut thinking.control {
+            Some(ThinkingControl::Effort(effort)) => effort,
+            _ => panic!("declaration has effort levels"),
+        }
+    }
 
     /// Profile errors of a model whose configurations use the variant fixture's engines and
     /// hardware classes.

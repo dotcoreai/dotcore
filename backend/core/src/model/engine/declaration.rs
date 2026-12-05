@@ -7,10 +7,10 @@ use dotcore_catalog::{
 use dotcore_domain::Accelerator;
 use dotcore_proto::dotcore::catalog::v1::{
     EngineRelease, HardwareClass, InferenceRequestKind, Model, ModelEngineConfiguration,
-    model_option, model_option_parameter_definition::ParameterType,
+    model_option, model_option_parameter_definition::ParameterType, thinking_declaration,
 };
 
-use super::definition::{definition, unsigned_parameter_range};
+use super::definition::{EngineDefinition, definition, unsigned_parameter_range};
 
 /// Static inference-owned dispatcher for engine declaration semantics.
 #[derive(Debug, Default)]
@@ -49,6 +49,7 @@ impl EngineDeclarationValidator for EngineFacade {
                     configuration,
                     definition.request_kinds(),
                 ));
+                errors.extend(uncarried_thinking(definition, configuration));
                 errors
             }
             None => vec![anyhow::anyhow!(
@@ -78,6 +79,29 @@ fn unsupported_request_kinds(
                 configuration.configuration_id
             )
         })
+}
+
+/// Returns an error when the configuration's thinking effort levels name template values its
+/// engine's writer can't send.
+fn uncarried_thinking(
+    definition: &dyn EngineDefinition,
+    configuration: &ModelEngineConfiguration,
+) -> Option<anyhow::Error> {
+    let Some(thinking_declaration::Control::Effort(effort)) = configuration
+        .thinking
+        .as_ref()
+        .and_then(|thinking| thinking.control.as_ref())
+    else {
+        return None;
+    };
+    let values = definition.uncarried_thinking_values(effort);
+    (!values.is_empty()).then(|| {
+        anyhow::anyhow!(
+            "configuration {:?} thinking declares values {values:?} that {} can't take",
+            configuration.configuration_id,
+            definition.name()
+        )
+    })
 }
 
 /// Returns the ids of the hardware classes whose selector names no accelerator, or one outside
@@ -197,13 +221,18 @@ mod tests {
     use dotcore_proto::dotcore::{
         catalog::v1::{
             EngineParameterSchema, EngineRelease, InferenceRequestKind, Model,
-            ModelEngineConfiguration, ParameterDefinition, UnsignedIntegerParameterSchema,
-            parameter_definition::ParameterType,
+            ModelEngineConfiguration, ParameterDefinition, ThinkingDeclaration, ThinkingEffort,
+            ThinkingEffortLevel, ThinkingLevel, ThinkingToggle, UnsignedIntegerParameterSchema,
+            parameter_definition::ParameterType, thinking_declaration::Control,
         },
         engine::v1::{EngineKind, EngineModelConfiguration},
     };
 
-    use super::{EngineFacade, configuration_maximum_context_problems, unsupported_request_kinds};
+    use super::{
+        EngineFacade, configuration_maximum_context_problems, uncarried_thinking,
+        unsupported_request_kinds,
+    };
+    use crate::model::engine::definition::definition;
 
     #[test]
     fn a_configuration_maximum_context_stays_within_the_release_range_and_the_model() {
@@ -287,6 +316,79 @@ mod tests {
                 .to_string(),
             "configuration \"local\" declares a request kind vLLM does not serve"
         );
+    }
+
+    #[test]
+    fn engines_reject_thinking_values_their_writer_cannot_send() {
+        let effort = |levels: &[(ThinkingLevel, &str)], off: &str| {
+            Some(Control::Effort(ThinkingEffort {
+                levels: levels
+                    .iter()
+                    .map(|(level, value)| ThinkingEffortLevel {
+                        level: *level as i32,
+                        value: (*value).to_owned(),
+                    })
+                    .collect(),
+                off: Some(off.to_owned()),
+            }))
+        };
+        let qwen_like = effort(
+            &[
+                (ThinkingLevel::Low, "low"),
+                (ThinkingLevel::High, "high"),
+                (ThinkingLevel::Xhigh, "xhigh"),
+            ],
+            "off",
+        );
+        let own_names = effort(
+            &[(ThinkingLevel::Low, "low"), (ThinkingLevel::Xhigh, "deep")],
+            "quiet",
+        );
+        let toggle = Some(Control::Toggle(ThinkingToggle {}));
+        let problem = |kind: EngineKind, control: &Option<Control>| {
+            let configuration = ModelEngineConfiguration {
+                configuration_id: "local".to_owned(),
+                thinking: Some(ThinkingDeclaration {
+                    control: control.clone(),
+                }),
+                ..Default::default()
+            };
+            let definition = definition(kind as i32).expect("engine definition");
+            uncarried_thinking(definition, &configuration).map(|error| error.to_string())
+        };
+        let engines = [
+            EngineKind::LlamaCpp,
+            EngineKind::Vllm,
+            EngineKind::Omlx,
+            EngineKind::Ninfer,
+            EngineKind::Basalt,
+            EngineKind::Strata,
+        ];
+
+        for kind in engines {
+            assert_eq!(problem(kind, &qwen_like), None, "{kind:?} well-known names");
+            assert_eq!(problem(kind, &toggle), None, "{kind:?} toggle");
+        }
+        for kind in [EngineKind::LlamaCpp, EngineKind::Vllm, EngineKind::Omlx] {
+            assert_eq!(problem(kind, &own_names), None, "{kind:?} own names");
+        }
+        assert_eq!(
+            problem(EngineKind::Ninfer, &own_names).as_deref(),
+            Some(
+                "configuration \"local\" thinking declares values [\"deep\"] that ninfer can't take"
+            )
+        );
+        for (kind, name) in [
+            (EngineKind::Basalt, "Basalt"),
+            (EngineKind::Strata, "Strata"),
+        ] {
+            assert_eq!(
+                problem(kind, &own_names),
+                Some(format!(
+                    "configuration \"local\" thinking declares values [\"deep\", \"quiet\"] that {name} can't take"
+                ))
+            );
+        }
     }
 
     #[test]
