@@ -378,6 +378,7 @@ export function engineKindLabel(key: string): string {
 }
 
 const engineKindLabels: Record<string, string> = {
+  basalt: "Basalt",
   "llama-cpp": "llama.cpp",
   ninfer: "ninfer",
   omlx: "oMLX",

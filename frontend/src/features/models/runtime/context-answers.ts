@@ -170,11 +170,6 @@ export function launchRejectionMessage(
         `${label} (${value}) must be a multiple of ${limit} at this size. Use ${choices.join(" or ")}.`,
       );
     }
-    case LaunchRejectionReason.REQUIRED:
-      return fieldError(
-        "Required",
-        `${label} is required, since the engine can't decide it. Set a value.`,
-      );
     case LaunchRejectionReason.UNSPECIFIED:
       return fieldError("Can't launch", `${label} (${value}) can't launch with these values.`);
   }

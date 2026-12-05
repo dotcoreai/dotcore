@@ -4,6 +4,8 @@
 
 import type { GenEnum, GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
 import { enumDesc, fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
+import type { BasaltModelConfiguration, BasaltResolvedModelState } from "../basalt/v1/model_pb";
+import { file_dotcore_engine_basalt_v1_model } from "../basalt/v1/model_pb";
 import type { LlamaCppModelConfiguration, LlamaCppResolvedModelState } from "../llama_cpp/v1/model_pb";
 import { file_dotcore_engine_llama_cpp_v1_model } from "../llama_cpp/v1/model_pb";
 import type { NinferModelConfiguration, NinferResolvedModelState } from "../ninfer/v1/model_pb";
@@ -20,7 +22,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file dotcore/engine/v1/engine.proto.
  */
 export const file_dotcore_engine_v1_engine: GenFile = /*@__PURE__*/
-  fileDesc("Ch5kb3Rjb3JlL2VuZ2luZS92MS9lbmdpbmUucHJvdG8SEWRvdGNvcmUuZW5naW5lLnYxIrkDChhFbmdpbmVNb2RlbENvbmZpZ3VyYXRpb24SMgoLZW5naW5lX2tpbmQYASABKA4yHS5kb3Rjb3JlLmVuZ2luZS52MS5FbmdpbmVLaW5kEkwKCWxsYW1hX2NwcBgCIAEoCzI3LmRvdGNvcmUuZW5naW5lLmxsYW1hX2NwcC52MS5MbGFtYUNwcE1vZGVsQ29uZmlndXJhdGlvbkgAEj4KBHZsbG0YAyABKAsyLi5kb3Rjb3JlLmVuZ2luZS52bGxtLnYxLlZsbG1Nb2RlbENvbmZpZ3VyYXRpb25IABJECgZuaW5mZXIYBCABKAsyMi5kb3Rjb3JlLmVuZ2luZS5uaW5mZXIudjEuTmluZmVyTW9kZWxDb25maWd1cmF0aW9uSAASRAoGc3RyYXRhGAUgASgLMjIuZG90Y29yZS5lbmdpbmUuc3RyYXRhLnYxLlN0cmF0YU1vZGVsQ29uZmlndXJhdGlvbkgAEj4KBG9tbHgYBiABKAsyLi5kb3Rjb3JlLmVuZ2luZS5vbWx4LnYxLk9tbHhNb2RlbENvbmZpZ3VyYXRpb25IAEIPCg1jb25maWd1cmF0aW9uIswDChhSZXNvbHZlZEVuZ2luZU1vZGVsU3RhdGUSMgoLZW5naW5lX2tpbmQYASABKA4yHS5kb3Rjb3JlLmVuZ2luZS52MS5FbmdpbmVLaW5kEhkKEXNlbWFudGljc192ZXJzaW9uGAIgASgNEkwKCWxsYW1hX2NwcBgDIAEoCzI3LmRvdGNvcmUuZW5naW5lLmxsYW1hX2NwcC52MS5MbGFtYUNwcFJlc29sdmVkTW9kZWxTdGF0ZUgAEj4KBHZsbG0YBCABKAsyLi5kb3Rjb3JlLmVuZ2luZS52bGxtLnYxLlZsbG1SZXNvbHZlZE1vZGVsU3RhdGVIABJECgZuaW5mZXIYBSABKAsyMi5kb3Rjb3JlLmVuZ2luZS5uaW5mZXIudjEuTmluZmVyUmVzb2x2ZWRNb2RlbFN0YXRlSAASRAoGc3RyYXRhGAYgASgLMjIuZG90Y29yZS5lbmdpbmUuc3RyYXRhLnYxLlN0cmF0YVJlc29sdmVkTW9kZWxTdGF0ZUgAEj4KBG9tbHgYByABKAsyLi5kb3Rjb3JlLmVuZ2luZS5vbWx4LnYxLk9tbHhSZXNvbHZlZE1vZGVsU3RhdGVIAEIHCgVzdGF0ZSqgAQoKRW5naW5lS2luZBIbChdFTkdJTkVfS0lORF9VTlNQRUNJRklFRBAAEhkKFUVOR0lORV9LSU5EX0xMQU1BX0NQUBABEhQKEEVOR0lORV9LSU5EX1ZMTE0QAhIWChJFTkdJTkVfS0lORF9OSU5GRVIQAxIWChJFTkdJTkVfS0lORF9TVFJBVEEQBBIUChBFTkdJTkVfS0lORF9PTUxYEAViBnByb3RvMw", [file_dotcore_engine_llama_cpp_v1_model, file_dotcore_engine_ninfer_v1_model, file_dotcore_engine_omlx_v1_model, file_dotcore_engine_strata_v1_model, file_dotcore_engine_vllm_v1_model]);
+  fileDesc("Ch5kb3Rjb3JlL2VuZ2luZS92MS9lbmdpbmUucHJvdG8SEWRvdGNvcmUuZW5naW5lLnYxIv8DChhFbmdpbmVNb2RlbENvbmZpZ3VyYXRpb24SMgoLZW5naW5lX2tpbmQYASABKA4yHS5kb3Rjb3JlLmVuZ2luZS52MS5FbmdpbmVLaW5kEkwKCWxsYW1hX2NwcBgCIAEoCzI3LmRvdGNvcmUuZW5naW5lLmxsYW1hX2NwcC52MS5MbGFtYUNwcE1vZGVsQ29uZmlndXJhdGlvbkgAEj4KBHZsbG0YAyABKAsyLi5kb3Rjb3JlLmVuZ2luZS52bGxtLnYxLlZsbG1Nb2RlbENvbmZpZ3VyYXRpb25IABJECgZuaW5mZXIYBCABKAsyMi5kb3Rjb3JlLmVuZ2luZS5uaW5mZXIudjEuTmluZmVyTW9kZWxDb25maWd1cmF0aW9uSAASRAoGc3RyYXRhGAUgASgLMjIuZG90Y29yZS5lbmdpbmUuc3RyYXRhLnYxLlN0cmF0YU1vZGVsQ29uZmlndXJhdGlvbkgAEj4KBG9tbHgYBiABKAsyLi5kb3Rjb3JlLmVuZ2luZS5vbWx4LnYxLk9tbHhNb2RlbENvbmZpZ3VyYXRpb25IABJECgZiYXNhbHQYByABKAsyMi5kb3Rjb3JlLmVuZ2luZS5iYXNhbHQudjEuQmFzYWx0TW9kZWxDb25maWd1cmF0aW9uSABCDwoNY29uZmlndXJhdGlvbiKSBAoYUmVzb2x2ZWRFbmdpbmVNb2RlbFN0YXRlEjIKC2VuZ2luZV9raW5kGAEgASgOMh0uZG90Y29yZS5lbmdpbmUudjEuRW5naW5lS2luZBIZChFzZW1hbnRpY3NfdmVyc2lvbhgCIAEoDRJMCglsbGFtYV9jcHAYAyABKAsyNy5kb3Rjb3JlLmVuZ2luZS5sbGFtYV9jcHAudjEuTGxhbWFDcHBSZXNvbHZlZE1vZGVsU3RhdGVIABI+CgR2bGxtGAQgASgLMi4uZG90Y29yZS5lbmdpbmUudmxsbS52MS5WbGxtUmVzb2x2ZWRNb2RlbFN0YXRlSAASRAoGbmluZmVyGAUgASgLMjIuZG90Y29yZS5lbmdpbmUubmluZmVyLnYxLk5pbmZlclJlc29sdmVkTW9kZWxTdGF0ZUgAEkQKBnN0cmF0YRgGIAEoCzIyLmRvdGNvcmUuZW5naW5lLnN0cmF0YS52MS5TdHJhdGFSZXNvbHZlZE1vZGVsU3RhdGVIABI+CgRvbWx4GAcgASgLMi4uZG90Y29yZS5lbmdpbmUub21seC52MS5PbWx4UmVzb2x2ZWRNb2RlbFN0YXRlSAASRAoGYmFzYWx0GAggASgLMjIuZG90Y29yZS5lbmdpbmUuYmFzYWx0LnYxLkJhc2FsdFJlc29sdmVkTW9kZWxTdGF0ZUgAQgcKBXN0YXRlKrgBCgpFbmdpbmVLaW5kEhsKF0VOR0lORV9LSU5EX1VOU1BFQ0lGSUVEEAASGQoVRU5HSU5FX0tJTkRfTExBTUFfQ1BQEAESFAoQRU5HSU5FX0tJTkRfVkxMTRACEhYKEkVOR0lORV9LSU5EX05JTkZFUhADEhYKEkVOR0lORV9LSU5EX1NUUkFUQRAEEhQKEEVOR0lORV9LSU5EX09NTFgQBRIWChJFTkdJTkVfS0lORF9CQVNBTFQQBmIGcHJvdG8z", [file_dotcore_engine_basalt_v1_model, file_dotcore_engine_llama_cpp_v1_model, file_dotcore_engine_ninfer_v1_model, file_dotcore_engine_omlx_v1_model, file_dotcore_engine_strata_v1_model, file_dotcore_engine_vllm_v1_model]);
 
 /**
  * Neutral wrapper for one engine-owned catalog model configuration payload.
@@ -78,6 +80,14 @@ export type EngineModelConfiguration = Message<"dotcore.engine.v1.EngineModelCon
      */
     value: OmlxModelConfiguration;
     case: "omlx";
+  } | {
+    /**
+     * Engine-owned Basalt model configuration.
+     *
+     * @generated from field: dotcore.engine.basalt.v1.BasaltModelConfiguration basalt = 7;
+     */
+    value: BasaltModelConfiguration;
+    case: "basalt";
   } | { case: undefined; value?: undefined };
 };
 
@@ -151,6 +161,14 @@ export type ResolvedEngineModelState = Message<"dotcore.engine.v1.ResolvedEngine
      */
     value: OmlxResolvedModelState;
     case: "omlx";
+  } | {
+    /**
+     * Concrete resolved Basalt state.
+     *
+     * @generated from field: dotcore.engine.basalt.v1.BasaltResolvedModelState basalt = 8;
+     */
+    value: BasaltResolvedModelState;
+    case: "basalt";
   } | { case: undefined; value?: undefined };
 };
 
@@ -208,6 +226,13 @@ export enum EngineKind {
    * @generated from enum value: ENGINE_KIND_OMLX = 5;
    */
   OMLX = 5,
+
+  /**
+   * The engine kind Basalt value.
+   *
+   * @generated from enum value: ENGINE_KIND_BASALT = 6;
+   */
+  BASALT = 6,
 }
 
 /**

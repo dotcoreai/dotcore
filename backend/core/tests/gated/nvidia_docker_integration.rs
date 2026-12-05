@@ -124,69 +124,125 @@ const DRAFTING_RESPONSE_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 /// Bound on the many-image answer, which the engine takes a while to read and answer.
 const MANY_IMAGE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const DRAFTING_METRICS_MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+/// Strata's JSON metrics: its engine state and the totals of every request.
+const STRATA_METRICS_PATH: &str = "/metrics";
+/// Basalt's status: its context pool and the last finished request's timings.
+const BASALT_STATUS_PATH: &str = "/v1/status";
 const RED_JPEG: &str = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/2wBDAQMDAwQDBAgEBAgQCwkLEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBD/wAARCABAAEADAREAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAj/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFgEBAQEAAAAAAAAAAAAAAAAAAAcJ/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AnRDGqYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD//Z";
 pub(crate) const BLUE_PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABAAQMAAACQp+OdAAAAIGNIUk0AAHomAACAhAAA+gAAAIDoAAB1MAAA6mAAADqYAAAXcJy6UTwAAAAGUExURQAA/////3vcmSwAAAABYktHRAH/Ai3eAAAAD0lEQVQoz2NgGAWjgHwAAAJAAAGMxat3AAAAAElFTkSuQmCC";
 const VALID_LLAMA_CPP_CUSTOM_ARGUMENTS: [&str; 2] = ["--reasoning-format", "none"];
 const INVALID_LLAMA_CPP_ARGUMENT: &str = "--dotcore-invalid-llama-argument";
-const STRATA_RTX_5090_QWEN3_6: StrataCase = StrataCase {
+const STRATA_RTX_5090_QWEN3_6: PackEngineCase = PackEngineCase {
+    engine: PackEngine::Strata,
     model_id: "qwen3-6-35b-a3b",
     profile_id: "strata-q4-xl",
     minimum_free_bytes: STRATA_RTX_5090_MINIMUM_FREE_BYTES,
     ready_timeout: DEPLOYMENT_TIMEOUT,
     built_pack_path: None,
     vision: false,
-    dflash: false,
+    many_images: false,
+    drafter: None,
 };
-const STRATA_GB10_QWEN3_6: StrataCase = StrataCase {
+const STRATA_GB10_QWEN3_6: PackEngineCase = PackEngineCase {
+    engine: PackEngine::Strata,
     model_id: "qwen3-6-35b-a3b",
     profile_id: "strata-q4-xl",
     minimum_free_bytes: STRATA_GB10_MINIMUM_FREE_BYTES,
     ready_timeout: DEPLOYMENT_TIMEOUT,
     built_pack_path: None,
     vision: false,
-    dflash: false,
+    many_images: false,
+    drafter: None,
 };
 /// The IQ2_XS profile builds its pack under the data storage on first start.
-const STRATA_RTX_5090_QWEN3_8_IQ2_XS: StrataCase = StrataCase {
+const STRATA_RTX_5090_QWEN3_8_IQ2_XS: PackEngineCase = PackEngineCase {
+    engine: PackEngine::Strata,
     model_id: "qwen3-8-flash-next",
     profile_id: "iq2-xs",
     minimum_free_bytes: STRATA_RTX_5090_QWEN3_8_MINIMUM_FREE_BYTES,
     ready_timeout: STRATA_QWEN3_8_READY_TIMEOUT,
     built_pack_path: Some("pack"),
     vision: false,
-    dflash: false,
+    many_images: false,
+    drafter: None,
 };
-const STRATA_RTX_5090_INKLING_SQ_20: StrataCase = StrataCase {
+const STRATA_RTX_5090_INKLING_SQ_20: PackEngineCase = PackEngineCase {
+    engine: PackEngine::Strata,
     model_id: "inkling-2-mini",
     profile_id: "strata-sq-20",
     minimum_free_bytes: STRATA_RTX_5090_INKLING_MINIMUM_FREE_BYTES,
     ready_timeout: DEPLOYMENT_TIMEOUT,
     built_pack_path: None,
     vision: false,
-    dflash: true,
+    many_images: false,
+    drafter: Some(Drafter::Dflash2),
 };
 /// Runs with the vision option on and sends images, which catches the upstream server silently
 /// dropping the vision file when the engine reports no image support.
-const STRATA_RTX_5090_INKLING_SQ_10_VISION: StrataCase = StrataCase {
+const STRATA_RTX_5090_INKLING_SQ_10_VISION: PackEngineCase = PackEngineCase {
+    engine: PackEngine::Strata,
     model_id: "inkling-2-mini",
     profile_id: "strata-sq-10",
     minimum_free_bytes: STRATA_RTX_5090_INKLING_MINIMUM_FREE_BYTES,
     ready_timeout: DEPLOYMENT_TIMEOUT,
     built_pack_path: None,
     vision: true,
-    dflash: true,
+    many_images: true,
+    drafter: Some(Drafter::Dflash2),
 };
-const STRATA_GB10_INKLING_SQ_10: StrataCase = StrataCase {
+const STRATA_GB10_INKLING_SQ_10: PackEngineCase = PackEngineCase {
+    engine: PackEngine::Strata,
     model_id: "inkling-2-mini",
     profile_id: "strata-sq-10",
     minimum_free_bytes: STRATA_GB10_INKLING_MINIMUM_FREE_BYTES,
     ready_timeout: DEPLOYMENT_TIMEOUT,
     built_pack_path: None,
     vision: false,
-    dflash: true,
+    many_images: false,
+    drafter: Some(Drafter::Dflash2),
 };
-/// Where Strata's deployment-scoped cache storage is mounted in its container.
-const STRATA_DATA_PATH: &str = "/data";
+const BASALT_RTX_5090_QWEN4: PackEngineCase = PackEngineCase {
+    engine: PackEngine::Basalt,
+    model_id: "qwen4-35b-a3b",
+    profile_id: "basalt-nvfp4",
+    minimum_free_bytes: BASALT_RTX_5090_MINIMUM_FREE_BYTES,
+    ready_timeout: DEPLOYMENT_TIMEOUT,
+    built_pack_path: None,
+    vision: false,
+    many_images: false,
+    drafter: None,
+};
+/// The configuration accepts one image per request, so it sends no many-image request.
+const BASALT_RTX_5090_QWEN4_VISION: PackEngineCase = PackEngineCase {
+    vision: true,
+    ..BASALT_RTX_5090_QWEN4
+};
+const BASALT_RTX_5090_QWEN4_MTP: PackEngineCase = PackEngineCase {
+    drafter: Some(Drafter::Mtp(BASALT_MTP_TOKEN_COUNT)),
+    ..BASALT_RTX_5090_QWEN4
+};
+const BASALT_RTX_5090_QWEN4_DFLASH: PackEngineCase = PackEngineCase {
+    drafter: Some(Drafter::Dflash2),
+    ..BASALT_RTX_5090_QWEN4
+};
+const BASALT_GB10_QWEN4: PackEngineCase = PackEngineCase {
+    minimum_free_bytes: BASALT_GB10_MINIMUM_FREE_BYTES,
+    ..BASALT_RTX_5090_QWEN4
+};
+const BASALT_GB10_QWEN4_VISION: PackEngineCase = PackEngineCase {
+    vision: true,
+    ..BASALT_GB10_QWEN4
+};
+const BASALT_GB10_QWEN4_MTP: PackEngineCase = PackEngineCase {
+    drafter: Some(Drafter::Mtp(BASALT_MTP_TOKEN_COUNT)),
+    ..BASALT_GB10_QWEN4
+};
+const BASALT_GB10_QWEN4_DFLASH: PackEngineCase = PackEngineCase {
+    drafter: Some(Drafter::Dflash2),
+    ..BASALT_GB10_QWEN4
+};
+/// Where Strata's and Basalt's deployment-scoped data storage is mounted in their containers.
+const PACK_ENGINE_DATA_PATH: &str = "/data";
 /// The profile's default expert cap and context hold about 22.6 GB of the RTX 5090.
 const STRATA_RTX_5090_MINIMUM_FREE_BYTES: u64 = 24_000_000_000;
 /// The profile's default context with every expert on the GB10 holds about 28 GB of host memory,
@@ -202,6 +258,14 @@ const STRATA_GB10_INKLING_MINIMUM_FREE_BYTES: u64 = 24_000_000_000;
 /// Covers the first start of the 68 GB model: the pack build and reading the weights through the
 /// host's page cache before the engine reports ready.
 const STRATA_QWEN3_8_READY_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+/// The Qwen4 profile's experts and default context hold about 20.4 GB of the RTX 5090 at start;
+/// in full GPU the engine sizes its expert cache from what is free.
+const BASALT_RTX_5090_MINIMUM_FREE_BYTES: u64 = 24_000_000_000;
+/// The Qwen4 profile holds about 40 GB of host memory on the GB10 at start, and the host
+/// keeps room for the OS.
+const BASALT_GB10_MINIMUM_FREE_BYTES: u64 = 48_000_000_000;
+/// Tokens the MTP cases draft past the last accepted one, as Qwen's own recipe does.
+const BASALT_MTP_TOKEN_COUNT: u64 = 3;
 
 #[tokio::test]
 #[ignore = "hardware: just backend::test-nvidia"]
@@ -403,7 +467,7 @@ async fn hw_nvidia_clef_flash_serves_decisions_and_rejects_oversized_requests() 
 #[ignore = "hardware: just backend::test-nvidia-5090"]
 async fn hw_nvidia5090_strata_serves_chat_through_the_router_and_removes_its_storage()
 -> anyhow::Result<()> {
-    qualify_strata_site(&STRATA_RTX_5090_QWEN3_6).await
+    qualify_pack_engine_site(&STRATA_RTX_5090_QWEN3_6).await
 }
 
 /// Qualifies Qwen3.8 Flash Next IQ2_XS on Strata through the router on an RTX 5090: the deployment
@@ -413,7 +477,7 @@ async fn hw_nvidia5090_strata_serves_chat_through_the_router_and_removes_its_sto
 #[ignore = "hardware: just backend::test-nvidia-5090"]
 async fn hw_nvidia5090_strata_qwen3_8_iq2_xs_serves_chat_through_the_router_and_removes_its_storage()
 -> anyhow::Result<()> {
-    qualify_strata_site(&STRATA_RTX_5090_QWEN3_8_IQ2_XS).await
+    qualify_pack_engine_site(&STRATA_RTX_5090_QWEN3_8_IQ2_XS).await
 }
 
 /// Qualifies Qwen3.6 35B A3B on Strata through the router on a GB10, whose GPU shares host memory:
@@ -423,7 +487,7 @@ async fn hw_nvidia5090_strata_qwen3_8_iq2_xs_serves_chat_through_the_router_and_
 #[ignore = "hardware: just backend::test-gb10"]
 async fn hw_gb10_strata_serves_chat_through_the_router_and_removes_its_storage()
 -> anyhow::Result<()> {
-    qualify_strata_site(&STRATA_GB10_QWEN3_6).await
+    qualify_pack_engine_site(&STRATA_GB10_QWEN3_6).await
 }
 
 /// Qualifies Inkling 2 Mini SQ-20 on Strata through the router on an RTX 5090: the deployment
@@ -433,7 +497,7 @@ async fn hw_gb10_strata_serves_chat_through_the_router_and_removes_its_storage()
 #[ignore = "hardware: just backend::test-nvidia-5090"]
 async fn hw_nvidia5090_strata_inkling_sq_20_serves_chat_through_the_router_and_removes_its_storage()
 -> anyhow::Result<()> {
-    qualify_strata_site(&STRATA_RTX_5090_INKLING_SQ_20).await
+    qualify_pack_engine_site(&STRATA_RTX_5090_INKLING_SQ_20).await
 }
 
 /// Qualifies Inkling 2 Mini SQ-10 on Strata with vision on, through the router on an RTX 5090: the
@@ -444,7 +508,7 @@ async fn hw_nvidia5090_strata_inkling_sq_20_serves_chat_through_the_router_and_r
 #[ignore = "hardware: just backend::test-nvidia-5090"]
 async fn hw_nvidia5090_strata_inkling_sq_10_vision_reads_images_through_the_router()
 -> anyhow::Result<()> {
-    qualify_strata_site(&STRATA_RTX_5090_INKLING_SQ_10_VISION).await
+    qualify_pack_engine_site(&STRATA_RTX_5090_INKLING_SQ_10_VISION).await
 }
 
 /// Qualifies Inkling 2 Mini SQ-10 on Strata through the router on a GB10: the deployment reaches
@@ -454,7 +518,72 @@ async fn hw_nvidia5090_strata_inkling_sq_10_vision_reads_images_through_the_rout
 #[ignore = "hardware: just backend::test-gb10"]
 async fn hw_gb10_strata_inkling_sq_10_serves_chat_through_the_router_and_removes_its_storage()
 -> anyhow::Result<()> {
-    qualify_strata_site(&STRATA_GB10_INKLING_SQ_10).await
+    qualify_pack_engine_site(&STRATA_GB10_INKLING_SQ_10).await
+}
+
+/// Qualifies Qwen4 35B A3B on Basalt in full GPU through the router on an RTX 5090: the deployment
+/// reaches Ready once the engine reports its context pool, a chat completion answers under the
+/// route's model name, and removal deletes the deployment's storage.
+#[tokio::test]
+#[ignore = "hardware: just backend::test-nvidia-5090"]
+async fn hw_nvidia5090_basalt_serves_chat_through_the_router_and_removes_its_storage()
+-> anyhow::Result<()> {
+    qualify_pack_engine_site(&BASALT_RTX_5090_QWEN4).await
+}
+
+/// Qualifies Qwen4 35B A3B on Basalt with vision on, through the router on an RTX 5090: Chat and
+/// Responses requests with a red and a blue image name each image's color.
+#[tokio::test]
+#[ignore = "hardware: just backend::test-nvidia-5090"]
+async fn hw_nvidia5090_basalt_vision_reads_images_through_the_router() -> anyhow::Result<()> {
+    qualify_pack_engine_site(&BASALT_RTX_5090_QWEN4_VISION).await
+}
+
+/// Qualifies Qwen4 35B A3B on Basalt with MTP drafting on an RTX 5090: the engine accepts drafts.
+#[tokio::test]
+#[ignore = "hardware: just backend::test-nvidia-5090"]
+async fn hw_nvidia5090_basalt_mtp_drafts_are_accepted() -> anyhow::Result<()> {
+    qualify_pack_engine_site(&BASALT_RTX_5090_QWEN4_MTP).await
+}
+
+/// Qualifies Qwen4 35B A3B on Basalt with DFlash 2 drafting on an RTX 5090: the engine accepts
+/// drafts.
+#[tokio::test]
+#[ignore = "hardware: just backend::test-nvidia-5090"]
+async fn hw_nvidia5090_basalt_dflash_drafts_are_accepted() -> anyhow::Result<()> {
+    qualify_pack_engine_site(&BASALT_RTX_5090_QWEN4_DFLASH).await
+}
+
+/// Qualifies Qwen4 35B A3B on Basalt in full GPU through the router on a GB10, whose GPU shares
+/// host memory: the deployment reaches Ready, a chat completion answers under the route's model
+/// name, and removal deletes the deployment's storage.
+#[tokio::test]
+#[ignore = "hardware: just backend::test-gb10"]
+async fn hw_gb10_basalt_serves_chat_through_the_router_and_removes_its_storage()
+-> anyhow::Result<()> {
+    qualify_pack_engine_site(&BASALT_GB10_QWEN4).await
+}
+
+/// Qualifies Qwen4 35B A3B on Basalt with vision on, through the router on a GB10: Chat and
+/// Responses requests with a red and a blue image name each image's color.
+#[tokio::test]
+#[ignore = "hardware: just backend::test-gb10"]
+async fn hw_gb10_basalt_vision_reads_images_through_the_router() -> anyhow::Result<()> {
+    qualify_pack_engine_site(&BASALT_GB10_QWEN4_VISION).await
+}
+
+/// Qualifies Qwen4 35B A3B on Basalt with MTP drafting on a GB10: the engine accepts drafts.
+#[tokio::test]
+#[ignore = "hardware: just backend::test-gb10"]
+async fn hw_gb10_basalt_mtp_drafts_are_accepted() -> anyhow::Result<()> {
+    qualify_pack_engine_site(&BASALT_GB10_QWEN4_MTP).await
+}
+
+/// Qualifies Qwen4 35B A3B on Basalt with DFlash 2 drafting on a GB10: the engine accepts drafts.
+#[tokio::test]
+#[ignore = "hardware: just backend::test-gb10"]
+async fn hw_gb10_basalt_dflash_drafts_are_accepted() -> anyhow::Result<()> {
+    qualify_pack_engine_site(&BASALT_GB10_QWEN4_DFLASH).await
 }
 
 /// Pinned catalog provenance of one selected artifact. `file` is the GGUF file llama.cpp loads:
@@ -1686,14 +1815,16 @@ async fn qualify_decisions(
     Ok(())
 }
 
-/// Runs the Strata qualification of one case on a fresh site once the GPU's pool has the case's
-/// minimum free bytes, skipping where the profile approves no engine artifact for the platform.
-async fn qualify_strata_site(case: &'static StrataCase) -> anyhow::Result<()> {
+/// Runs the qualification of one Strata or Basalt case on a fresh site once the GPU's pool has the
+/// case's minimum free bytes, skipping where the profile approves no engine artifact for the
+/// platform.
+async fn qualify_pack_engine_site(case: &'static PackEngineCase) -> anyhow::Result<()> {
     dotcore::logging::initialize();
 
+    let engine = case.engine;
     let site = QualificationSite::new("ninfer-nvidia-site")
         .await
-        .context("prepare Strata qualification site")?;
+        .with_context(|| format!("prepare {engine} qualification site"))?;
     if let Some(reason) = site.unsupported_platform_reason(case.model_id, case.profile_id)? {
         eprintln!("[nvidia-docker] skipped: {reason}");
         return site.cleanup().await;
@@ -1702,29 +1833,29 @@ async fn qualify_strata_site(case: &'static StrataCase) -> anyhow::Result<()> {
         nvidia_qualification::ensure_free_gpu_memory("nvidia-docker", case.minimum_free_bytes)?;
         let configuration = site.configuration.clone();
         let dotcore_sources = site.dotcore_sources.clone();
-        let profile = strata_profile_defaults(&site.catalog, case)?;
+        let profile = pack_engine_profile_defaults(&site.catalog, case)?;
         tokio::spawn(async move {
-            qualify_strata(&configuration, &dotcore_sources, case, profile).await
+            qualify_pack_engine(&configuration, &dotcore_sources, case, profile).await
         })
         .await
-        .context("Strata harness failed")?
+        .with_context(|| format!("{engine} harness failed"))?
     }
     .await;
     let cleanup = site.cleanup().await;
     match (primary, cleanup) {
         (Ok(()), Ok(())) => Ok(()),
         (Err(primary), Ok(())) => Err(primary),
-        (Ok(()), Err(cleanup)) => Err(cleanup.context("Strata harness cleanup failed")),
+        (Ok(()), Err(cleanup)) => Err(cleanup.context(format!("{engine} harness cleanup failed"))),
         (Err(primary), Err(cleanup)) => {
             Err(primary.context(format!("cleanup also failed: {cleanup}")))
         }
     }
 }
 
-/// Selects the Strata profile's binding and parameter defaults without overrides.
-fn strata_profile_defaults(
+/// Selects the profile's binding and parameter defaults, with the case's options turned on.
+fn pack_engine_profile_defaults(
     catalog: &Catalog,
-    case: &StrataCase,
+    case: &PackEngineCase,
 ) -> anyhow::Result<dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration> {
     let profile = catalog
         .protobuf_records_without_sizing()
@@ -1743,31 +1874,20 @@ fn strata_profile_defaults(
             model_artifact_binding_id: profile.default_model_artifact_binding_id,
             engine_parameter_values: profile.engine_parameter_defaults,
             custom_argument_tokens: Vec::new(),
-            option_overrides: if case.vision {
-                vec![dotcore_proto::dotcore::catalog::v1::ModelOptionValues {
-                    option_id: "vision".to_owned(),
-                    values: vec![dotcore_proto::dotcore::catalog::v1::ModelOptionParameterValue {
-                        parameter_id: "enabled".to_owned(),
-                        value: Some(
-                            dotcore_proto::dotcore::catalog::v1::model_option_parameter_value::Value::Boolean(true),
-                        ),
-                    }],
-                }]
-            } else {
-                Vec::new()
-            },
+            option_overrides: case.option_overrides(),
             memory_mode: None,
         },
     )
 }
 
-async fn qualify_strata(
+async fn qualify_pack_engine(
     configuration: &SitePaths,
     dotcore_sources: &DotcoreSources,
-    case: &StrataCase,
+    case: &PackEngineCase,
     profile: dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration,
 ) -> anyhow::Result<()> {
     let model_id = case.model_id;
+    let engine_name = case.engine;
     let service =
         wait_for_released_backend(configuration, dotcore_sources, model_id, "backend release")
             .await;
@@ -1786,25 +1906,25 @@ async fn qualify_strata(
         Request::new(qualification_load_request(local)),
     )
     .await
-    .context("load Strata model")?
+    .with_context(|| format!("load {engine_name} model"))?
     .into_inner()
     .deployment
-    .context("loaded Strata deployment")?;
+    .with_context(|| format!("loaded {engine_name} deployment"))?;
     let deployment_id = deployment.model_deployment_id.clone();
     let Some(model_deployment_snapshot::Source::Local(snapshot)) = deployment
         .snapshot
         .as_ref()
         .and_then(|snapshot| snapshot.source.as_ref())
     else {
-        anyhow::bail!("Strata deployment has no local snapshot");
+        anyhow::bail!("{engine_name} deployment has no local snapshot");
     };
     let engine = snapshot
         .engine_artifact
         .as_ref()
-        .context("Strata deployment has no engine artifact")?;
+        .with_context(|| format!("{engine_name} deployment has no engine artifact"))?;
     anyhow::ensure!(
         nvidia_qualification::development_source_docker_image(engine),
-        "Strata engine is not a development-source Docker-delivered Nix artifact: {engine:?}"
+        "{engine_name} engine is not a development-source Docker-delivered Nix artifact: {engine:?}"
     );
     let pin = EnginePin::evaluate(dotcore_sources, engine).await?;
 
@@ -1818,14 +1938,14 @@ async fn qualify_strata(
             let state = current.state.as_ref().context("deployment state")?;
             anyhow::ensure!(
                 state.status != ModelDeploymentStatus::Failed as i32,
-                "Strata engine preparation failed: {:?}",
+                "{engine_name} engine preparation failed: {:?}",
                 state.failure
             );
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
     })
     .await
-    .context("Strata engine preparation exceeded its deadline")??;
+    .with_context(|| format!("{engine_name} engine preparation exceeded its deadline"))??;
     pin.check(&prepared)?;
     wait_for_lifecycle_within(
         case.ready_timeout,
@@ -1833,47 +1953,54 @@ async fn qualify_strata(
         model_id,
         &deployment_id,
         ModelDeploymentStatus::Ready,
-        "strata lifecycle wait",
+        "pack engine lifecycle wait",
     )
     .await;
     let endpoint = runtime_endpoint(
         configuration,
         model_id,
         &deployment_id,
-        "strata endpoint discovery",
+        "pack engine endpoint discovery",
     )
     .await?;
     anyhow::ensure!(
         endpoint.image == pin.launch_reference,
-        "Strata container runs {} instead of the loader's image {}",
+        "{engine_name} container runs {} instead of the loader's image {}",
         endpoint.image,
         pin.launch_reference
     );
     let data_source = endpoint
         .mounts
         .iter()
-        .find(|(_, destination, read_only)| destination == STRATA_DATA_PATH && !read_only)
+        .find(|(_, destination, read_only)| destination == PACK_ENGINE_DATA_PATH && !read_only)
         .map(|(source, _, _)| PathBuf::from(source))
-        .context("Strata container has no writable data mount")?;
+        .with_context(|| format!("{engine_name} container has no writable data mount"))?;
     anyhow::ensure!(
         data_source.is_dir(),
-        "Strata data storage {} is missing while the deployment runs",
+        "{engine_name} data storage {} is missing while the deployment runs",
         data_source.display()
     );
     let built_pack = case.built_pack_path.map(|path| data_source.join(path));
     if let Some(pack) = &built_pack {
         anyhow::ensure!(
             pack.is_dir(),
-            "Strata built no pack at {} while the deployment runs",
+            "{engine_name} built no pack at {} while the deployment runs",
             pack.display()
         );
     }
-    let engine_port = endpoint
-        .http_port
-        .context("READY Strata deployment must publish its loopback host port")?;
+    let engine_port = endpoint.http_port.with_context(|| {
+        format!("READY {engine_name} deployment must publish its loopback host port")
+    })?;
     assert_exact_alias(engine_port, model_id).await;
-    if case.dflash {
-        assert_strata_drafts_accepted(engine_port, model_id).await;
+    match (case.engine, case.drafter) {
+        (_, None) => {}
+        (PackEngine::Strata, Some(Drafter::Dflash2)) => {
+            assert_strata_drafts_accepted(engine_port, model_id).await;
+        }
+        (PackEngine::Strata, Some(Drafter::Mtp(_))) => {
+            anyhow::bail!("Strata cases qualify DFlash 2 drafting only")
+        }
+        (PackEngine::Basalt, Some(_)) => assert_basalt_drafts_accepted(engine_port, model_id).await,
     }
 
     // The router needs the backend's state lock back.
@@ -1898,18 +2025,20 @@ async fn qualify_strata(
     if case.vision {
         // Runs before the router stops; it panics on any answer that ignores the image.
         assert_router_image_inputs(router.inference_address, model_id).await;
+    }
+    if case.many_images {
         assert_router_many_images(router.inference_address, model_id).await;
     }
     router.stop().await;
     anyhow::ensure!(
         response.starts_with(b"HTTP/1.1 200"),
-        "Strata router response failed: {}",
+        "{engine_name} router response failed: {}",
         router_failure_diagnostics(&response)
     );
     let value = http_response_json(&response);
     anyhow::ensure!(
         value.get("model").and_then(Value::as_str) == Some(model_id),
-        "Strata response does not carry the model name {model_id:?}: {}",
+        "{engine_name} response does not carry the model name {model_id:?}: {}",
         completion_diagnostics(&value)
     );
     anyhow::ensure!(
@@ -1918,7 +2047,7 @@ async fn qualify_strata(
             .and_then(Value::as_str)
             .map(str::trim)
             == Some("42"),
-        "Strata answered something other than 42: {}",
+        "{engine_name} answered something other than 42: {}",
         completion_diagnostics(&value)
     );
 
@@ -1936,36 +2065,112 @@ async fn qualify_strata(
         configuration,
         model_id,
         &deployment_id,
-        "strata unload",
+        "pack engine unload",
     )
     .await;
     anyhow::ensure!(
         !data_source.exists(),
-        "removed Strata deployment left its data storage {}",
+        "removed {engine_name} deployment left its data storage {}",
         data_source.display()
     );
     if let Some(pack) = built_pack {
         anyhow::ensure!(
             !pack.exists(),
-            "removed Strata deployment left its pack {}",
+            "removed {engine_name} deployment left its pack {}",
             pack.display()
         );
     }
     Ok(())
 }
 
-/// One Strata model profile qualified on one machine. `built_pack_path` is the pack the engine
-/// builds under the data storage on first start, relative to it, for profiles that have one.
-struct StrataCase {
+/// One Strata or Basalt model profile qualified on one machine. `built_pack_path` is the pack the
+/// engine builds under the data storage on first start, relative to it, for profiles that have one.
+struct PackEngineCase {
+    engine: PackEngine,
     model_id: &'static str,
     profile_id: &'static str,
     minimum_free_bytes: u64,
     ready_timeout: Duration,
     built_pack_path: Option<&'static str>,
-    /// Turns the vision option on and sends image requests.
+    /// Turns the vision option on and sends one-image requests.
     vision: bool,
-    /// Expects DFlash 2 drafting, which the profile has on by default, and accepted drafts.
-    dflash: bool,
+    /// Sends one request with the per-request cap of small images.
+    many_images: bool,
+    /// The drafter whose accepted drafts the engine must report. Strata profiles run DFlash 2 by
+    /// default; Basalt cases turn their drafter's option on.
+    drafter: Option<Drafter>,
+}
+
+impl PackEngineCase {
+    /// The option values the case sets on top of the profile's defaults.
+    fn option_overrides(&self) -> Vec<dotcore_proto::dotcore::catalog::v1::ModelOptionValues> {
+        use dotcore_proto::dotcore::catalog::v1::model_option_parameter_value::Value as OptionValue;
+
+        let mut overrides = Vec::new();
+        if self.vision {
+            overrides.push(option_value(
+                "vision",
+                "enabled",
+                OptionValue::Boolean(true),
+            ));
+        }
+        match (self.engine, self.drafter) {
+            (PackEngine::Basalt, Some(Drafter::Mtp(tokens))) => overrides.push(option_value(
+                "mtp",
+                "token-count",
+                OptionValue::UnsignedInteger(tokens),
+            )),
+            (PackEngine::Basalt, Some(Drafter::Dflash2)) => {
+                overrides.push(option_value(
+                    "dflash",
+                    "enabled",
+                    OptionValue::Boolean(true),
+                ));
+            }
+            (PackEngine::Strata, _) | (_, None) => {}
+        }
+        overrides
+    }
+}
+
+/// The engines whose qualification runs through `PackEngineCase`.
+#[derive(Clone, Copy)]
+enum PackEngine {
+    Strata,
+    Basalt,
+}
+
+impl std::fmt::Display for PackEngine {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Strata => "Strata",
+            Self::Basalt => "Basalt",
+        })
+    }
+}
+
+/// A drafter a qualification case expects the engine to run.
+#[derive(Clone, Copy)]
+enum Drafter {
+    Dflash2,
+    /// MTP drafting with this many tokens past the last accepted one.
+    Mtp(u64),
+}
+
+fn option_value(
+    option_id: &str,
+    parameter_id: &str,
+    value: dotcore_proto::dotcore::catalog::v1::model_option_parameter_value::Value,
+) -> dotcore_proto::dotcore::catalog::v1::ModelOptionValues {
+    dotcore_proto::dotcore::catalog::v1::ModelOptionValues {
+        option_id: option_id.to_owned(),
+        values: vec![
+            dotcore_proto::dotcore::catalog::v1::ModelOptionParameterValue {
+                parameter_id: parameter_id.to_owned(),
+                value: Some(value),
+            },
+        ],
+    }
 }
 
 async fn assert_router_chat(
@@ -2311,7 +2516,7 @@ async fn assert_strata_drafts_accepted(port: u16, model_id: &str) {
     )
     .into_bytes();
     request.extend_from_slice(&body);
-    let accepted_before = drafts_accepted(&strata_metrics(address).await);
+    let accepted_before = drafts_accepted(&engine_json(address, STRATA_METRICS_PATH).await);
     let response = bounded_request(address, &request, DRAFTING_RESPONSE_TIMEOUT).await;
     assert!(
         response.starts_with(b"HTTP/1.1 200") || response.starts_with(b"HTTP/1.0 200"),
@@ -2322,7 +2527,7 @@ async fn assert_strata_drafts_accepted(port: u16, model_id: &str) {
     // The engine accounts a finished request's drafts just after answering, so wait on the counter.
     let deadline = Instant::now() + DRAFTING_METRICS_TIMEOUT;
     loop {
-        let last = strata_metrics(address).await;
+        let last = engine_json(address, STRATA_METRICS_PATH).await;
         let drafting = last.pointer("/engine/drafting").and_then(Value::as_str);
         let note = last
             .pointer("/engine/drafting_note")
@@ -2364,10 +2569,11 @@ fn drafts_accepted(metrics: &Value) -> u64 {
         .unwrap_or(0)
 }
 
-/// Reads the Strata server's JSON metrics: its engine state and the totals of every request.
-async fn strata_metrics(address: std::net::SocketAddr) -> Value {
+/// Reads one of the engine server's JSON status documents, such as Strata's metrics (its engine
+/// state and the totals of every request) or Basalt's status (its last request's timings).
+async fn engine_json(address: std::net::SocketAddr, path: &str) -> Value {
     let request = format!(
-        "GET /metrics HTTP/1.1\r\nHost: {address}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: {address}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
     );
     let request = request.as_bytes();
     let mut stream = tokio::time::timeout(MODEL_PROBE_CONNECT_TIMEOUT, TcpStream::connect(address))
@@ -2398,6 +2604,57 @@ async fn strata_metrics(address: std::net::SocketAddr) -> Value {
         router_failure_diagnostics(&response)
     );
     http_response_json(&response)
+}
+
+/// Checks a Basalt engine drafts and accepts its drafts: one regular, repetitive answer is
+/// generated, then the engine's status must report accepted drafts for that request.
+async fn assert_basalt_drafts_accepted(port: u16, model_id: &str) {
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let body = serde_json::to_vec(&serde_json::json!({
+        "model": model_id,
+        "messages": [{"role": "user", "content": DRAFTING_PROMPT}],
+        "temperature": 0,
+        "max_completion_tokens": DRAFTING_MAX_COMPLETION_TOKENS,
+    }))
+    .expect("drafting payload");
+    let mut request = format!(
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    request.extend_from_slice(&body);
+    let response = bounded_request(address, &request, DRAFTING_RESPONSE_TIMEOUT).await;
+    assert!(
+        response.starts_with(b"HTTP/1.1 200") || response.starts_with(b"HTTP/1.0 200"),
+        "drafting request failed: {}",
+        router_failure_diagnostics(&response)
+    );
+
+    // The status reports the last finished request's timings just after answering, so wait on them.
+    let deadline = Instant::now() + DRAFTING_METRICS_TIMEOUT;
+    loop {
+        let status = engine_json(address, BASALT_STATUS_PATH).await;
+        let offered = status
+            .pointer("/last_timings/draft_n")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let accepted = status
+            .pointer("/last_timings/draft_n_accepted")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if accepted > 0 {
+            eprintln!(
+                "[nvidia-docker] Model={model_id} operation=drafting phase=after state=accepted drafts_offered={offered} drafts_accepted={accepted}"
+            );
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "engine accepted no drafts within {DRAFTING_METRICS_TIMEOUT:?}: last_timings={}",
+            status.pointer("/last_timings").unwrap_or(&Value::Null)
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
 }
 
 #[test]

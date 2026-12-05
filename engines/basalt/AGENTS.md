@@ -1,0 +1,43 @@
+# Basalt agentic instructions
+
+## How it is built
+
+* [`docker-image.nix`](docker-image.nix) builds upstream's own Dockerfile at a pinned commit; no
+  Dockerfile is vendored here. The pin is an unreleased `main` commit and carries a `CHECK` comment.
+* Upstream's CMake compiles for one chip per build: sm_121 on arm64 (GB10), sm_120 elsewhere. Each
+  platform therefore needs its own build, on its own architecture. Every model is built in
+  (upstream's `BASALT_MODELS=all` default).
+* Upstream's image has no init process, and `basalt serve` runs the native engine as a child, so
+  the deployment's command runs under `tini`. The recipe appends one `RUN` that installs it to the
+  final stage of upstream's Dockerfile instead of vendoring a Dockerfile. The deployment replaces
+  upstream's entrypoint.
+* The CUDA base images are tag-pinned, so one commit can build different bytes over time; a
+  deployment keeps the loader store path it pinned.
+* The image is never pushed; its recipes are not part of root `just build`, `test` or `check`
+  (heavy, GPU-specific build).
+* Shared parameters: [`engines/AGENTS.md`](../AGENTS.md) says where their flags and rules live.
+
+## Update
+
+1. Review upstream changes since the pin: `Dockerfile` (its final stage must still end in a layer
+   where `apt-get` works), `cmake/target_arch.cmake`, `serve/config.py` (`build_parser`),
+   `src/program/cli/arguments.cpp`. Basalt rejects unknown flags, so a renamed flag fails startup.
+   * A force-pushed upstream branch can drop the pinned commit; pick one that still exists.
+   * When a release has the models this repository needs, pin its tag and remove the `CHECK`.
+2. Set `rev` in [`docker-image.nix`](docker-image.nix) to the full 40-character SHA and update
+   `hash` (`nix flake prefetch github:jesdga95/basalt/<sha>`).
+3. `just image-store` on an x86_64 Linux host and on a GB10 host: each updates its platform's entry
+   in `docker-image.stored.json`; commit both. See
+   [Dockerfile images](../../docs/development/images.md#dockerfile-images) for remote runs.
+4. Set the release id (`basalt-<short-sha>`) and version in the catalog declaration, and make it
+   the candidate of the `basalt` engine line (`catalog/engine-lines/`); the `bump-engines` skill
+   promotes it.
+
+## Validate
+
+1. `just image-test` on both platforms: `tini` and `basalt serve --help` run without a GPU. It
+   cannot start the engine (that needs `libcuda.so.1` from a GPU host).
+2. Run `ldd` on the binaries in `/opt/basalt/bin` inside the image: `libcuda.so.1` is the only
+   library allowed to be missing.
+3. From the root, through `just dev::remote::run` for the GB10: deploy a Basalt model on an RTX
+   5090 and on a GB10. Check the host's free memory first.

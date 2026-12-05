@@ -1,0 +1,109 @@
+# Basalt built from its pinned source by `engines/basalt/docker-image.nix`, with `tini` added,
+# loaded from its stored image or built locally on the hosting node.
+# CHECK(https://github.com/jesdga95/basalt/issues/1322): 0.7.0 released -> pin the v0.7.0 tag
+engineReleaseId: "basalt-a362ba4"
+engineKind: "ENGINE_KIND_BASALT"
+version: "a362ba4"
+parameterSchema:
+  # How Basalt uses the total context, at a362ba4.
+  contextBehavior:
+    shared:
+      # Every request draws its context from one pool, and idle conversations stay in it until a
+      # running request needs the room, so room above the requests' need keeps earlier prompts.
+      aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_KEEPS_PREFIXES"
+      # When the pool can't hold a running request's next step, idle conversations leave it first,
+      # then the newest running request moves to host memory and resumes as it was once there is
+      # room, without processing its prompt again.
+      whenFull: "CONTEXT_POOL_FULL_REQUESTS_SWAP_TO_HOST"
+      # The conversation cache keeps only idle conversations, so a full pool still moves the
+      # newest running request to host memory as above while it is on.
+      hostCache: { parameterId: "conversation-cache-mib" }
+  parameterGroups:
+    - groupId: "host-memory"
+      displayName: "Host memory"
+      description: "Host memory the engine uses, in addition to accelerator memory, to keep context it can reuse."
+      summary: "Host memory that keeps context the model can reuse later."
+  parameters:
+    # Shared parameters: the engine adapter in backend/core/src/model/engine/ maps them to flags.
+    - parameterId: "total-context"
+      displayName: "Total context"
+      visibility: "PARAMETER_VISIBILITY_BASIC"
+      description: "Memory the model holds for all requests at once; requests draw from it as they grow, and idle conversations stay in it for reuse until running requests need the room. Basalt grows it into the memory it is given and reports its size once started, so it can't be set. When it fills, idle conversations leave first, then the newest request moves to host memory and resumes as it was."
+      summary: "Context memory shared by all requests; Basalt sizes it from the memory it is given."
+      # At least Dotcore's context floor. Basalt takes no total: it grows its pool into free
+      # accelerator memory, so it bounds nothing above.
+      unsignedInteger:
+        minimum: "512"
+        unit: "tokens"
+    - parameterId: "context-per-request"
+      displayName: "Context per request"
+      visibility: "PARAMETER_VISIBILITY_BASIC"
+      description: "Largest context one request may use. Basalt always keeps room for one conversation this long; other requests draw from the rest of the total context as they grow. Keep it as small as your longest request needs."
+      summary: "Longest conversation one request can hold."
+      # At least 8192: Basalt's pool grows into free memory only above 4096 per request, and at or
+      # below it reports no pool size, the total context a started deployment must read. Basalt
+      # refuses 2^31 - 8 or more, and the model's maximum context bounds it further.
+      unsignedInteger:
+        minimum: "8192"
+        maximum: "2147483639"
+        unit: "tokens"
+        defaultValue: "32768"
+    - parameterId: "parallel-requests"
+      displayName: "Parallel requests"
+      visibility: "PARAMETER_VISIBILITY_BASIC"
+      description: "Requests generated at once; more wait in arrival order. A request takes memory from the total context only as it grows, so raising it costs little while requests are short; raise it when several callers use the model together."
+      summary: "How many requests run at the same time."
+      # Basalt runs 1 to 64 requests at once and refuses more; a model may allow fewer, and Basalt
+      # refuses to start above it.
+      unsignedInteger:
+        minimum: "1"
+        maximum: "64"
+        unit: "requests"
+        defaultValue: "4"
+    - parameterId: "conversation-cache-mib"
+      displayName: "Conversation cache"
+      visibility: "PARAMETER_VISIBILITY_ADVANCED"
+      groupId: "host-memory"
+      description: "Host memory that keeps up to 4 idle conversations whole, so one that returns later continues from where it stopped without processing its prompt again; it never holds running requests. Raise it if several long conversations take turns; on unified-memory machines it competes with the model, and 0 turns it off."
+      summary: "Host memory to keep idle conversations for reuse; 0 turns it off."
+      # `--conversation-cache-mib` takes a whole number of MiB, and 0 turns the cache off. Basalt
+      # refuses a negative one or one above INT64_MAX / 1 MiB bytes, so at most 2^43 - 1 MiB.
+      unsignedInteger:
+        minimum: "0"
+        maximum: "8796093022207"
+        unit: "MiB"
+        defaultValue: "0"
+        memoryPool: "MEMORY_POOL_HOST"
+# The deployment's own folder: Basalt's home, where it keeps its engine log per model.
+storageBindings:
+  - bindingName: "data"
+    mountPath: "/data"
+    kind: "STORAGE_KIND_CACHE"
+    placements: ["STORAGE_PLACEMENT_DEPLOYMENT"]
+# Each build carries kernels for its own GPUs: the amd64 build for dedicated-memory cards, the
+# arm64 build for unified-memory GB10 hosts. The selectors' memory architecture says so.
+artifacts:
+  - artifactId: "linux-amd64-cuda"
+    nix:
+      flake: "self"
+      package: "engines.basalt.docker"
+      dockerImage: {}
+    # Each selector is one set of target facts this build runs on.
+    selectors:
+      - platform: { operatingSystem: "linux", architecture: "amd64" }
+        accelerators: ["nvidia"]
+        memoryArchitecture: "ACCELERATOR_MEMORY_ARCHITECTURE_DEDICATED"
+        # The CUDA 13 image runs on the R580 driver branch.
+        minimumNvidiaDriverMajorVersion: 580
+  - artifactId: "linux-arm64-cuda"
+    nix:
+      flake: "self"
+      package: "engines.basalt.docker"
+      dockerImage: {}
+    # Each selector is one set of target facts this build runs on.
+    selectors:
+      - platform: { operatingSystem: "linux", architecture: "arm64" }
+        accelerators: ["nvidia"]
+        memoryArchitecture: "ACCELERATOR_MEMORY_ARCHITECTURE_UNIFIED"
+        # The CUDA 13 image runs on the R580 driver branch.
+        minimumNvidiaDriverMajorVersion: 580

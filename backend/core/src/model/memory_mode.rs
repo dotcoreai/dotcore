@@ -8,7 +8,6 @@
 
 use dotcore_catalog::{
     ACCELERATOR_MEMORY_RESOURCE, HOST_MEMORY_RESOURCE, ScalarResourceEstimate, SizingStatus,
-    launch_rejection::{LaunchRejection, LaunchRejectionKind},
     shared_parameters::{CONTEXT_PER_REQUEST_PARAMETER_ID, TOTAL_CONTEXT_PARAMETER_ID},
     typed_parameters::memory_bytes,
 };
@@ -161,26 +160,6 @@ impl MemoryMode {
             anyhow::bail!(
                 "engine parameter {parameter_id:?} comes from sizing in by-context mode; deploy in full GPU mode, where the engine sizes it itself"
             );
-        }
-        Ok(())
-    }
-
-    /// Rejects a launch that leaves the engine a value it can't decide: in full GPU, an empty
-    /// context per request on an engine that can't pick each request's context itself
-    /// (`sizes_context_per_request`). The rejection names the field that fixes it.
-    pub(crate) fn check_left_to_engine(
-        self,
-        sizes_context_per_request: bool,
-        values: &ParameterValues,
-    ) -> Result<(), LaunchRejection> {
-        if self == Self::FullGpu
-            && !sizes_context_per_request
-            && unsigned_parameter_value(values, CONTEXT_PER_REQUEST_PARAMETER_ID).is_none()
-        {
-            return Err(LaunchRejection::new(
-                CONTEXT_PER_REQUEST_PARAMETER_ID,
-                LaunchRejectionKind::Required,
-            ));
         }
         Ok(())
     }
@@ -557,31 +536,6 @@ mod tests {
             target(None).full_gpu_claim(),
             Err(UnavailableMode::FreeMemoryUnknown)
         );
-    }
-
-    #[test]
-    fn full_gpu_requires_a_context_per_request_only_from_an_engine_that_cant_pick_one() {
-        let per_request = ParameterValues {
-            values: vec![ParameterValue {
-                parameter_id: CONTEXT_PER_REQUEST_PARAMETER_ID.to_owned(),
-                value: Some(parameter_value::Value::UnsignedInteger(32_768)),
-            }],
-        };
-        let none = ParameterValues::default();
-        let check = |mode: MemoryMode, sizes_context_per_request, values| {
-            mode.check_left_to_engine(sizes_context_per_request, values)
-        };
-
-        assert_eq!(
-            check(MemoryMode::FullGpu, false, &none),
-            Err(LaunchRejection::new(
-                CONTEXT_PER_REQUEST_PARAMETER_ID,
-                LaunchRejectionKind::Required
-            ))
-        );
-        assert_eq!(check(MemoryMode::FullGpu, false, &per_request), Ok(()));
-        assert_eq!(check(MemoryMode::FullGpu, true, &none), Ok(()));
-        assert_eq!(check(MemoryMode::ByContext, false, &none), Ok(()));
     }
 
     #[test]

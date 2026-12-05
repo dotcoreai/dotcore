@@ -108,7 +108,8 @@ keeps the result as the deployment's snapshot.
   binding, deriving the values the caller omitted and advisory estimates. Supplied values win.
 - By context on a binding that is not sized works only where every launch value resolves without
   sizing. An engine whose cache or expert budget comes from sizing rejects it, and so does oMLX,
-  whose memory limit comes from sizing by context and from the whole-pool claim in full GPU. The
+  whose memory limit comes from sizing by context and from the whole-pool claim in full GPU. So does
+  Basalt, whose expert cache budget comes from sizing. The
   rejection points to full GPU. Derived values aren't verified hardware fit.
 - Expert launch arguments don't stop derived launch values from applying. Their fit is your risk.
 
@@ -123,11 +124,14 @@ keeps the result as the deployment's snapshot.
   takes a total; where by context isn't offered it is rejected with that reason. One that sets no
   total gets a mode the target offers: by context where the binding is sized, else full GPU, else
   by context. The mode is always kept in the snapshot.
-- Full GPU never keeps a total context, applies no default to an empty context per request, runs no
-  sizing derivation, and rejects a value for a parameter the engine sizes itself. An empty context
-  per request stays empty: the engine decides.
-- ninfer and oMLX can't pick each request's context themselves, so a full GPU deployment on them
-  needs a context per request, and is rejected without one.
+- Full GPU never keeps a total context, runs no sizing derivation, and rejects a value for a
+  parameter the engine sizes itself. Where the engine can pick each request's context itself, an
+  empty context per request stays empty: the engine decides.
+- ninfer, oMLX and Basalt can't pick each request's context themselves, so a full GPU deployment on
+  them that sets no context per request takes the engine release's default, at most the maximum
+  context, kept as a derived value as by context does.
+- Basalt never takes a total context: its one shared context pool grows to what the memory left
+  after its expert cache allows, and that is the total it reports.
 - In full GPU a set context per request caps each request where the engine can cap it while sizing
   its own pool. llama.cpp can't: there it is a floor the pool holds, and no request is capped. A
   hard cap on llama.cpp runs by context.

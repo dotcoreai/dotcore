@@ -11,6 +11,9 @@
 # - vLLM: Qwen's own FP8 (39.7 GB on the GPU, too large for 32 GB cards) and local-inference-lab's
 #   NVFP4 (23.4 GiB on the GPU), a new community ModelOpt build made for vLLM's qwen4 image. vLLM
 #   keeps the n-gram table in host memory. Left out: RadixArk's NVFP4, validated only on SGLang.
+# - Basalt: the engine's official NVFP4 pack (46.2 GB), which holds the vision tower and both
+#   drafters. The pack revision is pinned because upstream announced a replacement pack; moving to it
+#   is a later artifact bump.
 # - MLX: left out until the oMLX launcher can run the tokenizer's remote code.
 # The vision projector is Unsloth's F16 file.
 # - Thinking on llama.cpp: sending chat_template_kwargs.reasoning_effort "off" conflicts with
@@ -35,6 +38,18 @@ options:
     visibility: "PARAMETER_VISIBILITY_ADVANCED"
     description: "Drafts several tokens ahead and has the model check them together, which makes generation faster. Loads the extra prediction layer, which uses more memory."
     summary: "Generates faster by drafting tokens ahead, using more memory."
+  - optionId: "dflash"
+    displayName: "DFlash 2"
+    speculativeDecoding: { method: "SPECULATIVE_DECODING_METHOD_DFLASH" }
+    visibility: "PARAMETER_VISIBILITY_ADVANCED"
+    description: "Drafts a block of tokens ahead with a small separate model and has the model check them together, which makes generation faster. Loads the drafter next to the model, which uses more memory."
+    summary: "Speeds up generation with a small drafter model, using more memory."
+  - optionId: "kv-cache"
+    displayName: "KV cache precision"
+    kvCachePrecision: {}
+    visibility: "PARAMETER_VISIBILITY_ADVANCED"
+    description: "Precision of the stored request tokens. A lower precision shrinks the memory each token takes, so more context fits, at a small cost in answer quality."
+    summary: "Lower precision fits more context, at a small quality cost."
 artifacts:
   - artifactId: "q4-xl"
     weightQuantization: "Q4_K_XL"
@@ -218,6 +233,17 @@ artifacts:
             provenanceDigest: "905ca410d792e6ac350c8b3047f49ea51ab5e9a2e83f054226a68cf458112d15"
           - path: "video_preprocessor_config.json"
             provenanceDigest: "c84e9c5e79d3d05b7cdd19362a03d9b41cc1cc1af4c41b7ddabe399c1628a85a"
+  # Basalt's official pack: NVFP4 weights with the vision tower and the MTP and DFlash 2 drafters
+  # inside. The revision is pinned because upstream announced a replacement pack.
+  - artifactId: "basalt-nvfp4"
+    weightQuantization: "NVFP4"
+    source:
+      repository: "jesdga/Qwen4-35B-A3B-Basalt"
+      revision: "5ce31031dfdbb3f7d3a1c04604162d2ec108caa8"
+      snapshot:
+        files:
+          - path: "Qwen4-35B-A3B-NVFP4.basalt"
+            provenanceDigest: "40f7b2c0449eef1bc0d4002776a88d307df57a3ed9e11b0bddf198e9a153dee9"
 auxiliaryArtifacts:
   - auxiliaryArtifactId: "vision-projector"
     source:
@@ -380,6 +406,165 @@ configurations:
           values:
             - parameterId: "token-count"
               unsignedInteger: "3"
+  # Basalt's amd64 build holds sm_120 kernels only, so it runs the RTX 5090 and RTX PRO 6000 class.
+  # Unsized: no sizing marks.
+  - configurationId: "basalt-nvidia-cuda"
+    engineLineId: "basalt"
+    artifactBindings:
+      - bindingId: "basalt-nvfp4"
+        modelArtifactId: "basalt-nvfp4"
+    hardwareSupport:
+      - hardwareClassId: "nvidia-gb202"
+    engineConfiguration:
+      engineKind: "ENGINE_KIND_BASALT"
+      basalt:
+        fixedSettings:
+          packPath: "Qwen4-35B-A3B-NVFP4.basalt"
+        optionRealizations:
+          - optionId: "vision"
+            vision: { enabledParameterId: "enabled" }
+          - optionId: "mtp"
+            drafting: {}
+          - optionId: "dflash"
+            drafting: {}
+          - optionId: "kv-cache"
+            kvCachePrecision: {}
+    executionCapabilities:
+      supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
+    requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
+    inputCapabilities:
+      supportedModalities: ["MODEL_INPUT_MODALITY_TEXT", "MODEL_INPUT_MODALITY_IMAGE"]
+      imageInputCapacity:
+        maximumImageCount: 1
+        supportedMediaTypes: ["MODEL_IMAGE_MEDIA_TYPE_JPEG", "MODEL_IMAGE_MEDIA_TYPE_PNG"]
+        maximumEncodedBytes: "20971520"
+        maximumDecodedBytes: "67108864"
+        maximumWidth: 8192
+        maximumHeight: 8192
+        maximumPixels: "16000000"
+        fixedDetail: "MODEL_IMAGE_DETAIL_AUTO"
+    options:
+      - optionId: "vision"
+        parameters:
+          - parameterId: "enabled"
+            displayName: "Enabled"
+            boolean: {}
+        defaultValues:
+          optionId: "vision"
+          values:
+            - parameterId: "enabled"
+              boolean: false
+      - optionId: "mtp"
+        parameters:
+          - parameterId: "token-count"
+            displayName: "Token count"
+            # 0 to 7: the engine drafts up to 7 tokens past the last accepted one.
+            unsignedInteger: { minimum: "0", maximum: "7", unit: "tokens" }
+        defaultValues:
+          optionId: "mtp"
+          values:
+            - parameterId: "token-count"
+              unsignedInteger: "0"
+      - optionId: "dflash"
+        parameters:
+          - parameterId: "enabled"
+            displayName: "Enabled"
+            boolean: {}
+        defaultValues:
+          optionId: "dflash"
+          values:
+            - parameterId: "enabled"
+              boolean: false
+      - optionId: "kv-cache"
+        parameters:
+          - parameterId: "precision"
+            displayName: "Precision"
+            # The KV types the dotcore Basalt adapter launches; the engine also has q4_0, nvfp4, k8v4 and k8v5.
+            stringEnum: { values: ["int8", "fp16"] }
+        defaultValues:
+          optionId: "kv-cache"
+          values:
+            - parameterId: "precision"
+              string: "int8"
+  # Basalt's arm64 build holds sm_121 kernels only, so it runs the GB10 class. Unsized.
+  - configurationId: "basalt-nvidia-gb10"
+    engineLineId: "basalt"
+    artifactBindings:
+      - bindingId: "basalt-nvfp4"
+        modelArtifactId: "basalt-nvfp4"
+    hardwareSupport:
+      - hardwareClassId: "nvidia-gb10"
+    engineConfiguration:
+      engineKind: "ENGINE_KIND_BASALT"
+      basalt:
+        fixedSettings:
+          packPath: "Qwen4-35B-A3B-NVFP4.basalt"
+        optionRealizations:
+          - optionId: "vision"
+            vision: { enabledParameterId: "enabled" }
+          - optionId: "mtp"
+            drafting: {}
+          - optionId: "dflash"
+            drafting: {}
+          - optionId: "kv-cache"
+            kvCachePrecision: {}
+    executionCapabilities:
+      supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
+    requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
+    inputCapabilities:
+      supportedModalities: ["MODEL_INPUT_MODALITY_TEXT", "MODEL_INPUT_MODALITY_IMAGE"]
+      imageInputCapacity:
+        maximumImageCount: 1
+        supportedMediaTypes: ["MODEL_IMAGE_MEDIA_TYPE_JPEG", "MODEL_IMAGE_MEDIA_TYPE_PNG"]
+        maximumEncodedBytes: "20971520"
+        maximumDecodedBytes: "67108864"
+        maximumWidth: 8192
+        maximumHeight: 8192
+        maximumPixels: "16000000"
+        fixedDetail: "MODEL_IMAGE_DETAIL_AUTO"
+    options:
+      - optionId: "vision"
+        parameters:
+          - parameterId: "enabled"
+            displayName: "Enabled"
+            boolean: {}
+        defaultValues:
+          optionId: "vision"
+          values:
+            - parameterId: "enabled"
+              boolean: false
+      - optionId: "mtp"
+        parameters:
+          - parameterId: "token-count"
+            displayName: "Token count"
+            # 0 to 7: the engine drafts up to 7 tokens past the last accepted one.
+            unsignedInteger: { minimum: "0", maximum: "7", unit: "tokens" }
+        defaultValues:
+          optionId: "mtp"
+          values:
+            - parameterId: "token-count"
+              unsignedInteger: "0"
+      - optionId: "dflash"
+        parameters:
+          - parameterId: "enabled"
+            displayName: "Enabled"
+            boolean: {}
+        defaultValues:
+          optionId: "dflash"
+          values:
+            - parameterId: "enabled"
+              boolean: false
+      - optionId: "kv-cache"
+        parameters:
+          - parameterId: "precision"
+            displayName: "Precision"
+            # The KV types the dotcore Basalt adapter launches; the engine also has q4_0, nvfp4, k8v4 and k8v5.
+            stringEnum: { values: ["int8", "fp16"] }
+        defaultValues:
+          optionId: "kv-cache"
+          values:
+            - parameterId: "precision"
+              string: "int8"
 profiles:
   - profileId: "q4-xl"
     displayName: "Unsloth Q4_K_XL"
@@ -435,6 +620,15 @@ profiles:
           unsignedInteger: "32"
         - parameterId: "kv-offloading-size-gib"
           unsignedInteger: "0"
+  - profileId: "basalt-nvfp4"
+    displayName: "NVFP4 on Basalt"
+    description: "Runs Basalt's official NVFP4 pack on an RTX 5090 class or GB10 NVIDIA GPU, with vision and both drafters available."
+    configurationIds: ["basalt-nvidia-cuda", "basalt-nvidia-gb10"]
+    defaultModelArtifactBindingId: "basalt-nvfp4"
+    engineParameterDefaults: {}
+    # Basalt's total context is its own to grow, so it is not offered.
+    engineParameterVisibilityOverrides:
+      - { parameterId: "total-context", visibility: "PARAMETER_VISIBILITY_HIDDEN" }
 license:
   id: Apache-2.0
   termsUrl: https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/849378c8db0d4537b7c6731738147378729d8920/LICENSE

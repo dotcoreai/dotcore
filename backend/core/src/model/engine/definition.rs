@@ -1,8 +1,8 @@
 //! The behavior every supported inference engine provides, and the single list of those engines.
 //!
-//! Each engine package (llama.cpp, vLLM, ninfer, Strata, oMLX) describes itself once: how its catalog
-//! declarations are validated, how options become a launch plan and container workload, how
-//! readiness is probed, and which transport reaches it. Catalog validation, deployment
+//! Each engine package (llama.cpp, vLLM, ninfer, Strata, oMLX, Basalt) describes itself once: how
+//! its catalog declarations are validated, how options become a launch plan and container workload,
+//! how readiness is probed, and which transport reaches it. Catalog validation, deployment
 //! realization, and the engine integration registry all look engines up here by kind, so adding
 //! an engine means adding its package and one entry to the list.
 
@@ -23,7 +23,7 @@ use dotcore_proto::dotcore::{
 use dotcore_runtime::{ExecutionTarget, LoopbackEndpoint, WorkloadSpec};
 
 use super::{
-    EngineSettings, llama_cpp, ninfer, omlx, realization::ResolvedEngineSelection,
+    EngineSettings, basalt, llama_cpp, ninfer, omlx, realization::ResolvedEngineSelection,
     started_context::StartupOutput, startup_facts::StartupFactExtractor,
     startup_refusal::StartupRefusal, strata, vllm,
 };
@@ -36,12 +36,13 @@ use crate::{
 };
 
 /// Every supported engine, keyed by its unique engine kind.
-pub(crate) static ENGINES: [&dyn EngineDefinition; 5] = [
+pub(crate) static ENGINES: [&dyn EngineDefinition; 6] = [
     &llama_cpp::LlamaCpp,
     &vllm::Vllm,
     &ninfer::Ninfer,
     &strata::Strata,
     &omlx::Omlx,
+    &basalt::Basalt,
 ];
 
 /// Stateless, engine-owned behavior selected by engine kind.
@@ -87,7 +88,7 @@ pub(crate) trait EngineDefinition: Send + Sync {
     }
 
     /// Whether the engine picks each request's context limit itself when it sizes its own memory.
-    /// An engine that can't needs a full GPU deployment to set its context per request.
+    /// A full GPU deployment that sets none on an engine that can't starts at the release default.
     fn sizes_context_per_request(&self) -> bool {
         true
     }
@@ -316,6 +317,7 @@ mod tests {
             EngineKind::Ninfer,
             EngineKind::Strata,
             EngineKind::Omlx,
+            EngineKind::Basalt,
         ] {
             assert_eq!(
                 definition(kind as i32).map(|engine| engine.kind()),

@@ -26,6 +26,7 @@ pub(crate) use registry::{
     EngineIntegrationError, EngineIntegrationRegistry, EngineTransportFactories,
 };
 
+pub(crate) mod basalt;
 pub(crate) mod llama_cpp;
 pub(crate) mod loopback_http;
 pub(crate) mod ninfer;

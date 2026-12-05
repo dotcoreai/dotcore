@@ -466,6 +466,7 @@ mod tests {
             EngineKind::Ninfer,
             EngineKind::Strata,
             EngineKind::Omlx,
+            EngineKind::Basalt,
         ] {
             assert!(factories.get(kind).is_some(), "{kind:?}");
         }
@@ -482,6 +483,7 @@ mod tests {
             EngineKind::Ninfer,
             EngineKind::Strata,
             EngineKind::Omlx,
+            EngineKind::Basalt,
         ] {
             let integration = registry.integration(kind).expect("integration");
             assert_eq!(integration.definition.kind(), kind);
@@ -508,6 +510,7 @@ mod tests {
         assert!(!has_extractor(EngineKind::Ninfer));
         assert!(!has_extractor(EngineKind::Strata));
         assert!(!has_extractor(EngineKind::Omlx));
+        assert!(!has_extractor(EngineKind::Basalt));
     }
 
     #[test]

@@ -1,0 +1,366 @@
+//! Bounded readiness probing and started context reading for a Basalt service on its loopback
+//! endpoint.
+//!
+//! Basalt's server answers its health as soon as it listens, while its engine still loads. It is
+//! ready when `/health` answers 200 with the model loaded, no load under way, and the exact served
+//! model id. A refused, stalled or other answer counts as still loading; a failed start exits the
+//! process and surfaces as a workload exit instead. Once ready, the health answer gives the context
+//! per request, and `/v1/status` gives the total its elastic context pool can hold, which Basalt
+//! needs read before it serves: it is the only report of what fits.
+
+use std::time::Duration;
+
+use dotcore_domain::real_time;
+use dotcore_runtime::LoopbackEndpoint;
+use serde::Deserialize;
+
+use crate::{
+    inference::{
+        EngineProbeError, EngineReadiness, EngineReadinessProbe, InferenceCancellation,
+        InferenceFuture, ReportedContext, StartedContextReadError,
+    },
+    model::engine::probe,
+};
+
+/// A loaded Basalt answers its health on loopback in milliseconds. The controller probes
+/// deployments one after another in each reconcile pass, so this bounds how long a pass waits on a
+/// stalled one; a slow answer only defers readiness to a later pass.
+const READINESS_IO_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Probes one Basalt service on its loopback endpoint for readiness under its served model id.
+pub(super) struct BasaltReadinessProbe {
+    endpoint: LoopbackEndpoint,
+    served_model_id: String,
+}
+
+impl BasaltReadinessProbe {
+    pub(super) fn new(endpoint: LoopbackEndpoint, served_model_id: String) -> Self {
+        Self {
+            endpoint,
+            served_model_id,
+        }
+    }
+}
+
+impl EngineReadinessProbe for BasaltReadinessProbe {
+    fn probe<'a>(
+        &'a self,
+        cancellation: InferenceCancellation,
+    ) -> InferenceFuture<'a, Result<EngineReadiness, EngineProbeError>> {
+        probe::probe_readiness(
+            cancellation,
+            &self.served_model_id,
+            is_ready(&self.endpoint, &self.served_model_id),
+        )
+    }
+}
+
+/// Reads the context a ready Basalt started with: the context per request from its `/health`
+/// answer and the total its elastic context pool can hold from its `/v1/status` answer. Both are
+/// required, so the read runs again until they answer.
+pub(super) async fn started_context(
+    endpoint: LoopbackEndpoint,
+) -> Result<ReportedContext, StartedContextReadError> {
+    let health = read_json::<HealthContext>(&endpoint, "/health").await?;
+    let status = read_json::<Status>(&endpoint, "/v1/status").await?;
+    let total = status.context.elastic_kv_ceiling.ok_or_else(|| {
+        StartedContextReadError::Required(anyhow::anyhow!(
+            "Basalt /v1/status reports no elastic context pool yet"
+        ))
+    })?;
+    Ok(ReportedContext {
+        total_context_tokens: Some(total),
+        context_tokens_per_request: Some(health.max_context),
+    })
+}
+
+/// The fields of Basalt's `/health` answer that readiness reads.
+#[derive(Deserialize)]
+struct Health {
+    loaded: bool,
+    loading: bool,
+    model: String,
+}
+
+/// The context per request Basalt's `/health` answer reports.
+#[derive(Deserialize)]
+struct HealthContext {
+    max_context: u64,
+}
+
+/// The part of Basalt's `/v1/status` answer that holds its context figures.
+#[derive(Deserialize)]
+struct Status {
+    context: StatusContext,
+}
+
+/// The total the elastic context pool can hold, in tokens; none while the engine hasn't reported
+/// it.
+#[derive(Deserialize)]
+struct StatusContext {
+    elastic_kv_ceiling: Option<u64>,
+}
+
+/// Evaluates Basalt's health from an assigned runtime endpoint.
+async fn is_ready(
+    endpoint: &LoopbackEndpoint,
+    served_model_id: &str,
+) -> Result<bool, EngineProbeError> {
+    // A refused, reset or stalled exchange is a server still starting or restarting, and a 503 is
+    // one still registering its model; a start that fails ends the workload, which the controller
+    // observes on its own.
+    let Some((status, body)) = get(endpoint, "/health").await.map_err(probe::unexpected)? else {
+        return Ok(false);
+    };
+    if status != reqwest::StatusCode::OK {
+        return Ok(false);
+    }
+    let health = serde_json::from_slice::<Health>(&body).map_err(|error| {
+        probe::unexpected(
+            anyhow::Error::new(error).context("Basalt /health returned an unexpected body"),
+        )
+    })?;
+    Ok(health.loaded && !health.loading && health.model == served_model_id)
+}
+
+/// Fetches one of Basalt's JSON answers for the started context; every failure is required and
+/// read again.
+async fn read_json<T: serde::de::DeserializeOwned>(
+    endpoint: &LoopbackEndpoint,
+    path: &str,
+) -> Result<T, StartedContextReadError> {
+    let required = StartedContextReadError::Required;
+    let body = match get(endpoint, path).await {
+        Ok(Some((reqwest::StatusCode::OK, body))) => body,
+        Ok(Some((status, _))) => {
+            return Err(required(anyhow::anyhow!("Basalt {path} answered {status}")));
+        }
+        Ok(None) => return Err(required(anyhow::anyhow!("Basalt {path} did not answer"))),
+        Err(error) => return Err(required(error)),
+    };
+    serde_json::from_slice::<T>(&body).map_err(|error| {
+        required(
+            anyhow::Error::new(error).context(format!("Basalt {path} returned no started context")),
+        )
+    })
+}
+
+/// Fetches one Basalt answer; none when the exchange is refused, reset or stalls.
+async fn get(
+    endpoint: &LoopbackEndpoint,
+    path: &str,
+) -> anyhow::Result<Option<(reqwest::StatusCode, Vec<u8>)>> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .build()
+        .map_err(|error| anyhow::Error::new(error).context("Basalt readiness client failed"))?;
+    let request = async {
+        let response = client
+            .get(format!("http://127.0.0.1:{}{path}", endpoint.host_port))
+            .header("accept", "application/json")
+            .send()
+            .await?;
+        let status = response.status();
+        response.bytes().await.map(|body| (status, body.to_vec()))
+    };
+    Ok(
+        match real_time::bound(READINESS_IO_TIMEOUT, request).await {
+            Ok(Ok(answer)) => Some(answer),
+            _ => None,
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use dotcore_domain::diagnostic::diagnostic_chain;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
+    use crate::test_support::loopback_endpoint;
+
+    /// A loaded server's `/health` answer, as Basalt's handler builds it.
+    const LOADED: &str = r#"{"status": "ok", "max_context": 262144, "model": "qwen4-35b-a3b", "images": false, "api_key": false, "loaded": true, "loading": false, "service": "basalt", "percent": null, "swap": null}"#;
+
+    /// A loading server's `/health` answer: its engine process runs while the weights load.
+    const LOADING: &str = r#"{"status": "ok", "max_context": 0, "model": "qwen4-35b-a3b", "images": false, "api_key": false, "loaded": true, "loading": true, "service": "basalt", "percent": 42, "swap": null}"#;
+
+    /// A server still registering its model answers 503 with no model fields.
+    const STARTING: &str =
+        r#"{"status": "starting", "service": "basalt", "api_key": false, "startup": []}"#;
+
+    /// A loaded server's `/v1/status` answer, trimmed to the fields around its context figures.
+    const STATUS: &str = r#"{"service": "basalt", "model": "qwen4-35b-a3b", "loaded": true, "loading": false, "load": null, "asleep": false, "cache_max_tokens": 262144, "context": {"native": 262144, "max_positions": 262144, "elastic_kv_ceiling": 540672}, "concurrency": {"serving": 4, "requested": 4, "running": 0, "queued": 0, "preempted": 0, "preemptions": 0}, "models": [], "swap": null}"#;
+
+    #[tokio::test]
+    async fn ready_requires_a_finished_load_under_the_exact_served_model_id() {
+        let port = serve(&[("/health", 200, LOADED)]).await;
+        assert!(
+            is_ready(&loopback_endpoint(port), "qwen4-35b-a3b")
+                .await
+                .expect("probe")
+        );
+
+        let port = serve(&[("/health", 200, LOADED)]).await;
+        assert!(
+            !is_ready(&loopback_endpoint(port), "qwen4-35b")
+                .await
+                .expect("probe")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_load_under_way_an_unloaded_model_and_a_registering_server_are_not_ready() {
+        for (status, body) in [
+            (200, LOADING),
+            (
+                200,
+                &LOADED.replace(r#""loaded": true"#, r#""loaded": false"#),
+            ),
+            (503, STARTING),
+        ] {
+            let port = serve(&[("/health", status, body)]).await;
+            assert!(
+                !is_ready(&loopback_endpoint(port), "qwen4-35b-a3b")
+                    .await
+                    .expect("probe"),
+                "{body}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn refused_connection_while_starting_is_not_ready() {
+        let reserved = dotcore_domain::test_support::ports::reserve_port();
+
+        assert!(
+            !is_ready(&loopback_endpoint(reserved.port()), "qwen4-35b-a3b")
+                .await
+                .expect("probe")
+        );
+    }
+
+    #[tokio::test]
+    async fn unexpected_health_body_is_retried() {
+        let port = serve(&[("/health", 200, r#"{"status": "ok"}"#)]).await;
+
+        let error = is_ready(&loopback_endpoint(port), "qwen4-35b-a3b")
+            .await
+            .expect_err("unexpected body");
+
+        assert_eq!(
+            error.to_string(),
+            "engine readiness probe failed: Basalt /health returned an unexpected body"
+        );
+    }
+
+    #[tokio::test]
+    async fn started_context_is_the_context_per_request_and_the_elastic_pool_total() {
+        let port = serve(&[("/health", 200, LOADED), ("/v1/status", 200, STATUS)]).await;
+
+        assert_eq!(
+            started_context(loopback_endpoint(port))
+                .await
+                .expect("started context"),
+            ReportedContext {
+                total_context_tokens: Some(540_672),
+                context_tokens_per_request: Some(262_144),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unreported_total_is_required_and_read_again() {
+        let port = serve(&[
+            ("/health", 200, LOADED),
+            (
+                "/v1/status",
+                200,
+                &STATUS.replace(
+                    r#""elastic_kv_ceiling": 540672"#,
+                    r#""elastic_kv_ceiling": null"#,
+                ),
+            ),
+        ])
+        .await;
+        let error = started_context(loopback_endpoint(port))
+            .await
+            .expect_err("no elastic pool total");
+        assert!(matches!(error, StartedContextReadError::Required(_)));
+        assert_eq!(
+            diagnostic_chain(&error),
+            "engine started context is unavailable and the engine needs it to serve: Basalt \
+             /v1/status reports no elastic context pool yet"
+        );
+
+        let port = serve(&[("/health", 200, LOADED), ("/v1/status", 503, "{}")]).await;
+        let error = started_context(loopback_endpoint(port))
+            .await
+            .expect_err("a failing status read");
+        assert_eq!(
+            diagnostic_chain(&error),
+            "engine started context is unavailable and the engine needs it to serve: Basalt \
+             /v1/status answered 503 Service Unavailable"
+        );
+
+        let port = serve(&[("/health", 200, LOADED), ("/v1/status", 200, "{}")]).await;
+        let error = started_context(loopback_endpoint(port))
+            .await
+            .expect_err("a status answer without context");
+        assert_eq!(
+            diagnostic_chain(&error),
+            "engine started context is unavailable and the engine needs it to serve: Basalt \
+             /v1/status returned no started context: missing field `context` at line 1 column 2"
+        );
+
+        let reserved = dotcore_domain::test_support::ports::reserve_port();
+        let error = started_context(loopback_endpoint(reserved.port()))
+            .await
+            .expect_err("a refused health read");
+        assert_eq!(
+            diagnostic_chain(&error),
+            "engine started context is unavailable and the engine needs it to serve: Basalt \
+             /health did not answer"
+        );
+    }
+
+    /// Serves one response per connection, in order, each to a GET of its path.
+    async fn serve(responses: &[(&'static str, u16, &str)]) -> u16 {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("loopback listener");
+        let port = listener.local_addr().expect("listener address").port();
+        let responses = responses
+            .iter()
+            .map(|(path, status, body)| {
+                (
+                    *path,
+                    format!(
+                        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    ),
+                )
+            })
+            .collect::<Vec<_>>();
+        tokio::spawn(async move {
+            for (path, response) in responses {
+                let (mut stream, _) = listener.accept().await.expect("probe connection");
+                let mut request = Vec::new();
+                let mut buffer = [0_u8; 256];
+                while !request.ends_with(b"\r\n\r\n") {
+                    let read = stream.read(&mut buffer).await.expect("request bytes");
+                    assert_ne!(read, 0, "request ended before its headers");
+                    request.extend_from_slice(&buffer[..read]);
+                }
+                assert!(request.starts_with(format!("GET {path} HTTP/1.1\r\n").as_bytes()));
+                stream
+                    .write_all(response.as_bytes())
+                    .await
+                    .expect("response");
+            }
+        });
+        port
+    }
+}

@@ -89,8 +89,9 @@ flowchart LR
 - Ask for the memory mode above the context fields, offering the modes the server answers for the
   profile on the target, with the server's reason on a mode it doesn't offer, and starting at the
   server's default. In full GPU the total context field and every field the server says the engine
-  sizes itself say the engine decides them, an empty context per request leaves it to the engine,
-  and what the deployment claims shows with the memory preview.
+  sizes itself say the engine decides them, an empty context per request shows the value the server
+  starts it at or, where it answers none, leaves it to the engine, and what the deployment claims
+  shows with the memory preview.
 - Place every message by one rule, and never let one shift the layout. Nothing is inserted as a box
   above or below other content.
   - A message on a field is a short tag in the field's label row, using the word the operator sees

@@ -186,40 +186,6 @@ describe("ModelDeployDialog scenario prefill", () => {
     await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
   });
 
-  it("shows a value the engine can't decide as required on its field", async () => {
-    const user = setupUser();
-    renderDialog({
-      initialProfileId: "ninfer-nvfp4",
-      listProfileCompatibility: scenarioLoader({}, [
-        targetCompatibility(poolPlacement, { "ninfer-nvfp4": {} }),
-      ]),
-      onEstimate: () =>
-        Promise.resolve({
-          launchRejection: {
-            limit: 0,
-            parameterId: "context-per-request",
-            reason: LaunchRejectionReason.REQUIRED,
-            value: 0,
-          },
-        }),
-      scenario,
-    });
-
-    await screen.findByRole("radio", { name: /NVFP4 ninfer/ });
-    await user.click(screen.getByRole("button", { name: "Next" }));
-    const perRequestField = screen
-      .getByRole("textbox", { name: /Context per request/ })
-      .closest("[data-slot=field]");
-    await waitFor(() =>
-      expect(within(perRequestField as HTMLElement).getByRole("alert")).toHaveTextContent(
-        "Context per request is required, since the engine can't decide it. Set a value.",
-      ),
-    );
-    expect(
-      within(perRequestField as HTMLElement).getByRole("button", { name: /^Required: / }),
-    ).toBeVisible();
-  });
-
   it("shows a rejection no shown field fixes at the top of the review step, and blocks Deploy", async () => {
     const user = setupUser();
     const onSubmit = vi.fn<ComponentProps<typeof ModelDeployDialog>["onSubmit"]>();

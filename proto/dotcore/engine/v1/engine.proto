@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package dotcore.engine.v1;
 
+import "dotcore/engine/basalt/v1/model.proto";
 import "dotcore/engine/llama_cpp/v1/model.proto";
 import "dotcore/engine/ninfer/v1/model.proto";
 import "dotcore/engine/omlx/v1/model.proto";
@@ -27,6 +28,9 @@ enum EngineKind {
 
   // The engine kind oMLX value.
   ENGINE_KIND_OMLX = 5;
+
+  // The engine kind Basalt value.
+  ENGINE_KIND_BASALT = 6;
 }
 
 // Neutral wrapper for one engine-owned catalog model configuration payload.
@@ -49,6 +53,9 @@ message EngineModelConfiguration {
 
     // Engine-owned oMLX model configuration.
     dotcore.engine.omlx.v1.OmlxModelConfiguration omlx = 6;
+
+    // Engine-owned Basalt model configuration.
+    dotcore.engine.basalt.v1.BasaltModelConfiguration basalt = 7;
   }
 }
 
@@ -75,5 +82,8 @@ message ResolvedEngineModelState {
 
     // Concrete resolved oMLX state.
     dotcore.engine.omlx.v1.OmlxResolvedModelState omlx = 7;
+
+    // Concrete resolved Basalt state.
+    dotcore.engine.basalt.v1.BasaltResolvedModelState basalt = 8;
   }
 }
