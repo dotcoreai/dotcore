@@ -178,6 +178,14 @@ configurations:
     executionCapabilities:
       supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
     requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
+    # The template reads the level only while thinking is on; thinking off is its enable_thinking switch.
+    thinking:
+      effort:
+        levels:
+          - { level: "THINKING_LEVEL_LOW", value: "low" }
+          - { level: "THINKING_LEVEL_MEDIUM", value: "medium" }
+          - { level: "THINKING_LEVEL_XHIGH", value: "xhigh" }
+        off: "none"
     inputCapabilities:
       supportedModalities: ["MODEL_INPUT_MODALITY_TEXT"]
   # The split GGUFs on the GB10, with the arm64 build. Upstream runs only IQ3_S and NVFP4 there.
@@ -236,6 +244,13 @@ configurations:
     executionCapabilities:
       supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
     requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
+    thinking:
+      effort:
+        levels:
+          - { level: "THINKING_LEVEL_LOW", value: "low" }
+          - { level: "THINKING_LEVEL_MEDIUM", value: "medium" }
+          - { level: "THINKING_LEVEL_XHIGH", value: "xhigh" }
+        off: "none"
     inputCapabilities:
       supportedModalities: ["MODEL_INPUT_MODALITY_TEXT"]
   # The ready-made NVFP4 pack, used as shipped. It has its own configurations so its hardware
@@ -307,6 +322,13 @@ configurations:
     executionCapabilities:
       supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
     requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
+    thinking:
+      effort:
+        levels:
+          - { level: "THINKING_LEVEL_LOW", value: "low" }
+          - { level: "THINKING_LEVEL_MEDIUM", value: "medium" }
+          - { level: "THINKING_LEVEL_XHIGH", value: "xhigh" }
+        off: "none"
     inputCapabilities:
       supportedModalities: ["MODEL_INPUT_MODALITY_TEXT"]
   # The NVFP4 pack on the GB10, with the arm64 build.
@@ -366,6 +388,13 @@ configurations:
     executionCapabilities:
       supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
     requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
+    thinking:
+      effort:
+        levels:
+          - { level: "THINKING_LEVEL_LOW", value: "low" }
+          - { level: "THINKING_LEVEL_MEDIUM", value: "medium" }
+          - { level: "THINKING_LEVEL_XHIGH", value: "xhigh" }
+        off: "none"
     inputCapabilities:
       supportedModalities: ["MODEL_INPUT_MODALITY_TEXT"]
 profiles:

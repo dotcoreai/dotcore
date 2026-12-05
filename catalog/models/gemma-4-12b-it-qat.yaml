@@ -154,6 +154,7 @@ configurations:
               draft: { auxiliaryArtifactId: "mtp-draft" }
     executionCapabilities: { supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"] }
     requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
+    thinking: { toggle: {} }
     inputCapabilities:
       supportedModalities: ["MODEL_INPUT_MODALITY_TEXT"]
     options:

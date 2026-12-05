@@ -267,6 +267,7 @@ configurations:
     executionCapabilities:
       supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
     requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
+    thinking: { toggle: {} }
     inputCapabilities:
       supportedModalities: ["MODEL_INPUT_MODALITY_TEXT", "MODEL_INPUT_MODALITY_IMAGE"]
       imageInputCapacity:
@@ -396,6 +397,7 @@ configurations:
     executionCapabilities:
       supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
     requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
+    thinking: { toggle: {} }
     inputCapabilities:
       supportedModalities: ["MODEL_INPUT_MODALITY_TEXT", "MODEL_INPUT_MODALITY_IMAGE"]
       imageInputCapacity:
@@ -619,6 +621,7 @@ configurations:
     executionCapabilities:
       supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
     requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
+    thinking: { toggle: {} }
     inputCapabilities:
       supportedModalities: ["MODEL_INPUT_MODALITY_TEXT"]
     options:
