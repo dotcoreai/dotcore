@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use dotcore::composition::model_service_for;
+use dotcore::{composition::model_service_for, testing::SimulatedInferenceTestSupport};
 use dotcore_proto::dotcore::{
     catalog::v1::{
         ModelInputModality, UpstreamModelBoundary, UpstreamModelDataEgressClass,
@@ -1247,6 +1247,26 @@ async fn engine_controls_and_outputs_are_faithful_through_the_public_boundary() 
         ])
     );
 
+    // An upstream provider owns its effort names, so a level reaches it as sent.
+    engine.script(200, "application/json", SIMPLE_COMPLETION.as_bytes());
+    let response = engine
+        .request(
+            "/v1/chat/completions",
+            br#"{"model":"faithful-route","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"medium"}"#,
+        )
+        .await;
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&engine.last_request()).expect("JSON"),
+        serde_json::json!({
+            "model": ENGINE_MODEL,
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": false,
+            "store": false,
+            "reasoning_effort": "medium"
+        })
+    );
+
     // Text and image input.
     engine.script(200, "application/json", SIMPLE_COMPLETION.as_bytes());
     let image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAAD0lEQVR4AQEEAPv/AAAAAAAEAAFlScNgAAAAAElFTkSuQmCC";
@@ -1320,6 +1340,133 @@ async fn engine_controls_and_outputs_are_faithful_through_the_public_boundary() 
     );
 
     engine.stop().await;
+}
+
+#[tokio::test]
+async fn a_declared_local_target_gets_its_own_thinking_level_as_template_settings() {
+    let (router, inference) = thinking_fixture_router("thinking-route", QWEN_LIKE_THINKING).await;
+    let chat = |extra: &str| {
+        format!(
+            r#"{{"model":"thinking-route","messages":[{{"role":"user","content":"hi"}}],{extra}}}"#
+        )
+    };
+    let requests = [
+        ("/v1/chat/completions", chat(r#""reasoning_effort":"medium""#)),
+        (
+            "/v1/responses",
+            r#"{"model":"thinking-route","store":false,"input":"hi","reasoning":{"effort":"medium"}}"#
+                .to_owned(),
+        ),
+        ("/v1/chat/completions", chat(r#""reasoning_effort":"none""#)),
+        ("/v1/chat/completions", chat(r#""reasoning_effort":"off""#)),
+        (
+            "/v1/chat/completions",
+            chat(r#""reasoning_effort":"max","top_k":20,"chat_template_kwargs":{"preserve_thinking":true}"#),
+        ),
+        (
+            "/v1/chat/completions",
+            chat(r#""reasoning_effort":"none","chat_template_kwargs":{"enable_thinking":true,"preserve_thinking":true}"#),
+        ),
+        ("/v1/chat/completions", chat(r#""top_k":20"#)),
+        (
+            "/v1/chat/completions",
+            chat(r#""stream":true,"reasoning_effort":"minimal""#),
+        ),
+    ];
+
+    for (path, body) in &requests {
+        let response = router
+            .request("POST", path, body.as_bytes())
+            .await
+            .expect("thinking request");
+        assert_eq!(response.status, 200, "{body}");
+    }
+
+    let received = inference
+        .received_chat_requests()
+        .into_iter()
+        .map(|request| {
+            (
+                request
+                    .generation_controls
+                    .and_then(|controls| controls.reasoning_effort),
+                request.request_extensions_json,
+            )
+        })
+        .collect::<Vec<_>>();
+    let settings = |text: &str| (None, Some(text.to_owned()));
+    assert_eq!(
+        received,
+        [
+            settings(
+                r#"{"chat_template_kwargs":{"enable_thinking":true,"reasoning_effort":"high"}}"#
+            ),
+            settings(
+                r#"{"chat_template_kwargs":{"enable_thinking":true,"reasoning_effort":"high"}}"#
+            ),
+            settings(
+                r#"{"chat_template_kwargs":{"enable_thinking":false,"reasoning_effort":"off"}}"#
+            ),
+            settings(
+                r#"{"chat_template_kwargs":{"enable_thinking":false,"reasoning_effort":"off"}}"#
+            ),
+            settings(
+                r#"{"chat_template_kwargs":{"enable_thinking":true,"preserve_thinking":true,"reasoning_effort":"xhigh"},"top_k":20}"#
+            ),
+            settings(
+                r#"{"chat_template_kwargs":{"enable_thinking":true,"preserve_thinking":true}}"#
+            ),
+            settings(r#"{"top_k":20}"#),
+            settings(
+                r#"{"chat_template_kwargs":{"enable_thinking":true,"reasoning_effort":"low"}}"#
+            ),
+        ]
+    );
+
+    let refused = router
+        .request(
+            "POST",
+            "/v1/chat/completions",
+            chat(r#""reasoning_effort":"turbo""#).as_bytes(),
+        )
+        .await
+        .expect("refused thinking request");
+    assert_eq!(refused.status, 400);
+    assert_eq!(
+        json_body(&refused),
+        serde_json::json!({"error":{"code":"invalid_value","message":"Request field reasoning_effort is invalid.","param":"reasoning_effort","type":"invalid_request_error"}})
+    );
+    assert_eq!(
+        inference.received_chat_requests().len(),
+        requests.len(),
+        "a refused value never reaches the engine"
+    );
+}
+
+#[tokio::test]
+async fn an_undeclared_local_target_gets_the_requested_level_unchanged() {
+    let (router, inference) = thinking_fixture_router("plain-route", "").await;
+
+    let response = router
+        .request(
+            "POST",
+            "/v1/chat/completions",
+            br#"{"model":"plain-route","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"medium"}"#,
+        )
+        .await
+        .expect("undeclared request");
+
+    assert_eq!(response.status, 200);
+    let received = inference.received_chat_requests();
+    assert_eq!(received.len(), 1);
+    assert_eq!(
+        received[0]
+            .generation_controls
+            .as_ref()
+            .and_then(|controls| controls.reasoning_effort.as_deref()),
+        Some("medium")
+    );
+    assert_eq!(received[0].request_extensions_json, None);
 }
 
 #[tokio::test]
@@ -1944,6 +2091,37 @@ async fn fixture_router_with(
             );
         std::fs::write(path, model).expect("write image fixture model");
     }
+    serve_fixture_router(root, direct_route_name, None).await
+}
+
+/// A router whose only route, `route_name`, is served by a simulated deployment whose
+/// configuration declares `thinking`, with the support that records what its engine received.
+async fn thinking_fixture_router(
+    route_name: &str,
+    thinking: &str,
+) -> (FixtureRouter, SimulatedInferenceTestSupport) {
+    let root = support::temporary_fast_fixture();
+    let path = root.join("catalog/models/fixture-model.yaml");
+    let model = std::fs::read_to_string(&path).expect("thinking fixture model");
+    let request_kinds = "    requestKinds: ['INFERENCE_REQUEST_KIND_CHAT']\n";
+    assert!(model.contains(request_kinds), "fixture model request kinds");
+    std::fs::write(
+        path,
+        model.replace(request_kinds, &format!("{request_kinds}{thinking}")),
+    )
+    .expect("write thinking fixture model");
+    let inference = SimulatedInferenceTestSupport::default();
+    let router = serve_fixture_router(root, Some(route_name), Some(inference.clone())).await;
+    (router, inference)
+}
+
+/// Serves the fixture catalog at `root` through one simulated deployment, exposed directly as
+/// `direct_route_name` or hidden, whose engine runs under `inference` when given.
+async fn serve_fixture_router(
+    root: support::TemporaryFixture,
+    direct_route_name: Option<&str>,
+    inference: Option<SimulatedInferenceTestSupport>,
+) -> FixtureRouter {
     let configuration = support::configuration(&root);
     let model_service = model_service_for(&configuration)
         .await
@@ -1987,10 +2165,20 @@ async fn fixture_router_with(
         .expect("remove catalog model after immutable deployment snapshot");
 
     let (shutdown, shutdown_signal) = oneshot::channel();
-    let backend = support::prepare_backend(configuration, async move {
+    let shutdown_signal = async move {
         let _ = shutdown_signal.await;
-    })
-    .await
+    };
+    let backend = match inference {
+        Some(inference) => {
+            support::prepare_backend_with_simulated_inference(
+                configuration,
+                inference,
+                shutdown_signal,
+            )
+            .await
+        }
+        None => support::prepare_backend(configuration, shutdown_signal).await,
+    }
     .expect("prepared backend");
     let address = backend.addresses().inference.expect("inference listener");
     let management_address = backend.addresses().management.expect("management listener");
@@ -2339,6 +2527,9 @@ const SYSTEM_ONE_REQUEST: &str = r#"{"model":"decision-route","state":{"ticket":
 
 const ENGINE_MODEL: &str = "engine-private-model";
 const ENGINE_CREDENTIAL: &str = "engine-credential-sentinel";
+
+/// A Qwen4-like thinking declaration: three levels and an off value.
+const QWEN_LIKE_THINKING: &str = "    thinking:\n      effort:\n        levels:\n          - { level: THINKING_LEVEL_LOW, value: low }\n          - { level: THINKING_LEVEL_HIGH, value: high }\n          - { level: THINKING_LEVEL_XHIGH, value: xhigh }\n        off: \"off\"\n";
 
 /// Pi-shaped streamed Chat request with the intended ninfer sampling and effort controls.
 const PI_CHAT_REQUEST: &str = r##"{"model":"qwen3-8-27b","messages":[{"role":"developer","content":"You are Pi."},{"role":"user","content":"Read the README."},{"role":"assistant","content":null,"reasoning":"The file is needed.","tool_calls":[{"id":"call_1","type":"function","function":{"name":"read","arguments":"{\"path\":\"README.md\"}"}}]},{"role":"tool","tool_call_id":"call_1","content":"# Readme"}],"tools":[{"type":"function","function":{"name":"read","description":"Read a file.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]},"strict":false}}],"stream":true,"stream_options":{"include_usage":true},"store":false,"max_completion_tokens":32000,"reasoning_effort":"none","temperature":1.0,"top_p":0.95,"presence_penalty":0.0,"frequency_penalty":0,"top_k":20,"repetition_penalty":1.0,"min_p":0,"seed":18446744073709551615,"chat_template_kwargs":{"enable_thinking":false,"preserve_thinking":true}}"##;

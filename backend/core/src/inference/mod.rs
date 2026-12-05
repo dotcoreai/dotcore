@@ -14,7 +14,7 @@ use std::{
     sync::{Arc, OnceLock, RwLock},
 };
 
-use dotcore_proto::dotcore::catalog::v1::InferenceRequestKind;
+use dotcore_proto::dotcore::catalog::v1::{InferenceRequestKind, ThinkingDeclaration};
 use dotcore_proto::dotcore::engine::v1::ResolvedEngineModelState;
 use dotcore_proto::dotcore::inference::v1::{
     ChatCompletionResult, ChatRequest, ChatStreamEvent, DecisionRequest, DecisionResult,
@@ -114,6 +114,9 @@ pub(crate) struct EngineBindingRequest {
     pub served_model_id: String,
     pub resolved_engine_state: ResolvedEngineModelState,
     pub access: EngineServiceAccess,
+
+    /// How the deployment's model controls thinking, when its configuration declares it.
+    pub thinking: Option<ThinkingDeclaration>,
 }
 
 /// Engine-specific serving integration selected independently of runtime implementation.
@@ -916,6 +919,7 @@ mod tests {
                     host: std::net::Ipv4Addr::LOCALHOST,
                     port: 8080,
                 },
+                thinking: None,
             })
             .expect("alpha binding");
         let beta = BetaIntegration
@@ -925,6 +929,7 @@ mod tests {
                 served_model_id: "model-a".to_owned(),
                 resolved_engine_state: ResolvedEngineModelState::default(),
                 access: EngineServiceAccess::Native(Arc::new(TestNativeProvider)),
+                thinking: None,
             })
             .expect("beta binding");
 
@@ -949,6 +954,7 @@ mod tests {
                     served_model_id: "model-a".to_owned(),
                     resolved_engine_state: ResolvedEngineModelState::default(),
                     access,
+                    thinking: None,
                 })
                 .expect("engine binding")
         };
@@ -1027,6 +1033,7 @@ mod tests {
                     served_model_id: "model-a".to_owned(),
                     resolved_engine_state: ResolvedEngineModelState::default(),
                     access: EngineServiceAccess::Native(Arc::new(TestNativeProvider)),
+                    thinking: None,
                 },
             )
         };
@@ -1081,6 +1088,7 @@ mod tests {
                         host: std::net::Ipv4Addr::LOCALHOST,
                         port,
                     },
+                    thinking: None,
                 },
             )
         };
@@ -1122,6 +1130,7 @@ mod tests {
                         served_model_id: "model-a".to_owned(),
                         resolved_engine_state: ResolvedEngineModelState::default(),
                         access: EngineServiceAccess::Native(Arc::new(TestNativeProvider)),
+                        thinking: None,
                     },
                 )
                 .expect("binding");

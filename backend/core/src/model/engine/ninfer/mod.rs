@@ -29,7 +29,7 @@ use super::{
     definition::{CustomArgumentConflict, EngineDefinition},
     realization::ResolvedEngineSelection,
     started_context::StartupOutput,
-    thinking,
+    thinking::{self, TemplateSettings, ThinkingChoice},
 };
 use crate::{
     inference::{
@@ -83,6 +83,16 @@ impl EngineDefinition for Ninfer {
         hardware_classes: &[&HardwareClass],
     ) -> Vec<anyhow::Error> {
         declaration::validate_hardware_support(configuration, hardware_classes)
+    }
+
+    // ninfer turns thinking off only for the well-known `none`, whatever the template calls it.
+    fn thinking_template_settings(&self, choice: ThinkingChoice<'_>) -> TemplateSettings {
+        match choice {
+            ThinkingChoice::Off(_) => {
+                thinking::template_settings(ThinkingChoice::Off(Some("none")))
+            }
+            choice => thinking::template_settings(choice),
+        }
     }
 
     // ninfer takes only the well-known names as levels. Its writer turns thinking off its own way,

@@ -24,6 +24,7 @@ use super::{
     started_context::StartupOutput,
     startup_facts::StartupFactExtractor,
     startup_refusal::StartupRefusal,
+    thinking::ThinkingInvoker,
 };
 use crate::{
     inference::{
@@ -334,6 +335,7 @@ impl EngineIntegrationRegistry {
                 served_model_id: snapshot.model_id.clone(),
                 resolved_engine_state,
                 access,
+                thinking: snapshot.thinking.clone(),
             },
         )
     }
@@ -389,26 +391,19 @@ impl EngineIntegration {
     pub(crate) fn startup_refusal(&self, output: &str) -> Option<StartupRefusal> {
         self.definition.startup_refusal(output)
     }
-}
 
-/// Returns the storage key shared by every launch of one engine artifact: a short digest of its
-/// launch identity, which names exactly one engine build and is not itself a valid folder name.
-fn engine_artifact_storage_key(launch_identity: &str) -> String {
-    let digest = Sha256::digest(launch_identity.as_bytes());
-    let hex = digest[..16]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    format!("sha256-{hex}")
-}
-
-impl EngineServingIntegration for EngineIntegration {
-    fn bind(&self, request: EngineBindingRequest) -> Result<EngineBinding, EngineBindingError> {
+    /// Binds the engine through its realized service access: a native provider, or this engine's
+    /// loopback transport.
+    fn bind_service(
+        &self,
+        request: EngineBindingRequest,
+    ) -> Result<EngineBinding, EngineBindingError> {
         let EngineBindingRequest {
             identity,
             served_model_id,
             resolved_engine_state,
             access,
+            thinking: _,
         } = request;
         let (host, port) = match access {
             EngineServiceAccess::Loopback { host, port } => (host, port),
@@ -437,6 +432,34 @@ impl EngineServingIntegration for EngineIntegration {
             &resolved_engine_state,
         );
         Ok(EngineBinding::new(identity, probe, invoker))
+    }
+}
+
+/// Returns the storage key shared by every launch of one engine artifact: a short digest of its
+/// launch identity, which names exactly one engine build and is not itself a valid folder name.
+fn engine_artifact_storage_key(launch_identity: &str) -> String {
+    let digest = Sha256::digest(launch_identity.as_bytes());
+    let hex = digest[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    format!("sha256-{hex}")
+}
+
+impl EngineServingIntegration for EngineIntegration {
+    fn bind(&self, request: EngineBindingRequest) -> Result<EngineBinding, EngineBindingError> {
+        let thinking = request.thinking.clone();
+        let binding = self.bind_service(request)?;
+        // Thinking is written above the access split, so simulated and native engines see the
+        // same request a loopback engine gets.
+        Ok(match thinking {
+            Some(declaration) => EngineBinding::new(
+                binding.identity().clone(),
+                Arc::clone(binding.probe()),
+                ThinkingInvoker::bind(Arc::clone(binding.invoker()), declaration, self.definition),
+            ),
+            None => binding,
+        })
     }
 }
 
