@@ -495,7 +495,7 @@ describe("ModelsPage scheduling", () => {
     await waitFor(() =>
       expect(rowTexts(table)).toEqual([
         "Gemma / Gemma | Ready | Pauses in 18 minutes | — | — | —",
-        "Gemma / Gemma | Ready | Wakes on request | — | — | —",
+        "Gemma / Gemma | Ready | Sleeping | — | — | —",
         "Gemma / Gemma | Waking · 2 waiting | Night owls | — | — | —",
         "Gemma / Gemma | Ready | Night owls | — | — | —",
         "Gemma / Gemma | Ready | — | — | — | —",
@@ -541,6 +541,29 @@ describe("ModelsPage deployment inspector scheduling", () => {
     expect(currentLocation(router)).toBe(
       "/models/scheduling?panel=models%2Fdeployment%3Adeployment-a&panel=scheduling%2Frule%3Arule-2",
     );
+  });
+
+  it("shows a sleeping deployment as Sleeping, its rule still waking it on request", async () => {
+    const user = setupUser();
+    const gemma = catalogModel("gemma", "Gemma", ["default"]);
+    renderModelsSection({
+      deployments: [
+        localDeployment("deployment-a", gemma, { status: ModelDeploymentStatus.PAUSED }),
+      ],
+      models: [gemma],
+      schedulingRules: [
+        ruleView("rule-1", "Night owls", true, [
+          { modelDeploymentId: "deployment-a", sleeping: true },
+        ]),
+      ],
+    });
+
+    await user.click(await screen.findByRole("row", { name: "Gemma" }));
+    const inspector = await screen.findByRole("complementary", { name: "Gemma" });
+    const section = await within(inspector).findByRole("region", { name: "Scheduling" });
+    expect(Array.from(section.querySelectorAll("dl")).map((list) => list.textContent)).toEqual([
+      "RuleNight owlsBehaviorPauses after 30 min idleWakes on requestNextSleeping",
+    ]);
   });
 
   it("hides the Scheduling section when no rule targets the deployment", async () => {

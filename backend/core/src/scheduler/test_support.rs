@@ -99,7 +99,7 @@ impl SchedulerFixture {
         let (publisher, source) = ServingTargetsPublisher::new();
         let activity = ActivityTracker::new(Arc::new(clock.clone()));
         activity.follow_serving_targets(&source);
-        let lifecycle = Arc::new(FakeLifecycle::new(clock.clone()));
+        let lifecycle = Arc::new(FakeLifecycle::new(clock.clone(), publisher.clone()));
         lifecycle.set_all(
             local.iter().copied().chain([UPSTREAM_DEPLOYMENT]),
             ModelDeploymentDesiredState::Present,
@@ -273,10 +273,14 @@ pub(crate) fn idle_settings(pause_after: Option<Duration>, wake_on_request: bool
 }
 
 /// Lifecycle that keeps desired and observed states in memory and records each pause and resume
-/// it is asked for.
+/// it is asked for. An accepted pause withdraws the deployment's serving target before it
+/// returns, as the controller does.
 pub(crate) struct FakeLifecycle {
     clock: VirtualClock,
     states: Mutex<BTreeMap<String, DeploymentState>>,
+
+    /// The serving targets an accepted pause withdraws from.
+    targets: ServingTargetsPublisher,
 
     /// Every pause request, refused or not, with the deployment and when it was asked.
     pauses: watch::Sender<Vec<(String, Instant)>>,
@@ -307,10 +311,11 @@ pub(crate) struct FakeLifecycle {
 }
 
 impl FakeLifecycle {
-    fn new(clock: VirtualClock) -> Self {
+    fn new(clock: VirtualClock, targets: ServingTargetsPublisher) -> Self {
         Self {
             clock,
             states: Mutex::new(BTreeMap::new()),
+            targets,
             pauses: watch::Sender::new(Vec::new()),
             resumes: watch::Sender::new(Vec::new()),
             refuses: Mutex::new(false),
@@ -417,6 +422,19 @@ impl FakeLifecycle {
     pub(crate) async fn until_resumes(&self, count: usize) -> Vec<(String, Instant)> {
         until_recorded(&self.resumes, count, "resumes").await
     }
+
+    /// Withdraws `deployment_id`'s serving target, keeping every other one.
+    fn withdraw(&self, deployment_id: &str) {
+        let remaining = self
+            .targets
+            .source()
+            .snapshot()
+            .targets
+            .into_iter()
+            .filter(|target| target.deployment_id().0 != deployment_id)
+            .collect();
+        self.targets.publish(remaining);
+    }
 }
 
 impl DeploymentLifecycle for FakeLifecycle {
@@ -435,6 +453,7 @@ impl DeploymentLifecycle for FakeLifecycle {
                 ));
             }
             self.set_all([deployment_id], ModelDeploymentDesiredState::Paused);
+            self.withdraw(deployment_id);
             if *self.reports_paused.lock().expect("reports paused") {
                 self.set_status(deployment_id, ModelDeploymentStatus::Paused);
             }

@@ -23,6 +23,7 @@ export const metricNames = {
   routerAttempts: "router.attempts",
   routerRequestInFlight: "router.request.in_flight",
   routerRequestTtft: "router.request.ttft",
+  routerRequestWait: "router.request.wait",
   routerRequests: "router.requests",
   routerTokensCachedPrompt: "router.tokens.cached_prompt",
   routerTokensCompletion: "router.tokens.completion",

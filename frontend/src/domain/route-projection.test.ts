@@ -191,10 +191,10 @@ describe("a route available only by waking", () => {
     groups: [[{ eligible: false, sleeping: true }]],
   });
 
-  it("reads Wakes on request with no serving group, not Degraded", () => {
+  it("reads Sleeping with no serving group, not Degraded", () => {
     expect(routeWakesOnRequest(sleepingRoute)).toBe(true);
     expect(projectRouteHealth(sleepingRoute)).toEqual({
-      status: { label: "Wakes on request", tone: "neutral" },
+      status: { label: "Sleeping", tone: "neutral" },
     });
   });
 
@@ -227,16 +227,16 @@ describe("a route available only by waking", () => {
     ).toBe(false);
   });
 
-  it("words a sleeping member and its tier as Wakes on request, even when its deployment is paused", () => {
+  it("words a sleeping member and its tier as Sleeping, even when its deployment is paused", () => {
     const group = sleepingRoute.availability!.fallbackGroups[0];
 
     expect(projectMemberStatus(group.members[0], ModelDeploymentStatus.PAUSED)).toEqual({
-      label: "Wakes on request",
+      label: "Sleeping",
       tone: "neutral",
     });
     expect(projectTierStatus(group, false)).toEqual({
       hollow: true,
-      status: { label: "Wakes on request", tone: "neutral" },
+      status: { label: "Sleeping", tone: "neutral" },
     });
   });
 });

@@ -1412,18 +1412,18 @@ async fn paused_model_restart_retains_exact_records_and_recovers_after_catalog_r
 
     let restarted = support::RunningBackend::start(configuration).await;
     let mut restarted_client = restarted.model_client();
-    let unavailable = wait_for_lifecycle_client(
+    let restarted_paused = wait_for_lifecycle_client(
         &mut restarted_client,
         &loaded.model_deployment_id,
-        ModelDeploymentStatus::Unavailable,
+        ModelDeploymentStatus::Paused,
     )
     .await;
     assert_eq!(
-        unavailable.desired_state,
+        restarted_paused.desired_state,
         ModelDeploymentDesiredState::Paused as i32
     );
-    assert_eq!(unavailable.snapshot, loaded.snapshot);
-    assert_eq!(unavailable.intent, loaded.intent);
+    assert_eq!(restarted_paused.snapshot, loaded.snapshot);
+    assert_eq!(restarted_paused.intent, loaded.intent);
     assert_eq!(
         model_declaration(&root, &loaded.model_deployment_id),
         paused_site
@@ -2154,27 +2154,27 @@ async fn paused_model_stale_current_state_fails_closed_until_resume() {
     current.status_message = "ready".to_owned();
     fs::write(&state_path, state.encode_to_vec()).expect("stale current state");
 
-    // The restarted node reports nothing for the paused deployment, so the stale Ready record
-    // stays fenced as Unavailable until resume; the fencing reaches the retained record after the
-    // public projection shows it.
+    // The restarted node reports nothing for the paused deployment, so the stale Ready record is
+    // replaced by Paused (a paused deployment needs no workload) and nothing is served until
+    // resume; the retained record is rewritten after the public projection shows it.
     let restarted = support::RunningBackend::start(configuration).await;
     let mut restarted_client = restarted.model_client();
-    let unavailable = wait_for_lifecycle_client(
+    let paused = wait_for_lifecycle_client(
         &mut restarted_client,
         &loaded.model_deployment_id,
-        ModelDeploymentStatus::Unavailable,
+        ModelDeploymentStatus::Paused,
     )
     .await;
     assert_eq!(
-        unavailable.desired_state,
+        paused.desired_state,
         ModelDeploymentDesiredState::Paused as i32
     );
-    assert_eq!(unavailable.snapshot, loaded.snapshot);
-    assert_eq!(unavailable.intent, loaded.intent);
+    assert_eq!(paused.snapshot, loaded.snapshot);
+    assert_eq!(paused.intent, loaded.intent);
     wait_for_state_record_status(
         &root,
         &loaded.model_deployment_id,
-        ModelDeploymentStatus::Unavailable,
+        ModelDeploymentStatus::Paused,
     )
     .await;
     assert_eq!(

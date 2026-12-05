@@ -105,7 +105,7 @@ describe("scheduling rules", () => {
       "Waking · 2 waiting",
     );
     expect(memberScheduleLabel(member({ waking: true }), now)).toBe("Waking");
-    expect(memberScheduleLabel(member({ sleeping: true }), now)).toBe("Wakes on request");
+    expect(memberScheduleLabel(member({ sleeping: true }), now)).toBe("Sleeping");
     expect(
       memberScheduleLabel(
         member({
@@ -232,11 +232,19 @@ describe("scheduling rules", () => {
         ruleId: "GPU 1 swap",
       },
     ]);
+    expect(deploymentRuleSummaries(views, "b", now, (id) => names.get(id))).toEqual([
+      {
+        behavior: ["Swaps with Gemma, c", "Wakes on request", "Pauses other members to make room"],
+        name: "GPU 1 swap",
+        next: "Sleeping",
+        ruleId: "GPU 1 swap",
+      },
+    ]);
     expect(deploymentScheduleSummary(views, "a", now)).toEqual({
       activity: "Draining",
       text: "Night owls, GPU 1 swap",
     });
-    expect(deploymentScheduleSummary(views, "b", now)).toEqual({ text: "Wakes on request" });
+    expect(deploymentScheduleSummary(views, "b", now)).toEqual({ text: "Sleeping" });
     expect(deploymentScheduleSummary(views, "c", now)).toEqual({
       activity: "Waking · 2 waiting",
       text: "GPU 1 swap",
