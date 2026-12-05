@@ -15,6 +15,14 @@ parameterSchema:
       # then the newest running request moves to host memory and resumes as it was once there is
       # room, without processing its prompt again.
       whenFull: "CONTEXT_POOL_FULL_REQUESTS_SWAP_TO_HOST"
+      # The conversation cache keeps only idle conversations, so a full pool still moves the
+      # newest running request to host memory as above while it is on.
+      hostCache: { parameterId: "conversation-cache-mib" }
+  parameterGroups:
+    - groupId: "host-memory"
+      displayName: "Host memory"
+      description: "Host memory the engine uses, in addition to accelerator memory, to keep context it can reuse."
+      summary: "Host memory that keeps context the model can reuse later."
   parameters:
     # Shared parameters: the engine adapter in backend/core/src/model/engine/ maps them to flags.
     - parameterId: "total-context"
@@ -52,6 +60,20 @@ parameterSchema:
         maximum: "64"
         unit: "requests"
         defaultValue: "4"
+    - parameterId: "conversation-cache-mib"
+      displayName: "Conversation cache"
+      visibility: "PARAMETER_VISIBILITY_ADVANCED"
+      groupId: "host-memory"
+      description: "Host memory that keeps up to 4 idle conversations whole, so one that returns later continues from where it stopped without processing its prompt again; it never holds running requests. Raise it if several long conversations take turns; on unified-memory machines it competes with the model, and 0 turns it off."
+      summary: "Host memory to keep idle conversations for reuse; 0 turns it off."
+      # `--conversation-cache-mib` takes a whole number of MiB, and 0 turns the cache off. Basalt
+      # refuses a negative one or one above INT64_MAX / 1 MiB bytes, so at most 2^43 - 1 MiB.
+      unsignedInteger:
+        minimum: "0"
+        maximum: "8796093022207"
+        unit: "MiB"
+        defaultValue: "0"
+        memoryPool: "MEMORY_POOL_HOST"
 # The deployment's own folder: Basalt's home, where it keeps its engine log per model.
 storageBindings:
   - bindingName: "data"
