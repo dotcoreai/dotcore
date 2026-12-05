@@ -101,12 +101,12 @@ mod tests {
         assert_eq!(response.body, MEMORY_GUARD_REFUSAL.as_bytes());
 
         // The router projects the passed-through refusal into its safe envelope, keeping the
-        // client error status.
+        // client error status and the engine's message.
         let public = openai::upstream(response.status, Vec::new(), response.body);
         assert_eq!(public.status, 400);
         assert_eq!(
             serde_json::from_slice::<Value>(&public.body).expect("error JSON"),
-            json!({"error":{"message":"The inference engine rejected the request.","type":"upstream_error","param":null,"code":null}})
+            json!({"error":{"message":"oMLX prefill memory guard rejected this prompt: Prefill would require ~9.1 GB peak but the prefill limit is 8.6 GB","type":"upstream_error","param":null,"code":null}})
         );
     }
 

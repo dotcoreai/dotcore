@@ -1321,11 +1321,11 @@ async fn engine_controls_and_outputs_are_faithful_through_the_public_boundary() 
         serde_json::json!({"input_tokens":12,"output_tokens":2,"total_tokens":14,"input_tokens_details":{"cached_tokens":4},"output_tokens_details":{"reasoning_tokens":1}})
     );
 
-    // An engine refusal of a forwarded control is a safe upstream request failure.
+    // An engine refusal of a forwarded control keeps its status and message; nothing else of the body.
     engine.script(
         400,
         "application/json",
-        br#"{"error":{"message":"top_k engine-body-sentinel","param":"top_k"}}"#,
+        br#"{"error":{"message":"top_k rejected by the engine","param":"top_k","type":"engine-body-sentinel-type","code":"engine-body-sentinel-code"},"echo":"engine-body-sentinel"}"#,
     );
     let response = engine
         .request(
@@ -1336,8 +1336,9 @@ async fn engine_controls_and_outputs_are_faithful_through_the_public_boundary() 
     assert_eq!(response.status, 400);
     assert_eq!(
         json_body(&response),
-        serde_json::json!({"error":{"message":"The inference engine rejected the request.","type":"upstream_error","param":"top_k","code":null}})
+        serde_json::json!({"error":{"message":"top_k rejected by the engine","type":"upstream_error","param":"top_k","code":null}})
     );
+    assert!(!String::from_utf8_lossy(&response.body).contains("engine-body-sentinel"));
 
     engine.stop().await;
 }

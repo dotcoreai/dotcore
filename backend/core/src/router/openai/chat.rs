@@ -157,29 +157,64 @@ impl StreamEncoder {
     }
 }
 
-/// Projects an engine's unsuccessful response, naming its field only when it is recognized.
+/// Projects an engine's unsuccessful response, keeping its status. The engine's own message
+/// passes through bounded and without control characters, and its field is named only when it
+/// is recognized.
 pub(crate) fn upstream(
     status: u16,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
 ) -> OpenAiResponse {
-    let param = serde_json::from_slice::<Value>(&body)
-        .ok()
-        .and_then(|body| {
-            body.pointer("/error/param")
-                .and_then(Value::as_str)
-                .and_then(request_controls::recognized_param)
-        });
+    let body = serde_json::from_slice::<Value>(&body).ok();
+    let param = body
+        .as_ref()
+        .and_then(|body| body.pointer("/error/param"))
+        .and_then(Value::as_str)
+        .and_then(request_controls::recognized_param);
+    let message = body.as_ref().and_then(engine_message);
     let mut response = error_response(
         public_upstream_status(status),
         "upstream_error",
-        "The inference engine rejected the request.",
+        message.as_deref().unwrap_or(ENGINE_REJECTION_MESSAGE),
         param,
         None,
     );
     response.passthrough_headers = headers;
     response
 }
+
+/// Encodes a terminal public Chat stream error for an engine's error frame, after SSE headers
+/// are sent.
+pub(crate) fn engine_stream_error_frame(status: u16, body: &[u8]) -> Vec<u8> {
+    let mut frame = b"data: ".to_vec();
+    frame.extend_from_slice(&upstream(status, Vec::new(), body.to_vec()).body);
+    frame.extend_from_slice(b"\n\n");
+    frame
+}
+
+/// The message an engine body carries, in the OpenAI shape (`error.message`) or the older flat
+/// shape (`message`), bounded and without control characters. `None` when there is no readable
+/// message.
+pub(crate) fn engine_message(body: &Value) -> Option<String> {
+    let message = body
+        .pointer("/error/message")
+        .or_else(|| body.get("message"))?
+        .as_str()?;
+    let message = message
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(MAX_ENGINE_MESSAGE_CHARS)
+        .collect::<String>();
+    let message = message.trim();
+
+    (!message.is_empty()).then(|| message.to_owned())
+}
+
+/// The most characters of an engine's message that reach the client.
+const MAX_ENGINE_MESSAGE_CHARS: usize = 512;
+
+/// The message answered when an engine's rejection carries no readable message.
+const ENGINE_REJECTION_MESSAGE: &str = "The inference engine rejected the request.";
 
 fn public_upstream_status(status: u16) -> u16 {
     match status {
@@ -1604,9 +1639,56 @@ mod tests {
             assert_eq!(response.status, 400);
             assert_eq!(
                 serde_json::from_slice::<Value>(&response.body).expect("error JSON"),
-                json!({"error":{"message":"The inference engine rejected the request.","type":"upstream_error","param":expected,"code":null}})
+                json!({"error":{"message":"bad sk-sentinel value","type":"upstream_error","param":expected,"code":null}})
             );
         }
+    }
+
+    #[test]
+    fn engine_rejection_messages_are_read_bounded_and_cleaned() {
+        let generic = "The inference engine rejected the request.";
+        let long = "x".repeat(MAX_ENGINE_MESSAGE_CHARS + 40);
+        let cases = [
+            (
+                json!({"error":{"message":"unsupported reasoning_effort value: 'medium'","type":"BadRequestError","code":400}}),
+                "unsupported reasoning_effort value: 'medium'".to_owned(),
+            ),
+            (
+                json!({"message":"flat message","code":400}),
+                "flat message".to_owned(),
+            ),
+            (
+                json!({"error":{"message":"bad\u{0}\n\u{1b}[31m value\t"}}),
+                "bad[31m value".to_owned(),
+            ),
+            (
+                json!({"error":{"message":long}}),
+                "x".repeat(MAX_ENGINE_MESSAGE_CHARS),
+            ),
+            (json!({"error":{"code":400,"type":"x"}}), generic.to_owned()),
+            (json!({"error":{"message":"\n\u{7}"}}), generic.to_owned()),
+            (json!({"error":{"message":7}}), generic.to_owned()),
+            (json!({"error":"plain string"}), generic.to_owned()),
+        ];
+        for (body, expected) in cases {
+            let response = upstream(
+                400,
+                Vec::new(),
+                serde_json::to_vec(&body).expect("engine error JSON"),
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response.body).expect("error JSON"),
+                json!({"error":{"message":expected,"type":"upstream_error","param":null,"code":null}}),
+                "{body}"
+            );
+        }
+
+        let response = upstream(500, Vec::new(), b"<html>proxy secret</html>".to_vec());
+        assert_eq!(response.status, 502);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&response.body).expect("error JSON"),
+            json!({"error":{"message":generic,"type":"upstream_error","param":null,"code":null}})
+        );
     }
 
     #[test]
