@@ -1,12 +1,12 @@
 # Basalt built from its pinned source by `engines/basalt/docker-image.nix`, with `tini` added,
 # loaded from its stored image or built locally on the hosting node.
 # CHECK(https://github.com/jesdga95/basalt/issues/1322): 0.7.0 released -> pin the v0.7.0 tag
-engineReleaseId: "basalt-a362ba4"
+engineReleaseId: "basalt-84cc024"
 engineKind: "ENGINE_KIND_BASALT"
-version: "a362ba4"
-releasedOn: "2026-12-04"
+version: "84cc024"
+releasedOn: "2026-12-05"
 parameterSchema:
-  # How Basalt uses the total context, at a362ba4.
+  # How Basalt uses the total context, at 84cc024.
   contextBehavior:
     shared:
       # Every request draws its context from one pool, and idle conversations stay in it until a
@@ -65,7 +65,7 @@ parameterSchema:
       displayName: "Conversation cache"
       visibility: "PARAMETER_VISIBILITY_ADVANCED"
       groupId: "host-memory"
-      description: "Host memory that keeps up to 4 idle conversations whole, so one that returns later continues from where it stopped without processing its prompt again; it never holds running requests. Raise it if several long conversations take turns; on unified-memory machines it competes with the model, and 0 turns it off."
+      description: "Host memory that keeps idle conversations whole, up to the larger of the parallel requests and 4, so one that returns later continues from where it stopped without processing its prompt again; it never holds running requests. Raise it if several long conversations take turns; on unified-memory machines it competes with the model, and 0 turns it off."
       summary: "Host memory to keep idle conversations for reuse; 0 turns it off."
       # `--conversation-cache-mib` takes a whole number of MiB, and 0 turns the cache off. Basalt
       # refuses a negative one or one above INT64_MAX / 1 MiB bytes, so at most 2^43 - 1 MiB.

@@ -1,3 +1,4 @@
 # The Basalt releases models run. Configurations name this line and run its default.
 engineLineId: "basalt"
-default: "basalt-a362ba4"
+default: "basalt-84cc024"
+retired: ["basalt-a362ba4"]
