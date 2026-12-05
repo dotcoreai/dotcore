@@ -3,10 +3,10 @@
 //! A release must declare well-formed unsigned-integer parameters, Linux artifacts only, and the
 //! deployment's data folder where Basalt keeps its logs and conversation cache. A configuration
 //! must bind model artifacts holding its pack, run on exactly one NVIDIA accelerator, keep exactly
-//! the context and parallel request parameters, and realize each option once: a vision option,
-//! which alone makes image input available, an MTP drafting option within the engine's draft
-//! window, a DFlash drafting switch, and a KV cache precision option offering precisions Basalt
-//! takes.
+//! the context and parallel request parameters and the conversation cache the release names, and
+//! realize each option once: a vision option, which alone makes image input available, an MTP
+//! drafting option within the engine's draft window, a DFlash drafting switch, and a KV cache
+//! precision option offering precisions Basalt takes.
 
 use std::collections::BTreeSet;
 
@@ -36,8 +36,11 @@ use dotcore_proto::dotcore::{
     },
 };
 
-use super::plan::{KV_CACHE_PRECISIONS, MAXIMUM_MTP_DRAFT_TOKENS};
-use crate::model::engine::declaration::{classes_outside_vendors, offered_kv_cache_precisions};
+use super::plan::{CONVERSATION_CACHE_PARAMETER_ID, KV_CACHE_PRECISIONS, MAXIMUM_MTP_DRAFT_TOKENS};
+use crate::model::engine::{
+    declaration::{classes_outside_vendors, offered_kv_cache_precisions},
+    release_host_cache_parameter_id,
+};
 
 /// Container folder where Basalt keeps the deployment's engine log and conversation cache.
 const DATA_MOUNT_PATH: &str = "/data";
@@ -170,7 +173,8 @@ fn validate_payload(
 }
 
 /// Every parameter of the configuration must reach the launch plan, so none can be set without
-/// effect. The total context reaches it only as the pool Basalt sizes itself.
+/// effect. The total context reaches it only as the pool Basalt sizes itself, and the host cache
+/// the release's context behavior names is the conversation cache.
 fn validate_parameters(
     configuration: &ModelEngineConfiguration,
     engine: &EngineRelease,
@@ -187,15 +191,22 @@ fn validate_parameters(
                 .collect::<BTreeSet<_>>()
         })
         .unwrap_or_default();
-    let launched = BTreeSet::from([
+    let host_cache = release_host_cache_parameter_id(engine);
+    let mut launched = BTreeSet::from([
         TOTAL_CONTEXT_PARAMETER_ID,
         CONTEXT_PER_REQUEST_PARAMETER_ID,
         PARALLEL_REQUESTS_PARAMETER_ID,
     ]);
+    launched.extend(
+        host_cache
+            .as_deref()
+            .filter(|id| *id == CONVERSATION_CACHE_PARAMETER_ID),
+    );
     if declared != launched {
         errors.push(anyhow::anyhow!(
             "configuration {:?} must keep exactly the context and parallel request Basalt \
-             parameters",
+             parameters, and the {CONVERSATION_CACHE_PARAMETER_ID} host cache when its context \
+             behavior names it",
             configuration.configuration_id
         ));
     }
@@ -570,9 +581,63 @@ mod tests {
                 &release
             )),
             [
-                "configuration \"basalt-nvidia\" must keep exactly the context and parallel request Basalt parameters"
+                "configuration \"basalt-nvidia\" must keep exactly the context and parallel request Basalt parameters, and the conversation-cache-mib host cache when its context behavior names it"
             ]
         );
+    }
+
+    #[test]
+    fn the_host_cache_is_the_conversation_cache_or_absent() {
+        let validate = |release: &EngineRelease| {
+            messages(validate_model_configuration(
+                &model(),
+                &configuration(),
+                release,
+            ))
+        };
+        let strip = |release: &mut EngineRelease, parameter_id: &str| {
+            release
+                .parameter_schema
+                .as_mut()
+                .expect("schema")
+                .parameters
+                .retain(|definition| definition.parameter_id != parameter_id);
+        };
+
+        // The fixture release declares the cache and names it.
+        assert_eq!(validate(&release()), Vec::<String>::new());
+
+        // A release with neither the parameter nor the host cache stays valid.
+        let mut without = release();
+        strip(&mut without, "conversation-cache-mib");
+        without
+            .parameter_schema
+            .as_mut()
+            .expect("schema")
+            .context_behavior =
+            Some(dotcore_domain::test_support::model::shared_context_behavior());
+        assert_eq!(validate(&without), Vec::<String>::new());
+
+        // The parameter declared without the context behavior naming it is never launched.
+        let mut unnamed = release();
+        unnamed
+            .parameter_schema
+            .as_mut()
+            .expect("schema")
+            .context_behavior =
+            Some(dotcore_domain::test_support::model::shared_context_behavior());
+        assert_eq!(validate(&unnamed).len(), 1);
+
+        // A host cache under another name is not the conversation cache.
+        let mut renamed = release();
+        renamed
+            .parameter_schema
+            .as_mut()
+            .expect("schema")
+            .context_behavior = Some(
+            dotcore_domain::test_support::model::host_cache_context_behavior("host-cache-mib"),
+        );
+        assert_eq!(validate(&renamed).len(), 1);
     }
 
     #[test]

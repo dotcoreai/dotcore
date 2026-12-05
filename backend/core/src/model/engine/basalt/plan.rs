@@ -49,6 +49,8 @@ pub(super) const MAXIMUM_MTP_DRAFT_TOKENS: u64 = 7;
 /// The image's init, run explicitly because the runtime replaces the image's entrypoint with the
 /// workload's executable; it reaps the engine process and forwards stop signals to the server.
 const INIT_BINARY: &str = "tini";
+/// Engine parameter bounding the host conversation cache, in MiB; 0 leaves it off.
+pub(super) const CONVERSATION_CACHE_PARAMETER_ID: &str = "conversation-cache-mib";
 const SERVER_BINARY: &str = "basalt";
 const BYTES_PER_MIB: u64 = 1024 * 1024;
 
@@ -130,6 +132,12 @@ pub(crate) fn translate(
             "--vram-reserve-mib",
             &margin.div_ceil(BYTES_PER_MIB).to_string(),
         ]));
+    }
+
+    if let Some(cache) =
+        unsigned_parameter(snapshot, CONVERSATION_CACHE_PARAMETER_ID).filter(|cache| *cache > 0)
+    {
+        arguments.extend(literals(["--conversation-cache-mib", &cache.to_string()]));
     }
 
     Ok(PortableModelLaunchPlan {
@@ -547,6 +555,31 @@ mod tests {
                 expected,
                 "{architecture:?}, margin {engine_margin_bytes:?}"
             );
+        }
+    }
+
+    #[test]
+    fn the_conversation_cache_flag_is_emitted_only_above_zero() {
+        let baseline =
+            argv(&translate(&local(local_model_snapshot("qwen4-35b-a3b"))).expect("plan"));
+        for (cache, expected) in [
+            (None, &[][..]),
+            (Some(0), &[][..]),
+            (Some(8192), &["--conversation-cache-mib", "8192"][..]),
+        ] {
+            let mut local = local(local_model_snapshot("qwen4-35b-a3b"));
+            let mut values = vec![
+                (CONTEXT_PER_REQUEST_PARAMETER_ID, 65_536),
+                (PARALLEL_REQUESTS_PARAMETER_ID, 4),
+            ];
+            values.extend(cache.map(|cache| (CONVERSATION_CACHE_PARAMETER_ID, cache)));
+            local.engine_parameter_values = Some(parameter_values(values));
+
+            let plan = translate(&local).expect("plan");
+
+            let mut want = baseline.clone();
+            want.extend(expected.iter().map(|flag| (*flag).to_owned()));
+            assert_eq!(argv(&plan), want, "cache {cache:?}");
         }
     }
 

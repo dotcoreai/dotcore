@@ -19,20 +19,21 @@ use dotcore_catalog::{
 };
 use dotcore_proto::dotcore::{
     catalog::v1::{
-        BooleanModelOptionParameterSchema, EngineParameterSchema, EngineRelease,
+        BooleanModelOptionParameterSchema, ContextAboveDerivedTotal, ContextBehavior,
+        ContextHostCache, ContextPoolFull, EngineParameterSchema, EngineRelease,
         HardwareRequirements, HardwareSupport, HuggingFaceArtifactSource,
         HuggingFaceSnapshotArtifact, HuggingFaceSnapshotFile, InferenceRequestKind,
-        KvCachePrecisionModelOption, Model, ModelArtifact, ModelArtifactBinding,
+        KvCachePrecisionModelOption, MemoryPool, Model, ModelArtifact, ModelArtifactBinding,
         ModelConfigurationOption, ModelEngineConfiguration, ModelExecutionCapabilities,
         ModelImageInputCapacity, ModelInputCapabilities, ModelInputModality, ModelOption,
         ModelOptionParameterDefinition, ModelOptionParameterValue, ModelOptionValues,
         ModelParallelShape, ParameterDefinition, ParameterValue, ParameterValues,
-        ParameterVisibility, SpeculativeDecodingMethod, SpeculativeDecodingModelOption,
-        StorageBinding, StorageKind, StoragePlacement, StringEnumModelOptionParameterSchema,
-        UnsignedIntegerModelOptionParameterSchema, UnsignedIntegerParameterSchema,
-        VisionModelOption, hugging_face_artifact_source, model_option,
-        model_option_parameter_definition, model_option_parameter_value, parameter_definition,
-        parameter_value,
+        ParameterVisibility, SharedContextPool, SpeculativeDecodingMethod,
+        SpeculativeDecodingModelOption, StorageBinding, StorageKind, StoragePlacement,
+        StringEnumModelOptionParameterSchema, UnsignedIntegerModelOptionParameterSchema,
+        UnsignedIntegerParameterSchema, VisionModelOption, context_behavior,
+        hugging_face_artifact_source, model_option, model_option_parameter_definition,
+        model_option_parameter_value, parameter_definition, parameter_value,
     },
     engine::{
         basalt::v1::{
@@ -51,6 +52,9 @@ use dotcore_proto::dotcore::{
 
 use crate::model::memory_mode::MemoryMode;
 
+/// Engine parameter of the host conversation cache.
+pub(crate) const CONVERSATION_CACHE_PARAMETER_ID: &str = "conversation-cache-mib";
+
 /// Path of the fixture's pack within its model artifact.
 pub(crate) const PACK_PATH: &str = "Fixture-NVFP4.basalt";
 
@@ -63,10 +67,11 @@ pub(crate) enum Drafting {
 }
 
 /// Engine parameter values a full GPU snapshot resolves: a context per request for each parallel
-/// request, and no total context, which the engine sizes.
-const PROFILE_PARAMETERS: [(&str, u64); 2] = [
+/// request, no total context, which the engine sizes, and the conversation cache off.
+const PROFILE_PARAMETERS: [(&str, u64); 3] = [
     (CONTEXT_PER_REQUEST_PARAMETER_ID, 65_536),
     (PARALLEL_REQUESTS_PARAMETER_ID, 4),
+    (CONVERSATION_CACHE_PARAMETER_ID, 0),
 ];
 
 /// Returns an accepted full GPU snapshot on a dedicated GPU for the profile values and option
@@ -155,7 +160,9 @@ pub(crate) fn option_values(
 }
 
 /// Returns Basalt engine parameter values for the given pairs.
-pub(crate) fn parameter_values<const N: usize>(values: [(&str, u64); N]) -> ParameterValues {
+pub(crate) fn parameter_values<'a>(
+    values: impl IntoIterator<Item = (&'a str, u64)>,
+) -> ParameterValues {
     ParameterValues {
         values: values
             .into_iter()
@@ -223,9 +230,27 @@ pub(crate) fn release() -> EngineRelease {
                     }
                 },
             )
+            .chain([ParameterDefinition {
+                summary: "Summary.".into(),
+                parameter_id: CONVERSATION_CACHE_PARAMETER_ID.to_owned(),
+                display_name: "Conversation cache".to_owned(),
+                parameter_type: Some(parameter_definition::ParameterType::UnsignedInteger(
+                    UnsignedIntegerParameterSchema {
+                        minimum: 0,
+                        maximum: Some(8_796_093_022_207),
+                        unit: "MiB".to_owned(),
+                        default_value: Some(0),
+                        memory_pool: Some(MemoryPool::Host as i32),
+                    },
+                )),
+                visibility: ParameterVisibility::Advanced as i32,
+                description: CONVERSATION_CACHE_PARAMETER_ID.to_owned(),
+                enabled_by_parameter_id: None,
+                group_id: None,
+            }])
             .collect(),
             parameter_groups: Vec::new(),
-            context_behavior: Some(dotcore_domain::test_support::model::shared_context_behavior()),
+            context_behavior: Some(conversation_cache_context_behavior()),
             engine_sized_parameter_ids: Vec::new(),
         }),
         storage_bindings: vec![StorageBinding {
@@ -247,6 +272,21 @@ pub(crate) fn release() -> EngineRelease {
             "nvidia",
         )],
         ..Default::default()
+    }
+}
+
+/// Basalt's context behavior: one shared pool whose idle conversations the host cache keeps, and
+/// whose full pool moves running requests to host memory.
+fn conversation_cache_context_behavior() -> ContextBehavior {
+    ContextBehavior {
+        pool: Some(context_behavior::Pool::Shared(SharedContextPool {
+            above_derived_total: ContextAboveDerivedTotal::KeepsPrefixes as i32,
+            when_full: ContextPoolFull::RequestsSwapToHost as i32,
+            host_cache: Some(ContextHostCache {
+                parameter_id: CONVERSATION_CACHE_PARAMETER_ID.to_owned(),
+                when_full: None,
+            }),
+        })),
     }
 }
 
@@ -466,10 +506,12 @@ parameterSchema:
     shared:
       aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_KEEPS_PREFIXES"
       whenFull: "CONTEXT_POOL_FULL_REQUESTS_SWAP_TO_HOST"
+      hostCache: { parameterId: "conversation-cache-mib" }
   parameters:
     - { parameterId: "total-context", displayName: "Total context", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_BASIC", description: "total-context", unsignedInteger: { minimum: "512", unit: "tokens" } }
     - { parameterId: "context-per-request", displayName: "Context per request", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_BASIC", description: "context-per-request", unsignedInteger: { minimum: "8192", maximum: "2147483639", unit: "tokens", defaultValue: "32768" } }
     - { parameterId: "parallel-requests", displayName: "Parallel requests", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_BASIC", description: "parallel-requests", unsignedInteger: { minimum: "1", maximum: "64", unit: "requests", defaultValue: "4" } }
+    - { parameterId: "conversation-cache-mib", displayName: "Conversation cache", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_ADVANCED", description: "conversation-cache-mib", unsignedInteger: { minimum: "0", maximum: "8796093022207", unit: "MiB", defaultValue: "0", memoryPool: "MEMORY_POOL_HOST" } }
 storageBindings:
   - { bindingName: "data", mountPath: "/data", kind: "STORAGE_KIND_CACHE", placements: ["STORAGE_PLACEMENT_DEPLOYMENT"] }
 artifacts:
