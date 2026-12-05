@@ -324,6 +324,7 @@ async function mount({
   const watch = new FakeResourceWatch();
   const modelClient = {
     model: {
+      listCatalogSupport: vi.fn(),
       listModelRecommendations: vi.fn((request: ListModelRecommendationsRequest) => {
         modelReads.push(request);
         if (failReads) return Promise.reject(new Error("unavailable"));

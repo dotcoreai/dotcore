@@ -6,14 +6,7 @@ import {
   ChevronsUpDownIcon,
   EyeOffIcon,
 } from "lucide-react";
-import {
-  type KeyboardEvent,
-  type MouseEvent,
-  type ReactNode,
-  type Ref,
-  useId,
-  useState,
-} from "react";
+import { type KeyboardEvent, type MouseEvent, type ReactNode, type Ref, useId } from "react";
 
 import type {
   DataTableDefinition,
@@ -27,6 +20,10 @@ import type {
   DataTableView,
   DataTableViewCodec,
 } from "@/components/data-table/data-table-view";
+import {
+  type DataTableExpansion,
+  useDataTableExpansion,
+} from "@/components/data-table/use-data-table-expansion";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -70,6 +67,8 @@ export interface DataTableUiDefinition<
   fields: Record<F, DataTableFieldUi>;
   /** Whether the columns never change: the toolbar has no View menu and headers only sort. */
   fixedColumns?: boolean;
+  /** Bands over the shown rows, each opening on the rows that share its id. */
+  group?: DataTableGroupUi<T>;
   /** The table's accessible name. */
   label: string;
   /** What a row is, for the footer, search, facet counts, and the no-match text. */
@@ -93,6 +92,16 @@ interface DataTableChildUi<T extends ResultRows> {
   name: (child: ChildOf<T>) => string;
   /** What a child is, for the expand control and the row's accessible texts. */
   noun: DataTableNoun;
+}
+
+/**
+ * Groups shown rows under band rows spanning the table, in the order each group's first row shows.
+ * A group is presentational: filters, sort and counts still act on rows.
+ */
+interface DataTableGroupUi<T extends ResultRows> {
+  cell: (groupId: string, table: T) => ReactNode;
+  id: (row: RowOf<T>) => string;
+  name: (groupId: string) => string;
 }
 
 export interface DataTableFieldUi {
@@ -146,8 +155,15 @@ export interface DataTableProps<
   F extends string,
   T extends DataTableResult<DataTableRow<Row, unknown>, F>,
 > {
+  /**
+   * Which rows with children start open, all of them or those the function picks. Ignored with
+   * `expansion`, whose host sets its own.
+   */
+  defaultExpanded?: boolean | ((row: RowOf<T>) => boolean);
   /** Replaces the no-match text when no row shows, such as when the default view hides every row. */
   empty?: ReactNode;
+  /** What shows open, for a host that also opens and closes everything from its toolbar. */
+  expansion?: DataTableExpansion<RowOf<T>>;
   /** Follows the footer's row count, such as what a filter hides beyond the count. */
   footnote?: ReactNode;
   onOpenChild?: (row: RowOf<T>, child: ChildOf<T>, opener: HTMLElement) => void;
@@ -163,9 +179,11 @@ export interface DataTableProps<
 
 /**
  * A definition-driven table: one row per shown row, expandable into its matching children when the
- * definition has children, with header menus that sort and hide columns and a footer counting the
- * shown rows, with an optional footnote. Clicking or pressing Enter on a row opens its panel; the chevron only expands the row.
- * With `select`, rows are single-selection radios instead of panel openers.
+ * definition has children and optionally grouped under collapsible bands, with header menus that
+ * sort and hide columns and a footer counting the shown rows, with an optional footnote. Clicking
+ * or pressing Enter on a row opens its panel; without a panel, clicking a row or band that expands
+ * toggles it, and its chevron is the keyboard path. With `select`, rows are single-selection radios
+ * instead of panel openers.
  */
 export function DataTable<
   Row,
@@ -174,7 +192,9 @@ export function DataTable<
   F extends string,
   T extends DataTableResult<DataTableRow<Row, unknown>, F>,
 >({
+  defaultExpanded = false,
   empty,
+  expansion: hostExpansion,
   footnote,
   onOpenChild,
   onOpenRow,
@@ -185,7 +205,13 @@ export function DataTable<
   ui,
   view,
 }: DataTableProps<Row, Unit, C, F, T>) {
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const ownExpansion = useDataTableExpansion({
+    defaultExpanded,
+    groupId: ui.group?.id,
+    rowId: (row: RowOf<T>) => ui.definition.rowId(row.row),
+    rows: table.rows,
+  });
+  const expansion = hostExpansion ?? ownExpansion;
   const radioGroup = useId();
   const navigationPending = usePanelNavigationPending();
   const { definition } = ui;
@@ -199,12 +225,7 @@ export function DataTable<
     : [];
   const focusRowId = enabledRowIds.find((id) => id === select?.selectedId) ?? enabledRowIds[0];
 
-  const toggle = (rowId: string) =>
-    setExpanded((current) => {
-      const next = new Set(current);
-      if (!next.delete(rowId)) next.add(rowId);
-      return next;
-    });
+  const group = ui.group;
   const opener = (open: (element: HTMLElement) => void) => ({
     onClick: (event: MouseEvent<HTMLElement>) => {
       if (!navigationPending) open(event.currentTarget);
@@ -217,200 +238,252 @@ export function DataTable<
     },
   });
 
-  return (
-    // A size container, so the empty-table text can span the visible width of a scrolled table.
-    <div className="@container min-w-0 overflow-hidden rounded-xl border border-border bg-card">
-      <Table aria-label={ui.label}>
-        <TableHeader>
-          <TableRow className="hover:bg-transparent has-aria-expanded:bg-transparent">
-            {select ? (
-              // As wide as a row's radio cell, so headers stay put when no row shows.
-              <TableHead className="h-auto w-0 min-w-7 py-2 pr-0 pl-3">
-                <span className="sr-only">Selected</span>
-              </TableHead>
-            ) : null}
-            {columns.map((column) => (
-              <TableHead
-                aria-sort={ariaSort(view.sort, column.id)}
-                // The pinned column takes the spare width, so expanding a row doesn't move the others.
+  // A shown row, then its children while it is open; rows in a group indent under its band.
+  const renderRow = (row: RowOf<T>, grouped: boolean) => {
+    const rowId = definition.rowId(row.row);
+    const rowName = definition.rowName(row.row);
+    const open = expansion.rowOpen(row);
+    // Without a panel to open, a click on a row that expands toggles it.
+    const toggles = !onOpenRow && Boolean(child) && row.expandable;
+    const cells = columns.map((column) => (
+      <TableCell
+        className={cn("px-3 py-3 text-[13px]", showFromClass(ui.columns[column.id]))}
+        key={column.id}
+      >
+        {column.pinned ? (
+          <PinnedCell
+            indented={grouped}
+            expansion={
+              child
+                ? {
+                    expandable: row.expandable,
+                    expanded: open,
+                    label: `${open ? "Hide" : "Show"} ${child.noun.other} for ${rowName}`,
+                    onToggle: () => expansion.toggleRow(row),
+                  }
+                : undefined
+            }
+          >
+            {ui.columns[column.id].cell(row, table)}
+          </PinnedCell>
+        ) : (
+          ui.columns[column.id].cell(row, table)
+        )}
+      </TableCell>
+    ));
+    if (select) {
+      return [
+        <SelectableRow
+          disabled={Boolean(select.disabled?.(row))}
+          inputRef={rowId === focusRowId ? select.inputRef : undefined}
+          key={rowId}
+          label={rowName}
+          name={radioGroup}
+          onBlur={select.onBlur}
+          onSelect={() => select.onSelect(row)}
+          selected={rowId === select.selectedId}
+          value={rowId}
+        >
+          {cells}
+        </SelectableRow>,
+      ];
+    }
+    return [
+      <TableRow
+        aria-controls={onOpenRow ? ui.panelId : undefined}
+        aria-label={rowName}
+        className={cn(
+          (onOpenRow || toggles) && "cursor-pointer",
+          "data-[state=selected]:bg-accent",
+        )}
+        data-panel-navigation={onOpenRow ? "" : undefined}
+        data-state={selection?.rowId === rowId && !selection.childId ? "selected" : undefined}
+        key={rowId}
+        {...(onOpenRow
+          ? { tabIndex: 0, ...opener((element) => onOpenRow(row, element)) }
+          : toggles
+            ? { onClick: toggleOnClick(() => expansion.toggleRow(row)) }
+            : {})}
+      >
+        {cells}
+      </TableRow>,
+      ...(open && child
+        ? row.children.map((unit: ChildOf<T>) => {
+            const childId = child.id(unit);
+            return (
+              <TableRow
+                aria-controls={onOpenChild ? ui.panelId : undefined}
+                aria-label={`${rowName} · ${child.name(unit)}`}
                 className={cn(
-                  "h-auto px-3 py-2 text-xs text-muted-foreground",
-                  column.pinned && "w-full",
-                  showFromClass(ui.columns[column.id]),
+                  onOpenChild && "cursor-pointer",
+                  "bg-background/40 data-[state=selected]:bg-accent",
                 )}
-                key={column.id}
+                data-panel-navigation={onOpenChild ? "" : undefined}
+                data-state={
+                  selection?.rowId === rowId && selection.childId === childId
+                    ? "selected"
+                    : undefined
+                }
+                key={`${rowId}/${childId}`}
+                {...(onOpenChild
+                  ? { tabIndex: 0, ...opener((element) => onOpenChild(row, unit, element)) }
+                  : {})}
               >
-                {column.sort ? (
-                  <ColumnMenu
-                    hideable={!column.pinned && !ui.fixedColumns}
-                    label={column.label}
-                    nameSort={column.sort.kind !== "value"}
-                    onHide={() =>
-                      onViewChange(
-                        ui.codec.setColumns(
-                          view,
-                          view.columns.filter((candidate) => candidate !== column.id),
-                        ),
-                      )
-                    }
-                    onSort={(direction) =>
-                      onViewChange({ ...view, sort: { column: column.id, direction } })
-                    }
-                    sort={view.sort.column === column.id ? view.sort.direction : undefined}
-                  />
-                ) : (
-                  column.label
-                )}
-              </TableHead>
-            ))}
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {table.rows.length ? (
-            table.rows.flatMap((row: RowOf<T>) => {
-              const rowId = definition.rowId(row.row);
-              const rowName = definition.rowName(row.row);
-              const open = row.expandable && expanded.has(rowId);
-              const cells = columns.map((column) => (
-                <TableCell
-                  className={cn("px-3 py-3 text-[13px]", showFromClass(ui.columns[column.id]))}
+                {columns.map((column) => {
+                  const content = ui.columns[column.id].childCell?.(unit, table);
+                  return (
+                    <TableCell
+                      className={cn(
+                        "px-3 py-2 text-[12.5px]",
+                        showFromClass(ui.columns[column.id]),
+                      )}
+                      key={column.id}
+                    >
+                      {column.pinned ? (
+                        // Indented past the parent's chevron, so names line up.
+                        <div
+                          className={cn(
+                            "min-w-40 whitespace-normal @lg:min-w-65",
+                            grouped
+                              ? "pl-[calc(var(--console-control-xs)+--spacing(7))]"
+                              : "pl-[calc(var(--console-control-xs)+--spacing(2))]",
+                          )}
+                        >
+                          {content}
+                        </div>
+                      ) : (
+                        content
+                      )}
+                    </TableCell>
+                  );
+                })}
+              </TableRow>
+            );
+          })
+        : []),
+    ];
+  };
+
+  return (
+    <>
+      {/* A size container, so the empty-table text can span the visible width of a scrolled table. */}
+      <div className="@container min-w-0 overflow-hidden rounded-xl border border-border bg-card">
+        <Table aria-label={ui.label}>
+          <TableHeader>
+            <TableRow className="hover:bg-transparent has-aria-expanded:bg-transparent">
+              {select ? (
+                // As wide as a row's radio cell, so headers stay put when no row shows.
+                <TableHead className="h-auto w-0 min-w-7 py-2 pr-0 pl-3">
+                  <span className="sr-only">Selected</span>
+                </TableHead>
+              ) : null}
+              {columns.map((column) => (
+                <TableHead
+                  aria-sort={ariaSort(view.sort, column.id)}
+                  // The pinned column takes the spare width, so expanding a row doesn't move the others.
+                  className={cn(
+                    "h-auto px-3 py-2 text-xs text-muted-foreground",
+                    column.pinned && "w-full",
+                    showFromClass(ui.columns[column.id]),
+                  )}
                   key={column.id}
                 >
-                  {column.pinned ? (
-                    <PinnedCell
-                      expansion={
-                        child
-                          ? {
-                              expandable: row.expandable,
-                              expanded: open,
-                              label: `${open ? "Hide" : "Show"} ${child.noun.other} for ${rowName}`,
-                              onToggle: () => toggle(rowId),
-                            }
-                          : undefined
+                  {column.sort ? (
+                    <ColumnMenu
+                      hideable={!column.pinned && !ui.fixedColumns}
+                      label={column.label}
+                      nameSort={column.sort.kind !== "value"}
+                      onHide={() =>
+                        onViewChange(
+                          ui.codec.setColumns(
+                            view,
+                            view.columns.filter((candidate) => candidate !== column.id),
+                          ),
+                        )
                       }
-                    >
-                      {ui.columns[column.id].cell(row, table)}
-                    </PinnedCell>
+                      onSort={(direction) =>
+                        onViewChange({ ...view, sort: { column: column.id, direction } })
+                      }
+                      sort={view.sort.column === column.id ? view.sort.direction : undefined}
+                    />
                   ) : (
-                    ui.columns[column.id].cell(row, table)
+                    column.label
                   )}
-                </TableCell>
-              ));
-              if (select) {
-                return [
-                  <SelectableRow
-                    disabled={Boolean(select.disabled?.(row))}
-                    inputRef={rowId === focusRowId ? select.inputRef : undefined}
-                    key={rowId}
-                    label={rowName}
-                    name={radioGroup}
-                    onBlur={select.onBlur}
-                    onSelect={() => select.onSelect(row)}
-                    selected={rowId === select.selectedId}
-                    value={rowId}
-                  >
-                    {cells}
-                  </SelectableRow>,
-                ];
-              }
-              return [
-                <TableRow
-                  aria-controls={ui.panelId}
-                  aria-label={rowName}
-                  className="cursor-pointer data-[state=selected]:bg-accent"
-                  data-panel-navigation=""
-                  data-state={
-                    selection?.rowId === rowId && !selection.childId ? "selected" : undefined
-                  }
-                  key={rowId}
-                  tabIndex={0}
-                  {...opener((element) => onOpenRow?.(row, element))}
-                >
-                  {cells}
-                </TableRow>,
-                ...(open && child
-                  ? row.children.map((unit: ChildOf<T>) => {
-                      const childId = child.id(unit);
-                      return (
-                        <TableRow
-                          aria-controls={ui.panelId}
-                          aria-label={`${rowName} · ${child.name(unit)}`}
-                          className="cursor-pointer bg-background/40 data-[state=selected]:bg-accent"
-                          data-panel-navigation=""
-                          data-state={
-                            selection?.rowId === rowId && selection.childId === childId
-                              ? "selected"
-                              : undefined
-                          }
-                          key={`${rowId}/${childId}`}
-                          tabIndex={0}
-                          {...opener((element) => onOpenChild?.(row, unit, element))}
-                        >
-                          {columns.map((column) => {
-                            const content = ui.columns[column.id].childCell?.(unit, table);
-                            return (
-                              <TableCell
-                                className={cn(
-                                  "px-3 py-2 text-[12.5px]",
-                                  showFromClass(ui.columns[column.id]),
-                                )}
-                                key={column.id}
-                              >
-                                {column.pinned ? (
-                                  // Indented past the parent's chevron, so names line up.
-                                  <div className="min-w-40 pl-[calc(var(--console-control-xs)+--spacing(2))] whitespace-normal @lg:min-w-65">
-                                    {content}
-                                  </div>
-                                ) : (
-                                  content
-                                )}
-                              </TableCell>
-                            );
-                          })}
-                        </TableRow>
-                      );
-                    })
-                  : []),
-              ];
-            })
-          ) : (
-            <TableRow className="hover:bg-transparent">
-              <TableCell
-                className="px-3 py-8 text-center text-[13px] text-muted-foreground"
-                colSpan={columnSpan}
-              >
-                {/* Pinned to the visible width, so the text stays in view when the table scrolls. */}
-                <div className="sticky left-3 w-[calc(100cqw-1.5rem)] whitespace-normal">
-                  {empty ?? (
-                    <>
-                      {`No ${ui.noun.other} match.`}{" "}
-                      <Button
-                        onClick={() =>
-                          onViewChange({
-                            ...view,
-                            predicates: ui.codec.defaultView.predicates,
-                            search: "",
-                          })
-                        }
-                        size="xs"
-                        type="button"
-                        variant="link"
-                      >
-                        Reset filters
-                      </Button>
-                    </>
-                  )}
-                </div>
-              </TableCell>
+                </TableHead>
+              ))}
             </TableRow>
-          )}
-        </TableBody>
-      </Table>
-      <div className="border-t border-border px-3.5 py-2.5 text-xs text-muted-foreground">
-        {`${table.shownCount} of ${formatCount(table.totalCount, ui.noun.one, ui.noun.other)}`}
-        {footnote ? <> · {footnote}</> : null}
+          </TableHeader>
+          <TableBody>
+            {table.rows.length ? (
+              expansion.sections.flatMap(({ id, rows }) => {
+                if (id === undefined || !group) return rows.flatMap((row) => renderRow(row, false));
+
+                const open = expansion.groupOpen(id);
+                const name = group.name(id);
+                return [
+                  <TableRow
+                    aria-label={name}
+                    className="cursor-pointer bg-muted hover:bg-muted has-aria-expanded:bg-muted"
+                    key={`group/${id}`}
+                    onClick={toggleOnClick(() => expansion.toggleGroup(id))}
+                  >
+                    <TableCell
+                      className="px-3 py-1.5 text-xs text-muted-foreground"
+                      colSpan={columnSpan}
+                    >
+                      {/* Pinned to the visible width, so the band stays in view when the table scrolls. */}
+                      <div className="sticky left-3 flex w-fit items-center gap-2">
+                        <ExpandButton
+                          expanded={open}
+                          label={`${open ? "Hide" : "Show"} ${ui.noun.other} for ${name}`}
+                          onToggle={() => expansion.toggleGroup(id)}
+                        />
+                        {group.cell(id, table)}
+                      </div>
+                    </TableCell>
+                  </TableRow>,
+                  ...(open ? rows.flatMap((row) => renderRow(row, true)) : []),
+                ];
+              })
+            ) : (
+              <TableRow className="hover:bg-transparent">
+                <TableCell
+                  className="px-3 py-8 text-center text-[13px] text-muted-foreground"
+                  colSpan={columnSpan}
+                >
+                  {/* Pinned to the visible width, so the text stays in view when the table scrolls. */}
+                  <div className="sticky left-3 w-[calc(100cqw-1.5rem)] whitespace-normal">
+                    {empty ?? (
+                      <>
+                        {`No ${ui.noun.other} match.`}{" "}
+                        <Button
+                          onClick={() =>
+                            onViewChange({
+                              ...view,
+                              predicates: ui.codec.defaultView.predicates,
+                              search: "",
+                            })
+                          }
+                          size="xs"
+                          type="button"
+                          variant="link"
+                        >
+                          Reset filters
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                </TableCell>
+              </TableRow>
+            )}
+          </TableBody>
+        </Table>
+        <div className="border-t border-border px-3.5 py-2.5 text-xs text-muted-foreground">
+          {`${table.shownCount} of ${formatCount(table.totalCount, ui.noun.one, ui.noun.other)}`}
+          {footnote ? <> · {footnote}</> : null}
+        </div>
       </div>
-    </div>
+    </>
   );
 }
 
@@ -564,39 +637,87 @@ function ColumnMenu({
 function PinnedCell({
   children,
   expansion,
+  indented,
 }: {
   children: ReactNode;
   expansion?: { expandable: boolean; expanded: boolean; label: string; onToggle: () => void };
+  /** Indents the cell under a group's band. */
+  indented: boolean;
 }) {
   if (!expansion) return <div className="min-w-40 whitespace-normal @lg:min-w-65">{children}</div>;
 
   return (
-    <div className="flex min-w-40 items-center gap-2 whitespace-normal @lg:min-w-65">
+    <div
+      className={cn(
+        "flex min-w-40 items-center gap-2 whitespace-normal @lg:min-w-65",
+        indented && "pl-5",
+      )}
+    >
       {expansion.expandable ? (
-        <Button
-          aria-expanded={expansion.expanded}
-          aria-label={expansion.label}
-          className="text-muted-foreground"
-          onClick={(event) => {
-            event.stopPropagation();
-            expansion.onToggle();
-          }}
-          onKeyDown={(event) => event.stopPropagation()}
-          size="icon-xs"
-          type="button"
-          variant="ghost"
-        >
-          <ChevronRightIcon
-            aria-hidden="true"
-            className={cn("transition-transform", expansion.expanded && "rotate-90")}
-          />
-        </Button>
+        <ExpandButton
+          expanded={expansion.expanded}
+          label={expansion.label}
+          onToggle={expansion.onToggle}
+        />
       ) : (
         <span aria-hidden="true" className="w-control-xs shrink-0" />
       )}
       <div className="min-w-0">{children}</div>
     </div>
   );
+}
+
+// A chevron that only opens or closes a row or group, never the row's panel.
+function ExpandButton({
+  expanded,
+  label,
+  onToggle,
+}: {
+  expanded: boolean;
+  label: string;
+  onToggle: () => void;
+}) {
+  return (
+    <Button
+      aria-expanded={expanded}
+      aria-label={label}
+      className="text-muted-foreground"
+      onClick={(event) => {
+        event.stopPropagation();
+        onToggle();
+      }}
+      onKeyDown={(event) => event.stopPropagation()}
+      size="icon-xs"
+      type="button"
+      variant="ghost"
+    >
+      <ChevronRightIcon
+        aria-hidden="true"
+        className={cn("transition-transform", expanded && "rotate-90")}
+      />
+    </Button>
+  );
+}
+
+// A click handler that runs `toggle` unless the click lands on a control inside the row, which
+// does its own thing, or comes through a portal from outside it. Tooltip triggers have no click
+// action, so a click on one still toggles.
+function toggleOnClick(toggle: () => void) {
+  return (event: MouseEvent<HTMLElement>) => {
+    const target = event.target as Element;
+    if (!event.currentTarget.contains(target)) return;
+
+    const control = target.closest(
+      "a, button, input, select, textarea, label, [role=button], [role=menuitem]",
+    );
+    if (
+      control &&
+      control !== event.currentTarget &&
+      control.getAttribute("data-slot") !== "tooltip-trigger"
+    )
+      return;
+    toggle();
+  };
 }
 
 function ariaSort<C extends string>(

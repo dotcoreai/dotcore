@@ -35,7 +35,7 @@ export const sizedOnlyLevels: readonly SizingLevelKey[] = ["rough", "fitted", "v
 
 /** Reads the server's answer; undefined when it names no level. */
 export function sizingStatusView(status: SizingStatus | undefined): SizingStatusView | undefined {
-  const level = status && levelKeys[status.level];
+  const level = status && sizingLevelKey(status.level);
   if (!status || !level) return undefined;
 
   return {
@@ -43,6 +43,11 @@ export function sizingStatusView(status: SizingStatus | undefined): SizingStatus
     establishedOnReleaseId: status.establishedOnEngineReleaseId || undefined,
     level,
   };
+}
+
+/** Reads a level the server answers; undefined when it names none. */
+export function sizingLevelKey(level: SizingLevel): SizingLevelKey | undefined {
+  return levelKeys[level];
 }
 
 /**

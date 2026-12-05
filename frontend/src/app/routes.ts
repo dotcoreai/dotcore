@@ -12,6 +12,12 @@ import { MachinesPage } from "@/features/machines/machines-page";
 import { ModelCatalogPage } from "@/features/models/catalog/model-catalog-page";
 import { ModelsPage } from "@/features/models/deployed/models-page";
 import { MaintainerPage } from "@/features/models/maintainer/maintainer-page";
+import {
+  EnginesView,
+  ModelsView,
+  RecommendationsView,
+  SizingWorkView,
+} from "@/features/models/maintainer/maintainer-views";
 import { OverviewPage } from "@/features/overview/overview-page";
 import { PreferencesPage } from "@/features/preferences/preferences-page";
 import { SchedulingPage } from "@/features/scheduling/scheduling-page";
@@ -51,6 +57,24 @@ export const routes = [
           {
             path: "maintainer",
             element: createElement(MaintainerPage),
+            children: [
+              {
+                index: true,
+                element: createElement(SizingWorkView),
+              },
+              {
+                path: "engines",
+                element: createElement(EnginesView),
+              },
+              {
+                path: "recommendations",
+                element: createElement(RecommendationsView),
+              },
+              {
+                path: "models",
+                element: createElement(ModelsView),
+              },
+            ],
           },
         ],
       },

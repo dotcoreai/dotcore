@@ -122,6 +122,23 @@ describe("facet counts", () => {
     ]);
   });
 
+  it("counts matching children instead of rows when the table counts children", () => {
+    const table = { ...albumTable, facetCounts: "children" as const };
+    const { facets } = buildDataTable(table, albums, albumCodec.parse("?mood=loud"));
+
+    expect(facets.genre.map(({ count, value }) => [value, count])).toEqual([
+      ["jazz", 0],
+      ["metal", 3],
+      ["pop", 1],
+      ["rock", 1],
+    ]);
+    expect(facets.mood.map(({ count, value }) => [value, count])).toEqual([
+      ["calm", 0],
+      ["loud", 4],
+      ["sad", 1],
+    ]);
+  });
+
   it("keeps a selected value missing from the data with a zero count", () => {
     const { facets } = build("?genre=polka");
 
@@ -154,6 +171,32 @@ describe("sorting", () => {
   it("sorts over the matching children only", () => {
     // Paranoid's only calm track has no length, so its 8-minute track doesn't count.
     expect(order("?mood=calm&sort=-min")).toEqual(["kind-of-blue", "abbey", "paranoid"]);
+  });
+
+  it("orders rows by their own value when the sort has a row value", () => {
+    const order = ["zebra", "empty", "paranoid", "abbey", "kind-of-blue"];
+    const table: typeof albumTable = {
+      ...albumTable,
+      columns: albumTable.columns.map((column) =>
+        column.id === "minutes"
+          ? {
+              ...column,
+              sort: {
+                kind: "value",
+                row: (album) => order.indexOf(album.id),
+                value: (track) => track.minutes,
+              },
+            }
+          : column,
+      ),
+    };
+    const rows = buildDataTable(table, albums, albumCodec.parse("?sort=min")).rows;
+
+    // A row without children keeps its place; children still sort by their own value.
+    expect(rows.map(({ row }) => row.id)).toEqual(order);
+    expect(rows.find(({ row }) => row.id === "kind-of-blue")!.children.map(({ id }) => id)).toEqual(
+      ["blue-in-green", "so-what"],
+    );
   });
 
   it("orders children by the comparator under the name sort, whatever its direction", () => {

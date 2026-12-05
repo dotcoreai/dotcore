@@ -8,7 +8,15 @@ import {
   createDataTableViewCodec,
   type DataTableView,
 } from "@/components/data-table/data-table-view";
-import { type Album, syntheticAlbums } from "@/test/data-table-test-support";
+import {
+  type Album,
+  albumCodec,
+  type AlbumColumn,
+  type AlbumField,
+  albumTable,
+  syntheticAlbums,
+  type Track,
+} from "@/test/data-table-test-support";
 import { setupUser } from "@/test/user";
 
 import { DataTable, type DataTableUiDefinition } from "./data-table";
@@ -100,6 +108,8 @@ function renderTable({
   );
   return { onOpenRow, user: setupUser() };
 }
+
+const trackNoun = { one: "track", other: "tracks" };
 
 function headers(): string[] {
   return within(screen.getByRole("table", { name: "Albums" }))
@@ -198,6 +208,56 @@ describe("DataTable", () => {
     renderTable({ albums: syntheticAlbums().slice(0, 1) });
 
     expect(screen.getByText("1 of 1 album")).toBeInTheDocument();
+  });
+});
+
+describe("DataTable without panels", () => {
+  const ui: DataTableUiDefinition<Album, Track, AlbumColumn, AlbumField> = {
+    child: { id: (track) => track.id, name: (track) => track.name, noun: trackNoun },
+    codec: albumCodec,
+    columns: {
+      genre: { cell: () => null, childCell: (track) => track.genres.join(", ") },
+      minutes: { cell: () => null, childCell: (track) => track.minutes },
+      title: {
+        cell: ({ row }) => <a href={`#${row.id}`}>{row.name}</a>,
+        childCell: (track) => track.name,
+      },
+    },
+    definition: albumTable,
+    fields: { genre: { icon: ListMusicIcon }, mood: { icon: ListMusicIcon } },
+    label: "Albums",
+    noun: { one: "album", other: "albums" },
+  };
+
+  function renderAlbums() {
+    render(
+      <DataTable
+        onViewChange={() => undefined}
+        table={buildDataTable(albumTable, syntheticAlbums(), albumCodec.defaultView)}
+        ui={ui}
+        view={albumCodec.defaultView}
+      />,
+    );
+    return setupUser();
+  }
+
+  it("toggles a row with children from a click anywhere on it, but not from a link in it", async () => {
+    const user = renderAlbums();
+    const zebra = screen.getByRole("row", { name: "Zebra" });
+
+    expect(zebra).toHaveClass("cursor-pointer");
+    expect(zebra).not.toHaveAttribute("tabindex");
+    expect(screen.getByRole("row", { name: "empty" })).not.toHaveClass("cursor-pointer");
+
+    await user.click(within(zebra).getAllByRole("cell")[1]);
+    expect(bodyRows()).toContain("Zebra · Stripes");
+    expect(screen.getByRole("row", { name: "Zebra · Stripes" })).not.toHaveClass("cursor-pointer");
+
+    await user.click(within(zebra).getByRole("link", { name: "Zebra" }));
+    expect(bodyRows()).toContain("Zebra · Stripes");
+
+    await user.click(within(zebra).getAllByRole("cell")[1]);
+    expect(bodyRows()).not.toContain("Zebra · Stripes");
   });
 });
 

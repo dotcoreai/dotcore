@@ -84,6 +84,7 @@ const deterministicModelClient: ModelClient = {
   },
   model: {
     listModelDeployments: () => Promise.resolve(create(ListModelDeploymentsResponseSchema)),
+    listCatalogSupport: vi.fn(),
     listModelRecommendations: () => Promise.reject(new Error("not faked")),
     createModelDeployment: () => Promise.reject(new Error("load not configured")),
     removeModelDeployment: () => Promise.reject(new Error("unload not configured")),

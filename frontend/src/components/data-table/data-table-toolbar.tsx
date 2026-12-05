@@ -1,4 +1,11 @@
-import { Columns3Icon, ListFilterIcon, SearchIcon, XIcon } from "lucide-react";
+import {
+  ChevronsDownUpIcon,
+  ChevronsUpDownIcon,
+  Columns3Icon,
+  ListFilterIcon,
+  SearchIcon,
+  XIcon,
+} from "lucide-react";
 import { type ReactNode, useState } from "react";
 
 import type {
@@ -7,6 +14,7 @@ import type {
   FacetValue,
 } from "@/components/data-table/data-table-model";
 import type { DataTablePredicate, DataTableView } from "@/components/data-table/data-table-view";
+import type { DataTableExpansion } from "@/components/data-table/use-data-table-expansion";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -34,6 +42,8 @@ export interface DataTableToolbarProps<
   chipSettings?: Partial<Record<F, DataTableChipSetting>>;
   /** Host controls shown after the filters and Reset, before the View menu. */
   controls?: ReactNode;
+  /** The table's open rows, for a button beside the View menu that opens or closes them all. */
+  expansion?: Pick<DataTableExpansion<unknown>, "allOpen" | "setAllOpen">;
   facets: T["facets"];
   /**
    * Restores the default view and every chip setting in one update, for a host that keeps them
@@ -41,6 +51,11 @@ export interface DataTableToolbarProps<
    */
   onReset?: () => void;
   onViewChange: (view: DataTableView<C, F>) => void;
+  /**
+   * Whether a facet rail beside the table holds the filters from desktop width, so the chips and the
+   * Filter menu show only below it.
+   */
+  rail?: boolean;
   ui: DataTableUiDefinition<Row, Unit, C, F, T>;
   view: DataTableView<C, F>;
 }
@@ -64,7 +79,8 @@ export interface DataTableChipSetting {
 /**
  * A data table toolbar: row search, one chip per shown filter predicate with its value menu and any
  * setting it carries, the Filter menu that adds predicates, Reset while the view or a shown chip's
- * setting differs from its default, and the View menu that toggles columns unless the columns are fixed.
+ * setting differs from its default, Expand all or Collapse all with `expansion`, and the View menu
+ * that toggles columns unless the columns are fixed.
  */
 export function DataTableToolbar<
   Row,
@@ -75,9 +91,11 @@ export function DataTableToolbar<
 >({
   chipSettings,
   controls,
+  expansion,
   facets,
   onReset,
   onViewChange,
+  rail = false,
   ui,
   view,
 }: DataTableToolbarProps<Row, Unit, C, F, T>) {
@@ -127,54 +145,57 @@ export function DataTableToolbar<
           value={view.search}
         />
       </div>
-      {view.predicates.map((predicate) => {
-        // A predicate on a field the table doesn't offer, such as one whose data isn't loaded yet,
-        // stays in the view without a chip.
-        const field = definition.fields.find(({ id }) => id === predicate.field);
-        return field ? (
-          <PredicateChip
-            facets={facets[predicate.field]}
-            field={ui.fields[predicate.field]}
-            key={predicate.field}
-            label={field.label}
-            noun={ui.noun}
-            onOpenChange={(open) => setOpenField(open ? predicate.field : undefined)}
-            onRemove={() => removePredicate(predicate.field)}
-            onValuesChange={(values) => setValues(predicate.field, values)}
-            open={openField === predicate.field}
-            setting={chipSettings?.[predicate.field]}
-            values={predicate.values}
-          />
-        ) : null;
-      })}
-      {hiddenFields.length ? (
-        <DropdownMenu>
-          <DropdownMenuTrigger render={<Button size="sm" type="button" variant="ghost" />}>
-            <ListFilterIcon aria-hidden="true" />
-            Filter
-          </DropdownMenuTrigger>
-          <DropdownMenuContent className="w-auto min-w-44" data-panel-navigation="">
-            <DropdownMenuGroup>
-              <DropdownMenuLabel>Add filter</DropdownMenuLabel>
-              {hiddenFields.map(({ id: field, label }) => {
-                const Icon = ui.fields[field].icon;
-                return (
-                  <DropdownMenuItem
-                    key={field}
-                    onClick={() => {
-                      setPredicates([...view.predicates, { field, values: [] }]);
-                      setOpenField(field);
-                    }}
-                  >
-                    <Icon aria-hidden="true" />
-                    {label}
-                  </DropdownMenuItem>
-                );
-              })}
-            </DropdownMenuGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      ) : null}
+      {/* Without a box of its own, the chips wrap with the toolbar's other controls. */}
+      <div className={cn("contents", rail && "lg:hidden")}>
+        {view.predicates.map((predicate) => {
+          // A predicate on a field the table doesn't offer, such as one whose data isn't loaded yet,
+          // stays in the view without a chip.
+          const field = definition.fields.find(({ id }) => id === predicate.field);
+          return field ? (
+            <PredicateChip
+              facets={facets[predicate.field]}
+              field={ui.fields[predicate.field]}
+              key={predicate.field}
+              label={field.label}
+              noun={ui.noun}
+              onOpenChange={(open) => setOpenField(open ? predicate.field : undefined)}
+              onRemove={() => removePredicate(predicate.field)}
+              onValuesChange={(values) => setValues(predicate.field, values)}
+              open={openField === predicate.field}
+              setting={chipSettings?.[predicate.field]}
+              values={predicate.values}
+            />
+          ) : null;
+        })}
+        {hiddenFields.length ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger render={<Button size="sm" type="button" variant="ghost" />}>
+              <ListFilterIcon aria-hidden="true" />
+              Filter
+            </DropdownMenuTrigger>
+            <DropdownMenuContent className="w-auto min-w-44" data-panel-navigation="">
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>Add filter</DropdownMenuLabel>
+                {hiddenFields.map(({ id: field, label }) => {
+                  const Icon = ui.fields[field].icon;
+                  return (
+                    <DropdownMenuItem
+                      key={field}
+                      onClick={() => {
+                        setPredicates([...view.predicates, { field, values: [] }]);
+                        setOpenField(field);
+                      }}
+                    >
+                      <Icon aria-hidden="true" />
+                      {label}
+                    </DropdownMenuItem>
+                  );
+                })}
+              </DropdownMenuGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : null}
+      </div>
       {codec.isDefault(view) && !settingResets.length ? null : (
         <Button onClick={reset} size="sm" type="button" variant="ghost">
           Reset
@@ -182,9 +203,24 @@ export function DataTableToolbar<
         </Button>
       )}
       {controls}
+      {expansion || !ui.fixedColumns ? <span className="flex-1" /> : null}
+      {expansion ? (
+        <Button
+          onClick={() => expansion.setAllOpen(!expansion.allOpen)}
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          {expansion.allOpen ? (
+            <ChevronsDownUpIcon aria-hidden="true" />
+          ) : (
+            <ChevronsUpDownIcon aria-hidden="true" />
+          )}
+          {expansion.allOpen ? "Collapse all" : "Expand all"}
+        </Button>
+      ) : null}
       {ui.fixedColumns ? null : (
         <>
-          <span className="flex-1" />
           <DropdownMenu>
             <DropdownMenuTrigger render={<Button size="sm" type="button" variant="outline" />}>
               <Columns3Icon aria-hidden="true" />
@@ -283,7 +319,12 @@ function PredicateChip({
         >
           <Icon aria-hidden="true" className="text-muted-foreground" />
           <span className="text-muted-foreground">{label}</span>
-          <span className={cn(summary ? "font-semibold" : "text-muted-foreground italic")}>
+          <span
+            className={cn(
+              "min-w-0 truncate",
+              summary ? "font-semibold" : "text-muted-foreground italic",
+            )}
+          >
             {summary || "any"}
           </span>
           {settingSummary ? (

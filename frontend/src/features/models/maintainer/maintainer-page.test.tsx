@@ -1,82 +1,379 @@
 import { create } from "@bufbuild/protobuf";
-import { screen, waitFor, within } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
+import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 
-import { syntheticCatalog } from "@/features/models/catalog/catalog-table-test-support";
-import { renderModelsSection } from "@/features/models/deployed/models-section-test-support";
-import { profileSizing } from "@/features/models/profiles/profile-compatibility-test-support";
-import { SizingLevel } from "@/gen/dotcore/model/v1/deployment_pb";
-import { ListModelProfileCompatibilityResponseSchema } from "@/gen/dotcore/model/v1/service_pb";
+import type { ModelClient } from "@/api/model-client";
+import {
+  ListEngineLinesResponseSchema,
+  ListEngineReleasesResponseSchema,
+  ListHardwareClassesResponseSchema,
+  ListModelsResponseSchema,
+} from "@/gen/dotcore/catalog/v1/service_pb";
 import { DEFAULT_DEVELOPER_SETTINGS, writeDeveloperSettings } from "@/lib/console-preferences";
+import { renderWithClients } from "@/test/render-with-clients";
+import { setupUser } from "@/test/user";
 
-// The site read gives the synthetic catalog's profiles each a sizing status: fast is fitted,
-// quality is rough, sized is carried over from another release, and the rest are not sized.
-function siteRead() {
-  const sized = (level: SizingLevel, carriedOver = false) => ({
-    acceleratorMemoryBytes: 8_000_000_000n,
-    hardwareClassId: "nvidia",
-    sizingStatus: { carriedOver, level },
-  });
-  const notSized = { hardwareClassId: "nvidia", sizingStatus: { level: SizingLevel.NOT_SIZED } };
-  return create(ListModelProfileCompatibilityResponseSchema, {
-    profiles: [
-      profileSizing("alpha-7b", "fast", sized(SizingLevel.FITTED)),
-      profileSizing("alpha-7b", "quality", sized(SizingLevel.ROUGH)),
-      profileSizing("alpha-7b", "sized", sized(SizingLevel.VALIDATED, true)),
-      profileSizing("alpha-7b", "cpu", notSized),
-      profileSizing("alpha-7b", "orphan", notSized),
-      profileSizing("bare", "plain", notSized),
-    ],
-  });
-}
-
-function renderMaintainer() {
-  const { engines, hardwareClasses, models } = syntheticCatalog();
-  return renderModelsSection({
-    compatibility: vi.fn(() => Promise.resolve(siteRead())),
-    engineReleases: [...engines.releases],
-    estimate: vi.fn(),
-    hardwareClasses,
-    initialEntry: "/models/maintainer",
-    models,
-  });
-}
+import { syntheticSupport } from "./catalog-support-test-support";
+import { MaintainerPage } from "./maintainer-page";
+import { EnginesView, ModelsView, RecommendationsView, SizingWorkView } from "./maintainer-views";
 
 describe("Maintainer page", () => {
-  it("shows where each engine release stands when the maintainer view is on", async () => {
-    writeDeveloperSettings(window.localStorage, {
-      ...DEFAULT_DEVELOPER_SETTINGS,
-      maintainerViewEnabled: true,
-    });
-    renderMaintainer();
+  it.each([
+    "/models/maintainer",
+    "/models/maintainer/engines",
+    "/models/maintainer/recommendations",
+    "/models/maintainer/models",
+  ])(
+    "shows a notice linking Preferences, and reads nothing, on %s while the view is off",
+    async (path) => {
+      const { client } = renderMaintainer(path, { enabled: false });
 
-    const standing = await screen.findByRole("region", { name: "Engine releases" });
-    await waitFor(() =>
-      expect(within(standing).getByRole("row", { name: /llama-1/ })).toHaveTextContent("2"),
-    );
-    const rows = within(standing)
-      .getAllByRole("row")
-      .map((row) => [...row.querySelectorAll("th, td")].map((cell) => cell.textContent));
+      expect(await screen.findByRole("heading", { name: "Maintainer" })).toBeVisible();
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "The maintainer view is off. Turn on Show maintainer view in Preferences.",
+      );
+      expect(screen.getByRole("link", { name: "Preferences" })).toHaveAttribute(
+        "href",
+        "/preferences",
+      );
+      expect(screen.queryByRole("navigation", { name: "Maintainer views" })).toBeNull();
+      expect(screen.queryByRole("table")).toBeNull();
+      expect(client.model.listCatalogSupport).not.toHaveBeenCalled();
+    },
+  );
 
-    expect(screen.getByRole("heading", { name: "Maintainer" })).toBeVisible();
-    expect(rows).toEqual([
-      ["Release", "Role", "Models", "Sized", "Carried over", "Not sized", "Pinned"],
-      ["llama-1", "Default", "1", "2", "0", "1", "0"],
-      ["vllm-1", "Default", "2", "0", "1", "1", "0"],
+  it("opens on the sizing work in work order, leaving out rows without work", async () => {
+    renderMaintainer("/models/maintainer");
+
+    const table = await screen.findByRole("table", { name: "Sizing" });
+
+    expect(screen.getByRole("link", { name: "Sizing" })).toHaveAttribute("aria-current", "page");
+    expect(cells(table)).toEqual([
+      ["Rank", "Next step", "Model", "Engine release", "Sizing", "Recommended"],
+      ["1", "Size", "Gamma 4Bllama on Apple Silicon", "llama-2llama.cpp", "Not sized", "—"],
+      [
+        "2",
+        "Re-check",
+        "Beta 30Bvllm on NVIDIA",
+        "vllm-1vLLM",
+        "Fittedre-check on vllm-1",
+        "Chat #1on NVIDIA",
+      ],
+      [
+        "3",
+        "Fit",
+        "Alpha 7Bllama-pin on NVIDIA · dedicated memory",
+        "llama-1llama.cpppinned",
+        "Roughq4Roughq8Fitted",
+        "—",
+      ],
     ]);
   });
 
-  it("shows a notice linking Preferences, and no table, when the maintainer view is off", async () => {
-    renderMaintainer();
+  it("sorts by a column and records the sort in the URL", async () => {
+    const user = setupUser();
+    const { router } = renderMaintainer("/models/maintainer");
+    const table = await screen.findByRole("table", { name: "Sizing" });
 
-    expect(await screen.findByRole("heading", { name: "Maintainer" })).toBeVisible();
-    expect(screen.getByRole("link", { name: "Preferences" })).toHaveAttribute(
-      "href",
-      "/preferences",
+    await user.click(within(table).getByRole("button", { name: "Sizing column options" }));
+    await user.click(await screen.findByRole("menuitem", { name: "High → low" }));
+
+    expect(router.state.location.search).toBe("?sort=-sizing");
+    expect(firstColumn(table)).toEqual(["2", "3", "1"]);
+  });
+
+  it("hides a column and records the visible columns in the URL", async () => {
+    const user = setupUser();
+    const { router } = renderMaintainer("/models/maintainer");
+    const table = await screen.findByRole("table", { name: "Sizing" });
+
+    await user.click(within(table).getByRole("button", { name: "Recommended column options" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Hide column" }));
+
+    expect(router.state.location.search).toBe(
+      "?cols=rank%2Cnext%2Cmodel%2Cengine-release%2Csizing",
     );
-    expect(screen.getByRole("status")).toHaveTextContent(
-      "The maintainer view is off. Turn on Show maintainer view in Preferences.",
+    expect(cells(table)[0]).toEqual(["Rank", "Next step", "Model", "Engine release", "Sizing"]);
+  });
+
+  it("filters models from the rail, matching rows declared on a wider class", async () => {
+    const user = setupUser();
+    const { router } = renderMaintainer("/models/maintainer/models");
+    const table = await screen.findByRole("table", { name: "Models" });
+    const rail = screen.getByRole("complementary", { name: "Filters" });
+    const classes = within(rail).getByRole("group", { name: "Hardware class" });
+
+    await user.click(within(classes).getByRole("checkbox", { name: /NVIDIA · dedicated memory/ }));
+
+    expect(router.state.location.search).toBe("?f=class&class=nvidia-dedicated");
+    // The chip below desktop width shows the same filter.
+    expect(
+      screen.getByRole("button", { name: "Hardware class filter: NVIDIA · dedicated memory" }),
+    ).toBeInTheDocument();
+
+    for (const model of ["Beta 30B", "Alpha 7B"]) {
+      await user.click(
+        within(table).getByRole("button", { name: `Show configurations for ${model}` }),
+      );
+    }
+    expect(rowLabels(table)).toEqual([
+      "Beta 30B",
+      "Beta 30B · Beta 30B vllm on NVIDIA",
+      "Beta 30B · Beta 30B llama on NVIDIA · dedicated memory",
+      "Alpha 7B",
+      "Alpha 7B · Alpha 7B llama-pin on NVIDIA · dedicated memory",
+    ]);
+    expect(screen.getByText(/2 of 3 models · 3 of 4 configurations/)).toBeVisible();
+  });
+
+  it("shows the lists in declared order, open on their entries in order", async () => {
+    renderMaintainer("/models/maintainer/recommendations");
+
+    const table = await screen.findByRole("table", { name: "Recommendation lists" });
+
+    expect(
+      within(screen.getByRole("navigation", { name: "Maintainer views" }))
+        .getAllByRole("link")
+        .map((link) => link.textContent),
+    ).toEqual(["Sizing", "Engines", "Recommendations", "Models"]);
+    expect(cells(table)).toEqual([
+      ["List", "#", "Profile", "Engine", "Needs", "Context per request", "Sizing"],
+      ["NVIDIA · dedicated memoryCoding2 entries", "", "", "", "", "", ""],
+      [
+        "Beta 30B",
+        "1",
+        "Fastfast",
+        "llama-2llama.cppvllm-1vLLM",
+        "24 GiB per GPU",
+        "32,768",
+        "Validated" + "Fittedre-check",
+      ],
+      ["Alpha 7B", "2", "defaultdefault", "llama-1llama.cpppinned", "None", "—", "Rough"],
+      ["Apple SiliconChat1 entry", "", "", "", "", "", ""],
+      ["Gamma 4B", "1", "defaultdefault", "llama-2llama.cpp", "None", "—", "Not sized"],
+    ]);
+  });
+
+  it("toggles a list from a click anywhere on its row", async () => {
+    const user = setupUser();
+    renderMaintainer("/models/maintainer/recommendations");
+    const table = await screen.findByRole("table", { name: "Recommendation lists" });
+
+    await user.click(within(table).getByText("Apple Silicon"));
+    expect(firstColumn(table)).toEqual([
+      "NVIDIA · dedicated memoryCoding2 entries",
+      "Beta 30B",
+      "Alpha 7B",
+      "Apple SiliconChat1 entry",
+    ]);
+
+    await user.click(within(table).getByText("Apple Silicon"));
+    expect(firstColumn(table).at(-1)).toBe("Gamma 4B");
+  });
+
+  it("filters entries by class, matching rows on a related class, and records it in the URL", async () => {
+    const user = setupUser();
+    const { router } = renderMaintainer("/models/maintainer/recommendations");
+    const table = await screen.findByRole("table", { name: "Recommendation lists" });
+    const rail = screen.getByRole("complementary", { name: "Filters" });
+
+    expect(within(rail).queryByRole("group", { name: "Recommended" })).toBeNull();
+    await user.click(within(rail).getByRole("checkbox", { name: /^Apple Silicon/ }));
+
+    expect(router.state.location.search).toBe("?f=class&class=apple");
+    expect(firstColumn(table)).toEqual(["Apple SiliconChat1 entry", "Gamma 4B"]);
+  });
+
+  it("groups releases under their engine line, newest first, open on the newest release", async () => {
+    renderMaintainer("/models/maintainer/engines");
+
+    const table = await screen.findByRole("table", { name: "Engine releases" });
+
+    expect(cells(table)).toEqual([
+      ["Model", "Hardware class", "Status"],
+      ["llama.cppb3 · 0 of 3 sized"],
+      ["b3Next2026-12-040 of 3 sized", "", ""],
+      ["Gamma 4B", "Apple Silicon", "Not sized"],
+      ["Alpha 7B", "NVIDIA · dedicated memory", "Sized on b1 – re-checkrough"],
+      ["Beta 30B", "NVIDIA · dedicated memory", "Sized on b2 – re-checkvalidated"],
+      ["b2Default2026-11-261 of 2 sized", "", ""],
+      ["b1Pinned2026-11-131 of 1 sized", "", ""],
+      ["vLLM0.1 · 0 of 1 sized"],
+      ["0.1Default2026-11-200 of 1 sized", "", ""],
+    ]);
+    expect(screen.getByText("4 of 4 engine releases")).toBeVisible();
+  });
+
+  it("names the models that pin a release in its tooltip", async () => {
+    const user = setupUser();
+    renderMaintainer("/models/maintainer/engines");
+    const table = await screen.findByRole("table", { name: "Engine releases" });
+
+    await user.hover(within(table).getByText("b1"));
+
+    expect(await screen.findByText("Pinned by Alpha 7B")).toBeVisible();
+  });
+
+  it("opens and closes every line and release at once from the toolbar", async () => {
+    const user = setupUser();
+    renderMaintainer("/models/maintainer/engines");
+    const table = await screen.findByRole("table", { name: "Engine releases" });
+    const expandAll = screen.getByRole("button", { name: "Expand all" });
+
+    // It sits in the toolbar row, beside the View menu.
+    expect(expandAll.parentElement).toBe(
+      screen.getByRole("button", { name: "View" }).parentElement,
     );
-    expect(screen.queryByRole("region", { name: "Engine releases" })).not.toBeInTheDocument();
+
+    await user.click(expandAll);
+
+    expect(rowLabels(table)).toEqual([
+      "llama.cpp",
+      "llama.cpp b3",
+      "llama.cpp b3 · Gamma 4B on Apple Silicon",
+      "llama.cpp b3 · Alpha 7B on NVIDIA · dedicated memory",
+      "llama.cpp b3 · Beta 30B on NVIDIA · dedicated memory",
+      "llama.cpp b2",
+      "llama.cpp b2 · Gamma 4B on Apple Silicon",
+      "llama.cpp b2 · Beta 30B on NVIDIA · dedicated memory",
+      "llama.cpp b1",
+      "llama.cpp b1 · Alpha 7B on NVIDIA · dedicated memory",
+      "vLLM",
+      "vLLM 0.1",
+      "vLLM 0.1 · Beta 30B on NVIDIA",
+    ]);
+
+    await user.click(screen.getByRole("button", { name: "Collapse all" }));
+
+    expect(rowLabels(table)).toEqual(["llama.cpp", "vLLM"]);
+    await user.click(within(table).getByRole("button", { name: "Show engine releases for vLLM" }));
+    expect(rowLabels(table)).toEqual(["llama.cpp", "vLLM", "vLLM 0.1"]);
+  });
+
+  it("toggles a line or a release from a click anywhere on its row", async () => {
+    const user = setupUser();
+    renderMaintainer("/models/maintainer/engines");
+    const table = await screen.findByRole("table", { name: "Engine releases" });
+
+    await user.click(within(table).getByText("b2"));
+    expect(rowLabels(table)).toContain("llama.cpp b2 · Gamma 4B on Apple Silicon");
+
+    await user.click(within(table).getByRole("row", { name: "vLLM" }));
+    expect(rowLabels(table).slice(-1)).toEqual(["vLLM"]);
+
+    await user.click(within(table).getByRole("row", { name: "llama.cpp" }));
+    expect(rowLabels(table)).toEqual(["llama.cpp", "vLLM"]);
+  });
+
+  it("filters releases with setups left to size, counting releases, and keeps it in the URL", async () => {
+    const user = setupUser();
+    const { router } = renderMaintainer("/models/maintainer/engines");
+    const table = await screen.findByRole("table", { name: "Engine releases" });
+    const rail = screen.getByRole("complementary", { name: "Filters" });
+    const left = within(rail).getByRole("group", { name: "To size" });
+
+    // Each value counts the releases it would show.
+    expect(within(left).getByRole("checkbox", { name: /^Yes\s*3 engine releases$/ })).toBeVisible();
+    expect(within(left).getByRole("checkbox", { name: /^No\s*1 engine release$/ })).toBeVisible();
+
+    await user.click(within(left).getByRole("checkbox", { name: /^Yes/ }));
+
+    expect(router.state.location.search).toBe("?f=left&left=yes");
+    expect(rowLabels(table)).toEqual([
+      "llama.cpp",
+      "llama.cpp b3",
+      "llama.cpp b3 · Gamma 4B on Apple Silicon",
+      "llama.cpp b3 · Alpha 7B on NVIDIA · dedicated memory",
+      "llama.cpp b3 · Beta 30B on NVIDIA · dedicated memory",
+      "llama.cpp b2",
+      "vLLM",
+      "vLLM 0.1",
+    ]);
+    expect(screen.getByText("3 of 4 engine releases")).toBeVisible();
+  });
+
+  it("reads the filters and sort of the Engines view from the URL", async () => {
+    renderMaintainer(
+      "/models/maintainer/engines?f=engine%2Cleft&engine=llama-cpp&left=yes&sort=-model",
+    );
+
+    const table = await screen.findByRole("table", { name: "Engine releases" });
+    const rail = screen.getByRole("complementary", { name: "Filters" });
+
+    expect(
+      within(within(rail).getByRole("group", { name: "Engine" })).getByRole("checkbox", {
+        name: /^llama\.cpp/,
+      }),
+    ).toBeChecked();
+    expect(firstColumn(table)).toEqual([
+      "llama.cppb3 · 0 of 3 sized",
+      "b3Next2026-12-040 of 3 sized",
+      "Gamma 4B",
+      "Beta 30B",
+      "Alpha 7B",
+      "b2Default2026-11-261 of 2 sized",
+    ]);
   });
 });
+
+function renderMaintainer(path: string, { enabled = true }: { enabled?: boolean } = {}) {
+  writeDeveloperSettings(window.localStorage, {
+    ...DEFAULT_DEVELOPER_SETTINGS,
+    maintainerViewEnabled: enabled,
+  });
+  const { engines, hardwareClasses, models, support } = syntheticSupport();
+  const client = {
+    catalog: {
+      listEngineLines: vi.fn(() =>
+        Promise.resolve(create(ListEngineLinesResponseSchema, { engineLines: [...engines.lines] })),
+      ),
+      listEngineReleases: vi.fn(() =>
+        Promise.resolve(
+          create(ListEngineReleasesResponseSchema, { engineReleases: [...engines.releases] }),
+        ),
+      ),
+      listHardwareClasses: vi.fn(() =>
+        Promise.resolve(create(ListHardwareClassesResponseSchema, { hardwareClasses })),
+      ),
+      listModels: vi.fn(() => Promise.resolve(create(ListModelsResponseSchema, { models }))),
+    },
+    model: { listCatalogSupport: vi.fn(() => Promise.resolve(support)) },
+  } as unknown as ModelClient;
+  const router = createMemoryRouter(
+    [
+      {
+        path: "/models/maintainer",
+        element: <MaintainerPage />,
+        children: [
+          { index: true, element: <SizingWorkView /> },
+          { path: "engines", element: <EnginesView /> },
+          { path: "recommendations", element: <RecommendationsView /> },
+          { path: "models", element: <ModelsView /> },
+        ],
+      },
+    ],
+    { initialEntries: [path] },
+  );
+  renderWithClients(<RouterProvider router={router} />, { modelClient: client });
+  return { client, router };
+}
+
+function cells(table: HTMLElement): string[][] {
+  return within(table)
+    .getAllByRole("row")
+    .map((row) => [...row.querySelectorAll("th, td")].map((cell) => cell.textContent ?? ""));
+}
+
+function rowLabels(table: HTMLElement): (string | null)[] {
+  return within(table)
+    .getAllByRole("row")
+    .slice(1)
+    .map((row) => row.getAttribute("aria-label"));
+}
+
+function firstColumn(table: HTMLElement): string[] {
+  return cells(table)
+    .slice(1)
+    .map(([first]) => first);
+}

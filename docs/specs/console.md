@@ -128,8 +128,15 @@ flowchart LR
   ([README](README.md#principles)).
 - Show how well the catalog sizes each model profile, as the server answers it: a badge on weak or
   carried-over profiles, a per-model roll-up and a Sizing filter with a sized-only preset.
-- Show where each engine release stands on a maintainer page under Models. A per-browser developer
-  preference shows the page and its menu entry; it is off by default.
+- Show the catalog's support to the people who maintain it on a maintainer page under Models: the
+  sizing work in work order; each engine line with its live releases, newest first, each with the
+  configurations on a hardware class it lists, how many are sized on it and each one's status there,
+  filtered by engine, role and whether any is left to size; each model with its configurations on a
+  hardware class; and each declared recommendation list with its entries in order. Those other views
+  filter by hardware class (related classes included), engine, sizing level, needs re-check and
+  recommended. The page draws the server's support answer and holds no ranking, roll-up, status or
+  class rule. A per-browser developer preference shows the page and its menu entry; it is off by
+  default.
 
 #### Boundaries
 
