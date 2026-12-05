@@ -60,7 +60,7 @@ function view() {
 }
 
 describe("RouteDetails requests", () => {
-  it("places six request cards between routing and details, reading the route's requests", async () => {
+  it("places seven request cards between routing and details, reading the route's requests", async () => {
     const user = setupUser();
     const counter = (delta: number) => [metricSeries({}, [counterPoint(0, 0, false, delta)])];
     const answers: Record<string, MetricSeries[]> = {
@@ -103,8 +103,12 @@ describe("RouteDetails requests", () => {
       "Prompt processing",
       "Time to first token",
       "Token generation",
+      "Wake wait",
     ]);
     expect(within(requests).getByRole("button", { name: /^Requests7/ })).toBeVisible();
+    expect(within(requests).getByRole("button", { name: /^Wake wait/ })).toHaveTextContent(
+      "0 timed out",
+    );
     expect(within(requests).getByRole("button", { name: /^Generated tokens70/ })).toHaveTextContent(
       "10 per request",
     );
@@ -124,6 +128,8 @@ describe("RouteDetails requests", () => {
       ["router.attempt.decode_tokens", { route: "route-7" }],
       ["router.attempt.decode_time", { route: "route-7" }],
       ["router.attempt.decode_rate", { route: "route-7" }],
+      ["router.request.wait", { outcome: "admitted", route: "route-7" }],
+      ["router.request.wait", { outcome: "timed_out", route: "route-7" }],
     ]);
 
     await user.click(within(requests).getByRole("button", { name: /^Time to first token/ }));

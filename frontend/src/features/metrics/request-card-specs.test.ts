@@ -8,7 +8,7 @@ import { deploymentRequestCards, requestCardIds, routeRequestCards } from "./req
 import type { MetricAnswer } from "./use-metric-watch";
 
 describe("request card specs", () => {
-  it("offers the same six cards in the same order for deployments and routes", () => {
+  it("offers the same six cards in the same order for deployments and routes, then a route's wake wait", () => {
     const labels = [
       "Requests",
       "Processed tokens",
@@ -19,7 +19,10 @@ describe("request card specs", () => {
     ];
 
     expect(deploymentRequestCards("deployment-a").map((card) => card.label)).toEqual(labels);
-    expect(routeRequestCards("route-a").map((card) => card.label)).toEqual(labels);
+    expect(routeRequestCards("route-a").map((card) => card.label)).toEqual([
+      ...labels,
+      "Wake wait",
+    ]);
   });
 
   it("counts attempts and attempt TTFT of a deployment", () => {
@@ -61,6 +64,28 @@ describe("request card specs", () => {
         "router.attempt.decode_rate route=route-a p95",
       ],
       ttft: ["router.request.ttft route=route-a p95"],
+      "wake-wait": [
+        "router.request.wait outcome=admitted,route=route-a p95",
+        "router.request.wait outcome=timed_out,route=route-a p95",
+      ],
+    });
+  });
+
+  it("means the wake wait over admitted requests and counts the timed-out ones below", () => {
+    const card = routeRequestCards("route-a").find((spec) => spec.id === requestCardIds.wakeWait);
+    // Two admitted requests waited 3s in total; three gave up at the wait limit.
+    const admitted = waits({ count: 1, sum: 1 }, { count: 1, sum: 2 });
+    const timedOut = waits({ count: 2, sum: 60 }, { count: 1, sum: 30 });
+
+    expect(card?.read([admitted, timedOut])).toEqual({
+      line: { label: "timed out", unit: "count", value: 3 },
+      sparkline: [1, 2],
+      value: 1.5,
+    });
+    expect(card?.read([])).toEqual({
+      line: { label: "timed out", unit: "count", value: 0 },
+      sparkline: [],
+      value: null,
     });
   });
 
@@ -174,6 +199,21 @@ function cardQueries(cards: ReturnType<typeof routeRequestCards>) {
       }),
     ]),
   );
+}
+
+/** A distribution answer over two one-second steps, one per sample count and sum. */
+function waits(...steps: { count: number; sum: number }[]): MetricAnswer {
+  const result = queryResult({
+    series: [
+      metricSeries(
+        {},
+        steps.map((step, offset) => distributionPoint(offset, {}, false, step)),
+      ),
+    ],
+    stepCount: steps.length,
+  });
+
+  return { grid: fillMetricGrid(result), stats: fillMetricStatsGrid(result) };
 }
 
 /** A counter answer over two one-second steps, the second one absent when not given. */

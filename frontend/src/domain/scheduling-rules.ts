@@ -32,8 +32,11 @@ export function ruleKindLabel(rule: SchedulingRule): string {
   }
 }
 
-/** Wording for a deployment that is paused and wakes when a request arrives. */
+/** Wording for a rule that wakes its paused deployments when a request arrives. */
 export const wakesOnRequestLabel = "Wakes on request";
+
+/** The status of a deployment that is paused and wakes when a request arrives. */
+export const sleepingLabel = "Sleeping";
 
 /**
  * What a rule does to its models, one phrase per effect. An idle rule says when it pauses them and
@@ -83,7 +86,7 @@ export function memberScheduleLabel(
     return withWaiting("Waking", member);
   }
   if (member.draining) return withWaiting("Draining", member);
-  if (member.sleeping) return wakesOnRequestLabel;
+  if (member.sleeping) return sleepingLabel;
   if (member.pausesAt) return `Pauses ${formatRelativeTime(member.pausesAt, now).text}`;
 
   return undefined;
@@ -179,7 +182,7 @@ export function deploymentScheduleSummary(
 
   const pausing = members.find((member) => member.pausesAt);
   if (pausing) return { text: memberScheduleLabel(pausing, now) };
-  if (members.some((member) => member.sleeping)) return { text: wakesOnRequestLabel };
+  if (members.some((member) => member.sleeping)) return { text: sleepingLabel };
 
   return { text: names || undefined };
 }
