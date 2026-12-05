@@ -308,6 +308,8 @@ never redefine it.
 - The selected immutable artifacts and their concrete platforms.
 - The selected hardware class and its resolved selector.
 - Concrete engine state and capabilities.
+- The configuration's thinking declaration, which the hosting node's binding reads
+  ([inference](inference.md#choosing-a-thinking-effort)).
 - The portable launch plan.
 - The resolved memory mode.
 - The engine release and its version, recorded at creation and never worked out again from the

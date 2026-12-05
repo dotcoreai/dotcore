@@ -100,15 +100,17 @@ option effects itself.
 
 - Option kinds may fix engine-neutral parameter shapes and constraints across options. Engine
   adapters own their effects.
+- A configuration's thinking declaration is rejected by its engine's validator when that engine's
+  writer can't carry it.
 - Selectors that overlap without strict nesting are rejected, among one engine release's artifacts
   and among one configuration's supported hardware classes, and among the supported hardware
   classes of all the configurations one profile names, which never share a class.
 - The configurations one profile names share their engine line and pinned release, request kinds,
-  input modalities, maximum context, execution capabilities, and option schemas and defaults; only
-  how the engine realizes an option may differ. The profile's defaults over each configuration's
-  engine defaults must be identical, so a configuration may exclude only parameters that neither
-  carries a default. The profile's default binding exists in every one, and a binding they share
-  names the same artifacts.
+  input modalities, thinking declaration, maximum context, execution capabilities, and option
+  schemas and defaults; only how the engine realizes an option may differ. The profile's defaults
+  over each configuration's engine defaults must be identical, so a configuration may exclude only
+  parameters that neither carries a default. The profile's default binding exists in every one, and
+  a binding they share names the same artifacts.
 - Each engine release belongs to exactly one engine line. The releases of a line share their engine
   and the type, unit and memory pool of each parameter they share; they may differ in bounds,
   defaults, descriptions, groups, context behavior and added parameters. A retired name has no
@@ -165,6 +167,19 @@ option effects itself.
   condition for removing it.
 - May exclude release parameters its launch recipe can't use. Profiles, sizing, previews and
   deployments see only the rest: the configuration's engine parameters.
+- Declares how its model's thinking is controlled when the model thinks: its thinking declaration.
+  It is either effort levels or an on and off switch:
+  - Effort levels name each level the model has by a well-known level other than `none`, with the
+    template's own value for it, from weakest to strongest and each at most once. They may add the
+    template's value that turns thinking off; without one, the model can't turn thinking off.
+  - An on and off switch is for models that only turn thinking on or off.
+- The declaration comes from the model's chat template and holds for every artifact binding of the
+  configuration. Only a template whose thinking follows the common template settings, an on and off
+  switch and an effort value, can be declared; a model whose template controls thinking another way
+  stays undeclared.
+- Deployments keep the declaration in their snapshot
+  ([models](models.md#deployment-snapshot)). How a request's level becomes one the model has, and
+  what an undeclared configuration gets, is in [inference](inference.md#choosing-a-thinking-effort).
 - Engine-specific configuration, and the resolved engine state of deployments, stay typed,
   engine-owned payloads inside engine-neutral catalog and deployment wrappers.
 

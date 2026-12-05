@@ -12,6 +12,10 @@ Code: `backend/core/src/route_manager/`, `backend/core/src/router/`,
 - Use OpenAI-compatible model discovery, Chat Completions, and stateless Responses with text,
   client-defined function tools and supported image inputs. Supported models keep their reasoning
   output separate.
+- Ask for a thinking effort by OpenAI's effort level names. A local model whose configuration
+  declares its thinking gets its closest level, the same on every engine that serves it
+  ([choosing a thinking effort](#choosing-a-thinking-effort)). Upstream providers get the level as
+  sent.
 - Ask decision requests: typed questions answered with per-option probabilities from one model pass,
   through the System One and OpenAI Decisions formats.
 - Expose a deployment directly under its own route, or keep it hidden in other routes. Route
@@ -92,7 +96,8 @@ The router resolves the route, admits the request to an eligible member, and inv
   Source-private dispatch data is exposed only after selection.
 - Platform-owned request semantics are validated at every entry point. Bounded engine-specific
   generation controls travel only to the admitted target and carry no routing, endpoint, credential
-  or deployment authority.
+  or deployment authority. A thinking effort value is checked on the hosting node, against the
+  admitted target ([choosing a thinking effort](#choosing-a-thinking-effort)).
 - The router invokes the hosting node's binding after route admission, in process when the node
   shares the router's process, or through the node's authenticated peer endpoint. It never sends
   inference through the runtime.
@@ -101,6 +106,48 @@ The router resolves the route, admits the request to an eligible member, and inv
 - The site manager's router selects among eligible targets before dispatching an exact deployment to
   its hosting node. The hosting node applies its local binding and owns no route lookup
   or fallback policy.
+- The local binding chooses the request's thinking effort and writes it in its engine's form
+  ([choosing a thinking effort](#choosing-a-thinking-effort)). The router and peers carry the
+  level the client sent.
+
+### Choosing a thinking effort
+
+```mermaid
+flowchart LR
+  REQ["Requested level, or no level"] --> CH["Hosting node: local binding chooses"]
+  DECL["Target's thinking declaration, from its deployment snapshot"] --> CH
+  CH -->|"nothing, off, one of the model's levels, or on"| ENC["Engine adapter's writer"]
+  ENC -->|"the engine's form"| W["Engine workload"]
+```
+
+Clients name a thinking effort with OpenAI's effort levels, weakest to strongest: none, minimal,
+low, medium, high, xhigh and max. Each model that thinks has its own subset under its own names, and
+each engine takes them in its own form. The hosting node's local binding turns the requested level
+into one the target model has, from the target's thinking declaration
+([catalog](catalog.md#model-local-engine-configuration)). Its engine adapter's writer then puts that
+choice in the form its engine takes ([runtime](runtime.md#engine-integration-registry)).
+
+- A level the model has is used as is. A level it lacks rounds up to the next stronger level it has;
+  a level above its strongest gets its strongest.
+- `none` turns thinking off where the model can. A model that can't gets its weakest level.
+- A model that only turns thinking on or off turns it off for `none` and on for every other level.
+- A request that names no level gets nothing added: the model's own default applies.
+- The choice depends only on the request and the declaration, so one request gets the same level of
+  a model on every local engine that serves it.
+- Where an engine can't force thinking on, turning thinking on leaves the template's default, so an
+  on and off declaration holds there only for templates that default to on.
+- On a target with a declaration, a value that isn't a well-known level is accepted only when it is
+  one of the template's own values the declaration lists, its off value included. It is used as the
+  level or off form it names, and written like any other choice. Any other value is an invalid
+  request.
+- On a target with a declaration, a client that sets thinking through its own engine-specific
+  template settings keeps them whole: the binding sends them as given, adds no level and drops the
+  requested one. Otherwise the binding adds its choice beside the client's other template settings.
+- A target without a declaration gets the requested value unchanged, as do upstream targets. Each
+  engine or provider then owns its names.
+- The choice is made per attempt on the hosting node, so a fallback to another target chooses again
+  for that target. On a route whose members declare differently, a value one member declares may be
+  refused on another.
 
 ### Waking a sleeping route
 
