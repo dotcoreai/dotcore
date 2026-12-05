@@ -31,6 +31,13 @@ run.
   the pinned version, and declare it in the release's `contextBehavior`
   ([`catalog/AGENTS.md`](../catalog/AGENTS.md) says how its comments read). Memory estimates assume requests share no prompt
   prefix.
+- Keep engines at parity. When adding an engine or a release, compare what upstream offers with
+  what Dotcore drives on the other engines: the `EngineDefinition` hooks, `contextBehavior` (host
+  cache, when full), model options (vision, speculative decoding, KV precision), request kinds,
+  startup facts and refusals, and the started context reported. Wire each capability upstream
+  supports the way the other engines do, rather than leaving upstream's default. Mark one you leave
+  out in the adapter: `CHECK` when it waits on upstream, `TODO` otherwise. A new memory setting also
+  needs its estimate (`model-sizing` skill).
 - Before an engine bump, list the `CHECK` comments for that engine (root
   [`AGENTS.md`](../AGENTS.md), "Code"): if the new upstream release meets one's condition, do its
   action as part of the bump.
