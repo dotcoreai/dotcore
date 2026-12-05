@@ -349,7 +349,7 @@ fn repository_largest_fits_fill_free_memory_on_every_simulated_choice() {
     use dotcore_node_hardware::MachineDescription;
     use dotcore_proto::dotcore::{
         deployment::v1::MemoryFit,
-        model::v1::{ModelCompatibilityStatus, SizingScenarioUnsupportedReason},
+        model::v1::{ModelCompatibilityStatus, SizingLevel, SizingScenarioUnsupportedReason},
     };
 
     const STEP_TOKENS: u64 = 1024;
@@ -372,12 +372,30 @@ fn repository_largest_fits_fill_free_memory_on_every_simulated_choice() {
             let read = |scenario: Option<&SizingScenario>| {
                 profile_compatibility(&catalog, &models, &targets, scenario, &inventory)
             };
-            for entry in read(None).entries {
+            let defaults = read(None);
+            for entry in defaults.entries {
                 let label = format!(
                     "{} {} on {machine} GPU {gpu}",
                     models[0].model_id, entry.profile_id
                 );
                 if entry.status() != ModelCompatibilityStatus::Runs {
+                    continue;
+                }
+                // A configuration without sizing has no estimate to fit; its verdicts read only its
+                // memory minimums.
+                let not_sized = defaults
+                    .profiles
+                    .iter()
+                    .filter(|sizing| sizing.profile_id == entry.profile_id)
+                    .flat_map(|sizing| &sizing.hardware_class_estimates)
+                    .filter(|estimate| estimate.hardware_class_id == entry.hardware_class_id)
+                    .all(|estimate| {
+                        estimate
+                            .sizing_status
+                            .as_ref()
+                            .is_none_or(|status| status.level() == SizingLevel::NotSized)
+                    });
+                if not_sized {
                     continue;
                 }
                 let (lowest, context_per_request) =
@@ -406,12 +424,6 @@ fn repository_largest_fits_fill_free_memory_on_every_simulated_choice() {
                 };
                 let Some(largest) = entry.largest_total_context_tokens else {
                     let why = match verdict(lowest) {
-                        // A configuration without sizing has no estimate to fit against.
-                        (
-                            MemoryFit::Unknown,
-                            MemoryFit::Unknown,
-                            SizingScenarioUnsupportedReason::Unspecified,
-                        ) => continue,
                         (
                             MemoryFit::Exceeds,
                             MemoryFit::Exceeds,
