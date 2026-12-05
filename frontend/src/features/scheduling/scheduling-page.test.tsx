@@ -608,7 +608,7 @@ describe("SchedulingPage", () => {
         .map((item) => item.textContent),
     ).toEqual([
       "GemmaWaking · 2 waiting",
-      "QwenWakes on request",
+      "QwenSleeping",
       "FluxIn no route, so it never wakesReady",
     ]);
     expect(within(models).getByRole("link", { name: "Flux" })).toHaveAttribute(
@@ -855,7 +855,7 @@ describe("SchedulingPage", () => {
         ).toEqual([
           "Gemmagpu1Draining",
           "Qwengpu1Waking · 3 waiting",
-          "Fluxgpu2 · In no route, so it never wakesWakes on request",
+          "Fluxgpu2 · In no route, so it never wakesSleeping",
         ]),
       );
     });

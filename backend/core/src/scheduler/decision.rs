@@ -663,7 +663,7 @@ mod tests {
             fixture.lifecycle.until_pauses(1).await,
             [("model-a".to_owned(), started + IDLE)]
         );
-        assert!(fixture.activity.activity("model-a").is_closed());
+        until_withdrawn(&fixture, "model-a").await;
     }
 
     #[tokio::test]
@@ -829,7 +829,7 @@ mod tests {
                 ("model-a".to_owned(), started + IDLE + recheck),
             ]
         );
-        assert!(fixture.activity.activity("model-a").is_closed());
+        until_withdrawn(&fixture, "model-a").await;
     }
 
     #[tokio::test]
@@ -985,10 +985,11 @@ mod tests {
         );
         assert_eq!(fixture.lifecycle.resumes(), []);
 
-        // The pause withdraws the serving target; the resumed deployment publishes it again.
-        fixture.ready(&[]);
         fixture.lifecycle.settle_pauses(true);
         fixture.lifecycle.until_resumes(1).await;
+        // The accepted pause withdrew the old target, so the wake waits for the resumed one.
+        assert_eq!(fixture.activity.activity("model-a").ready_since, None);
+        assert!(!waiter.is_finished());
         fixture.ready(&["model-a"]);
 
         assert_eq!(join(waiter).await, WakeEnd::Ready);
@@ -1374,6 +1375,20 @@ mod tests {
             pauses_at: None,
             draining: false,
         }
+    }
+
+    /// Waits until the accepted pause of `deployment_id` withdrew its serving target, which also
+    /// releases the idle pause's close.
+    async fn until_withdrawn(fixture: &SchedulerFixture, deployment_id: &str) {
+        until("the pause withdraws the serving target", || {
+            let activity = fixture.activity.activity(deployment_id);
+            activity.ready_since.is_none() && !activity.is_closed()
+        })
+        .await;
+        assert_eq!(
+            fixture.lifecycle.desired(deployment_id),
+            Some(ModelDeploymentDesiredState::Paused)
+        );
     }
 
     /// Waits until the published wakeable deployments are exactly `expected`, and returns them.

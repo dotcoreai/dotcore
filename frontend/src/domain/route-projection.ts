@@ -12,7 +12,7 @@ import type { ModelDeployment } from "@/gen/dotcore/model/v1/deployment_pb";
 import { ModelDeploymentStatus } from "@/gen/dotcore/model/v1/state_pb";
 import type { StatusProjection } from "@/lib/status-projection";
 
-import { wakesOnRequestLabel } from "./scheduling-rules";
+import { sleepingLabel } from "./scheduling-rules";
 
 /** A route's projected status and the fallback group the console shows as serving, if any. */
 export interface RouteHealth {
@@ -31,7 +31,7 @@ export interface RouteHealth {
  * text, as the router picks it, and the route reads Degraded when that is not the primary or when
  * some fallback group has no such member. Degraded and the serving group are console display over
  * the reported member eligibility, not a route status the route manager owns. A route reported
- * available with no eligible member but a sleeping one reads Wakes on request and has no serving
+ * available with no eligible member but a sleeping one reads Sleeping and has no serving
  * group, since a request wakes a member first.
  */
 export function projectRouteHealth(view: InferenceRouteView): RouteHealth {
@@ -51,7 +51,7 @@ export function projectRouteHealth(view: InferenceRouteView): RouteHealth {
   }
 
   if (routeWakesOnRequest(view)) {
-    return { status: { label: wakesOnRequestLabel, tone: "neutral" } };
+    return { status: { label: sleepingLabel, tone: "neutral" } };
   }
 
   const serving = view.route.fallbackGroups.map((_, index) =>
@@ -108,7 +108,7 @@ export function memberExclusionReasonLabel(reason: InferenceRouteMemberExclusion
     return "Model deployment not ready";
   }
   if (reason === InferenceRouteMemberExclusionReason.SLEEPING_WAKES_ON_REQUEST) {
-    return wakesOnRequestLabel;
+    return sleepingLabel;
   }
   return "Unspecified";
 }
@@ -116,7 +116,7 @@ export function memberExclusionReasonLabel(reason: InferenceRouteMemberExclusion
 /**
  * A member's status in the route inspector. The route manager's eligibility decides it: an eligible
  * member is Ready, and a member it omits from its report is Not reported. A member asleep with a
- * rule that wakes it reads Wakes on request. Another ineligible member names its deployment's
+ * rule that wakes it reads Sleeping. Another ineligible member names its deployment's
  * status when that is not ready, such as Paused, because that says why; otherwise the route
  * manager's exclusion reasons stand.
  */
@@ -126,7 +126,7 @@ export function projectMemberStatus(
 ): StatusProjection {
   if (!member) return { label: "Not reported", tone: "neutral" };
   if (member.eligible) return { label: "Ready", tone: "success" };
-  if (sleepsWakingOnRequest(member)) return { label: wakesOnRequestLabel, tone: "neutral" };
+  if (sleepsWakingOnRequest(member)) return { label: sleepingLabel, tone: "neutral" };
   if (deploymentStatus !== undefined && deploymentStatus !== ModelDeploymentStatus.READY) {
     return { label: modelStatusLabel(deploymentStatus), tone: "warning" };
   }
@@ -146,7 +146,7 @@ export interface TierStatus {
 /**
  * A tier's status in the route inspector: Serving for the group `projectRouteHealth` derives as
  * serving, Standby for another group with a member eligible for text, and Unavailable for a group
- * without one, or Wakes on request when a member of it is asleep with a rule that wakes it. A group
+ * without one, or Sleeping when a member of it is asleep with a rule that wakes it. A group
  * the route manager omits from its report is Not reported, like its members.
  */
 export function projectTierStatus(
@@ -160,7 +160,7 @@ export function projectTierStatus(
   }
 
   if (group.members.some(sleepsWakingOnRequest)) {
-    return { hollow: true, status: { label: wakesOnRequestLabel, tone: "neutral" } };
+    return { hollow: true, status: { label: sleepingLabel, tone: "neutral" } };
   }
 
   return { hollow: true, status: { label: "Unavailable", tone: "warning" } };

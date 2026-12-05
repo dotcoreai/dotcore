@@ -2187,15 +2187,6 @@ where
             },
         )?;
         match paused_observation(site, &self.artifacts, desired, observation)? {
-            PausedObservation::Absent => {
-                self.commit_operation(&operation, || {
-                    if let Some(attribution) = &self.accelerator_attribution {
-                        attribution.forget(&desired.model_deployment_id);
-                    }
-                    self.record_paused_state(desired, ModelDeploymentStatus::Unavailable)
-                })??;
-                Ok(ReconcileOutcome::Settled)
-            }
             PausedObservation::Exact(TargetObservation {
                 execution_target_id,
                 observation:
@@ -2224,8 +2215,9 @@ where
                 })??;
                 Ok(ReconcileOutcome::Pending)
             }
-            PausedObservation::Exact(TargetObservation {
-                observation: WorkloadObservation::Stopped { .. },
+            PausedObservation::Absent
+            | PausedObservation::Exact(TargetObservation {
+                observation: WorkloadObservation::Stopped { .. } | WorkloadObservation::Absent(_),
                 ..
             }) => {
                 let retired = self.commit_operation(&operation, || {
@@ -2245,18 +2237,6 @@ where
                     reason = "workload_stopped",
                     "inactive model engine bindings retired"
                 );
-                Ok(ReconcileOutcome::Settled)
-            }
-            PausedObservation::Exact(TargetObservation {
-                observation: WorkloadObservation::Absent(_),
-                ..
-            }) => {
-                self.commit_operation(&operation, || {
-                    if let Some(attribution) = &self.accelerator_attribution {
-                        attribution.forget(&desired.model_deployment_id);
-                    }
-                    self.record_paused_state(desired, ModelDeploymentStatus::Unavailable)
-                })??;
                 Ok(ReconcileOutcome::Settled)
             }
             PausedObservation::Exact(TargetObservation {
@@ -3209,7 +3189,7 @@ pub(super) fn paused_initial_state(
     observation: Option<TargetObservation>,
 ) -> Result<dotcore_proto::dotcore::model::v1::ModelDeploymentState, ModelLifecycleError> {
     match paused_observation(site, artifacts, desired, observation)? {
-        PausedObservation::Absent | PausedObservation::Stale(_) => Ok(unavailable_state(None)),
+        PausedObservation::Stale(_) => Ok(unavailable_state(None)),
         PausedObservation::Exact(TargetObservation {
             observation:
                 WorkloadObservation::Starting(_)
@@ -3218,14 +3198,11 @@ pub(super) fn paused_initial_state(
                 | WorkloadObservation::Unavailable(_),
             ..
         }) => Ok(pausing_state(None)),
-        PausedObservation::Exact(TargetObservation {
-            observation: WorkloadObservation::Stopped { .. },
+        PausedObservation::Absent
+        | PausedObservation::Exact(TargetObservation {
+            observation: WorkloadObservation::Stopped { .. } | WorkloadObservation::Absent(_),
             ..
         }) => Ok(paused_state(None)),
-        PausedObservation::Exact(TargetObservation {
-            observation: WorkloadObservation::Absent(_),
-            ..
-        }) => Ok(unavailable_state(None)),
         PausedObservation::Exact(TargetObservation {
             observation: WorkloadObservation::Unknown { .. },
             ..

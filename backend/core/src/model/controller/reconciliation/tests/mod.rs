@@ -2359,7 +2359,7 @@ async fn paused_matrix_maps_every_conclusive_workload_observation_without_start_
         ),
         (
             WorkloadObservation::Absent(identity.clone()),
-            ModelDeploymentStatus::Unavailable,
+            ModelDeploymentStatus::Paused,
             Vec::new(),
         ),
     ] {
@@ -2371,7 +2371,7 @@ async fn paused_matrix_maps_every_conclusive_workload_observation_without_start_
 
     let (reconciled, state, calls) = paused_reconciliation(vec![Vec::new()], true).await;
     assert!(reconciled);
-    assert_eq!(state, Some(ModelDeploymentStatus::Unavailable as i32));
+    assert_eq!(state, Some(ModelDeploymentStatus::Paused as i32));
     assert!(runtime_calls(&calls).is_empty());
 }
 
@@ -2745,7 +2745,7 @@ async fn paused_reconciliation_reconstructs_missing_current_state_from_safe_runt
         ),
         (
             WorkloadObservation::Absent(identity.clone()),
-            ModelDeploymentStatus::Unavailable,
+            ModelDeploymentStatus::Paused,
             Vec::new(),
         ),
         (
@@ -4127,11 +4127,17 @@ async fn pausing_simulated_download_cancels_late_progress_and_resume_does_not_re
         .state
         .clone()
         .expect("paused state");
-    assert_eq!(paused.status, ModelDeploymentStatus::Unavailable as i32);
+    assert_eq!(paused.status, ModelDeploymentStatus::Paused as i32);
     assert_eq!(paused.progress, None);
     assert_eq!(runtime_support.call_counts().creates, 0);
 
     desired.transition("deployment", ModelDeploymentDesiredState::Present);
+    controller
+        .inner
+        .reconcile()
+        .await
+        .expect("resume intent reconciliation");
+    assert_eq!(runtime_support.call_counts().creates, 0);
     controller
         .inner
         .reconcile()

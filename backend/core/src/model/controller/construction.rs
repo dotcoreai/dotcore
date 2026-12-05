@@ -866,7 +866,7 @@ mod tests {
         assert_eq!(sibling.reconciled_lifecycle_generation, Some(1));
         assert_eq!(
             sibling.state.as_ref().expect("sibling state").status,
-            ModelDeploymentStatus::Unavailable as i32
+            ModelDeploymentStatus::Paused as i32
         );
     }
 
@@ -1087,7 +1087,7 @@ mod tests {
     fn paused_restart_reconstructs_safe_missing_current_state_without_loading_or_ready() {
         for (observation, lifecycle) in [
             ("stopped", ModelDeploymentStatus::Paused),
-            ("absent", ModelDeploymentStatus::Unavailable),
+            ("absent", ModelDeploymentStatus::Paused),
             ("active", ModelDeploymentStatus::Pausing),
         ] {
             let calls = Arc::new(Mutex::new(Vec::new()));

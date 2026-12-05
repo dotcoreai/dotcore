@@ -188,7 +188,7 @@ export const modelDeploymentTableUi: DataTableUiDefinition<
       cell: ({ row }) => figure(row.traffic && formatChartValue("requests", row.traffic.requests)),
       showFrom: "34rem",
     },
-    scheduling: { cell: ({ row }) => schedulingCell(row), showFrom: "46rem" },
+    scheduling: { cell: ({ row }) => schedulingCell(row) },
     status: { cell: ({ row }) => <StatusBadge status={row.status} /> },
     tokenGeneration: {
       cell: ({ row }) => figure(optional("tokensPerSecond", row.traffic?.tokenGeneration)),

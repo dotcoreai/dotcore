@@ -26,6 +26,7 @@ export const requestCardIds = {
   requests: "requests",
   tokenGeneration: "token-generation",
   ttft: "ttft",
+  wakeWait: "wake-wait",
 } as const;
 
 /**
@@ -53,13 +54,21 @@ export function deploymentRequestCards(deploymentId: string): MetricCardSpec[] {
   });
 }
 
-/** An inference route's request cards, counting the requests it routed from their start. */
+/**
+ * An inference route's request cards, counting the requests it routed from their start, then how
+ * long requests waited for a sleeping model to wake.
+ */
 export function routeRequestCards(routeId: string): MetricCardSpec[] {
-  return requestCardSpecs({
-    matchers: { [dimensionNames.route]: routeId },
-    requests: metricNames.routerRequests,
-    ttft: metricNames.routerRequestTtft,
-  });
+  const matchers = { [dimensionNames.route]: routeId };
+
+  return [
+    ...requestCardSpecs({
+      matchers,
+      requests: metricNames.routerRequests,
+      ttft: metricNames.routerRequestTtft,
+    }),
+    wakeWaitCard(matchers),
+  ];
 }
 
 /**
@@ -204,6 +213,31 @@ function ttftCard(subject: Pick<RequestCardSubject, "matchers" | "ttft">): Metri
   });
 }
 
+/**
+ * The mean time requests waited for a sleeping model to wake before they were admitted, with the
+ * requests that waited out the wait limit below. Those all wait the full limit, so only admitted
+ * requests make the mean.
+ */
+function wakeWaitCard(matchers: Readonly<Record<string, string>>): MetricCardSpec {
+  const spec = speedCard(requestCardIds.wakeWait, "Wake wait", "seconds", {
+    matchers: { ...matchers, [dimensionNames.outcome]: "admitted" },
+    metric: metricNames.routerRequestWait,
+  });
+  const timedOut = distributionQuery(metricNames.routerRequestWait, {
+    ...matchers,
+    [dimensionNames.outcome]: "timed_out",
+  });
+
+  return {
+    ...spec,
+    queries: [...spec.queries, timedOut],
+    read: (answers) => ({
+      ...spec.read(answers),
+      line: { label: "timed out", unit: "count", value: sampleCount(answers[1]) },
+    }),
+  };
+}
+
 /** A distribution's per-bucket mean and p95 over the series matching the labels. */
 export function distributionQuery(
   metric: string,
@@ -297,6 +331,13 @@ function stepRatios(
   denominators: readonly (number | null)[],
 ): (number | null)[] {
   return numerators.map((numerator, index) => ratio(numerator ?? 0, denominators[index] ?? 0));
+}
+
+/** The samples a distribution took over the range, across every series; zero without any. */
+function sampleCount(answer: MetricAnswer | undefined): number {
+  return (answer?.stats?.series ?? [])
+    .flatMap((series) => series.steps)
+    .reduce((sum, step) => sum + (step?.kind === "distribution" ? step.count : 0), 0);
 }
 
 /** The counter total across every series of an answer; an idle or absent counter totals zero. */
