@@ -178,6 +178,11 @@ pub struct SiteInitArgs {
     #[arg(long)]
     pub force: bool,
 
+    /// Run by the launcher, which starts the site itself, so the output doesn't say how to start
+    /// it.
+    #[arg(long, hide = true)]
+    pub from_launcher: bool,
+
     #[command(flatten)]
     pub removal: RuntimeRemovalArgs,
 }

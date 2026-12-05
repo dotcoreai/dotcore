@@ -460,7 +460,7 @@ fn a_refused_request_fails_with_the_manager_message_and_changes_nothing() {
     assert_eq!(text(&output.stdout), "");
     assert_eq!(
         text(&output.stderr),
-        "cannot pause Phi: the manager returned FailedPrecondition: model deployment is not in a state that allows this request; see `dotc model list`\n"
+        "cannot pause Phi: the manager returned FailedPrecondition: model deployment is not in a state that allows this request\n"
     );
     assert_eq!(
         manager.model_deployment("model-5").desired_state(),
@@ -482,7 +482,7 @@ fn an_answer_without_the_asked_desired_state_is_not_accepted() {
     assert_eq!(text(&output.stdout), "");
     assert_eq!(
         text(&output.stderr),
-        "the manager did not accept the request to pause Gemma; its desired state is Present; see `dotc model list`\n"
+        "the manager did not accept the request to pause Gemma; its desired state is Present\n"
     );
     assert_eq!(manager.model_deployment("model-1").desired_state(), Present);
 }

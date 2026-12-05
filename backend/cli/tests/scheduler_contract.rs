@@ -255,7 +255,7 @@ fn create_refused_by_the_manager_shows_its_message_and_changes_nothing() {
     assert_eq!(text(&output.stdout), "");
     assert_eq!(
         text(&output.stderr),
-        "cannot create rule Night saver: the manager returned InvalidArgument: model deployment \"model-1\" does not exist; target an existing local model deployment; see `dotc scheduler list`\n"
+        "cannot create rule Night saver: the manager returned InvalidArgument: model deployment \"model-1\" does not exist; target an existing local model deployment\n"
     );
     assert!(manager.state().scheduling.rules.is_empty());
 }
@@ -383,7 +383,7 @@ fn edit_of_a_rule_changed_meanwhile_fails_with_the_generation_conflict() {
     assert_eq!(
         text(&output.stderr),
         format!(
-            "cannot change rule Night saver: the manager returned FailedPrecondition: {STALE_GENERATION}; see `dotc scheduler list`\n"
+            "cannot change rule Night saver: the manager returned FailedPrecondition: {STALE_GENERATION}\n"
         )
     );
     let state = manager.state();
@@ -476,7 +476,7 @@ fn delete_of_a_rule_changed_meanwhile_fails_with_the_generation_conflict() {
     assert_eq!(
         text(&output.stderr),
         format!(
-            "cannot delete rule Night saver: the manager returned FailedPrecondition: {STALE_GENERATION}; see `dotc scheduler list`\n"
+            "cannot delete rule Night saver: the manager returned FailedPrecondition: {STALE_GENERATION}\n"
         )
     );
     assert_eq!(manager.state().scheduling.rules.len(), 2);
@@ -739,9 +739,7 @@ fn create_for_a_deployment_another_rule_targets_shows_the_manager_refusal() {
     assert_eq!(text(&output.stdout), "");
     assert_eq!(
         text(&output.stderr),
-        format!(
-            "cannot create rule Second: the manager returned FailedPrecondition: {refusal}; see `dotc scheduler list`\n"
-        )
+        format!("cannot create rule Second: the manager returned FailedPrecondition: {refusal}\n")
     );
     assert_eq!(manager.state().scheduling.rules.len(), 1);
 }

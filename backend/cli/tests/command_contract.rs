@@ -1229,7 +1229,7 @@ fn site_reset_replaces_broken_retained_state_offline_and_repeats_exactly() {
         .expect("unknown retained state");
 
     let expected = format!(
-        "✔ Site reset\n  directory     {}\n  site id       reset-site\n  node id       reset-node\n  node host     127.0.0.1\n  inference     simulated\n  applications  simulated\n",
+        "✔ Site reset\n  directory     {0}\n  site id       reset-site\n  node id       reset-node\n  node host     127.0.0.1\n  inference     simulated\n  applications  simulated\nStart the site with:\n  dotcore --site-dir {0}\n",
         site_dir.display()
     );
     let docker = FakeDockerDaemon::start();
@@ -1291,13 +1291,8 @@ fn site_reset_replaces_obsolete_manager_identity_and_invalidates_worker_trust() 
     assert_eq!(reset.status.code(), Some(0), "{}", text(&reset.stderr));
     assert!(
         text(&reset.stderr).contains(
-            "Notice: site trust was rotated; 1 previously joined node(s) can no longer connect and must join again\n"
+            "Notice: site trust was rotated; 1 previously joined node(s) can no longer connect and must join again; add each of them again with `dotc node add` once the site runs\n"
         ),
-        "{}",
-        text(&reset.stderr)
-    );
-    assert!(
-        !text(&reset.stderr).contains("dotc node add"),
         "{}",
         text(&reset.stderr)
     );
@@ -1401,7 +1396,7 @@ fn site_reset_of_a_simulated_site_skips_unreachable_docker_with_a_notice() {
     assert_eq!(
         text(&output.stdout),
         format!(
-            "✔ Site reset\n  directory     {}\n  site id       reset-site\n  node id       reset-node\n  node host     127.0.0.1\n  inference     simulated\n  applications  simulated\n",
+            "✔ Site reset\n  directory     {0}\n  site id       reset-site\n  node id       reset-node\n  node host     127.0.0.1\n  inference     simulated\n  applications  simulated\nStart the site with:\n  dotcore --site-dir {0}\n",
             site_dir.display()
         )
     );
@@ -1654,7 +1649,7 @@ fn site_init_replace_force_is_the_same_operation_as_site_reset() {
     assert_eq!(
         text(&output.stdout),
         format!(
-            "✔ Site reset\n  directory     {}\n  site id       reset-site\n  node id       reset-node\n  node host     127.0.0.1\n  inference     simulated\n  applications  simulated\n",
+            "✔ Site reset\n  directory     {0}\n  site id       reset-site\n  node id       reset-node\n  node host     127.0.0.1\n  inference     simulated\n  applications  simulated\nStart the site with:\n  dotcore --site-dir {0}\n",
             site_dir.display()
         )
     );
@@ -1791,7 +1786,7 @@ fn guided_presentation_uses_the_controlling_terminal_and_keeps_process_streams_e
         assert_eq!(run.stderr(), "");
         let expected_stdout = if writes {
             format!(
-                "✔ Site initialized\n  directory     {}\n  site id       site-test\n  node id       node-test\n  node host     127.0.0.1\n  inference     simulated\n  applications  simulated\n",
+                "✔ Site initialized\n  directory     {0}\n  site id       site-test\n  node id       node-test\n  node host     127.0.0.1\n  inference     simulated\n  applications  simulated\nStart the site with:\n  dotcore --site-dir {0}\n",
                 site_dir.display()
             )
         } else {
@@ -1848,7 +1843,7 @@ fn rich_guided_golden_path_is_driven_by_arrow_keys_and_keeps_process_streams_exa
     assert_eq!(
         stdout,
         format!(
-            "✔ Site initialized\n  directory     {}\n  site id       site-test\n  node id       node-test\n  node host     {host}\n  inference     simulated\n  applications  simulated\n",
+            "✔ Site initialized\n  directory     {0}\n  site id       site-test\n  node id       node-test\n  node host     {host}\n  inference     simulated\n  applications  simulated\nStart the site with:\n  dotcore --site-dir {0}\n",
             site_dir.display()
         )
     );
@@ -2036,7 +2031,7 @@ fn rich_guided_colors_follow_no_color_and_reach_only_the_terminal() {
         assert_eq!(
             run.stdout(),
             format!(
-                "✔ Site initialized\n  directory     {}\n  site id       site-test\n  node id       node-test\n  node host     127.0.0.1\n  inference     simulated\n  applications  simulated\n",
+                "✔ Site initialized\n  directory     {0}\n  site id       site-test\n  node id       node-test\n  node host     127.0.0.1\n  inference     simulated\n  applications  simulated\nStart the site with:\n  dotcore --site-dir {0}\n",
                 site_dir.display()
             ),
             "NO_COLOR set: {no_color}"
@@ -2125,7 +2120,7 @@ fn rich_guided_falls_back_to_line_prompts_when_the_terminal_never_answers_the_cu
     assert_eq!(
         stdout,
         format!(
-            "✔ Site initialized\n  directory     {}\n  site id       site-test\n  node id       node-test\n  node host     {host}\n  inference     simulated\n  applications  simulated\n",
+            "✔ Site initialized\n  directory     {0}\n  site id       site-test\n  node id       node-test\n  node host     {host}\n  inference     simulated\n  applications  simulated\nStart the site with:\n  dotcore --site-dir {0}\n",
             site_dir.display()
         )
     );
@@ -2243,13 +2238,52 @@ fn site_init_simulated_creates_a_complete_bundle_with_exact_output_and_defaults(
     assert_eq!(
         stdout,
         format!(
-            "✔ Site initialized\n  directory     {}\n  site id       {site_id}\n  node id       {node_id}\n  node host     127.0.0.1\n  inference     simulated\n  applications  simulated\n",
+            "✔ Site initialized\n  directory     {0}\n  site id       {site_id}\n  node id       {node_id}\n  node host     127.0.0.1\n  inference     simulated\n  applications  simulated\nStart the site with:\n  dotcore --site-dir {0}\n",
             site_dir.display()
         )
     );
     assert_generated_simulated_bundle(&site_dir, &site_id, &node_id);
     assert!(missing_parent.is_dir());
     assert!(site_dir.with_extension("lock").is_file());
+}
+
+#[test]
+fn site_init_names_the_start_command_unless_the_launcher_runs_it() {
+    let fixture = TemporarySite::empty();
+    let site_from_environment = |name: &str, launcher: bool| {
+        let mut command = dotc();
+        command
+            .args(["site", "init", "--inference", "simulated"])
+            .args(["--applications", "simulated", "--host", "127.0.0.1"])
+            .arg("--non-interactive")
+            .args(launcher.then_some("--from-launcher"))
+            .clear_test_environment()
+            .env("DOTCORE_SITE_DIR", fixture.root.join(name));
+        command.output().expect("run site init")
+    };
+
+    // A folder from the environment reaches the launcher through it, so the command names none.
+    let by_hand = site_from_environment("by-hand", false);
+    assert_eq!(by_hand.status.code(), Some(0), "{}", text(&by_hand.stderr));
+    assert!(
+        text(&by_hand.stdout)
+            .ends_with("  applications  simulated\nStart the site with:\n  dotcore\n"),
+        "{}",
+        text(&by_hand.stdout)
+    );
+
+    let launched = site_from_environment("launched", true);
+    assert_eq!(
+        launched.status.code(),
+        Some(0),
+        "{}",
+        text(&launched.stderr)
+    );
+    assert!(
+        text(&launched.stdout).ends_with("  applications  simulated\n"),
+        "{}",
+        text(&launched.stdout)
+    );
 }
 
 #[test]
@@ -5570,6 +5604,14 @@ fn node_add_asks_the_operator_and_node_join_enters_the_token_hidden() {
         "{}",
         joined.screen()
     );
+    assert!(
+        joined.screen().contains("Start it with:")
+            && joined
+                .screen()
+                .contains(&format!("dotcore --site-dir {}", node_dir.display())),
+        "{}",
+        joined.screen()
+    );
     assert!(!joined.screen().contains("Next"), "{}", joined.screen());
     assert!(
         !joined.screen().contains(&token[..16]),
@@ -5713,7 +5755,9 @@ fn an_interactive_join_starts_the_node_with_its_packaged_launcher_or_shows_how()
                 joined.session()
             );
             assert!(
-                !joined.session().contains("dotcore --site-dir"),
+                joined
+                    .session()
+                    .contains(&format!("dotcore --site-dir {}", node_dir.display())),
                 "{}",
                 joined.session()
             );

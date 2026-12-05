@@ -19,6 +19,7 @@ use super::{
 use crate::{
     RootPathArgs,
     hosts::{ListenerHost, SystemHostEnvironment},
+    launcher::StartCommand,
     output::{OutputFormat, write_yaml},
     terminal::open_terminal,
 };
@@ -57,6 +58,7 @@ pub(super) async fn initialize(
             }
         }
     }
+    let start = (!arguments.from_launcher).then(|| StartCommand::for_paths(paths));
     let listener = system_listener_host(&arguments.configuration).await?;
     let prober = system_initial_site_prober();
     let mut identities = HostAwareIdentityGenerator::new();
@@ -76,7 +78,7 @@ pub(super) async fn initialize(
         },
     )
     .await?
-    .print(format)
+    .print(format, start.as_ref())
 }
 
 /// Collects the site in `mode`, then writes it unless an existing site already matches, and

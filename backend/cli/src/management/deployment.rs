@@ -177,7 +177,6 @@ async fn request<T: ManagedDeployment>(
     match response {
         Some(accepted) if accepted.accepts(lifecycle) => Ok(accepted),
         other => Err(ManagementError::NotAccepted {
-            group: T::GROUP,
             action,
             desired: other
                 .as_ref()

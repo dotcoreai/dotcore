@@ -440,7 +440,7 @@ if "$private_addr_set"; then
   export DOTCORE_PRIVATE_ADDR="$private_addr"
 fi
 
-if ! run_tracked "$dotc_command" ${path_args[@]+"${path_args[@]}"} site init --if-missing --interactive; then
+if ! run_tracked "$dotc_command" ${path_args[@]+"${path_args[@]}"} site init --if-missing --interactive --from-launcher; then
   echo "dotcore: site setup did not complete; services were not started" >&2
   exit 1
 fi

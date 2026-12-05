@@ -30,6 +30,7 @@ use super::{
 use crate::{
     RootPathArgs,
     hosts::{ListenerHost, SystemHostEnvironment},
+    launcher::StartCommand,
     output::{LazyTerminal, OutputFormat},
     runtime_confirmation::{
         RuntimeRemovalApproval, approve_runtime_removal, site_runtime_cleanup,
@@ -63,7 +64,7 @@ pub(super) async fn reset(
         site_runtime_cleanup,
     )
     .await?
-    .print(format)
+    .print(format, Some(&StartCommand::for_paths(paths)))
 }
 
 /// Locks the site and gets approval to remove its runtime resources, removes the site, then
@@ -172,11 +173,15 @@ async fn remove_site(
         .map_err(|error| reset_transaction_failure(error, &site_dir))?;
     if provisioned_workers > 0 {
         notify_stderr(
-            &[Message::Warning(format!(
-                "Site trust was rotated: {provisioned_workers} joined node(s) can no longer connect and must join again"
-            ))],
+            &[
+                Message::Warning(format!(
+                    "Site trust was rotated: {provisioned_workers} joined node(s) can no longer connect and must join again"
+                )),
+                Message::Info("Add each of them again once the site runs:".to_owned()),
+                Message::Command("dotc node add".to_owned()),
+            ],
             &format!(
-                "Notice: site trust was rotated; {provisioned_workers} previously joined node(s) can no longer connect and must join again"
+                "Notice: site trust was rotated; {provisioned_workers} previously joined node(s) can no longer connect and must join again; add each of them again with `dotc node add` once the site runs"
             ),
         );
     }

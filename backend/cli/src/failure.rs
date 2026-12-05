@@ -563,21 +563,14 @@ fn management_failure(error: &ManagementError) -> Typed {
             };
             let next = match code {
                 Code::NotFound => vec![list_step(*group)],
-                Code::FailedPrecondition | Code::InvalidArgument => {
-                    vec![check_state_step(*group)]
-                }
                 _ => Vec::new(),
             };
             (verdict, manager_message(message), next)
         }
-        ManagementError::NotAccepted {
-            group,
-            action,
-            desired,
-        } => (
+        ManagementError::NotAccepted { action, desired } => (
             format!("The manager did not accept the request to {action}"),
             vec![Message::Info(format!("  Its desired state is {desired}"))],
-            vec![check_state_step(*group)],
+            Vec::new(),
         ),
     }
 }
@@ -796,10 +789,6 @@ fn refusal(code: Code) -> bool {
 
 fn list_step(group: DeploymentGroup) -> NextStep {
     NextStep::new(format!("List the {}s:", group.noun())).with_command(group.list_command())
-}
-
-fn check_state_step(group: DeploymentGroup) -> NextStep {
-    NextStep::new("Check its current state:").with_command(group.list_command())
 }
 
 fn placed_deployments(node_name: &str, deployments: &[PlacedDeployment]) -> Typed {
@@ -1352,7 +1341,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_precondition_shows_the_manager_message_and_where_to_check_the_state() {
+    fn a_failed_precondition_shows_the_manager_message_without_a_next_step() {
         let error = anyhow::Error::new(call_failed(DeploymentGroup::Model, "pause Gemma")(
             Status::failed_precondition(
                 "model lifecycle operation is not valid for the current state",
@@ -1362,9 +1351,6 @@ mod tests {
         let layout = [
             "✘ The manager refused to pause Gemma",
             "  model lifecycle operation is not valid for the current state",
-            "Next",
-            "  › Check its current state:",
-            "      dotc model list",
         ];
 
         assert_eq!(lines(&failure, false), layout);
@@ -1383,7 +1369,7 @@ mod tests {
         assert_eq!(
             chain_line(&error),
             "cannot pause Gemma: the manager returned FailedPrecondition: model lifecycle \
-             operation is not valid for the current state; see `dotc model list`"
+             operation is not valid for the current state"
         );
     }
 
@@ -1436,7 +1422,6 @@ mod tests {
     #[test]
     fn an_unaccepted_lifecycle_request_shows_the_returned_desired_state() {
         let error = anyhow::Error::new(ManagementError::NotAccepted {
-            group: DeploymentGroup::Model,
             action: "pause Gemma".to_owned(),
             desired: "Present".to_owned(),
         });
@@ -1446,9 +1431,6 @@ mod tests {
             [
                 "✘ The manager did not accept the request to pause Gemma",
                 "  Its desired state is Present",
-                "Next",
-                "  › Check its current state:",
-                "      dotc model list",
             ]
         );
     }

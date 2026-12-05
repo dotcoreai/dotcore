@@ -28,6 +28,7 @@ pub mod guided;
 mod hardware;
 mod hint;
 mod hosts;
+mod launcher;
 mod management;
 mod model;
 mod node;

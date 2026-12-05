@@ -111,6 +111,7 @@ pub(crate) fn init_arguments(applications: ApplicationsChoice) -> SiteInitArgs {
         replace: false,
         if_missing: false,
         force: false,
+        from_launcher: false,
         removal: RuntimeRemovalArgs {
             yes: false,
             skip_runtime_cleanup: false,
