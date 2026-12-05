@@ -320,6 +320,7 @@ describe("separate catalog and model read contracts", () => {
       "execution_capabilities",
       "input_capabilities",
       "request_kinds",
+      "thinking",
       "options",
       "maximum_context_tokens",
       "excluded_engine_parameter_ids",

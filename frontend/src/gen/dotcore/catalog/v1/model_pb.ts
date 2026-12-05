@@ -22,7 +22,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file dotcore/catalog/v1/model.proto.
  */
 export const file_dotcore_catalog_v1_model: GenFile = /*@__PURE__*/
-  fileDesc("Ch5kb3Rjb3JlL2NhdGFsb2cvdjEvbW9kZWwucHJvdG8SEmRvdGNvcmUuY2F0YWxvZy52MSL2AwoFTW9kZWwSEAoIbW9kZWxfaWQYASABKAkSFAoMZGlzcGxheV9uYW1lGAIgASgJEg8KB3ZlcnNpb24YAyABKAkSHgoWbWF4aW11bV9jb250ZXh0X3Rva2VucxgMIAEoDRI0CglhcnRpZmFjdHMYBCADKAsyIS5kb3Rjb3JlLmNhdGFsb2cudjEuTW9kZWxBcnRpZmFjdBIyCghwcm9maWxlcxgFIAMoCzIgLmRvdGNvcmUuY2F0YWxvZy52MS5Nb2RlbFByb2ZpbGUSRwoTYXV4aWxpYXJ5X2FydGlmYWN0cxgHIAMoCzIqLmRvdGNvcmUuY2F0YWxvZy52MS5Nb2RlbEF1eGlsaWFyeUFydGlmYWN0EkQKDmNvbmZpZ3VyYXRpb25zGAggAygLMiwuZG90Y29yZS5jYXRhbG9nLnYxLk1vZGVsRW5naW5lQ29uZmlndXJhdGlvbhIwCgdvcHRpb25zGAkgAygLMh8uZG90Y29yZS5jYXRhbG9nLnYxLk1vZGVsT3B0aW9uEjsKDGludGVsbGlnZW5jZRgKIAEoCzIlLmRvdGNvcmUuY2F0YWxvZy52MS5JbnRlbGxpZ2VuY2VTY29yZRIsCgdsaWNlbnNlGAsgASgLMhsuZG90Y29yZS5jYXRhbG9nLnYxLkxpY2Vuc2UiJAoRSW50ZWxsaWdlbmNlU2NvcmUSDwoHb3ZlcmFsbBgBIAEoASKAAQoNTW9kZWxBcnRpZmFjdBI9CgZzb3VyY2UYASABKAsyLS5kb3Rjb3JlLmNhdGFsb2cudjEuSHVnZ2luZ0ZhY2VBcnRpZmFjdFNvdXJjZRITCgthcnRpZmFjdF9pZBgCIAEoCRIbChN3ZWlnaHRfcXVhbnRpemF0aW9uGAMgASgJInYKFk1vZGVsQXV4aWxpYXJ5QXJ0aWZhY3QSHQoVYXV4aWxpYXJ5X2FydGlmYWN0X2lkGAEgASgJEj0KBnNvdXJjZRgCIAEoCzItLmRvdGNvcmUuY2F0YWxvZy52MS5IdWdnaW5nRmFjZUFydGlmYWN0U291cmNlIs4BChlIdWdnaW5nRmFjZUFydGlmYWN0U291cmNlEhIKCnJlcG9zaXRvcnkYASABKAkSEAoIcmV2aXNpb24YAiABKAkSOwoEZmlsZRgDIAEoCzIrLmRvdGNvcmUuY2F0YWxvZy52MS5IdWdnaW5nRmFjZUZpbGVBcnRpZmFjdEgAEkMKCHNuYXBzaG90GAQgASgLMi8uZG90Y29yZS5jYXRhbG9nLnYxLkh1Z2dpbmdGYWNlU25hcHNob3RBcnRpZmFjdEgAQgkKB2NvbnRlbnQiQgoXSHVnZ2luZ0ZhY2VGaWxlQXJ0aWZhY3QSDAoEcGF0aBgBIAEoCRIZChFwcm92ZW5hbmNlX2RpZ2VzdBgCIAEoCSJZChtIdWdnaW5nRmFjZVNuYXBzaG90QXJ0aWZhY3QSOgoFZmlsZXMYASADKAsyKy5kb3Rjb3JlLmNhdGFsb2cudjEuSHVnZ2luZ0ZhY2VTbmFwc2hvdEZpbGUiQgoXSHVnZ2luZ0ZhY2VTbmFwc2hvdEZpbGUSDAoEcGF0aBgBIAEoCRIZChFwcm92ZW5hbmNlX2RpZ2VzdBgCIAEoCSLeBQoYTW9kZWxFbmdpbmVDb25maWd1cmF0aW9uEhgKEGNvbmZpZ3VyYXRpb25faWQYASABKAkSFgoOZW5naW5lX2xpbmVfaWQYDSABKAkSJQoYcGlubmVkX2VuZ2luZV9yZWxlYXNlX2lkGA4gASgJSACIAQESQwoRYXJ0aWZhY3RfYmluZGluZ3MYAyADKAsyKC5kb3Rjb3JlLmNhdGFsb2cudjEuTW9kZWxBcnRpZmFjdEJpbmRpbmcSPQoQaGFyZHdhcmVfc3VwcG9ydBgJIAMoCzIjLmRvdGNvcmUuY2F0YWxvZy52MS5IYXJkd2FyZVN1cHBvcnQSSQoUZW5naW5lX2NvbmZpZ3VyYXRpb24YBSABKAsyKy5kb3Rjb3JlLmVuZ2luZS52MS5FbmdpbmVNb2RlbENvbmZpZ3VyYXRpb24STgoWZXhlY3V0aW9uX2NhcGFiaWxpdGllcxgGIAEoCzIuLmRvdGNvcmUuY2F0YWxvZy52MS5Nb2RlbEV4ZWN1dGlvbkNhcGFiaWxpdGllcxJGChJpbnB1dF9jYXBhYmlsaXRpZXMYByABKAsyKi5kb3Rjb3JlLmNhdGFsb2cudjEuTW9kZWxJbnB1dENhcGFiaWxpdGllcxI/Cg1yZXF1ZXN0X2tpbmRzGAsgAygOMiguZG90Y29yZS5jYXRhbG9nLnYxLkluZmVyZW5jZVJlcXVlc3RLaW5kEj0KB29wdGlvbnMYCCADKAsyLC5kb3Rjb3JlLmNhdGFsb2cudjEuTW9kZWxDb25maWd1cmF0aW9uT3B0aW9uEiMKFm1heGltdW1fY29udGV4dF90b2tlbnMYCiABKA1IAYgBARIlCh1leGNsdWRlZF9lbmdpbmVfcGFyYW1ldGVyX2lkcxgMIAMoCUIbChlfcGlubmVkX2VuZ2luZV9yZWxlYXNlX2lkQhkKF19tYXhpbXVtX2NvbnRleHRfdG9rZW5zImUKFE1vZGVsQXJ0aWZhY3RCaW5kaW5nEhIKCmJpbmRpbmdfaWQYASABKAkSGQoRbW9kZWxfYXJ0aWZhY3RfaWQYAiABKAkSHgoWYXV4aWxpYXJ5X2FydGlmYWN0X2lkcxgDIAMoCSL7AgoMTW9kZWxQcm9maWxlEhIKCnByb2ZpbGVfaWQYASABKAkSGQoRY29uZmlndXJhdGlvbl9pZHMYAiADKAkSKQohZGVmYXVsdF9tb2RlbF9hcnRpZmFjdF9iaW5kaW5nX2lkGAMgASgJEkYKGWVuZ2luZV9wYXJhbWV0ZXJfZGVmYXVsdHMYBCABKAsyIy5kb3Rjb3JlLmNhdGFsb2cudjEuUGFyYW1ldGVyVmFsdWVzEl4KJWVuZ2luZV9wYXJhbWV0ZXJfdmlzaWJpbGl0eV9vdmVycmlkZXMYCSADKAsyLy5kb3Rjb3JlLmNhdGFsb2cudjEuUGFyYW1ldGVyVmlzaWJpbGl0eU92ZXJyaWRlEhQKDGRpc3BsYXlfbmFtZRgFIAEoCRITCgtkZXNjcmlwdGlvbhgGIAEoCRI+Cg9vcHRpb25fZGVmYXVsdHMYByADKAsyJS5kb3Rjb3JlLmNhdGFsb2cudjEuTW9kZWxPcHRpb25WYWx1ZXMicAobUGFyYW1ldGVyVmlzaWJpbGl0eU92ZXJyaWRlEhQKDHBhcmFtZXRlcl9pZBgBIAEoCRI7Cgp2aXNpYmlsaXR5GAIgASgOMicuZG90Y29yZS5jYXRhbG9nLnYxLlBhcmFtZXRlclZpc2liaWxpdHki/QIKC01vZGVsT3B0aW9uEhEKCW9wdGlvbl9pZBgBIAEoCRIUCgxkaXNwbGF5X25hbWUYAiABKAkSEwoLZGVzY3JpcHRpb24YBiABKAkSDwoHc3VtbWFyeRgIIAEoCRI7Cgp2aXNpYmlsaXR5GAcgASgOMicuZG90Y29yZS5jYXRhbG9nLnYxLlBhcmFtZXRlclZpc2liaWxpdHkSNwoGdmlzaW9uGAMgASgLMiUuZG90Y29yZS5jYXRhbG9nLnYxLlZpc2lvbk1vZGVsT3B0aW9uSAASUgoUc3BlY3VsYXRpdmVfZGVjb2RpbmcYBCABKAsyMi5kb3Rjb3JlLmNhdGFsb2cudjEuU3BlY3VsYXRpdmVEZWNvZGluZ01vZGVsT3B0aW9uSAASTQoSa3ZfY2FjaGVfcHJlY2lzaW9uGAUgASgLMi8uZG90Y29yZS5jYXRhbG9nLnYxLkt2Q2FjaGVQcmVjaXNpb25Nb2RlbE9wdGlvbkgAQgYKBGtpbmQiEwoRVmlzaW9uTW9kZWxPcHRpb24iXwoeU3BlY3VsYXRpdmVEZWNvZGluZ01vZGVsT3B0aW9uEj0KBm1ldGhvZBgBIAEoDjItLmRvdGNvcmUuY2F0YWxvZy52MS5TcGVjdWxhdGl2ZURlY29kaW5nTWV0aG9kIh0KG0t2Q2FjaGVQcmVjaXNpb25Nb2RlbE9wdGlvbiLsAQoYTW9kZWxDb25maWd1cmF0aW9uT3B0aW9uEhEKCW9wdGlvbl9pZBgBIAEoCRJGCgpwYXJhbWV0ZXJzGAIgAygLMjIuZG90Y29yZS5jYXRhbG9nLnYxLk1vZGVsT3B0aW9uUGFyYW1ldGVyRGVmaW5pdGlvbhI9Cg5kZWZhdWx0X3ZhbHVlcxgDIAEoCzIlLmRvdGNvcmUuY2F0YWxvZy52MS5Nb2RlbE9wdGlvblZhbHVlcxIdChVzdXBwb3J0ZWRfYmluZGluZ19pZHMYBCADKAkSFwoPY29tcGF0aWJsZV93aGVuGAUgASgJItQCCh5Nb2RlbE9wdGlvblBhcmFtZXRlckRlZmluaXRpb24SFAoMcGFyYW1ldGVyX2lkGAEgASgJEhQKDGRpc3BsYXlfbmFtZRgCIAEoCRJICgdib29sZWFuGAMgASgLMjUuZG90Y29yZS5jYXRhbG9nLnYxLkJvb2xlYW5Nb2RlbE9wdGlvblBhcmFtZXRlclNjaGVtYUgAElkKEHVuc2lnbmVkX2ludGVnZXIYBCABKAsyPS5kb3Rjb3JlLmNhdGFsb2cudjEuVW5zaWduZWRJbnRlZ2VyTW9kZWxPcHRpb25QYXJhbWV0ZXJTY2hlbWFIABJPCgtzdHJpbmdfZW51bRgFIAEoCzI4LmRvdGNvcmUuY2F0YWxvZy52MS5TdHJpbmdFbnVtTW9kZWxPcHRpb25QYXJhbWV0ZXJTY2hlbWFIAEIQCg5wYXJhbWV0ZXJfdHlwZSIjCiFCb29sZWFuTW9kZWxPcHRpb25QYXJhbWV0ZXJTY2hlbWEiWwopVW5zaWduZWRJbnRlZ2VyTW9kZWxPcHRpb25QYXJhbWV0ZXJTY2hlbWESDwoHbWluaW11bRgBIAEoBBIPCgdtYXhpbXVtGAIgASgEEgwKBHVuaXQYAyABKAkiNgokU3RyaW5nRW51bU1vZGVsT3B0aW9uUGFyYW1ldGVyU2NoZW1hEg4KBnZhbHVlcxgBIAMoCSJlChFNb2RlbE9wdGlvblZhbHVlcxIRCglvcHRpb25faWQYASABKAkSPQoGdmFsdWVzGAIgAygLMi0uZG90Y29yZS5jYXRhbG9nLnYxLk1vZGVsT3B0aW9uUGFyYW1ldGVyVmFsdWUiewoZTW9kZWxPcHRpb25QYXJhbWV0ZXJWYWx1ZRIUCgxwYXJhbWV0ZXJfaWQYASABKAkSEQoHYm9vbGVhbhgCIAEoCEgAEhoKEHVuc2lnbmVkX2ludGVnZXIYAyABKARIABIQCgZzdHJpbmcYBCABKAlIAEIHCgV2YWx1ZSJnChpNb2RlbEV4ZWN1dGlvbkNhcGFiaWxpdGllcxJJChlzdXBwb3J0ZWRfcGFyYWxsZWxfc2hhcGVzGAEgAygOMiYuZG90Y29yZS5jYXRhbG9nLnYxLk1vZGVsUGFyYWxsZWxTaGFwZSJ1Cg9IYXJkd2FyZVN1cHBvcnQSGQoRaGFyZHdhcmVfY2xhc3NfaWQYASABKAkSRwoVaGFyZHdhcmVfcmVxdWlyZW1lbnRzGAIgASgLMiguZG90Y29yZS5jYXRhbG9nLnYxLkhhcmR3YXJlUmVxdWlyZW1lbnRzKr0BChlTcGVjdWxhdGl2ZURlY29kaW5nTWV0aG9kEisKJ1NQRUNVTEFUSVZFX0RFQ09ESU5HX01FVEhPRF9VTlNQRUNJRklFRBAAEiMKH1NQRUNVTEFUSVZFX0RFQ09ESU5HX01FVEhPRF9NVFAQARImCiJTUEVDVUxBVElWRV9ERUNPRElOR19NRVRIT0RfRFNQQVJLEAISJgoiU1BFQ1VMQVRJVkVfREVDT0RJTkdfTUVUSE9EX0RGTEFTSBADYgZwcm90bzM", [file_dotcore_catalog_v1_execution, file_dotcore_catalog_v1_hardware_class, file_dotcore_catalog_v1_license, file_dotcore_catalog_v1_model_capabilities, file_dotcore_catalog_v1_parameter, file_dotcore_engine_v1_engine]);
+  fileDesc("Ch5kb3Rjb3JlL2NhdGFsb2cvdjEvbW9kZWwucHJvdG8SEmRvdGNvcmUuY2F0YWxvZy52MSL2AwoFTW9kZWwSEAoIbW9kZWxfaWQYASABKAkSFAoMZGlzcGxheV9uYW1lGAIgASgJEg8KB3ZlcnNpb24YAyABKAkSHgoWbWF4aW11bV9jb250ZXh0X3Rva2VucxgMIAEoDRI0CglhcnRpZmFjdHMYBCADKAsyIS5kb3Rjb3JlLmNhdGFsb2cudjEuTW9kZWxBcnRpZmFjdBIyCghwcm9maWxlcxgFIAMoCzIgLmRvdGNvcmUuY2F0YWxvZy52MS5Nb2RlbFByb2ZpbGUSRwoTYXV4aWxpYXJ5X2FydGlmYWN0cxgHIAMoCzIqLmRvdGNvcmUuY2F0YWxvZy52MS5Nb2RlbEF1eGlsaWFyeUFydGlmYWN0EkQKDmNvbmZpZ3VyYXRpb25zGAggAygLMiwuZG90Y29yZS5jYXRhbG9nLnYxLk1vZGVsRW5naW5lQ29uZmlndXJhdGlvbhIwCgdvcHRpb25zGAkgAygLMh8uZG90Y29yZS5jYXRhbG9nLnYxLk1vZGVsT3B0aW9uEjsKDGludGVsbGlnZW5jZRgKIAEoCzIlLmRvdGNvcmUuY2F0YWxvZy52MS5JbnRlbGxpZ2VuY2VTY29yZRIsCgdsaWNlbnNlGAsgASgLMhsuZG90Y29yZS5jYXRhbG9nLnYxLkxpY2Vuc2UiJAoRSW50ZWxsaWdlbmNlU2NvcmUSDwoHb3ZlcmFsbBgBIAEoASKAAQoNTW9kZWxBcnRpZmFjdBI9CgZzb3VyY2UYASABKAsyLS5kb3Rjb3JlLmNhdGFsb2cudjEuSHVnZ2luZ0ZhY2VBcnRpZmFjdFNvdXJjZRITCgthcnRpZmFjdF9pZBgCIAEoCRIbChN3ZWlnaHRfcXVhbnRpemF0aW9uGAMgASgJInYKFk1vZGVsQXV4aWxpYXJ5QXJ0aWZhY3QSHQoVYXV4aWxpYXJ5X2FydGlmYWN0X2lkGAEgASgJEj0KBnNvdXJjZRgCIAEoCzItLmRvdGNvcmUuY2F0YWxvZy52MS5IdWdnaW5nRmFjZUFydGlmYWN0U291cmNlIs4BChlIdWdnaW5nRmFjZUFydGlmYWN0U291cmNlEhIKCnJlcG9zaXRvcnkYASABKAkSEAoIcmV2aXNpb24YAiABKAkSOwoEZmlsZRgDIAEoCzIrLmRvdGNvcmUuY2F0YWxvZy52MS5IdWdnaW5nRmFjZUZpbGVBcnRpZmFjdEgAEkMKCHNuYXBzaG90GAQgASgLMi8uZG90Y29yZS5jYXRhbG9nLnYxLkh1Z2dpbmdGYWNlU25hcHNob3RBcnRpZmFjdEgAQgkKB2NvbnRlbnQiQgoXSHVnZ2luZ0ZhY2VGaWxlQXJ0aWZhY3QSDAoEcGF0aBgBIAEoCRIZChFwcm92ZW5hbmNlX2RpZ2VzdBgCIAEoCSJZChtIdWdnaW5nRmFjZVNuYXBzaG90QXJ0aWZhY3QSOgoFZmlsZXMYASADKAsyKy5kb3Rjb3JlLmNhdGFsb2cudjEuSHVnZ2luZ0ZhY2VTbmFwc2hvdEZpbGUiQgoXSHVnZ2luZ0ZhY2VTbmFwc2hvdEZpbGUSDAoEcGF0aBgBIAEoCRIZChFwcm92ZW5hbmNlX2RpZ2VzdBgCIAEoCSKZBgoYTW9kZWxFbmdpbmVDb25maWd1cmF0aW9uEhgKEGNvbmZpZ3VyYXRpb25faWQYASABKAkSFgoOZW5naW5lX2xpbmVfaWQYDSABKAkSJQoYcGlubmVkX2VuZ2luZV9yZWxlYXNlX2lkGA4gASgJSACIAQESQwoRYXJ0aWZhY3RfYmluZGluZ3MYAyADKAsyKC5kb3Rjb3JlLmNhdGFsb2cudjEuTW9kZWxBcnRpZmFjdEJpbmRpbmcSPQoQaGFyZHdhcmVfc3VwcG9ydBgJIAMoCzIjLmRvdGNvcmUuY2F0YWxvZy52MS5IYXJkd2FyZVN1cHBvcnQSSQoUZW5naW5lX2NvbmZpZ3VyYXRpb24YBSABKAsyKy5kb3Rjb3JlLmVuZ2luZS52MS5FbmdpbmVNb2RlbENvbmZpZ3VyYXRpb24STgoWZXhlY3V0aW9uX2NhcGFiaWxpdGllcxgGIAEoCzIuLmRvdGNvcmUuY2F0YWxvZy52MS5Nb2RlbEV4ZWN1dGlvbkNhcGFiaWxpdGllcxJGChJpbnB1dF9jYXBhYmlsaXRpZXMYByABKAsyKi5kb3Rjb3JlLmNhdGFsb2cudjEuTW9kZWxJbnB1dENhcGFiaWxpdGllcxI/Cg1yZXF1ZXN0X2tpbmRzGAsgAygOMiguZG90Y29yZS5jYXRhbG9nLnYxLkluZmVyZW5jZVJlcXVlc3RLaW5kEjkKCHRoaW5raW5nGA8gASgLMicuZG90Y29yZS5jYXRhbG9nLnYxLlRoaW5raW5nRGVjbGFyYXRpb24SPQoHb3B0aW9ucxgIIAMoCzIsLmRvdGNvcmUuY2F0YWxvZy52MS5Nb2RlbENvbmZpZ3VyYXRpb25PcHRpb24SIwoWbWF4aW11bV9jb250ZXh0X3Rva2VucxgKIAEoDUgBiAEBEiUKHWV4Y2x1ZGVkX2VuZ2luZV9wYXJhbWV0ZXJfaWRzGAwgAygJQhsKGV9waW5uZWRfZW5naW5lX3JlbGVhc2VfaWRCGQoXX21heGltdW1fY29udGV4dF90b2tlbnMiZQoUTW9kZWxBcnRpZmFjdEJpbmRpbmcSEgoKYmluZGluZ19pZBgBIAEoCRIZChFtb2RlbF9hcnRpZmFjdF9pZBgCIAEoCRIeChZhdXhpbGlhcnlfYXJ0aWZhY3RfaWRzGAMgAygJIvsCCgxNb2RlbFByb2ZpbGUSEgoKcHJvZmlsZV9pZBgBIAEoCRIZChFjb25maWd1cmF0aW9uX2lkcxgCIAMoCRIpCiFkZWZhdWx0X21vZGVsX2FydGlmYWN0X2JpbmRpbmdfaWQYAyABKAkSRgoZZW5naW5lX3BhcmFtZXRlcl9kZWZhdWx0cxgEIAEoCzIjLmRvdGNvcmUuY2F0YWxvZy52MS5QYXJhbWV0ZXJWYWx1ZXMSXgolZW5naW5lX3BhcmFtZXRlcl92aXNpYmlsaXR5X292ZXJyaWRlcxgJIAMoCzIvLmRvdGNvcmUuY2F0YWxvZy52MS5QYXJhbWV0ZXJWaXNpYmlsaXR5T3ZlcnJpZGUSFAoMZGlzcGxheV9uYW1lGAUgASgJEhMKC2Rlc2NyaXB0aW9uGAYgASgJEj4KD29wdGlvbl9kZWZhdWx0cxgHIAMoCzIlLmRvdGNvcmUuY2F0YWxvZy52MS5Nb2RlbE9wdGlvblZhbHVlcyJwChtQYXJhbWV0ZXJWaXNpYmlsaXR5T3ZlcnJpZGUSFAoMcGFyYW1ldGVyX2lkGAEgASgJEjsKCnZpc2liaWxpdHkYAiABKA4yJy5kb3Rjb3JlLmNhdGFsb2cudjEuUGFyYW1ldGVyVmlzaWJpbGl0eSL9AgoLTW9kZWxPcHRpb24SEQoJb3B0aW9uX2lkGAEgASgJEhQKDGRpc3BsYXlfbmFtZRgCIAEoCRITCgtkZXNjcmlwdGlvbhgGIAEoCRIPCgdzdW1tYXJ5GAggASgJEjsKCnZpc2liaWxpdHkYByABKA4yJy5kb3Rjb3JlLmNhdGFsb2cudjEuUGFyYW1ldGVyVmlzaWJpbGl0eRI3CgZ2aXNpb24YAyABKAsyJS5kb3Rjb3JlLmNhdGFsb2cudjEuVmlzaW9uTW9kZWxPcHRpb25IABJSChRzcGVjdWxhdGl2ZV9kZWNvZGluZxgEIAEoCzIyLmRvdGNvcmUuY2F0YWxvZy52MS5TcGVjdWxhdGl2ZURlY29kaW5nTW9kZWxPcHRpb25IABJNChJrdl9jYWNoZV9wcmVjaXNpb24YBSABKAsyLy5kb3Rjb3JlLmNhdGFsb2cudjEuS3ZDYWNoZVByZWNpc2lvbk1vZGVsT3B0aW9uSABCBgoEa2luZCITChFWaXNpb25Nb2RlbE9wdGlvbiJfCh5TcGVjdWxhdGl2ZURlY29kaW5nTW9kZWxPcHRpb24SPQoGbWV0aG9kGAEgASgOMi0uZG90Y29yZS5jYXRhbG9nLnYxLlNwZWN1bGF0aXZlRGVjb2RpbmdNZXRob2QiHQobS3ZDYWNoZVByZWNpc2lvbk1vZGVsT3B0aW9uIuwBChhNb2RlbENvbmZpZ3VyYXRpb25PcHRpb24SEQoJb3B0aW9uX2lkGAEgASgJEkYKCnBhcmFtZXRlcnMYAiADKAsyMi5kb3Rjb3JlLmNhdGFsb2cudjEuTW9kZWxPcHRpb25QYXJhbWV0ZXJEZWZpbml0aW9uEj0KDmRlZmF1bHRfdmFsdWVzGAMgASgLMiUuZG90Y29yZS5jYXRhbG9nLnYxLk1vZGVsT3B0aW9uVmFsdWVzEh0KFXN1cHBvcnRlZF9iaW5kaW5nX2lkcxgEIAMoCRIXCg9jb21wYXRpYmxlX3doZW4YBSABKAki1AIKHk1vZGVsT3B0aW9uUGFyYW1ldGVyRGVmaW5pdGlvbhIUCgxwYXJhbWV0ZXJfaWQYASABKAkSFAoMZGlzcGxheV9uYW1lGAIgASgJEkgKB2Jvb2xlYW4YAyABKAsyNS5kb3Rjb3JlLmNhdGFsb2cudjEuQm9vbGVhbk1vZGVsT3B0aW9uUGFyYW1ldGVyU2NoZW1hSAASWQoQdW5zaWduZWRfaW50ZWdlchgEIAEoCzI9LmRvdGNvcmUuY2F0YWxvZy52MS5VbnNpZ25lZEludGVnZXJNb2RlbE9wdGlvblBhcmFtZXRlclNjaGVtYUgAEk8KC3N0cmluZ19lbnVtGAUgASgLMjguZG90Y29yZS5jYXRhbG9nLnYxLlN0cmluZ0VudW1Nb2RlbE9wdGlvblBhcmFtZXRlclNjaGVtYUgAQhAKDnBhcmFtZXRlcl90eXBlIiMKIUJvb2xlYW5Nb2RlbE9wdGlvblBhcmFtZXRlclNjaGVtYSJbCilVbnNpZ25lZEludGVnZXJNb2RlbE9wdGlvblBhcmFtZXRlclNjaGVtYRIPCgdtaW5pbXVtGAEgASgEEg8KB21heGltdW0YAiABKAQSDAoEdW5pdBgDIAEoCSI2CiRTdHJpbmdFbnVtTW9kZWxPcHRpb25QYXJhbWV0ZXJTY2hlbWESDgoGdmFsdWVzGAEgAygJImUKEU1vZGVsT3B0aW9uVmFsdWVzEhEKCW9wdGlvbl9pZBgBIAEoCRI9CgZ2YWx1ZXMYAiADKAsyLS5kb3Rjb3JlLmNhdGFsb2cudjEuTW9kZWxPcHRpb25QYXJhbWV0ZXJWYWx1ZSJ7ChlNb2RlbE9wdGlvblBhcmFtZXRlclZhbHVlEhQKDHBhcmFtZXRlcl9pZBgBIAEoCRIRCgdib29sZWFuGAIgASgISAASGgoQdW5zaWduZWRfaW50ZWdlchgDIAEoBEgAEhAKBnN0cmluZxgEIAEoCUgAQgcKBXZhbHVlImcKGk1vZGVsRXhlY3V0aW9uQ2FwYWJpbGl0aWVzEkkKGXN1cHBvcnRlZF9wYXJhbGxlbF9zaGFwZXMYASADKA4yJi5kb3Rjb3JlLmNhdGFsb2cudjEuTW9kZWxQYXJhbGxlbFNoYXBlInUKD0hhcmR3YXJlU3VwcG9ydBIZChFoYXJkd2FyZV9jbGFzc19pZBgBIAEoCRJHChVoYXJkd2FyZV9yZXF1aXJlbWVudHMYAiABKAsyKC5kb3Rjb3JlLmNhdGFsb2cudjEuSGFyZHdhcmVSZXF1aXJlbWVudHMijAEKE1RoaW5raW5nRGVjbGFyYXRpb24SNAoGZWZmb3J0GAEgASgLMiIuZG90Y29yZS5jYXRhbG9nLnYxLlRoaW5raW5nRWZmb3J0SAASNAoGdG9nZ2xlGAIgASgLMiIuZG90Y29yZS5jYXRhbG9nLnYxLlRoaW5raW5nVG9nZ2xlSABCCQoHY29udHJvbCJjCg5UaGlua2luZ0VmZm9ydBI3CgZsZXZlbHMYASADKAsyJy5kb3Rjb3JlLmNhdGFsb2cudjEuVGhpbmtpbmdFZmZvcnRMZXZlbBIQCgNvZmYYAiABKAlIAIgBAUIGCgRfb2ZmIlYKE1RoaW5raW5nRWZmb3J0TGV2ZWwSMAoFbGV2ZWwYASABKA4yIS5kb3Rjb3JlLmNhdGFsb2cudjEuVGhpbmtpbmdMZXZlbBINCgV2YWx1ZRgCIAEoCSIQCg5UaGlua2luZ1RvZ2dsZSq9AQoZU3BlY3VsYXRpdmVEZWNvZGluZ01ldGhvZBIrCidTUEVDVUxBVElWRV9ERUNPRElOR19NRVRIT0RfVU5TUEVDSUZJRUQQABIjCh9TUEVDVUxBVElWRV9ERUNPRElOR19NRVRIT0RfTVRQEAESJgoiU1BFQ1VMQVRJVkVfREVDT0RJTkdfTUVUSE9EX0RTUEFSSxACEiYKIlNQRUNVTEFUSVZFX0RFQ09ESU5HX01FVEhPRF9ERkxBU0gQAyrJAQoNVGhpbmtpbmdMZXZlbBIeChpUSElOS0lOR19MRVZFTF9VTlNQRUNJRklFRBAAEhoKFlRISU5LSU5HX0xFVkVMX01JTklNQUwQARIWChJUSElOS0lOR19MRVZFTF9MT1cQAhIZChVUSElOS0lOR19MRVZFTF9NRURJVU0QAxIXChNUSElOS0lOR19MRVZFTF9ISUdIEAQSGAoUVEhJTktJTkdfTEVWRUxfWEhJR0gQBRIWChJUSElOS0lOR19MRVZFTF9NQVgQBmIGcHJvdG8z", [file_dotcore_catalog_v1_execution, file_dotcore_catalog_v1_hardware_class, file_dotcore_catalog_v1_license, file_dotcore_catalog_v1_model_capabilities, file_dotcore_catalog_v1_parameter, file_dotcore_engine_v1_engine]);
 
 /**
  * An immutable artifact-manager catalog declaration. The inference controller
@@ -401,6 +401,14 @@ export type ModelEngineConfiguration = Message<"dotcore.catalog.v1.ModelEngineCo
    * @generated from field: repeated dotcore.catalog.v1.InferenceRequestKind request_kinds = 11;
    */
   requestKinds: InferenceRequestKind[];
+
+  /**
+   * How the model's chat template controls thinking; absent when the model doesn't think or its
+   * template controls thinking another way.
+   *
+   * @generated from field: dotcore.catalog.v1.ThinkingDeclaration thinking = 15;
+   */
+  thinking?: ThinkingDeclaration;
 
   /**
    * Configuration-local option schemas, defaults, and engine realizations.
@@ -1007,6 +1015,113 @@ export const HardwareSupportSchema: GenMessage<HardwareSupport> = /*@__PURE__*/
   messageDesc(file_dotcore_catalog_v1_model, 24);
 
 /**
+ * Declares how one configuration's chat template controls thinking, so requests for a thinking
+ * effort become one the model has. It holds for every artifact binding of the configuration.
+ *
+ * @generated from message dotcore.catalog.v1.ThinkingDeclaration
+ */
+export type ThinkingDeclaration = Message<"dotcore.catalog.v1.ThinkingDeclaration"> & {
+  /**
+   * @generated from oneof dotcore.catalog.v1.ThinkingDeclaration.control
+   */
+  control: {
+    /**
+     * Effort levels the template takes, with its optional off value.
+     *
+     * @generated from field: dotcore.catalog.v1.ThinkingEffort effort = 1;
+     */
+    value: ThinkingEffort;
+    case: "effort";
+  } | {
+    /**
+     * An on and off switch, for templates that only turn thinking on or off.
+     *
+     * @generated from field: dotcore.catalog.v1.ThinkingToggle toggle = 2;
+     */
+    value: ThinkingToggle;
+    case: "toggle";
+  } | { case: undefined; value?: undefined };
+};
+
+/**
+ * Describes the message dotcore.catalog.v1.ThinkingDeclaration.
+ * Use `create(ThinkingDeclarationSchema)` to create a new message.
+ */
+export const ThinkingDeclarationSchema: GenMessage<ThinkingDeclaration> = /*@__PURE__*/
+  messageDesc(file_dotcore_catalog_v1_model, 25);
+
+/**
+ * Declares a template's effort levels, weakest to strongest, and how it turns thinking off.
+ *
+ * @generated from message dotcore.catalog.v1.ThinkingEffort
+ */
+export type ThinkingEffort = Message<"dotcore.catalog.v1.ThinkingEffort"> & {
+  /**
+   * Levels the template has, strictly weakest to strongest, each at most once; non-empty.
+   *
+   * @generated from field: repeated dotcore.catalog.v1.ThinkingEffortLevel levels = 1;
+   */
+  levels: ThinkingEffortLevel[];
+
+  /**
+   * Template value that turns thinking off; absent when the model can't turn thinking off.
+   *
+   * @generated from field: optional string off = 2;
+   */
+  off?: string;
+};
+
+/**
+ * Describes the message dotcore.catalog.v1.ThinkingEffort.
+ * Use `create(ThinkingEffortSchema)` to create a new message.
+ */
+export const ThinkingEffortSchema: GenMessage<ThinkingEffort> = /*@__PURE__*/
+  messageDesc(file_dotcore_catalog_v1_model, 26);
+
+/**
+ * Maps one well-known effort level to the template's own value for it.
+ *
+ * @generated from message dotcore.catalog.v1.ThinkingEffortLevel
+ */
+export type ThinkingEffortLevel = Message<"dotcore.catalog.v1.ThinkingEffortLevel"> & {
+  /**
+   * Well-known level this template value stands for. Required.
+   *
+   * @generated from field: dotcore.catalog.v1.ThinkingLevel level = 1;
+   */
+  level: ThinkingLevel;
+
+  /**
+   * Template's own non-empty value for the level.
+   *
+   * @generated from field: string value = 2;
+   */
+  value: string;
+};
+
+/**
+ * Describes the message dotcore.catalog.v1.ThinkingEffortLevel.
+ * Use `create(ThinkingEffortLevelSchema)` to create a new message.
+ */
+export const ThinkingEffortLevelSchema: GenMessage<ThinkingEffortLevel> = /*@__PURE__*/
+  messageDesc(file_dotcore_catalog_v1_model, 27);
+
+/**
+ * Declares a template that only turns thinking on or off.
+ *
+ * @generated from message dotcore.catalog.v1.ThinkingToggle
+ */
+export type ThinkingToggle = Message<"dotcore.catalog.v1.ThinkingToggle"> & {
+};
+
+/**
+ * Describes the message dotcore.catalog.v1.ThinkingToggle.
+ * Use `create(ThinkingToggleSchema)` to create a new message.
+ */
+export const ThinkingToggleSchema: GenMessage<ThinkingToggle> = /*@__PURE__*/
+  messageDesc(file_dotcore_catalog_v1_model, 28);
+
+/**
  * Draft methods that propose tokens for speculative decoding.
  *
  * @generated from enum dotcore.catalog.v1.SpeculativeDecodingMethod
@@ -1048,4 +1163,66 @@ export enum SpeculativeDecodingMethod {
  */
 export const SpeculativeDecodingMethodSchema: GenEnum<SpeculativeDecodingMethod> = /*@__PURE__*/
   enumDesc(file_dotcore_catalog_v1_model, 0);
+
+/**
+ * Well-known effort levels a model may have, weakest to strongest; `none` is the off form instead.
+ *
+ * @generated from enum dotcore.catalog.v1.ThinkingLevel
+ */
+export enum ThinkingLevel {
+  /**
+   * No declared level; catalog validation rejects it.
+   *
+   * @generated from enum value: THINKING_LEVEL_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * The minimal effort level.
+   *
+   * @generated from enum value: THINKING_LEVEL_MINIMAL = 1;
+   */
+  MINIMAL = 1,
+
+  /**
+   * The low effort level.
+   *
+   * @generated from enum value: THINKING_LEVEL_LOW = 2;
+   */
+  LOW = 2,
+
+  /**
+   * The medium effort level.
+   *
+   * @generated from enum value: THINKING_LEVEL_MEDIUM = 3;
+   */
+  MEDIUM = 3,
+
+  /**
+   * The high effort level.
+   *
+   * @generated from enum value: THINKING_LEVEL_HIGH = 4;
+   */
+  HIGH = 4,
+
+  /**
+   * The xhigh effort level.
+   *
+   * @generated from enum value: THINKING_LEVEL_XHIGH = 5;
+   */
+  XHIGH = 5,
+
+  /**
+   * The max effort level.
+   *
+   * @generated from enum value: THINKING_LEVEL_MAX = 6;
+   */
+  MAX = 6,
+}
+
+/**
+ * Describes the enum dotcore.catalog.v1.ThinkingLevel.
+ */
+export const ThinkingLevelSchema: GenEnum<ThinkingLevel> = /*@__PURE__*/
+  enumDesc(file_dotcore_catalog_v1_model, 1);
 

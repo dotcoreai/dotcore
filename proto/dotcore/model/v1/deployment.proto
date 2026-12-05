@@ -185,6 +185,10 @@ message ResolvedLocalModelDeploymentSnapshot {
   // Fixed configuration-derived inference request kinds.
   repeated dotcore.catalog.v1.InferenceRequestKind request_kinds = 22;
 
+  // Configuration's thinking declaration, which the hosting node's binding reads; absent when it
+  // declares none.
+  dotcore.catalog.v1.ThinkingDeclaration thinking = 27;
+
   // Largest context one request can use with the model's weights, or the configuration's lower one.
   uint64 maximum_context_tokens = 26;
 
