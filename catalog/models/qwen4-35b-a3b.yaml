@@ -1,0 +1,440 @@
+# Qwen4 35B A3B: a 35B mixture of experts (3B active) with a 20B n-gram lookup table read by the
+# first layers, one MTP layer, a vision tower and a 1M token native context.
+# - GGUFs: Unsloth's dynamic quantizations (imatrix-calibrated), each split in two: the first shard
+#   holds the model with its MTP head embedded, the second the n-gram table, which llama.cpp keeps
+#   out of GPU memory: on a dedicated GPU it reads it from disk on demand, on unified memory (GB10,
+#   Mac) it loads it into memory beside the model. The official ggml-org GGUFs offer only
+#   Q8_0, an uncalibrated Q4_K and Q2_K, with MTP in separate files; the tiers here span an RTX 5090
+#   (Q4 and Q5, whose first shards hold 24.7 and 27.8 GB) up to a GB10 or a 96 GB Mac (Q8_0).
+#   Left out: the IQ1 to Q3 tiers (Q4 already fits every target), the K_S, K_M and Q6 variants close
+#   to the tiers here, UD-Q8_K_XL (2.3 GB above Q8_0) and BF16 (113 GB).
+# - vLLM: Qwen's own FP8 (39.7 GB on the GPU, too large for 32 GB cards) and local-inference-lab's
+#   NVFP4 (23.4 GiB on the GPU), a new community ModelOpt build made for vLLM's qwen4 image. vLLM
+#   keeps the n-gram table in host memory. Left out: RadixArk's NVFP4, validated only on SGLang.
+# - MLX: left out until the oMLX launcher can run the tokenizer's remote code.
+# The vision projector is Unsloth's F16 file.
+# - Thinking on llama.cpp: sending chat_template_kwargs.reasoning_effort "off" conflicts with
+#   llama-server's default enable_thinking=true. The top-level reasoning_effort field or
+#   enable_thinking false turns thinking off; "none" is rejected by the template.
+modelId: "qwen4-35b-a3b"
+displayName: "Qwen4 35B A3B"
+version: "4-35b-a3b"
+# max_position_embeddings in the Qwen/Qwen4-35B-A3B config.json (revision 849378c), and the context
+# length in every GGUF's header.
+maximumContextTokens: 1048576
+options:
+  - optionId: "vision"
+    displayName: "Vision"
+    vision: {}
+    visibility: "PARAMETER_VISIBILITY_BASIC"
+    description: "Lets requests include images. Loads the vision projector next to the model, which uses more memory."
+    summary: "Accept images in requests."
+  - optionId: "mtp"
+    displayName: "MTP"
+    speculativeDecoding: { method: "SPECULATIVE_DECODING_METHOD_MTP" }
+    visibility: "PARAMETER_VISIBILITY_ADVANCED"
+    description: "Drafts several tokens ahead and has the model check them together, which makes generation faster. Loads the extra prediction layer, which uses more memory."
+    summary: "Generates faster by drafting tokens ahead, using more memory."
+artifacts:
+  - artifactId: "q4-xl"
+    weightQuantization: "Q4_K_XL"
+    source:
+      repository: "unsloth/Qwen4-35B-A3B-GGUF"
+      revision: "85a51187d937d87d799be9a10fa30732ee31432c"
+      snapshot:
+        files:
+          - path: "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+            provenanceDigest: "c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8"
+          # The n-gram table at IQ4_NL, shared by the IQ1 to Q4 tiers.
+          - path: "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"
+            provenanceDigest: "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+  - artifactId: "q5-xl"
+    weightQuantization: "Q5_K_XL"
+    source:
+      repository: "unsloth/Qwen4-35B-A3B-GGUF"
+      revision: "85a51187d937d87d799be9a10fa30732ee31432c"
+      snapshot:
+        files:
+          - path: "UD-Q5_K_XL/Qwen4-35B-A3B-UD-Q5_K_XL-00001-of-00002.gguf"
+            provenanceDigest: "763bd7a23d043d632ed6b98554fd29d9dfd9d2e89634c6bb805ddf1a3a4c954a"
+          # The n-gram table at Q5_1.
+          - path: "UD-Q5_K_XL/Qwen4-35B-A3B-UD-Q5_K_XL-00002-of-00002.gguf"
+            provenanceDigest: "936673997e4764f046df6db5b59875c26b2b7cd0dfeb4e369458b02bb9c2f25e"
+  - artifactId: "q8"
+    weightQuantization: "Q8_0"
+    source:
+      repository: "unsloth/Qwen4-35B-A3B-GGUF"
+      revision: "85a51187d937d87d799be9a10fa30732ee31432c"
+      snapshot:
+        files:
+          - path: "Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf"
+            provenanceDigest: "f39d36937454185d1b29cd90efba3a00ab83ff99e21dccd63df153948a8909f8"
+          # The n-gram table at Q8_0.
+          - path: "Q8_0/Qwen4-35B-A3B-Q8_0-00002-of-00002.gguf"
+            provenanceDigest: "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e"
+  # Qwen's FP8 build (128 x 128 blocks); the tokenizer runs code shipped in the repository.
+  - artifactId: "fp8"
+    weightQuantization: "FP8"
+    source:
+      repository: "Qwen/Qwen4-35B-A3B-FP8"
+      revision: "4d35041fcd017a5608bd83bb65388757919d029c"
+      snapshot:
+        files:
+          - path: "config.json"
+            provenanceDigest: "fd8c8182b75563f52bec557fabaa54b451dbb2a34ae80e2d641cf1c3ea51e70f"
+          - path: "configuration.json"
+            provenanceDigest: "8fa209ef18ac53dea0c47cf8d6f4e92c907565a4971bee413c1772e314a251fa"
+          - path: "encoding_qwen4.py"
+            provenanceDigest: "65b904c1196040fce39387469b9c94a80d005a031eef441fdcdc282f2ee50ad7"
+          - path: "generation_config.json"
+            provenanceDigest: "fd7aeda4b1c5c23c80381ab32a06bde66a1da9a0266a3ae75eff7395c83a09fc"
+          - path: "model-00001-of-00033.safetensors"
+            provenanceDigest: "590b39795890b183ec2611a98426cb940769ab4ed0ec99d37c1483dc93250554"
+          - path: "model-00002-of-00033.safetensors"
+            provenanceDigest: "1b259768572b67f4d552398fd02d9392c6b97541473bcac720cdfd80357d8a0d"
+          - path: "model-00003-of-00033.safetensors"
+            provenanceDigest: "7232efe5ad1b509f5395b4161fb53de238432e35c72b0e97ff441ccac0840053"
+          - path: "model-00004-of-00033.safetensors"
+            provenanceDigest: "4edb8b804706f1c2c079846688cdeb317cbd71517e5f66626a48f4e31899f3ca"
+          - path: "model-00005-of-00033.safetensors"
+            provenanceDigest: "2f7cf2fbc45bb3a070e7a1fe06d351485a2ce24078a211986a6af3b68989aa1b"
+          - path: "model-00006-of-00033.safetensors"
+            provenanceDigest: "65b02d642526b9c88498b226e6fe268ad28013e8885ed325847d1e49e758376d"
+          - path: "model-00007-of-00033.safetensors"
+            provenanceDigest: "14c77631d60cf2bbcf18de77ed508943194b52a5653a3f1777d02fce7002f95f"
+          - path: "model-00008-of-00033.safetensors"
+            provenanceDigest: "0c1f67f91b7427f3302d025fb83e82e06664c39dec09d894b2ac0014b78611a3"
+          - path: "model-00009-of-00033.safetensors"
+            provenanceDigest: "f4e6292823969e6255073f9d4512ee1b9730ccf5514c1bbafc4beab2f39dbba6"
+          - path: "model-00010-of-00033.safetensors"
+            provenanceDigest: "25bca5d4e2298594af8968bea60b4ca6031c2d7f97aafb47b41636114c349d8d"
+          - path: "model-00011-of-00033.safetensors"
+            provenanceDigest: "dcf8a4a0de7b8ec037346419730efa457c6c9af816e0e1b7793c3e2f3612e3f8"
+          - path: "model-00012-of-00033.safetensors"
+            provenanceDigest: "0fe1c383327a46b88fb6d5b575b625a9bf25de4186c2944186655846d6c4eef0"
+          - path: "model-00013-of-00033.safetensors"
+            provenanceDigest: "1ccd75d58b0acbbcd293bf880ff22cd9410a2af8ae8cd0c3d7e506f57b085d8c"
+          - path: "model-00014-of-00033.safetensors"
+            provenanceDigest: "7fedd361d91743099116970af1618aed011337eab391bc9ea4910cb3a485fee5"
+          - path: "model-00015-of-00033.safetensors"
+            provenanceDigest: "1f701e139138ea97f8d78224f15a4238906cc8bdff7a636cf98e41159eabe6cb"
+          - path: "model-00016-of-00033.safetensors"
+            provenanceDigest: "994f5895c63e83e04094fe0d1de00d1952c5d9fcf1ed6a0aa8e2456e54868027"
+          - path: "model-00017-of-00033.safetensors"
+            provenanceDigest: "e18e5f4039ec4a64fa876679544cddde10a9391a229a42c3f49b73f7e825d5cf"
+          - path: "model-00018-of-00033.safetensors"
+            provenanceDigest: "c8064280afc7f6f5db62a0b440fab295143bbb733206c70c0fdcc9ba03f34d25"
+          - path: "model-00019-of-00033.safetensors"
+            provenanceDigest: "2638b74dec33c509cc40747582221690321afc7a137ad73e23e6b603033745da"
+          - path: "model-00020-of-00033.safetensors"
+            provenanceDigest: "a7a852d73d7f667ec5dc8134e905aefc481bcaf37c59be99cc637cd76f5a1274"
+          - path: "model-00021-of-00033.safetensors"
+            provenanceDigest: "b274bbd769a5336ae1d0349429d559f5d3856359be3bded0ae24b6801f055fb2"
+          - path: "model-00022-of-00033.safetensors"
+            provenanceDigest: "4688193b50b7c161d9eec8c54517f7daa780efce5e55b6d91b2943bc430de7f4"
+          - path: "model-00023-of-00033.safetensors"
+            provenanceDigest: "c0b41f8fdcea2908d02fb919d16251b13c7a8cb8e9ed0b474a5ec5dcf855f596"
+          - path: "model-00024-of-00033.safetensors"
+            provenanceDigest: "0f751896eeb14d9a1d2b1d5e06d5bcff6286ac2dd9c42c6f19a53184c0d1b1ab"
+          - path: "model-00025-of-00033.safetensors"
+            provenanceDigest: "1fcc83952a05816836530bce4eb7157a4205b88bb6f98a115b2b92c5ace8c9b9"
+          - path: "model-00026-of-00033.safetensors"
+            provenanceDigest: "eea002917b42fc5943672758014f188b0367834ae89e05c25703580045292891"
+          - path: "model-00027-of-00033.safetensors"
+            provenanceDigest: "99c8abd88da7007b948b3f247c7376b1fb57caf6cb2c6a47ccb68589f5820180"
+          - path: "model-00028-of-00033.safetensors"
+            provenanceDigest: "90df3470c7652c5e9afd5a9b31df9dc249fd0d5e08314d50fde5f8bda69f81f5"
+          - path: "model-00029-of-00033.safetensors"
+            provenanceDigest: "fb4b395a1b844972323c5d23963643b5a014373f0ed5ebe0f958e6bfdd0900f5"
+          - path: "model-00030-of-00033.safetensors"
+            provenanceDigest: "056888b2ef57e7e69a7ca0af343189f766272c7984835fb486ba40edae4ffe92"
+          - path: "model-00031-of-00033.safetensors"
+            provenanceDigest: "6385e3652e9c88b27815a6691cbae6fec1050d811df4241acfd972b3f8a62b13"
+          - path: "model-00032-of-00033.safetensors"
+            provenanceDigest: "7ad456cde15e2595153a58985c5fc7adc7173f0d848b1b80d83d8cb65d4c82b7"
+          - path: "model-00033-of-00033.safetensors"
+            provenanceDigest: "bce1b59b7063c104c42f02f646120f041233cf26f05ecaf59ad9e7207a96cc4c"
+          - path: "model.safetensors.index.json"
+            provenanceDigest: "2b2c439ee21216b63d9fb49fe214c37f527077f4b40454a34c6e87ced12c0d28"
+          - path: "preprocessor_config.json"
+            provenanceDigest: "87f21cf5bc2c54d3932ae6f9c1a7a7bae4fa08f622a78b92242ff291f1aaad3b"
+          - path: "processing_qwen4.py"
+            provenanceDigest: "8dc71255f89c3011b1b5ff58fc273b924c758a7cc08b80655a319d41b582bef8"
+          - path: "processor_config.json"
+            provenanceDigest: "7d9a7834fe6f1b1510142f99002d51cef1654761976925642f08997b4dc276af"
+          - path: "tiktoken.model"
+            provenanceDigest: "8dde380a6405e935f5de16a99eb61c824f3f814dd1ed298784c72babb7a03cdd"
+          - path: "tokenization_qwen4.py"
+            provenanceDigest: "ce4252e2cbc736892abbb28b20270c3aa72246c42699367d926de1128e6eaa18"
+          - path: "tokenizer_config.json"
+            provenanceDigest: "905ca410d792e6ac350c8b3047f49ea51ab5e9a2e83f054226a68cf458112d15"
+          - path: "video_preprocessor_config.json"
+            provenanceDigest: "c84e9c5e79d3d05b7cdd19362a03d9b41cc1cc1af4c41b7ddabe399c1628a85a"
+  # local-inference-lab's ModelOpt build: NVFP4 experts and an FP8 n-gram table.
+  - artifactId: "nvfp4"
+    weightQuantization: "NVFP4"
+    source:
+      repository: "local-inference-lab/Qwen4-35B-A3B-NVFP4"
+      revision: "42496ec4a707b56858943534cf3cd5b5aab93f15"
+      snapshot:
+        files:
+          - path: "config.json"
+            provenanceDigest: "4691b3c7763710f47b4abdfe46f928814e40541451f0be6efc16eface0249d68"
+          - path: "configuration.json"
+            provenanceDigest: "8fa209ef18ac53dea0c47cf8d6f4e92c907565a4971bee413c1772e314a251fa"
+          - path: "encoding_qwen4.py"
+            provenanceDigest: "65b904c1196040fce39387469b9c94a80d005a031eef441fdcdc282f2ee50ad7"
+          - path: "generation_config.json"
+            provenanceDigest: "1580cfd94bd7542aff2e93bff1addca01d4cda5c2b1bfba637bf7741afde0212"
+          - path: "hf_quant_config.json"
+            provenanceDigest: "0ef8db1e780b7725e7defcd771b9e5a02b22d667c7b39515a0ca1c8fcf2c380d"
+          - path: "model-00001-of-00007.safetensors"
+            provenanceDigest: "4eca2f7cb816a09282167ae5710d6bd6d955b06f01ac2e00a564ca18ee37bd9b"
+          - path: "model-00002-of-00007.safetensors"
+            provenanceDigest: "3e5c73b7371c82f9e5b3859855b0562085ce3068480e43cf00fc1f09df4c528f"
+          - path: "model-00003-of-00007.safetensors"
+            provenanceDigest: "dc9463d9d75ff6de307af9398d111c628ded38d11c893459fd696503f47590cd"
+          - path: "model-00004-of-00007.safetensors"
+            provenanceDigest: "3417448403b39fd443b4a93396e6beaaac6e7a318f3d9da0617b9e94c189c3fa"
+          - path: "model-00005-of-00007.safetensors"
+            provenanceDigest: "11b65330b797221ac6c02da9e8d72e701f2a8a7d140a55e2c964f85ddca76221"
+          - path: "model-00006-of-00007.safetensors"
+            provenanceDigest: "7ab8af02bd0ec789b7e4dadd1b33878ebc878b03f6a537df6a7cebce547c4806"
+          - path: "model-00007-of-00007.safetensors"
+            provenanceDigest: "1e9b6d3ee544dbcaa4668839e680016fcdc02ca514db8e2e7c756f2d908aadac"
+          - path: "model.safetensors.index.json"
+            provenanceDigest: "d3875282a8dbf185f7e721aaa87fdd76f676a0e9c3a139e3d1a6894443837be8"
+          - path: "preprocessor_config.json"
+            provenanceDigest: "87f21cf5bc2c54d3932ae6f9c1a7a7bae4fa08f622a78b92242ff291f1aaad3b"
+          - path: "processing_qwen4.py"
+            provenanceDigest: "8dc71255f89c3011b1b5ff58fc273b924c758a7cc08b80655a319d41b582bef8"
+          - path: "processor_config.json"
+            provenanceDigest: "7d9a7834fe6f1b1510142f99002d51cef1654761976925642f08997b4dc276af"
+          - path: "tiktoken.model"
+            provenanceDigest: "0962a705e31bbe4a227efd28017240ad97378a5aeb16ea0fa0b818048dda7315"
+          - path: "tokenization_qwen4.py"
+            provenanceDigest: "ce4252e2cbc736892abbb28b20270c3aa72246c42699367d926de1128e6eaa18"
+          - path: "tokenizer_config.json"
+            provenanceDigest: "905ca410d792e6ac350c8b3047f49ea51ab5e9a2e83f054226a68cf458112d15"
+          - path: "video_preprocessor_config.json"
+            provenanceDigest: "c84e9c5e79d3d05b7cdd19362a03d9b41cc1cc1af4c41b7ddabe399c1628a85a"
+auxiliaryArtifacts:
+  - auxiliaryArtifactId: "vision-projector"
+    source:
+      repository: "unsloth/Qwen4-35B-A3B-GGUF"
+      revision: "85a51187d937d87d799be9a10fa30732ee31432c"
+      file:
+        path: "mmproj-F16.gguf"
+        provenanceDigest: "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6"
+configurations:
+  # One configuration for every platform: CUDA on Linux NVIDIA, Metal on macOS.
+  - configurationId: "llama-cpp"
+    engineLineId: "llama-cpp"
+    # CHECK(https://github.com/ggml-org/llama.cpp/releases/tag/b12969): the llama-cpp line's default
+    #   is b12969 or later -> unpin and re-check.
+    pinnedEngineReleaseId: "llama-cpp-2026-12-04"
+    artifactBindings:
+      - bindingId: "q4-xl"
+        modelArtifactId: "q4-xl"
+      - bindingId: "q5-xl"
+        modelArtifactId: "q5-xl"
+      - bindingId: "q8"
+        modelArtifactId: "q8"
+    hardwareSupport:
+      - hardwareClassId: "nvidia-unified"
+      - hardwareClassId: "nvidia-dedicated"
+      # Untested: the only test Mac had 36 GiB, and on unified memory the n-gram table loads into
+      # memory (about 11.5 GB at Q4) beside the weights.
+      - hardwareClassId: "apple"
+    engineConfiguration:
+      engineKind: "ENGINE_KIND_LLAMA_CPP"
+      llamaCpp:
+        fixedSettings:
+          gpuLayers: 99
+          flashAttention: true
+          jinja: true
+        optionRealizations:
+          - optionId: "vision"
+            vision:
+              enabledParameterId: "enabled"
+              auxiliaryArtifactId: "vision-projector"
+              imageInputCapacity:
+                maximumImageCount: 1
+                supportedMediaTypes: ["LLAMA_CPP_IMAGE_MEDIA_TYPE_JPEG", "LLAMA_CPP_IMAGE_MEDIA_TYPE_PNG"]
+                maximumEncodedBytes: "20971520"
+                maximumDecodedBytes: "67108864"
+                maximumWidth: 8192
+                maximumHeight: 8192
+                maximumPixels: "16000000"
+                fixedVisualTokens: 256
+                fixedDetail: "LLAMA_CPP_IMAGE_DETAIL_AUTO"
+          - optionId: "mtp"
+            mtp: { draft: { embedded: {} } }
+    executionCapabilities:
+      supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
+    requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
+    inputCapabilities:
+      supportedModalities: ["MODEL_INPUT_MODALITY_TEXT"]
+    options:
+      - optionId: "vision"
+        parameters:
+          - parameterId: "enabled"
+            displayName: "Enabled"
+            boolean: {}
+        defaultValues:
+          optionId: "vision"
+          values:
+            - parameterId: "enabled"
+              boolean: false
+      - optionId: "mtp"
+        parameters:
+          - parameterId: "token-count"
+            displayName: "Token count"
+            # 0 to 3: Qwen's vLLM recipe drafts 3 tokens with the single MTP layer.
+            unsignedInteger: { minimum: "0", maximum: "3", unit: "tokens" }
+        defaultValues:
+          optionId: "mtp"
+          values:
+            # CHECK(https://github.com/ggml-org/llama.cpp/issues/33673): fixed in the pinned release
+            #   -> default to 3 like the vLLM configuration; until then CUDA fails from 2 draft tokens.
+            - parameterId: "token-count"
+              unsignedInteger: "1"
+  # NVFP4 fits a 32 GB card. FP8 needs a dedicated GPU with more than about 40 GB (untested; the
+  # RTX 5090 is too small).
+  - configurationId: "vllm-nvidia-cuda"
+    engineLineId: "vllm"
+    # CHECK(https://github.com/vllm-project/vllm/pull/71659): in a stable vLLM release
+    #   -> unpin and re-check.
+    pinnedEngineReleaseId: "vllm-qwen4"
+    artifactBindings:
+      - bindingId: "fp8"
+        modelArtifactId: "fp8"
+      - bindingId: "nvfp4"
+        modelArtifactId: "nvfp4"
+    # Dedicated GPUs only. The GB10 waits until the n-gram table can be read from disk: vLLM keeps
+    # the table (about 20 GB) in host memory, which on unified memory is the GPU's own pool.
+    hardwareSupport:
+      - hardwareClassId: "nvidia-dedicated"
+    engineConfiguration:
+      engineKind: "ENGINE_KIND_VLLM"
+      vllm:
+        fixedSettings:
+          reasoningParser: "qwen4"
+          toolCallParser: "qwen4"
+          kvCacheDataType: "VLLM_KV_CACHE_DATA_TYPE_FP8"
+          kvCacheMemoryBytesParameterId: "kv-cache-memory-bytes"
+          maximumBatchedTokensParameterId: "maximum-batched-tokens"
+          maximumCudaGraphCaptureSizeParameterId: "maximum-cudagraph-capture-size"
+          kvOffloadingBackend: "VLLM_KV_OFFLOADING_BACKEND_NATIVE"
+          containerPort: 15000
+          readinessPolicy:
+            mode: "VLLM_READINESS_MODE_MODELS"
+          requiresHostIpc: true
+          trustRemoteCode: true
+          enableLogRequests: true
+          enableAutoToolChoice: true
+          enableChunkedPrefill: true
+          enableAsyncScheduling: true
+          enablePrefixCaching: true
+          enablePromptTokenDetails: true
+        optionRealizations:
+          - optionId: "vision"
+            vision:
+              enabledParameterId: "enabled"
+          - optionId: "mtp"
+            mtp: { draft: { embedded: {} } }
+    executionCapabilities:
+      supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
+    requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
+    inputCapabilities:
+      supportedModalities: ["MODEL_INPUT_MODALITY_TEXT", "MODEL_INPUT_MODALITY_IMAGE"]
+      imageInputCapacity:
+        maximumImageCount: 1
+        supportedMediaTypes: ["MODEL_IMAGE_MEDIA_TYPE_JPEG", "MODEL_IMAGE_MEDIA_TYPE_PNG"]
+        maximumEncodedBytes: "20971520"
+        maximumDecodedBytes: "67108864"
+        maximumWidth: 8192
+        maximumHeight: 8192
+        maximumPixels: "16000000"
+        fixedVisualTokens: 256
+        fixedDetail: "MODEL_IMAGE_DETAIL_AUTO"
+    options:
+      - optionId: "vision"
+        parameters:
+          - parameterId: "enabled"
+            displayName: "Enabled"
+            boolean: {}
+        defaultValues:
+          optionId: "vision"
+          values:
+            - parameterId: "enabled"
+              boolean: false
+      - optionId: "mtp"
+        parameters:
+          - parameterId: "token-count"
+            displayName: "Token count"
+            # 0 to 3: Qwen's vLLM recipe drafts 3 tokens with the single MTP layer.
+            unsignedInteger: { minimum: "0", maximum: "3", unit: "tokens" }
+        defaultValues:
+          optionId: "mtp"
+          values:
+            - parameterId: "token-count"
+              unsignedInteger: "3"
+profiles:
+  - profileId: "q4-xl"
+    displayName: "Unsloth Q4_K_XL"
+    description: "Uses the balanced Q4 weights."
+    configurationIds: ["llama-cpp"]
+    defaultModelArtifactBindingId: "q4-xl"
+    engineParameterDefaults:
+      values:
+        - parameterId: "prompt-cache-memory-mib"
+          unsignedInteger: "2048"
+  - profileId: "q5-xl"
+    displayName: "Unsloth Q5_K_XL"
+    description: "Uses the higher-precision Q5 weights."
+    configurationIds: ["llama-cpp"]
+    defaultModelArtifactBindingId: "q5-xl"
+    engineParameterDefaults:
+      values:
+        - parameterId: "prompt-cache-memory-mib"
+          unsignedInteger: "2048"
+  - profileId: "q8"
+    displayName: "Unsloth Q8_0"
+    description: "Uses the 8-bit weights, the closest to the full model."
+    configurationIds: ["llama-cpp"]
+    defaultModelArtifactBindingId: "q8"
+    engineParameterDefaults:
+      values:
+        - parameterId: "prompt-cache-memory-mib"
+          unsignedInteger: "2048"
+  # Needs a dedicated GPU with more than about 40 GB (untested; the RTX 5090 is too small).
+  - profileId: "fp8"
+    displayName: "Qwen FP8"
+    description: "Runs Qwen's FP8 weights through vLLM on a dedicated NVIDIA GPU with enough memory."
+    configurationIds: ["vllm-nvidia-cuda"]
+    defaultModelArtifactBindingId: "fp8"
+    engineParameterDefaults:
+      values:
+        - parameterId: "maximum-batched-tokens"
+          unsignedInteger: "4096"
+        - parameterId: "maximum-cudagraph-capture-size"
+          unsignedInteger: "32"
+        - parameterId: "kv-offloading-size-gib"
+          unsignedInteger: "0"
+  - profileId: "nvfp4"
+    displayName: "NVFP4"
+    description: "Runs the NVFP4 weights through vLLM for Linux NVIDIA inference."
+    configurationIds: ["vllm-nvidia-cuda"]
+    defaultModelArtifactBindingId: "nvfp4"
+    engineParameterDefaults:
+      values:
+        - parameterId: "maximum-batched-tokens"
+          unsignedInteger: "4096"
+        - parameterId: "maximum-cudagraph-capture-size"
+          unsignedInteger: "32"
+        - parameterId: "kv-offloading-size-gib"
+          unsignedInteger: "0"
+license:
+  id: Apache-2.0
+  termsUrl: https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/849378c8db0d4537b7c6731738147378729d8920/LICENSE

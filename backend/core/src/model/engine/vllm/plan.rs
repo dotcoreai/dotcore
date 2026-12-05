@@ -126,7 +126,10 @@ pub(crate) fn translate(
         .model_artifact
         .as_ref()
         .ok_or(VllmPlanError::NoModelArtifact)?;
-    ensure_auxiliary(snapshot, &fixed.chat_template_auxiliary_artifact_id)?;
+    let chat_template_id = fixed.chat_template_auxiliary_artifact_id.as_str();
+    if !chat_template_id.is_empty() {
+        ensure_auxiliary(snapshot, chat_template_id)?;
+    }
 
     let mut arguments = literals(["vllm", "serve"]);
     arguments.push(binding(MODEL_BINDING_ID));
@@ -155,13 +158,10 @@ pub(crate) fn translate(
         arguments.push(literal("--enable-prompt-tokens-details"));
     }
 
-    let mut bindings = vec![
-        model_binding(&model.artifact_id),
-        auxiliary_binding(
-            TEMPLATE_BINDING_ID,
-            &fixed.chat_template_auxiliary_artifact_id,
-        ),
-    ];
+    let mut bindings = vec![model_binding(&model.artifact_id)];
+    if !chat_template_id.is_empty() {
+        bindings.push(auxiliary_binding(TEMPLATE_BINDING_ID, chat_template_id));
+    }
     let options = resolved_options(snapshot)?;
     let mut vision_enabled = false;
     let mut speculative = None;
@@ -240,8 +240,10 @@ pub(crate) fn translate(
     if !fixed.reasoning_parser.is_empty() {
         arguments.extend(literals(["--reasoning-parser", &fixed.reasoning_parser]));
     }
-    arguments.extend(literals(["--chat-template"]));
-    arguments.push(binding(TEMPLATE_BINDING_ID));
+    if !chat_template_id.is_empty() {
+        arguments.extend(literals(["--chat-template"]));
+        arguments.push(binding(TEMPLATE_BINDING_ID));
+    }
 
     let mode = MemoryMode::of_snapshot(snapshot)?;
     // By context, the total context reaches vLLM through the KV cache memory sizing derives from
@@ -466,8 +468,10 @@ fn validate_resolved_consistency(
     }
 
     let mut vision_enabled = false;
-    let mut expected_auxiliary =
-        BTreeSet::from([fixed.chat_template_auxiliary_artifact_id.as_str()]);
+    let mut expected_auxiliary = BTreeSet::new();
+    if !fixed.chat_template_auxiliary_artifact_id.is_empty() {
+        expected_auxiliary.insert(fixed.chat_template_auxiliary_artifact_id.as_str());
+    }
     for realization in &state.option_realizations {
         let values = options
             .get(realization.option_id.as_str())
@@ -931,6 +935,46 @@ mod tests {
             ]
         );
         assert!(!literals.contains(&"qwen3-8-27b"));
+    }
+
+    #[test]
+    fn an_empty_chat_template_emits_no_flag_and_no_binding() {
+        let mut snapshot = snapshot();
+        snapshot.auxiliary_artifacts.clear();
+        let Some(State::Vllm(state)) = snapshot
+            .resolved_engine_state
+            .as_mut()
+            .and_then(|state| state.state.as_mut())
+        else {
+            panic!("fixture carries vLLM state");
+        };
+        state
+            .fixed_settings
+            .as_mut()
+            .expect("fixed settings")
+            .chat_template_auxiliary_artifact_id
+            .clear();
+
+        let plan = translate(&snapshot).expect("plan without a chat template");
+
+        let has_literal = |flag: &str| {
+            plan.arguments.iter().any(|token| {
+                matches!(&token.value, Some(ArgumentValue::Literal(value)) if value == flag)
+            })
+        };
+        assert!(!has_literal("--chat-template"));
+        assert!(has_literal("--reasoning-parser"));
+        assert!(plan.arguments.iter().all(|token| !matches!(
+            &token.value,
+            Some(ArgumentValue::ArtifactBindingId(id)) if id == TEMPLATE_BINDING_ID
+        )));
+        assert_eq!(
+            plan.artifact_bindings
+                .iter()
+                .map(|binding| binding.binding_id.as_str())
+                .collect::<Vec<_>>(),
+            [MODEL_BINDING_ID]
+        );
     }
 
     #[test]

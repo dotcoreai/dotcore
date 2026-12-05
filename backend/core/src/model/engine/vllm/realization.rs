@@ -51,11 +51,16 @@ pub(crate) fn realize_model(
         .iter()
         .cloned()
         .collect::<BTreeSet<_>>();
-    add_auxiliary(
-        &fixed_settings.chat_template_auxiliary_artifact_id,
-        &mut selected_auxiliary,
-        &mut auxiliary_artifact_ids,
-    );
+    if !fixed_settings
+        .chat_template_auxiliary_artifact_id
+        .is_empty()
+    {
+        add_auxiliary(
+            &fixed_settings.chat_template_auxiliary_artifact_id,
+            &mut selected_auxiliary,
+            &mut auxiliary_artifact_ids,
+        );
+    }
     let mut input_capabilities = configuration
         .input_capabilities
         .clone()
@@ -189,11 +194,20 @@ mod tests {
     use super::*;
 
     fn realize(vision: bool, mtp: bool, draft: Option<&str>) -> ResolvedEngineSelection {
+        realize_with_template("template-x", vision, mtp, draft)
+    }
+
+    fn realize_with_template(
+        template: &str,
+        vision: bool,
+        mtp: bool,
+        draft: Option<&str>,
+    ) -> ResolvedEngineSelection {
         let configuration = ModelEngineConfiguration {
             engine_configuration: Some(EngineModelConfiguration {
                 configuration: Some(Configuration::Vllm(VllmModelConfiguration {
                     fixed_settings: Some(VllmFixedModelSettings {
-                        chat_template_auxiliary_artifact_id: "template-x".to_owned(),
+                        chat_template_auxiliary_artifact_id: template.to_owned(),
                         ..Default::default()
                     }),
                     option_realizations: vec![
@@ -281,6 +295,19 @@ mod tests {
         assert_eq!(
             realize(false, true, Some("draft-x")).auxiliary_artifact_ids,
             ["template-x", "draft-x"]
+        );
+    }
+
+    #[test]
+    fn an_empty_chat_template_selects_no_auxiliary_artifact() {
+        assert!(
+            realize_with_template("", false, false, None)
+                .auxiliary_artifact_ids
+                .is_empty()
+        );
+        assert_eq!(
+            realize_with_template("", false, true, Some("draft-x")).auxiliary_artifact_ids,
+            ["draft-x"]
         );
     }
 }

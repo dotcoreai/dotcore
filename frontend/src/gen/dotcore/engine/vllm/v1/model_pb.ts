@@ -91,7 +91,8 @@ export type VllmFixedModelSettings = Message<"dotcore.engine.vllm.v1.VllmFixedMo
   toolCallParser: string;
 
   /**
-   * Model-local auxiliary artifact containing the chat template.
+   * Model-local auxiliary artifact containing the chat template, or empty to use the model's own
+   * chat handling.
    *
    * @generated from field: string chat_template_auxiliary_artifact_id = 4;
    */
