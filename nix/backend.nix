@@ -127,7 +127,19 @@ let
     // {
       inherit cargoArtifacts;
 
-      nativeBuildInputs = backendArgs.nativeBuildInputs ++ [ pkgs.makeWrapper ];
+      nativeBuildInputs = backendArgs.nativeBuildInputs ++ [
+        pkgs.installShellFiles
+        pkgs.makeWrapper
+      ];
+
+      # Each shell's completion script only calls back `dotc` on the search path, so it is
+      # generated once here from the built binary.
+      postInstall = ''
+        installShellCompletion --cmd dotc \
+          --bash <(COMPLETE=bash $out/bin/dotc) \
+          --zsh <(COMPLETE=zsh $out/bin/dotc) \
+          --fish <(COMPLETE=fish $out/bin/dotc)
+      '';
 
       # The installed dotc process gets a default only, so callers can override it.
       postFixup = ''

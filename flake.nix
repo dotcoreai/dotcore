@@ -181,12 +181,16 @@
           frontend = frontend.package;
           frontend-server = frontend.server;
           dotcore = allInOne.package;
-          # Links only dotcore and the catalog-aware dotc so profile installs expose both without
-          # dotcore-launcher.
+          # Links only dotcore, the catalog-aware dotc and its shell completion so profile installs
+          # expose them without dotcore-launcher.
           default = pkgs.runCommand "dotcore-bundle" { meta.mainProgram = "dotcore"; } ''
             mkdir -p $out/bin
             ln -s ${allInOne.package}/bin/dotcore $out/bin/dotcore
             ln -s ${allInOne.package}/bin/dotc $out/bin/dotc
+            for completions in bash-completion/completions zsh/site-functions fish/vendor_completions.d; do
+              mkdir -p $out/share/$completions
+              ln -s ${allInOne.package}/share/$completions/* $out/share/$completions/
+            done
           '';
         };
 

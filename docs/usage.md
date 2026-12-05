@@ -47,6 +47,12 @@ To remove one, open it in **Machines** and choose **Remove**, or use `dotc node 
 
 Prefer a terminal, or want to script things? `dotc` manages your site from the command line. Start with `dotc --help` to see what it can do, then `dotc <command> --help` for any command.
 
+Press Tab to complete commands, options, and the IDs of your deployments and catalog models and apps (those need the site running). The Nix install sets this up for bash, zsh and fish. If your shell doesn't pick it up, add this line to its startup file:
+
+- fish, in `~/.config/fish/completions/dotc.fish`: `COMPLETE=fish dotc | source`
+- bash, in `~/.bashrc`: `source <(COMPLETE=bash dotc)`
+- zsh, in `~/.zshrc`: `source <(COMPLETE=zsh dotc)`
+
 Using a coding agent? Tell it to run `dotc --skill` first. It prints instructions for every command, matching the `dotc` you have installed.
 
 ### Re-scan a machine's targets

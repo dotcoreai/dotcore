@@ -12,8 +12,6 @@
 
 use std::{
     collections::BTreeSet,
-    ffi::OsString,
-    fmt,
     os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::Command,
@@ -56,6 +54,7 @@ use crate::{
         CapabilityRecommendations, InferencePick, collect_applications, collect_inference,
         in_dev_env,
     },
+    launcher::{LAUNCHER, StartCommand},
     output::{OutputFormat, plain_text, require_consent, write_yaml},
     paths::find_executable,
     site::{
@@ -68,9 +67,6 @@ use crate::{
 
 /// Shown after the proposal is sent, while the manager operator decides.
 const APPROVAL_NOTICE: &str = "Waiting for approval on the manager...";
-
-/// The launcher that starts a joined node, as found on the search path and shown to the operator.
-const LAUNCHER: &str = "dotcore";
 
 /// Hint shown when the manager cannot be reached at the address tried.
 const MANAGER_HOST_HINT: &str =
@@ -231,10 +227,7 @@ async fn join_site(
     format: OutputFormat,
 ) -> anyhow::Result<Option<NodeStart>> {
     let site_dir = paths.site_dir()?;
-    let command = StartCommand::new(
-        paths.command_line_site_dir(),
-        paths.command_line_cache_dir(),
-    );
+    let command = StartCommand::for_paths(paths);
     anyhow::ensure!(
         std::fs::symlink_metadata(&site_dir).is_err() || holds_node_folder(&site_dir),
         "{} already exists; a joined node needs a new directory, pass --site-dir with a path that does not exist",
@@ -566,8 +559,8 @@ fn report_rejoined(
 }
 
 /// Starts the joined node with `launcher` once a countdown of `countdown` runs out, unless the
-/// operator skips it; without a launcher, or after a skip, says the node is not started.
-/// Returns the start to carry out.
+/// operator skips it; without a launcher, or after a skip, says the node is not started and how
+/// to start it. Returns the start to carry out.
 fn offer_start(
     terminal: &mut dyn Terminal,
     command: StartCommand,
@@ -583,6 +576,8 @@ fn offer_start(
         }));
     }
     terminal.message(&Message::Info("The node is not started".to_owned()))?;
+    terminal.message(&Message::Info("Start it with:".to_owned()))?;
+    terminal.message(&Message::Command(command.to_string()))?;
     Ok(None)
 }
 
@@ -873,36 +868,6 @@ fn replaced_node_hint(name: &str) -> String {
     )
 }
 
-/// The launcher arguments that start a joined node from its folder: `--site-dir` and
-/// `--cache-dir` for the folders typed on the command line, since folders from the environment
-/// reach the launcher through it. It shows as the command an operator would type.
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct StartCommand {
-    arguments: Vec<OsString>,
-}
-
-impl StartCommand {
-    fn new(site_dir: Option<&Path>, cache_dir: Option<&Path>) -> Self {
-        let mut arguments = Vec::new();
-        for (flag, folder) in [("--site-dir", site_dir), ("--cache-dir", cache_dir)] {
-            if let Some(folder) = folder {
-                arguments.extend([OsString::from(flag), folder.as_os_str().to_owned()]);
-            }
-        }
-        Self { arguments }
-    }
-}
-
-impl fmt::Display for StartCommand {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(LAUNCHER)?;
-        for argument in &self.arguments {
-            write!(formatter, " {}", shell_word(&argument.to_string_lossy()))?;
-        }
-        Ok(())
-    }
-}
-
 /// A joined node to start: the launcher found on the search path, run with the start command's
 /// arguments in place of this process.
 #[derive(Debug)]
@@ -916,7 +881,7 @@ impl NodeStart {
     /// it. Returns only when the launcher could not run, with the command to start it by hand.
     fn exec(self) -> anyhow::Error {
         let error = Command::new(&self.launcher)
-            .args(&self.command.arguments)
+            .args(self.command.arguments())
             .exec();
         anyhow::Error::new(error).context(format!(
             "cannot start the node with {}; start it with: {}",
@@ -1463,34 +1428,6 @@ mod tests {
     }
 
     #[test]
-    fn the_start_command_passes_only_the_folders_given_and_quotes_them_for_display() {
-        assert_eq!(StartCommand::new(None, None).to_string(), "dotcore");
-        assert_eq!(
-            StartCommand::new(Some(Path::new("/srv/node")), None).to_string(),
-            "dotcore --site-dir /srv/node"
-        );
-
-        let command = StartCommand::new(
-            Some(Path::new("/srv/my node")),
-            Some(Path::new("/var/cache/dotcore")),
-        );
-        assert_eq!(
-            command.to_string(),
-            "dotcore --site-dir '/srv/my node' --cache-dir /var/cache/dotcore"
-        );
-        assert_eq!(
-            command.arguments,
-            [
-                "--site-dir",
-                "/srv/my node",
-                "--cache-dir",
-                "/var/cache/dotcore"
-            ]
-            .map(OsString::from)
-        );
-    }
-
-    #[test]
     fn the_node_starts_with_the_launcher_once_the_countdown_runs_out() {
         let mut terminal = ScriptedTerminal::interactive([ScriptedAnswer::Countdown(true)]);
         let command = StartCommand::new(Some(Path::new("/srv/node")), None);
@@ -1522,7 +1459,11 @@ mod tests {
     #[test]
     fn a_skipped_start_or_a_dotc_without_launcher_says_the_node_is_not_started() {
         let command = StartCommand::new(Some(Path::new("/srv/node")), None);
-        let hint = ["The node is not started"];
+        let hint = [
+            "The node is not started",
+            "Start it with:",
+            "  dotcore --site-dir /srv/node",
+        ];
 
         let mut skipped = ScriptedTerminal::interactive([ScriptedAnswer::Countdown(false)]);
         let start = offer_start(

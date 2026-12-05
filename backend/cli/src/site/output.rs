@@ -18,6 +18,7 @@ use serde::Serialize;
 
 use crate::{
     hosts::{HostSource, SelectedHost},
+    launcher::StartCommand,
     output::{OutputFormat, write_plain, write_yaml},
     terminal::{Message, notify_stderr},
 };
@@ -113,16 +114,34 @@ impl SiteReport {
         }
     }
 
-    /// Prints the result on stdout, then names the node host on stderr when nothing showed it.
-    pub(super) fn print(&self, format: OutputFormat) -> anyhow::Result<()> {
+    /// Prints the result on stdout, with the command that starts a new site when `start` names
+    /// one, then names the node host on stderr when nothing showed it.
+    pub(super) fn print(
+        &self,
+        format: OutputFormat,
+        start: Option<&StartCommand>,
+    ) -> anyhow::Result<()> {
         match format {
             OutputFormat::Yaml => write_yaml(&SiteDocument::of(self)?)?,
-            OutputFormat::Human => write_plain(&site_messages(
-                self.outcome.line(),
-                &self.site_dir,
-                &self.inputs,
-                &self.request,
-            )?)?,
+            OutputFormat::Human => {
+                let mut messages = site_messages(
+                    self.outcome.line(),
+                    &self.site_dir,
+                    &self.inputs,
+                    &self.request,
+                )?;
+                // A site that was just written runs only once the launcher starts it; one that
+                // already existed may be running.
+                if let (SiteOutcome::Initialized | SiteOutcome::Reset, Some(start)) =
+                    (self.outcome, start)
+                {
+                    messages.extend([
+                        Message::Info("Start the site with:".to_owned()),
+                        Message::Command(start.to_string()),
+                    ]);
+                }
+                write_plain(&messages)?;
+            }
         }
         match (self.outcome, &self.unreported_host) {
             (SiteOutcome::Initialized | SiteOutcome::Reset, Some(host)) => report_host(host),

@@ -705,7 +705,7 @@ fn a_refused_request_fails_with_the_manager_message_and_changes_nothing() {
     assert_eq!(text(&output.stdout), "");
     assert_eq!(
         text(&output.stderr),
-        "cannot pause Old: the manager returned FailedPrecondition: Application lifecycle operation is not valid for the current state; see `dotc application list`\n"
+        "cannot pause Old: the manager returned FailedPrecondition: Application lifecycle operation is not valid for the current state\n"
     );
     assert_eq!(
         manager.application_deployment("app-5").desired_state(),
@@ -727,7 +727,7 @@ fn an_answer_without_the_asked_desired_state_is_not_accepted() {
     assert_eq!(text(&output.stdout), "");
     assert_eq!(
         text(&output.stderr),
-        "the manager did not accept the request to pause Chat; its desired state is Present; see `dotc application list`\n"
+        "the manager did not accept the request to pause Chat; its desired state is Present\n"
     );
     assert_eq!(
         manager.application_deployment("app-1").desired_state(),

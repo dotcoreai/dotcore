@@ -31,6 +31,19 @@ pub fn dotc_at(group: &str, address: &str, arguments: &[&str]) -> Command {
     command
 }
 
+/// Builds the call fish makes to complete the last of `words` after `dotc`, with an empty
+/// environment pointing at the management `address` and no controlling terminal.
+pub fn dotc_completing(address: &str, words: &[&str]) -> Command {
+    let mut command = isolated_dotc();
+    command
+        .args(["--", "dotc"])
+        .args(words)
+        .env("COMPLETE", "fish")
+        .env("DOTCORE_MANAGEMENT_ADDR", address);
+    detach_from_controlling_terminal(&mut command);
+    command
+}
+
 /// Starts the command in a new session, so it has no controlling terminal.
 pub fn detach_from_controlling_terminal(command: &mut Command) {
     // SAFETY: the closure calls only the async-signal-safe setsid operation before exec.

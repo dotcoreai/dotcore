@@ -397,11 +397,7 @@ pub(crate) enum ManagementError {
     /// The manager answered a lifecycle request without moving the deployment to the asked
     /// desired state.
     #[error("the manager did not accept the request to {action}; its desired state is {desired}")]
-    NotAccepted {
-        group: DeploymentGroup,
-        action: String,
-        desired: String,
-    },
+    NotAccepted { action: String, desired: String },
 }
 
 #[cfg(test)]

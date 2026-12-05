@@ -308,6 +308,7 @@ let
     makeWrapper ${backend}/bin/dotc $out/bin/dotc \
       --set-default DOTCORE_CATALOG_DIR ${catalog} \
       ${pkgs.lib.optionalString (packagedSource != "") "--set-default DOTCORE_PACKAGED_SOURCE_FLAKE ${pkgs.lib.escapeShellArg packagedSource}"}
+    ln -s ${backend}/share $out/share
   '';
 
 in

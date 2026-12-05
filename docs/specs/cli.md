@@ -19,6 +19,9 @@ Code: `backend/cli/`.
   person or a script knows the outcome of a deploy.
 - Start coding agents that use the site's routes, and run one-off development workloads.
 - Let coding agents discover its commands and conventions from the installed binary.
+- Complete its commands, options and fixed values in the shell from the installed binary, and the
+  IDs of deployments and catalog entries from the running site manager, offering none when it
+  doesn't answer quickly.
 - Run exclusive administration on a stopped site: node removal when the site manager can't
   start, site reset, site deletion and destructive recovery.
 - Reclaim a machine's disk from images and shared storage nothing uses

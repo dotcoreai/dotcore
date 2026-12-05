@@ -128,12 +128,10 @@ fn deployment_hint(error: &(dyn Error + 'static)) -> Option<String> {
             ManagementError::Unreachable { .. } => {
                 Some("; start it with `dotcore` or pass its address with --manager".to_owned())
             }
-            ManagementError::Call { group, code, .. } => matches!(
-                code,
-                Code::NotFound | Code::FailedPrecondition | Code::InvalidArgument
-            )
-            .then(|| see_list(*group)),
-            ManagementError::NotAccepted { group, .. } => Some(see_list(*group)),
+            ManagementError::Call { group, code, .. } => {
+                (*code == Code::NotFound).then(|| see_list(*group))
+            }
+            ManagementError::NotAccepted { .. } => None,
         };
     }
     if let Some(error) = error.downcast_ref::<ReferenceError>() {
