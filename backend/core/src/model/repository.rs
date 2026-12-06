@@ -1230,7 +1230,9 @@ mod tests {
             parameter_value::Value as EngineParameterValueKind,
         },
         deployment::v1::ExactPlacement,
-        inference::v1::{FallbackGroup, FallbackGroupSelection, InferenceRoute},
+        inference::v1::{
+            FallbackGroup, FallbackGroupSelection, InferenceRoute, SleepingMemberPolicy,
+        },
         model::{
             private::v1::{ModelAssignment, ModelDesiredViewSection},
             v1::{
@@ -5429,6 +5431,7 @@ selector:
                                     other.model_deployment_id,
                                 ],
                             }],
+                            sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
                             generation: 1,
                         });
                         Ok::<(), std::convert::Infallible>(())

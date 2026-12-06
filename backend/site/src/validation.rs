@@ -1038,7 +1038,9 @@ mod tests {
     use dotcore_proto::dotcore::{
         catalog::v1::OciPlatform,
         deployment::v1::ExactPlacement,
-        inference::v1::{FallbackGroup, FallbackGroupSelection, InferenceRoute},
+        inference::v1::{
+            FallbackGroup, FallbackGroupSelection, InferenceRoute, SleepingMemberPolicy,
+        },
         model::v1::ModelDeploymentDesiredState,
         site::v1::{
             ApplicationRuntimeBinding, DockerAcceleratorTransport, DockerApplicationRuntimeAdapter,
@@ -1178,6 +1180,7 @@ mod tests {
                 selection: FallbackGroupSelection::Single as i32,
                 model_deployment_ids: vec!["deployment-one".to_owned()],
             }],
+            sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
             generation: 1,
         };
         let deployments = BTreeMap::from([(

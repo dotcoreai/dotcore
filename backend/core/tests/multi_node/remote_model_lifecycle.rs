@@ -31,7 +31,7 @@ use dotcore_proto::dotcore::{
         },
     },
     inference::v1::{
-        CreateRouteRequest, FallbackGroup, FallbackGroupSelection,
+        CreateRouteRequest, FallbackGroup, FallbackGroupSelection, SleepingMemberPolicy,
         route_service_client::RouteServiceClient,
     },
     metrics::v1::{
@@ -1257,6 +1257,7 @@ async fn manager_falls_back_from_a_worker_only_before_dispatch() {
                 model_deployment_ids: vec![deployment_id.clone()],
             })
             .collect(),
+        sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
     })
     .await
     .expect("manager accepts the fallback route");

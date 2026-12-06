@@ -19,7 +19,8 @@ use dotcore_proto::dotcore::{
     deployment::v1::{ArtifactPreparationPolicy, ExactPlacement},
     inference::v1::{
         CreateRouteRequest, FallbackGroup, FallbackGroupSelection, InferenceRoute,
-        ReplaceRouteRequest, route_service_server::RouteService as RouteServiceContract,
+        ReplaceRouteRequest, SleepingMemberPolicy,
+        route_service_server::RouteService as RouteServiceContract,
     },
     model::v1::{
         CreateLocalModelDeploymentRequest, CreateModelDeploymentRequest, DeploymentLogHistoryState,
@@ -420,6 +421,7 @@ async fn a_manager_node_application_relaunches_when_its_linked_route_is_renamed(
             name: "chat-renamed".to_owned(),
             enabled: true,
             fallback_groups: route.fallback_groups.clone(),
+            sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
         }),
     )
     .await
@@ -684,6 +686,7 @@ impl LocalNodeHarness {
                     selection: FallbackGroupSelection::Single as i32,
                     model_deployment_ids: vec![model_deployment_id.to_owned()],
                 }],
+                sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
             }),
         )
         .await

@@ -19,7 +19,7 @@ use dotcore_proto::dotcore::{
         CreateRouteRequest, DeleteRouteRequest, FallbackGroup, FallbackGroupAvailability,
         FallbackGroupSelection, InferenceRouteAvailability, InferenceRouteMemberAvailability,
         InferenceRouteMemberExclusionReason, InferenceRouteUnavailabilityReason, ListRoutesRequest,
-        ReplaceRouteRequest,
+        ReplaceRouteRequest, SleepingMemberPolicy,
     },
     model::v1::{
         CreateModelDeploymentRequest, CreateUpstreamModelDeploymentRequest, DirectRouteExposure,
@@ -122,6 +122,7 @@ async fn route_discovery_lists_only_enabled_route_names_in_sorted_order() {
                     selection: FallbackGroupSelection::Single as i32,
                     model_deployment_ids: vec![deployment_id.clone()],
                 }],
+                sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
             })
             .await
             .expect("create enabled route");
@@ -133,6 +134,7 @@ async fn route_discovery_lists_only_enabled_route_names_in_sorted_order() {
             name: "disabled-route".to_owned(),
             enabled: false,
             fallback_groups: direct.fallback_groups,
+            sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
         })
         .await
         .expect("disable exposure route")
@@ -211,6 +213,7 @@ async fn a_route_rename_applies_to_new_admissions_without_revoking_existing_targ
             name: "after-rename".to_owned(),
             enabled: true,
             fallback_groups: route.fallback_groups,
+            sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
         })
         .await
         .expect("rename exposure route");

@@ -29,6 +29,8 @@ In the terminal, run `dotc scheduler <command> --help` for the options.
 
 Any tool that speaks the OpenAI API can use your models. Each model you deploy gets a name that your tool uses as its `model`. You'll find it under **Routes**, where **Connect** shows how to hook up a tool.
 
+In a route with fallbacks, **When an earlier model is sleeping** in the route editor can make requests wait for the sleeping model to wake instead of going to the next ready one. If it fails to wake or the wait runs out, the ready model answers.
+
 For coding, `dotc code` starts a coding agent already set up with your models (install the agent first). [OpenCode](https://opencode.ai) and [Pi](https://github.com/earendil-works/pi) are fully supported, and [Codex](https://github.com/openai/codex) works with some limits.
 
 ## Add apps

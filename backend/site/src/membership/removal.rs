@@ -517,7 +517,9 @@ pub(super) mod tests {
     use std::collections::BTreeMap;
 
     use dotcore_proto::dotcore::{
-        inference::v1::{FallbackGroup, FallbackGroupSelection, InferenceRoute},
+        inference::v1::{
+            FallbackGroup, FallbackGroupSelection, InferenceRoute, SleepingMemberPolicy,
+        },
         model::v1::{
             ModelDeploymentLifecycleTransition, ModelDeploymentSnapshot,
             model_deployment_snapshot::Source as SnapshotSource,
@@ -1300,6 +1302,7 @@ pub(super) mod tests {
             name: name.to_owned(),
             enabled: true,
             fallback_groups,
+            sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
             generation: 1,
         }
     }

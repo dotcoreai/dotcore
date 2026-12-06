@@ -1819,7 +1819,7 @@ impl MeteredRouter {
 
     async fn start_scripted(script: Script, release_refusal: Arc<tokio::sync::Notify>) -> Self {
         use dotcore_proto::dotcore::inference::v1::{
-            CreateRouteRequest, FallbackGroup, FallbackGroupSelection,
+            CreateRouteRequest, FallbackGroup, FallbackGroupSelection, SleepingMemberPolicy,
         };
 
         use crate::{
@@ -1882,6 +1882,7 @@ impl MeteredRouter {
                             model_deployment_ids: vec![(*deployment).to_owned()],
                         })
                         .collect(),
+                    sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
                 })
                 .expect("created route")
                 .route

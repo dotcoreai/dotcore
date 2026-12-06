@@ -40,7 +40,10 @@ use dotcore_proto::dotcore::{
         parameter_value,
     },
     deployment::v1::MemoryFit,
-    inference::v1::{DeleteRouteRequest, InferenceRoute, ListRoutesRequest, ReplaceRouteRequest},
+    inference::v1::{
+        DeleteRouteRequest, InferenceRoute, ListRoutesRequest, ReplaceRouteRequest,
+        SleepingMemberPolicy,
+    },
     model::v1::{
         CreateLocalModelDeploymentRequest, CreateModelDeploymentRequest, DirectRouteExposure,
         ListModelDeploymentsRequest, ListModelProfileCompatibilityRequest,
@@ -1835,6 +1838,76 @@ async fn an_idle_rule_pauses_a_ready_deployment_and_a_chat_request_wakes_it() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_route_holds_for_its_sleeping_primary_and_serves_it_once_awake() {
+    let route = SleepingRoute::start(2, |_| {}, false).await;
+    let (primary, fallback) = (route.deployment_id(0), route.deployment_id(1));
+    route
+        .waiting_route(SLEEPING_ROUTE, &[primary, fallback])
+        .await;
+    route.rule(&[primary], true).await;
+    route.sleep(primary).await;
+    let paused_generation = route.lifecycle_generation(primary);
+
+    // A request the ready fallback could serve is held while the primary wakes.
+    let held = route.send(&chat(SLEEPING_ROUTE)).await;
+    route
+        .until_member(primary, |member| member.waiting_requests == 1)
+        .await;
+    deadline(
+        route.runtime.wait_for_readiness_gate(),
+        "woken primary loading",
+    )
+    .await;
+    SleepingRoute::assert_unanswered(&held);
+    route.runtime.release_readiness_gate();
+    let answer = SleepingRoute::answer(held).await;
+
+    assert_eq!(answer.status, 200, "{:?}", answer.body);
+    route
+        .until_status(primary, ModelDeploymentStatus::Ready)
+        .await;
+    assert_eq!(
+        route.lifecycle_generation(primary),
+        paused_generation + 1,
+        "the primary is resumed once"
+    );
+    route.backend.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_route_serves_its_ready_fallback_once_the_wait_limit_passes() {
+    // A wait limit within the node's silence bound, so passing it keeps the fallback's node live.
+    let route = SleepingRoute::start(
+        2,
+        |timing| timing.scheduling.wait_limit = Duration::from_secs(1),
+        false,
+    )
+    .await;
+    let (primary, fallback) = (route.deployment_id(0), route.deployment_id(1));
+    route
+        .waiting_route(SLEEPING_ROUTE, &[primary, fallback])
+        .await;
+    route.rule(&[primary], true).await;
+    route.sleep(primary).await;
+    let held = route.send(&chat(SLEEPING_ROUTE)).await;
+
+    // The hold ends at the wait limit whether the advance or real time reaches it first.
+    route.clock.advance(route.timing.scheduling.wait_limit);
+    let answer = SleepingRoute::answer(held).await;
+
+    assert_eq!(answer.status, 200, "{:?}", answer.body);
+    let member = route
+        .until_member(primary, |member| member.waiting_requests == 0)
+        .await;
+    assert!(member.waking, "the wake goes on without waiting requests");
+    route.runtime.release_readiness_gate();
+    route
+        .until_status(primary, ModelDeploymentStatus::Ready)
+        .await;
+    route.backend.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_request_for_a_paused_swap_member_pauses_the_running_one_and_waits_for_it_to_stop() {
     let inference = SimulatedInferenceTestSupport::blocked();
     let route = SleepingRoute::start_on_gpu(
@@ -2128,6 +2201,7 @@ async fn a_deployment_torn_down_while_waking_ends_held_requests_before_the_wait_
             name: declared.name,
             enabled: true,
             fallback_groups: declared.fallback_groups[1..].to_vec(),
+            sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
         })
         .await
         .expect("route without the waking member");
@@ -2503,6 +2577,7 @@ async fn application_route_link_projects_its_name_without_availability_gating() 
             name: route.name.clone(),
             enabled: route.enabled,
             fallback_groups: route.fallback_groups.clone(),
+            sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
         })
         .await
         .expect("policy-only route generation")
@@ -2543,6 +2618,7 @@ async fn application_route_link_projects_its_name_without_availability_gating() 
             name: policy_only.name.clone(),
             enabled: false,
             fallback_groups: policy_only.fallback_groups.clone(),
+            sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
         })
         .await
         .expect("disable route")
@@ -2569,6 +2645,7 @@ async fn application_route_link_projects_its_name_without_availability_gating() 
             name: disabled.name.clone(),
             enabled: true,
             fallback_groups: disabled.fallback_groups.clone(),
+            sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
         })
         .await
         .expect("enable route")
@@ -2599,6 +2676,7 @@ async fn application_route_link_projects_its_name_without_availability_gating() 
             name: "fixture-route-renamed".to_owned(),
             enabled: true,
             fallback_groups: enabled.fallback_groups.clone(),
+            sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
         })
         .await
         .expect("rename route")

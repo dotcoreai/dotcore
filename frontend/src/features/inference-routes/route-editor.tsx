@@ -3,11 +3,13 @@ import { type FormEvent, useRef, useState } from "react";
 
 import { ActionButton } from "@/components/ui/action-button";
 import { Button } from "@/components/ui/button";
+import { ChoiceCardGroup } from "@/components/ui/choice-cards";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import { Field } from "@/components/ui/field";
 import { FieldMessageTag } from "@/components/ui/field-message";
 import { Input } from "@/components/ui/input";
 import { selectionForMemberCount, selectionLabel, tierLabel } from "@/domain/route-projection";
+import { SleepingMemberPolicy } from "@/gen/dotcore/inference/v1/routes_pb";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
 import { useDirtyFields } from "@/hooks/use-dirty-fields";
 import type { FieldMessage } from "@/lib/field-message";
@@ -195,6 +197,33 @@ export function RouteEditor({
         </Button>
         {groupsError ? <FieldMessageTag id="route-groups-error" message={groupsError} /> : null}
       </div>
+      {editor.groups.length > 1 ? (
+        <Field
+          className="gap-1.5 text-sm font-medium"
+          controlId="route-sleeping-policy"
+          label="When an earlier model is sleeping"
+        >
+          {(control) => (
+            <ChoiceCardGroup
+              aria-describedby={control["aria-describedby"]}
+              aria-label="When an earlier model is sleeping"
+              id={control.id}
+              onValueChange={(policy) =>
+                change("sleepingMemberPolicy", {
+                  ...editor,
+                  sleepingMemberPolicy: sleepingPolicyValues[policy],
+                })
+              }
+              options={sleepingPolicyOptions}
+              value={
+                editor.sleepingMemberPolicy === SleepingMemberPolicy.WAIT_FOR_WAKE
+                  ? "wait"
+                  : "ready"
+              }
+            />
+          )}
+        </Field>
+      ) : null}
       <ActionButton
         className="w-fit"
         disabled={pending}
@@ -327,6 +356,26 @@ function RouteEditorTier({
     </>
   );
 }
+
+const sleepingPolicyOptions = [
+  {
+    description: "A ready fallback answers at once while the sleeping model wakes.",
+    tag: "Default",
+    title: "Use the next ready one",
+    value: "ready",
+  },
+  {
+    description:
+      "The request waits for the sleeping model. A fallback answers only if it fails to wake or the wait runs out.",
+    title: "Wait for it to wake",
+    value: "wait",
+  },
+] as const;
+
+const sleepingPolicyValues = {
+  ready: SleepingMemberPolicy.USE_READY,
+  wait: SleepingMemberPolicy.WAIT_FOR_WAKE,
+};
 
 function moveGroup(groups: RouteEditorGroup[], index: number, offset: -1 | 1): RouteEditorGroup[] {
   const next = index + offset;

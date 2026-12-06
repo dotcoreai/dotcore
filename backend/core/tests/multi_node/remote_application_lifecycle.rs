@@ -30,7 +30,7 @@ use dotcore_proto::dotcore::{
     deployment::v1::ExactPlacement,
     inference::v1::{
         CreateRouteRequest, FallbackGroup, FallbackGroupSelection, InferenceRoute,
-        ReplaceRouteRequest, route_service_client::RouteServiceClient,
+        ReplaceRouteRequest, SleepingMemberPolicy, route_service_client::RouteServiceClient,
     },
     model::v1::{
         CreateLocalModelDeploymentRequest, CreateModelDeploymentRequest,
@@ -449,6 +449,7 @@ async fn a_worker_hosted_application_relaunches_when_its_linked_route_is_renamed
             name: RENAMED_ROUTE_NAME.to_owned(),
             enabled: true,
             fallback_groups: route.fallback_groups.clone(),
+            sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
         })
         .await
         .expect("manager renames the linked route");
@@ -1188,6 +1189,7 @@ async fn create_manager_route(manager_address: SocketAddr) -> InferenceRoute {
                 selection: FallbackGroupSelection::Single as i32,
                 model_deployment_ids: vec![model_deployment_id],
             }],
+            sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
         })
         .await
         .expect("manager accepts the route")

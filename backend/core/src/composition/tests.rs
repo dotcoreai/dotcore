@@ -998,7 +998,7 @@ async fn composed_route_manager_changes_are_shared_by_route_application_and_rout
     use dotcore_proto::dotcore::{
         inference::v1::{
             CreateRouteRequest, DeleteRouteRequest, FallbackGroup, FallbackGroupSelection,
-            GetRouteRequest, ListRoutesRequest, ReplaceRouteRequest,
+            GetRouteRequest, ListRoutesRequest, ReplaceRouteRequest, SleepingMemberPolicy,
             route_service_server::RouteService as RouteServiceContract,
         },
         model::v1::{
@@ -1078,6 +1078,7 @@ async fn composed_route_manager_changes_are_shared_by_route_application_and_rout
                 selection: FallbackGroupSelection::Single as i32,
                 model_deployment_ids: vec![deployment.model_deployment_id.clone()],
             }],
+            sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
         }),
     )
     .await
@@ -1130,6 +1131,7 @@ async fn composed_route_manager_changes_are_shared_by_route_application_and_rout
             name: "route-two".to_owned(),
             enabled: true,
             fallback_groups: created.fallback_groups.clone(),
+            sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
         }),
     )
     .await

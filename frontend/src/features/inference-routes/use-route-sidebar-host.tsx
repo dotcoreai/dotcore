@@ -24,7 +24,11 @@ import {
   selectionForMemberCount,
 } from "@/domain/route-projection";
 import { routeChatTarget } from "@/features/chat/chattable-route";
-import { type FallbackGroup, type InferenceRouteView } from "@/gen/dotcore/inference/v1/routes_pb";
+import {
+  type FallbackGroup,
+  type InferenceRouteView,
+  SleepingMemberPolicy,
+} from "@/gen/dotcore/inference/v1/routes_pb";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
 import type { FieldErrors } from "@/lib/form-validation";
 import { describeMutationError, rejectedMutationCodes } from "@/lib/mutation-errors";
@@ -42,7 +46,12 @@ import { panelTitle } from "@/panels/panel-titles";
 import { usePublishPanelTitles } from "@/panels/panel-titles-context";
 
 import { deploymentOptions } from "./deployment-options";
-import { newEditorGroup, type RouteEditorState } from "./route-draft";
+import {
+  newEditorGroup,
+  type RouteEditorState,
+  sleepingPolicyForSave,
+  sleepingPolicyFromRoute,
+} from "./route-draft";
 import { RouteEditor } from "./route-editor";
 import {
   RouteConnectionView,
@@ -140,6 +149,7 @@ export function useRouteSidebarHost({
         setEditor({
           name: "",
           groups: [newEditorGroup()],
+          sleepingMemberPolicy: SleepingMemberPolicy.USE_READY,
         });
         setFieldErrors(new Map());
         setMutationError(undefined);
@@ -212,6 +222,7 @@ export function useRouteSidebarHost({
           name,
           enabled: route.enabled,
           fallbackGroups,
+          sleepingMemberPolicy: sleepingPolicyForSave(editor),
         });
         if (!response.route?.route) throw new Error("missing replaced route in service response");
         acceptRoute(response.route);
@@ -222,6 +233,7 @@ export function useRouteSidebarHost({
           name,
           enabled: true,
           fallbackGroups,
+          sleepingMemberPolicy: sleepingPolicyForSave(editor),
         });
         if (!response.route?.route) {
           throw new CreateRouteProtocolError("missing created route.");
@@ -282,6 +294,7 @@ export function useRouteSidebarHost({
           selection,
           modelDeploymentIds,
         })),
+        sleepingMemberPolicy: route.sleepingMemberPolicy,
       });
       if (!response.route?.route) {
         throw new Error(`${action} response protocol error: missing replaced route.`);
@@ -561,6 +574,7 @@ function editorStateFromView(view: InferenceRouteView): RouteEditorState {
     route: view,
     name: route.name,
     groups: route.fallbackGroups.map((group) => newEditorGroup([...group.modelDeploymentIds])),
+    sleepingMemberPolicy: sleepingPolicyFromRoute(route.sleepingMemberPolicy),
   };
 }
 function routeDeclarationMatches(

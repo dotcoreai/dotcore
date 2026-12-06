@@ -38,6 +38,7 @@ impl RouteManager {
             availability: Mutex::new(std::collections::BTreeMap::new()),
             mutation: Mutex::new(()),
             listener,
+            changes: tokio::sync::watch::Sender::new(()),
         });
         let observer_shared = Arc::downgrade(&shared);
         shared
@@ -96,6 +97,12 @@ impl RouteManager {
         )
     }
 
+    /// Follows route snapshot changes: the receiver is marked changed whenever a new snapshot is
+    /// published.
+    pub(crate) fn changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.shared.changes.subscribe()
+    }
+
     /// Lists the current desired routes with independently derived transient availability.
     pub(crate) fn list(&self) -> Vec<InferenceRouteView> {
         let snapshot = self.snapshot();
@@ -130,11 +137,7 @@ impl RouteManager {
         &self,
         request: CreateRouteRequest,
     ) -> Result<InferenceRouteView, RouteRepositoryError> {
-        self.mutate("create", || {
-            self.shared
-                .declarations
-                .create(request.name, request.enabled, request.fallback_groups)
-        })
+        self.mutate("create", || self.shared.declarations.create(request))
     }
 
     /// Replaces and publishes one complete route declaration.
@@ -142,15 +145,7 @@ impl RouteManager {
         &self,
         request: ReplaceRouteRequest,
     ) -> Result<InferenceRouteView, RouteRepositoryError> {
-        self.mutate("replace", || {
-            self.shared.declarations.replace(
-                &request.inference_route_id,
-                request.expected_generation,
-                request.name,
-                request.enabled,
-                request.fallback_groups,
-            )
-        })
+        self.mutate("replace", || self.shared.declarations.replace(request))
     }
 
     /// Deletes one route declaration and publishes the complete resulting snapshot.
@@ -247,6 +242,8 @@ fn publish_snapshot(shared: &RouteManagerShared, snapshot: CompiledRouteSnapshot
     if **current != snapshot {
         let route_count = snapshot.routes().len();
         *current = Arc::new(snapshot);
+        drop(current);
+        shared.changes.send_replace(());
         info!(
             event_kind = "route_snapshot_changed",
             route_count, "inference route snapshot changed",
@@ -322,6 +319,9 @@ struct RouteManagerShared {
     >,
     mutation: Mutex<()>,
     listener: Arc<tokio::sync::Notify>,
+
+    /// Marked changed after each published snapshot.
+    changes: tokio::sync::watch::Sender<()>,
 }
 
 /// Management API adapter for route-manager-owned declarations.
