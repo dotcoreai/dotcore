@@ -263,16 +263,89 @@ configurations:
         modelArtifactId: "q5-xl"
       - bindingId: "q8"
         modelArtifactId: "q8"
-    # Not sized: each minimum is the q4-xl weights' floor, not an estimate. Unified memory holds both
-    # shards (36.2 GB); a dedicated GPU holds the first (24.7 GB) and reads the n-gram table from disk.
+    # The equation follows qwen3-6-35b-a3b's, which has the same 30 Gated DeltaNet and 10 full
+    # attention layers and one MTP layer, plus the compute buffers llama.cpp reserves per request
+    # slot. The measured shared constants come from an RTX 5090 with llama.cpp b12977.
+    sizing:
+      classParameters: ["promptCacheOnAccelerator", "ngramTableInMemory"]
+      bindingParameters: ["baseAccelBytes", "accelBytesPerContextToken", "mtpBaseBytes", "ngramTableBytes", "marginBytes"]
+      parameters:
+        # Per context token with MTP: the draft layer's KV and indexer cache (2,560 B) and its compute
+        # buffers. Measured: the MTP-on over MTP-off slope.
+        mtpBytesPerContextToken: 6422
+        # Per request slot: the recurrent state, 30 linear-attention layers x (conv 3 x 8192 + state
+        # 32 heads x 128 x 128) f32 values, and the compute buffers llama.cpp reserves per sequence.
+        # Measured from 1, 4 and 8 slots. baseAccelBytes excludes it.
+        slotBytes: 185248768
+        # Per request slot with MTP: the draft context's compute buffers and the replay state.
+        mtpSlotBytes: 83886080
+        # Each draft token adds a pending token that llama.cpp replays per slot: 30 linear-attention
+        # layers x (conv 8192 + key 2048 + value 4096 + gate and beta 2 x 32) f32 values. Derived:
+        # CUDA fails from 2 draft tokens, so only 1 was measured.
+        replayBytesPerPendingToken: 1728000
+        # Measured: a launch with the projector and an image request over the same launch without it.
+        visionBytes: 1040187392
+      estimates:
+        # The prompt cache lives in host memory. Where the accelerator allocates from the host pool
+        # (promptCacheOnAccelerator 1), it counts in accelerator memory instead and the host memory
+        # estimate is unavailable. The n-gram table, the second weight file, counts there too where
+        # llama.cpp loads it into memory (ngramTableInMemory 1), outside the accelerator's own
+        # measurement.
+        acceleratorMemory:
+          unit: bytes
+          equation: >-
+            ${baseAccelBytes}
+            + ${accelBytesPerContextToken} * ${total-context}
+            + ${parallel-requests} * ${slotBytes}
+            + if(${options.mtp.token-count} > 0, 1, 0)
+            * (${mtpBaseBytes} + ${mtpBytesPerContextToken} * ${total-context} + ${parallel-requests} * ${mtpSlotBytes})
+            + ${options.mtp.token-count} * ${parallel-requests} * ${replayBytesPerPendingToken}
+            + if(${options.vision.enabled}, 1, 0) * ${visionBytes}
+          allowance: >-
+            ${promptCacheOnAccelerator} * ${prompt-cache-memory-mib} * MiB
+            + ${ngramTableInMemory} * ${ngramTableBytes}
+            + ${marginBytes}
+        hostMemory:
+          unit: bytes
+          availableWhen: "${promptCacheOnAccelerator} == 0"
+          equation: >-
+            ${prompt-cache-memory-mib} * MiB
+    # The nvidia-unified and apple minimums are the q4-xl weights' floor, not an estimate: unified
+    # memory holds both shards (36.2 GB).
     hardwareSupport:
       - hardwareClassId: "nvidia-unified"
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "37000000000"
           minimumSystemMemoryBytes: "37000000000"
       - hardwareClassId: "nvidia-dedicated"
+        # The q4-xl default estimate: 4 parallel requests of 32,768 tokens with 1 MTP draft token.
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "25000000000"
+          minimumMemoryBytesPerDevice: "30630000000"
+        # The prompt cache stays in host memory, and llama.cpp reads the n-gram table from disk.
+        parameters:
+          promptCacheOnAccelerator: 0
+          ngramTableInMemory: 0
+        # Measured on an RTX 5090 after a warm request, under load from every parallel request: total
+        # contexts 32,768 to the full GPU start's 197,376 (q4-xl) and 115,200 (q5-xl), MTP off and
+        # 1 draft token, 1, 4 and 8 parallel requests on q4-xl, and vision with an image request. The
+        # margin covers the largest under-prediction, 12,906,368 B (q4-xl, 1 parallel request).
+        bindingSizing:
+          - bindingId: "q4-xl"
+            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04" }
+            parameters:
+              baseAccelBytes: 24161554594
+              accelBytesPerContextToken: 30255
+              mtpBaseBytes: 507993188
+              ngramTableBytes: 11520258240
+              marginBytes: 67108864
+          - bindingId: "q5-xl"
+            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04" }
+            parameters:
+              baseAccelBytes: 27035781573
+              accelBytesPerContextToken: 30208
+              mtpBaseBytes: 620713722
+              ngramTableBytes: 15360344256
+              marginBytes: 67108864
       # Untested: the only test Mac had 36 GiB, and on unified memory the n-gram table loads into
       # memory (about 11.5 GB at Q4) beside the weights.
       - hardwareClassId: "apple"
