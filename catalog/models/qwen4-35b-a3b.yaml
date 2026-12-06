@@ -1025,6 +1025,8 @@ profiles:
     # and its own to grow in full GPU, so it is not offered.
     engineParameterVisibilityOverrides:
       - { parameterId: "total-context", visibility: "PARAMETER_VISIBILITY_HIDDEN" }
+intelligence:
+  overall: 36
 license:
   id: Apache-2.0
   termsUrl: https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/849378c8db0d4537b7c6731738147378729d8920/LICENSE
