@@ -22,6 +22,13 @@
 1. Review upstream changes since the pin: `Dockerfile` (its final stage must still end in a layer
    where `apt-get` works), `cmake/target_arch.cmake`, `serve/config.py` (`build_parser`),
    `src/program/cli/arguments.cpp`. Basalt rejects unknown flags, so a renamed flag fails startup.
+   * By context the adapter bounds Basalt's memory with flags upstream documents only in its
+     source and model notes. Re-check at the new pin that `--expert-cache N` still starts exactly
+     N slots or stops, and that `--vram-elastic` still backs every request's whole context from
+     the start instead of growing the context pool after it.
+   * A configuration's `expertSlotBytes` is its pack's largest expert, padded as Basalt lays out
+     its slots. Recompute it when the engine's slot layout or the model's pack changes; a
+     by-context start logs a warning when the cache Basalt reports differs.
    * A force-pushed upstream branch can drop the pinned commit; pick one that still exists.
    * When a release has the models this repository needs, pin its tag and remove the `CHECK`.
 2. Set `rev` in [`docker-image.nix`](docker-image.nix) to the full 40-character SHA and set `hash`

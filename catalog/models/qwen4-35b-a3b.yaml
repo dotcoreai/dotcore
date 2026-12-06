@@ -445,6 +445,12 @@ configurations:
       basalt:
         fixedSettings:
           packPath: "Qwen4-35B-A3B-NVFP4.basalt"
+          # An NVFP4 expert of hidden size 2048 and expert width 512 is 1,769,472 bytes of codes
+          # and scales plus a 16-byte scale tail; with the expert profile Basalt ships for this
+          # model, each slot is padded to 256 bytes.
+          expertSlotBytes: "1769728"
+          expertVramMibParameterId: "expert-vram-mib"
+          expertHostMemoryMibParameterId: "expert-host-memory-mib"
         optionRealizations:
           - optionId: "vision"
             vision: { enabledParameterId: "enabled" }
@@ -520,6 +526,8 @@ configurations:
               string: "int8"
   # Basalt's arm64 build holds sm_121 kernels only, so it runs the GB10 class. Unsized.
   - configurationId: "basalt-nvidia-gb10"
+    # The GPU's expert cache already holds the experts in host memory.
+    excludedEngineParameterIds: ["expert-host-memory-mib"]
     engineLineId: "basalt"
     artifactBindings:
       - bindingId: "basalt-nvfp4"
@@ -531,6 +539,9 @@ configurations:
       basalt:
         fixedSettings:
           packPath: "Qwen4-35B-A3B-NVFP4.basalt"
+          # The same pack's slots as on the RTX 5090 class.
+          expertSlotBytes: "1769728"
+          expertVramMibParameterId: "expert-vram-mib"
         optionRealizations:
           - optionId: "vision"
             vision: { enabledParameterId: "enabled" }
@@ -665,7 +676,8 @@ profiles:
     configurationIds: ["basalt-nvidia-cuda", "basalt-nvidia-gb10"]
     defaultModelArtifactBindingId: "basalt-nvfp4"
     engineParameterDefaults: {}
-    # Basalt's total context is its own to grow, so it is not offered.
+    # Basalt's total context is the context per request times the parallel requests by context,
+    # and its own to grow in full GPU, so it is not offered.
     engineParameterVisibilityOverrides:
       - { parameterId: "total-context", visibility: "PARAMETER_VISIBILITY_HIDDEN" }
 license:
