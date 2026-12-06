@@ -174,10 +174,24 @@ let
       exec nix run .#dotcore -- "$@"
     '';
   };
+
+  # Fish autoloads a command's completions from `<dir>/fish/vendor_completions.d/<cmd>.fish`
+  # under every XDG_DATA_DIRS entry, and the dev shell exposes each package's share dir there.
+  # This file generates dotc's completions from the dev shell's dotc itself, on the first
+  # completion request, so entering the shell never waits for the dotc build.
+  dotcDevCompletions = pkgs.runCommand "dotc-dev-completions" { } ''
+    mkdir -p $out/share/fish/vendor_completions.d
+    cat > $out/share/fish/vendor_completions.d/dotc.fish <<'EOF'
+    # The dev shell's dotc builds the CLI on first use, so completions generate from it
+    # only once fish asks for them.
+    COMPLETE=fish dotc | source
+    EOF
+  '';
 in
 {
   package = backend;
   test = backendTest;
   cli = dotcDevelopmentCommand;
   dotcoreCli = dotcoreDevelopmentCommand;
+  dotcDevCompletions = dotcDevCompletions;
 }
