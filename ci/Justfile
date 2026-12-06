@@ -18,6 +18,10 @@ lock-verify:
 check-commit-prefixes range="origin/main..HEAD":
   cd .. && ci/check-commit-prefixes.sh "{{range}}"
 
+# Delete main's cargo caches that a newer key superseded, freeing cache quota for the Nix build cache; needs `gh` with `actions: write` on the repository, and `--dry-run` only lists them.
+prune-cargo-caches *args:
+  cd .. && ci/prune-cargo-caches.sh {{args}}
+
 # Run every area's CI validations, without changing files.
 check:
   cd .. && just ci::lint

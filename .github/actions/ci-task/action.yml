@@ -29,15 +29,18 @@ runs:
 
     # Nix binary cache on the Actions cache. Only the dev and catalog jobs upload: they build the
     # most, and parallel jobs would upload the same dev shell. Paths cache.nixos.org serves are skipped.
+    # The `Cache GC` workflow runs the same hestia version.
     - uses: Mic92/hestia@v3.1.0
       with:
         version: v3.1.0
         upstream-cache-filter: true
         read-only: ${{ inputs.nix-upload != 'true' }}
 
-    # Clippy and test builds differ, so each keeps its own entry.
+    # Clippy and test builds differ, so each keeps its own entry. Only main saves one (last step): a
+    # PR's entry is only readable by that PR and would crowd the Nix build cache out of the quota.
     - if: inputs.cargo != ''
-      uses: actions/cache@v6.1.0
+      id: cargo-cache
+      uses: actions/cache/restore@v6.1.0
       with:
         path: |
           ~/.cargo/registry/index
@@ -67,3 +70,14 @@ runs:
         CARGO_INCREMENTAL: "0"
         CARGO_PROFILE_DEV_DEBUG: "0"
       run: nix develop -c just "$RECIPE" ${PART:+"$PART"}
+
+    # The superseded entry is deleted by the `Cache GC` workflow.
+    - if: inputs.cargo != '' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6.1.0
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          backend/target
+        key: ${{ steps.cargo-cache.outputs.cache-primary-key }}

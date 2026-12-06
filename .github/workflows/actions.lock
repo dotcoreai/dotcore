@@ -3,6 +3,10 @@
 # Docs: https://gh.io/actions-lockfile
 version: 'v0.0.3'
 workflows:
+    '.github/workflows/cache-gc.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'cachix/install-nix-action@v31.11.3'
+        - 'mic92/hestia@v3.1.0'
     '.github/workflows/ci-macos.yml':
         - 'actions/cache@v6.1.0'
         - 'actions/checkout@v7.0.1'
