@@ -55,4 +55,13 @@ message BasaltKvCachePrecisionOptionRealization {}
 message BasaltFixedModelSettings {
   // Path of the single pack file within the model artifact.
   string pack_path = 1;
+
+  // Bytes one expert cache slot takes for this pack: the largest expert, padded as Basalt lays out its slots.
+  uint64 expert_slot_bytes = 2;
+
+  // Generic engine parameter containing the accelerator memory for the expert cache in MiB, held as whole slots.
+  string expert_vram_mib_parameter_id = 3;
+
+  // Generic engine parameter containing the host memory for the experts beyond the expert cache in MiB; empty when the configuration excludes it.
+  string expert_host_memory_mib_parameter_id = 4;
 }
