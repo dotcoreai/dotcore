@@ -19,6 +19,7 @@ import {
   InferenceRouteViewSchema,
   ListRoutesResponseSchema,
   ReplaceRouteResponseSchema,
+  SleepingMemberPolicy,
 } from "@/gen/dotcore/inference/v1/routes_pb";
 import { ModelDeploymentSchema } from "@/gen/dotcore/model/v1/deployment_pb";
 import { ListModelDeploymentsResponseSchema } from "@/gen/dotcore/model/v1/service_pb";
@@ -85,6 +86,7 @@ describe("RouteSidebarHost", () => {
       expectedGeneration: 1n,
       name: "chat-two",
       enabled: true,
+      sleepingMemberPolicy: SleepingMemberPolicy.USE_READY,
       fallbackGroups: [
         { selection: FallbackGroupSelection.SINGLE, modelDeploymentIds: ["deployment-a"] },
       ],

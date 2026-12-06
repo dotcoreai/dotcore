@@ -21,17 +21,19 @@ import {
 import type { ChatTarget } from "@/features/chat/chattable-route";
 import { useChatAction } from "@/features/chat/use-chat-action";
 import { PanelMention } from "@/features/deployments/panel-mention";
-import type {
-  FallbackGroup,
-  FallbackGroupAvailability,
-  InferenceRouteMemberAvailability,
-  InferenceRouteView,
+import {
+  type FallbackGroup,
+  type FallbackGroupAvailability,
+  type InferenceRouteMemberAvailability,
+  type InferenceRouteView,
+  SleepingMemberPolicy,
 } from "@/gen/dotcore/inference/v1/routes_pb";
 import type { ModelDeploymentStatus } from "@/gen/dotcore/model/v1/state_pb";
 import type { StatusProjection } from "@/lib/status-projection";
 import { cn } from "@/lib/utils";
 
 import { buildModelConnectionExamples } from "./model-connection";
+import { sleepingMemberPolicyLabel, waitForWakeTitle } from "./route-draft";
 import { RouteRequests } from "./route-requests";
 
 /**
@@ -178,6 +180,9 @@ export function RouteDetails({
       <section aria-labelledby="route-details-heading">
         <InspectorSectionHeader headingId="route-details-heading" title="Details" />
         <DetailList>
+          {route.sleepingMemberPolicy === SleepingMemberPolicy.WAIT_FOR_WAKE ? (
+            <Detail label={sleepingMemberPolicyLabel} value={waitForWakeTitle} />
+          ) : null}
           <Detail label="Request kinds" value={requestKindsLabel(view.requestKinds) || "None"} />
           <Detail label="Input modalities" value={modalities} />
           <Detail label="Route ID" value={route.inferenceRouteId} />
