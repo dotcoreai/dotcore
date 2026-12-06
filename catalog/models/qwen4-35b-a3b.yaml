@@ -317,6 +317,36 @@ configurations:
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "37000000000"
           minimumSystemMemoryBytes: "37000000000"
+        # The prompt cache and the n-gram table share the unified pool with the model.
+        parameters:
+          promptCacheOnAccelerator: 1
+          ngramTableInMemory: 1
+        # Estimated: each base is the first weight shard, the rest the RTX 5090 values.
+        bindingSizing:
+          - bindingId: "q4-xl"
+            evidence: { level: ROUGH }
+            parameters:
+              baseAccelBytes: 24719106144
+              accelBytesPerContextToken: 30255
+              mtpBaseBytes: 700000000
+              ngramTableBytes: 11520258240
+              marginBytes: 268435456
+          - bindingId: "q5-xl"
+            evidence: { level: ROUGH }
+            parameters:
+              baseAccelBytes: 27838636640
+              accelBytesPerContextToken: 30255
+              mtpBaseBytes: 700000000
+              ngramTableBytes: 15360344256
+              marginBytes: 268435456
+          - bindingId: "q8"
+            evidence: { level: ROUGH }
+            parameters:
+              baseAccelBytes: 38232743776
+              accelBytesPerContextToken: 30255
+              mtpBaseBytes: 700000000
+              ngramTableBytes: 21760487616
+              marginBytes: 268435456
       - hardwareClassId: "nvidia-dedicated"
         # The q4-xl default estimate: 4 parallel requests of 32,768 tokens with 1 MTP draft token.
         hardwareRequirements:
@@ -425,13 +455,67 @@ configurations:
         modelArtifactId: "nvfp4"
     # Dedicated GPUs only. The GB10 waits until the n-gram table can be read from disk: vLLM keeps
     # the table (about 20 GB) in host memory, which on unified memory is the GPU's own pool.
-    # Not sized: the minimums are the nvfp4 weights' floor, not an estimate: 23.4 GiB on the GPU and
-    # the table pinned in host memory (33 GB measured on an RTX 5090 host).
+    # Rough: derived from vLLM's KV block layout, checked against two starts of nvfp4 on an RTX 5090
+    # (MTP 3, 4096 batched tokens, vision off): full GPU, and by context at the defaults.
+    sizing:
+      bindingParameters: ["modelLoadingBaseBytes", "mtpBytes", "marginBytes"]
+      parameters:
+        # One KV block holds 2176 tokens of every attention layer, the MTP layer and the QSA indexer;
+        # it is as large as one block of each recurrent-state layer group, padded to match. Read
+        # from the full GPU start: 186 blocks in 4.51 GiB, rounded up.
+        kvBlockBytes: 26100000
+        # kvBlockBytes over the 2176 tokens of a block, rounded up.
+        kvBytesPerToken: 11995
+        # Activation memory vLLM keeps per batched token: 1.19 GiB at 4096 and 0.85 GiB at 2048.
+        activationBytesPerBatchedToken: 178257
+        # The vision tower and the activation room it keeps (about 1.4 GiB).
+        visionBytes: 1600000000
+        # The n-gram table vLLM pins in host memory (32 GB of shared memory measured), and the more
+        # vision adds there (47 GB host used with vision, 33 GB without).
+        ngramTableHostBytes: 33000000000
+        visionHostBytes: 14000000000
+      derivedParameters:
+        # vLLM's KV pool in whole blocks: the total context, one block of rounding, and per request
+        # one block of rounding, one ring block of the indexer and, for each of the 4
+        # recurrent-state groups, 3 blocks with prefix caching and one per MTP draft token.
+        kv-cache-memory-bytes: >-
+          ${kvBlockBytes} * (1 + ${parallel-requests} * (14 + 4 * ${options.mtp.token-count}))
+          + ${kvBytesPerToken} * ${total-context}
+      estimates:
+        acceleratorMemory:
+          unit: bytes
+          equation: >-
+            ${modelLoadingBaseBytes}
+            + ${activationBytesPerBatchedToken} * ${maximum-batched-tokens}
+            + if(${options.mtp.token-count} > 0, 1, 0) * ${mtpBytes}
+            + if(${options.vision.enabled}, 1, 0) * ${visionBytes}
+            + ${kv-cache-memory-bytes}
+          allowance: >-
+            ${marginBytes}
+        # The n-gram table and the KV offloading size, which vLLM pins in host memory.
+        hostMemory:
+          unit: bytes
+          equation: >-
+            ${ngramTableHostBytes}
+            + if(${options.vision.enabled}, 1, 0) * ${visionHostBytes}
+            + ${kv-offloading-size-gib} * GiB
+    # fp8 is not sized: it needs a dedicated GPU above about 40 GB.
     hardwareSupport:
       - hardwareClassId: "nvidia-dedicated"
+        # The nvfp4 default estimate: 4 parallel requests of 32,768 tokens with 3 MTP draft tokens.
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "26000000000"
+          minimumMemoryBytesPerDevice: "32480000000"
           minimumSystemMemoryBytes: "34000000000"
+        # The by-context start used 32,099,008,512 B under load from every parallel request, with a
+        # KV cache of 4,208,308,640 B. The MTP weights are estimated from the file and the
+        # activation term from the batched-token measurements; the base holds the rest.
+        bindingSizing:
+          - bindingId: "nvfp4"
+            evidence: { level: ROUGH, engineReleaseId: "vllm-qwen4" }
+            parameters:
+              modelLoadingBaseBytes: 26660000000
+              mtpBytes: 500000000
+              marginBytes: 268435456
     engineConfiguration:
       engineKind: "ENGINE_KIND_VLLM"
       vllm:
