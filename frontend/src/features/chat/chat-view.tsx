@@ -1,10 +1,13 @@
-import { Eraser } from "lucide-react";
+import { Eraser, Settings } from "lucide-react";
 import type { ReactNode, RefObject } from "react";
 import { Link } from "react-router-dom";
 
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Combobox } from "@/components/ui/combobox";
+import { Field } from "@/components/ui/field";
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Notice } from "@/components/ui/notice";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { requestKindsLabel } from "@/domain/request-kinds";
@@ -18,6 +21,7 @@ import {
 } from "@/features/chat/chat-session-context";
 import { DecisionEditor, DecisionFooter } from "@/features/chat/decisions/decision-controls";
 import { DecisionWorkspace } from "@/features/chat/decisions/decision-workspace";
+import { parseReasoningEffort, reasoningEffortOptions } from "@/features/chat/reasoning-effort";
 import type { Chat } from "@/features/chat/use-chat";
 import { InferenceRequestKind } from "@/gen/dotcore/catalog/v1/model_capabilities_pb";
 import { cn } from "@/lib/utils";
@@ -95,6 +99,68 @@ export function ChatHeaderButton({
       </TooltipTrigger>
       <TooltipContent>{label}</TooltipContent>
     </Tooltip>
+  );
+}
+
+/**
+ * The header gear opening the settings of this chat, at present the reasoning effort. A dot on the
+ * gear shows that a level is set. Shown in Chat mode only, by the header.
+ */
+export function ChatSettingsMenu() {
+  const session = useChatRouteSession();
+  const label = "Chat settings";
+
+  return (
+    <Popover>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <PopoverTrigger
+              render={
+                <Button
+                  aria-label={label}
+                  className="relative"
+                  size="icon-sm"
+                  type="button"
+                  variant="ghost"
+                />
+              }
+            />
+          }
+        >
+          <Settings />
+          {session.reasoningEffort ? (
+            <span
+              aria-hidden="true"
+              className="absolute top-1 right-1 size-1.5 rounded-full bg-primary"
+              data-slot="chat-settings-dot"
+            />
+          ) : null}
+        </TooltipTrigger>
+        <TooltipContent>{label}</TooltipContent>
+      </Tooltip>
+      <PopoverContent align="end" aria-label={label}>
+        <Field controlId="chat-reasoning-effort" label="Reasoning effort">
+          {(control) => (
+            <NativeSelect
+              {...control}
+              className="w-full"
+              onChange={(event) =>
+                session.selectReasoningEffort(parseReasoningEffort(event.target.value))
+              }
+              value={session.reasoningEffort ?? ""}
+            >
+              <NativeSelectOption value="">Default</NativeSelectOption>
+              {reasoningEffortOptions.map(({ label: optionLabel, value }) => (
+                <NativeSelectOption key={value} value={value}>
+                  {optionLabel}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          )}
+        </Field>
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -178,7 +244,7 @@ function ConversationFooter({
         onTextChange={chat.setDraft}
         text={chat.draft}
         onSend={(text) => {
-          chat.send(text);
+          chat.send(text, session.reasoningEffort);
           // Keeping focus on a touch device leaves the on-screen keyboard covering the reply.
           if (window.matchMedia("(pointer: coarse)").matches) textareaRef.current?.blur();
           else textareaRef.current?.focus();

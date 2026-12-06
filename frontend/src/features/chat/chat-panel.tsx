@@ -10,6 +10,7 @@ import {
   ChatModeSwitch,
   ChatRoutePicker,
   ChatSessionBody,
+  ChatSettingsMenu,
   ClearAnswersButton,
 } from "@/features/chat/chat-view";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -86,9 +87,12 @@ export function ChatPanel({ onOpenChange, open }: ChatPanelProps) {
           <ChatModeSwitch className="order-last" />
           <div className="ml-auto flex shrink-0 items-center gap-2">
             {session.mode === "chat" ? (
-              <ChatHeaderButton label="New chat" onClick={newChat}>
-                <MessageSquarePlus />
-              </ChatHeaderButton>
+              <>
+                <ChatSettingsMenu />
+                <ChatHeaderButton label="New chat" onClick={newChat}>
+                  <MessageSquarePlus />
+                </ChatHeaderButton>
+              </>
             ) : (
               <ClearAnswersButton />
             )}

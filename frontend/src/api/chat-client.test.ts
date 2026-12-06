@@ -40,6 +40,32 @@ describe("chat client", () => {
     });
   });
 
+  it("writes reasoning_effort in the body only when an effort is set", async () => {
+    const { client, fetchMock } = clientFor(() => streamResponse([sseFrame("[DONE]")]));
+
+    await collect(client.streamChat({ model: "r", messages, reasoningEffort: "xhigh" }));
+    await collect(client.streamChat({ model: "r", messages }));
+
+    const bodies = fetchMock.mock.calls.map(
+      ([, init]) => JSON.parse(init?.body as string) as unknown,
+    );
+    expect(bodies).toEqual([
+      {
+        model: "r",
+        messages: [{ role: "user", content: "hi" }],
+        stream: true,
+        stream_options: { include_usage: true },
+        reasoning_effort: "xhigh",
+      },
+      {
+        model: "r",
+        messages: [{ role: "user", content: "hi" }],
+        stream: true,
+        stream_options: { include_usage: true },
+      },
+    ]);
+  });
+
   it("streams content, reasoning and usage, ending on done", async () => {
     const { client } = clientFor(() =>
       streamResponse([

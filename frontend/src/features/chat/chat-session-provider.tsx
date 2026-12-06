@@ -1,6 +1,6 @@
 import { type ReactNode, useCallback, useMemo, useState } from "react";
 
-import type { ChatClient } from "@/api/chat-client";
+import type { ChatClient, ReasoningEffort } from "@/api/chat-client";
 import type { DecisionClient } from "@/api/decision-client";
 import type { ComboboxOption } from "@/components/ui/combobox";
 import { requestKindsLabel, servesChat } from "@/domain/request-kinds";
@@ -35,7 +35,9 @@ export function ChatSessionProvider({
   chatClient,
   children,
   decisionClient,
+  efforts,
   modes,
+  onEffortChange,
   onModeChange,
   onRouteChange,
   onShowAsPanel,
@@ -46,8 +48,11 @@ export function ChatSessionProvider({
   chatClient: ChatClient;
   children: ReactNode;
   decisionClient: DecisionClient;
+  /** The reasoning effort the operator picked per route. */
+  efforts: ReadonlyMap<string, ReasoningEffort>;
   /** The mode the operator picked per route serving both kinds. */
   modes: ReadonlyMap<string, ChatMode>;
+  onEffortChange: (route: string, effort: ReasoningEffort | undefined) => void;
   onModeChange: (route: string, mode: ChatMode) => void;
   onRouteChange: (route: string | null) => void;
   /** Leaves the Chat page with the panel open on the session's route. */
@@ -91,6 +96,13 @@ export function ChatSessionProvider({
     },
     [onModeChange, selectedRoute],
   );
+  const reasoningEffort = selectedRoute === undefined ? undefined : efforts.get(selectedRoute);
+  const selectReasoningEffort = useCallback(
+    (next: ReasoningEffort | undefined) => {
+      if (selectedRoute !== undefined) onEffortChange(selectedRoute, next);
+    },
+    [onEffortChange, selectedRoute],
+  );
   const routeSession = useMemo<ChatRouteSession>(
     () => ({
       chosenRoute,
@@ -100,8 +112,10 @@ export function ChatSessionProvider({
       modeSwitchable,
       noRoute: !route && !loading && !chosenUnavailable,
       pickerOptions,
+      reasoningEffort,
       route,
       selectMode,
+      selectReasoningEffort,
       selectRoute: onRouteChange,
       showAsPanel: onShowAsPanel,
       wakesOnRequest,
@@ -115,8 +129,10 @@ export function ChatSessionProvider({
       onRouteChange,
       onShowAsPanel,
       pickerOptions,
+      reasoningEffort,
       route,
       selectMode,
+      selectReasoningEffort,
       wakesOnRequest,
     ],
   );
