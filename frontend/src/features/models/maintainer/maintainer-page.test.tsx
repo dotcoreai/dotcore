@@ -1,6 +1,6 @@
 import { create } from "@bufbuild/protobuf";
 import { screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { syntheticCatalog } from "@/features/models/catalog/catalog-table-test-support";
 import { renderModelsSection } from "@/features/models/deployed/models-section-test-support";
@@ -43,10 +43,6 @@ function renderMaintainer() {
 }
 
 describe("Maintainer page", () => {
-  afterEach(() => {
-    window.localStorage.clear();
-  });
-
   it("shows where each engine release stands when the maintainer view is on", async () => {
     writeDeveloperSettings(window.localStorage, {
       ...DEFAULT_DEVELOPER_SETTINGS,

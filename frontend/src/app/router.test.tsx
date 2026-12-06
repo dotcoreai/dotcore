@@ -281,7 +281,6 @@ describe("application router", () => {
 
   it("shows the simulated latency indicator in the header while the developer setting is on", async () => {
     const user = setupUser();
-    window.localStorage.clear();
     renderAt("/preferences");
 
     const latencySwitch = await screen.findByRole("switch", { name: "Simulate API latency" });
@@ -302,7 +301,6 @@ describe("application router", () => {
 
     await user.click(latencySwitch);
     expect(screen.queryByRole("link", { name: /Simulated latency/ })).not.toBeInTheDocument();
-    window.localStorage.clear();
   });
 
   it("opens Preferences from the profile menu and keeps its dark mode switch in sync", async () => {

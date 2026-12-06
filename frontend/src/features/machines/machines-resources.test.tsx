@@ -1,7 +1,7 @@
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { ApplicationClient } from "@/api/application-client";
 import type { MetricsClient } from "@/api/metrics-client";
@@ -49,10 +49,6 @@ vi.mock("uplot", () => ({
     destroy = vi.fn();
   },
 }));
-
-afterEach(() => {
-  window.localStorage.clear();
-});
 
 const gib = 1024 ** 3;
 

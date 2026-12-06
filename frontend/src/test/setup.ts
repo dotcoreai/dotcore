@@ -45,6 +45,10 @@ afterEach(() => {
   setTiming(testTiming);
   // Files share one environment, so state a test leaves on the window reaches the next file.
   delete window.__DOTCORE_CONFIG__;
+  // Stored preferences (for example simulated latency, which adds a header link) would otherwise
+  // change what later files render.
+  window.localStorage.clear();
+  window.sessionStorage.clear();
   Object.defineProperty(window, "innerWidth", {
     configurable: true,
     value: JSDOM_DEFAULT_WIDTH,

@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { PreferencesPage } from "@/features/preferences/preferences-page";
 import { readDeveloperSettings, writeDeveloperSettings } from "@/lib/console-preferences";
@@ -18,10 +18,6 @@ function renderPage() {
 }
 
 describe("Preferences developer section", () => {
-  beforeEach(() => {
-    window.localStorage.clear();
-  });
-
   it("starts disabled with a zero range", () => {
     renderPage();
 
