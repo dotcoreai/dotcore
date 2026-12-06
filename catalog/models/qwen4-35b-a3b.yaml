@@ -635,8 +635,81 @@ configurations:
     artifactBindings:
       - bindingId: "basalt-nvfp4"
         modelArtifactId: "basalt-nvfp4"
+    # Fitted on an RTX 5090 by context, each start's peak under load from every parallel request:
+    # int8 KV at 4 x 32,768, 4 x 131,072, 1 x 262,144 and 8 x 16,384; fp16 KV at 4 x 32,768 and
+    # 4 x 131,072; MTP 3 at 4 x 131,072; and at 4 x 32,768, MTP 3 and 7, DFlash 2, vision, a
+    # conversation cache, and a 12 GiB expert budget. Full GPU starts grow their pool after Ready,
+    # so none is fitted.
+    sizing:
+      bindingParameters: ["baseAccelBytes", "expertBytes", "expertVramMib", "expertHostMib", "marginBytes"]
+      parameters:
+        # Each slot holds its whole context from the start: KV bytes per token at each precision,
+        # and each slot's recurrent state and buffers.
+        kvInt8BytesPerToken: 11908
+        kvFp16BytesPerToken: 21777
+        slotStateBytes: 73573146
+        # The MTP draft head, its buffers per draft token, and what it holds per context token.
+        mtpBytes: 722134651
+        mtpBytesPerDraftToken: 14680064
+        mtpBytesPerContextToken: 499
+        # The DFlash 2 draft head (1051 MiB logged) and its buffers.
+        dflashBytes: 1227842293
+        # Images borrow expert cache slots while they are read, so vision adds little on the GPU.
+        visionBytes: 59728629
+        # One recurrent-state checkpoint (63.1 MiB logged). The pool pins 13 plus 2 per parallel
+        # request, up to 64 in its 4 GiB.
+        checkpointBytes: 66200000
+        # The image encoder's weights, pinned in host memory (864 MiB logged), and the encoder's
+        # working memory: host memory used went up 1.2 GiB with vision.
+        visionHostBytes: 1300000000
+      derivedParameters:
+        # A fixed budget keeps memory independent of what is free at start.
+        expert-vram-mib: "${expertVramMib}"
+        expert-host-memory-mib: "${expertHostMib}"
+      estimates:
+        # Whole expert slots up to the budget, then every slot's full context.
+        acceleratorMemory:
+          unit: bytes
+          equation: >-
+            ${baseAccelBytes}
+            + if(${expert-vram-mib} * MiB < ${expertBytes}, ${expert-vram-mib} * MiB, ${expertBytes})
+            + if(${options.kv-cache.precision} == "fp16", 0, 1) * ${kvInt8BytesPerToken} * ${total-context}
+            + if(${options.kv-cache.precision} == "fp16", 1, 0) * ${kvFp16BytesPerToken} * ${total-context}
+            + ${slotStateBytes} * ${parallel-requests}
+            + if(${options.mtp.token-count} > 0, 1, 0) * (${mtpBytes} + ${mtpBytesPerContextToken} * ${total-context})
+            + ${mtpBytesPerDraftToken} * ${options.mtp.token-count}
+            + if(${options.dflash.enabled}, 1, 0) * ${dflashBytes}
+            + if(${options.vision.enabled}, 1, 0) * ${visionBytes}
+          allowance: >-
+            ${marginBytes}
+        # Basalt pins expert copies up to the host budget even when the GPU holds every expert:
+        # they back the slots prompts borrow. The conversation cache counts at its setting.
+        hostMemory:
+          unit: bytes
+          equation: >-
+            if(${expert-host-memory-mib} * MiB < ${expertBytes}, ${expert-host-memory-mib} * MiB, ${expertBytes})
+            + ${conversation-cache-mib} * MiB
+            + ${checkpointBytes} * if(13 + 2 * ${parallel-requests} < 64, 13 + 2 * ${parallel-requests}, 64)
+            + if(${options.vision.enabled}, 1, 0) * ${visionHostBytes}
     hardwareSupport:
       - hardwareClassId: "nvidia-gb202"
+        # The default estimate: 4 parallel requests of 32,768 tokens, int8 KV. The system minimum
+        # adds the engine's own host memory: about 13 GiB in use at the defaults.
+        hardwareRequirements:
+          minimumMemoryBytesPerDevice: "23160000000"
+          minimumSystemMemoryBytes: "16000000000"
+        # expertBytes: 10,240 expert slots of 1,769,728 bytes; the default budget holds them all.
+        # The host budget holds the prompt path's borrowed slots at the defaults (6.72 GiB logged).
+        # The margin covers the largest under-prediction, 28,146,291 B.
+        bindingSizing:
+          - bindingId: "basalt-nvfp4"
+            evidence: { level: FITTED, engineReleaseId: "basalt-84cc024" }
+            parameters:
+              baseAccelBytes: 3042435699
+              expertBytes: 18122014720
+              expertVramMib: 17283
+              expertHostMib: 8192
+              marginBytes: 134217728
     engineConfiguration:
       engineKind: "ENGINE_KIND_BASALT"
       basalt:
@@ -723,14 +796,89 @@ configurations:
               string: "int8"
   # Basalt's arm64 build holds sm_121 kernels only, so it runs the GB10 class. Unsized.
   - configurationId: "basalt-nvidia-gb10"
-    # The GPU's expert cache already holds the experts in host memory.
+    # The GPU's expert cache already sits in host memory, so no host expert budget is offered;
+    # Basalt sizes its own RAM copy of experts, which the sizing counts.
     excludedEngineParameterIds: ["expert-host-memory-mib"]
     engineLineId: "basalt"
     artifactBindings:
       - bindingId: "basalt-nvfp4"
         modelArtifactId: "basalt-nvfp4"
+    # Fitted on a GB10 by context, each start's peak under load from every parallel request: int8 KV
+    # at 4 x 8,192 to 4 x 262,144 and 1 x 131,072; fp16 KV at 4 x 32,768 and 4 x 131,072; MTP 1, 3
+    # and 7 at 4 x 32,768 and MTP 3 at 4 x 131,072; DFlash 2 at both; and at 4 x 32,768 vision, a
+    # conversation cache, and an 8 GiB expert budget.
+    sizing:
+      bindingParameters: ["baseAccelBytes", "expertBytes", "expertVramMib", "marginBytes"]
+      parameters:
+        # Each slot holds its whole context from the start: KV bytes per token at each precision,
+        # and each slot's recurrent state and buffers.
+        kvInt8BytesPerToken: 11916
+        kvFp16BytesPerToken: 21840
+        slotStateBytes: 69580000
+        # The MTP draft head, its buffers per draft token, and its KV per context token.
+        mtpBytes: 703200000
+        mtpBytesPerDraftToken: 17310000
+        mtpBytesPerContextToken: 511
+        # The DFlash 2 draft head and its buffers.
+        dflashBytes: 961500000
+        # Images borrow expert cache slots while they are read, so vision adds little on the GPU.
+        visionBytes: 69500000
+        # One recurrent-state checkpoint (63.1 MiB logged). The pool pins 13 plus 2 per parallel
+        # request, up to 64 in its 4 GiB.
+        checkpointBytes: 66200000
+        # The image encoder pinned in host memory and its working memory: host memory used went up
+        # 1.7 GB at the peak with vision.
+        visionHostBytes: 1780000000
+        # Basalt pins a RAM copy of the experts that prompts borrow from the GPU's cache. It grows
+        # with the context per request up to 12 GiB (2.55 GiB logged at 8,192 tokens, 6.72 GiB at
+        # 32,768, 12.00 GiB from 65,536); the estimate stays linear in the total context, so it
+        # counts the largest.
+        promptExpertBytes: 12890000000
+      derivedParameters:
+        # A fixed budget keeps memory independent of what is free at start.
+        expert-vram-mib: "${expertVramMib}"
+      estimates:
+        # Whole expert slots up to the budget, then every slot's full context.
+        acceleratorMemory:
+          unit: bytes
+          equation: >-
+            ${baseAccelBytes}
+            + if(${expert-vram-mib} * MiB < ${expertBytes}, ${expert-vram-mib} * MiB, ${expertBytes})
+            + if(${options.kv-cache.precision} == "fp16", 0, 1) * ${kvInt8BytesPerToken} * ${total-context}
+            + if(${options.kv-cache.precision} == "fp16", 1, 0) * ${kvFp16BytesPerToken} * ${total-context}
+            + ${slotStateBytes} * ${parallel-requests}
+            + if(${options.mtp.token-count} > 0, 1, 0) * (${mtpBytes} + ${mtpBytesPerContextToken} * ${total-context})
+            + ${mtpBytesPerDraftToken} * ${options.mtp.token-count}
+            + if(${options.dflash.enabled}, 1, 0) * ${dflashBytes}
+            + if(${options.vision.enabled}, 1, 0) * ${visionBytes}
+          allowance: >-
+            ${marginBytes}
+        # Host memory beside the GPU's own: the RAM copy of borrowed experts, and with a budget
+        # below every expert, the experts the GPU doesn't hold, counted whole as an upper bound.
+        # The conversation cache counts at its setting.
+        hostMemory:
+          unit: bytes
+          equation: >-
+            ${promptExpertBytes}
+            + if(${expert-vram-mib} * MiB < ${expertBytes}, ${expertBytes}, 0)
+            + ${conversation-cache-mib} * MiB
+            + ${checkpointBytes} * if(13 + 2 * ${parallel-requests} < 64, 13 + 2 * ${parallel-requests}, 64)
+            + if(${options.vision.enabled}, 1, 0) * ${visionHostBytes}
     hardwareSupport:
       - hardwareClassId: "nvidia-gb10"
+        # The default estimate, accelerator and host memory together: 4 parallel requests of
+        # 32,768 tokens, int8 KV.
+        hardwareRequirements:
+          minimumSystemMemoryBytes: "37020000000"
+        # expertBytes: 10,240 expert slots of 1,769,728 bytes; the default budget holds them all.
+        bindingSizing:
+          - bindingId: "basalt-nvfp4"
+            evidence: { level: FITTED, engineReleaseId: "basalt-84cc024" }
+            parameters:
+              baseAccelBytes: 2703837259
+              expertBytes: 18122014720
+              expertVramMib: 17283
+              marginBytes: 67108864
     engineConfiguration:
       engineKind: "ENGINE_KIND_BASALT"
       basalt:
