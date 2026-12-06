@@ -763,9 +763,9 @@ profiles:
 
 /// Option value sets the linearity guard evaluates for one profile, each with a label naming its
 /// choice: the profile's resolved defaults first, unlabeled, then each distinct resolution of every
-/// combination of declared boolean and string-enum values. Combinations the configuration's
-/// compatibility rule rejects can't be deployed and are left out; any other resolution failure is
-/// kept as an error.
+/// combination of declared boolean and string-enum values. Combinations that turn on more than one
+/// speculative-decoding option, or that the configuration's compatibility rule rejects, can't be
+/// deployed and are left out; any other resolution failure is kept as an error.
 fn option_variants(
     model: &Model,
     configuration: &ModelEngineConfiguration,
@@ -787,6 +787,10 @@ fn option_variants(
                 values,
             })
             .collect::<Vec<_>>();
+        if options::reject_multiple_active_speculative_options(&model.options, &overrides).is_err()
+        {
+            continue;
+        }
         let values = options::overlay_model_option_values(
             &model.options,
             configuration,
