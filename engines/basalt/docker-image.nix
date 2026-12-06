@@ -10,8 +10,8 @@
     context = fetchFromGitHub {
       owner = "jesdga95";
       repo = "basalt";
-      rev = "a362ba4cc9acb10355e104477c39424c32d129e0";
-      hash = "sha256-UAmfXoZvtnHRE4nT9AjCBh/r977orvOUj4ILp4Wku4s=";
+      rev = "84cc024c754e6a8eef883b20b163de46c1b674e5";
+      hash = "sha256-FDJssVllrRg4dL7aUXn5FAL9EAD0UElX/UwfJgXDbpM=";
       postFetch = ''
         cat >> $out/Dockerfile <<'DOCKERFILE'
 

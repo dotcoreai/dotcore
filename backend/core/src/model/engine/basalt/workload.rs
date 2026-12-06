@@ -222,7 +222,7 @@ mod tests {
     fn workload_runs_the_server_under_init_on_one_device_naming_the_pack_in_its_mounted_folder() {
         let mut model = resolved();
         model.engine.source = crate::model::resolved::ResolvedEngineSource::OciImage {
-            reference: "dotcore/basalt:a362ba4".to_owned(),
+            reference: "dotcore/basalt:84cc024".to_owned(),
         };
         model.engine.launch_identity = IMAGE_ID.to_owned();
 

@@ -24,8 +24,10 @@
    `src/program/cli/arguments.cpp`. Basalt rejects unknown flags, so a renamed flag fails startup.
    * A force-pushed upstream branch can drop the pinned commit; pick one that still exists.
    * When a release has the models this repository needs, pin its tag and remove the `CHECK`.
-2. Set `rev` in [`docker-image.nix`](docker-image.nix) to the full 40-character SHA and update
-   `hash` (`nix flake prefetch github:jesdga95/basalt/<sha>`).
+2. Set `rev` in [`docker-image.nix`](docker-image.nix) to the full 40-character SHA and set `hash`
+   to a fake one, then build and copy the hash from the mismatch error. Don't use `nix flake
+   prefetch`: the recipe's `postFetch` appends the `tini` layer, so the real hash differs, and
+   with the prefetch hash Nix silently reuses the plain source and builds an image without `tini`.
 3. `just image-store` on an x86_64 Linux host and on a GB10 host: each updates its platform's entry
    in `docker-image.stored.json`; commit both. See
    [Dockerfile images](../../docs/development/images.md#dockerfile-images) for remote runs.
