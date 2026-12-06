@@ -44,6 +44,9 @@ message CreateRouteRequest {
 
   // Ordered target-selection groups for the new inference route.
   repeated FallbackGroup fallback_groups = 4;
+
+  // What the new inference route does when an earlier fallback group's member is sleeping and a later group is ready.
+  SleepingMemberPolicy sleeping_member_policy = 5;
 }
 
 // Returns the server-created inference route with generation one.
@@ -68,6 +71,9 @@ message ReplaceRouteRequest {
 
   // Ordered target-selection groups for the replacement inference route.
   repeated FallbackGroup fallback_groups = 6;
+
+  // What the replacement inference route does when an earlier fallback group's member is sleeping and a later group is ready.
+  SleepingMemberPolicy sleeping_member_policy = 7;
 }
 
 // Returns the replaced inference route with its incremented generation.
@@ -113,6 +119,9 @@ message InferenceRoute {
 
   // Ordered target-selection groups evaluated for this inference route.
   repeated FallbackGroup fallback_groups = 5;
+
+  // What this inference route does when an earlier fallback group's member is sleeping and a later group is ready.
+  SleepingMemberPolicy sleeping_member_policy = 7;
 
   // Monotonically increasing version of this inference route declaration.
   uint64 generation = 6;
@@ -180,6 +189,18 @@ enum InferenceRouteMemberExclusionReason {
 
   // The deployment is paused and a scheduling rule wakes it on request, so a request still reaches it.
   INFERENCE_ROUTE_MEMBER_EXCLUSION_REASON_SLEEPING_WAKES_ON_REQUEST = 2;
+}
+
+// What a route does when a member of an earlier fallback group is sleeping (a scheduling rule wakes it on request) and a later group has a ready member.
+enum SleepingMemberPolicy {
+  // Reads as use the ready member.
+  SLEEPING_MEMBER_POLICY_UNSPECIFIED = 0;
+
+  // The ready member serves the request at once; the sleeping member wakes in the background.
+  SLEEPING_MEMBER_POLICY_USE_READY = 1;
+
+  // The request is held while the sleeping member wakes, then served by it; if the hold ends without it ready, the ready member serves.
+  SLEEPING_MEMBER_POLICY_WAIT_FOR_WAKE = 2;
 }
 
 // Selects one model deployment from one ordered fallback group.
