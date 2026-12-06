@@ -122,6 +122,7 @@ async fn route_discovery_lists_only_enabled_route_names_in_sorted_order() {
                     selection: FallbackGroupSelection::Single as i32,
                     model_deployment_ids: vec![deployment_id.clone()],
                 }],
+                ..Default::default()
             })
             .await
             .expect("create enabled route");
@@ -133,6 +134,7 @@ async fn route_discovery_lists_only_enabled_route_names_in_sorted_order() {
             name: "disabled-route".to_owned(),
             enabled: false,
             fallback_groups: direct.fallback_groups,
+            ..Default::default()
         })
         .await
         .expect("disable exposure route")
@@ -211,6 +213,7 @@ async fn a_route_rename_applies_to_new_admissions_without_revoking_existing_targ
             name: "after-rename".to_owned(),
             enabled: true,
             fallback_groups: route.fallback_groups,
+            ..Default::default()
         })
         .await
         .expect("rename exposure route");
@@ -1674,7 +1677,17 @@ async fn a_wait_past_the_limit_is_unavailable_and_a_cancelled_wait_leaves_the_wa
     let answer = SleepingRoute::answer(held).await;
 
     assert_eq!(answer.status, 503);
-    assert_eq!(answer.body["error"]["code"], "model_not_ready");
+    assert_eq!(
+        answer.body,
+        serde_json::json!({
+            "error": {
+                "message": "The model did not finish waking within the wait limit, and no other model on this route is ready.",
+                "type": "server_error",
+                "param": null,
+                "code": "model_not_ready"
+            }
+        })
+    );
     let member = route
         .until_member(&deployment_id, |member| member.waiting_requests == 0)
         .await;
@@ -1715,7 +1728,17 @@ async fn requests_beyond_the_waiting_bound_are_unavailable_at_once_while_ready_r
     let served = route.request(&chat("ready-route")).await;
 
     assert_eq!(beyond.status, 503);
-    assert_eq!(beyond.body["error"]["code"], "model_not_ready");
+    assert_eq!(
+        beyond.body,
+        serde_json::json!({
+            "error": {
+                "message": "Too many requests are waiting for this model to wake. Try again shortly.",
+                "type": "server_error",
+                "param": null,
+                "code": "model_not_ready"
+            }
+        })
+    );
     assert_eq!(served.status, 200, "{:?}", served.body);
     SleepingRoute::assert_unanswered(&held);
     route.runtime.release_readiness_gate();
@@ -1735,7 +1758,10 @@ async fn a_paused_member_without_a_wake_rule_is_unavailable_at_once() {
     let answer = route.request(&chat(SLEEPING_ROUTE)).await;
 
     assert_eq!(answer.status, 503);
-    assert_eq!(answer.body["error"]["code"], "model_not_ready");
+    assert_eq!(
+        answer.body["error"]["message"], "The requested model route has no ready serving target.",
+        "a request that never waited keeps the plain message"
+    );
     let member = route.until_member(&deployment_id, |_| true).await;
     assert!(!member.sleeping && !member.waking, "{member:?}");
     assert_eq!(

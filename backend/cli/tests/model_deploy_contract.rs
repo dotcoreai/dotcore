@@ -1987,6 +1987,7 @@ fn wait_site() -> FakeState {
                 ..FallbackGroup::default()
             }],
             generation: 1,
+            ..Default::default()
         }),
         ..InferenceRouteView::default()
     }];

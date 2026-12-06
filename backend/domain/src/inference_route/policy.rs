@@ -8,18 +8,27 @@
 
 use std::collections::BTreeSet;
 
-use dotcore_proto::dotcore::inference::v1::{FallbackGroupSelection, InferenceRoute};
+use dotcore_proto::dotcore::inference::v1::{
+    FallbackGroupSelection, InferenceRoute, SleepingMemberPolicy,
+};
 
 use crate::valid_id;
 
 const MAX_FALLBACK_GROUPS: usize = 8;
 const MAX_ROUND_ROBIN_MEMBERS: usize = 32;
 
-/// Checks the fallback groups and members of one route declaration.
+/// Checks the fallback groups, members and sleeping member policy of one route declaration.
 ///
 /// A route has one to eight groups. A SINGLE group has exactly one member, a ROUND_ROBIN group
-/// has two to 32 members, and a model deployment occurs at most once in the whole route.
+/// has two to 32 members, and a model deployment occurs at most once in the whole route. The
+/// sleeping member policy is one the route knows, or left unset to use the ready member.
 pub fn validate_route_shape(route: &InferenceRoute) -> Result<(), RouteShapeError> {
+    if SleepingMemberPolicy::try_from(route.sleeping_member_policy).is_err() {
+        return Err(RouteShapeError::SleepingMemberPolicy(
+            route.sleeping_member_policy,
+        ));
+    }
+
     let group_count = route.fallback_groups.len();
     if !(1..=MAX_FALLBACK_GROUPS).contains(&group_count) {
         return Err(RouteShapeError::GroupCount(group_count));
@@ -119,7 +128,7 @@ impl RouteUnloadPlan {
     }
 }
 
-/// Explains why a route's fallback groups or members break the shape rules.
+/// Explains why a route's fallback groups, members or sleeping member policy break the shape rules.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RouteShapeError {
     #[error("a route must have one to eight fallback groups, found {0}")]
@@ -139,6 +148,11 @@ pub enum RouteShapeError {
 
     #[error("model deployment {0:?} occurs more than once in the route")]
     DuplicateMember(String),
+
+    #[error(
+        "a route's sleeping member policy must be unset, USE_READY or WAIT_FOR_WAKE, found {0}"
+    )]
+    SleepingMemberPolicy(i32),
 }
 
 #[cfg(test)]
@@ -167,6 +181,23 @@ mod tests {
             RouteShapeError::GroupCount(9).to_string(),
             "a route must have one to eight fallback groups, found 9"
         );
+    }
+
+    #[test]
+    fn shape_accepts_known_sleeping_member_policies_and_rejects_others() {
+        let with_policy = |policy: i32| InferenceRoute {
+            sleeping_member_policy: policy,
+            ..route(vec![single("primary"), single("fallback")])
+        };
+
+        for policy in [
+            SleepingMemberPolicy::Unspecified,
+            SleepingMemberPolicy::UseReady,
+            SleepingMemberPolicy::WaitForWake,
+        ] {
+            assert_eq!(validate_route_shape(&with_policy(policy as i32)), Ok(()));
+        }
+        assert_rejected(with_policy(9), RouteShapeError::SleepingMemberPolicy(9));
     }
 
     #[test]
@@ -324,6 +355,7 @@ mod tests {
             enabled: true,
             fallback_groups,
             generation: 1,
+            ..Default::default()
         }
     }
 

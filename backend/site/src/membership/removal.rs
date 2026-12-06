@@ -1301,6 +1301,7 @@ pub(super) mod tests {
             enabled: true,
             fallback_groups,
             generation: 1,
+            ..Default::default()
         }
     }
 

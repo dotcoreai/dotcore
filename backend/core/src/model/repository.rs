@@ -5430,6 +5430,7 @@ selector:
                                 ],
                             }],
                             generation: 1,
+                            ..Default::default()
                         });
                         Ok::<(), std::convert::Infallible>(())
                     })

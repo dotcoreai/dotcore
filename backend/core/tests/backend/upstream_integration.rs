@@ -450,6 +450,7 @@ async fn direct_site_mixed_custom_route_projects_like_a_management_created_route
             &upstream_deployment.model_deployment_id,
         ),
         generation: 1,
+        ..Default::default()
     };
     site.inference_routes.push(direct_route.clone());
     fs::write(
@@ -479,6 +480,7 @@ async fn direct_site_mixed_custom_route_projects_like_a_management_created_route
             name: "managed-mixed-route".to_owned(),
             enabled: true,
             fallback_groups: direct_route.fallback_groups.clone(),
+            ..Default::default()
         })
         .await
         .expect("create mixed route")
@@ -533,6 +535,7 @@ async fn management_created_mixed_custom_route_persists_and_reloads_with_the_sam
             name: "mixed-route".to_owned(),
             enabled: true,
             fallback_groups: fallback_groups.clone(),
+            ..Default::default()
         })
         .await
         .expect("create mixed route")
@@ -614,6 +617,7 @@ async fn mixed_custom_route_selects_controller_targets_by_declared_round_robin_p
                     upstream_deployment.model_deployment_id.clone(),
                 ],
             }],
+            ..Default::default()
         })
         .await
         .expect("create mixed route")
@@ -703,6 +707,7 @@ async fn management_replaces_custom_route_with_mixed_ready_members_once() {
             name: "replace-mixed-route".to_owned(),
             enabled: true,
             fallback_groups: custom_groups(&simulated.model_deployment_id),
+            ..Default::default()
         })
         .await
         .expect("create route")
@@ -722,6 +727,7 @@ async fn management_replaces_custom_route_with_mixed_ready_members_once() {
             name: created.name.clone(),
             enabled: created.enabled,
             fallback_groups: fallback_groups.clone(),
+            ..Default::default()
         })
         .await
         .expect("replace route with mixed members")
@@ -2152,6 +2158,7 @@ fn direct_route(route_name: &str, model_deployment_id: &str) -> InferenceRoute {
             model_deployment_ids: vec![model_deployment_id.to_owned()],
         }],
         generation: 1,
+        ..Default::default()
     }
 }
 

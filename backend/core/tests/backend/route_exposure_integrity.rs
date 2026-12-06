@@ -287,6 +287,7 @@ async fn shared_route_blocks_unload_by_name_without_mutation() {
                 model_deployment_ids: vec![deployment_id.clone(), other_id],
             }],
             generation: 1,
+            ..Default::default()
         },
     ];
     write_site(&root, &site);
@@ -323,6 +324,7 @@ async fn route_edit_accepted_before_unload_blocks_the_unload_by_name() {
             name: auto_created.name,
             enabled: true,
             fallback_groups: vec![single_group(&deployment_id), single_group(&other_id)],
+            ..Default::default()
         })
         .await
         .expect("route edit adds a fallback deployment");
@@ -365,6 +367,7 @@ async fn unload_accepted_before_route_edit_rejects_the_edit() {
             name: auto_created.name,
             enabled: true,
             fallback_groups: vec![single_group(&deployment_id), single_group(&other_id)],
+            ..Default::default()
         })
         .await
         .expect_err("edit of a removed route is rejected");
@@ -388,6 +391,7 @@ async fn sole_member_route_created_before_unload_is_deleted_with_it() {
             name: "late-route".to_owned(),
             enabled: true,
             fallback_groups: vec![single_group(&deployment_id)],
+            ..Default::default()
         })
         .await
         .expect("sole-member route creation");
@@ -433,6 +437,7 @@ async fn unload_accepted_before_route_creation_rejects_the_route() {
             name: "late-route".to_owned(),
             enabled: true,
             fallback_groups: vec![single_group(&deployment_id)],
+            ..Default::default()
         })
         .await
         .expect_err("route to a tearing-down deployment is rejected");
@@ -587,6 +592,7 @@ fn sole_member_route(route_id: &str, name: &str, deployment_id: &str) -> Inferen
         enabled: true,
         fallback_groups: vec![single_group(deployment_id)],
         generation: 1,
+        ..Default::default()
     }
 }
 

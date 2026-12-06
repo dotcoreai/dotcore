@@ -533,6 +533,7 @@ async fn hw_docker_route_bound_application_keeps_rendered_configuration_and_data
                 name: "fixture-route-renamed".to_owned(),
                 enabled: route.enabled,
                 fallback_groups: route.fallback_groups.clone(),
+                ..Default::default()
             })
             .await
             .map_err(|error| format!("rename fixture inference route: {error}"))?
@@ -605,6 +606,7 @@ async fn hw_docker_route_bound_application_keeps_rendered_configuration_and_data
                         name: route.name,
                         enabled: false,
                         fallback_groups: route.fallback_groups,
+                        ..Default::default()
                     })
                     .await
                     .map_err(|error| {

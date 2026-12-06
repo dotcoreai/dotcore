@@ -1,13 +1,10 @@
 //! Admission that holds a request while a sleeping member of its route wakes.
 //!
-//! A request is admitted at once when any fallback group has a ready member for it; sleeping
-//! members of earlier groups then get a background wake signal, so a sleeping primary comes
-//! back. When no group has one, the router signals the model scheduler with the members that
-//! could serve the request and holds the request until a member is ready, the wake ends without
-//! one, the wait limit passes or the client goes away. Each admission attempt during the hold
-//! resolves the route again, so a route deleted or disabled meanwhile admits nothing. The router
-//! never waits on the scheduler or the inference controller, and a client going away never ends
-//! the wake.
+//! A request goes to a ready member at once, and sleeping members of the fallback groups before
+//! it get a background wake. A route that waits for its sleeping members instead holds the request
+//! for the first one a wake could bring back, and serves a ready later member when that hold ends
+//! without it. With no member ready, the request is held until one is, the wake ends, the wait
+//! limit passes or the client goes away; the router never waits on the scheduler itself.
 
 use std::sync::Arc;
 
@@ -18,7 +15,7 @@ use tracing::{debug, info};
 use super::{
     cancellation::RequestCancellationReason,
     metrics::{HoldOutcome, RequestMeter},
-    selection::{InferenceRouter, InferenceTargetLease, TargetSelectionError},
+    selection::{InferenceRouter, InferenceTargetLease, RouterWakes, TargetSelectionError},
 };
 use crate::{
     inference::InferenceRequest, route_manager::CompiledRouteSnapshot, scheduler::WakeEnd,
@@ -41,8 +38,8 @@ pub(crate) enum Admission {
 
 impl InferenceRouter {
     /// Admits one of a resolved route's ready members, holding the request while a sleeping
-    /// member wakes when none is ready. The hold is measured on `meter` and ends early on
-    /// `cancellation`.
+    /// member wakes when none is ready, or when the route waits for a sleeping member of a group
+    /// before the ready one. The hold is measured on `meter` and ends early on `cancellation`.
     pub(crate) async fn admit_or_hold(
         &self,
         routes: Arc<CompiledRouteSnapshot>,
@@ -51,84 +48,819 @@ impl InferenceRouter {
         cancellation: &mut watch::Receiver<Option<RequestCancellationReason>>,
         meter: &mut RequestMeter,
     ) -> Admission {
-        let admission = self.admit_route(Arc::clone(&routes), Arc::clone(&route), request);
         let Some(wakes) = self.wakes() else {
-            return admission.map_or_else(Admission::Refused, |lease| {
-                Admission::Admitted(Box::new(lease))
-            });
+            return self
+                .admit_route(routes, route, request)
+                .map_or_else(Admission::Refused, |lease| {
+                    Admission::Admitted(Box::new(lease))
+                });
         };
-        match admission {
-            Ok(lease) => {
-                let earlier_groups = lease.fallback_group_index();
-                if earlier_groups > 0 {
-                    wakes.signals.wake_in_background(self.wake_candidates(
-                        &routes,
-                        &route,
-                        request,
-                        earlier_groups,
-                    ));
-                }
-                return Admission::Admitted(Box::new(lease));
-            }
+
+        // A route that waits for its sleeping members admits only up to the waited member's
+        // group, so no later member is claimed before the hold.
+        let waited = self.waited_member(&routes, &route, request);
+        let group_limit = waited.as_ref().map(|member| member.group_count);
+        match self.admit_route_up_to(
+            Arc::clone(&routes),
+            Arc::clone(&route),
+            request,
+            group_limit,
+        ) {
+            Ok(lease) => return self.admitted_waking_earlier(request, lease),
             Err(TargetSelectionError::Unavailable) => {}
             Err(error) => return Admission::Refused(error),
         }
-        let candidates =
-            self.wake_candidates(&routes, &route, request, route.fallback_groups.len());
+
+        let candidates = self.wake_candidates(&routes, &route, request, group_limit);
         if candidates.is_empty() {
             return Admission::Refused(TargetSelectionError::Unavailable);
         }
 
-        let mut target_changes = wakes.target_changes.clone();
-        let mut wake = wakes.signals.wake(candidates);
+        let route_waits = waited.is_some();
         meter.hold_started();
         debug!(
             event_kind = "inference_request_held",
             route_name = %route.name,
+            waits = route_waits,
             "inference request held while a sleeping route member wakes",
         );
-        let mut ended = None;
-        let (admission, outcome) = loop {
-            target_changes.mark_unchanged();
-            // The route may have changed during the hold: a deleted or disabled one stops
-            // admitting, and admission counts against the current snapshot.
-            let (routes, route) = match self.resolve_route(request) {
-                Ok(resolved) => resolved,
-                Err(error) => break (Admission::Refused(error), HoldOutcome::Unavailable),
-            };
-            match self.admit_route(routes, route, request) {
-                Ok(lease) => break (Admission::Admitted(Box::new(lease)), HoldOutcome::Admitted),
-                Err(TargetSelectionError::Unavailable) => {}
-                Err(error) => break (Admission::Refused(error), HoldOutcome::Unavailable),
-            }
-            // A wake that ended gets one admission attempt after it, then the request ends.
-            if let Some(end) = ended {
-                let outcome = match end {
-                    WakeEnd::WaitLimit => HoldOutcome::TimedOut,
-                    _ => HoldOutcome::Unavailable,
-                };
-                break (Admission::NotReady(end), outcome);
-            }
-            tokio::select! {
-                end = wake.ended() => ended = Some(end),
-                Ok(()) = target_changes.changed() => {}
-                reason = cancellation.wait_for(Option::is_some) => {
-                    let reason = reason
-                        .ok()
-                        .and_then(|reason| *reason)
-                        .unwrap_or(RequestCancellationReason::ClientDisconnected);
-                    break (Admission::Cancelled(reason), HoldOutcome::Cancelled);
-                }
-            }
-        };
+        let held_for = waited.map(|member| member.deployment_id);
+        let (admission, outcome, wake_end) = self
+            .hold_until_admitted(wakes, candidates, held_for, request, cancellation)
+            .await;
         meter.hold_ended(outcome);
         info!(
             event_kind = "inference_hold_ended",
             route_name = %route.name,
             outcome = outcome.as_str(),
-            wake_end = ended.map(WakeEnd::as_str),
+            wake_end = wake_end.map(WakeEnd::as_str),
+            waits = route_waits,
             "inference request hold ended",
         );
         admission
+    }
+
+    /// Holds a request on a wake of `candidates` until it is admitted, refused or cancelled, or
+    /// the wake ends, and returns the admission, its hold outcome and how the wake ended.
+    /// `held_for` is the member a waiting route holds for. Every target or route change retries
+    /// admission against the current route: a deleted or disabled one stops admitting, one that
+    /// stops waiting admits from every group, and one that now waits for another member signals
+    /// a wake of it.
+    async fn hold_until_admitted(
+        &self,
+        wakes: &RouterWakes,
+        candidates: Vec<String>,
+        mut held_for: Option<String>,
+        request: &InferenceRequest,
+        cancellation: &mut watch::Receiver<Option<RequestCancellationReason>>,
+    ) -> (Admission, HoldOutcome, Option<WakeEnd>) {
+        let mut target_changes = wakes.target_changes.clone();
+        let mut route_changes = self.route_changes();
+        let mut wake = wakes.signals.wake(candidates);
+        let mut wake_end = None;
+        loop {
+            target_changes.mark_unchanged();
+            route_changes.mark_unchanged();
+
+            let (routes, route) = match self.resolve_route(request) {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    return (
+                        Admission::Refused(error),
+                        HoldOutcome::Unavailable,
+                        wake_end,
+                    );
+                }
+            };
+
+            // A new signal restarts the wait limit, so only a newly waited member gets one; a
+            // route that stopped waiting keeps the wake it has.
+            let waited = self.waited_member(&routes, &route, request);
+            if let Some(member) = &waited
+                && held_for.as_ref() != Some(&member.deployment_id)
+            {
+                debug!(
+                    event_kind = "inference_hold_waits_for_another_member",
+                    route_name = %route.name,
+                    deployment_id = %member.deployment_id,
+                    "held inference request waits for another sleeping route member",
+                );
+                wake = wakes.signals.wake(self.wake_candidates(
+                    &routes,
+                    &route,
+                    request,
+                    Some(member.group_count),
+                ));
+                held_for = Some(member.deployment_id.clone());
+                wake_end = None;
+            }
+            let group_limit = waited.as_ref().map(|member| member.group_count);
+            match self.admit_route_up_to(
+                Arc::clone(&routes),
+                Arc::clone(&route),
+                request,
+                group_limit,
+            ) {
+                Ok(lease) => {
+                    return (
+                        Admission::Admitted(Box::new(lease)),
+                        HoldOutcome::Admitted,
+                        wake_end,
+                    );
+                }
+                Err(TargetSelectionError::Unavailable) => {}
+                Err(error) => {
+                    return (
+                        Admission::Refused(error),
+                        HoldOutcome::Unavailable,
+                        wake_end,
+                    );
+                }
+            }
+
+            // A wake that ended gets one admission attempt after it, then the hold ends.
+            if let Some(end) = wake_end {
+                let (admission, outcome) = if waited.is_some() {
+                    self.admit_after_hold(routes, route, request, end)
+                } else {
+                    (Admission::NotReady(end), ended_outcome(end))
+                };
+                return (admission, outcome, wake_end);
+            }
+
+            tokio::select! {
+                end = wake.ended() => wake_end = Some(end),
+                Ok(()) = target_changes.changed() => {}
+                Ok(()) = route_changes.changed() => {}
+                reason = cancellation.wait_for(Option::is_some) => {
+                    let reason = reason
+                        .ok()
+                        .and_then(|reason| *reason)
+                        .unwrap_or(RequestCancellationReason::ClientDisconnected);
+                    return (Admission::Cancelled(reason), HoldOutcome::Cancelled, wake_end);
+                }
+            }
+        }
+    }
+
+    /// Admits a request from its whole route after a hold for a sleeping member ended with
+    /// `end` without it, so a ready member of a later group serves it and the hold records that
+    /// it fell back; without one the request ends as the hold did.
+    fn admit_after_hold(
+        &self,
+        routes: Arc<CompiledRouteSnapshot>,
+        route: Arc<InferenceRoute>,
+        request: &InferenceRequest,
+        end: WakeEnd,
+    ) -> (Admission, HoldOutcome) {
+        match self.admit_route(routes, route, request) {
+            Ok(lease) => (
+                self.admitted_waking_earlier(request, lease),
+                HoldOutcome::Fallback,
+            ),
+            Err(TargetSelectionError::Unavailable) => {
+                (Admission::NotReady(end), ended_outcome(end))
+            }
+            Err(error) => (Admission::Refused(error), ended_outcome(end)),
+        }
+    }
+
+    /// Admits `lease`, signalling a background wake for the sleeping members of the fallback
+    /// groups before its own, so a sleeping primary comes back.
+    fn admitted_waking_earlier(
+        &self,
+        request: &InferenceRequest,
+        lease: InferenceTargetLease,
+    ) -> Admission {
+        let earlier_groups = lease.fallback_group_index();
+        if earlier_groups > 0
+            && let Some(wakes) = self.wakes()
+        {
+            wakes.signals.wake_in_background(self.wake_candidates(
+                &lease.route_snapshot(),
+                &lease.route(),
+                request,
+                Some(earlier_groups),
+            ));
+        }
+        Admission::Admitted(Box::new(lease))
+    }
+}
+
+/// The hold outcome of a wake that ended without a ready member.
+fn ended_outcome(end: WakeEnd) -> HoldOutcome {
+    match end {
+        WakeEnd::WaitLimit => HoldOutcome::TimedOut,
+        _ => HoldOutcome::Unavailable,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::task::Poll;
+
+    use dotcore_domain::{
+        clock::VirtualClock,
+        timing::{SchedulingTiming, Timing},
+    };
+    use dotcore_observability::test_support::CapturingRecorder;
+    use dotcore_proto::dotcore::inference::v1::{
+        DeleteRouteRequest, FallbackGroup, FallbackGroupSelection, ReplaceRouteRequest,
+        SleepingMemberPolicy,
+    };
+    use futures_util::FutureExt;
+
+    use super::*;
+    use crate::{
+        model::controller::serving_targets::node_target_for_test,
+        router::{
+            activity::CloseOwner,
+            metrics::{REQUEST_WAIT, RouterMetrics},
+            selection::test_support::{RoutingFixture, group, request},
+        },
+        scheduler::{WakeInbox, WakeSignals, wake_channel},
+    };
+
+    #[tokio::test]
+    async fn a_request_for_a_swap_closed_member_is_held_until_it_is_back() {
+        let (signals, _inbox) = wake_channel(
+            Arc::new(VirtualClock::starting_at(std::time::UNIX_EPOCH)),
+            Timing::test().scheduling,
+        );
+        let routing = RoutingFixture::kinds();
+        let router = routing.router.clone().with_wakes(signals);
+        routing
+            .publisher
+            .replace_node_targets(vec![node_target_for_test("chat-model", &"b".repeat(64))]);
+        let admitted = routing.activity.claim_for_test("chat-model");
+        routing
+            .activity
+            .close("chat-model", CloseOwner::Swap)
+            .expect("swap close");
+        let mut held = HeldRequest::new("chat-only");
+        let mut admission = std::pin::pin!(held.admit(&router));
+        assert!(futures_util::poll!(admission.as_mut()).is_pending());
+
+        // The member drains and pauses; the swap then reopens it and its wake brings it back.
+        drop(admitted);
+        routing.publisher.replace_node_targets(vec![]);
+        assert!(futures_util::poll!(admission.as_mut()).is_pending());
+        assert_eq!(routing.activity.activity("chat-model").in_flight, 0);
+
+        routing.activity.reopen("chat-model", CloseOwner::Swap);
+        routing
+            .publisher
+            .replace_node_targets(vec![node_target_for_test("chat-model", &"b".repeat(64))]);
+        let lease = admitted_lease(futures_util::poll!(admission));
+        assert_eq!(lease.deployment_id(), "chat-model");
+        assert_eq!(routing.activity.activity("chat-model").in_flight, 1);
+    }
+
+    #[tokio::test]
+    async fn a_waiting_route_holds_for_its_sleeping_primary_and_serves_it_once_awake() {
+        let mut fixture = SleepingPrimary::new(Timing::test().scheduling, true);
+        let mut held = HeldRequest::new("waits");
+        let mut admission = std::pin::pin!(held.admit(&fixture.router));
+
+        assert!(futures_util::poll!(admission.as_mut()).is_pending());
+        assert_eq!(
+            fixture.in_flight(),
+            (0, 0),
+            "no member is claimed while held"
+        );
+        assert_eq!(
+            fixture.inbox.wake_next_held_for_test(),
+            Some(vec!["primary".to_owned()])
+        );
+        assert_eq!(
+            fixture.inbox.wake_next_held_for_test(),
+            None,
+            "one wake signal"
+        );
+        assert!(futures_util::poll!(admission.as_mut()).is_pending());
+
+        fixture.ready(&["primary", "fallback"]);
+        let lease = admitted_lease(futures_util::poll!(admission));
+        assert_eq!(lease.deployment_id(), "primary");
+        assert_eq!(fixture.in_flight(), (1, 0));
+        assert_eq!(fixture.inbox.background_for_test(), [] as [Vec<String>; 0]);
+    }
+
+    #[tokio::test]
+    async fn a_waiting_route_serves_its_fallback_when_the_wake_fails_or_times_out() {
+        let timing = Timing::test().scheduling;
+        for wait_limit_passes in [false, true] {
+            let mut fixture = SleepingPrimary::new(timing, true);
+            let mut held = HeldRequest::new("waits");
+            let mut admission = std::pin::pin!(held.admit(&fixture.router));
+            assert!(futures_util::poll!(admission.as_mut()).is_pending());
+            assert_eq!(
+                fixture.inbox.wake_next_held_for_test(),
+                Some(vec!["primary".to_owned()])
+            );
+            assert!(futures_util::poll!(admission.as_mut()).is_pending());
+
+            if wait_limit_passes {
+                fixture.clock.advance(timing.wait_limit);
+            } else {
+                fixture.inbox.end_wake_for_test("primary", WakeEnd::Failed);
+            }
+            let lease = admitted_lease(futures_util::poll!(admission));
+            assert_eq!(
+                lease.deployment_id(),
+                "fallback",
+                "wait limit passes: {wait_limit_passes}"
+            );
+            assert_eq!(fixture.in_flight(), (0, 1));
+            // A failed wake is signalled again in the background; one still going isn't.
+            let background = if wait_limit_passes {
+                vec![]
+            } else {
+                vec![vec!["primary".to_owned()]]
+            };
+            assert_eq!(fixture.inbox.background_for_test(), background);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_wait_its_fallback_answered_is_measured_apart_from_one_that_timed_out() {
+        let timing = Timing::test().scheduling;
+        let fixture = SleepingPrimary::new(timing, true);
+        let (metrics, recorder) = fixture.metrics();
+        let wait_past_the_limit = |held: &mut HeldRequest| {
+            let mut admission = Box::pin(held.admit(&fixture.router));
+            assert!(admission.as_mut().now_or_never().is_none());
+            fixture.clock.advance(timing.wait_limit);
+            admission.now_or_never().expect("hold ended")
+        };
+
+        let mut answered = HeldRequest::metered("waits", &metrics);
+        let lease = admitted_lease(Poll::Ready(wait_past_the_limit(&mut answered)));
+        assert_eq!(lease.deployment_id(), "fallback");
+        drop(lease);
+        fixture.ready(&[]);
+        let mut unanswered = HeldRequest::metered("waits", &metrics);
+        let admission = wait_past_the_limit(&mut unanswered);
+
+        assert!(
+            matches!(admission, Admission::NotReady(WakeEnd::WaitLimit)),
+            "nothing ready after the wait limit"
+        );
+        assert_eq!(hold_outcomes(&recorder), ["fallback", "timed_out"]);
+    }
+
+    #[tokio::test]
+    async fn a_waiting_route_serves_its_fallback_at_once_when_too_many_requests_wait() {
+        let mut fixture = SleepingPrimary::new(
+            SchedulingTiming {
+                waiting_requests_total: 1,
+                ..Timing::test().scheduling
+            },
+            true,
+        );
+        let _waiting = fixture.signals.wake(vec!["spare".to_owned()]);
+        let mut held = HeldRequest::new("waits");
+
+        let lease = admitted_lease(futures_util::poll!(std::pin::pin!(
+            held.admit(&fixture.router)
+        )));
+        assert_eq!(lease.deployment_id(), "fallback");
+        assert_eq!(fixture.in_flight(), (0, 1));
+        assert_eq!(
+            fixture.inbox.wake_next_held_for_test(),
+            Some(vec!["spare".to_owned()]),
+            "only the other deployment's wake was signalled for a held request"
+        );
+        assert_eq!(fixture.inbox.wake_next_held_for_test(), None);
+        assert_eq!(
+            fixture.inbox.background_for_test(),
+            [vec!["primary".to_owned()]],
+            "the primary still wakes in the background"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_waiting_route_serves_its_fallback_at_once_when_the_primary_is_not_wakeable() {
+        let mut fixture = SleepingPrimary::new(Timing::test().scheduling, false);
+        let mut held = HeldRequest::new("waits");
+
+        let lease = admitted_lease(futures_util::poll!(std::pin::pin!(
+            held.admit(&fixture.router)
+        )));
+        assert_eq!(lease.deployment_id(), "fallback");
+        assert_eq!(fixture.inbox.wake_next_held_for_test(), None);
+        assert_eq!(fixture.inbox.background_for_test(), [] as [Vec<String>; 0]);
+    }
+
+    #[tokio::test]
+    async fn a_route_using_the_ready_member_wakes_its_primary_in_background() {
+        let mut fixture = SleepingPrimary::new(Timing::test().scheduling, true);
+        let mut held = HeldRequest::new("uses-ready");
+
+        let lease = admitted_lease(futures_util::poll!(std::pin::pin!(
+            held.admit(&fixture.router)
+        )));
+        assert_eq!(lease.deployment_id(), "fallback");
+        assert_eq!(fixture.inbox.wake_next_held_for_test(), None);
+        assert_eq!(
+            fixture.inbox.background_for_test(),
+            [vec!["primary".to_owned()]]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_waiting_route_serves_a_ready_member_of_the_sleeping_members_group_at_once() {
+        let mut fixture = SleepingPrimary::new(Timing::test().scheduling, true);
+        let mut held = HeldRequest::new("same-group");
+
+        let lease = admitted_lease(futures_util::poll!(std::pin::pin!(
+            held.admit(&fixture.router)
+        )));
+        assert_eq!(lease.deployment_id(), "fallback");
+        assert_eq!(fixture.inbox.wake_next_held_for_test(), None);
+        assert_eq!(fixture.inbox.background_for_test(), [] as [Vec<String>; 0]);
+    }
+
+    #[tokio::test]
+    async fn requests_falling_back_after_a_hold_take_turns_in_a_round_robin_fallback_group() {
+        let mut fixture = SleepingPrimary::new(Timing::test().scheduling, true);
+        fixture.ready(&["fallback", "spare"]);
+        let mut served = Vec::new();
+        for _ in 0..4 {
+            let mut held = HeldRequest::new("waits-round-robin");
+            let mut admission = std::pin::pin!(held.admit(&fixture.router));
+            assert!(futures_util::poll!(admission.as_mut()).is_pending());
+            assert_eq!(
+                fixture.inbox.wake_next_held_for_test(),
+                Some(vec!["primary".to_owned()])
+            );
+            fixture.inbox.end_wake_for_test("primary", WakeEnd::Failed);
+            served.push(
+                admitted_lease(futures_util::poll!(admission))
+                    .deployment_id()
+                    .to_owned(),
+            );
+        }
+
+        assert_eq!(served, ["fallback", "spare", "fallback", "spare"]);
+    }
+
+    #[tokio::test]
+    async fn a_client_going_away_during_a_hold_for_its_primary_ends_the_request() {
+        let mut fixture = SleepingPrimary::new(Timing::test().scheduling, true);
+        let mut held = HeldRequest::new("waits");
+        let cancel = held.cancel.clone();
+        let mut admission = std::pin::pin!(held.admit(&fixture.router));
+        assert!(futures_util::poll!(admission.as_mut()).is_pending());
+        assert!(fixture.inbox.wake_next_held_for_test().is_some());
+
+        cancel.send_replace(Some(RequestCancellationReason::ClientDisconnected));
+
+        assert!(matches!(
+            futures_util::poll!(admission),
+            Poll::Ready(Admission::Cancelled(
+                RequestCancellationReason::ClientDisconnected
+            ))
+        ));
+        assert_eq!(fixture.in_flight(), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn a_route_deleted_or_disabled_during_a_hold_for_its_primary_admits_nothing() {
+        for deleted in [true, false] {
+            let mut fixture = SleepingPrimary::new(Timing::test().scheduling, true);
+            let mut held = HeldRequest::new("waits");
+            let mut admission = std::pin::pin!(held.admit(&fixture.router));
+            assert!(futures_util::poll!(admission.as_mut()).is_pending());
+            assert!(fixture.inbox.wake_next_held_for_test().is_some());
+
+            if deleted {
+                let route = fixture.route("waits");
+                fixture
+                    .routing
+                    .routes
+                    .delete(DeleteRouteRequest {
+                        inference_route_id: route.inference_route_id,
+                        expected_generation: route.generation,
+                    })
+                    .expect("deleted route");
+            } else {
+                fixture.replace_route("waits", |route| route.enabled = false);
+            }
+
+            assert!(
+                matches!(
+                    futures_util::poll!(admission),
+                    Poll::Ready(Admission::Refused(TargetSelectionError::NotFound))
+                ),
+                "deleted: {deleted}"
+            );
+            assert_eq!(fixture.in_flight(), (0, 0));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_route_that_stops_waiting_during_a_hold_serves_its_ready_fallback() {
+        let mut fixture = SleepingPrimary::new(Timing::test().scheduling, true);
+        let mut held = HeldRequest::new("waits");
+        let mut admission = std::pin::pin!(held.admit(&fixture.router));
+        assert!(futures_util::poll!(admission.as_mut()).is_pending());
+        assert!(fixture.inbox.wake_next_held_for_test().is_some());
+
+        fixture.replace_route("waits", |route| {
+            route.sleeping_member_policy = SleepingMemberPolicy::UseReady as i32;
+        });
+
+        let lease = admitted_lease(futures_util::poll!(admission));
+        assert_eq!(lease.deployment_id(), "fallback");
+    }
+
+    #[tokio::test]
+    async fn a_route_that_stops_waiting_during_a_hold_with_nothing_ready_keeps_holding() {
+        let mut fixture = SleepingPrimary::new(Timing::test().scheduling, true);
+        fixture.ready(&[]);
+        let mut held = HeldRequest::new("waits");
+        let mut admission = std::pin::pin!(held.admit(&fixture.router));
+        assert!(futures_util::poll!(admission.as_mut()).is_pending());
+        assert!(fixture.inbox.wake_next_held_for_test().is_some());
+
+        fixture.replace_route("waits", |route| {
+            route.sleeping_member_policy = SleepingMemberPolicy::UseReady as i32;
+        });
+
+        assert!(futures_util::poll!(admission.as_mut()).is_pending());
+        assert_eq!(
+            fixture.inbox.wake_next_held_for_test(),
+            None,
+            "the hold keeps its wake"
+        );
+        fixture.ready(&["primary"]);
+        let lease = admitted_lease(futures_util::poll!(admission));
+        assert_eq!(lease.deployment_id(), "primary");
+    }
+
+    #[tokio::test]
+    async fn a_held_request_wakes_the_member_its_route_waits_for_after_a_change() {
+        let mut fixture = SleepingPrimary::new(Timing::test().scheduling, true);
+        fixture
+            .signals
+            .publish_wakeable_for_test(&["primary", "spare"]);
+        let mut held = HeldRequest::new("waits");
+        let mut admission = std::pin::pin!(held.admit(&fixture.router));
+        assert!(futures_util::poll!(admission.as_mut()).is_pending());
+        assert_eq!(
+            fixture.inbox.wake_next_held_for_test(),
+            Some(vec!["primary".to_owned()])
+        );
+
+        fixture.replace_route("waits", |route| {
+            route.fallback_groups = vec![single("spare"), single("fallback")];
+        });
+
+        assert!(futures_util::poll!(admission.as_mut()).is_pending());
+        assert_eq!(
+            fixture.inbox.wake_next_held_for_test(),
+            Some(vec!["spare".to_owned()])
+        );
+        fixture.ready(&["spare", "fallback"]);
+        let lease = admitted_lease(futures_util::poll!(admission));
+        assert_eq!(lease.deployment_id(), "spare");
+    }
+
+    #[tokio::test]
+    async fn a_wait_past_its_limit_while_its_route_stops_waiting_is_measured_as_timed_out() {
+        let timing = Timing::test().scheduling;
+        let mut fixture = SleepingPrimary::new(timing, true);
+        fixture.ready(&[]);
+        let (metrics, recorder) = fixture.metrics();
+        let mut held = HeldRequest::metered("waits", &metrics);
+        let mut admission = std::pin::pin!(held.admit(&fixture.router));
+        assert!(futures_util::poll!(admission.as_mut()).is_pending());
+        assert!(fixture.inbox.wake_next_held_for_test().is_some());
+
+        fixture.replace_route("waits", |route| {
+            route.sleeping_member_policy = SleepingMemberPolicy::UseReady as i32;
+        });
+        fixture.clock.advance(timing.wait_limit);
+
+        assert!(matches!(
+            futures_util::poll!(admission),
+            Poll::Ready(Admission::NotReady(WakeEnd::WaitLimit))
+        ));
+        assert_eq!(hold_outcomes(&recorder), ["timed_out"]);
+    }
+
+    #[tokio::test]
+    async fn a_held_request_is_served_by_a_group_added_to_its_route_during_the_hold() {
+        let mut fixture = SleepingPrimary::new(Timing::test().scheduling, true);
+        let mut held = HeldRequest::new("primary-only");
+        let mut admission = std::pin::pin!(held.admit(&fixture.router));
+        assert!(futures_util::poll!(admission.as_mut()).is_pending());
+        assert!(fixture.inbox.wake_next_held_for_test().is_some());
+
+        fixture.replace_route("primary-only", |route| {
+            route.fallback_groups.push(single("fallback"));
+        });
+
+        let lease = admitted_lease(futures_util::poll!(admission));
+        assert_eq!(lease.deployment_id(), "fallback");
+    }
+
+    /// Chat models `primary`, `fallback` and `spare` with the fallback ready and the primary
+    /// asleep, on a router that wakes members through a wake channel the test answers as the
+    /// scheduler. Its routes, in declaration order: `waits-round-robin`, which waits, with
+    /// `fallback` and `spare` in round robin after the primary; `primary-only`; `waits` and
+    /// `uses-ready`, the primary then the fallback; and `same-group`, which waits, with both in
+    /// one round-robin group.
+    struct SleepingPrimary {
+        routing: RoutingFixture,
+        router: InferenceRouter,
+        signals: WakeSignals,
+        inbox: WakeInbox,
+        clock: VirtualClock,
+    }
+
+    impl SleepingPrimary {
+        /// Publishes the primary as wakeable when `wakeable`.
+        fn new(timing: SchedulingTiming, wakeable: bool) -> Self {
+            let clock = VirtualClock::starting_at(std::time::UNIX_EPOCH);
+            let (signals, inbox) = wake_channel(Arc::new(clock.clone()), timing);
+            if wakeable {
+                signals.publish_wakeable_for_test(&["primary"]);
+            }
+            let routing = RoutingFixture::over(
+                &crate::test_support::routed_site(&["primary", "fallback", "spare"]),
+                [
+                    (
+                        "waits-round-robin",
+                        vec![
+                            single("primary"),
+                            group(FallbackGroupSelection::RoundRobin, &["fallback", "spare"]),
+                        ],
+                        SleepingMemberPolicy::WaitForWake,
+                    ),
+                    (
+                        "primary-only",
+                        vec![single("primary")],
+                        SleepingMemberPolicy::Unspecified,
+                    ),
+                    (
+                        "waits",
+                        vec![single("primary"), single("fallback")],
+                        SleepingMemberPolicy::WaitForWake,
+                    ),
+                    (
+                        "uses-ready",
+                        vec![single("primary"), single("fallback")],
+                        SleepingMemberPolicy::UseReady,
+                    ),
+                    (
+                        "same-group",
+                        vec![group(
+                            FallbackGroupSelection::RoundRobin,
+                            &["primary", "fallback"],
+                        )],
+                        SleepingMemberPolicy::WaitForWake,
+                    ),
+                ],
+            );
+            let router = routing.router.clone().with_wakes(signals.clone());
+            let fixture = Self {
+                routing,
+                router,
+                signals,
+                inbox,
+                clock,
+            };
+            fixture.ready(&["fallback"]);
+            fixture
+        }
+
+        /// Makes exactly `deployment_ids` ready.
+        fn ready(&self, deployment_ids: &[&str]) {
+            self.routing.publisher.replace_node_targets(
+                deployment_ids
+                    .iter()
+                    .map(|deployment_id| node_target_for_test(deployment_id, &"b".repeat(64)))
+                    .collect(),
+            );
+        }
+
+        /// The current declaration of route `name`.
+        fn route(&self, name: &str) -> InferenceRoute {
+            self.routing
+                .routes
+                .snapshot()
+                .routes()
+                .iter()
+                .find(|route| route.name == name)
+                .cloned()
+                .expect("declared route")
+        }
+
+        /// Replaces route `name` with its current declaration as `change` leaves it.
+        fn replace_route(&self, name: &str, change: impl FnOnce(&mut ReplaceRouteRequest)) {
+            let route = self.route(name);
+            let mut replacement = ReplaceRouteRequest {
+                inference_route_id: route.inference_route_id,
+                expected_generation: route.generation,
+                name: route.name,
+                enabled: route.enabled,
+                fallback_groups: route.fallback_groups,
+                sleeping_member_policy: route.sleeping_member_policy,
+            };
+            change(&mut replacement);
+            self.routing
+                .routes
+                .replace(replacement)
+                .expect("replaced route");
+        }
+
+        /// Router metrics on the fixture's clock, and the recorder that captures them.
+        fn metrics(&self) -> (RouterMetrics, Arc<CapturingRecorder>) {
+            let recorder = Arc::new(CapturingRecorder::default());
+            let metrics = RouterMetrics::start(
+                Arc::clone(&recorder) as Arc<dyn dotcore_observability::MetricRecorder>,
+                Arc::new(self.clock.clone()),
+                None,
+            );
+            (metrics, recorder)
+        }
+
+        /// Requests in flight on the primary and the fallback.
+        fn in_flight(&self) -> (usize, usize) {
+            let in_flight = |deployment_id| self.routing.activity.activity(deployment_id).in_flight;
+            (in_flight("primary"), in_flight("fallback"))
+        }
+    }
+
+    /// A chat request with the client cancellation and the meter a connection holds it with.
+    struct HeldRequest {
+        request: InferenceRequest,
+        cancel: watch::Sender<Option<RequestCancellationReason>>,
+        cancellation: watch::Receiver<Option<RequestCancellationReason>>,
+        meter: RequestMeter,
+    }
+
+    impl HeldRequest {
+        /// An unmetered request for route `model_id`.
+        fn new(model_id: &str) -> Self {
+            let request = request(model_id);
+            let (cancel, cancellation) = watch::channel(None);
+            Self {
+                meter: RequestMeter::unmetered(request.kind()),
+                request,
+                cancel,
+                cancellation,
+            }
+        }
+
+        /// A request for route `model_id` measured on `metrics`.
+        fn metered(model_id: &str, metrics: &RouterMetrics) -> Self {
+            let mut held = Self::new(model_id);
+            held.meter = metrics.meter(held.request.kind());
+            held
+        }
+
+        /// Admits the request on `router`, holding it as a connection does.
+        fn admit<'a>(
+            &'a mut self,
+            router: &'a InferenceRouter,
+        ) -> impl Future<Output = Admission> + 'a {
+            let (routes, route) = router.resolve_route(&self.request).expect("route");
+            router.admit_or_hold(
+                routes,
+                route,
+                &self.request,
+                &mut self.cancellation,
+                &mut self.meter,
+            )
+        }
+    }
+
+    /// The lease of an ended admission that admitted; any other end fails the test.
+    fn admitted_lease(admission: Poll<Admission>) -> Box<InferenceTargetLease> {
+        match admission {
+            Poll::Ready(Admission::Admitted(lease)) => lease,
+            Poll::Ready(Admission::Refused(error)) => panic!("refused: {error:?}"),
+            Poll::Ready(Admission::NotReady(end)) => panic!("not ready: {end:?}"),
+            Poll::Ready(Admission::Cancelled(reason)) => panic!("cancelled: {reason:?}"),
+            Poll::Pending => panic!("still held"),
+        }
+    }
+
+    /// The outcome of every hold `recorder` measured, in order.
+    fn hold_outcomes(recorder: &CapturingRecorder) -> Vec<String> {
+        recorder
+            .records()
+            .iter()
+            .filter(|record| record.metric == REQUEST_WAIT)
+            .filter_map(|record| record.labels.get("outcome").map(str::to_owned))
+            .collect()
+    }
+
+    /// A fallback group of the one member `deployment_id`.
+    fn single(deployment_id: &str) -> FallbackGroup {
+        group(FallbackGroupSelection::Single, &[deployment_id])
     }
 }

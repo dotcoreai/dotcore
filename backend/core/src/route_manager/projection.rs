@@ -397,6 +397,7 @@ mod tests {
                 model_deployment_ids: vec!["deployment".to_owned()],
             }],
             generation: 7,
+            ..Default::default()
         };
         let docker_dispatch = FakeReadyTarget {
             ready: ready_target(),
@@ -428,6 +429,7 @@ mod tests {
                 model_deployment_ids: vec!["deployment".to_owned()],
             }],
             generation: 7,
+            ..Default::default()
         };
         let availability = availability_for_eligible_targets(
             &route,
@@ -683,6 +685,7 @@ mod tests {
                 })
                 .collect(),
             generation: 1,
+            ..Default::default()
         }
     }
 

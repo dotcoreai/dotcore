@@ -24,6 +24,7 @@ use crate::{
         openai_compatible_codec::{ReasoningAliasError, reasoning_alias},
         request_controls::{self, RequestExtensions},
     },
+    scheduler::WakeEnd,
 };
 
 /// Decoded public route request. It remains inside the public inference API boundary.
@@ -355,6 +356,27 @@ pub(crate) fn no_ready_target() -> OpenAiResponse {
         None,
         Some("model_not_ready"),
     )
+}
+
+/// Answers a request held while a sleeping member of its route woke, when the hold ended with
+/// no ready member, saying why the wait ended.
+pub(crate) fn not_ready_after_hold(end: WakeEnd) -> OpenAiResponse {
+    let message = match end {
+        WakeEnd::WaitLimit => {
+            "The model did not finish waking within the wait limit, and no other model on this route is ready."
+        }
+        WakeEnd::Failed | WakeEnd::Refused => {
+            "The model failed to wake, and no other model on this route is ready."
+        }
+        WakeEnd::Withdrawn => {
+            "The model was paused or removed while it woke, and no other model on this route is ready."
+        }
+        WakeEnd::WaitingFull => {
+            "Too many requests are waiting for this model to wake. Try again shortly."
+        }
+        WakeEnd::Ready | WakeEnd::NotWakeable => return no_ready_target(),
+    };
+    error_response(503, "server_error", message, None, Some("model_not_ready"))
 }
 
 pub(crate) fn route_unavailable() -> OpenAiResponse {
@@ -1110,6 +1132,28 @@ pub(crate) fn stream(events: Vec<ChatStreamEvent>) -> OpenAiResponse {
 mod tests {
     use super::*;
     use crate::router::test_fixtures;
+
+    #[test]
+    fn a_hold_that_ended_with_nothing_ready_says_why_the_wait_ended() {
+        let message = |end| {
+            let response = not_ready_after_hold(end);
+            assert_eq!(response.status, 503);
+            let body: Value = serde_json::from_slice(&response.body).expect("error JSON");
+            assert_eq!(body["error"]["code"], "model_not_ready");
+            body["error"]["message"]
+                .as_str()
+                .expect("message")
+                .to_owned()
+        };
+        let failed = "The model failed to wake, and no other model on this route is ready.";
+
+        assert_eq!(message(WakeEnd::Failed), failed);
+        assert_eq!(message(WakeEnd::Refused), failed);
+        assert_eq!(
+            message(WakeEnd::NotWakeable),
+            "The requested model route has no ready serving target."
+        );
+    }
 
     #[test]
     fn shared_chat_fixture_preserves_public_codec_fidelity() {
