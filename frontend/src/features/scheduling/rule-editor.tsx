@@ -3,6 +3,7 @@ import { type FormEvent, useRef, useState } from "react";
 
 import { ActionButton } from "@/components/ui/action-button";
 import { Button } from "@/components/ui/button";
+import { ChoiceButton, ChoiceCardGroup } from "@/components/ui/choice-cards";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -13,7 +14,6 @@ import { useDirtyFields } from "@/hooks/use-dirty-fields";
 import type { FieldMessage } from "@/lib/field-message";
 import { type FieldErrors, focusFirstInvalidField, withFieldError } from "@/lib/form-validation";
 
-import { ChoiceButton, ChoiceCardGroup } from "./choice-cards";
 import { type RuleEditorState, type RuleKind, validateRuleEditor } from "./rule-draft";
 
 /**

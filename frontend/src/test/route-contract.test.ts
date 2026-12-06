@@ -35,13 +35,19 @@ describe("Inference route management contract", () => {
       "InferenceRouteMemberAvailability",
       "FallbackGroup",
     ]);
-    expect(fieldNames("CreateRouteRequest")).toEqual(["name", "enabled", "fallback_groups"]);
+    expect(fieldNames("CreateRouteRequest")).toEqual([
+      "name",
+      "enabled",
+      "fallback_groups",
+      "sleeping_member_policy",
+    ]);
     expect(fieldNames("ReplaceRouteRequest")).toEqual([
       "inference_route_id",
       "expected_generation",
       "name",
       "enabled",
       "fallback_groups",
+      "sleeping_member_policy",
     ]);
     expect(fieldNames("DeleteRouteRequest")).toEqual(["inference_route_id", "expected_generation"]);
     expect(fieldNames("InferenceRouteView")).toEqual(["route", "availability", "request_kinds"]);

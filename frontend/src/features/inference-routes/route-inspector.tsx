@@ -27,6 +27,7 @@ import type {
   InferenceRouteMemberAvailability,
   InferenceRouteView,
 } from "@/gen/dotcore/inference/v1/routes_pb";
+import { SleepingMemberPolicy } from "@/gen/dotcore/inference/v1/routes_pb";
 import type { ModelDeploymentStatus } from "@/gen/dotcore/model/v1/state_pb";
 import type { StatusProjection } from "@/lib/status-projection";
 import { cn } from "@/lib/utils";
@@ -178,6 +179,9 @@ export function RouteDetails({
       <section aria-labelledby="route-details-heading">
         <InspectorSectionHeader headingId="route-details-heading" title="Details" />
         <DetailList>
+          {route.sleepingMemberPolicy === SleepingMemberPolicy.WAIT_FOR_WAKE ? (
+            <Detail label="When an earlier model is sleeping" value="Wait for it to wake" />
+          ) : null}
           <Detail label="Request kinds" value={requestKindsLabel(view.requestKinds) || "None"} />
           <Detail label="Input modalities" value={modalities} />
           <Detail label="Route ID" value={route.inferenceRouteId} />
