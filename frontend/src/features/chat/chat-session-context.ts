@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
 
+import type { ReasoningEffort } from "@/api/chat-client";
 import type { ComboboxOption } from "@/components/ui/combobox";
 import type { ChatMode } from "@/features/chat/chat-opener";
 import type { Decisions } from "@/features/chat/decisions/use-decisions";
@@ -29,6 +30,10 @@ export interface ChatRouteSession {
   modeSwitchable: boolean;
   /** Switches the selected route's mode; it is kept for that route for the session. */
   selectMode: (mode: ChatMode) => void;
+  /** The reasoning effort chosen for the selected route; unset sends none. */
+  reasoningEffort: ReasoningEffort | undefined;
+  /** Sets the selected route's reasoning effort, or clears it; it is kept for the session. */
+  selectReasoningEffort: (effort: ReasoningEffort | undefined) => void;
   /** Whether the selected route is available only by waking a sleeping member. */
   wakesOnRequest: boolean;
   /** Leaves the Chat page for the previous console page, with the chat panel open on the route. */

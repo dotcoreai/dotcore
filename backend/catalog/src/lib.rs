@@ -3299,6 +3299,78 @@ useCases:
     }
 
     #[test]
+    fn thinking_declarations_load_from_yaml_with_one_control() {
+        use dotcore_proto::dotcore::catalog::v1::{
+            ThinkingDeclaration, ThinkingEffort, ThinkingEffortLevel, ThinkingLevel,
+            ThinkingToggle, thinking_declaration::Control,
+        };
+
+        let load = |thinking: &str| {
+            let root = temporary_catalog_root();
+            create_empty_catalog_source(&root);
+            super::test_support::write_sizing_engine(&root);
+            super::test_support::write_sizing_model(&root, "");
+            let path = root.join("models/fixture.yaml");
+            let request_kinds = "    requestKinds: ['INFERENCE_REQUEST_KIND_CHAT']\n";
+            let model = fs::read_to_string(&path).expect("fixture model");
+            assert!(model.contains(request_kinds), "fixture model request kinds");
+            fs::write(
+                &path,
+                model.replace(request_kinds, &format!("{request_kinds}{thinking}")),
+            )
+            .expect("thinking fixture model");
+            let loaded = Catalog::load_with_policy(
+                &root,
+                OciArtifactPolicy::Development,
+                &ACCEPT_ENGINE_DECLARATIONS,
+            )
+            .map(|catalog| {
+                catalog.list_model_releases()[0].configurations[0]
+                    .thinking
+                    .clone()
+            })
+            .map_err(|error| format!("{:#}", anyhow::Error::new(error)));
+            fs::remove_dir_all(root).expect("Catalog fixture cleanup");
+            loaded
+        };
+
+        assert_eq!(
+            load(
+                "    thinking:\n      effort:\n        levels:\n          - { level: THINKING_LEVEL_LOW, value: low }\n          - { level: THINKING_LEVEL_XHIGH, value: deep }\n        off: \"off\"\n"
+            ),
+            Ok(Some(ThinkingDeclaration {
+                control: Some(Control::Effort(ThinkingEffort {
+                    levels: vec![
+                        ThinkingEffortLevel {
+                            level: ThinkingLevel::Low as i32,
+                            value: "low".to_owned(),
+                        },
+                        ThinkingEffortLevel {
+                            level: ThinkingLevel::Xhigh as i32,
+                            value: "deep".to_owned(),
+                        },
+                    ],
+                    off: Some("off".to_owned()),
+                })),
+            }))
+        );
+        assert_eq!(
+            load("    thinking: { toggle: {} }\n"),
+            Ok(Some(ThinkingDeclaration {
+                control: Some(Control::Toggle(ThinkingToggle {})),
+            }))
+        );
+        let both = load(
+            "    thinking:\n      toggle: {}\n      effort: { levels: [{ level: THINKING_LEVEL_LOW, value: low }] }\n",
+        )
+        .expect_err("a declaration with both controls must reject");
+        assert!(
+            both.ends_with("ProtoJSON codec error: duplicate field `toggle`"),
+            "{both}"
+        );
+    }
+
+    #[test]
     fn catalog_layers_cannot_declare_recommendations() {
         let root = temporary_catalog_root();
         let master = root.join("master");

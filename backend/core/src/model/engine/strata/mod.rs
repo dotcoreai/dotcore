@@ -24,7 +24,7 @@ use dotcore_domain::WorkloadArtifactKind;
 use dotcore_proto::dotcore::{
     catalog::v1::{
         EngineRelease, HardwareClass, InferenceRequestKind, Model, ModelArtifactBinding,
-        ModelEngineConfiguration, ModelOptionValues,
+        ModelEngineConfiguration, ModelOptionValues, ThinkingEffort,
         hugging_face_artifact_source::Content as HuggingFaceContent,
     },
     engine::{
@@ -43,6 +43,7 @@ use super::{
     definition::{CustomArgumentConflict, EngineDefinition, unsigned_parameter_value},
     realization::ResolvedEngineSelection,
     started_context::StartupOutput,
+    thinking,
 };
 use crate::{
     inference::{
@@ -103,6 +104,14 @@ impl EngineDefinition for Strata {
         hardware_classes: &[&HardwareClass],
     ) -> Vec<anyhow::Error> {
         declaration::validate_hardware_support(configuration, hardware_classes)
+    }
+
+    // Strata reads effort through its own name table, which knows the well-known names and `off`.
+    fn uncarried_thinking_values<'a>(&self, effort: &'a ThinkingEffort) -> Vec<&'a str> {
+        thinking::values_outside(
+            thinking::declared_values(effort),
+            &thinking::WELL_KNOWN_EFFORTS_AND_OFF,
+        )
     }
 
     /// The Inkling engine takes more memory as its context grows after it is ready.

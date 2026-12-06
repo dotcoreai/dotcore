@@ -16,9 +16,6 @@
 #   is a later artifact bump.
 # - MLX: left out until the oMLX launcher can run the tokenizer's remote code.
 # The vision projector is Unsloth's F16 file.
-# - Thinking on llama.cpp: sending chat_template_kwargs.reasoning_effort "off" conflicts with
-#   llama-server's default enable_thinking=true. The top-level reasoning_effort field or
-#   enable_thinking false turns thinking off; "none" is rejected by the template.
 modelId: "qwen4-35b-a3b"
 displayName: "Qwen4 35B A3B"
 version: "4-35b-a3b"
@@ -308,6 +305,13 @@ configurations:
     executionCapabilities:
       supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
     requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
+    thinking:
+      effort:
+        levels:
+          - { level: "THINKING_LEVEL_LOW", value: "low" }
+          - { level: "THINKING_LEVEL_HIGH", value: "high" }
+          - { level: "THINKING_LEVEL_XHIGH", value: "xhigh" }
+        off: "off"
     inputCapabilities:
       supportedModalities: ["MODEL_INPUT_MODALITY_TEXT"]
     options:
@@ -386,6 +390,13 @@ configurations:
     executionCapabilities:
       supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
     requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
+    thinking:
+      effort:
+        levels:
+          - { level: "THINKING_LEVEL_LOW", value: "low" }
+          - { level: "THINKING_LEVEL_HIGH", value: "high" }
+          - { level: "THINKING_LEVEL_XHIGH", value: "xhigh" }
+        off: "off"
     inputCapabilities:
       supportedModalities: ["MODEL_INPUT_MODALITY_TEXT", "MODEL_INPUT_MODALITY_IMAGE"]
       imageInputCapacity:
@@ -446,6 +457,13 @@ configurations:
     executionCapabilities:
       supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
     requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
+    thinking:
+      effort:
+        levels:
+          - { level: "THINKING_LEVEL_LOW", value: "low" }
+          - { level: "THINKING_LEVEL_HIGH", value: "high" }
+          - { level: "THINKING_LEVEL_XHIGH", value: "xhigh" }
+        off: "off"
     inputCapabilities:
       supportedModalities: ["MODEL_INPUT_MODALITY_TEXT", "MODEL_INPUT_MODALITY_IMAGE"]
       imageInputCapacity:
@@ -525,6 +543,13 @@ configurations:
     executionCapabilities:
       supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
     requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
+    thinking:
+      effort:
+        levels:
+          - { level: "THINKING_LEVEL_LOW", value: "low" }
+          - { level: "THINKING_LEVEL_HIGH", value: "high" }
+          - { level: "THINKING_LEVEL_XHIGH", value: "xhigh" }
+        off: "off"
     inputCapabilities:
       supportedModalities: ["MODEL_INPUT_MODALITY_TEXT", "MODEL_INPUT_MODALITY_IMAGE"]
       imageInputCapacity:

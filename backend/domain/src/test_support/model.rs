@@ -204,6 +204,7 @@ pub fn local_model_snapshot(model_id: &str) -> ModelDeploymentSnapshot {
                     artifact_bindings: vec![binding],
                 }),
                 request_kinds: vec![InferenceRequestKind::Chat as i32],
+                thinking: None,
                 maximum_context_tokens: 32_768,
             },
         )),

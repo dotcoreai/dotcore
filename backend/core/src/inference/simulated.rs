@@ -64,6 +64,9 @@ struct SimulatedInferenceAdmission {
     released: AtomicBool,
     admitted_signal: Notify,
     release_signal: Notify,
+
+    /// Every Chat request the simulated engine received, in order.
+    received: std::sync::Mutex<Vec<ChatRequest>>,
 }
 
 impl fmt::Debug for SimulatedInferenceTestSupport {
@@ -115,6 +118,14 @@ impl SimulatedInferenceTestSupport {
         self.admission.release_signal.notify_waiters();
     }
 
+    fn record(&self, request: &ChatRequest) {
+        self.admission
+            .received
+            .lock()
+            .unwrap_or_else(|value| value.into_inner())
+            .push(request.clone());
+    }
+
     async fn hold_after_admission(&self) {
         if !self.admission.blocked.load(Ordering::Acquire) {
             return;
@@ -130,6 +141,16 @@ impl SimulatedInferenceTestSupport {
             }
             notified.await;
         }
+    }
+
+    /// Every Chat request the simulated engine received, in order, as its binding sent them.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn received_chat_requests(&self) -> Vec<ChatRequest> {
+        self.admission
+            .received
+            .lock()
+            .unwrap_or_else(|value| value.into_inner())
+            .clone()
     }
 }
 
@@ -253,6 +274,9 @@ impl EngineInvoker for SimulatedInvoker {
                     InferenceAttemptDisposition::StartedOrAmbiguous,
                     InferenceError::Cancelled(reason),
                 );
+            }
+            if let Some(test_support) = &self.test_support {
+                test_support.record(&request);
             }
             let stream = request.stream.unwrap_or(false);
             // A stream that holds after some events holds inside its sender task instead.

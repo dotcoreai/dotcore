@@ -21,7 +21,7 @@ use dotcore_domain::WorkloadArtifactKind;
 use dotcore_proto::dotcore::{
     catalog::v1::{
         EngineRelease, HardwareClass, InferenceRequestKind, Model, ModelArtifactBinding,
-        ModelEngineConfiguration, ModelOptionValues,
+        ModelEngineConfiguration, ModelOptionValues, ThinkingEffort,
     },
     engine::{
         basalt::v1::BasaltFixedModelSettings,
@@ -35,6 +35,7 @@ use super::{
     definition::{CustomArgumentConflict, EngineDefinition},
     realization::ResolvedEngineSelection,
     started_context::StartupOutput,
+    thinking,
 };
 use crate::{
     inference::{
@@ -92,6 +93,14 @@ impl EngineDefinition for Basalt {
         hardware_classes: &[&HardwareClass],
     ) -> Vec<anyhow::Error> {
         declaration::validate_hardware_support(configuration, hardware_classes)
+    }
+
+    // Basalt reads effort through its own name table, which knows the well-known names and `off`.
+    fn uncarried_thinking_values<'a>(&self, effort: &'a ThinkingEffort) -> Vec<&'a str> {
+        thinking::values_outside(
+            thinking::declared_values(effort),
+            &thinking::WELL_KNOWN_EFFORTS_AND_OFF,
+        )
     }
 
     /// Basalt caps each request at the context it is given and never lowers it to what fits, so

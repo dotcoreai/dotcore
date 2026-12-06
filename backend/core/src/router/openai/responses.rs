@@ -168,6 +168,19 @@ pub(crate) fn stream_error_frame() -> Vec<u8> {
     )
 }
 
+/// Encodes a terminal public Responses stream error for an engine's error frame, carrying the
+/// engine's bounded message when it has one.
+pub(crate) fn engine_stream_error_frame(body: &[u8]) -> Vec<u8> {
+    let message = serde_json::from_slice::<Value>(body)
+        .ok()
+        .as_ref()
+        .and_then(chat::engine_message);
+    match message {
+        Some(message) => failed_frame("upstream_error", &message),
+        None => stream_error_frame(),
+    }
+}
+
 /// Encodes the terminal stream event for a request larger than the deployment's context, which
 /// clients recognize by its error code.
 pub(crate) fn context_length_stream_frame() -> Vec<u8> {

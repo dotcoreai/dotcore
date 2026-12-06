@@ -78,6 +78,34 @@ describe("useChat", () => {
     expect(result.current.error).toBeUndefined();
   });
 
+  it("sends the effort a message is given and records it on that reply only", async () => {
+    const { client, requests } = controlledClient();
+    const { result } = renderHook(() => useChat(client, "r"));
+    const finish = (index: number) =>
+      act(() => {
+        requests[index].push({ type: "content", text: "ok" });
+        requests[index].push({ type: "done" });
+        requests[index].finish();
+      });
+
+    act(() => result.current.send("one", "high"));
+    await waitFor(() => expect(requests).toHaveLength(1));
+    finish(0);
+    await waitFor(() => expect(result.current.streaming).toBe(false));
+    act(() => result.current.send("two"));
+    await waitFor(() => expect(requests).toHaveLength(2));
+    finish(1);
+    await waitFor(() => expect(result.current.streaming).toBe(false));
+
+    expect(requests.map(({ request }) => request.reasoningEffort)).toEqual(["high", undefined]);
+    expect(result.current.messages.map(({ role, effort }) => ({ role, effort }))).toEqual([
+      { role: "user", effort: undefined },
+      { role: "assistant", effort: "high" },
+      { role: "user", effort: undefined },
+      { role: "assistant", effort: undefined },
+    ]);
+  });
+
   it("measures each reply's time, generation time and tokens on the given clock", async () => {
     const { client, requests } = controlledClient();
     let clock = 1000;

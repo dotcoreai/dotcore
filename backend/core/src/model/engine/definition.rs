@@ -15,7 +15,7 @@ use dotcore_proto::dotcore::{
     catalog::v1::{
         EngineParameterSchema, EngineRelease, HardwareClass, InferenceRequestKind, Model,
         ModelArtifactBinding, ModelEngineConfiguration, ModelOptionValues, ParameterValues,
-        UnsignedIntegerParameterSchema, parameter_definition, parameter_value,
+        ThinkingEffort, UnsignedIntegerParameterSchema, parameter_definition, parameter_value,
     },
     engine::v1::{EngineKind, ResolvedEngineModelState},
     model::v1::{PortableModelLaunchPlan, ResolvedLocalModelDeploymentSnapshot},
@@ -23,9 +23,14 @@ use dotcore_proto::dotcore::{
 use dotcore_runtime::{ExecutionTarget, LoopbackEndpoint, WorkloadSpec};
 
 use super::{
-    EngineSettings, basalt, llama_cpp, ninfer, omlx, realization::ResolvedEngineSelection,
-    started_context::StartupOutput, startup_facts::StartupFactExtractor,
-    startup_refusal::StartupRefusal, strata, vllm,
+    EngineSettings, basalt, llama_cpp, ninfer, omlx,
+    realization::ResolvedEngineSelection,
+    started_context::StartupOutput,
+    startup_facts::StartupFactExtractor,
+    startup_refusal::StartupRefusal,
+    strata,
+    thinking::{self, TemplateSettings, ThinkingChoice},
+    vllm,
 };
 use crate::{
     inference::{
@@ -72,6 +77,18 @@ pub(crate) trait EngineDefinition: Send + Sync {
         configuration: &ModelEngineConfiguration,
         hardware_classes: &[&HardwareClass],
     ) -> Vec<anyhow::Error>;
+
+    /// Writes a request's thinking choice as the chat template settings the engine takes. Most
+    /// engines take the shared form.
+    fn thinking_template_settings(&self, choice: ThinkingChoice<'_>) -> TemplateSettings {
+        thinking::template_settings(choice)
+    }
+
+    /// Template values of a configuration's thinking effort levels the engine's writer can't send,
+    /// in declaration order. Engines that pass template values through unchanged carry them all.
+    fn uncarried_thinking_values<'a>(&self, _effort: &'a ThinkingEffort) -> Vec<&'a str> {
+        Vec::new()
+    }
 
     /// Whether a configuration with these settings can't use more than one request's context in
     /// total, so its derived total stops at the maximum context; glue for what the release's

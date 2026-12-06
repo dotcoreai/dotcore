@@ -701,3 +701,71 @@ describe("Chat request kinds", () => {
     ).toBeChecked();
   });
 });
+
+describe("Chat settings", () => {
+  const { CHAT, DECISION } = InferenceRequestKind;
+
+  async function pickRoute(user: UserEvent, name: RegExp) {
+    await user.click(within(panel()).getByRole("button", { name: "Show Route options" }));
+    await user.click(await screen.findByRole("option", { name }));
+  }
+
+  it("sends the chosen reasoning effort, keeps it per route across views and labels each reply", async () => {
+    const user = setupUser();
+    const chat = fakeChatClient();
+    renderConsole(fakeRouteClient([routeView("alpha"), routeView("beta")]).client, chat.client);
+
+    await user.click(screen.getByRole("button", { name: "Chat" }));
+    const box = await within(panel()).findByRole("textbox", { name: "Message" });
+    await waitFor(() =>
+      expect(within(panel()).getByRole("combobox", { name: "Route" })).toHaveValue("alpha"),
+    );
+    const effort = () => screen.getByRole("combobox", { name: "Reasoning effort" });
+
+    await user.click(within(panel()).getByRole("button", { name: "Chat settings" }));
+    expect(
+      [...within(effort()).getAllByRole("option")].map((option) => option.textContent),
+    ).toEqual(["Default", "None", "Minimal", "Low", "Medium", "High", "Extra high", "Max"]);
+    expect(effort()).toHaveValue("");
+    await user.selectOptions(effort(), "high");
+    expect(document.querySelector('[data-slot="chat-settings-dot"]')).not.toBeNull();
+    await user.keyboard("{Escape}");
+
+    await user.type(box, "hi{Enter}");
+    expect(await within(panel()).findByText("Effort High")).toBeVisible();
+    expect(chat.requests.map(({ reasoningEffort }) => reasoningEffort)).toEqual(["high"]);
+
+    // Another route starts at Default; the first keeps its choice on the Chat page too.
+    await pickRoute(user, /^beta/);
+    await user.click(within(panel()).getByRole("button", { name: "Chat settings" }));
+    expect(effort()).toHaveValue("");
+    await user.keyboard("{Escape}");
+    await pickRoute(user, /^alpha/);
+    await user.click(within(panel()).getByRole("button", { name: "Open the Chat page" }));
+    await user.click(within(chatPage()).getByRole("button", { name: "Chat settings" }));
+    expect(effort()).toHaveValue("high");
+    await user.selectOptions(effort(), "");
+    expect(document.querySelector('[data-slot="chat-settings-dot"]')).toBeNull();
+    await user.keyboard("{Escape}");
+
+    await user.type(within(chatPage()).getByRole("textbox", { name: "Message" }), "again{Enter}");
+    await waitFor(() => expect(chat.requests).toHaveLength(2));
+    expect(chat.requests[1].reasoningEffort).toBeUndefined();
+  });
+
+  it("hides the chat settings in Decisions mode", async () => {
+    const user = setupUser();
+    renderConsole(fakeRouteClient([routeView("mixed", { kinds: [CHAT, DECISION] })]).client);
+
+    await user.click(screen.getByRole("button", { name: "Chat" }));
+    await waitFor(() => expect(panel()).toHaveAttribute("data-chat-mode", "chat"));
+    expect(within(panel()).getByRole("button", { name: "Chat settings" })).toBeVisible();
+    await user.click(
+      within(within(panel()).getByRole("radiogroup", { name: "Request kind" })).getByRole("radio", {
+        name: "Decisions",
+      }),
+    );
+
+    expect(within(panel()).queryByRole("button", { name: "Chat settings" })).toBeNull();
+  });
+});

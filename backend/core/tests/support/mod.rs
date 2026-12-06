@@ -307,6 +307,49 @@ pub async fn prepare_backend_at<F>(
 where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
+    prepare_backend_under(
+        site_paths,
+        bind_address,
+        dotcore_sources,
+        shutdown,
+        dotcore::composition::BackendTestSupport::test_development(),
+    )
+    .await
+}
+
+/// Prepares a manager backend on loopback whose simulated engines run under
+/// `simulated_inference`.
+pub async fn prepare_backend_with_simulated_inference<F>(
+    site_paths: dotcore_domain::SitePaths,
+    simulated_inference: SimulatedInferenceTestSupport,
+    shutdown: F,
+) -> dotcore::composition::CompositionResult<dotcore::composition::Backend>
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    prepare_backend_under(
+        site_paths,
+        "127.0.0.1".parse().expect("loopback bind address"),
+        Default::default(),
+        shutdown,
+        dotcore::composition::BackendTestSupport {
+            simulated_inference: Some(simulated_inference),
+            ..dotcore::composition::BackendTestSupport::test_development()
+        },
+    )
+    .await
+}
+
+async fn prepare_backend_under<F>(
+    site_paths: dotcore_domain::SitePaths,
+    bind_address: std::net::IpAddr,
+    dotcore_sources: dotcore_domain::nix::DotcoreSources,
+    shutdown: F,
+    test_support: dotcore::composition::BackendTestSupport,
+) -> dotcore::composition::CompositionResult<dotcore::composition::Backend>
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
     wait_for_site_store_release(&site_paths).await;
     dotcore::composition::Backend::prepare_with_test_support(
         dotcore::composition::BackendConfiguration {
@@ -323,7 +366,7 @@ where
             ),
         },
         shutdown,
-        dotcore::composition::BackendTestSupport::test_development(),
+        test_support,
     )
     .await
 }

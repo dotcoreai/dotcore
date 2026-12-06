@@ -598,6 +598,7 @@ async fn exercise_text_router(backend: &support::RunningBackend) -> anyhow::Resu
     assert_nonstreaming_chat(address).await?;
     assert_streaming_chat(address).await?;
     assert_responses_reasoning(address).await?;
+    assert_effort_levels(address).await?;
     Ok(())
 }
 
@@ -644,6 +645,44 @@ async fn assert_nonstreaming_chat(address: std::net::SocketAddr) -> anyhow::Resu
             == Some("stop"),
         "non-streaming Chat did not finish normally: {response}"
     );
+    Ok(())
+}
+
+/// The fixture declares a thinking toggle: a level no template names (`medium`) turns thinking on
+/// and `none` turns it off, so the answer carries no reasoning.
+async fn assert_effort_levels(address: std::net::SocketAddr) -> anyhow::Result<()> {
+    for (level, expect_reasoning) in [("medium", true), ("none", false)] {
+        let response = post_json(
+            address,
+            "/v1/chat/completions",
+            serde_json::json!({
+                "model": ROUTE_NAME,
+                "messages": [{"role":"user","content":"Compute 17 + 25. Reply with only the number."}],
+                "temperature": 0,
+                "max_completion_tokens": 1024,
+                "reasoning_effort": level
+            }),
+        )
+        .await
+        .with_context(|| format!("Chat with reasoning_effort {level:?}"))?;
+        let message = response
+            .pointer("/choices/0/message")
+            .with_context(|| format!("effort {level:?} response has no message: {response}"))?;
+        let content = nonempty_string(message.get("content"), "effort final content")
+            .with_context(|| format!("effort {level:?} response: {response}"))?;
+        anyhow::ensure!(
+            content.trim() == "42",
+            "effort {level:?} returned unexpected final content {content:?}: {response}"
+        );
+        let reasoning = message
+            .get("reasoning")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        anyhow::ensure!(
+            reasoning.trim().is_empty() != expect_reasoning,
+            "effort {level:?} expected reasoning={expect_reasoning}, got {reasoning:?}: {response}"
+        );
+    }
     Ok(())
 }
 

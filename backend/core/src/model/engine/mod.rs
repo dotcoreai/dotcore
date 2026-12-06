@@ -12,6 +12,7 @@ mod split_gguf;
 pub(crate) mod started_context;
 pub(crate) mod startup_facts;
 pub(crate) mod startup_refusal;
+mod thinking;
 
 pub(crate) use context::{
     EngineContext, EngineSettings, release_host_cache_parameter_id, snapshot_context_behavior,

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { type ChatClient, type ChatMessage } from "@/api/chat-client";
+import { type ChatClient, type ChatMessage, type ReasoningEffort } from "@/api/chat-client";
 
 export interface ChatTurn extends ChatMessage {
   id: number;
@@ -8,6 +8,8 @@ export interface ChatTurn extends ChatMessage {
   reasoning?: string;
   /** How long an assistant reply took and how many tokens it used, measured as it streams. */
   metrics?: ChatReplyMetrics;
+  /** The reasoning effort an assistant reply was requested with; unset when none was sent. */
+  effort?: ReasoningEffort;
   /**
    * A user message whose reply failed before any text while the composer held other text. It
    * stays in view so it isn't lost, and is never sent back to the API.
@@ -35,8 +37,11 @@ export interface Chat {
   /** The composer's text. A message whose reply fails before any text comes back here when empty. */
   draft: string;
   setDraft: (text: string) => void;
-  /** Sends a user message to the route; ignored while streaming or without text. */
-  send: (text: string) => void;
+  /**
+   * Sends a user message to the route, with the reasoning effort when given; ignored while
+   * streaming or without text.
+   */
+  send: (text: string, effort?: ReasoningEffort) => void;
   /** Stops the reply being streamed and keeps the text received so far. */
   stop: () => void;
   /** Clears the conversation. */
@@ -74,7 +79,7 @@ export function useChat(
   }, []);
 
   const run = useCallback(
-    async (history: ChatTurn[]) => {
+    async (history: ChatTurn[], effort?: ReasoningEffort) => {
       if (!route) return;
 
       const controller = new AbortController();
@@ -82,7 +87,7 @@ export function useChat(
       const replyId = nextId.current++;
       setError(undefined);
       setStreaming(true);
-      setMessages([...history, { id: replyId, role: "assistant", content: "" }]);
+      setMessages([...history, { id: replyId, role: "assistant", content: "", effort }]);
 
       const update = (change: (reply: ChatTurn) => ChatTurn) =>
         setMessages((current) =>
@@ -113,6 +118,7 @@ export function useChat(
       for await (const event of client.streamChat({
         model: route,
         messages: payload,
+        reasoningEffort: effort,
         signal: controller.signal,
       })) {
         // A reset or a newer send replaced this run: its remaining events are stale.
@@ -163,12 +169,12 @@ export function useChat(
   );
 
   const send = useCallback(
-    (text: string) => {
+    (text: string, effort?: ReasoningEffort) => {
       const content = text.trim();
       if (!route || !content || controllerRef.current) return;
 
       const user: ChatTurn = { id: nextId.current++, role: "user", content };
-      void run([...messagesRef.current, user]);
+      void run([...messagesRef.current, user], effort);
     },
     [route, run],
   );

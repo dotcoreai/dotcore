@@ -516,6 +516,7 @@ fn complete_model_snapshot() -> ModelDeploymentSnapshot {
                     }],
                 }),
                 request_kinds: Vec::new(),
+                thinking: None,
                 memory_mode: Some(dotcore_proto::dotcore::model::v1::DeploymentMemoryMode {
             mode: Some(
                 dotcore_proto::dotcore::model::v1::deployment_memory_mode::Mode::ByContext(

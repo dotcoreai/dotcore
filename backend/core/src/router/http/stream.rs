@@ -53,7 +53,7 @@ pub(super) async fn write_openai_stream(
             Err(error) => {
                 return write_stream_failure(
                     writer,
-                    StreamFailure::from_error(&error, crate::router::openai::stream_error_frame()),
+                    StreamFailure::from_error(&error, chat_failure_frame(&error)),
                     &mut cancellation,
                     committed,
                 )
@@ -115,7 +115,7 @@ pub(super) async fn write_responses_stream(
             Err(error) => {
                 return write_stream_failure(
                     writer,
-                    StreamFailure::responses(&error, failure_frame()),
+                    StreamFailure::responses(&error, responses_failure_frame(&error)),
                     &mut cancellation,
                     committed,
                 )
@@ -166,7 +166,19 @@ impl StreamFailure {
                 response: crate::router::openai::image_unsupported_capability(),
                 frame,
             },
-            _ => Self::invalid_engine_response(failure_stage, frame),
+            _ => match engine_stream_error(error) {
+                Some(engine) => Self {
+                    error_kind: "upstream",
+                    failure_stage,
+                    response: crate::router::openai::upstream(
+                        engine.status,
+                        Vec::new(),
+                        engine.body.clone(),
+                    ),
+                    frame,
+                },
+                None => Self::invalid_engine_response(failure_stage, frame),
+            },
         }
     }
 
@@ -196,6 +208,41 @@ impl StreamFailure {
             frame,
         }
     }
+}
+
+/// The terminal Chat SSE frame for a stream failure, carrying the engine's message when its
+/// error frame has one.
+fn chat_failure_frame(error: &crate::router::adapters::AdapterError) -> Vec<u8> {
+    match engine_stream_error(error) {
+        Some(engine) => {
+            crate::router::openai::engine_stream_error_frame(engine.status, &engine.body)
+        }
+        None => crate::router::openai::stream_error_frame(),
+    }
+}
+
+/// The terminal Responses SSE frame for a stream failure, carrying the engine's message when its
+/// error frame has one.
+fn responses_failure_frame(error: &crate::router::adapters::AdapterError) -> Vec<u8> {
+    match engine_stream_error(error) {
+        Some(engine) => crate::router::openai::responses::engine_stream_error_frame(&engine.body),
+        None => crate::router::openai::responses::stream_error_frame(),
+    }
+}
+
+/// The error frame an engine sent in place of a stream chunk, when that is what failed the stream.
+fn engine_stream_error(
+    error: &crate::router::adapters::AdapterError,
+) -> Option<&crate::router::openai_compatible_codec::StreamErrorFrame> {
+    let crate::router::adapters::AdapterError::Upstream(source) = error else {
+        return None;
+    };
+    source.chain().find_map(|cause| {
+        match cause.downcast_ref::<crate::router::adapters::AdapterTransportError>()? {
+            crate::router::adapters::AdapterTransportError::EngineStreamError(frame) => Some(frame),
+            _ => None,
+        }
+    })
 }
 
 /// Projects an engine failure before commit, telling an unreachable engine apart from an
@@ -439,7 +486,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_engine_error_frame_before_start_answers_its_classified_rejection_or_bad_gateway() {
+    async fn an_engine_error_frame_before_start_answers_its_classified_rejection_or_the_engines_message()
+     {
         let cases = [
             (
                 AdapterError::InvalidRequest(crate::inference::InvalidRequest::context_length()),
@@ -458,10 +506,26 @@ mod tests {
                     error_kind: "upstream",
                     failure_stage: "engine_error",
                     committed: false,
+                    status: 400,
+                },
+                "HTTP/1.1 400 Bad Request\r\n",
+                json!({"error":{"message":"prompt is too long","type":"upstream_error","param":null,"code":null}}),
+            ),
+            (
+                AdapterTransportError::EngineStreamError(StreamErrorFrame {
+                    status: 500,
+                    body: br#"{"error":{"type":"server_error","detail":"private detail"}}"#
+                        .to_vec(),
+                })
+                .into(),
+                StreamWriteOutcome::Failed {
+                    error_kind: "upstream",
+                    failure_stage: "engine_error",
+                    committed: false,
                     status: 502,
                 },
                 "HTTP/1.1 502 Bad Gateway\r\n",
-                json!({"error":{"message":"The inference engine returned an invalid response.","type":"upstream_error","param":null,"code":null}}),
+                json!({"error":{"message":"The inference engine rejected the request.","type":"upstream_error","param":null,"code":null}}),
             ),
         ];
         for (error, expected_outcome, status_line, expected_body) in cases {
@@ -485,7 +549,7 @@ mod tests {
             assert_eq!(result.expect("stream write"), expected_outcome);
             assert!(body.starts_with(status_line), "{body}");
             assert_eq!(response_body(&body), expected_body);
-            assert!(!body.contains("prompt is too long"));
+            assert!(!body.contains("private detail"));
         }
     }
 
@@ -546,7 +610,7 @@ mod tests {
                 "\n\n",
                 r#"data: {"choices":[{"delta":{"content":"Hi","role":"assistant"},"finish_reason":null,"index":0}],"created":7,"id":"chatcmpl_failed","model":"fixture-route","object":"chat.completion.chunk"}"#,
                 "\n\n",
-                r#"data: {"error":{"code":null,"message":"The inference engine returned an invalid response.","param":null,"type":"upstream_error"}}"#,
+                r#"data: {"error":{"code":null,"message":"prompt is too long","param":null,"type":"upstream_error"}}"#,
                 "\n\n",
             )
         );

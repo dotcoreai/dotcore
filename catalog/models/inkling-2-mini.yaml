@@ -358,6 +358,15 @@ configurations:
     executionCapabilities:
       supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
     requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
+    thinking:
+      effort:
+        levels:
+          - { level: "THINKING_LEVEL_MINIMAL", value: "minimal" }
+          - { level: "THINKING_LEVEL_LOW", value: "low" }
+          - { level: "THINKING_LEVEL_MEDIUM", value: "medium" }
+          - { level: "THINKING_LEVEL_HIGH", value: "high" }
+          - { level: "THINKING_LEVEL_XHIGH", value: "xhigh" }
+        off: "none"
     inputCapabilities:
       supportedModalities: ["MODEL_INPUT_MODALITY_TEXT", "MODEL_INPUT_MODALITY_IMAGE"]
       # The engine has no image-count or size cap and never resizes: an image costs 1 + ceil(h / 40) x
@@ -528,6 +537,15 @@ configurations:
     executionCapabilities:
       supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
     requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
+    thinking:
+      effort:
+        levels:
+          - { level: "THINKING_LEVEL_MINIMAL", value: "minimal" }
+          - { level: "THINKING_LEVEL_LOW", value: "low" }
+          - { level: "THINKING_LEVEL_MEDIUM", value: "medium" }
+          - { level: "THINKING_LEVEL_HIGH", value: "high" }
+          - { level: "THINKING_LEVEL_XHIGH", value: "xhigh" }
+        off: "none"
     inputCapabilities:
       supportedModalities: ["MODEL_INPUT_MODALITY_TEXT", "MODEL_INPUT_MODALITY_IMAGE"]
       # A policy for Strata's picture reader, which runs on the GPU from 0.2.23 on cards reporting 23.5 GiB or more
@@ -679,6 +697,15 @@ configurations:
     executionCapabilities:
       supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
     requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
+    thinking:
+      effort:
+        levels:
+          - { level: "THINKING_LEVEL_MINIMAL", value: "minimal" }
+          - { level: "THINKING_LEVEL_LOW", value: "low" }
+          - { level: "THINKING_LEVEL_MEDIUM", value: "medium" }
+          - { level: "THINKING_LEVEL_HIGH", value: "high" }
+          - { level: "THINKING_LEVEL_XHIGH", value: "xhigh" }
+        off: "none"
     inputCapabilities:
       supportedModalities: ["MODEL_INPUT_MODALITY_TEXT", "MODEL_INPUT_MODALITY_IMAGE"]
       # A policy for Strata's picture reader, which runs on the GPU from 0.2.23 on cards reporting 23.5 GiB or more
@@ -816,6 +843,15 @@ configurations:
     executionCapabilities:
       supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
     requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
+    thinking:
+      effort:
+        levels:
+          - { level: "THINKING_LEVEL_MINIMAL", value: "minimal" }
+          - { level: "THINKING_LEVEL_LOW", value: "low" }
+          - { level: "THINKING_LEVEL_MEDIUM", value: "medium" }
+          - { level: "THINKING_LEVEL_HIGH", value: "high" }
+          - { level: "THINKING_LEVEL_XHIGH", value: "xhigh" }
+        off: "none"
     inputCapabilities:
       supportedModalities: ["MODEL_INPUT_MODALITY_TEXT"]
 profiles:

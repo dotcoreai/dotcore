@@ -2,8 +2,6 @@
 # Only the stock llama.cpp Q2_0 format is declared; the PQ2_0 and PTQ1_0 files need PrismML's llama.cpp fork.
 # Q2_0 decodes correctly only on llama.cpp b11556 or newer (Hadamard runtime): the pinned engine releases qualify.
 # The -mtp file is the plain Q2_0 file plus an embedded MTP head; MTP off (token count 0) ignores the head.
-# Reasoning effort is not exposed: the chat template accepts only xhigh, medium and low in its template
-# arguments and raises an error for any other value.
 modelId: "bonsai-2-5-27b"
 displayName: "Ternary Bonsai 2.5 27B"
 version: "2.5-27b"
@@ -183,6 +181,14 @@ configurations:
     executionCapabilities:
       supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
     requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
+    # The template reads the level only while thinking is on; thinking off is its enable_thinking switch.
+    thinking:
+      effort:
+        levels:
+          - { level: "THINKING_LEVEL_LOW", value: "low" }
+          - { level: "THINKING_LEVEL_MEDIUM", value: "medium" }
+          - { level: "THINKING_LEVEL_XHIGH", value: "xhigh" }
+        off: "none"
     inputCapabilities:
       supportedModalities: ["MODEL_INPUT_MODALITY_TEXT"]
     options:

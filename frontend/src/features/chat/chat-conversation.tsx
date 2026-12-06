@@ -1,7 +1,9 @@
-import { ArrowDown, ArrowUp, Clock, type LucideIcon, Zap } from "lucide-react";
+import { ArrowDown, ArrowUp, Brain, Clock, type LucideIcon, Zap } from "lucide-react";
 import { useEffect, useRef } from "react";
 
+import type { ReasoningEffort } from "@/api/chat-client";
 import { FieldMessageTag } from "@/components/ui/field-message";
+import { reasoningEffortLabel } from "@/features/chat/reasoning-effort";
 import type { ChatReplyMetrics, ChatTurn } from "@/features/chat/use-chat";
 import { cn } from "@/lib/utils";
 
@@ -78,6 +80,7 @@ export function ChatConversation({
             {content ? <p className="break-words whitespace-pre-wrap">{content}</p> : null}
             {turn.role === "assistant" && turn.metrics ? (
               <ReplyMetrics
+                effort={turn.effort}
                 metrics={turn.metrics}
                 streaming={streaming && index === messages.length - 1}
               />
@@ -102,7 +105,15 @@ const unsentMessage = {
  * A reply's total time, input and output tokens, and generation speed. While the reply streams,
  * only the time shows: token counts arrive with the stream's last event.
  */
-function ReplyMetrics({ metrics, streaming }: { metrics: ChatReplyMetrics; streaming: boolean }) {
+function ReplyMetrics({
+  effort,
+  metrics,
+  streaming,
+}: {
+  effort?: ReasoningEffort;
+  metrics: ChatReplyMetrics;
+  streaming: boolean;
+}) {
   const { generationMs, inputTokens, outputTokens, totalMs } = metrics;
   const items: { icon: LucideIcon; label: string; value: string }[] = [
     { icon: Clock, label: "Total time", value: formatSeconds(totalMs) },
@@ -118,6 +129,14 @@ function ReplyMetrics({ metrics, streaming }: { metrics: ChatReplyMetrics; strea
         items.push({ icon: Zap, label: "Speed", value: `${rate} tok/s` });
       }
     }
+  }
+
+  if (effort) {
+    items.push({
+      icon: Brain,
+      label: "Reasoning effort",
+      value: `Effort ${reasoningEffortLabel(effort)}`,
+    });
   }
 
   return (

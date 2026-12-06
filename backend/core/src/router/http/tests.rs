@@ -138,13 +138,17 @@ fn response_bytes_map_upstream_failures_without_provider_data() {
             ("Retry-After".into(), "7".into()),
             ("X-Private".into(), "secret".into()),
         ],
-        br#"{\"error\":{\"message\":\"private endpoint body\"}}"#.to_vec(),
+        br#"{"error":{"message":"engine says no","type":"x"},"detail":"private endpoint body"}"#
+            .to_vec(),
     ))
     .expect("response bytes");
     let response = String::from_utf8(bytes).expect("response UTF-8");
     assert!(response.starts_with("HTTP/1.1 429 Upstream Response\r\n"));
     assert!(response.contains("retry-after: 7\r\n"));
-    assert!(response.contains("The inference engine rejected the request."));
+    assert!(
+        response.contains(r#""message":"engine says no""#),
+        "{response}"
+    );
     assert!(!response.contains("secret"));
     assert!(!response.contains("private endpoint body"));
 

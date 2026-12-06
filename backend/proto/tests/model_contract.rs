@@ -422,6 +422,7 @@ fn generated_bindings_preserve_exact_ordered_custom_argument_tokens_in_preview_a
             ],
         }),
         request_kinds: Vec::new(),
+        thinking: None,
         memory_mode: Some(dotcore_proto::dotcore::model::v1::DeploymentMemoryMode {
             mode: Some(
                 dotcore_proto::dotcore::model::v1::deployment_memory_mode::Mode::ByContext(
@@ -1382,6 +1383,7 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("execution_capabilities", 6),
             ("input_capabilities", 7),
             ("request_kinds", 11),
+            ("thinking", 15),
             ("options", 8),
             ("maximum_context_tokens", 10),
             ("excluded_engine_parameter_ids", 12),
@@ -1399,6 +1401,7 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("execution_capabilities", "LABEL_OPTIONAL"),
             ("input_capabilities", "LABEL_OPTIONAL"),
             ("request_kinds", "LABEL_REPEATED"),
+            ("thinking", "LABEL_OPTIONAL"),
             ("options", "LABEL_REPEATED"),
             ("maximum_context_tokens", "LABEL_OPTIONAL"),
             ("excluded_engine_parameter_ids", "LABEL_REPEATED"),
@@ -1994,6 +1997,7 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("execution_capabilities", 11),
             ("input_capabilities", 12),
             ("request_kinds", 22),
+            ("thinking", 27),
             ("maximum_context_tokens", 26),
             ("engine_parameter_values", 13),
             ("engine_parameter_schema", 15),

@@ -6,10 +6,15 @@ export interface ChatMessage {
   content: string;
 }
 
+/** The reasoning effort levels of the OpenAI chat completions API. */
+export type ReasoningEffort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+
 export interface ChatRequest {
   /** The inference route name, sent as the OpenAI `model`. */
   model: string;
   messages: ChatMessage[];
+  /** How hard the model reasons; unset sends nothing, leaving the choice to the route. */
+  reasoningEffort?: ReasoningEffort;
   signal?: AbortSignal;
 }
 
@@ -50,6 +55,7 @@ export function createChatClient(
   async function* streamChat({
     model,
     messages,
+    reasoningEffort,
     signal,
   }: ChatRequest): AsyncGenerator<ChatStreamEvent, void> {
     try {
@@ -62,6 +68,7 @@ export function createChatClient(
           messages: messages.map(({ role, content }) => ({ role, content })),
           stream: true,
           stream_options: { include_usage: true },
+          ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
         }),
         signal,
       });

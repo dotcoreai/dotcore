@@ -203,7 +203,8 @@ message ChatGenerationControls {
   // The optional stop sequences.
   StopSequences stop_sequences = 5;
 
-  // The optional reasoning effort level, whose accepted values the target engine owns.
+  // The optional reasoning effort level; a target with a thinking declaration takes a well-known
+  // level or one of its declared values, others receive it as sent.
   optional string reasoning_effort = 6;
 
   // The optional presence penalty.

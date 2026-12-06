@@ -18,7 +18,7 @@ use dotcore_domain::WorkloadArtifactKind;
 use dotcore_proto::dotcore::{
     catalog::v1::{
         EngineRelease, HardwareClass, InferenceRequestKind, Model, ModelArtifactBinding,
-        ModelEngineConfiguration, ModelOptionValues, ParameterValues,
+        ModelEngineConfiguration, ModelOptionValues, ParameterValues, ThinkingEffort,
     },
     engine::v1::{EngineKind, ResolvedEngineModelState},
     model::v1::{PortableModelLaunchPlan, ResolvedLocalModelDeploymentSnapshot},
@@ -29,6 +29,7 @@ use super::{
     definition::{CustomArgumentConflict, EngineDefinition},
     realization::ResolvedEngineSelection,
     started_context::StartupOutput,
+    thinking::{self, TemplateSettings, ThinkingChoice},
 };
 use crate::{
     inference::{
@@ -82,6 +83,25 @@ impl EngineDefinition for Ninfer {
         hardware_classes: &[&HardwareClass],
     ) -> Vec<anyhow::Error> {
         declaration::validate_hardware_support(configuration, hardware_classes)
+    }
+
+    // ninfer turns thinking off only for the well-known `none`, whatever the template calls it.
+    fn thinking_template_settings(&self, choice: ThinkingChoice<'_>) -> TemplateSettings {
+        match choice {
+            ThinkingChoice::Off(_) => {
+                thinking::template_settings(ThinkingChoice::Off(Some("none")))
+            }
+            choice => thinking::template_settings(choice),
+        }
+    }
+
+    // ninfer takes only the well-known names as levels. Its writer turns thinking off its own way,
+    // so a declared off value is never sent and any is carried.
+    fn uncarried_thinking_values<'a>(&self, effort: &'a ThinkingEffort) -> Vec<&'a str> {
+        thinking::values_outside(
+            effort.levels.iter().map(|level| level.value.as_str()),
+            &thinking::WELL_KNOWN_EFFORTS,
+        )
     }
 
     // ninfer has no automatic per-request limit: left empty, it would fit one request at the

@@ -150,6 +150,10 @@ message ModelEngineConfiguration {
   // Inference request kinds this configuration serves; explicit, non-empty, and unique.
   repeated InferenceRequestKind request_kinds = 11;
 
+  // How the model's chat template controls thinking; absent when the model doesn't think or its
+  // template controls thinking another way.
+  ThinkingDeclaration thinking = 15;
+
   // Configuration-local option schemas, defaults, and engine realizations.
   repeated ModelConfigurationOption options = 8;
 
@@ -373,4 +377,61 @@ message HardwareSupport {
 
   // Advisory memory minimums on this hardware class.
   HardwareRequirements hardware_requirements = 2;
+}
+
+// Declares how one configuration's chat template controls thinking, so requests for a thinking
+// effort become one the model has. It holds for every artifact binding of the configuration.
+message ThinkingDeclaration {
+  oneof control {
+    // Effort levels the template takes, with its optional off value.
+    ThinkingEffort effort = 1;
+
+    // An on and off switch, for templates that only turn thinking on or off.
+    ThinkingToggle toggle = 2;
+  }
+}
+
+// Declares a template's effort levels, weakest to strongest, and how it turns thinking off.
+message ThinkingEffort {
+  // Levels the template has, strictly weakest to strongest, each at most once; non-empty.
+  repeated ThinkingEffortLevel levels = 1;
+
+  // Template value that turns thinking off; absent when the model can't turn thinking off.
+  optional string off = 2;
+}
+
+// Maps one well-known effort level to the template's own value for it.
+message ThinkingEffortLevel {
+  // Well-known level this template value stands for. Required.
+  ThinkingLevel level = 1;
+
+  // Template's own non-empty value for the level.
+  string value = 2;
+}
+
+// Declares a template that only turns thinking on or off.
+message ThinkingToggle {}
+
+// Well-known effort levels a model may have, weakest to strongest; `none` is the off form instead.
+enum ThinkingLevel {
+  // No declared level; catalog validation rejects it.
+  THINKING_LEVEL_UNSPECIFIED = 0;
+
+  // The minimal effort level.
+  THINKING_LEVEL_MINIMAL = 1;
+
+  // The low effort level.
+  THINKING_LEVEL_LOW = 2;
+
+  // The medium effort level.
+  THINKING_LEVEL_MEDIUM = 3;
+
+  // The high effort level.
+  THINKING_LEVEL_HIGH = 4;
+
+  // The xhigh effort level.
+  THINKING_LEVEL_XHIGH = 5;
+
+  // The max effort level.
+  THINKING_LEVEL_MAX = 6;
 }

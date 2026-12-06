@@ -226,11 +226,19 @@ Typed engine adapters, one per engine kind.
   inference bindings.
 - Give engine adapters a way to turn a backend's opaque service bindings into
   readiness and invocation capabilities.
+- Make each binding choose a request's thinking effort from its deployment's thinking declaration,
+  whatever runtime backend realized the workload, simulated ones included
+  ([inference](inference.md#choosing-a-thinking-effort)).
+- Give each engine adapter a writer that puts that choice in its engine's form. Most reuse one
+  shared default; an adapter writes a choice its own way where its engine needs it, such as an off
+  form the engine accepts. Each adapter rejects at catalog load a declaration its writer can't
+  carry.
 
 #### Boundaries
 
 - Owns no product state.
 - Works the same whichever runtime backend realized the workload.
+- Engine adapters never pick a thinking level: they only write the binding's choice.
 
 #### Interfaces
 

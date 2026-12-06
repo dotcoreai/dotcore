@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Outlet, useLocation, useMatch, useNavigate } from "react-router-dom";
 
+import type { ReasoningEffort } from "@/api/chat-client";
 import { useClients } from "@/api/clients";
 import { ConsoleHeader } from "@/app/console-header";
 import { ConsoleSidebar } from "@/app/console-sidebar";
@@ -85,12 +86,23 @@ function ConsoleChrome({ storage }: { storage?: StorageLike }) {
   const [chatOpen, setChatOpen] = useState(false);
   const [chatRoute, setChatRoute] = useState<string | null>(null);
   const [chatModes, setChatModes] = useState<ReadonlyMap<string, ChatMode>>(new Map());
+  const [chatEfforts, setChatEfforts] = useState<ReadonlyMap<string, ReasoningEffort>>(new Map());
   const openPanelOnLeave = useRef(false);
   if (onChatPage && chatOpen) setChatOpen(false);
 
   const setChatMode = useCallback(
     (routeName: string, mode: ChatMode) =>
       setChatModes((modes) => new Map(modes).set(routeName, mode)),
+    [],
+  );
+  const setChatEffort = useCallback(
+    (routeName: string, effort: ReasoningEffort | undefined) =>
+      setChatEfforts((efforts) => {
+        const next = new Map(efforts);
+        if (effort) next.set(routeName, effort);
+        else next.delete(routeName);
+        return next;
+      }),
     [],
   );
   const openChat = useCallback(
@@ -122,7 +134,9 @@ function ConsoleChrome({ storage }: { storage?: StorageLike }) {
       active={chatOpen || onChatPage}
       chatClient={chatClient}
       decisionClient={decisionClient}
+      efforts={chatEfforts}
       modes={chatModes}
+      onEffortChange={setChatEffort}
       onModeChange={setChatMode}
       onRouteChange={setChatRoute}
       onShowAsPanel={showAsPanel}

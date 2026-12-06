@@ -26,6 +26,37 @@ describe("ChatConversation", () => {
     ).toBeVisible();
   });
 
+  it("shows the effort a reply was sent with after its other metrics", () => {
+    const { container } = render(
+      <ChatConversation
+        messages={[
+          {
+            id: 1,
+            role: "assistant",
+            content: "a",
+            effort: "xhigh",
+            metrics: { totalMs: 2400, inputTokens: 5, outputTokens: 7 },
+          },
+          { id: 2, role: "assistant", content: "b", metrics: { totalMs: 1000 } },
+        ]}
+        streaming={false}
+      />,
+    );
+
+    const footers = [...container.querySelectorAll('[data-slot="reply-metrics"]')].map((footer) =>
+      [...footer.children].map((item) => item.textContent),
+    );
+    expect(footers).toEqual([
+      [
+        "Total time: 2.4 s",
+        "Input tokens: 5",
+        "Output tokens: 7",
+        "Reasoning effort: Effort Extra high",
+      ],
+      ["Total time: 1.0 s"],
+    ]);
+  });
+
   it("drops boundary blank lines of reasoning and answer but keeps interior line breaks", () => {
     const texts = renderTurns([
       {
