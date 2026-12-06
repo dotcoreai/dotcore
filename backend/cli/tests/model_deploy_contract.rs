@@ -21,7 +21,7 @@ use dotcore_proto::{
             parameter_value,
         },
         deployment::v1::{ExactPlacement, MemoryFit},
-        inference::v1::{FallbackGroup, InferenceRoute, InferenceRouteView},
+        inference::v1::{FallbackGroup, InferenceRoute, InferenceRouteView, SleepingMemberPolicy},
         model::v1::{
             ByContextMemoryMode, ByContextMemoryModeOffer, ContextBound, ContextBoundReason,
             ContextOvercommit, ContextOvercommitConsequence, CreateLocalModelDeploymentRequest,
@@ -1986,6 +1986,7 @@ fn wait_site() -> FakeState {
                 model_deployment_ids: vec!["qwen-1".to_owned()],
                 ..FallbackGroup::default()
             }],
+            sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
             generation: 1,
         }),
         ..InferenceRouteView::default()

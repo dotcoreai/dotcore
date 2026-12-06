@@ -5,7 +5,10 @@ use std::{collections::BTreeSet, sync::Arc};
 use dotcore_domain::inference_route::{RouteShapeError, is_valid_route_name, validate_route_shape};
 use dotcore_domain::valid_id;
 use dotcore_proto::dotcore::{
-    inference::v1::{FallbackGroup, FallbackGroupSelection, InferenceRoute},
+    inference::v1::{
+        CreateRouteRequest, FallbackGroup, FallbackGroupSelection, InferenceRoute,
+        ReplaceRouteRequest, SleepingMemberPolicy,
+    },
     model::v1::{ModelDeploymentDeclaration, ModelDeploymentDesiredState},
     site::v1::Site,
 };
@@ -67,6 +70,7 @@ impl RouteDeclarationRepository {
                 selection: FallbackGroupSelection::Single as i32,
                 model_deployment_ids: vec![deployment.model_deployment_id.clone()],
             }],
+            sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
             generation: 1,
         };
         let transaction = RouteSiteTransaction {
@@ -82,17 +86,16 @@ impl RouteDeclarationRepository {
     /// Persists one server-created complete route declaration.
     pub(crate) fn create(
         &self,
-        name: String,
-        enabled: bool,
-        fallback_groups: Vec<FallbackGroup>,
+        request: CreateRouteRequest,
     ) -> Result<InferenceRoute, RouteRepositoryError> {
         self.site
             .mutate_inference_routes(|transaction| {
                 let route = InferenceRoute {
                     inference_route_id: next_route_id(transaction.routes),
-                    name,
-                    enabled,
-                    fallback_groups,
+                    name: request.name,
+                    enabled: request.enabled,
+                    fallback_groups: request.fallback_groups,
+                    sleeping_member_policy: request.sleeping_member_policy,
                     generation: 1,
                 };
                 validate_new_route(transaction, &route)?;
@@ -105,12 +108,16 @@ impl RouteDeclarationRepository {
     /// Replaces a complete mutable route declaration at its exact generation.
     pub(crate) fn replace(
         &self,
-        inference_route_id: &str,
-        expected_generation: u64,
-        name: String,
-        enabled: bool,
-        fallback_groups: Vec<FallbackGroup>,
+        request: ReplaceRouteRequest,
     ) -> Result<InferenceRoute, RouteRepositoryError> {
+        let ReplaceRouteRequest {
+            inference_route_id,
+            expected_generation,
+            name,
+            enabled,
+            fallback_groups,
+            sleeping_member_policy,
+        } = request;
         if expected_generation == 0 {
             return Err(RouteRepositoryError::InvalidArgument(
                 "expected generation must be positive".to_owned(),
@@ -122,7 +129,7 @@ impl RouteDeclarationRepository {
                     .routes
                     .iter()
                     .position(|route| route.inference_route_id == inference_route_id)
-                    .ok_or_else(|| RouteRepositoryError::NotFound(inference_route_id.to_owned()))?;
+                    .ok_or_else(|| RouteRepositoryError::NotFound(inference_route_id.clone()))?;
                 let existing = &transaction.routes[index];
                 if existing.generation != expected_generation {
                     return Err(RouteRepositoryError::FailedPrecondition(
@@ -134,6 +141,7 @@ impl RouteDeclarationRepository {
                     name,
                     enabled,
                     fallback_groups,
+                    sleeping_member_policy,
                     generation: existing.generation.checked_add(1).ok_or_else(|| {
                         RouteRepositoryError::FailedPrecondition(
                             "route generation cannot be incremented".to_owned(),
@@ -348,7 +356,9 @@ mod tests {
         },
         catalog::v1::{ModelParallelShape, OciPlatform},
         deployment::v1::ExactPlacement,
-        inference::v1::{FallbackGroup, FallbackGroupSelection, InferenceRoute},
+        inference::v1::{
+            FallbackGroup, FallbackGroupSelection, InferenceRoute, SleepingMemberPolicy,
+        },
         model::v1::{
             ModelDeploymentDeclaration, ModelDeploymentDesiredState,
             ModelDeploymentLifecycleTransition,
@@ -540,6 +550,7 @@ mod tests {
                     selection: FallbackGroupSelection::Single as i32,
                     model_deployment_ids: vec!["deployment-one".to_owned()],
                 }],
+                sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
                 generation: 1,
             }],
             ..Default::default()
@@ -582,6 +593,7 @@ mod tests {
                 selection: FallbackGroupSelection::Single as i32,
                 model_deployment_ids: vec!["dep-1".to_owned()],
             }],
+            sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
             generation: 1,
         }
     }

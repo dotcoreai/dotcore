@@ -13,7 +13,7 @@ use dotcore_proto::{
             GetRouteRequest, InferenceRoute, InferenceRouteAvailability,
             InferenceRouteMemberAvailability, InferenceRouteMemberExclusionReason,
             InferenceRouteUnavailabilityReason, InferenceRouteView, ListRoutesResponse,
-            ReplaceRouteRequest,
+            ReplaceRouteRequest, SleepingMemberPolicy,
         },
     },
 };
@@ -30,6 +30,7 @@ fn generated_route_bindings_preserve_desired_and_transient_values() {
             selection: FallbackGroupSelection::Single as i32,
             model_deployment_ids: vec!["deployment-01".to_owned()],
         }],
+        sleeping_member_policy: SleepingMemberPolicy::WaitForWake as i32,
         generation: 1,
     };
     let view = InferenceRouteView {
@@ -62,6 +63,7 @@ fn generated_route_bindings_preserve_desired_and_transient_values() {
                 selection: FallbackGroupSelection::RoundRobin as i32,
                 model_deployment_ids: vec!["deployment-02".to_owned(), "deployment-03".to_owned()],
             }],
+            sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
             generation: 8,
         }),
         availability: Some(InferenceRouteAvailability {
@@ -97,6 +99,7 @@ fn generated_route_bindings_preserve_desired_and_transient_values() {
             selection: FallbackGroupSelection::Single as i32,
             model_deployment_ids: vec!["deployment-01".to_owned()],
         }],
+        sleeping_member_policy: SleepingMemberPolicy::WaitForWake as i32,
     };
     let replace = ReplaceRouteRequest {
         inference_route_id: "route-01".to_owned(),
@@ -107,6 +110,7 @@ fn generated_route_bindings_preserve_desired_and_transient_values() {
             selection: FallbackGroupSelection::Single as i32,
             model_deployment_ids: vec!["deployment-01".to_owned()],
         }],
+        sleeping_member_policy: SleepingMemberPolicy::UseReady as i32,
     };
     let get = GetRouteRequest {
         inference_route_id: "route-01".to_owned(),
@@ -192,6 +196,7 @@ fn route_descriptors_define_management_and_availability_without_private_details(
             ("name", 2),
             ("enabled", 3),
             ("fallback_groups", 5),
+            ("sleeping_member_policy", 7),
             ("generation", 6),
         ]
     );
@@ -203,7 +208,12 @@ fn route_descriptors_define_management_and_availability_without_private_details(
     assert_eq!(field_numbers(routes, "GetRouteResponse"), [("route", 1)]);
     assert_eq!(
         field_numbers(routes, "CreateRouteRequest"),
-        [("name", 1), ("enabled", 2), ("fallback_groups", 4),]
+        [
+            ("name", 1),
+            ("enabled", 2),
+            ("fallback_groups", 4),
+            ("sleeping_member_policy", 5),
+        ]
     );
     assert_eq!(field_numbers(routes, "CreateRouteResponse"), [("route", 1)]);
     assert_eq!(
@@ -214,6 +224,7 @@ fn route_descriptors_define_management_and_availability_without_private_details(
             ("name", 3),
             ("enabled", 4),
             ("fallback_groups", 6),
+            ("sleeping_member_policy", 7),
         ]
     );
     assert_eq!(
@@ -274,6 +285,14 @@ fn route_descriptors_define_management_and_availability_without_private_details(
                 "INFERENCE_ROUTE_MEMBER_EXCLUSION_REASON_SLEEPING_WAKES_ON_REQUEST",
                 2
             ),
+        ]
+    );
+    assert_eq!(
+        enum_values(routes, "SleepingMemberPolicy"),
+        [
+            ("SLEEPING_MEMBER_POLICY_UNSPECIFIED", 0),
+            ("SLEEPING_MEMBER_POLICY_USE_READY", 1),
+            ("SLEEPING_MEMBER_POLICY_WAIT_FOR_WAKE", 2),
         ]
     );
     assert!(

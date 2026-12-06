@@ -36,7 +36,9 @@ use dotcore_proto::dotcore::catalog::v1::{
 use dotcore_proto::dotcore::deployment::v1::ArtifactPreparationPolicy;
 #[cfg(not(target_os = "macos"))]
 use dotcore_proto::dotcore::deployment::v1::accelerator_memory_observation;
-use dotcore_proto::dotcore::inference::v1::{ListRoutesRequest, ReplaceRouteRequest};
+use dotcore_proto::dotcore::inference::v1::{
+    ListRoutesRequest, ReplaceRouteRequest, SleepingMemberPolicy,
+};
 use dotcore_proto::dotcore::model::v1::{
     CreateModelDeploymentRequest, DirectRouteExposure, ModelDeploymentExposure,
     model_deployment_exposure,
@@ -533,6 +535,7 @@ async fn hw_docker_route_bound_application_keeps_rendered_configuration_and_data
                 name: "fixture-route-renamed".to_owned(),
                 enabled: route.enabled,
                 fallback_groups: route.fallback_groups.clone(),
+                sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
             })
             .await
             .map_err(|error| format!("rename fixture inference route: {error}"))?
@@ -605,6 +608,7 @@ async fn hw_docker_route_bound_application_keeps_rendered_configuration_and_data
                         name: route.name,
                         enabled: false,
                         fallback_groups: route.fallback_groups,
+                        sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
                     })
                     .await
                     .map_err(|error| {

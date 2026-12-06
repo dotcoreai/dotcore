@@ -373,7 +373,9 @@ fn modalities(supports_text: bool, supports_image: bool) -> Vec<i32> {
 mod tests {
     use dotcore_proto::dotcore::{
         catalog::v1::parameter_value,
-        inference::v1::{FallbackGroup, FallbackGroupSelection, InferenceRoute},
+        inference::v1::{
+            FallbackGroup, FallbackGroupSelection, InferenceRoute, SleepingMemberPolicy,
+        },
         model::v1::{
             ModelDeploymentSnapshot, UpstreamModelDesiredConfiguration,
             UpstreamModelInputCapabilities,
@@ -396,6 +398,7 @@ mod tests {
                 selection: FallbackGroupSelection::Single as i32,
                 model_deployment_ids: vec!["deployment".to_owned()],
             }],
+            sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
             generation: 7,
         };
         let docker_dispatch = FakeReadyTarget {
@@ -427,6 +430,7 @@ mod tests {
                 selection: FallbackGroupSelection::Single as i32,
                 model_deployment_ids: vec!["deployment".to_owned()],
             }],
+            sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
             generation: 7,
         };
         let availability = availability_for_eligible_targets(
@@ -682,6 +686,7 @@ mod tests {
                     model_deployment_ids: members.iter().map(|id| (*id).to_owned()).collect(),
                 })
                 .collect(),
+            sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
             generation: 1,
         }
     }

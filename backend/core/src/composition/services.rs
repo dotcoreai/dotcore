@@ -172,6 +172,7 @@ mod tests {
         use dotcore_proto::dotcore::{
             inference::v1::{
                 CreateRouteRequest, FallbackGroup, FallbackGroupSelection, InferenceRouteView,
+                SleepingMemberPolicy,
             },
             model::v1::model_deployment_snapshot::Source,
         };
@@ -217,6 +218,7 @@ mod tests {
                             model_deployment_ids: vec![(*member).to_owned()],
                         })
                         .collect(),
+                    sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
                 })
                 .expect("created route")
         };
@@ -253,7 +255,7 @@ mod tests {
             },
             inference::v1::{
                 CreateRouteRequest, DeleteRouteRequest, FallbackGroup, FallbackGroupSelection,
-                ReplaceRouteRequest,
+                ReplaceRouteRequest, SleepingMemberPolicy,
             },
         };
         use dotcore_site::view::desired::ApplicationNodeViewOwner as _;
@@ -293,6 +295,7 @@ mod tests {
                 name: "chat".to_owned(),
                 enabled: true,
                 fallback_groups: vec![group("model-one")],
+                sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
             })
             .expect("created route")
             .route
@@ -327,6 +330,7 @@ mod tests {
                     name: name.to_owned(),
                     enabled,
                     fallback_groups: vec![group(member)],
+                    sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
                 })
                 .expect("replaced route");
         };

@@ -416,7 +416,9 @@ mod tests {
     use dotcore_proto::dotcore::{
         catalog::v1::ModelParallelShape,
         deployment::v1::ExactPlacement,
-        inference::v1::{FallbackGroup, FallbackGroupSelection, InferenceRoute},
+        inference::v1::{
+            FallbackGroup, FallbackGroupSelection, InferenceRoute, SleepingMemberPolicy,
+        },
         model::v1::{
             ModelDeploymentDeclaration, ModelDeploymentDesiredState,
             ModelDeploymentLifecycleTransition,
@@ -532,6 +534,7 @@ mod tests {
                 selection: FallbackGroupSelection::Single as i32,
                 model_deployment_ids: vec![deployment_id.to_owned()],
             }],
+            sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
             generation: 1,
         }
     }

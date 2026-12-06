@@ -8,7 +8,7 @@ use dotcore_proto::dotcore::{
     inference::v1::{
         CreateRouteRequest, DeleteRouteRequest, FallbackGroup, FallbackGroupSelection,
         GetRouteRequest, InferenceRouteMemberExclusionReason, InferenceRouteUnavailabilityReason,
-        ListRoutesRequest, ReplaceRouteRequest,
+        ListRoutesRequest, ReplaceRouteRequest, SleepingMemberPolicy,
     },
     model::v1::{
         CreateModelDeploymentRequest, DirectRouteExposure, ModelDeploymentExposure,
@@ -39,7 +39,13 @@ async fn route_crud_sorts_by_name_replaces_generations_and_publishes_immutable_s
         1
     );
 
-    let alpha = create_route(&mut routes, "alpha", true, single_groups(&deployment_id))
+    let alpha = routes
+        .create_route(CreateRouteRequest {
+            name: "alpha".to_owned(),
+            enabled: true,
+            fallback_groups: single_groups(&deployment_id),
+            sleeping_member_policy: SleepingMemberPolicy::WaitForWake as i32,
+        })
         .await
         .expect("create alpha route")
         .into_inner()
@@ -49,6 +55,19 @@ async fn route_crud_sorts_by_name_replaces_generations_and_publishes_immutable_s
     assert!(!alpha_route.inference_route_id.is_empty());
     assert_eq!(alpha_route.name, "alpha");
     assert_eq!(alpha_route.generation, 1);
+    assert_eq!(
+        alpha_route.sleeping_member_policy(),
+        SleepingMemberPolicy::WaitForWake
+    );
+    assert_eq!(
+        bravo
+            .route
+            .as_ref()
+            .expect("bravo declaration")
+            .sleeping_member_policy(),
+        SleepingMemberPolicy::Unspecified,
+        "a route created without the setting uses the ready member"
+    );
 
     let listed = routes
         .list_routes(ListRoutesRequest {})
@@ -76,6 +95,7 @@ async fn route_crud_sorts_by_name_replaces_generations_and_publishes_immutable_s
             name: "charlie".to_owned(),
             enabled: false,
             fallback_groups: single_groups(&deployment_id),
+            sleeping_member_policy: SleepingMemberPolicy::WaitForWake as i32,
         })
         .await
         .expect("replace alpha route")
@@ -90,6 +110,10 @@ async fn route_crud_sorts_by_name_replaces_generations_and_publishes_immutable_s
     assert_eq!(replaced_route.name, "charlie");
     assert!(!replaced_route.enabled);
     assert_eq!(replaced_route.generation, 2);
+    assert_eq!(
+        replaced_route.sleeping_member_policy(),
+        SleepingMemberPolicy::WaitForWake
+    );
     assert_eq!(
         replaced
             .availability
@@ -123,6 +147,22 @@ async fn route_crud_sorts_by_name_replaces_generations_and_publishes_immutable_s
         .expect("list deleted routes")
         .into_inner();
     assert_eq!(route_names(&listed.routes), ["charlie"]);
+
+    // The setting is kept with the route across a server restart.
+    backend.stop().await;
+    let backend = support::RunningBackend::start(support::configuration(&root)).await;
+    let restarted = backend
+        .route_client()
+        .get_route(GetRouteRequest {
+            inference_route_id: replaced_route.inference_route_id.clone(),
+        })
+        .await
+        .expect("get restarted route")
+        .into_inner()
+        .route
+        .and_then(|view| view.route)
+        .expect("restarted declaration");
+    assert_eq!(restarted, replaced_route);
 
     backend.stop().await;
 }
@@ -177,6 +217,7 @@ async fn route_availability_is_derived_in_member_order_without_changing_generati
             name: created_route.name,
             enabled: false,
             fallback_groups: created_route.fallback_groups,
+            sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
         })
         .await
         .expect("disable route")
@@ -236,6 +277,7 @@ async fn route_management_maps_conflicts_validation_and_preconditions_to_exact_s
                 name: single.name.clone(),
                 enabled: single.enabled,
                 fallback_groups: single.fallback_groups.clone(),
+                sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
             })
             .await,
         tonic::Code::InvalidArgument,
@@ -248,6 +290,7 @@ async fn route_management_maps_conflicts_validation_and_preconditions_to_exact_s
             name: "single-renamed".to_owned(),
             enabled: single.enabled,
             fallback_groups: single.fallback_groups.clone(),
+            sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
         })
         .await
         .expect("replace single route")
@@ -306,6 +349,7 @@ async fn auto_created_route_accepts_a_replacement_with_a_fallback_group() {
             name: "public-model".to_owned(),
             enabled: true,
             fallback_groups: fallback_groups.clone(),
+            sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
         })
         .await
         .expect("replace auto-created route with a fallback group")
@@ -702,6 +746,7 @@ async fn create_route(
             name: name.to_owned(),
             enabled,
             fallback_groups,
+            sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
         })
         .await
 }
