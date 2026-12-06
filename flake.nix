@@ -253,6 +253,7 @@
 
               backend.cli
               backend.dotcoreCli
+              backend.dotcDevCompletions
 
               nodejs_24
 
