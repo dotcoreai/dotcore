@@ -4,8 +4,9 @@
 //! Basalt serves one model pack on one NVIDIA Blackwell GPU through an OpenAI-compatible HTTP
 //! server that runs its native engine as a child process. In full GPU it sizes its own memory: its
 //! expert cache takes the free memory, and one elastic context pool shared by every request grows
-//! out of that cache. It can't pick each request's context itself, and no setting bounds its memory
-//! to an estimate without sizing. Callers reach it only through its engine definition.
+//! out of that cache. By context it is bounded instead: an exact expert cache, and every request's
+//! whole context held from the start. It can't pick each request's context itself. Callers reach it
+//! only through its engine definition.
 
 mod binding;
 mod declaration;
@@ -109,13 +110,6 @@ impl EngineDefinition for Basalt {
         false
     }
 
-    /// Nothing bounds Basalt's memory to an estimate but an expert cache budget, which by context
-    /// only sizing gives.
-    // TODO: replace with engine-sized expert cache parameters once Basalt configurations are sized.
-    fn by_context_needs_sizing(&self) -> bool {
-        true
-    }
-
     fn realize_model(
         &self,
         model: &Model,
@@ -170,15 +164,28 @@ impl EngineDefinition for Basalt {
         ))
     }
 
-    /// Basalt reports the context per request it was given and the total its elastic pool can
-    /// hold. The total is the only report of what fits, so it is needed to serve.
+    /// Basalt reports the context per request it was given. In full GPU it also reports the total
+    /// its elastic pool can hold, the only report of what fits, so it is needed to serve. By context
+    /// the total is the derived one, and the expert cache it started with is checked against the
+    /// one asked for.
     fn started_context<'a>(
         &'a self,
         endpoint: LoopbackEndpoint,
-        _snapshot: &'a ResolvedLocalModelDeploymentSnapshot,
+        snapshot: &'a ResolvedLocalModelDeploymentSnapshot,
         _output: &'a dyn StartupOutput,
     ) -> InferenceFuture<'a, Result<ReportedContext, StartedContextReadError>> {
-        Box::pin(readiness::started_context(endpoint))
+        Box::pin(async move {
+            let pool = match plan::expert_cache(snapshot) {
+                Ok(Some(cache)) => readiness::ContextPool::Bounded(cache),
+                Ok(None) => readiness::ContextPool::Elastic,
+                Err(error) => {
+                    return Err(StartedContextReadError::Unavailable(anyhow::Error::new(
+                        error,
+                    )));
+                }
+            };
+            readiness::started_context(endpoint, &snapshot.model_id, pool).await
+        })
     }
 
     fn transport_factory(&self) -> Arc<dyn EngineTransportFactory> {
@@ -186,13 +193,14 @@ impl EngineDefinition for Basalt {
     }
 }
 
-/// Whether fixed settings name a pack Basalt can open: a `.basalt` file at a plain relative path
-/// within the model artifact.
+/// Whether fixed settings name a pack Basalt can open, a `.basalt` file at a plain relative path
+/// within the model artifact, and the size of its expert cache slots.
 fn valid_fixed_settings(fixed: &BasaltFixedModelSettings) -> bool {
     let name = fixed.pack_path.rsplit('/').next().unwrap_or_default();
     plain_relative_path(&fixed.pack_path)
         && name.ends_with(PACK_EXTENSION)
         && name.len() > PACK_EXTENSION.len()
+        && fixed.expert_slot_bytes > 0
 }
 
 /// Whether `path` names a file below an artifact's root without leaving it. Basalt's server parses
@@ -209,13 +217,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn basalt_needs_a_context_per_request_and_sizing_by_context() {
+    fn basalt_needs_a_context_per_request_but_no_sizing_by_context() {
         assert!(!Basalt.sizes_context_per_request());
-        assert!(Basalt.by_context_needs_sizing());
+        assert!(!Basalt.by_context_needs_sizing());
     }
 
     #[test]
-    fn fixed_settings_name_a_pack_file_inside_the_artifact() {
+    fn fixed_settings_name_a_pack_file_inside_the_artifact_and_its_slot_size() {
         for (pack_path, valid) in [
             ("Qwen4-35B-A3B-NVFP4.basalt", true),
             ("packs/Qwen4-35B-A3B-NVFP4.basalt", true),
@@ -229,10 +237,17 @@ mod tests {
             assert_eq!(
                 valid_fixed_settings(&BasaltFixedModelSettings {
                     pack_path: pack_path.to_owned(),
+                    expert_slot_bytes: 1,
+                    ..Default::default()
                 }),
                 valid,
                 "{pack_path:?}"
             );
         }
+        assert!(!valid_fixed_settings(&BasaltFixedModelSettings {
+            pack_path: "model.basalt".to_owned(),
+            expert_slot_bytes: 0,
+            ..Default::default()
+        }));
     }
 }

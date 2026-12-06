@@ -5,10 +5,15 @@
 //! model identity as the served name, the listen address, the context per request and the parallel
 //! requests, then the realized options: vision on or off, the KV cache precision, and the drafter
 //! or none. On unified memory, full GPU leaves the whole-pool claim's engine margin free, since
-//! Basalt reserves nothing there by default. Basalt holds one elastic context pool it sizes itself,
-//! so a snapshot carrying a total context is refused. Custom arguments are refused too, since the
-//! server hands unknown words to its engine. It also checks that a retained plan exactly matches the
-//! plan its resolved state would produce, and that image input is offered exactly while vision is on.
+//! Basalt reserves nothing there by default.
+//!
+//! By context the plan bounds Basalt's memory: the expert cache gets exactly the whole slots its
+//! accelerator budget holds, the experts' host copy gets its budget where the configuration keeps
+//! one, and every request holds its whole context from the start, so the total context is the
+//! derived total and no other. In full GPU Basalt sizes its cache and grows one context pool
+//! itself, so it takes no total context there. Custom arguments are refused, since the server hands
+//! unknown words to its engine. It also checks that a retained plan exactly matches the plan its
+//! resolved state would produce, and that image input is offered exactly while vision is on.
 
 use dotcore_catalog::{
     options::{
@@ -23,7 +28,10 @@ use dotcore_catalog::{
 use dotcore_proto::dotcore::{
     catalog::v1::parameter_value::Value as EngineParameterValueKind,
     engine::{
-        basalt::v1::{BasaltResolvedModelState, basalt_option_realization::Realization},
+        basalt::v1::{
+            BasaltFixedModelSettings, BasaltResolvedModelState,
+            basalt_option_realization::Realization,
+        },
         v1::{EngineKind, resolved_engine_model_state::State},
     },
     model::v1::{
@@ -53,6 +61,8 @@ const INIT_BINARY: &str = "tini";
 pub(super) const CONVERSATION_CACHE_PARAMETER_ID: &str = "conversation-cache-mib";
 const SERVER_BINARY: &str = "basalt";
 const BYTES_PER_MIB: u64 = 1024 * 1024;
+/// Most expert cache slots Basalt counts, as a 32-bit signed number.
+const MAXIMUM_EXPERT_CACHE_SLOTS: u64 = i32::MAX as u64;
 
 /// Produces the single portable desired plan for an accepted Basalt selection.
 pub(crate) fn translate(
@@ -82,11 +92,10 @@ pub(crate) fn translate(
             crate::model::engine::custom_argument_flag(token).to_owned(),
         ));
     }
-    if unsigned_parameter(snapshot, TOTAL_CONTEXT_PARAMETER_ID).is_some() {
-        return Err(BasaltPlanError::TotalContext);
-    }
+    let mode = MemoryMode::of_snapshot(snapshot)?;
     let context_per_request = positive_parameter(snapshot, CONTEXT_PER_REQUEST_PARAMETER_ID)?;
     let parallel_requests = positive_parameter(snapshot, PARALLEL_REQUESTS_PARAMETER_ID)?;
+    check_total_context(snapshot, mode, context_per_request, parallel_requests)?;
     let options = selected_options(snapshot, state)?;
 
     let mut arguments = literals([INIT_BINARY, "--", SERVER_BINARY, "serve", "--model"]);
@@ -120,7 +129,7 @@ pub(crate) fn translate(
         ])),
         Some(Drafting::Dflash2) => arguments.extend(literals(["--drafter", "dflash2"])),
     }
-    if MemoryMode::of_snapshot(snapshot)? == MemoryMode::FullGpu
+    if mode == MemoryMode::FullGpu
         && uses_unified_memory(snapshot)?
         && let Some(margin) = snapshot
             .sizing
@@ -138,6 +147,9 @@ pub(crate) fn translate(
         unsigned_parameter(snapshot, CONVERSATION_CACHE_PARAMETER_ID).filter(|cache| *cache > 0)
     {
         arguments.extend(literals(["--conversation-cache-mib", &cache.to_string()]));
+    }
+    if mode == MemoryMode::ByContext {
+        arguments.extend(memory_bound_arguments(snapshot, fixed)?);
     }
 
     Ok(PortableModelLaunchPlan {
@@ -179,6 +191,108 @@ pub(crate) fn validate_snapshot(
         return Err(BasaltPlanError::NonCanonicalPlan);
     }
     Ok(())
+}
+
+/// The expert cache a by-context launch asks Basalt for: the whole slots its accelerator budget
+/// holds. None in full GPU, where Basalt sizes its cache itself.
+pub(super) fn expert_cache(
+    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+) -> Result<Option<ExpertCache>, BasaltPlanError> {
+    if MemoryMode::of_snapshot(snapshot)? == MemoryMode::FullGpu {
+        return Ok(None);
+    }
+    let fixed = resolved_state(snapshot)?
+        .fixed_settings
+        .as_ref()
+        .ok_or(BasaltPlanError::NoFixedSettings)?;
+    let parameter_id = &fixed.expert_vram_mib_parameter_id;
+    let budget_mib = positive_parameter(snapshot, parameter_id)?;
+    let slot_bytes = fixed.expert_slot_bytes;
+    let slots = budget_mib.saturating_mul(BYTES_PER_MIB) / slot_bytes.max(1);
+    if slots == 0 {
+        return Err(BasaltPlanError::ExpertBudgetBelowOneSlot {
+            parameter_id: parameter_id.clone(),
+            budget_mib,
+            slot_bytes,
+        });
+    }
+    if slots > MAXIMUM_EXPERT_CACHE_SLOTS {
+        return Err(BasaltPlanError::ExpertBudgetAboveSlotCount {
+            parameter_id: parameter_id.clone(),
+            budget_mib,
+        });
+    }
+    Ok(Some(ExpertCache { slots, slot_bytes }))
+}
+
+/// An expert cache of whole slots, as Basalt holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ExpertCache {
+    pub(super) slots: u64,
+    pub(super) slot_bytes: u64,
+}
+
+impl ExpertCache {
+    /// Whole MiB the cache takes, rounded down as Basalt reports it.
+    pub(super) fn mib(self) -> u64 {
+        self.slots.saturating_mul(self.slot_bytes) / BYTES_PER_MIB
+    }
+}
+
+/// Rejects a total context the mode doesn't run: full GPU takes none, since Basalt grows its pool
+/// itself, and by context takes only the derived total, since every request holds its whole
+/// context from the start.
+fn check_total_context(
+    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    mode: MemoryMode,
+    context_per_request: u64,
+    parallel_requests: u64,
+) -> Result<(), BasaltPlanError> {
+    let Some(total) = unsigned_parameter(snapshot, TOTAL_CONTEXT_PARAMETER_ID) else {
+        return Ok(());
+    };
+    let derived = context_per_request.saturating_mul(parallel_requests);
+    match mode {
+        MemoryMode::FullGpu => Err(BasaltPlanError::TotalContext),
+        MemoryMode::ByContext if total != derived => {
+            Err(BasaltPlanError::TotalContextNotDerived { total, derived })
+        }
+        MemoryMode::ByContext => Ok(()),
+    }
+}
+
+/// The arguments that bound Basalt's memory by context: an exact expert cache, the whole context
+/// of every request backed from the start, and the experts' host copy budget where the
+/// configuration keeps one.
+fn memory_bound_arguments(
+    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    fixed: &BasaltFixedModelSettings,
+) -> Result<Vec<PortableModelLaunchArgumentToken>, BasaltPlanError> {
+    let cache = expert_cache(snapshot)?.ok_or(BasaltPlanError::InvalidResolvedState)?;
+    // The elastic setting also turns off the context pool that grows into free memory after the
+    // start, so the memory at ready holds every request's whole context.
+    let mut arguments = literals(["--expert-cache", &cache.slots.to_string(), "--vram-elastic"]);
+    if !fixed.expert_host_memory_mib_parameter_id.is_empty() {
+        let budget_mib = positive_parameter(snapshot, &fixed.expert_host_memory_mib_parameter_id)?;
+        arguments.extend(literals(["--resident-budget-gib", &gib_text(budget_mib)]));
+    }
+    Ok(arguments)
+}
+
+/// Writes MiB as the exact GiB decimal Basalt reads back to the same bytes: 1024 divides into a
+/// decimal of at most ten places, so no budget rounds to 0.
+fn gib_text(mib: u64) -> String {
+    const MIB_PER_GIB: u64 = 1024;
+    // 10^10 / 1024: the ten-place decimal of one MiB in GiB.
+    const TEN_PLACES_PER_MIB: u64 = 9_765_625;
+
+    let whole = mib / MIB_PER_GIB;
+    let fraction = mib % MIB_PER_GIB;
+    if fraction == 0 {
+        return whole.to_string();
+    }
+    let places = format!("{:010}", fraction * TEN_PLACES_PER_MIB);
+    format!("{whole}.{}", places.trim_end_matches('0'))
 }
 
 fn resolved_state(
@@ -374,10 +488,36 @@ pub(crate) enum BasaltPlanError {
     ParameterNotConfigured(String),
 
     #[error(
-        "Basalt takes no total context: it sizes its one context pool from the memory it finds \
-         free; deploy in full GPU mode"
+        "Basalt takes no total context in full GPU mode, where it grows its one context pool into \
+         the memory it finds free"
     )]
     TotalContext,
+
+    #[error(
+        "Basalt holds every request's whole context from the start in by-context mode, so its \
+         total context is the context per request times the parallel requests, {derived} tokens, \
+         not {total}"
+    )]
+    TotalContextNotDerived { total: u64, derived: u64 },
+
+    #[error(
+        "Basalt engine parameter {parameter_id:?} of {budget_mib} MiB holds no expert cache slot \
+         of {slot_bytes} bytes; raise it"
+    )]
+    ExpertBudgetBelowOneSlot {
+        parameter_id: String,
+        budget_mib: u64,
+        slot_bytes: u64,
+    },
+
+    #[error(
+        "Basalt engine parameter {parameter_id:?} of {budget_mib} MiB holds more expert cache \
+         slots than Basalt counts; lower it"
+    )]
+    ExpertBudgetAboveSlotCount {
+        parameter_id: String,
+        budget_mib: u64,
+    },
 
     #[error(
         "Basalt takes no custom arguments, but got {0:?}; its server hands unknown arguments to \
@@ -397,8 +537,9 @@ mod tests {
 
     use super::*;
     use crate::test_support::basalt::{
-        Drafting, configuration, local_model_snapshot, local_model_snapshot_with, option_values,
-        parameter_values, refresh_launch_plan,
+        Drafting, EXPERT_HOST_MEMORY_MIB_PARAMETER_ID, EXPERT_SLOT_BYTES,
+        EXPERT_VRAM_MIB_PARAMETER_ID, configuration, local_model_snapshot,
+        local_model_snapshot_with, option_values, parameter_values, refresh_launch_plan,
     };
 
     #[test]
@@ -584,30 +725,162 @@ mod tests {
     }
 
     #[test]
-    fn a_total_context_is_refused_in_either_mode() {
-        for mode in [MemoryMode::FullGpu, MemoryMode::ByContext] {
-            let mut local = local(local_model_snapshot("qwen4-35b-a3b"));
-            local.memory_mode = Some(mode.to_proto());
-            local.engine_parameter_values = Some(parameter_values([
-                (TOTAL_CONTEXT_PARAMETER_ID, 262_144),
-                (CONTEXT_PER_REQUEST_PARAMETER_ID, 65_536),
-                (PARALLEL_REQUESTS_PARAMETER_ID, 4),
-            ]));
+    fn by_context_bounds_the_expert_cache_the_host_copy_and_every_request_context() {
+        let mut local = by_context(131_072, 4, 17_283, Some(8_192));
+
+        let plan = translate(&local).expect("plan");
+
+        let argv = argv(&plan);
+        assert_eq!(
+            argv[12..],
+            [
+                "--max-context",
+                "131072",
+                "--max-running",
+                "4",
+                "--vision",
+                "off",
+                "--kv",
+                "int8",
+                "--spec",
+                "0",
+                "--expert-cache",
+                "10240",
+                "--vram-elastic",
+                "--resident-budget-gib",
+                "8",
+            ]
+        );
+        local.desired_launch_plan = Some(plan);
+        validate_snapshot(&local).expect("canonical by-context plan");
+        assert_eq!(
+            expert_cache(&local).expect("expert cache"),
+            Some(ExpertCache {
+                slots: 10_240,
+                slot_bytes: EXPERT_SLOT_BYTES,
+            })
+        );
+    }
+
+    #[test]
+    fn a_configuration_without_expert_host_memory_passes_no_host_budget() {
+        let mut local = by_context(32_768, 4, 17_283, None);
+        let Some(State::Basalt(state)) = local
+            .resolved_engine_state
+            .as_mut()
+            .and_then(|state| state.state.as_mut())
+        else {
+            panic!("Basalt state");
+        };
+        state
+            .fixed_settings
+            .as_mut()
+            .expect("fixed settings")
+            .expert_host_memory_mib_parameter_id
+            .clear();
+
+        let argv = argv(&translate(&local).expect("plan"));
+
+        assert_eq!(
+            argv[argv.len() - 3..],
+            ["--expert-cache", "10240", "--vram-elastic"]
+        );
+    }
+
+    #[test]
+    fn full_gpu_leaves_the_expert_cache_and_its_context_pool_to_the_engine() {
+        let local = local(local_model_snapshot("qwen4-35b-a3b"));
+
+        let argv = argv(&translate(&local).expect("plan"));
+
+        for flag in ["--expert-cache", "--vram-elastic", "--resident-budget-gib"] {
+            assert!(!argv.iter().any(|argument| argument == flag), "{flag}");
+        }
+        assert_eq!(expert_cache(&local).expect("expert cache"), None);
+    }
+
+    #[test]
+    fn the_expert_budget_rounds_down_to_whole_slots() {
+        for (budget_mib, slots) in [(2, 1), (1_690, 1_001), (17_282, 10_239), (17_283, 10_240)] {
+            let local = by_context(32_768, 4, budget_mib, Some(8_192));
+
+            let argv = argv(&translate(&local).expect("plan"));
 
             assert_eq!(
-                translate(&local).expect_err("total context").to_string(),
-                "Basalt takes no total context: it sizes its one context pool from the memory it \
-                 finds free; deploy in full GPU mode",
-                "{mode:?}"
-            );
-            assert!(
-                matches!(
-                    validate_snapshot(&local),
-                    Err(BasaltPlanError::TotalContext)
-                ),
-                "{mode:?}"
+                argv[argv.len() - 5..argv.len() - 3],
+                ["--expert-cache".to_owned(), slots.to_string()],
+                "{budget_mib} MiB"
             );
         }
+    }
+
+    #[test]
+    fn an_expert_budget_below_one_slot_or_above_the_slot_count_has_no_plan() {
+        let below = by_context(32_768, 4, 1, Some(8_192));
+        assert_eq!(
+            translate(&below).expect_err("below one slot").to_string(),
+            "Basalt engine parameter \"expert-vram-mib\" of 1 MiB holds no expert cache slot of \
+             1769728 bytes; raise it"
+        );
+
+        let above = by_context(32_768, 4, 4_000_000_000, Some(8_192));
+        assert_eq!(
+            translate(&above)
+                .expect_err("above the slot count")
+                .to_string(),
+            "Basalt engine parameter \"expert-vram-mib\" of 4000000000 MiB holds more expert cache \
+             slots than Basalt counts; lower it"
+        );
+    }
+
+    #[test]
+    fn the_host_budget_is_the_exact_gib_decimal() {
+        for (mib, gib) in [
+            (8_192, "8"),
+            (1_536, "1.5"),
+            (1, "0.0009765625"),
+            (33_797, "33.0048828125"),
+            (1_023, "0.9990234375"),
+        ] {
+            assert_eq!(gib_text(mib), gib, "{mib} MiB");
+        }
+    }
+
+    #[test]
+    fn by_context_takes_only_the_derived_total_and_full_gpu_none() {
+        let derived = by_context(65_536, 4, 17_283, Some(8_192));
+        translate(&derived).expect("the derived total");
+
+        let mut other = derived.clone();
+        other.engine_parameter_values = Some(parameter_values([
+            (TOTAL_CONTEXT_PARAMETER_ID, 262_143),
+            (CONTEXT_PER_REQUEST_PARAMETER_ID, 65_536),
+            (PARALLEL_REQUESTS_PARAMETER_ID, 4),
+            (EXPERT_VRAM_MIB_PARAMETER_ID, 17_283),
+            (EXPERT_HOST_MEMORY_MIB_PARAMETER_ID, 8_192),
+        ]));
+        assert_eq!(
+            translate(&other).expect_err("another total").to_string(),
+            "Basalt holds every request's whole context from the start in by-context mode, so its \
+             total context is the context per request times the parallel requests, 262144 tokens, \
+             not 262143"
+        );
+
+        let mut full_gpu = local(local_model_snapshot("qwen4-35b-a3b"));
+        full_gpu.engine_parameter_values = Some(parameter_values([
+            (TOTAL_CONTEXT_PARAMETER_ID, 262_144),
+            (CONTEXT_PER_REQUEST_PARAMETER_ID, 65_536),
+            (PARALLEL_REQUESTS_PARAMETER_ID, 4),
+        ]));
+        assert_eq!(
+            translate(&full_gpu).expect_err("total context").to_string(),
+            "Basalt takes no total context in full GPU mode, where it grows its one context pool \
+             into the memory it finds free"
+        );
+        assert!(matches!(
+            validate_snapshot(&full_gpu),
+            Err(BasaltPlanError::TotalContext)
+        ));
     }
 
     #[test]
@@ -663,6 +936,33 @@ mod tests {
             validate_snapshot(&images),
             Err(BasaltPlanError::InvalidResolvedState)
         ));
+    }
+
+    /// The fixture snapshot by context with `context_per_request` for `parallel_requests`, the
+    /// derived total, and the expert budgets.
+    fn by_context(
+        context_per_request: u64,
+        parallel_requests: u64,
+        expert_vram_mib: u64,
+        expert_host_memory_mib: Option<u64>,
+    ) -> ResolvedLocalModelDeploymentSnapshot {
+        let mut local = local(local_model_snapshot("qwen4-35b-a3b"));
+        local.memory_mode = Some(MemoryMode::ByContext.to_proto());
+        local.sizing = Some(ResolvedSizing::default());
+        let mut values = vec![
+            (
+                TOTAL_CONTEXT_PARAMETER_ID,
+                context_per_request * parallel_requests,
+            ),
+            (CONTEXT_PER_REQUEST_PARAMETER_ID, context_per_request),
+            (PARALLEL_REQUESTS_PARAMETER_ID, parallel_requests),
+            (EXPERT_VRAM_MIB_PARAMETER_ID, expert_vram_mib),
+        ];
+        values.extend(
+            expert_host_memory_mib.map(|budget| (EXPERT_HOST_MEMORY_MIB_PARAMETER_ID, budget)),
+        );
+        local.engine_parameter_values = Some(parameter_values(values));
+        local
     }
 
     fn local(snapshot: ModelDeploymentSnapshot) -> ResolvedLocalModelDeploymentSnapshot {

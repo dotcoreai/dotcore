@@ -5,15 +5,20 @@
 //! ready when `/health` answers 200 with the model loaded, no load under way, and the exact served
 //! model id. A refused, stalled or other answer counts as still loading; a failed start exits the
 //! process and surfaces as a workload exit instead. Once ready, the health answer gives the context
-//! per request, and `/v1/status` gives the total its elastic context pool can hold, which Basalt
-//! needs read before it serves: it is the only report of what fits.
+//! per request. In full GPU `/v1/status` gives the total its elastic context pool can hold, which
+//! Basalt needs read before it serves: it is the only report of what fits. By context every request
+//! holds its whole context, so no total is read; the expert cache the engine reports is compared
+//! with the one the launch asked for, and a mismatch is logged, since it means the configuration's
+//! slot size is wrong for its pack.
 
 use std::time::Duration;
 
 use dotcore_domain::real_time;
 use dotcore_runtime::LoopbackEndpoint;
 use serde::Deserialize;
+use tracing::{debug, warn};
 
+use super::plan::ExpertCache;
 use crate::{
     inference::{
         EngineProbeError, EngineReadiness, EngineReadinessProbe, InferenceCancellation,
@@ -55,23 +60,97 @@ impl EngineReadinessProbe for BasaltReadinessProbe {
     }
 }
 
+/// How a started Basalt holds its context, by its memory mode.
+pub(super) enum ContextPool {
+    /// Full GPU: one pool grown into free memory, whose total the engine reports.
+    Elastic,
+
+    /// By context: every request's whole context held from the start, beside an expert cache the
+    /// launch asked for.
+    Bounded(ExpertCache),
+}
+
 /// Reads the context a ready Basalt started with: the context per request from its `/health`
-/// answer and the total its elastic context pool can hold from its `/v1/status` answer. Both are
-/// required, so the read runs again until they answer.
+/// answer and, from an elastic pool, the total it can hold from its `/v1/status` answer. Both are
+/// required, so the read runs again until they answer. A bounded pool reports no total, and its
+/// expert cache is checked against the one asked for.
 pub(super) async fn started_context(
     endpoint: LoopbackEndpoint,
+    model_id: &str,
+    pool: ContextPool,
 ) -> Result<ReportedContext, StartedContextReadError> {
     let health = read_json::<HealthContext>(&endpoint, "/health").await?;
-    let status = read_json::<Status>(&endpoint, "/v1/status").await?;
-    let total = status.context.elastic_kv_ceiling.ok_or_else(|| {
-        StartedContextReadError::Required(anyhow::anyhow!(
-            "Basalt /v1/status reports no elastic context pool yet"
-        ))
-    })?;
+    let total = match pool {
+        ContextPool::Elastic => {
+            let status = read_json::<Status>(&endpoint, "/v1/status").await?;
+            let total = status.context.elastic_kv_ceiling.ok_or_else(|| {
+                StartedContextReadError::Required(anyhow::anyhow!(
+                    "Basalt /v1/status reports no elastic context pool yet"
+                ))
+            })?;
+            Some(total)
+        }
+        ContextPool::Bounded(asked) => {
+            check_expert_cache(&endpoint, model_id, asked).await;
+            None
+        }
+    };
     Ok(ReportedContext {
-        total_context_tokens: Some(total),
+        total_context_tokens: total,
         context_tokens_per_request: Some(health.max_context),
     })
+}
+
+/// Logs an expert cache that differs from the one asked for: more slots than asked, or slots of
+/// another size, mean the configuration's slot size is wrong for its pack. Fewer slots only mean
+/// the budget holds more than the pack's experts. Advice only: an unreadable answer is skipped.
+async fn check_expert_cache(endpoint: &LoopbackEndpoint, model_id: &str, asked: ExpertCache) {
+    let started = match read_json::<Metrics>(endpoint, "/metrics").await {
+        Ok(metrics) => metrics.engine,
+        Err(error) => {
+            debug!(
+                model_id,
+                error = %format!("{error:#}"),
+                "Basalt expert cache could not be read; it is not checked"
+            );
+            return;
+        }
+    };
+    if differs(asked, &started) {
+        warn!(
+            event_kind = "basalt_expert_cache_mismatch",
+            model_id,
+            asked_slots = asked.slots,
+            slot_bytes = asked.slot_bytes,
+            started_slots = started.expert_slots,
+            started_mib = started.expert_cache_mib,
+            "Basalt started an expert cache other than the one asked for; the configuration's \
+             expert slot size may be wrong for its pack, so its memory estimate may be too"
+        );
+    }
+}
+
+/// Whether a started expert cache differs from the one asked for in a way only a wrong slot size
+/// explains: more slots than asked, or MiB other than its slots of the asked size take.
+fn differs(asked: ExpertCache, started: &EngineFacts) -> bool {
+    let held = ExpertCache {
+        slots: started.expert_slots,
+        ..asked
+    };
+    started.expert_slots > asked.slots || started.expert_cache_mib != held.mib()
+}
+
+/// The part of Basalt's `/metrics` answer that holds the engine's own facts.
+#[derive(Deserialize)]
+struct Metrics {
+    engine: EngineFacts,
+}
+
+/// The expert cache the engine reported when it started: its slots and the whole MiB they take.
+#[derive(Deserialize)]
+struct EngineFacts {
+    expert_slots: u64,
+    expert_cache_mib: u64,
 }
 
 /// The fields of Basalt's `/health` answer that readiness reads.
@@ -191,6 +270,9 @@ mod tests {
     const STARTING: &str =
         r#"{"status": "starting", "service": "basalt", "api_key": false, "startup": []}"#;
 
+    /// A loaded server's `/metrics` answer, trimmed to the engine facts around its expert cache.
+    const METRICS: &str = r#"{"engine": {"model": "qwen4-35b-a3b", "max_context": 262144, "kv": "int8", "expert_slots": 10240, "expert_cache_mib": 17282, "expert_slots_primary": 10240, "expert_cache_primary_mib": 17282, "vram_elastic": 1}, "live": {"state": "idle"}}"#;
+
     /// A loaded server's `/v1/status` answer, trimmed to the fields around its context figures.
     const STATUS: &str = r#"{"service": "basalt", "model": "qwen4-35b-a3b", "loaded": true, "loading": false, "load": null, "asleep": false, "cache_max_tokens": 262144, "context": {"native": 262144, "max_positions": 262144, "elastic_kv_ceiling": 540672}, "concurrency": {"serving": 4, "requested": 4, "running": 0, "queued": 0, "preempted": 0, "preemptions": 0}, "models": [], "swap": null}"#;
 
@@ -261,9 +343,13 @@ mod tests {
         let port = serve(&[("/health", 200, LOADED), ("/v1/status", 200, STATUS)]).await;
 
         assert_eq!(
-            started_context(loopback_endpoint(port))
-                .await
-                .expect("started context"),
+            started_context(
+                loopback_endpoint(port),
+                "qwen4-35b-a3b",
+                ContextPool::Elastic
+            )
+            .await
+            .expect("started context"),
             ReportedContext {
                 total_context_tokens: Some(540_672),
                 context_tokens_per_request: Some(262_144),
@@ -285,9 +371,13 @@ mod tests {
             ),
         ])
         .await;
-        let error = started_context(loopback_endpoint(port))
-            .await
-            .expect_err("no elastic pool total");
+        let error = started_context(
+            loopback_endpoint(port),
+            "qwen4-35b-a3b",
+            ContextPool::Elastic,
+        )
+        .await
+        .expect_err("no elastic pool total");
         assert!(matches!(error, StartedContextReadError::Required(_)));
         assert_eq!(
             diagnostic_chain(&error),
@@ -296,9 +386,13 @@ mod tests {
         );
 
         let port = serve(&[("/health", 200, LOADED), ("/v1/status", 503, "{}")]).await;
-        let error = started_context(loopback_endpoint(port))
-            .await
-            .expect_err("a failing status read");
+        let error = started_context(
+            loopback_endpoint(port),
+            "qwen4-35b-a3b",
+            ContextPool::Elastic,
+        )
+        .await
+        .expect_err("a failing status read");
         assert_eq!(
             diagnostic_chain(&error),
             "engine started context is unavailable and the engine needs it to serve: Basalt \
@@ -306,9 +400,13 @@ mod tests {
         );
 
         let port = serve(&[("/health", 200, LOADED), ("/v1/status", 200, "{}")]).await;
-        let error = started_context(loopback_endpoint(port))
-            .await
-            .expect_err("a status answer without context");
+        let error = started_context(
+            loopback_endpoint(port),
+            "qwen4-35b-a3b",
+            ContextPool::Elastic,
+        )
+        .await
+        .expect_err("a status answer without context");
         assert_eq!(
             diagnostic_chain(&error),
             "engine started context is unavailable and the engine needs it to serve: Basalt \
@@ -316,14 +414,70 @@ mod tests {
         );
 
         let reserved = dotcore_domain::test_support::ports::reserve_port();
-        let error = started_context(loopback_endpoint(reserved.port()))
-            .await
-            .expect_err("a refused health read");
+        let error = started_context(
+            loopback_endpoint(reserved.port()),
+            "qwen4-35b-a3b",
+            ContextPool::Elastic,
+        )
+        .await
+        .expect_err("a refused health read");
         assert_eq!(
             diagnostic_chain(&error),
             "engine started context is unavailable and the engine needs it to serve: Basalt \
              /health did not answer"
         );
+    }
+
+    #[tokio::test]
+    async fn a_bounded_pool_reports_only_the_context_per_request_and_reads_the_expert_cache() {
+        let asked = ExpertCache {
+            slots: 10_240,
+            slot_bytes: 1_769_728,
+        };
+        for (metrics_status, metrics) in [(200, METRICS), (503, "{}"), (200, "{}")] {
+            let port = serve(&[
+                ("/health", 200, LOADED),
+                ("/metrics", metrics_status, metrics),
+            ])
+            .await;
+
+            assert_eq!(
+                started_context(
+                    loopback_endpoint(port),
+                    "qwen4-35b-a3b",
+                    ContextPool::Bounded(asked)
+                )
+                .await
+                .expect("started context"),
+                ReportedContext {
+                    total_context_tokens: None,
+                    context_tokens_per_request: Some(262_144),
+                },
+                "{metrics_status} {metrics}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_wrong_slot_size_makes_the_expert_cache_differ() {
+        let asked = ExpertCache {
+            slots: 10_240,
+            slot_bytes: 1_769_728,
+        };
+        let started = |expert_slots, expert_cache_mib| EngineFacts {
+            expert_slots,
+            expert_cache_mib,
+        };
+
+        // 10,240 slots of 1,769,728 bytes take 17,282.5 MiB.
+        assert_eq!(asked.mib(), 17_282);
+        assert!(!differs(asked, &started(10_240, 17_282)));
+        // A budget above the pack's experts holds fewer slots.
+        assert!(!differs(asked, &started(4_096, 6_913)));
+        // Slots of 1,769,488 bytes: as many slots in less memory.
+        assert!(differs(asked, &started(10_240, 17_280)));
+        // Smaller slots fit more of them in the budget.
+        assert!(differs(asked, &started(10_241, 17_284)));
     }
 
     /// Serves one response per connection, in order, each to a GET of its path.
