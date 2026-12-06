@@ -244,7 +244,7 @@ let
       current = record != null && record.recipeHash == recipeHash;
       stored =
         if current then
-          pkgs.requireFile {
+          (pkgs.requireFile {
             name = storeName;
             inherit (record) hash;
             hashMode = "recursive";
@@ -252,7 +252,12 @@ let
               The stored ${name} image for ${platform} is not in the Nix store or any substituter.
               Run the store build mode on a ${platform} Docker host: docker-image-${name} store-build
             '';
-          }
+          }).overrideAttrs
+            (old: {
+              # requireFile marks its output unfree by default, but this is the project's own image
+              # build: it declares no license, like the loader package and registry images.
+              meta = removeAttrs old.meta [ "license" ];
+            })
         else
           null;
     in
