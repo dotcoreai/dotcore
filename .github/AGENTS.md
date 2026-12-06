@@ -25,5 +25,9 @@
 - The `lockfile` job in `CI` does what `just ci::lock-verify` does. A stale lockfile otherwise makes a
   workflow fail to start, with no check on the PR. Its extension version is a manual bump point: raise it
   when you relock.
+- All workflows share one 10 GB Actions cache, with the Nix build cache (hestia) in it. Only `main`
+  saves cargo caches; keep it that way for any new cache, or PR entries evict the Nix cache. The
+  `Cache GC` workflow deletes superseded cargo caches and runs hestia's GC, which also repairs Nix
+  paths GitHub evicted. Keep its hestia version equal to the `ci-task` action's.
 - Don't add label events to `CI`: each label starts a run, and a skipped run hides the real result
   on the PR. The `ci:macos` label belongs to `CI macOS`.
