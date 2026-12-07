@@ -6,8 +6,8 @@ import { cn } from "@/lib/utils";
 
 interface DetailProps {
   label: string;
-  /** Messages about the value, as tags before it, so they never move the layout. */
-  messages?: readonly FieldMessage[];
+  /** A message about the value, as an icon before it, so it never moves the layout. */
+  message?: FieldMessage;
   title?: string;
   value: ReactNode;
 }
@@ -35,17 +35,19 @@ function DetailList({ children, className }: DetailListProps) {
   );
 }
 
-/** One label/value row within a `DetailList`. `messages` tag the value; `title` sets a tooltip on the value, e.g. a full timestamp behind a relative-time value. */
-function Detail({ label, messages, title, value }: DetailProps) {
+/** One label/value row within a `DetailList`. `message` marks the value with an icon; `title` sets a tooltip on the value, e.g. a full timestamp behind a relative-time value. */
+function Detail({ label, message, title, value }: DetailProps) {
   return (
     <>
       <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd className="break-words text-right text-[12.5px] font-medium" title={title}>
-        {messages?.length ? (
+      {/* A title on the whole cell would open beside the message's own popover. */}
+      <dd
+        className="break-words text-right text-[12.5px] font-medium"
+        title={message ? undefined : title}
+      >
+        {message ? (
           <span className="flex items-center justify-end gap-2">
-            {messages.map((message) => (
-              <FieldMessageTag key={message.tag} message={message} />
-            ))}
+            <FieldMessageTag iconOnly message={message} />
             <span title={title}>{value}</span>
           </span>
         ) : (
