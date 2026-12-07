@@ -8,23 +8,18 @@ workflows:
         - 'cachix/install-nix-action@v31.11.3'
         - 'mic92/hestia@v3.1.0'
     '.github/workflows/ci-macos.yml':
-        - 'actions/cache@v6.1.0'
         - 'actions/checkout@v7.0.1'
         - 'cachix/install-nix-action@v31.11.3'
         - 'mic92/hestia@v3.1.0'
+        - 'swatinem/rust-cache@v2.9.3'
     '.github/workflows/ci.yml':
-        - 'actions/cache@v6.1.0'
         - 'actions/checkout@v7.0.1'
         - 'cachix/install-nix-action@v31.11.3'
         - 'mic92/hestia@v3.1.0'
+        - 'swatinem/rust-cache@v2.9.3'
     '.github/workflows/pr-commits.yml':
         - 'actions/checkout@v7.0.1'
 dependencies:
-    'actions/cache@v6.1.0':
-        ref: 'v6.1.0'
-        commit: 'sha1-55cc8345863c7cc4c66a329aec7e433d2d1c52a9'
-        owner_id: 44036562
-        repo_id: 215566462
     'actions/checkout@v7.0.1':
         ref: 'v7.0.1'
         commit: 'sha1-3d3c42e5aac5ba805825da76410c181273ba90b1'
@@ -40,3 +35,8 @@ dependencies:
         commit: 'sha1-dfed9ced335d28978ba74e513939a10db1f71025'
         owner_id: 96200
         repo_id: 1255744972
+    'swatinem/rust-cache@v2.9.3':
+        ref: 'v2.9.3'
+        commit: 'sha1-d1527c8f67ef9af357290475d4af4b0fab8f12e0'
+        owner_id: 580492
+        repo_id: 298565987
