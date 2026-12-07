@@ -528,6 +528,27 @@ async fn image_requests_select_only_image_capable_route_members() {
 }
 
 #[tokio::test]
+async fn image_requests_on_a_text_only_route_are_invalid_on_every_surface() {
+    let image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAAD0lEQVR4AQEEAPv/AAAAAAAEAAFlScNgAAAAAElFTkSuQmCC";
+    let router = fixture_router().await;
+    let chat = serde_json::json!({"model":"fixture-route","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":image}}]}]});
+    let responses = serde_json::json!({"model":"fixture-route","store":false,"input":[{"type":"message","role":"user","content":[{"type":"input_image","image_url":image}]}]});
+    let expected = serde_json::json!({"error":{"message":"The requested model route does not accept image input.","type":"invalid_request_error","param":"model","code":"image_input_not_supported"}});
+
+    for (path, body) in [("/v1/chat/completions", chat), ("/v1/responses", responses)] {
+        let response = router
+            .request("POST", path, &serde_json::to_vec(&body).expect("request"))
+            .await
+            .expect("image request");
+
+        assert_eq!(response.status, 400, "{path}");
+        assert_eq!(json_body(&response), expected, "{path}");
+    }
+
+    router.stop().await;
+}
+
+#[tokio::test]
 async fn synchronous_chat_has_the_public_openai_shape() {
     let router = fixture_router().await;
     let response = router
@@ -1014,15 +1035,6 @@ async fn image_content_routes_only_to_a_ready_image_capable_snapshot() {
         .expect("invalid Responses image response");
     assert_eq!(response.status, 400);
     assert_image_error_names(&response, "URL has no data URL metadata separator");
-    router.stop().await;
-
-    let router = fixture_router().await;
-    let response = router.request("POST", "/v1/chat/completions", &serde_json::to_vec(&serde_json::json!({"model":"fixture-route","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":image,"detail":"auto"}}]}]})).expect("image request")).await.expect("image rejection");
-    assert_eq!(response.status, 503);
-    assert_eq!(
-        json_body(&response),
-        serde_json::json!({"error":{"message":"The requested model route has no ready serving target.","type":"server_error","param":null,"code":"model_not_ready"}})
-    );
     router.stop().await;
 }
 

@@ -334,6 +334,18 @@ pub(crate) fn request_kind_not_served() -> OpenAiResponse {
     )
 }
 
+/// Answers an image request to a route whose members all decline image input, a request that
+/// can never succeed there however long it waits.
+pub(crate) fn image_input_not_served() -> OpenAiResponse {
+    error_response(
+        400,
+        "invalid_request_error",
+        "The requested model route does not accept image input.",
+        Some("model"),
+        Some("image_input_not_supported"),
+    )
+}
+
 /// Answers a request for an existing route with no ready serving target.
 pub(crate) fn no_ready_target() -> OpenAiResponse {
     error_response(

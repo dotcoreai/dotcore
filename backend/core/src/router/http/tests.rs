@@ -788,6 +788,18 @@ fn image_rejections_name_the_cause_and_carry_the_image_code() {
     );
 }
 
+#[test]
+fn an_image_request_on_a_route_without_image_input_is_a_client_error_naming_it() {
+    let response = selection_response(TargetSelectionError::ImageInputNotServed);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("error JSON");
+
+    assert_eq!(response.status, 400);
+    assert_eq!(
+        body,
+        serde_json::json!({"error":{"message":"The requested model route does not accept image input.","type":"invalid_request_error","param":"model","code":"image_input_not_supported"}})
+    );
+}
+
 async fn connected_pair() -> (tokio::net::tcp::OwnedWriteHalf, tokio::net::TcpStream) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
