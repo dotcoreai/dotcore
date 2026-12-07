@@ -629,7 +629,6 @@ configurations:
             - parameterId: "token-count"
               unsignedInteger: "3"
   # Basalt's amd64 build holds sm_120 kernels only, so it runs the RTX 5090 and RTX PRO 6000 class.
-  # Unsized: no sizing marks.
   - configurationId: "basalt-nvidia-cuda"
     engineLineId: "basalt"
     artifactBindings:
@@ -693,10 +692,10 @@ configurations:
             + if(${options.vision.enabled}, 1, 0) * ${visionHostBytes}
     hardwareSupport:
       - hardwareClassId: "nvidia-gb202"
-        # The default estimate: 4 parallel requests of 32,768 tokens, int8 KV. The system minimum
-        # adds the engine's own host memory: about 13 GiB in use at the defaults.
+        # The default estimate: 4 parallel requests of 32,768 tokens, int8 KV, 3 MTP draft tokens.
+        # The system minimum adds the engine's own host memory: about 13 GiB in use at the defaults.
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "23160000000"
+          minimumMemoryBytesPerDevice: "23990000000"
           minimumSystemMemoryBytes: "16000000000"
         # expertBytes: 10,240 expert slots of 1,769,728 bytes; the default budget holds them all.
         # The host budget holds the prompt path's borrowed slots at the defaults (6.72 GiB logged).
@@ -771,8 +770,9 @@ configurations:
         defaultValues:
           optionId: "mtp"
           values:
+            # 3 like the vLLM configuration; measured on both Basalt classes.
             - parameterId: "token-count"
-              unsignedInteger: "0"
+              unsignedInteger: "3"
       - optionId: "dflash"
         parameters:
           - parameterId: "enabled"
@@ -794,7 +794,7 @@ configurations:
           values:
             - parameterId: "precision"
               string: "int8"
-  # Basalt's arm64 build holds sm_121 kernels only, so it runs the GB10 class. Unsized.
+  # Basalt's arm64 build holds sm_121 kernels only, so it runs the GB10 class.
   - configurationId: "basalt-nvidia-gb10"
     # The GPU's expert cache already sits in host memory, so no host expert budget is offered;
     # Basalt sizes its own RAM copy of experts, which the sizing counts.
@@ -867,9 +867,9 @@ configurations:
     hardwareSupport:
       - hardwareClassId: "nvidia-gb10"
         # The default estimate, accelerator and host memory together: 4 parallel requests of
-        # 32,768 tokens, int8 KV.
+        # 32,768 tokens, int8 KV, 3 MTP draft tokens.
         hardwareRequirements:
-          minimumSystemMemoryBytes: "37020000000"
+          minimumSystemMemoryBytes: "37840000000"
         # expertBytes: 10,240 expert slots of 1,769,728 bytes; the default budget holds them all.
         bindingSizing:
           - bindingId: "basalt-nvfp4"
@@ -937,8 +937,9 @@ configurations:
         defaultValues:
           optionId: "mtp"
           values:
+            # 3 like the vLLM configuration; measured on both Basalt classes.
             - parameterId: "token-count"
-              unsignedInteger: "0"
+              unsignedInteger: "3"
       - optionId: "dflash"
         parameters:
           - parameterId: "enabled"
