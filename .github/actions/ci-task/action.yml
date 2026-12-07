@@ -36,19 +36,19 @@ runs:
         upstream-cache-filter: true
         read-only: ${{ inputs.nix-upload != 'true' }}
 
-    # Clippy and test builds differ, so each keeps its own entry. Only main saves one (last step): a
-    # PR's entry is only readable by that PR and would crowd the Nix build cache out of the quota.
+    # Clippy and test builds differ, so each keeps its own entry. Only dependencies are cached: a fresh
+    # checkout gives our crates new modification times, so cargo rebuilds them on every run anyway.
+    # Only main saves an entry: a PR's entry is only readable by that PR and would crowd the Nix build
+    # cache out of the quota. The `Cache GC` workflow deletes superseded entries.
     - if: inputs.cargo != ''
-      id: cargo-cache
-      uses: actions/cache/restore@v6.1.0
+      uses: Swatinem/rust-cache@v2.9.3
       with:
-        path: |
-          ~/.cargo/registry/index
-          ~/.cargo/registry/cache
-          ~/.cargo/git/db
-          backend/target
-        key: cargo-${{ inputs.cargo }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('backend/Cargo.lock', 'flake.lock') }}
-        restore-keys: cargo-${{ inputs.cargo }}-${{ runner.os }}-${{ runner.arch }}-
+        workspaces: backend -> target
+        # rustc and cargo, which it runs for the key and to tell dependencies apart, are in the dev shell.
+        cmd-format: nix develop -c {0}
+        prefix-key: cargo
+        shared-key: ${{ inputs.cargo }}
+        save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
     - if: inputs.npm == 'true'
       name: Install frontend dependencies
@@ -70,14 +70,3 @@ runs:
         CARGO_INCREMENTAL: "0"
         CARGO_PROFILE_DEV_DEBUG: "0"
       run: nix develop -c just "$RECIPE" ${PART:+"$PART"}
-
-    # The superseded entry is deleted by the `Cache GC` workflow.
-    - if: inputs.cargo != '' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v6.1.0
-      with:
-        path: |
-          ~/.cargo/registry/index
-          ~/.cargo/registry/cache
-          ~/.cargo/git/db
-          backend/target
-        key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
