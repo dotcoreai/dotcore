@@ -71,4 +71,7 @@ message ListHardwareClassesRequest {}
 message ListHardwareClassesResponse {
   // Shared hardware classes currently available in the catalog.
   repeated HardwareClass hardware_classes = 1;
+
+  // Narrowest master catalog class wider than each class that has one, keyed by class id.
+  map<string, string> parent_hardware_class_ids = 2;
 }
