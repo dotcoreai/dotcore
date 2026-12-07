@@ -24,10 +24,7 @@ import {
   type RouteMention,
   RouteMentions,
 } from "@/features/deployments/panel-mention";
-import {
-  startedBelowResolvedMessage,
-  startedOvercommitMessage,
-} from "@/features/models/runtime/context-answers";
+import { startedBelowResolvedMessage } from "@/features/models/runtime/context-answers";
 import { deploymentSpeculativeLabel } from "@/features/models/runtime/deployment-speculative";
 import {
   CONTEXT_PER_REQUEST_PARAMETER_ID,
@@ -115,12 +112,10 @@ export function DeploymentOverview({
   const startedTotal = started?.totalContextTokens;
   const startedPerRequest = started?.contextTokensPerRequest;
   const advisory = deployment.startedContextAdvisory;
-  const totalMessages = [
-    started?.overcommit ? startedOvercommitMessage(started.overcommit.consequence) : undefined,
+  const totalMessage =
     advisory && startedTotal !== undefined
       ? startedBelowResolvedMessage(startedTotal, advisory.resolvedTotalContextTokens)
-      : undefined,
-  ].filter((message) => message !== undefined);
+      : undefined;
   const memoryMode = memoryModeLabel(model?.memoryMode);
   const sizing = model?.sizing;
   const speculative = model ? deploymentSpeculativeLabel(model, catalogModel) : undefined;
@@ -228,7 +223,7 @@ export function DeploymentOverview({
             {(startedTotal ?? totalContext) === undefined ? null : (
               <ContextDetail
                 label="Total context"
-                messages={totalMessages}
+                message={totalMessage}
                 tokens={startedTotal ?? totalContext!}
               />
             )}
@@ -391,17 +386,17 @@ function DeploymentModelMention({
 /** A context detail showing the compact token count, with the exact count on hover. */
 function ContextDetail({
   label,
-  messages,
+  message,
   tokens,
 }: {
   label: string;
-  messages?: readonly FieldMessage[];
+  message?: FieldMessage;
   tokens: bigint;
 }) {
   return (
     <Detail
       label={label}
-      messages={messages}
+      message={message}
       title={`${tokens.toLocaleString("en-US")} tokens`}
       value={formatCompactCount(Number(tokens))}
     />

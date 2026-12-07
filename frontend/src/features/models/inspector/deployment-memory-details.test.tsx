@@ -62,29 +62,28 @@ describe("deployment memory details", () => {
     );
   });
 
-  it("tags an overcommitted total context with the engine's consequence", () => {
+  it.each([
+    ContextOvercommitConsequence.ACTIVE_REQUESTS_FAIL,
+    ContextOvercommitConsequence.REQUESTS_RECOMPUTED,
+  ])("shows an overcommitted total context without a message (consequence %s)", (consequence) => {
     renderInspector(
       deployment({
         memoryMode: { mode: { case: "fullGpu", value: {} } },
         startedContext: {
           totalContextTokens: 65536n,
           contextTokensPerRequest: 65536n,
-          overcommit: { consequence: ContextOvercommitConsequence.ACTIVE_REQUESTS_FAIL },
+          overcommit: { consequence },
         },
         unsetContext: true,
       }),
     );
 
-    const total = within(configuration()).getByText("Total context").nextElementSibling!;
-    expect(total).toHaveTextContent("Requests may fail64k");
-    expect(
-      within(total as HTMLElement).getByRole("button", {
-        name: "Requests may fail: It started with less total context than all its parallel requests need at their full context per request. If the requests fill it, every active request fails.",
-      }),
-    ).toBeVisible();
+    const total = totalContextValue();
+    expect(total).toHaveTextContent(/^64k$/);
+    expect(within(total).queryByRole("button")).toBeNull();
   });
 
-  it("notes a start below the resolved total context", () => {
+  it("warns of a start below the resolved total context with an icon alone", () => {
     renderInspector(
       deployment({
         memoryMode: { mode: { case: "byContext", value: {} } },
@@ -93,13 +92,16 @@ describe("deployment memory details", () => {
       }),
     );
 
-    const total = within(configuration()).getByText("Total context").nextElementSibling!;
-    expect(total).toHaveTextContent("Below resolved4k");
+    const total = totalContextValue();
+    expect(total).toHaveTextContent(/^4k$/);
     expect(
-      within(total as HTMLElement).getByRole("button", {
+      within(total).getByRole("button", {
         name: "Below resolved: The engine started with 4k total context, below the 8k resolved.",
       }),
-    ).toBeVisible();
+    ).toHaveClass("text-warning-foreground");
+    // The token count's tooltip stays on the value, so the icon opens its sentence alone.
+    expect(total).not.toHaveAttribute("title");
+    expect(within(total).getByText("4k")).toHaveAttribute("title", "4,096 tokens");
   });
 });
 
@@ -151,6 +153,10 @@ function renderInspector(value: ModelDeployment) {
 
 function configuration() {
   return screen.getByRole("region", { name: "Configuration" });
+}
+
+function totalContextValue() {
+  return within(configuration()).getByText("Total context").nextElementSibling as HTMLElement;
 }
 
 function configurationRows() {
