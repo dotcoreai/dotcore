@@ -51,11 +51,6 @@ export interface DataTableToolbarProps<
    */
   onReset?: () => void;
   onViewChange: (view: DataTableView<C, F>) => void;
-  /**
-   * Whether a facet rail beside the table holds the filters from desktop width, so the chips and the
-   * Filter menu show only below it.
-   */
-  rail?: boolean;
   ui: DataTableUiDefinition<Row, Unit, C, F, T>;
   view: DataTableView<C, F>;
 }
@@ -95,11 +90,12 @@ export function DataTableToolbar<
   facets,
   onReset,
   onViewChange,
-  rail = false,
   ui,
   view,
 }: DataTableToolbarProps<Row, Unit, C, F, T>) {
   const { codec, definition } = ui;
+  // A facet counts what its definition says: the rows, or the children they open on.
+  const facetNoun = (definition.facetCounts === "children" && ui.child?.noun) || ui.noun;
   // The chip whose value menu is open, so a predicate added from the Filter menu opens its values.
   const [openField, setOpenField] = useState<F>();
   const hiddenFields = definition.fields.filter(
@@ -145,57 +141,54 @@ export function DataTableToolbar<
           value={view.search}
         />
       </div>
-      {/* Without a box of its own, the chips wrap with the toolbar's other controls. */}
-      <div className={cn("contents", rail && "lg:hidden")}>
-        {view.predicates.map((predicate) => {
-          // A predicate on a field the table doesn't offer, such as one whose data isn't loaded yet,
-          // stays in the view without a chip.
-          const field = definition.fields.find(({ id }) => id === predicate.field);
-          return field ? (
-            <PredicateChip
-              facets={facets[predicate.field]}
-              field={ui.fields[predicate.field]}
-              key={predicate.field}
-              label={field.label}
-              noun={ui.noun}
-              onOpenChange={(open) => setOpenField(open ? predicate.field : undefined)}
-              onRemove={() => removePredicate(predicate.field)}
-              onValuesChange={(values) => setValues(predicate.field, values)}
-              open={openField === predicate.field}
-              setting={chipSettings?.[predicate.field]}
-              values={predicate.values}
-            />
-          ) : null;
-        })}
-        {hiddenFields.length ? (
-          <DropdownMenu>
-            <DropdownMenuTrigger render={<Button size="sm" type="button" variant="ghost" />}>
-              <ListFilterIcon aria-hidden="true" />
-              Filter
-            </DropdownMenuTrigger>
-            <DropdownMenuContent className="w-auto min-w-44" data-panel-navigation="">
-              <DropdownMenuGroup>
-                <DropdownMenuLabel>Add filter</DropdownMenuLabel>
-                {hiddenFields.map(({ id: field, label }) => {
-                  const Icon = ui.fields[field].icon;
-                  return (
-                    <DropdownMenuItem
-                      key={field}
-                      onClick={() => {
-                        setPredicates([...view.predicates, { field, values: [] }]);
-                        setOpenField(field);
-                      }}
-                    >
-                      <Icon aria-hidden="true" />
-                      {label}
-                    </DropdownMenuItem>
-                  );
-                })}
-              </DropdownMenuGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        ) : null}
-      </div>
+      {view.predicates.map((predicate) => {
+        // A predicate on a field the table doesn't offer, such as one whose data isn't loaded yet,
+        // stays in the view without a chip.
+        const field = definition.fields.find(({ id }) => id === predicate.field);
+        return field ? (
+          <PredicateChip
+            facets={facets[predicate.field]}
+            field={ui.fields[predicate.field]}
+            key={predicate.field}
+            label={field.label}
+            noun={facetNoun}
+            onOpenChange={(open) => setOpenField(open ? predicate.field : undefined)}
+            onRemove={() => removePredicate(predicate.field)}
+            onValuesChange={(values) => setValues(predicate.field, values)}
+            open={openField === predicate.field}
+            setting={chipSettings?.[predicate.field]}
+            values={predicate.values}
+          />
+        ) : null;
+      })}
+      {hiddenFields.length ? (
+        <DropdownMenu>
+          <DropdownMenuTrigger render={<Button size="sm" type="button" variant="ghost" />}>
+            <ListFilterIcon aria-hidden="true" />
+            Filter
+          </DropdownMenuTrigger>
+          <DropdownMenuContent className="w-auto min-w-44" data-panel-navigation="">
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>Add filter</DropdownMenuLabel>
+              {hiddenFields.map(({ id: field, label }) => {
+                const Icon = ui.fields[field].icon;
+                return (
+                  <DropdownMenuItem
+                    key={field}
+                    onClick={() => {
+                      setPredicates([...view.predicates, { field, values: [] }]);
+                      setOpenField(field);
+                    }}
+                  >
+                    <Icon aria-hidden="true" />
+                    {label}
+                  </DropdownMenuItem>
+                );
+              })}
+            </DropdownMenuGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : null}
       {codec.isDefault(view) && !settingResets.length ? null : (
         <Button onClick={reset} size="sm" type="button" variant="ghost">
           Reset

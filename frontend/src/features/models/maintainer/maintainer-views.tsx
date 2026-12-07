@@ -10,13 +10,13 @@ import {
   type DataTableProps,
   type DataTableUiDefinition,
 } from "@/components/data-table/data-table";
-import { DataTableFacetRail } from "@/components/data-table/data-table-facet-rail";
 import {
   buildDataTable,
   type DataTableDefinition,
   type DataTableField,
   type DataTableResult,
   type DataTableRow,
+  type FacetValue,
 } from "@/components/data-table/data-table-model";
 import { DataTableToolbar } from "@/components/data-table/data-table-toolbar";
 import type { DataTableViewCodec } from "@/components/data-table/data-table-view";
@@ -29,6 +29,7 @@ import { formatCount } from "@/lib/format";
 import type {
   CatalogSupport,
   EngineReleaseSupport,
+  HardwareClassValue,
   ModelSupport,
   RecommendationEntrySupport,
   RecommendationListSupport,
@@ -36,6 +37,7 @@ import type {
   SupportRow,
 } from "./catalog-support";
 import {
+  ClassMenuValue,
   ConfigurationCell,
   ContextCell,
   EngineLineCell,
@@ -163,13 +165,13 @@ type ViewUi<Row, Unit, C extends string, F extends string> = Pick<
   defaultExpanded?: DataTableProps<Row, Unit, C, F, Result<Row, Unit, F>>["defaultExpanded"];
   /** The filter fields over the support answer. */
   fields: (support: CatalogSupport) => DataTableField<Unit, F>[];
-  fieldUi: Record<F, DataTableFieldUi>;
+  /** How each filter field looks, over the support answer. */
+  fieldUi: (support: CatalogSupport) => Record<F, DataTableFieldUi>;
 };
 
 /**
- * One maintainer view: the facet rail beside the table from desktop width, chips in the toolbar
- * below it, and the table counting its rows and, with children, the rows they open on, which the
- * toolbar then opens or closes all at once.
+ * One maintainer view: the filter toolbar over the table counting its rows and, with children, the
+ * rows they open on, which the toolbar then opens or closes all at once.
  */
 function MaintainerTable<Row, Unit, C extends string, F extends string>({
   codec,
@@ -195,7 +197,7 @@ function MaintainerTable<Row, Unit, C extends string, F extends string>({
       codec,
       columns: ui.columns,
       definition: { ...definition, fields: ui.fields(support) },
-      fields: ui.fieldUi,
+      fields: ui.fieldUi(support),
       group: ui.group,
       label,
       noun,
@@ -224,34 +226,23 @@ function MaintainerTable<Row, Unit, C extends string, F extends string>({
     )}`;
 
   return (
-    <div className="grid min-w-0 gap-4 lg:grid-cols-[12.5rem_minmax(0,1fr)] lg:items-start">
-      <DataTableFacetRail
-        className="hidden lg:sticky lg:top-4 lg:block"
+    <section aria-label={label} className="flex min-w-0 flex-col gap-2">
+      <DataTableToolbar
+        expansion={children ? expansion : undefined}
         facets={table.facets}
-        noun={countNoun}
         onViewChange={view.set}
         ui={tableUi}
         view={view.state}
       />
-      <section aria-label={label} className="flex min-w-0 flex-col gap-2">
-        <DataTableToolbar
-          expansion={children ? expansion : undefined}
-          facets={table.facets}
-          onViewChange={view.set}
-          rail
-          ui={tableUi}
-          view={view.state}
-        />
-        <DataTable
-          expansion={expansion}
-          footnote={footnote}
-          onViewChange={view.set}
-          table={table}
-          ui={tableUi}
-          view={view.state}
-        />
-      </section>
-    </div>
+      <DataTable
+        expansion={expansion}
+        footnote={footnote}
+        onViewChange={view.set}
+        table={table}
+        ui={tableUi}
+        view={view.state}
+      />
+    </section>
   );
 }
 
@@ -286,13 +277,24 @@ const childColumns = {
   sizing: { cell: empty, childCell: (row: SupportRow) => <SizingCell row={row} /> },
 } satisfies Record<RowColumn, unknown>;
 
-const fieldUi: Record<MaintainerField, DataTableFieldUi> = {
-  engine: { icon: CpuIcon },
-  hardwareClass: { icon: ServerIcon },
-  recheck: { icon: RefreshCwIcon },
-  recommended: { icon: StarIcon },
-  sizing: sizingFieldUi,
-};
+function fieldUi(support: CatalogSupport): Record<MaintainerField, DataTableFieldUi> {
+  return {
+    engine: { icon: CpuIcon },
+    hardwareClass: { icon: ServerIcon, renderValue: classMenuValue(support.hardwareClasses) },
+    recheck: { icon: RefreshCwIcon },
+    recommended: { icon: StarIcon },
+    sizing: sizingFieldUi,
+  };
+}
+
+// The class filter's values, each drawn at its place in the class hierarchy.
+function classMenuValue(classes: readonly HardwareClassValue[]) {
+  const paths = new Map(classes.map(({ path, value }) => [value, path]));
+  // A render function of the menu, not a component of its own.
+  return function renderClassValue({ label, value }: FacetValue) {
+    return <ClassMenuValue label={label} path={paths.get(value) ?? [label]} />;
+  };
+}
 
 const sizingWorkUi: ViewUi<SupportRow, SupportRow, SizingWorkColumn, MaintainerField> = {
   fields: supportFields,
@@ -335,11 +337,11 @@ function enginesUi(
     countsRows: true,
     defaultExpanded: ({ row }) => row.engineReleaseId === first,
     fields: enginesFields,
-    fieldUi: {
+    fieldUi: () => ({
       engine: { icon: CpuIcon },
       left: { icon: ListTodoIcon },
       role: { icon: TagIcon },
-    },
+    }),
     group: {
       cell: (lineId) => {
         const release = newest.get(lineId);

@@ -63,7 +63,7 @@ describe("Maintainer page", () => {
       [
         "3",
         "Fit",
-        "Alpha 7Bllama-pin on NVIDIA · dedicated memory",
+        "Alpha 7Bllama-pin on NVIDIA › Dedicated memory",
         "llama-1llama.cpppinned",
         "Roughq4Roughq8Fitted",
         "—",
@@ -97,17 +97,51 @@ describe("Maintainer page", () => {
     expect(cells(table)[0]).toEqual(["Rank", "Next step", "Model", "Engine release", "Sizing"]);
   });
 
-  it("filters models from the rail, matching rows declared on a wider class", async () => {
+  it("lists the classes under their wider class, counting the configurations each shows", async () => {
+    const user = setupUser();
+    renderMaintainer("/models/maintainer/models");
+    await screen.findByRole("table", { name: "Models" });
+
+    await addFilter(user, "Hardware class");
+    const values = within(await screen.findByRole("menu")).getAllByRole("menuitemcheckbox");
+
+    // Depth first, each indented by its depth and named by what it adds to NVIDIA.
+    expect(
+      values.map((value) => {
+        const shown = value.querySelector<HTMLElement>("[aria-hidden='true'][style]")!;
+        return [shown.textContent, shown.style.paddingLeft];
+      }),
+    ).toEqual([
+      ["Apple Silicon", "0rem"],
+      ["NVIDIA", "0rem"],
+      ["Dedicated memory", "0.875rem"],
+      ["RTX 5090", "1.75rem"],
+      ["Unified memory", "0.875rem"],
+      ["GB10", "1.75rem"],
+    ]);
+    expect(
+      screen.getByRole("menuitemcheckbox", { name: /^Apple Silicon\s*1 configuration$/ }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("menuitemcheckbox", { name: /^NVIDIA GB10\s*1 configuration$/ }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("menuitemcheckbox", { name: /^NVIDIA RTX 5090\s*3 configurations$/ }),
+    ).toBeVisible();
+  });
+
+  it("filters by a class, matching rows declared on a wider class", async () => {
     const user = setupUser();
     const { router } = renderMaintainer("/models/maintainer/models");
     const table = await screen.findByRole("table", { name: "Models" });
-    const rail = screen.getByRole("complementary", { name: "Filters" });
-    const classes = within(rail).getByRole("group", { name: "Hardware class" });
 
-    await user.click(within(classes).getByRole("checkbox", { name: /NVIDIA · dedicated memory/ }));
+    await addFilter(user, "Hardware class");
+    await user.click(
+      await screen.findByRole("menuitemcheckbox", { name: /^NVIDIA · dedicated memory/ }),
+    );
+    await user.keyboard("{Escape}");
 
     expect(router.state.location.search).toBe("?f=class&class=nvidia-dedicated");
-    // The chip below desktop width shows the same filter.
     expect(
       screen.getByRole("button", { name: "Hardware class filter: NVIDIA · dedicated memory" }),
     ).toBeInTheDocument();
@@ -127,6 +161,17 @@ describe("Maintainer page", () => {
     expect(screen.getByText(/2 of 3 models · 3 of 4 configurations/)).toBeVisible();
   });
 
+  it("filters by a leaf class, keeping the rows a wider class covers", async () => {
+    renderMaintainer("/models/maintainer?f=class&class=nvidia-gb10");
+
+    const table = await screen.findByRole("table", { name: "Sizing" });
+
+    expect(
+      screen.getByRole("button", { name: "Hardware class filter: NVIDIA GB10" }),
+    ).toBeInTheDocument();
+    expect(firstColumn(table)).toEqual(["2"]);
+  });
+
   it("shows the lists in declared order, open on their entries in order", async () => {
     renderMaintainer("/models/maintainer/recommendations");
 
@@ -139,7 +184,7 @@ describe("Maintainer page", () => {
     ).toEqual(["Sizing", "Engines", "Recommendations", "Models"]);
     expect(cells(table)).toEqual([
       ["List", "#", "Profile", "Engine", "Needs", "Context per request", "Sizing"],
-      ["NVIDIA · dedicated memoryCoding2 entries", "", "", "", "", "", ""],
+      ["NVIDIA › Dedicated memoryCoding2 entries", "", "", "", "", "", ""],
       [
         "Beta 30B",
         "1",
@@ -162,7 +207,7 @@ describe("Maintainer page", () => {
 
     await user.click(within(table).getByText("Apple Silicon"));
     expect(firstColumn(table)).toEqual([
-      "NVIDIA · dedicated memoryCoding2 entries",
+      "NVIDIA › Dedicated memoryCoding2 entries",
       "Beta 30B",
       "Alpha 7B",
       "Apple SiliconChat1 entry",
@@ -176,10 +221,13 @@ describe("Maintainer page", () => {
     const user = setupUser();
     const { router } = renderMaintainer("/models/maintainer/recommendations");
     const table = await screen.findByRole("table", { name: "Recommendation lists" });
-    const rail = screen.getByRole("complementary", { name: "Filters" });
 
-    expect(within(rail).queryByRole("group", { name: "Recommended" })).toBeNull();
-    await user.click(within(rail).getByRole("checkbox", { name: /^Apple Silicon/ }));
+    await user.click(screen.getByRole("button", { name: "Filter" }));
+    expect(await screen.findByRole("menuitem", { name: "Hardware class" })).toBeVisible();
+    expect(screen.queryByRole("menuitem", { name: "Recommended" })).toBeNull();
+    await user.click(screen.getByRole("menuitem", { name: "Hardware class" }));
+    await user.click(await screen.findByRole("menuitemcheckbox", { name: /^Apple Silicon/ }));
+    await user.keyboard("{Escape}");
 
     expect(router.state.location.search).toBe("?f=class&class=apple");
     expect(firstColumn(table)).toEqual(["Apple SiliconChat1 entry", "Gamma 4B"]);
@@ -195,8 +243,8 @@ describe("Maintainer page", () => {
       ["llama.cppb3 · 0 of 3 sized"],
       ["b3Next2026-12-040 of 3 sized", "", ""],
       ["Gamma 4B", "Apple Silicon", "Not sized"],
-      ["Alpha 7B", "NVIDIA · dedicated memory", "Sized on b1 – re-checkrough"],
-      ["Beta 30B", "NVIDIA · dedicated memory", "Sized on b2 – re-checkfitted"],
+      ["Alpha 7B", "NVIDIA › Dedicated memory", "Sized on b1 – re-checkrough"],
+      ["Beta 30B", "NVIDIA › Dedicated memory", "Sized on b2 – re-checkfitted"],
       ["b2Default2026-11-261 of 2 sized", "", ""],
       ["b1Pinned2026-11-131 of 1 sized", "", ""],
       ["vLLM0.1 · 0 of 1 sized"],
@@ -270,14 +318,16 @@ describe("Maintainer page", () => {
     const user = setupUser();
     const { router } = renderMaintainer("/models/maintainer/engines");
     const table = await screen.findByRole("table", { name: "Engine releases" });
-    const rail = screen.getByRole("complementary", { name: "Filters" });
-    const left = within(rail).getByRole("group", { name: "To size" });
 
+    await addFilter(user, "To size");
     // Each value counts the releases it would show.
-    expect(within(left).getByRole("checkbox", { name: /^Yes\s*3 engine releases$/ })).toBeVisible();
-    expect(within(left).getByRole("checkbox", { name: /^No\s*1 engine release$/ })).toBeVisible();
+    expect(
+      await screen.findByRole("menuitemcheckbox", { name: /^Yes\s*3 engine releases$/ }),
+    ).toBeVisible();
+    expect(screen.getByRole("menuitemcheckbox", { name: /^No\s*1 engine release$/ })).toBeVisible();
 
-    await user.click(within(left).getByRole("checkbox", { name: /^Yes/ }));
+    await user.click(screen.getByRole("menuitemcheckbox", { name: /^Yes/ }));
+    await user.keyboard("{Escape}");
 
     expect(router.state.location.search).toBe("?f=left&left=yes");
     expect(rowLabels(table)).toEqual([
@@ -299,13 +349,8 @@ describe("Maintainer page", () => {
     );
 
     const table = await screen.findByRole("table", { name: "Engine releases" });
-    const rail = screen.getByRole("complementary", { name: "Filters" });
 
-    expect(
-      within(within(rail).getByRole("group", { name: "Engine" })).getByRole("checkbox", {
-        name: /^llama\.cpp/,
-      }),
-    ).toBeChecked();
+    expect(screen.getByRole("button", { name: "Engine filter: llama.cpp" })).toBeInTheDocument();
     expect(firstColumn(table)).toEqual([
       "llama.cppb3 · 0 of 3 sized",
       "b3Next2026-12-040 of 3 sized",
@@ -322,7 +367,7 @@ function renderMaintainer(path: string, { enabled = true }: { enabled?: boolean 
     ...DEFAULT_DEVELOPER_SETTINGS,
     maintainerViewEnabled: enabled,
   });
-  const { engines, hardwareClasses, models, support } = syntheticSupport();
+  const { engines, hardwareClasses, models, parentHardwareClassIds, support } = syntheticSupport();
   const client = {
     catalog: {
       listEngineLines: vi.fn(() =>
@@ -334,7 +379,9 @@ function renderMaintainer(path: string, { enabled = true }: { enabled?: boolean 
         ),
       ),
       listHardwareClasses: vi.fn(() =>
-        Promise.resolve(create(ListHardwareClassesResponseSchema, { hardwareClasses })),
+        Promise.resolve(
+          create(ListHardwareClassesResponseSchema, { hardwareClasses, parentHardwareClassIds }),
+        ),
       ),
       listModels: vi.fn(() => Promise.resolve(create(ListModelsResponseSchema, { models }))),
     },
@@ -357,6 +404,12 @@ function renderMaintainer(path: string, { enabled = true }: { enabled?: boolean 
   );
   renderWithClients(<RouterProvider router={router} />, { modelClient: client });
   return { client, router };
+}
+
+// Adds a filter chip from the Filter menu, which opens its values.
+async function addFilter(user: ReturnType<typeof setupUser>, name: string) {
+  await user.click(screen.getByRole("button", { name: "Filter" }));
+  await user.click(await screen.findByRole("menuitem", { name }));
 }
 
 function cells(table: HTMLElement): string[][] {

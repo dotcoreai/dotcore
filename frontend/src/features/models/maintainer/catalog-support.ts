@@ -26,7 +26,8 @@ import { formatBytes } from "@/lib/format";
 export interface CatalogSupport {
   engineLines: readonly FilterValue[];
   engineReleases: readonly EngineReleaseSupport[];
-  hardwareClasses: readonly FilterValue[];
+  /** Each class listed after its wider class, depth first. */
+  hardwareClasses: readonly HardwareClassValue[];
   models: readonly ModelSupport[];
   recommendationLists: readonly RecommendationListSupport[];
   rows: readonly SupportRow[];
@@ -44,6 +45,7 @@ export interface SupportRow {
   engineReleaseId: string;
   hardwareClassId: string;
   hardwareClassName: string;
+  hardwareClassPath: ClassPath;
   /** Unique among rows: model, configuration and hardware class. */
   id: string;
   intelligence?: number;
@@ -80,6 +82,7 @@ export interface SupportSizing {
 interface RecommendationPlace {
   hardwareClassId: string;
   hardwareClassName: string;
+  hardwareClassPath: ClassPath;
   position: number;
   useCase: string;
 }
@@ -123,8 +126,9 @@ export interface ReleaseSetup {
   establishedOnVersion?: string;
   hardwareClassId: string;
   hardwareClassName: string;
-  /** Position of the hardware class in the catalog. */
+  /** Position of the hardware class in the class hierarchy. */
   hardwareClassOrder: number;
+  hardwareClassPath: ClassPath;
   /** Unique among a release's setups: model, configuration and hardware class. */
   id: string;
   /** Sizing level of the weakest binding, whatever release it was established on. */
@@ -163,6 +167,7 @@ export interface RecommendationListSupport {
   entries: readonly RecommendationEntrySupport[];
   hardwareClassId: string;
   hardwareClassName: string;
+  hardwareClassPath: ClassPath;
   /** Position among the declared lists. */
   order: number;
   useCase: string;
@@ -196,6 +201,20 @@ export interface FilterValue {
   value: string;
 }
 
+/** A hardware class the class filter offers, with its place under its wider classes. */
+export interface HardwareClassValue extends FilterValue {
+  path: ClassPath;
+}
+
+/**
+ * A hardware class's name after the names of its wider classes, widest first. A class under another
+ * is named by what its name adds to the widest one's.
+ */
+export type ClassPath = readonly string[];
+
+// A class's names, as every row, setup, list and place carries them.
+type ClassLookup = (id: string) => { hardwareClassName: string; hardwareClassPath: ClassPath };
+
 /** The work steps in work order, with how a count of rows reads for each. */
 export const workSteps: readonly { label: string; step: Exclude<WorkStep, "none"> }[] = [
   { label: "to size", step: "size" },
@@ -211,20 +230,26 @@ export function projectCatalogSupport({
   engines,
   hardwareClasses,
   models,
+  parentHardwareClassIds,
   support,
 }: {
   engines: EngineCatalog;
   hardwareClasses: readonly HardwareClass[];
   models: readonly Model[];
+  parentHardwareClassIds: Readonly<Record<string, string>>;
   support: ListCatalogSupportResponse;
 }): CatalogSupport {
   const modelsById = new Map(models.map((model) => [model.modelId, model]));
   const classNames = new Map(
     hardwareClasses.map(({ displayName, hardwareClassId }) => [hardwareClassId, displayName]),
   );
-  const className = (id: string) => classNames.get(id) || id;
+  const classPaths = hardwareClassPaths(hardwareClasses, parentHardwareClassIds);
+  const classOf: ClassLookup = (id) => {
+    const hardwareClassName = classNames.get(id) || id;
+    return { hardwareClassName, hardwareClassPath: classPaths.get(id) ?? [hardwareClassName] };
+  };
   const rows = support.rows.map((row, order) =>
-    supportRow(row, order, modelsById.get(row.modelId), className),
+    supportRow(row, order, modelsById.get(row.modelId), classOf),
   );
 
   const rowsById = new Map(rows.map((row) => [row.id, row]));
@@ -236,9 +261,7 @@ export function projectCatalogSupport({
       .filter(({ role }) => role === EngineReleaseRole.DEFAULT)
       .map(({ engineLineId, releasedOn }) => [engineLineId, releasedOn]),
   );
-  const classOrder = new Map(
-    hardwareClasses.map(({ hardwareClassId }, order) => [hardwareClassId, order]),
-  );
+  const classOrder = new Map([...classPaths.keys()].map((id, order) => [id, order]));
 
   return {
     engineLines: engines.lines.map(({ engineLineId }) => ({
@@ -247,16 +270,17 @@ export function projectCatalogSupport({
     })),
     engineReleases: support.engineReleases.map((release, order) =>
       engineRelease(release, order, {
-        className,
+        classOf,
         classOrder,
         defaultReleasedOn: defaultDates.get(release.engineLineId),
         rowsById,
         versions,
       }),
     ),
-    hardwareClasses: hardwareClasses.map(({ displayName, hardwareClassId }) => ({
-      label: displayName,
-      value: hardwareClassId,
+    hardwareClasses: [...classPaths].map(([id, path]) => ({
+      label: classOf(id).hardwareClassName,
+      path,
+      value: id,
     })),
     models: models.map((model) => ({
       displayName: model.displayName,
@@ -265,7 +289,7 @@ export function projectCatalogSupport({
       rows: rows.filter(({ modelId }) => modelId === model.modelId),
     })),
     recommendationLists: support.recommendationLists.map((list, order) =>
-      recommendationList(list, order, { className, models: modelsById, rowsById }),
+      recommendationList(list, order, { classOf, models: modelsById, rowsById }),
     ),
     rows,
   };
@@ -288,7 +312,7 @@ function supportRow(
   row: CatalogSupportRow,
   order: number,
   model: Model | undefined,
-  className: (id: string) => string,
+  classOf: ClassLookup,
 ): SupportRow {
   const sizing = supportSizing(row.sizingStatus, row.sizingEstablishment);
   const bindings = row.bindings.map((binding) => ({
@@ -303,7 +327,7 @@ function supportRow(
     engineLineId: row.engineLineId,
     engineReleaseId: row.engineReleaseId,
     hardwareClassId: row.hardwareClassId,
-    hardwareClassName: className(row.hardwareClassId),
+    ...classOf(row.hardwareClassId),
     id: `${row.modelId}/${row.configurationId}/${row.hardwareClassId}`,
     intelligence: model?.intelligence?.overall,
     modelId: row.modelId,
@@ -316,7 +340,7 @@ function supportRow(
     profileIds: row.profileIds,
     recommendedIn: row.recommendedIn.map((place) => ({
       hardwareClassId: place.hardwareClassId,
-      hardwareClassName: className(place.hardwareClassId),
+      ...classOf(place.hardwareClassId),
       position: place.position,
       useCase: useCaseLabels[place.useCase] ?? "",
     })),
@@ -330,7 +354,7 @@ function recommendationList(
   list: CatalogRecommendationList,
   order: number,
   context: {
-    className: (id: string) => string;
+    classOf: ClassLookup;
     models: Map<string, Model>;
     rowsById: Map<string, SupportRow>;
   },
@@ -341,7 +365,7 @@ function recommendationList(
       recommendationEntry(entry, index + 1, listId, list.hardwareClassId, context),
     ),
     hardwareClassId: list.hardwareClassId,
-    hardwareClassName: context.className(list.hardwareClassId),
+    ...context.classOf(list.hardwareClassId),
     order,
     useCase: useCaseLabels[list.useCase] ?? "",
   };
@@ -395,7 +419,7 @@ function engineRelease(
   release: CatalogEngineRelease,
   order: number,
   context: {
-    className: (id: string) => string;
+    classOf: ClassLookup;
     classOrder: Map<string, number>;
     /** Upstream date of the line's default release. */
     defaultReleasedOn?: string;
@@ -446,12 +470,12 @@ function releaseSetup(
   order: number,
   release: EngineReleaseSupport,
   {
-    className,
+    classOf,
     classOrder,
     rowsById,
     versions,
   }: {
-    className: (id: string) => string;
+    classOf: ClassLookup;
     classOrder: Map<string, number>;
     rowsById: Map<string, SupportRow>;
     versions: Map<string, string>;
@@ -470,7 +494,7 @@ function releaseSetup(
         ? versions.get(establishedOn) || establishedOn
         : undefined,
     hardwareClassId: setup.hardwareClassId,
-    hardwareClassName: className(setup.hardwareClassId),
+    ...classOf(setup.hardwareClassId),
     hardwareClassOrder: classOrder.get(setup.hardwareClassId) ?? classOrder.size,
     id,
     level: sizingLevelKey(setup.sizingLevel) ?? "not-sized",
@@ -481,6 +505,33 @@ function releaseSetup(
     release,
     status,
   };
+}
+
+// Each class's path, listed depth first with siblings in the catalog's order, from the parent the
+// server answers for each.
+function hardwareClassPaths(
+  classes: readonly HardwareClass[],
+  parentIds: Readonly<Record<string, string>>,
+): Map<string, ClassPath> {
+  const paths = new Map<string, ClassPath>();
+  const visit = (parentId: string | undefined, above: ClassPath) => {
+    for (const { displayName, hardwareClassId } of classes) {
+      if (parentIds[hardwareClassId] !== parentId) continue;
+      const name = displayName || hardwareClassId;
+      const path = [...above, above.length ? nameUnder(name, above[0]) : name];
+      paths.set(hardwareClassId, path);
+      visit(hardwareClassId, path);
+    }
+  };
+  visit(undefined, []);
+  return paths;
+}
+
+// "NVIDIA · unified memory" under "NVIDIA" reads "Unified memory".
+function nameUnder(name: string, widest: string): string {
+  if (!name.startsWith(`${widest} `)) return name;
+  const added = name.slice(widest.length).replace(/^[\s·]+/, "");
+  return added.charAt(0).toUpperCase() + added.slice(1);
 }
 
 function supportSizing(

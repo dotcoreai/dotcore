@@ -24,8 +24,8 @@ import {
 import { type CatalogSupport, projectCatalogSupport } from "./catalog-support";
 
 /**
- * A synthetic catalog and its support answer for the maintainer tests. Three hardware classes, two
- * engine lines (llama.cpp with an older and a newer pinned release, vLLM), three models (one
+ * A synthetic catalog and its support answer for the maintainer tests. Six nested hardware classes,
+ * two engine lines (llama.cpp with an older and a newer pinned release, vLLM), three models (one
  * unscored), and four rows in work order: a not-sized row, a re-check on a row declared on the
  * wider `nvidia` class, a rough row whose bindings differ, and a fitted row that needs no work.
  * The live releases come newest first, each with the setups it lists and their status on it.
@@ -34,6 +34,7 @@ export function syntheticSupport(): {
   engines: EngineCatalog;
   hardwareClasses: HardwareClass[];
   models: Model[];
+  parentHardwareClassIds: Record<string, string>;
   support: ListCatalogSupportResponse;
 } {
   return {
@@ -73,7 +74,16 @@ export function syntheticSupport(): {
       hardwareClass("apple", "Apple Silicon"),
       hardwareClass("nvidia", "NVIDIA"),
       hardwareClass("nvidia-dedicated", "NVIDIA · dedicated memory"),
+      hardwareClass("nvidia-gb10", "NVIDIA GB10"),
+      hardwareClass("nvidia-gb202", "NVIDIA RTX 5090"),
+      hardwareClass("nvidia-unified", "NVIDIA · unified memory"),
     ],
+    parentHardwareClassIds: {
+      "nvidia-dedicated": "nvidia",
+      "nvidia-gb10": "nvidia-unified",
+      "nvidia-gb202": "nvidia-dedicated",
+      "nvidia-unified": "nvidia",
+    },
     models: [
       model("alpha", "Alpha 7B", 40),
       model("beta", "Beta 30B", 60, { profileId: "fast", displayName: "Fast" }),
@@ -186,7 +196,13 @@ export function syntheticSupport(): {
           recommendedIn: [
             { hardwareClassId: "nvidia", position: 1, useCase: UseCase.CHAT_ASSISTANT },
           ],
-          relatedHardwareClassIds: ["nvidia", "nvidia-dedicated"],
+          relatedHardwareClassIds: [
+            "nvidia",
+            "nvidia-dedicated",
+            "nvidia-gb10",
+            "nvidia-gb202",
+            "nvidia-unified",
+          ],
           sizingEstablishment: SizingEstablishment.ON_OTHER_RELEASE,
           establishedOnEngineReleaseId: "vllm-0",
           sizingStatus: { level: SizingLevel.FITTED },
@@ -216,7 +232,7 @@ export function syntheticSupport(): {
           modelId: "alpha",
           nextStep: SizingWorkStep.FIT,
           pinned: true,
-          relatedHardwareClassIds: ["nvidia", "nvidia-dedicated"],
+          relatedHardwareClassIds: ["nvidia", "nvidia-dedicated", "nvidia-gb202"],
           sizingEstablishment: SizingEstablishment.ON_RELEASE,
           establishedOnEngineReleaseId: "llama-1",
           sizingStatus: { level: SizingLevel.ROUGH },
@@ -232,7 +248,7 @@ export function syntheticSupport(): {
           recommendedIn: [
             { hardwareClassId: "nvidia-dedicated", position: 2, useCase: UseCase.CODING },
           ],
-          relatedHardwareClassIds: ["nvidia", "nvidia-dedicated"],
+          relatedHardwareClassIds: ["nvidia", "nvidia-dedicated", "nvidia-gb202"],
           sizingEstablishment: SizingEstablishment.ON_RELEASE,
           establishedOnEngineReleaseId: "llama-2",
           sizingStatus: { level: SizingLevel.FITTED },

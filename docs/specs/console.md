@@ -133,7 +133,9 @@ flowchart LR
   filtered by engine, role and whether any is left to size; each model with its configurations on a
   hardware class; and each declared recommendation list with its entries in order. Those other views
   filter by hardware class (related classes included), engine, sizing level, needs re-check and
-  recommended. The page draws the server's support answer and holds no ranking, roll-up, status or
+  recommended. Every view filters through the console's usual table controls. A hardware class shows
+  under its wider classes, in the filter and wherever it is named, by the parent the server answers
+  for each. The page draws the server's support answer and holds no ranking, roll-up, status or
   class rule. A per-browser developer preference shows the page and its menu entry; it is off by
   default.
 

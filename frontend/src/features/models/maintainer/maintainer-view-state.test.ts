@@ -165,10 +165,14 @@ describe("maintainer tables", () => {
   it("counts matching rows, not models, in each facet", () => {
     const { facets } = models("?engine=llama-cpp");
 
+    // Classes are listed depth first, whatever order the catalog answers them in.
     expect(facets.hardwareClass).toEqual([
       { count: 1, label: "Apple Silicon", value: "apple" },
       { count: 2, label: "NVIDIA", value: "nvidia" },
       { count: 2, label: "NVIDIA · dedicated memory", value: "nvidia-dedicated" },
+      { count: 2, label: "NVIDIA RTX 5090", value: "nvidia-gb202" },
+      { count: 0, label: "NVIDIA · unified memory", value: "nvidia-unified" },
+      { count: 0, label: "NVIDIA GB10", value: "nvidia-gb10" },
     ]);
     // The engine field drops its own selection, so it counts every line's rows.
     expect(facets.engine).toEqual([

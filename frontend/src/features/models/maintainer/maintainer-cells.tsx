@@ -9,6 +9,7 @@ import type { LifecycleTone, StatusProjection } from "@/lib/status-projection";
 import { cn } from "@/lib/utils";
 
 import {
+  type ClassPath,
   type EngineReleaseSupport,
   type ModelSupport,
   type RecommendationEntrySupport,
@@ -45,7 +46,9 @@ export function ConfigurationCell({ row }: { row: SupportRow }) {
   return (
     <div className="min-w-36 whitespace-normal">
       <span className="font-mono text-xs font-semibold">{row.configurationId}</span>
-      <span className="block text-xs text-muted-foreground">on {row.hardwareClassName}</span>
+      <span className="block text-xs text-muted-foreground">
+        on <ClassName path={row.hardwareClassPath} />
+      </span>
     </div>
   );
 }
@@ -56,7 +59,8 @@ export function RowNameCell({ row }: { row: SupportRow }) {
     <div className="whitespace-normal">
       <span className="font-semibold">{row.modelName}</span>
       <span className="block text-xs text-muted-foreground">
-        <span className="font-mono">{row.configurationId}</span> on {row.hardwareClassName}
+        <span className="font-mono">{row.configurationId}</span> on{" "}
+        <ClassName path={row.hardwareClassPath} />
       </span>
     </div>
   );
@@ -101,19 +105,20 @@ export function SizingCell({ row }: { row: SupportRow }) {
 export function RecommendedCell({ row }: { row: SupportRow }) {
   if (!row.recommendedIn.length) return <Dash />;
 
-  const byClass = new Map<string, string[]>();
-  for (const { hardwareClassName, position, useCase } of row.recommendedIn) {
-    byClass.set(hardwareClassName, [
-      ...(byClass.get(hardwareClassName) ?? []),
-      `${useCase} #${position}`,
-    ]);
+  const byClass = new Map<string, { path: ClassPath; places: string[] }>();
+  for (const { hardwareClassId, hardwareClassPath, position, useCase } of row.recommendedIn) {
+    const listed = byClass.get(hardwareClassId) ?? { path: hardwareClassPath, places: [] };
+    listed.places.push(`${useCase} #${position}`);
+    byClass.set(hardwareClassId, listed);
   }
   return (
     <div className="flex min-w-32 flex-col gap-1 whitespace-normal">
-      {[...byClass].map(([hardwareClassName, places]) => (
-        <div key={hardwareClassName}>
+      {[...byClass].map(([hardwareClassId, { path, places }]) => (
+        <div key={hardwareClassId}>
           <span className="block">{places.join(", ")}</span>
-          <span className="block text-xs text-muted-foreground">on {hardwareClassName}</span>
+          <span className="block text-xs text-muted-foreground">
+            on <ClassName path={path} />
+          </span>
         </div>
       ))}
     </div>
@@ -184,7 +189,7 @@ export function SetupClassCell({ setup }: { setup: ReleaseSetup }) {
     <span className="flex items-center gap-1.5 whitespace-nowrap">
       <Tooltip>
         <TooltipTrigger className="rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
-          {setup.hardwareClassName}
+          <ClassName path={setup.hardwareClassPath} />
         </TooltipTrigger>
         <TooltipContent>
           <span className="font-mono">{setup.configurationId}</span>
@@ -248,7 +253,9 @@ export function ModelCell({ model }: { model: ModelSupport }) {
 export function ListCell({ list }: { list: RecommendationListSupport }) {
   return (
     <div className="flex flex-col gap-0.5">
-      <span className="font-semibold">{list.hardwareClassName}</span>
+      <span className="font-semibold">
+        <ClassName path={list.hardwareClassPath} />
+      </span>
       <Meta
         items={[
           list.useCase,
@@ -335,6 +342,35 @@ export function EntrySizingCell({ entry }: { entry: RecommendationEntrySupport }
     </div>
   ) : (
     <Dash />
+  );
+}
+
+/**
+ * A class filter value indented under its wider classes, named by what it adds to them. Screen
+ * readers get its full name.
+ */
+export function ClassMenuValue({ label, path }: { label: string; path: ClassPath }) {
+  return (
+    <>
+      <span aria-hidden="true" style={{ paddingLeft: `${(path.length - 1) * 0.875}rem` }}>
+        {path.at(-1)}
+      </span>
+      <span className="sr-only">{label}</span>
+    </>
+  );
+}
+
+// A hardware class after its wider classes, which read muted.
+function ClassName({ path }: { path: ClassPath }) {
+  return (
+    <>
+      {path.slice(0, -1).map((name) => (
+        <span className="text-muted-foreground" key={name}>
+          {name} ›{" "}
+        </span>
+      ))}
+      <span className="text-foreground">{path.at(-1)}</span>
+    </>
   );
 }
 

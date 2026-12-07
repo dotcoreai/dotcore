@@ -57,8 +57,16 @@ function MaintainerContent() {
       client.catalog.listHardwareClasses({}, { signal }),
       client.catalog.listModels({}, { signal }),
     ])
-      .then(([answer, engines, { hardwareClasses }, { models }]) =>
-        setSupport(projectCatalogSupport({ engines, hardwareClasses, models, support: answer })),
+      .then(([answer, engines, { hardwareClasses, parentHardwareClassIds }, { models }]) =>
+        setSupport(
+          projectCatalogSupport({
+            engines,
+            hardwareClasses,
+            models,
+            parentHardwareClassIds,
+            support: answer,
+          }),
+        ),
       )
       .catch((reason: unknown) => {
         if (!signal.aborted) {
