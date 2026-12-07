@@ -63,6 +63,7 @@ pub struct Catalog {
     engines: BTreeMap<String, EngineRelease>,
     engine_lines: BTreeMap<String, EngineLine>,
     hardware_classes: BTreeMap<String, HardwareClass>,
+    hardware_class_parents: BTreeMap<String, String>,
     recommendations: BTreeMap<String, HardwareClassRecommendations>,
     applications: BTreeMap<String, Application>,
     upstream_model_templates: BTreeMap<String, UpstreamModelTemplate>,
@@ -263,6 +264,12 @@ impl Catalog {
     /// Returns cloned hardware class declarations in deterministic identity order.
     pub fn list_hardware_classes(&self) -> Vec<HardwareClass> {
         self.hardware_classes.values().cloned().collect()
+    }
+
+    /// The narrowest master catalog class wider than each hardware class, keyed by class id; a
+    /// class no master class is wider than has none.
+    pub fn hardware_class_parents(&self) -> &BTreeMap<String, String> {
+        &self.hardware_class_parents
     }
 
     /// Returns the model recommendations of every hardware class that declares them, ordered by
@@ -854,6 +861,7 @@ impl Catalog {
                 engines: validated.engines,
                 engine_lines: validated.engine_lines,
                 hardware_classes: validated.hardware_classes,
+                hardware_class_parents: validated.hardware_class_parents,
                 recommendations: validated.recommendations,
                 applications: validated.applications,
                 upstream_model_templates: validated.upstream_model_templates,
@@ -1394,8 +1402,14 @@ impl CatalogBuilder {
     pub fn build(self) -> Result<Catalog, CatalogError> {
         let mut diagnostics = Vec::new();
         let engine_validator = self.engine_validator.unwrap_or(&REJECT_ENGINE_DECLARATIONS);
+        let master_hardware_class_ids = self
+            .hardware_classes
+            .iter()
+            .map(|(_, class)| class.hardware_class_id.clone())
+            .collect();
         let validated = validation::validate_catalog(
             CatalogSourceRecords {
+                master_hardware_class_ids,
                 models: self.models,
                 sizing_sources: Vec::new(),
                 engines: self.engines,
@@ -1415,6 +1429,7 @@ impl CatalogBuilder {
                 engines: validated.engines,
                 engine_lines: validated.engine_lines,
                 hardware_classes: validated.hardware_classes,
+                hardware_class_parents: validated.hardware_class_parents,
                 recommendations: validated.recommendations,
                 applications: validated.applications,
                 upstream_model_templates: validated.upstream_model_templates,
@@ -2466,19 +2481,31 @@ mod tests {
             "Catalog diagnostics: models/fixture.yaml: model \"fixture-model\" configuration \"local\" references unknown hardware class \"tpu\""
         );
 
-        let overlapping = support_errors(
+        // Only a layer's class can overlap a master one.
+        let root = temporary_catalog_root();
+        let (master, layer) = (root.join("master"), root.join("layer"));
+        create_empty_catalog_source(&master);
+        write_sizing_engine(&master);
+        write_support_model(
+            &master,
             r#"      - hardwareClassId: "nvidia"
       - hardwareClassId: "linux-gpu"
 "#,
-            &[(
-                "linux-gpu",
-                "selector:\n  platform: { operatingSystem: \"linux\", architecture: \"amd64\" }\n  accelerators: [\"nvidia\", \"apple\"]\n",
-            )],
+        );
+        create_empty_catalog_source(&layer);
+        fs::create_dir_all(layer.join("hardware-classes")).expect("layer hardware classes");
+        write_hardware_class(
+            &layer,
+            "linux-gpu",
+            "selector:\n  platform: { operatingSystem: \"linux\", architecture: \"amd64\" }\n  accelerators: [\"nvidia\", \"apple\"]\n",
         );
         assert_eq!(
-            overlapping,
-            "Catalog diagnostics: models/fixture.yaml: model \"fixture-model\" configuration \"local\" supports hardware classes \"nvidia\" and \"linux-gpu\", whose selectors overlap without one nesting in the other"
+            Catalog::load_development_sources(&master, &layer, &ACCEPT_ENGINE_DECLARATIONS)
+                .expect_err("overlapping supported classes must reject")
+                .to_string(),
+            "Catalog diagnostics: master catalog models/fixture.yaml: model \"fixture-model\" configuration \"local\" supports hardware classes \"nvidia\" and \"linux-gpu\", whose selectors overlap without one nesting in the other"
         );
+        fs::remove_dir_all(root).expect("Catalog fixture cleanup");
 
         let repeated = support_errors(
             r#"      - hardwareClassId: "nvidia"
@@ -3757,22 +3784,8 @@ useCases:
                 ],
                 "recommendations/nvidia.yaml: duplicate model recommendations for hardware class id \"nvidia\"; first declared by recommendations/copy.yaml".to_owned(),
             ),
-            (
-                "overlapping classes",
-                nvidia_support,
-                vec![
-                    ("mixed", "hardwareClassId: \"mixed\"\n".to_owned()),
-                    ("nvidia", file("nvidia", &[assistant(&balanced)])),
-                ],
-                "recommendations/nvidia.yaml: model recommendations for hardware classes \"mixed\" and \"nvidia\" overlap without one nesting in the other".to_owned(),
-            ),
         ] {
             let root = recommendation_fixture(support);
-            write_hardware_class(
-                &root,
-                "mixed",
-                "selector:\n  accelerators: [\"nvidia\", \"apple\"]\n  memoryArchitecture: \"ACCELERATOR_MEMORY_ARCHITECTURE_DEDICATED\"\n",
-            );
             for (file_name, body) in &files {
                 super::test_support::write_recommendations(&root, file_name, body);
             }
@@ -3788,6 +3801,31 @@ useCases:
             assert_eq!(error, format!("Catalog diagnostics: {expected}"), "{case}");
             fs::remove_dir_all(root).expect("Catalog fixture cleanup");
         }
+
+        // Only a layer's class can overlap a master one.
+        let master = recommendation_fixture(nvidia_support);
+        for (file_name, body) in [
+            ("mixed", "hardwareClassId: \"mixed\"\n".to_owned()),
+            ("nvidia", file("nvidia", &[assistant(&balanced)])),
+        ] {
+            super::test_support::write_recommendations(&master, file_name, &body);
+        }
+        let layer = temporary_catalog_root();
+        create_empty_catalog_source(&layer);
+        fs::create_dir_all(layer.join("hardware-classes")).expect("layer hardware classes");
+        write_hardware_class(
+            &layer,
+            "mixed",
+            "selector:\n  accelerators: [\"nvidia\", \"apple\"]\n  memoryArchitecture: \"ACCELERATOR_MEMORY_ARCHITECTURE_DEDICATED\"\n",
+        );
+        assert_eq!(
+            Catalog::load_development_sources(&master, &layer, &ACCEPT_ENGINE_DECLARATIONS)
+                .expect_err("overlapping recommendation classes must reject")
+                .to_string(),
+            "Catalog diagnostics: master catalog recommendations/nvidia.yaml: model recommendations for hardware classes \"mixed\" and \"nvidia\" overlap without one nesting in the other"
+        );
+        fs::remove_dir_all(master).expect("Catalog fixture cleanup");
+        fs::remove_dir_all(layer).expect("Catalog fixture cleanup");
     }
 
     #[test]

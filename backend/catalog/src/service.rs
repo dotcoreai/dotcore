@@ -173,6 +173,12 @@ impl CatalogServiceContract for CatalogService {
             span.record("hardware_class_count", hardware_classes.len());
             Ok(Response::new(ListHardwareClassesResponse {
                 hardware_classes,
+                parent_hardware_class_ids: self
+                    .catalog
+                    .hardware_class_parents()
+                    .clone()
+                    .into_iter()
+                    .collect(),
             }))
         }
         .instrument(span.clone())
@@ -209,6 +215,7 @@ mod tests {
         ApplicationService, ApplicationServicePort, ListApplicationsRequest,
         ListHardwareClassesRequest, ListModelsResponse,
     };
+    use dotcore_proto::dotcore::observation::v1::AcceleratorMemoryArchitecture;
     use tonic::{Request, Status};
     use tracing::{debug_span, field};
 
@@ -278,9 +285,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_hardware_classes_returns_classes_in_identity_order() {
+    async fn list_hardware_classes_returns_classes_in_identity_order_with_their_parents() {
+        let mut dedicated = vendor_hardware_class("nvidia");
+        dedicated.hardware_class_id = "nvidia-dedicated".to_owned();
+        dedicated
+            .selector
+            .as_mut()
+            .expect("selector")
+            .set_memory_architecture(AcceleratorMemoryArchitecture::Dedicated);
         let service = CatalogService::new(Arc::new(
             CatalogBuilder::new()
+                .hardware_class("nvidia-dedicated.yaml", dedicated.clone())
                 .hardware_class("nvidia.yaml", vendor_hardware_class("nvidia"))
                 .hardware_class("apple.yaml", vendor_hardware_class("apple"))
                 .build()
@@ -301,14 +316,22 @@ mod tests {
             response.hardware_classes,
             vec![
                 vendor_hardware_class("apple"),
-                vendor_hardware_class("nvidia")
+                vendor_hardware_class("nvidia"),
+                dedicated
             ]
+        );
+        assert_eq!(
+            response
+                .parent_hardware_class_ids
+                .into_iter()
+                .collect::<Vec<_>>(),
+            [("nvidia-dedicated".to_owned(), "nvidia".to_owned())]
         );
         assert!(records.iter().any(|record| matches!(
             record,
             Record::SpanClosed { name, fields }
                 if name == "catalog_list_hardware_classes"
-                    && fields.get("hardware_class_count") == Some(&"2".to_owned())
+                    && fields.get("hardware_class_count") == Some(&"3".to_owned())
                     && fields.get("outcome") == Some(&"\"success\"".to_owned())
         )));
     }

@@ -248,6 +248,9 @@ one model.
   matches ([models](models.md#resolving-a-deployment)).
 - Its selector may name exact GPU models, matching a target only when every GPU the target uses
   reports one. Engine artifact selectors can't.
+- The master catalog's classes form one hierarchy: any two nest one in the other or match no target
+  in common. The class read gives each class's parent, the narrowest master class wider than it, so
+  clients show the hierarchy without comparing selectors.
 
 ### Sizing
 

@@ -80,6 +80,7 @@ pub(super) fn validate_catalog(
         engines,
         engine_lines,
         hardware_classes,
+        master_hardware_class_ids,
         recommendations,
         applications,
         upstream_model_templates,
@@ -132,6 +133,11 @@ pub(super) fn validate_catalog(
         &hardware_classes,
         "hardware class",
         |value| &value.hardware_class_id,
+        diagnostics,
+    );
+    hardware_class::report_classes_outside_the_hierarchy(
+        &hardware_classes,
+        &master_hardware_class_ids,
         diagnostics,
     );
     let hardware_class_index = validate_declarations(
@@ -228,7 +234,10 @@ pub(super) fn validate_catalog(
         &duplicate_upstream_model_templates,
         diagnostics,
     );
+    let hardware_class_parents =
+        hardware_class::parent_classes(&hardware_class_index, &master_hardware_class_ids);
     ValidatedCatalog {
+        hardware_class_parents,
         models: model_index,
         engines: engine_index,
         engine_lines: engine_line_index,
@@ -254,6 +263,7 @@ pub(super) struct ValidatedCatalog {
     pub(super) engines: BTreeMap<String, EngineRelease>,
     pub(super) engine_lines: BTreeMap<String, EngineLine>,
     pub(super) hardware_classes: BTreeMap<String, HardwareClass>,
+    pub(super) hardware_class_parents: BTreeMap<String, String>,
     pub(super) recommendations: BTreeMap<String, HardwareClassRecommendations>,
     pub(super) applications: BTreeMap<String, Application>,
     pub(super) upstream_model_templates: BTreeMap<String, UpstreamModelTemplate>,
