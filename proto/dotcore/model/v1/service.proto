@@ -102,7 +102,7 @@ message LocalModelDeploymentConfiguration {
   // Sparse option values overlaid on the selected profile defaults.
   repeated dotcore.catalog.v1.ModelOptionValues option_overrides = 4;
 
-  // How the deployment's memory is sized; unset asks for by context when given a total context, else picks among the modes the target offers: by context when sized, except under an engine release pick its sizing is only carried over to, else full GPU, else by context.
+  // How the deployment's memory is sized; unset asks for by context when given a total context, else picks among the modes the target offers: by context when sized on the engine release it runs, else full GPU, else by context.
   DeploymentMemoryMode memory_mode = 5;
 
   // Engine release to run in place of the one the profile's configuration resolves to, among the releases it can run; empty, or the resolved one, runs the resolved one.
@@ -277,7 +277,7 @@ message HardwareClassResourceEstimate {
   // Why a launch would reject these values; absent when it wouldn't.
   LaunchRejection launch_rejection = 4;
 
-  // How well the catalog sizes the configuration's binding on this class for the engine release it runs.
+  // How well the catalog sizes the configuration's binding on this class; not sized on a picked release it doesn't count as sized on.
   SizingStatus sizing_status = 5;
 
   // Engine releases the configuration can run on this class, newest first, ties by release ID; empty in the profile compatibility read.
@@ -298,7 +298,7 @@ message EngineReleaseChoice {
   // UTC calendar date of the upstream commit the release pins, as YYYY-MM-DD.
   string released_on = 3;
 
-  // How well the catalog sizes the configuration's binding on the class when it runs this release.
+  // How well the catalog sizes the configuration's binding on the class when it runs this release; not sized on a release it doesn't count as sized on.
   SizingStatus sizing_status = 4;
 }
 
@@ -550,6 +550,12 @@ message CatalogSupportRow {
   // Where the sizing status's evidence was established, relative to the release it runs.
   SizingEstablishment sizing_establishment = 9;
 
+  // Release that evidence was established on; empty when not sized or no release is recorded.
+  string established_on_engine_release_id = 15;
+
+  // Oldest date of the bindings' sizing, as YYYY-MM-DD; empty when any binding isn't sized.
+  string sizing_date = 16;
+
   // Each binding's sizing, in declaration order; empty when every binding has the same status.
   repeated CatalogSupportBinding bindings = 10;
 
@@ -576,6 +582,12 @@ message CatalogSupportBinding {
 
   // Where the binding's sizing evidence was established, relative to the release run.
   SizingEstablishment sizing_establishment = 3;
+
+  // Release that evidence was established on; empty when not sized or no release is recorded.
+  string established_on_engine_release_id = 5;
+
+  // Date the binding's sizing was established, as YYYY-MM-DD; empty when it isn't sized.
+  string sizing_date = 6;
 
   // Sizing work step the binding needs next.
   SizingWorkStep next_step = 4;
@@ -679,6 +691,9 @@ message CatalogReleaseSetup {
 
   // Release that sizing was established on; empty when not sized or no release is recorded.
   string established_on_engine_release_id = 7;
+
+  // Oldest date of the bindings' sizing, as YYYY-MM-DD; empty when any binding isn't sized.
+  string sizing_date = 8;
 }
 
 // Where sizing evidence was established, relative to one engine release: the one its configuration
@@ -697,12 +712,12 @@ enum SizingEstablishment {
   SIZING_ESTABLISHMENT_NO_RELEASE_RECORDED = 3;
 }
 
-// The next sizing work step, in work order: size, re-check, fit, validate.
+// The next sizing work step, in work order: size, re-check, fit.
 enum SizingWorkStep {
   // No step was supplied.
   SIZING_WORK_STEP_UNSPECIFIED = 0;
 
-  // Validated on the release it runs, or with no release recorded; no work.
+  // Fitted on the release it runs, or with no release recorded; no work.
   SIZING_WORK_STEP_NONE = 1;
 
   // Not sized: write a first sizing.
@@ -713,9 +728,6 @@ enum SizingWorkStep {
 
   // Rough: fit it by measuring on its hardware class.
   SIZING_WORK_STEP_FIT = 4;
-
-  // Fitted: validate it on the release it runs.
-  SIZING_WORK_STEP_VALIDATE = 5;
 }
 
 // The role an engine release has in its engine line.

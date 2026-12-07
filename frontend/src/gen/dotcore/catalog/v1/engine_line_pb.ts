@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file dotcore/catalog/v1/engine_line.proto.
  */
 export const file_dotcore_catalog_v1_engine_line: GenFile = /*@__PURE__*/
-  fileDesc("CiRkb3Rjb3JlL2NhdGFsb2cvdjEvZW5naW5lX2xpbmUucHJvdG8SEmRvdGNvcmUuY2F0YWxvZy52MSK7AQoKRW5naW5lTGluZRIWCg5lbmdpbmVfbGluZV9pZBgBIAEoCRIPCgdkZWZhdWx0GAIgASgJEhYKCWNhbmRpZGF0ZRgDIAEoCUgAiAEBEg4KBnBpbm5lZBgEIAMoCRIPCgdyZXRpcmVkGAUgAygJEj0KC3NhbWVfc2l6aW5nGAYgAygLMiguZG90Y29yZS5jYXRhbG9nLnYxLkVuZ2luZUxpbmVTYW1lU2l6aW5nQgwKCl9jYW5kaWRhdGUidAoURW5naW5lTGluZVNhbWVTaXppbmcSDwoHcmVsZWFzZRgBIAEoCRIKCgJhcxgCIAEoCRI/CgZleGNlcHQYAyADKAsyLy5kb3Rjb3JlLmNhdGFsb2cudjEuTW9kZWxDb25maWd1cmF0aW9uUmVmZXJlbmNlIkkKG01vZGVsQ29uZmlndXJhdGlvblJlZmVyZW5jZRIQCghtb2RlbF9pZBgBIAEoCRIYChBjb25maWd1cmF0aW9uX2lkGAIgASgJYgZwcm90bzM");
+  fileDesc("CiRkb3Rjb3JlL2NhdGFsb2cvdjEvZW5naW5lX2xpbmUucHJvdG8SEmRvdGNvcmUuY2F0YWxvZy52MSK7AQoKRW5naW5lTGluZRIWCg5lbmdpbmVfbGluZV9pZBgBIAEoCRIPCgdkZWZhdWx0GAIgASgJEhYKCWNhbmRpZGF0ZRgDIAEoCUgAiAEBEg4KBnBpbm5lZBgEIAMoCRIPCgdyZXRpcmVkGAUgAygJEj0KC3NhbWVfc2l6aW5nGAYgAygLMiguZG90Y29yZS5jYXRhbG9nLnYxLkVuZ2luZUxpbmVTYW1lU2l6aW5nQgwKCl9jYW5kaWRhdGUiggEKFEVuZ2luZUxpbmVTYW1lU2l6aW5nEg8KB3JlbGVhc2UYASABKAkSCgoCYXMYAiABKAkSPwoGZXhjZXB0GAMgAygLMi8uZG90Y29yZS5jYXRhbG9nLnYxLk1vZGVsQ29uZmlndXJhdGlvblJlZmVyZW5jZRIMCgRkYXRlGAQgASgJIkkKG01vZGVsQ29uZmlndXJhdGlvblJlZmVyZW5jZRIQCghtb2RlbF9pZBgBIAEoCRIYChBjb25maWd1cmF0aW9uX2lkGAIgASgJYgZwcm90bzM");
 
 /**
  * The releases of one engine whose shared parameters keep one meaning, each with its role. Model
@@ -96,6 +96,13 @@ export type EngineLineSameSizing = Message<"dotcore.catalog.v1.EngineLineSameSiz
    * @generated from field: repeated dotcore.catalog.v1.ModelConfigurationReference except = 3;
    */
   except: ModelConfigurationReference[];
+
+  /**
+   * Calendar date of the check that justified the pair, as YYYY-MM-DD.
+   *
+   * @generated from field: string date = 4;
+   */
+  date: string;
 };
 
 /**
