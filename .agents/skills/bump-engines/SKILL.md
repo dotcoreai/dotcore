@@ -31,7 +31,7 @@ A bump adds the release as the line's candidate, samples it, then decides by rul
      | Removed parameter that profiles or sizing use | Edit those model files to be valid on both releases |
      | A parameter changes type, unit or meaning, or the adapter can't serve both releases | A new line. Stop and report |
 
-4. Sweep for the old release id, version and digest; a release kept for a pin stays. Keep measurement-provenance comments in model files. A bump never edits a sizing mark (its `engineReleaseId` is where the sizing was established) and never edits a model's sizing constants. A bump that changes no flag never needs backend test edits; if one does, the test asserts a committed declaration, which is a coupling bug to fix. When upstream forces an adapter change (step 2), its tests change with it.
+4. Sweep for the old release id, version and digest; a release kept for a pin stays. Keep measurement-provenance comments in model files. Plan sizing as a separate step after the bump, not inside it: keep sizing marks and constants as they are, so qualification measures the new release against the current sizing. The sweep leaves each mark's `engineReleaseId` alone; it records the release the sizing was measured on. When the adapter changes in step 2, its tests change with it; a bump that changes no flag needs no test edits.
 
 5. Qualify the candidate on every platform the engine runs on (root `AGENTS.md` "Platform scope"), macOS included. Flag audits miss default-behaviour changes, which only the hardware tests and real deployments catch, so this step is required:
    * Run the hardware tests in the engine's `AGENTS.md` "Validate" on a host of each platform.
@@ -48,7 +48,7 @@ A bump adds the release as the line's candidate, samples it, then decides by rul
      * A row reads low, fails to start or misbehaves: pin that configuration and the others of its feature family on the previous release (`pinnedEngineReleaseId`, under a `CHECK` comment that says what to watch and "unpin and re-check sizing"), list them in the `sameSizing` entry's `except`, and promote the rest. The previous release stays in the tree as `pinned`.
      * More than a quarter of the rows fail: hold. Leave the candidate where it is, promote nothing and report the failing rows.
      * A row reads high: do nothing; that is margin.
-   * Never refit, never change a constant, never edit a sizing mark and never lower a margin in a bump, whatever the rows show. Report what reads low and leave refitting to a `model-sizing` task. Updating a `contextBehavior` answer to the re-read upstream source (step 2) is not a constant change.
+   * Don't refit during the bump. Report the rows that read low and any new memory setting from step 2, and propose the `model-sizing` task that follows the bump. Updating a `contextBehavior` answer to the re-read upstream source (step 2) is not a sizing change.
    * Standing instruction: take the fastest safe path and leave memory margin on the table.
    * Run remote hosts one at a time, with one remote command per row: an ssh agent that prompts for approval rejects concurrent signing.
    * Check a host's free disk before each new model download, and free model cache space as `dev/AGENTS.md` (real hardware memory) says.
