@@ -42,7 +42,7 @@ export type RecommendationsColumn =
 export type RecommendationsField = Exclude<MaintainerField, "recommended">;
 
 /** A column every maintainer view shows for each row. */
-export type RowColumn = "rank" | "next" | "sizing" | "recommended";
+export type RowColumn = "rank" | "next" | "sizing" | "sizingDate" | "recommended";
 
 /** A filter field every maintainer view shares. */
 export type MaintainerField = "hardwareClass" | "engine" | "sizing" | "recheck" | "recommended";
@@ -69,6 +69,7 @@ export const sizingWorkDefinition: DataTableDefinition<
     },
     engineReleaseColumn(),
     sizingColumn(),
+    { ...sizingDateColumn(), defaultVisible: true },
     recommendedColumn(),
   ],
   defaultSort: { column: "rank", direction: "asc" },
@@ -163,6 +164,8 @@ export const modelsDefinition: DataTableDefinition<
     rankColumn(),
     engineReleaseColumn(),
     sizingColumn(),
+    // Off until asked for: this view's columns already fill a laptop screen.
+    sizingDateColumn(),
     nextColumn(),
     recommendedColumn(),
   ],
@@ -461,6 +464,16 @@ function sizingColumn(): DataTableColumn<SupportRow, "sizing"> {
     label: "Sizing",
     // By level, weakest first; of one level, sized on another release first.
     sort: { kind: "value", value: sizingSortValue },
+  };
+}
+
+function sizingDateColumn(): DataTableColumn<SupportRow, "sizingDate"> {
+  return {
+    id: "sizingDate",
+    key: "sizing-date",
+    label: "Sizing date",
+    // Dates are written so that their text sorts as they do.
+    sort: { kind: "text", value: (row) => row.sizingDate },
   };
 }
 

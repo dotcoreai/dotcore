@@ -62,6 +62,8 @@ export interface SupportRow {
   /** Hardware classes equal to, wider or narrower than the row's, which the class filter matches. */
   relatedHardwareClassIds: readonly string[];
   sizing: SupportSizing;
+  /** Oldest date of the bindings' sizing; absent when any binding isn't sized. */
+  sizingDate?: string;
   /** Position in the catalog-wide work order; absent when the row needs no work. */
   workRank?: number;
 }
@@ -122,7 +124,7 @@ export interface ReleaseSetup {
   /** Each binding's sizing, from the configuration's support row; empty when they are the same. */
   bindings: readonly SupportBinding[];
   configurationId: string;
-  /** Version of the release the sizing was established on, when it was another one. */
+  /** Version, or name once retired, of the release the sizing was established on, when recorded. */
   establishedOnVersion?: string;
   hardwareClassId: string;
   hardwareClassName: string;
@@ -140,6 +142,8 @@ export interface ReleaseSetup {
   pinnedHere: boolean;
   /** The release that lists it, which its filters read. */
   release: EngineReleaseSupport;
+  /** Oldest date of the bindings' sizing; absent when any binding isn't sized. */
+  sizingDate?: string;
   status: SetupStatus;
 }
 
@@ -346,6 +350,7 @@ function supportRow(
     })),
     relatedHardwareClassIds: row.relatedHardwareClassIds,
     sizing,
+    sizingDate: row.sizingDate || undefined,
     workRank: row.workRank || undefined,
   };
 }
@@ -489,10 +494,7 @@ function releaseSetup(
   return {
     bindings: row?.bindings ?? [],
     configurationId: setup.configurationId,
-    establishedOnVersion:
-      status === "other-release" && establishedOn
-        ? versions.get(establishedOn) || establishedOn
-        : undefined,
+    establishedOnVersion: establishedOn ? versions.get(establishedOn) || establishedOn : undefined,
     hardwareClassId: setup.hardwareClassId,
     ...classOf(setup.hardwareClassId),
     hardwareClassOrder: classOrder.get(setup.hardwareClassId) ?? classOrder.size,
@@ -503,6 +505,7 @@ function releaseSetup(
     order,
     pinnedHere: setup.pinnedHere,
     release,
+    sizingDate: setup.sizingDate || undefined,
     status,
   };
 }

@@ -129,11 +129,13 @@ flowchart LR
   and not-sized profiles, a per-model roll-up and a Sizing filter with a sized-only preset.
 - Show the catalog's support to the people who maintain it on a maintainer page under Models: the
   sizing work in work order; each engine line with its live releases, newest first, each with the
-  configurations on a hardware class it lists, how many are sized on it and each one's status there,
-  filtered by engine, role and whether any is left to size; each model with its configurations on a
+  configurations on a hardware class it lists, how many are sized on it and each one's status there
+  (sized, re-check or not sized, with where and when it was sized), filtered by engine, role and
+  whether any is left to size; each model with its configurations on a
   hardware class; and each declared recommendation list with its entries in order. Those other views
   filter by hardware class (related classes included), engine, sizing level, needs re-check and
-  recommended. Every view filters through the console's usual table controls. A hardware class shows
+  recommended. The sizing work view shows when each configuration was sized, and the models view
+  can. Every view filters through the console's usual table controls. A hardware class shows
   under its wider classes, in the filter and wherever it is named, by the parent the server answers
   for each. The page draws the server's support answer and holds no ranking, roll-up, status or
   class rule. A per-browser developer preference shows the page and its menu entry; it is off by

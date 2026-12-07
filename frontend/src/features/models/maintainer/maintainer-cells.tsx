@@ -17,7 +17,6 @@ import {
   type ReleaseRole,
   type ReleaseSetup,
   type SetupStatus,
-  setupStatuses,
   type SupportRow,
   type SupportSizing,
   workCounts,
@@ -101,6 +100,15 @@ export function SizingCell({ row }: { row: SupportRow }) {
   );
 }
 
+/** When the row's sizing was established, or a dash when it isn't sized. */
+export function SizingDateCell({ row }: { row: SupportRow }) {
+  return row.sizingDate ? (
+    <span className="whitespace-nowrap tabular-nums">{row.sizingDate}</span>
+  ) : (
+    <Dash />
+  );
+}
+
 /** Where a row is recommended: each use case and position, grouped by the list's hardware class. */
 export function RecommendedCell({ row }: { row: SupportRow }) {
   if (!row.recommendedIn.length) return <Dash />;
@@ -168,11 +176,11 @@ export function EngineReleaseRowCell({ release }: { release: EngineReleaseSuppor
             {release.pinnedBy.join(", ")}
           </span>
         ) : null}
-        {setupStatuses.map((status) => (
-          <span key={status}>
-            {release.statusCounts[status]} {statusCountLabels[status]}
-          </span>
-        ))}
+        <span>{release.statusCounts["on-release"]} sized</span>
+        <span>
+          {release.statusCounts["other-release"] + release.statusCounts["no-release"]} to re-check
+        </span>
+        <span>{release.statusCounts["not-sized"]} not sized</span>
       </TooltipContent>
     </Tooltip>
   );
@@ -201,22 +209,27 @@ export function SetupClassCell({ setup }: { setup: ReleaseSetup }) {
 }
 
 /**
- * A setup's status on the release, and its sizing level unless it is not sized. When its bindings
- * differ, the level is the weakest and the tooltip lists each.
+ * A setup's status on the release, and its sizing level unless it is not sized. The status tooltip
+ * says where and when the sizing was established. When its bindings differ, the level is the weakest
+ * and its tooltip lists each.
  */
 export function SetupStatusCell({ setup }: { setup: ReleaseSetup }) {
   const level = sizingLevels.find(({ value }) => value === setup.level)?.label.toLowerCase();
+  const status = (
+    <StatusBadge status={{ label: statusLabels[setup.status], tone: statusTones[setup.status] }} />
+  );
   return (
     <span className="flex items-center gap-1.5 whitespace-nowrap">
-      <StatusBadge
-        status={{
-          label:
-            setup.status === "other-release" && setup.establishedOnVersion
-              ? `Sized on ${setup.establishedOnVersion} – re-check`
-              : statusLabels[setup.status],
-          tone: statusTones[setup.status],
-        }}
-      />
+      {setup.status === "not-sized" ? (
+        status
+      ) : (
+        <Tooltip>
+          <TooltipTrigger className="rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+            {status}
+          </TooltipTrigger>
+          <TooltipContent>{establishment(setup)}</TooltipContent>
+        </Tooltip>
+      )}
       {setup.status === "not-sized" ? null : setup.bindings.length ? (
         <Tooltip>
           <TooltipTrigger className="rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
@@ -386,6 +399,14 @@ function sizingLevelStatus(level: SizingLevelKey): StatusProjection {
   };
 }
 
+// Where and when a setup's sizing was established.
+function establishment({ establishedOnVersion, sizingDate }: ReleaseSetup): string {
+  const release = establishedOnVersion
+    ? `Sized on ${establishedOnVersion}`
+    : "Sized, version not recorded";
+  return sizingDate ? `${release} · ${sizingDate}` : release;
+}
+
 // How many of a release's setups are sized on it, out of all it lists.
 function sizedCount(release: EngineReleaseSupport): string {
   return `${release.statusCounts["on-release"]} of ${release.setups.length} sized`;
@@ -456,21 +477,14 @@ const roleLabels: Record<ReleaseRole, string> = {
 };
 
 const statusLabels: Record<SetupStatus, string> = {
-  "no-release": "Sized, version not recorded",
+  "no-release": "Re-check",
   "not-sized": "Not sized",
-  "on-release": "Sized on this version",
-  "other-release": "Sized on another version – re-check",
-};
-
-const statusCountLabels: Record<SetupStatus, string> = {
-  "no-release": "sized, version not recorded",
-  "not-sized": "not sized",
-  "on-release": "sized on this version",
-  "other-release": "sized on another version, re-check",
+  "on-release": "Sized",
+  "other-release": "Re-check",
 };
 
 const statusTones: Record<SetupStatus, LifecycleTone> = {
-  "no-release": "neutral",
+  "no-release": "warning",
   "not-sized": "destructive",
   "on-release": "success",
   "other-release": "warning",

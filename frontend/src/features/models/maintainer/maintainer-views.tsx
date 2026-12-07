@@ -59,6 +59,7 @@ import {
   SetupModelCell,
   SetupStatusCell,
   SizingCell,
+  SizingDateCell,
 } from "./maintainer-cells";
 import {
   type EnginesColumn,
@@ -275,6 +276,7 @@ const childColumns = {
   rank: { cell: empty, childCell: (row: SupportRow) => <RankCell row={row} /> },
   recommended: { cell: empty, childCell: (row: SupportRow) => <RecommendedCell row={row} /> },
   sizing: { cell: empty, childCell: (row: SupportRow) => <SizingCell row={row} /> },
+  sizingDate: { cell: empty, childCell: (row: SupportRow) => <SizingDateCell row={row} /> },
 } satisfies Record<RowColumn, unknown>;
 
 function fieldUi(support: CatalogSupport): Record<MaintainerField, DataTableFieldUi> {
@@ -306,6 +308,7 @@ const sizingWorkUi: ViewUi<SupportRow, SupportRow, SizingWorkColumn, MaintainerF
     rank: { cell: ({ row }) => <RankCell row={row} /> },
     recommended: { cell: ({ row }) => <RecommendedCell row={row} /> },
     sizing: { cell: ({ row }) => <SizingCell row={row} /> },
+    sizingDate: { cell: ({ row }) => <SizingDateCell row={row} /> },
   },
 };
 

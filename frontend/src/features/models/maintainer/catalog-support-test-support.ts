@@ -205,6 +205,7 @@ export function syntheticSupport(): {
           ],
           sizingEstablishment: SizingEstablishment.ON_OTHER_RELEASE,
           establishedOnEngineReleaseId: "vllm-0",
+          sizingDate: "2026-11-10",
           sizingStatus: { level: SizingLevel.FITTED },
           workRank: 2,
         }),
@@ -235,6 +236,7 @@ export function syntheticSupport(): {
           relatedHardwareClassIds: ["nvidia", "nvidia-dedicated", "nvidia-gb202"],
           sizingEstablishment: SizingEstablishment.ON_RELEASE,
           establishedOnEngineReleaseId: "llama-1",
+          sizingDate: "2026-11-12",
           sizingStatus: { level: SizingLevel.ROUGH },
           workRank: 3,
         }),
@@ -251,6 +253,7 @@ export function syntheticSupport(): {
           relatedHardwareClassIds: ["nvidia", "nvidia-dedicated", "nvidia-gb202"],
           sizingEstablishment: SizingEstablishment.ON_RELEASE,
           establishedOnEngineReleaseId: "llama-2",
+          sizingDate: "2026-11-30",
           sizingStatus: { level: SizingLevel.FITTED },
         }),
       ],
@@ -286,6 +289,7 @@ function setup(
         : establishedOnEngineReleaseId
           ? SizingEstablishment.ON_OTHER_RELEASE
           : SizingEstablishment.ON_RELEASE,
+    sizingDate: sizingLevel === SizingLevel.NOT_SIZED ? undefined : "2026-11-12",
     sizingLevel,
   };
 }

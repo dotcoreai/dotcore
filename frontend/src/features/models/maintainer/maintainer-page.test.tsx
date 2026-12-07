@@ -50,14 +50,15 @@ describe("Maintainer page", () => {
 
     expect(screen.getByRole("link", { name: "Sizing" })).toHaveAttribute("aria-current", "page");
     expect(cells(table)).toEqual([
-      ["Rank", "Next step", "Model", "Engine release", "Sizing", "Recommended"],
-      ["1", "Size", "Gamma 4Bllama on Apple Silicon", "llama-2llama.cpp", "Not sized", "—"],
+      ["Rank", "Next step", "Model", "Engine release", "Sizing", "Sizing date", "Recommended"],
+      ["1", "Size", "Gamma 4Bllama on Apple Silicon", "llama-2llama.cpp", "Not sized", "—", "—"],
       [
         "2",
         "Re-check",
         "Beta 30Bvllm on NVIDIA",
         "vllm-1vLLM",
         "Fittedre-check on vllm-1",
+        "2026-11-10",
         "Chat #1on NVIDIA",
       ],
       [
@@ -66,6 +67,7 @@ describe("Maintainer page", () => {
         "Alpha 7Bllama-pin on NVIDIA › Dedicated memory",
         "llama-1llama.cpppinned",
         "Roughq4Roughq8Fitted",
+        "2026-11-12",
         "—",
       ],
     ]);
@@ -92,9 +94,32 @@ describe("Maintainer page", () => {
     await user.click(await screen.findByRole("menuitem", { name: "Hide column" }));
 
     expect(router.state.location.search).toBe(
-      "?cols=rank%2Cnext%2Cmodel%2Cengine-release%2Csizing",
+      "?cols=rank%2Cnext%2Cmodel%2Cengine-release%2Csizing%2Csizing-date",
     );
-    expect(cells(table)[0]).toEqual(["Rank", "Next step", "Model", "Engine release", "Sizing"]);
+    expect(cells(table)[0]).toEqual([
+      "Rank",
+      "Next step",
+      "Model",
+      "Engine release",
+      "Sizing",
+      "Sizing date",
+    ]);
+  });
+
+  it("shows sizing dates on the models view once their column is turned on", async () => {
+    const user = setupUser();
+    const { router } = renderMaintainer("/models/maintainer/models");
+    const table = await screen.findByRole("table", { name: "Models" });
+    expect(cells(table)[0]).not.toContain("Sizing date");
+
+    await user.click(screen.getByRole("button", { name: "View" }));
+    await user.click(await screen.findByRole("menuitemcheckbox", { name: "Sizing date" }));
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Expand all" }));
+
+    expect(router.state.location.search).toContain("sizing-date");
+    expect(cells(table)[0]).toContain("Sizing date");
+    expect(within(table).getByText("2026-11-10")).toBeVisible();
   });
 
   it("lists the classes under their wider class, counting the configurations each shows", async () => {
@@ -243,8 +268,8 @@ describe("Maintainer page", () => {
       ["llama.cppb3 · 0 of 3 sized"],
       ["b3Next2026-12-040 of 3 sized", "", ""],
       ["Gamma 4B", "Apple Silicon", "Not sized"],
-      ["Alpha 7B", "NVIDIA › Dedicated memory", "Sized on b1 – re-checkrough"],
-      ["Beta 30B", "NVIDIA › Dedicated memory", "Sized on b2 – re-checkfitted"],
+      ["Alpha 7B", "NVIDIA › Dedicated memory", "Re-checkrough"],
+      ["Beta 30B", "NVIDIA › Dedicated memory", "Re-checkfitted"],
       ["b2Default2026-11-261 of 2 sized", "", ""],
       ["b1Pinned2026-11-131 of 1 sized", "", ""],
       ["vLLM0.1 · 0 of 1 sized"],
@@ -261,6 +286,26 @@ describe("Maintainer page", () => {
     await user.hover(within(table).getByText("b1"));
 
     expect(await screen.findByText("Pinned by Alpha 7B")).toBeVisible();
+    expect(screen.getByText("1 sized")).toBeVisible();
+    expect(screen.getByText("0 to re-check")).toBeVisible();
+  });
+
+  it.each([
+    ["a live release by its version", "llama.cpp b3 · Alpha 7B", "Sized on b1 · 2026-11-12"],
+    ["a retired release by its name", "vLLM 0.1 · Beta 30B", "Sized on vllm-0 · 2026-11-12"],
+  ])("says in the status tooltip where and when a setup was sized, %s", async (_, setup, text) => {
+    const user = setupUser();
+    renderMaintainer("/models/maintainer/engines");
+    const table = await screen.findByRole("table", { name: "Engine releases" });
+    await user.click(screen.getByRole("button", { name: "Expand all" }));
+
+    await user.hover(
+      within(within(table).getByRole("row", { name: new RegExp(`^${setup} on`) })).getByText(
+        "Re-check",
+      ),
+    );
+
+    expect(await screen.findByText(text)).toBeVisible();
   });
 
   it("opens and closes every line and release at once from the toolbar", async () => {
