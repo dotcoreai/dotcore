@@ -399,9 +399,7 @@ fn generated_bindings_preserve_exact_ordered_custom_argument_tokens_in_preview_a
             engine_margin_bytes: None,
             whole_pool_claim: false,
             status: Some(SizingStatus {
-                level: SizingLevel::Validated as i32,
-                established_on_engine_release_id: "vllm-0.10.0".to_owned(),
-                carried_over: true,
+                level: SizingLevel::Fitted as i32,
             }),
         }),
         desired_launch_plan: Some(PortableModelLaunchPlan {
@@ -524,8 +522,6 @@ fn generated_bindings_preserve_minimal_generic_resource_estimates() {
             }),
             sizing_status: Some(SizingStatus {
                 level: SizingLevel::Fitted as i32,
-                established_on_engine_release_id: "vllm-0.11.0".to_owned(),
-                carried_over: false,
             }),
             engine_release_choices: Vec::new(),
             resolved_engine_release_id: String::new(),
@@ -1852,6 +1848,8 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
                 9,
                 ".dotcore.model.v1.SizingEstablishment"
             ),
+            ("established_on_engine_release_id", 15, "TYPE_STRING"),
+            ("sizing_date", 16, "TYPE_STRING"),
             ("bindings", 10, ".dotcore.model.v1.CatalogSupportBinding"),
             ("profile_ids", 11, "TYPE_STRING"),
             (
@@ -1904,6 +1902,7 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
                 ".dotcore.model.v1.SizingEstablishment"
             ),
             ("established_on_engine_release_id", 7, "TYPE_STRING"),
+            ("sizing_date", 8, "TYPE_STRING"),
         ]
     );
     assert_eq!(
@@ -2128,11 +2127,7 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
     );
     assert_eq!(
         field_layout(deployment, "SizingStatus"),
-        [
-            ("level", 1, ".dotcore.model.v1.SizingLevel"),
-            ("established_on_engine_release_id", 2, "TYPE_STRING"),
-            ("carried_over", 3, "TYPE_BOOL"),
-        ]
+        [("level", 1, ".dotcore.model.v1.SizingLevel"),]
     );
     assert_eq!(
         enum_values(deployment, "SizingLevel"),
@@ -2141,7 +2136,6 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("SIZING_LEVEL_NOT_SIZED", 1),
             ("SIZING_LEVEL_ROUGH", 2),
             ("SIZING_LEVEL_FITTED", 3),
-            ("SIZING_LEVEL_VALIDATED", 4),
         ]
     );
     assert_eq!(

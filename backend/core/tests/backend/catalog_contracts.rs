@@ -1129,7 +1129,7 @@ fn llama_cpp_request_state_scales_the_estimate_with_the_parallel_requests() {
           unit: bytes
           equation: "${baseAccelBytes} + 10 * ${total-context} + ${parallel-requests} * ${slotStateBytes}"
 "#,
-        r#"        evidence: { level: FITTED }
+        r#"        evidence: { level: FITTED, date: 2026-11-01 }
         bindingSizing:
           - bindingId: "sized"
             parameters: { baseAccelBytes: 5000 }
@@ -3739,7 +3739,7 @@ fn synthetic_sizing_catalog() -> Catalog {
           unit: bytes
           equation: "${parallel-requests} * MiB"
 "#,
-        r#"        evidence: { level: FITTED }
+        r#"        evidence: { level: FITTED, date: 2026-11-01 }
         bindingSizing:
           - bindingId: "sized"
             parameters: { base: 1000 }
@@ -4239,6 +4239,7 @@ configurations:
         hardwareRequirements: { minimumSystemMemoryBytes: "16000000000" }
         evidence:
           level: FITTED
+          date: 2026-11-01
         bindingSizing: [{ bindingId: "fixture-mlx-4bit" }]
     engineConfiguration:
       engineKind: "ENGINE_KIND_OMLX"

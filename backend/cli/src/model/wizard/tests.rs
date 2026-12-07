@@ -1296,7 +1296,7 @@ async fn a_line_terminal_clears_a_set_total_with_a_dash() {
 }
 
 /// The answers that keep every default on the one-machine site, then deploy.
-/// The single-machine site whose estimate offers, newest first, an unsized candidate and the
+/// The single-machine site whose estimate offers, newest first, a not-sized candidate and the
 /// sized default release, which the server picks.
 fn site_with_releases() -> FakeSite {
     let mut site = FakeSite::one_machine();
@@ -1315,7 +1315,6 @@ fn site_with_releases() -> FakeSite {
             released_on: "2026-10-01".to_owned(),
             sizing_status: Some(SizingStatus {
                 level: SizingLevel::Fitted.into(),
-                ..SizingStatus::default()
             }),
         },
     ];

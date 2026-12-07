@@ -90,6 +90,18 @@ pub(super) fn valid_selector_memory_architecture(selector: &Selector) -> bool {
     AcceleratorMemoryArchitecture::try_from(selector.memory_architecture).is_ok()
 }
 
+/// Whether a value is a calendar date written as YYYY-MM-DD.
+pub(super) fn is_calendar_date(value: &str) -> bool {
+    let Ok(format) = time::format_description::parse_borrowed::<2>("[year]-[month]-[day]") else {
+        return false;
+    };
+    // Formatting the parsed date back refuses forms the parser also accepts, such as a signed year.
+    time::Date::parse(value, &format)
+        .ok()
+        .and_then(|date| date.format(&format).ok())
+        .is_some_and(|formatted| formatted == value)
+}
+
 pub(super) fn lower_hex(value: &str, length: usize) -> bool {
     value.len() == length
         && value

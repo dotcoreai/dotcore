@@ -275,9 +275,12 @@ in the same change that adds, removes or renames a folder it lists.
 - **sized**: a configuration's hardware class and binding that a sizing evidence mark covers. A
   **not-sized** one still deploys, in full GPU or by context where its engine needs no sized value,
   and is never recommended.
+- **sized on a release**: what operators see as sized for one engine release: the release holds
+  memory like the one the configuration runs by default or the one its mark names. The rules are in
+  [catalog](docs/specs/catalog.md#sizing).
 - **sizing evidence**: a mark on a sized class or binding saying how well its sizing is
-  established (rough, fitted or validated) and, when known, the engine release it was established
-  on. The rules are in [catalog](docs/specs/catalog.md#sizing).
+  established (rough or fitted), on what date and, when known, on which engine release. The rules
+  are in [catalog](docs/specs/catalog.md#sizing).
 - **sizing scenario**: the context per request, parallel requests and optional total context an
   operator picks to estimate memory; advisory, never used for admission or placement.
 - **memory pool**: memory a target draws from: one pool per dedicated GPU, and one host pool per

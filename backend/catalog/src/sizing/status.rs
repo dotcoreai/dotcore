@@ -4,7 +4,8 @@
 //! The status says whether sizing exists and how far it can be trusted on that release: sizing
 //! established on the release, or on one its engine line declares holds memory the same way for the
 //! configuration, keeps its level; sizing established elsewhere, or on no recorded release, is
-//! carried over. Every caller reads the status from here, so the console, the API and the fit agree.
+//! carried over. Carried over is the catalog's own bookkeeping: clients get the level alone. Every
+//! caller reads the status from here, so launches, the API and the fit agree.
 
 use std::collections::BTreeSet;
 
@@ -38,29 +39,26 @@ pub enum SizingStatus {
 }
 
 impl SizingStatus {
-    /// The transport form of the status: its level, the release it was established on and whether
-    /// it is carried over.
+    /// The transport form of the status: its level alone.
     pub fn to_proto(&self) -> ProtoSizingStatus {
-        let level = |level: &SizingLevel| match level {
-            SizingLevel::Rough => ProtoSizingLevel::Rough,
-            SizingLevel::Fitted => ProtoSizingLevel::Fitted,
-            SizingLevel::Validated => ProtoSizingLevel::Validated,
-        };
-        let (level, established_on, carried_over) = match self {
-            Self::NotSized => (ProtoSizingLevel::NotSized, None, false),
-            Self::Sized {
-                level: sized,
-                established_on,
-            } => (level(sized), Some(established_on), false),
-            Self::CarriedOver {
-                level: sized,
-                established_on,
-            } => (level(sized), established_on.as_ref(), true),
+        let level = match self {
+            Self::NotSized => ProtoSizingLevel::NotSized,
+            Self::Sized { level, .. } | Self::CarriedOver { level, .. } => match level {
+                SizingLevel::Rough => ProtoSizingLevel::Rough,
+                SizingLevel::Fitted => ProtoSizingLevel::Fitted,
+            },
         };
         ProtoSizingStatus {
             level: level as i32,
-            established_on_engine_release_id: established_on.cloned().unwrap_or_default(),
-            carried_over,
+        }
+    }
+
+    /// The release the sizing was established on; none when not sized or no release is recorded.
+    pub fn established_on(&self) -> Option<&str> {
+        match self {
+            Self::NotSized => None,
+            Self::Sized { established_on, .. } => Some(established_on),
+            Self::CarriedOver { established_on, .. } => established_on.as_deref(),
         }
     }
 }
@@ -187,14 +185,14 @@ mod tests {
 
         assert_eq!(
             sizing_status(
-                &SizingEvidence::new(SizingLevel::Validated, Some("previous")),
+                &SizingEvidence::new(SizingLevel::Fitted, Some("previous")),
                 &line,
                 "model",
                 "local",
                 "current",
             ),
             SizingStatus::Sized {
-                level: SizingLevel::Validated,
+                level: SizingLevel::Fitted,
                 established_on: "previous".to_owned(),
             }
         );
@@ -259,6 +257,7 @@ mod tests {
         EngineLineSameSizing {
             release: release.to_owned(),
             r#as: r#as.to_owned(),
+            date: "2026-11-26".to_owned(),
             except: except
                 .iter()
                 .map(|(model_id, configuration_id)| ModelConfigurationReference {

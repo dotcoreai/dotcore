@@ -341,8 +341,8 @@ fn a_dry_run_lists_the_engine_releases_and_marks_the_release_used_without_the_fl
         [
             "Engine releases, set with --engine-release <release>",
             "  Release     Version  Released    Sizing",
-            "  2026-11-13  b7120    2026-11-12  unsized",
-            "  2026-10-02  b7001    2026-10-01           (used without the flag)",
+            "  2026-11-13  b7120    2026-11-12  not sized",
+            "  2026-10-02  b7001    2026-10-01             (used without the flag)",
         ]
     );
     assert_eq!(manager.state().catalog.estimate_requests.len(), 1);
@@ -1728,11 +1728,9 @@ fn modes_site(default: DeploymentMemoryMode) -> FakeState {
 /// the line's default.
 fn releases_site() -> FakeState {
     let mut state = deploy_site();
-    let sizing = |level: SizingLevel, carried_over: bool| {
+    let sizing = |level: SizingLevel| {
         Some(SizingStatus {
             level: level.into(),
-            carried_over,
-            ..SizingStatus::default()
         })
     };
     state.catalog.estimate.hardware_class_estimates = vec![HardwareClassResourceEstimate {
@@ -1742,13 +1740,13 @@ fn releases_site() -> FakeState {
                 engine_release_id: "2026-11-13".to_owned(),
                 engine_version: "b7120".to_owned(),
                 released_on: "2026-11-12".to_owned(),
-                sizing_status: sizing(SizingLevel::Fitted, true),
+                sizing_status: sizing(SizingLevel::NotSized),
             },
             EngineReleaseChoice {
                 engine_release_id: "2026-10-02".to_owned(),
                 engine_version: "b7001".to_owned(),
                 released_on: "2026-10-01".to_owned(),
-                sizing_status: sizing(SizingLevel::Validated, false),
+                sizing_status: sizing(SizingLevel::Fitted),
             },
         ],
         ..HardwareClassResourceEstimate::default()

@@ -328,13 +328,17 @@ struct BindingSizingSource {
     parameters: BTreeMap<String, u64>,
 }
 
-/// A sizing evidence mark: how well a class's or binding's sizing is established, and the engine
-/// release it was established on, when known. Dotcore derives the sizing status from the level and
-/// the release; the reference points sizing work at the measurements behind the mark.
+/// A sizing evidence mark: how well a class's or binding's sizing is established, when its
+/// constants were last established, and the engine release it was established on, when known.
+/// Dotcore derives the sizing status from the level and the release; the reference points sizing
+/// work at the measurements behind the mark.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct SizingEvidence {
     pub(crate) level: SizingLevel,
+    // A mark without one reads as empty, which loading rejects by naming the mark.
+    #[serde(default)]
+    pub(crate) date: String,
     #[serde(default)]
     pub(crate) engine_release_id: Option<String>,
     #[expect(
@@ -350,6 +354,7 @@ impl SizingEvidence {
     pub(crate) fn new(level: SizingLevel, engine_release_id: Option<&str>) -> Self {
         Self {
             level,
+            date: "2026-11-01".to_owned(),
             engine_release_id: engine_release_id.map(str::to_owned),
             reference: None,
         }
@@ -357,13 +362,12 @@ impl SizingEvidence {
 }
 
 /// How well a sizing is established, from the least to the most: rough (copied, derived or
-/// unclear), fitted (measured on its hardware class) or validated (checked on its engine release).
+/// unclear) or fitted (measured on its hardware class).
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum SizingLevel {
     Rough,
     Fitted,
-    Validated,
 }
 
 #[cfg(test)]
@@ -579,7 +583,7 @@ mod tests {
                         &[("a", &[("base", 40)]), ("b", &[("base", 50)])],
                     );
                     support.binding_sizing[0].evidence =
-                        Some(SizingEvidence::new(SizingLevel::Validated, Some("release")));
+                        Some(SizingEvidence::new(SizingLevel::Rough, Some("release")));
                     support
                 }),
             ],
@@ -605,7 +609,7 @@ mod tests {
                 ("class-marked", "a", SizingLevel::Fitted, None),
                 ("class-marked", "b", SizingLevel::Fitted, None),
                 ("binding-marked", "a", SizingLevel::Rough, None),
-                ("both-marked", "a", SizingLevel::Validated, Some("release")),
+                ("both-marked", "a", SizingLevel::Rough, Some("release")),
                 ("both-marked", "b", SizingLevel::Fitted, None),
             ]
         );

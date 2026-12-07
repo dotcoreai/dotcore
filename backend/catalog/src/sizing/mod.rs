@@ -82,6 +82,11 @@ pub(super) struct CompiledSizing {
 }
 
 impl CompiledSizing {
+    /// The date this sizing's constants were last established, as YYYY-MM-DD.
+    pub(super) fn date(&self) -> &str {
+        &self.evidence.date
+    }
+
     /// How well this sizing is established for a configuration of `line` that runs
     /// `engine_release_id`.
     pub(super) fn status(

@@ -3,8 +3,8 @@
 //!
 //! Each support row is one configuration on one hardware class it supports, with its bindings'
 //! sizing rolled up to the weakest, the profiles and recommendation entries that reach it, and the
-//! next sizing step. Rows that need work are ranked catalog-wide by step (size, re-check, fit,
-//! validate), then by best recommendation position, then by model intelligence, a model with no
+//! next sizing step. Rows that need work are ranked catalog-wide by step (size, re-check, fit),
+//! then by best recommendation position, then by model intelligence, a model with no
 //! score first. The declared recommendation lists come with the rows each entry resolves to, and
 //! each live engine release with the setups it lists and their sizing on it, so a maintainer sees
 //! what is left to size before a release can become the default. The answer reads the catalog
@@ -75,7 +75,6 @@ enum WorkStep {
     Size,
     Recheck,
     Fit,
-    Validate,
     None,
 }
 
@@ -93,8 +92,7 @@ impl WorkStep {
         };
         match level {
             SizingLevel::Rough => Self::Fit,
-            SizingLevel::Fitted => Self::Validate,
-            SizingLevel::Validated => Self::None,
+            SizingLevel::Fitted => Self::None,
         }
     }
 
@@ -103,7 +101,6 @@ impl WorkStep {
             Self::Size => SizingWorkStep::Size,
             Self::Recheck => SizingWorkStep::Recheck,
             Self::Fit => SizingWorkStep::Fit,
-            Self::Validate => SizingWorkStep::Validate,
             Self::None => SizingWorkStep::None,
         }
     }
@@ -150,6 +147,10 @@ fn support_row(
         .min()
         .unwrap_or(WorkStep::Size);
     let differ = bindings.iter().any(|(_, status)| *status != weakest);
+    let date = |binding_id: &str| {
+        catalog.sizing_date(model_id, configuration_id, hardware_class_id, binding_id)
+    };
+    let oldest = oldest_date(bindings.iter().map(|(binding_id, _)| date(binding_id)));
 
     let key = RowKey::new(model_id, configuration_id, hardware_class_id);
     RankedRow {
@@ -163,6 +164,8 @@ fn support_row(
             pinned: configuration.pinned_engine_release_id.is_some(),
             sizing_status: Some(weakest.to_proto()),
             sizing_establishment: establishment(&weakest) as i32,
+            established_on_engine_release_id: established_on(&weakest),
+            sizing_date: oldest,
             bindings: if differ {
                 bindings
                     .iter()
@@ -170,6 +173,8 @@ fn support_row(
                         binding_id: (*binding_id).to_owned(),
                         sizing_status: Some(status.to_proto()),
                         sizing_establishment: establishment(status) as i32,
+                        established_on_engine_release_id: established_on(status),
+                        sizing_date: date(binding_id).unwrap_or_default().to_owned(),
                         next_step: WorkStep::of(status).to_proto() as i32,
                     })
                     .collect()
@@ -241,7 +246,7 @@ fn intelligence_order(left: Option<f64>, right: Option<f64>) -> Ordering {
     }
 }
 
-/// Sizing levels from the weakest: not sized, rough, fitted, validated.
+/// Sizing levels from the weakest: not sized, rough, fitted.
 fn level_rank(status: &SizingStatus) -> u8 {
     match status {
         SizingStatus::NotSized => 0,
@@ -249,10 +254,24 @@ fn level_rank(status: &SizingStatus) -> u8 {
             match level {
                 SizingLevel::Rough => 1,
                 SizingLevel::Fitted => 2,
-                SizingLevel::Validated => 3,
             }
         }
     }
+}
+
+/// The oldest of the bindings' sizing dates, as the read names it: empty when any isn't sized.
+/// Dates are validated as YYYY-MM-DD, so their text sorts as the dates do.
+fn oldest_date<'a>(dates: impl Iterator<Item = Option<&'a str>>) -> String {
+    dates
+        .collect::<Option<Vec<_>>>()
+        .and_then(|dates| dates.into_iter().min())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// The release the status's evidence was established on, as the read names it: empty for none.
+fn established_on(status: &SizingStatus) -> String {
+    status.established_on().unwrap_or_default().to_owned()
 }
 
 fn establishment(status: &SizingStatus) -> SizingEstablishment {
@@ -350,24 +369,28 @@ fn release_setup(
     row: &CatalogSupportRow,
     release_id: &str,
 ) -> (CatalogReleaseSetup, SizingStatus) {
-    let statuses = catalog
+    let binding_ids = catalog
         .model_configuration(&row.model_id, &row.configuration_id)
         .map(|configuration| {
             configuration
                 .artifact_bindings
                 .iter()
-                .map(|binding| {
-                    catalog.sizing_status(
-                        &row.model_id,
-                        &row.configuration_id,
-                        &row.hardware_class_id,
-                        &binding.binding_id,
-                        release_id,
-                    )
-                })
+                .map(|binding| binding.binding_id.as_str())
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
+    let statuses = binding_ids
+        .iter()
+        .map(|binding_id| {
+            catalog.sizing_status(
+                &row.model_id,
+                &row.configuration_id,
+                &row.hardware_class_id,
+                binding_id,
+                release_id,
+            )
+        })
+        .collect::<Vec<_>>();
     let weakest = |key: fn(&SizingStatus) -> u8| {
         statuses
             .iter()
@@ -385,7 +408,8 @@ fn release_setup(
         pinned_here: row.pinned && row.engine_release_id == release_id,
         sizing_level: level.to_proto().level,
         sizing_establishment: establishment(&established) as i32,
-        established_on_engine_release_id: established.to_proto().established_on_engine_release_id,
+        established_on_engine_release_id: established_on(&established),
+        sizing_date: row.sizing_date.clone(),
     };
     (setup, established)
 }
@@ -600,7 +624,7 @@ mod tests {
     };
 
     use crate::{
-        Catalog, OciArtifactPolicy,
+        Catalog, CatalogModelId, OciArtifactPolicy, SizingStatus,
         test_support::{
             AcceptEngineDeclarations, create_empty_catalog_source, temporary_catalog_root,
             write_recommendations, write_sizing_engine,
@@ -628,8 +652,8 @@ mod tests {
                 summary("zeta", "nvidia", SizingWorkStep::Fit, 6),
                 summary("beta", "nvidia", SizingWorkStep::Fit, 7),
                 summary("eta", "apple", SizingWorkStep::Fit, 8),
-                summary("alpha", "apple", SizingWorkStep::Validate, 9),
-                // Validated on the release it runs: no work.
+                // Fitted on the release it runs: no work.
+                summary("alpha", "apple", SizingWorkStep::None, 0),
                 summary("gamma", "apple", SizingWorkStep::None, 0),
             ]
         );
@@ -679,6 +703,29 @@ mod tests {
                 ),
             ]
         );
+
+        // The row shows its oldest binding date, each binding its own, and each release setup the
+        // row's; an unsized row has none.
+        assert_eq!(delta.sizing_date, "2026-11-05");
+        assert_eq!(
+            delta
+                .bindings
+                .iter()
+                .map(|binding| binding.sizing_date.as_str())
+                .collect::<Vec<_>>(),
+            ["2026-11-20", "2026-11-05"]
+        );
+        assert_eq!(
+            support
+                .engine_releases
+                .iter()
+                .flat_map(|release| &release.setups)
+                .filter(|setup| setup.model_id == "delta")
+                .map(|setup| setup.sizing_date.as_str())
+                .collect::<Vec<_>>(),
+            ["2026-11-05"]
+        );
+        assert_eq!(row("alpha", "nvidia").sizing_date, "");
 
         // A class mark naming a retired release: both bindings agree, so none are listed.
         let gamma = row("gamma", "nvidia");
@@ -786,6 +833,65 @@ mod tests {
     }
 
     #[test]
+    fn operators_see_sizing_on_releases_that_hold_memory_like_the_one_run_or_the_marks() {
+        let root = release_fixture();
+        fs::write(
+            root.join("engine-lines/fixture-engine.yaml"),
+            r#"engineLineId: "fixture-engine"
+default: "fixture-engine"
+pinned: ["older-engine", "newer-engine"]
+retired: ["retired-engine"]
+sameSizing:
+  - release: "newer-engine"
+    as: "fixture-engine"
+    date: 2026-11-26
+    except: [{ modelId: "mixed", configurationId: "local" }]
+"#,
+        )
+        .expect("engine line with an excepted configuration");
+        let catalog = load(&root);
+
+        // Whether a setup counts as sized on the older, default and newer releases.
+        let sized_on = |model_id: &str| {
+            ["older-engine", "fixture-engine", "newer-engine"].map(|release_id| {
+                catalog.operator_sizing_status(model_id, "local", "nvidia", "sized", release_id)
+                    != SizingStatus::NotSized
+            })
+        };
+        assert_eq!(sized_on("unsized"), [false, false, false]);
+        // No release recorded: where it runs and on the release linked to that one.
+        assert_eq!(sized_on("unrecorded"), [false, true, true]);
+        // Established on a release its line retired: the same.
+        assert_eq!(sized_on("retired-mark"), [false, true, true]);
+        // The link excepts it.
+        assert_eq!(sized_on("mixed"), [false, true, false]);
+        // Pinned to the release its mark names, which nothing links to.
+        assert_eq!(sized_on("old-pin"), [true, false, false]);
+        // Pinned to a release the line links to the default.
+        assert_eq!(sized_on("new-pin"), [false, true, true]);
+
+        // A development launch that runs another release makes it the release the setup runs.
+        let overridden = catalog
+            .with_engine_release(
+                &CatalogModelId("unrecorded".to_owned()),
+                "older-engine",
+                &AcceptEngineDeclarations,
+            )
+            .expect("development release override");
+        assert_ne!(
+            overridden.operator_sizing_status(
+                "unrecorded",
+                "local",
+                "nvidia",
+                "sized",
+                "older-engine"
+            ),
+            SizingStatus::NotSized
+        );
+        fs::remove_dir_all(root).expect("catalog fixture cleanup");
+    }
+
+    #[test]
     fn each_release_lists_its_setups_with_their_sizing_on_that_release() {
         let root = release_fixture();
         let catalog = load(&root);
@@ -842,7 +948,7 @@ mod tests {
                         setup(
                             "new-pin",
                             true,
-                            SizingLevel::Validated,
+                            SizingLevel::Fitted,
                             OnRelease,
                             "newer-engine"
                         ),
@@ -1000,7 +1106,7 @@ mod tests {
         let status = row.sizing_status.as_ref().expect("sizing status");
         (
             status.level(),
-            status.established_on_engine_release_id.clone(),
+            row.established_on_engine_release_id.clone(),
             row.sizing_establishment(),
         )
     }
@@ -1036,7 +1142,9 @@ mod tests {
             let release = release
                 .map(|release| format!(", engineReleaseId: \"{release}\""))
                 .unwrap_or_default();
-            format!("        evidence: {{ level: {level}{release} }}\n{BOTH_BINDINGS}")
+            format!(
+                "        evidence: {{ level: {level}, date: 2026-11-01{release} }}\n{BOTH_BINDINGS}"
+            )
         };
         let on_release = Some("fixture-engine");
         write_model(
@@ -1060,7 +1168,7 @@ mod tests {
             Some(80),
             &[
                 ("nvidia", mark("FITTED", Some("retired-engine"))),
-                ("apple", mark("VALIDATED", on_release)),
+                ("apple", mark("FITTED", on_release)),
             ],
         );
         write_model(
@@ -1069,7 +1177,7 @@ mod tests {
             Some(30),
             &[(
                 "nvidia",
-                "        evidence: { level: ROUGH, engineReleaseId: \"fixture-engine\" }\n        bindingSizing:\n          - bindingId: \"sized\"\n          - bindingId: \"second\"\n            evidence: { level: FITTED, engineReleaseId: \"retired-engine\" }\n".to_owned(),
+                "        evidence: { level: ROUGH, date: 2026-11-20, engineReleaseId: \"fixture-engine\" }\n        bindingSizing:\n          - bindingId: \"sized\"\n          - bindingId: \"second\"\n            evidence: { level: FITTED, date: 2026-11-05, engineReleaseId: \"retired-engine\" }\n".to_owned(),
             )],
         );
         write_model(
@@ -1137,7 +1245,7 @@ default: "fixture-engine"
 pinned: ["older-engine", "newer-engine"]
 retired: ["retired-engine"]
 sameSizing:
-  - { release: "newer-engine", as: "fixture-engine" }
+  - { release: "newer-engine", as: "fixture-engine", date: 2026-11-26 }
 "#,
         )
         .expect("engine line with pinned releases");
@@ -1148,7 +1256,9 @@ sameSizing:
                 .unwrap_or_default();
             vec![(
                 "nvidia",
-                format!("        evidence: {{ level: {level}{release} }}\n{BOTH_BINDINGS}"),
+                format!(
+                    "        evidence: {{ level: {level}, date: 2026-11-01{release} }}\n{BOTH_BINDINGS}"
+                ),
             )]
         };
         write_model(&root, "base", None, &mark("FITTED", Some("fixture-engine")));
@@ -1166,12 +1276,12 @@ sameSizing:
             None,
             &[(
                 "nvidia",
-                "        evidence: { level: ROUGH, engineReleaseId: \"fixture-engine\" }\n        bindingSizing:\n          - bindingId: \"sized\"\n          - bindingId: \"second\"\n            evidence: { level: FITTED }\n".to_owned(),
+                "        evidence: { level: ROUGH, date: 2026-11-01, engineReleaseId: \"fixture-engine\" }\n        bindingSizing:\n          - bindingId: \"sized\"\n          - bindingId: \"second\"\n            evidence: { level: FITTED, date: 2026-11-01 }\n".to_owned(),
             )],
         );
         for (model_id, release, level) in [
             ("old-pin", "older-engine", "FITTED"),
-            ("new-pin", "newer-engine", "VALIDATED"),
+            ("new-pin", "newer-engine", "FITTED"),
         ] {
             write_model(&root, model_id, None, &mark(level, Some(release)));
             let path = root.join(format!("models/{model_id}.yaml"));

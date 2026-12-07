@@ -137,6 +137,7 @@ fn render(catalog: &Catalog, work: &ListCatalogSupportResponse) -> Message {
                 row.engine_release_id.clone(),
                 level_label(row).to_owned(),
                 sized_on_label(row),
+                date_label(row),
                 recommended_label(&row.recommended_in),
             ]
         })
@@ -151,6 +152,7 @@ fn render(catalog: &Catalog, work: &ListCatalogSupportResponse) -> Message {
             "ENGINE RELEASE",
             "SIZING",
             "SIZED ON",
+            "SIZING DATE",
             "RECOMMENDED IN",
         ]
         .map(str::to_owned)
@@ -172,7 +174,6 @@ fn step_label(step: SizingWorkStep) -> &'static str {
         SizingWorkStep::Size => "Size",
         SizingWorkStep::Recheck => "Re-check",
         SizingWorkStep::Fit => "Fit",
-        SizingWorkStep::Validate => "Validate",
         SizingWorkStep::None | SizingWorkStep::Unspecified => "-",
     }
 }
@@ -181,7 +182,6 @@ fn level_label(row: &CatalogSupportRow) -> &'static str {
     match row.sizing_status.as_ref().map(|status| status.level()) {
         Some(SizingLevel::Rough) => "rough",
         Some(SizingLevel::Fitted) => "fitted",
-        Some(SizingLevel::Validated) => "validated",
         Some(SizingLevel::NotSized | SizingLevel::Unspecified) | None => "not sized",
     }
 }
@@ -189,13 +189,20 @@ fn level_label(row: &CatalogSupportRow) -> &'static str {
 /// The release the sizing was established on, where the row needs a re-check against the release
 /// it runs.
 fn sized_on_label(row: &CatalogSupportRow) -> String {
-    let other_release = row.sizing_establishment() == SizingEstablishment::OnOtherRelease;
-    row.sizing_status
-        .as_ref()
-        .filter(|_| other_release)
-        .map_or("-".to_owned(), |status| {
-            status.established_on_engine_release_id.clone()
-        })
+    if row.sizing_establishment() == SizingEstablishment::OnOtherRelease {
+        row.established_on_engine_release_id.clone()
+    } else {
+        "-".to_owned()
+    }
+}
+
+/// The date of the row's sizing; a dash when it isn't sized.
+fn date_label(row: &CatalogSupportRow) -> String {
+    if row.sizing_date.is_empty() {
+        "-".to_owned()
+    } else {
+        row.sizing_date.clone()
+    }
 }
 
 /// The best recommendation positions of a row, as `<class> <use case> #<position>`.
@@ -238,16 +245,16 @@ mod tests {
     use dotcore_catalog::{
         OciArtifactPolicy,
         test_support::{
-            ACCEPT_ENGINE_DECLARATIONS, FITTED_BINDING_SIZING, UNPARAMETERIZED_BINDING_SIZING,
-            create_empty_catalog_source, temporary_catalog_root, write_hardware_classes,
-            write_sizing_engine, write_sizing_model_with,
+            ACCEPT_ENGINE_DECLARATIONS, FITTED_BINDING_SIZING, create_empty_catalog_source,
+            temporary_catalog_root, write_hardware_classes, write_sizing_engine,
+            write_sizing_model_with,
         },
     };
 
     use super::*;
 
     const SIZING: &str = "    sizing:\n      estimates:\n        acceleratorMemory:\n          unit: bytes\n          equation: \"${total-context}\"\n";
-    const ROUGH: &str = "        evidence: { level: ROUGH }\n        bindingSizing:\n          - bindingId: \"sized\"\n          - bindingId: \"second\"\n";
+    const ROUGH: &str = "        evidence: { level: ROUGH, date: 2026-11-01 }\n        bindingSizing:\n          - bindingId: \"sized\"\n          - bindingId: \"second\"\n";
 
     fn arguments() -> ListArgs {
         ListArgs {
@@ -291,11 +298,6 @@ mod tests {
         create_empty_catalog_source(&root);
         write_sizing_engine(&root);
         write_hardware_classes(&root);
-        write_model(
-            &root,
-            "a-validated",
-            &format!("        evidence: {{ level: VALIDATED }}\n{UNPARAMETERIZED_BINDING_SIZING}"),
-        );
         write_model(&root, "b-fitted", FITTED_BINDING_SIZING);
         write_model(&root, "c-rough", ROUGH);
         write_model(&root, "d-not-sized", "");
@@ -330,24 +332,25 @@ mod tests {
                         row[1].clone(),
                         row[2].clone(),
                         row[6].clone(),
+                        row[8].clone(),
                     )
                 })
                 .collect::<Vec<_>>()
         };
-        let expected = |rank: &str, step: &str, model: &str, level: &str| {
+        let expected = |rank: &str, step: &str, model: &str, level: &str, date: &str| {
             (
                 rank.to_owned(),
                 step.to_owned(),
                 model.to_owned(),
                 level.to_owned(),
+                date.to_owned(),
             )
         };
         assert_eq!(
             order(&table),
             [
-                expected("1", "Size", "Model d-not-sized", "not sized"),
-                expected("2", "Fit", "Model c-rough", "rough"),
-                expected("3", "Validate", "Model b-fitted", "fitted"),
+                expected("1", "Size", "Model d-not-sized", "not sized", "-"),
+                expected("2", "Fit", "Model c-rough", "rough", "2026-11-01"),
             ]
         );
         // Same rows, same order as the catalog's own work order.
@@ -378,7 +381,7 @@ mod tests {
                 .rows
                 .last()
                 .map(|row| (row.model_id.as_str(), row.work_rank)),
-            Some(("a-validated", 0))
+            Some(("b-fitted", 0))
         );
         fs::remove_dir_all(root).expect("catalog fixture cleanup");
     }
@@ -407,7 +410,7 @@ mod tests {
                 engine_line: Some("fixture-engine".to_owned()),
                 ..arguments()
             }),
-            ["d-not-sized", "c-rough", "b-fitted"]
+            ["d-not-sized", "c-rough"]
         );
         assert_eq!(
             ids(ListArgs {
@@ -421,7 +424,7 @@ mod tests {
                 hardware_class: Some("nvidia".to_owned()),
                 ..arguments()
             }),
-            ["d-not-sized", "c-rough", "b-fitted"]
+            ["d-not-sized", "c-rough"]
         );
         fs::remove_dir_all(root).expect("catalog fixture cleanup");
     }

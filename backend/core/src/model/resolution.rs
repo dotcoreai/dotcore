@@ -51,10 +51,7 @@ use crate::{
             CustomArgumentConflict, EngineContext, EngineIntegrationError,
             EngineIntegrationRegistry, engine_artifact_kinds,
         },
-        memory_mode::{
-            AvailableModes, MemoryMode, ResolvedMemory, TargetMemory, resolve_memory,
-            sizing_prefers_by_context,
-        },
+        memory_mode::{AvailableModes, MemoryMode, ResolvedMemory, TargetMemory, resolve_memory},
         resolved::ResolvedHardwareRequirementsValue,
         selection::{
             EngineArtifactSelectionError, MatchedEngineTarget, SelectedEngineArtifact,
@@ -83,6 +80,11 @@ pub(crate) struct ResolvedLocalModelValues {
     pub(crate) available_modes: AvailableModes,
 
     pub(crate) sizing_status: SizingStatus,
+
+    /// The sizing status operators see for the release the selection runs, which snapshots retain
+    /// and which decides the mode a request naming none prefers.
+    pub(crate) operator_sizing_status: SizingStatus,
+
     pub(crate) launch_rejection: Option<LaunchRejection>,
 }
 
@@ -124,7 +126,7 @@ impl ResolvedLocalModelValues {
             claim_while_running,
             engine_margin_bytes,
             whole_pool_claim,
-            status: Some(self.sizing_status.to_proto()),
+            status: Some(self.operator_sizing_status.to_proto()),
         }
     }
 
@@ -167,7 +169,7 @@ impl ResolvedLocalModelValues {
             },
             derived_engine_parameter_values: Some(self.derived_engine_parameter_values),
             launch_rejection: self.launch_rejection.as_ref().map(launch_rejection_message),
-            sizing_status: Some(self.sizing_status.to_proto()),
+            sizing_status: Some(self.operator_sizing_status.to_proto()),
             // Only the resource estimate lists the releases the configuration can run.
             engine_release_choices: Vec::new(),
             resolved_engine_release_id: String::new(),
@@ -188,6 +190,11 @@ pub(crate) struct EvaluatedValues {
     pub(crate) available_modes: AvailableModes,
 
     pub(crate) sizing_status: SizingStatus,
+
+    /// The sizing status operators see for the release the selection runs, which decides the mode
+    /// a request naming none prefers.
+    pub(crate) operator_sizing_status: SizingStatus,
+
     pub(crate) launch_rejection: Option<LaunchRejection>,
 }
 
@@ -936,6 +943,7 @@ fn evaluate_selected_values(
         memory,
         available_modes,
         sizing_status,
+        operator_sizing_status,
         launch_rejection,
     } = evaluate_values(catalog, profile_id, configuration, &selection)?;
     Ok(ResolvedLocalModelValues {
@@ -948,6 +956,7 @@ fn evaluate_selected_values(
         memory,
         available_modes,
         sizing_status,
+        operator_sizing_status,
         launch_rejection,
     })
 }
@@ -1001,12 +1010,13 @@ pub(crate) fn evaluate_values(
         .hardware_class_id
         .clone();
     let sizing_status = selection_sizing_status(catalog, selection);
+    let operator_sizing_status = selection_operator_sizing_status(catalog, selection);
     let sized = sizing_status != SizingStatus::NotSized;
     let available = AvailableModes::of(selection, &schema, sized, engine_parameter_values);
     let memory_mode = MemoryMode::resolve(
         configuration.memory_mode.as_ref(),
         available,
-        sizing_prefers_by_context(&sizing_status, selection.engine_release_pick.is_override()),
+        operator_sizing_status != SizingStatus::NotSized,
         engine_parameter_values,
     );
     memory_mode
@@ -1114,6 +1124,7 @@ pub(crate) fn evaluate_values(
         memory,
         available_modes: available,
         sizing_status,
+        operator_sizing_status,
         launch_rejection,
     })
 }
@@ -1122,6 +1133,20 @@ pub(crate) fn evaluate_values(
 /// it runs.
 fn selection_sizing_status(catalog: &Catalog, selection: &LocalModelSelection) -> SizingStatus {
     catalog.sizing_status(
+        &selection.model.model_id,
+        &selection.configuration.configuration_id,
+        &selection.hardware_support.hardware_class.hardware_class_id,
+        &selection.binding.binding_id,
+        &selection.engine_release.engine_release_id,
+    )
+}
+
+/// The sizing status operators see for a selection on the engine release it runs.
+fn selection_operator_sizing_status(
+    catalog: &Catalog,
+    selection: &LocalModelSelection,
+) -> SizingStatus {
+    catalog.operator_sizing_status(
         &selection.model.model_id,
         &selection.configuration.configuration_id,
         &selection.hardware_support.hardware_class.hardware_class_id,
@@ -1981,7 +2006,7 @@ mod tests {
                 claim_while_running: false,
                 engine_margin_bytes: None,
                 whole_pool_claim: false,
-                status: crate::test_support::fitted_carried_over(),
+                status: crate::test_support::fitted(),
             })
         );
         assert_eq!(values.engine_parameter_values, expected_values);
@@ -2002,12 +2027,14 @@ mod tests {
           minimumSystemMemoryBytes: "16000000000"
         evidence:
           level: FITTED
+          date: 2026-11-01
         bindingSizing:
           - bindingId: "sized"
           - bindingId: "second"
       - hardwareClassId: "apple"
         evidence:
           level: FITTED
+          date: 2026-11-01
         bindingSizing:
           - bindingId: "sized"
           - bindingId: "second"
@@ -2065,7 +2092,7 @@ mod tests {
                 claim_while_running: false,
                 engine_margin_bytes: None,
                 whole_pool_claim: false,
-                status: crate::test_support::fitted_carried_over(),
+                status: crate::test_support::fitted(),
             })
         );
         assert_eq!(
@@ -2129,12 +2156,14 @@ mod tests {
         let two_classes = hardware_class_catalog(
             r#"        evidence:
           level: FITTED
+          date: 2026-11-01
         bindingSizing:
           - bindingId: "sized"
           - bindingId: "second"
       - hardwareClassId: "apple"
         evidence:
           level: FITTED
+          date: 2026-11-01
         bindingSizing:
           - bindingId: "sized"
           - bindingId: "second"
@@ -2200,7 +2229,7 @@ mod tests {
                 claim_while_running: false,
                 engine_margin_bytes: None,
                 whole_pool_claim: false,
-                status: crate::test_support::fitted_carried_over(),
+                status: crate::test_support::fitted(),
             }
         );
     }
@@ -2226,7 +2255,7 @@ mod tests {
                 claim_while_running: false,
                 engine_margin_bytes: None,
                 whole_pool_claim: false,
-                status: crate::test_support::fitted_carried_over(),
+                status: crate::test_support::fitted(),
             }
         );
     }
@@ -2252,7 +2281,7 @@ mod tests {
                 claim_while_running: false,
                 engine_margin_bytes: None,
                 whole_pool_claim: false,
-                status: crate::test_support::fitted_carried_over(),
+                status: crate::test_support::fitted(),
             }
         );
     }
@@ -2305,7 +2334,7 @@ mod tests {
                 claim_while_running: false,
                 engine_margin_bytes: None,
                 whole_pool_claim: false,
-                status: crate::test_support::fitted_carried_over(),
+                status: crate::test_support::fitted(),
             })
         );
     }

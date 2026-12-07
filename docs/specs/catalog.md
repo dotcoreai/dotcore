@@ -128,6 +128,8 @@ option effects itself.
 - Every engine release declares its upstream date: the UTC calendar date of the upstream commit it
   pins, the tag's commit for a tagged release, so every engine is dated by one rule whatever its
   version looks like. A release without a valid date is refused.
+- Every sizing evidence mark and same-sizing entry declares a calendar date, and is refused without
+  a valid one.
 - A configuration may exclude release parameters, never a shared engine parameter. Its profiles and
   sizing may name only the parameters it keeps. Exclusions apply before the other checks; engine
   adapters decide which exclusions an engine path requires.
@@ -235,7 +237,8 @@ one model.
 - Names the releases of one engine and their roles: one default, at most one candidate under
   evaluation that nothing runs by default, the releases configurations pin, and retired names whose
   release is gone, kept so older sizing marks still resolve.
-- May say that two of its releases hold memory the same way, except for named configurations.
+- May say that two of its releases hold memory the same way, except for named configurations, with
+  the date of the check that showed it.
 - A bump adds a release as the candidate, then promotes it to the default. A parameter that changes
   type, unit or meaning starts a new line.
 
@@ -252,23 +255,28 @@ one model.
   parameter values the caller omitted, and advisory estimates for GPU and host memory.
 - A class or binding is sized exactly when a sizing evidence mark covers it. A class's mark covers
   all its bindings and a binding's own mark overrides it. Constants no mark covers are rejected.
-- A mark states how well the sizing is established: rough (copied, derived or unclear), fitted
-  (measured on that class) or validated (checked at its engine release). It may name the engine
-  release the sizing was established on: a name of the configuration's engine line, retired names
-  included. Marks stay private with the constants.
-- A mark keeps its level on its own release, or on one linked to it by a same-sizing entry that
-  doesn't except the configuration. Otherwise the sizing is carried over: it still estimates, with
-  its level unchanged, and shows it was established elsewhere. A mark that names no release is
-  always carried over.
-- Clients get this derived sizing status: not sized or the level, the release it was established
-  on, and whether it is carried over. Equations, constants and marks never leave the server.
+- A mark states how well the sizing is established: rough (copied, derived or unclear) or fitted
+  (measured on that class), and the date its constants were last established. It may name the
+  engine release the sizing was established on: a name of the configuration's engine line, retired
+  names included. Marks stay private with the constants, except for what the catalog support read
+  answers below.
+- Two releases share sizing when they are the same one, or a same-sizing entry that doesn't except
+  the configuration links them.
+- A configuration with a mark is **sized on a release** that shares sizing with the one it runs by
+  default or with the mark's. Operators get the level there and not sized on any other release,
+  where the constants still estimate. They are never told where sizing was established.
+- Maintainers get a stricter answer: sizing is confirmed on a release that shares sizing with the
+  mark's and carried over on any other, a mark naming no release included. The catalog support read
+  gives it, with the release the sizing was established on and its date. A configuration on a class
+  shows the oldest date of its bindings.
+- Equations and constants never leave the server.
 - The status is readable per configuration, hardware class and binding, without a site
   ([models](models.md#advisory-reads)). A configuration on a class takes its weakest binding's
   status: the lowest level.
 - Sizing work follows one order, which the server computes: not sized, then sizing established on
-  another release (re-checked on the release it runs, whatever its level), then rough, then fitted.
-  A mark naming no release counts by its level, since there is nothing to re-check against.
-  Validated on the release it runs is no work. Within a step: the best recommendation position,
+  another release (re-checked on the release it runs, whatever its level), then rough. A mark naming
+  no release counts by its level, since there is nothing to re-check against. Fitted on the release
+  it runs is no work. Within a step: the best recommendation position,
   then the model's intelligence, a model with no score first, then identifiers.
 - A binding with no mark is not sized. Its configuration still deploys, and it is never recommended
   ([recommendations](recommendations.md)). Sizing is added later as evidence arrives.

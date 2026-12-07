@@ -1325,7 +1325,6 @@ async fn full_gpu_serves_its_started_context(minimum: Option<u64>) {
             whole_pool_claim: true,
             status: Some(SizingStatus {
                 level: SizingLevel::NotSized as i32,
-                ..Default::default()
             }),
         })
     );
@@ -2278,6 +2277,7 @@ configurations:
           minimumSystemMemoryBytes: "1"
         evidence:
           level: FITTED
+          date: 2026-11-01
         bindingSizing: [{{ bindingId: "probe-artifact" }}]
     engineConfiguration:
       engineKind: "ENGINE_KIND_LLAMA_CPP"
@@ -2303,6 +2303,7 @@ configurations:
           minimumSystemMemoryBytes: "1"
         evidence:
           level: FITTED
+          date: 2026-11-01
         bindingSizing: [{{ bindingId: "probe-artifact" }}]
     engineConfiguration:
       engineKind: "ENGINE_KIND_LLAMA_CPP"

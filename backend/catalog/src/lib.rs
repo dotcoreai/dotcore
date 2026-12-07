@@ -391,8 +391,9 @@ impl Catalog {
     }
 
     /// The engine releases a configuration can run, newest upstream date first and ties by release
-    /// ID, each with how well the configuration's binding is sized on one hardware class when it
-    /// runs it. Empty when the catalog doesn't hold the configuration or its line.
+    /// ID, each with the sizing status operators see for the configuration's binding on one
+    /// hardware class when it runs it. Empty when the catalog doesn't hold the configuration or its
+    /// line.
     pub fn engine_release_choices(
         &self,
         model_id: &str,
@@ -422,7 +423,7 @@ impl Catalog {
                 engine_version: release.version.clone(),
                 released_on: release.released_on.clone(),
                 sizing_status: Some(
-                    self.sizing_status(
+                    self.operator_sizing_status(
                         model_id,
                         configuration_id,
                         hardware_class_id,
@@ -558,6 +559,24 @@ impl Catalog {
         }
     }
 
+    /// The date the sizing of a configuration's binding on one hardware class was last established,
+    /// as YYYY-MM-DD; none when it isn't sized.
+    pub fn sizing_date(
+        &self,
+        model_id: &str,
+        configuration_id: &str,
+        hardware_class_id: &str,
+        binding_id: &str,
+    ) -> Option<&str> {
+        let key = SizingKey {
+            model_id: model_id.to_owned(),
+            configuration_id: configuration_id.to_owned(),
+            hardware_class_id: hardware_class_id.to_owned(),
+            binding_id: binding_id.to_owned(),
+        };
+        self.sizing.get(&key).map(|sizing| sizing.date())
+    }
+
     /// How well a configuration's binding is sized on one hardware class when it runs an engine
     /// release: the release it resolves to, or the one an override names.
     pub fn sizing_status(
@@ -582,6 +601,38 @@ impl Catalog {
             return SizingStatus::NotSized;
         };
         sizing.status(line, model_id, configuration_id, engine_release_id)
+    }
+
+    /// The sizing status operators see for a configuration's binding on one hardware class when it
+    /// runs an engine release. Sizing counts on the releases that hold memory the same way as the
+    /// one the configuration runs when none is picked, or as the one the sizing was established
+    /// on; on any other release the binding is not sized.
+    pub fn operator_sizing_status(
+        &self,
+        model_id: &str,
+        configuration_id: &str,
+        hardware_class_id: &str,
+        binding_id: &str,
+        engine_release_id: &str,
+    ) -> SizingStatus {
+        let status = self.sizing_status(
+            model_id,
+            configuration_id,
+            hardware_class_id,
+            binding_id,
+            engine_release_id,
+        );
+        let unlinked = matches!(status, SizingStatus::CarriedOver { .. })
+            && !self
+                .configuration_engine_release_id(model_id, configuration_id)
+                .is_some_and(|running| {
+                    self.shares_sizing(model_id, configuration_id, engine_release_id, running)
+                });
+        if unlinked {
+            SizingStatus::NotSized
+        } else {
+            status
+        }
     }
 
     /// Whether two engine releases hold memory the same way for a configuration: they are the same
@@ -1127,13 +1178,6 @@ pub struct CatalogLocalModelDeclarations {
 pub struct EngineReleasePick {
     /// Release the operator picked; absent when the selection runs the resolved one.
     named_release: Option<String>,
-}
-
-impl EngineReleasePick {
-    /// Whether the operator picked a release other than the one the configurations resolve to.
-    pub fn is_override(&self) -> bool {
-        self.named_release.is_some()
-    }
 }
 
 /// A release named for a local selection that its profile's configurations can't run, with the
@@ -1812,7 +1856,7 @@ mod tests {
         let pick = |catalog: &Catalog, model_id: &str, release_id: &str| {
             catalog
                 .pick_engine_release(&CatalogModelId(model_id.to_owned()), "balanced", release_id)
-                .map(|picked| picked.is_override())
+                .map(|picked| picked != crate::EngineReleasePick::default())
                 .map_err(|error| error.to_string())
         };
         let choices = |catalog: &Catalog, model_id: &str| {
@@ -1952,7 +1996,7 @@ mod tests {
           unit: bytes
           equation: "${baseBytes}"
 "#,
-            r#"        evidence: { level: FITTED }
+            r#"        evidence: { level: FITTED, date: 2026-11-01 }
         bindingSizing:
           - bindingId: "sized"
             parameters:
@@ -2089,7 +2133,7 @@ mod tests {
           unit: bytes
           equation: "${baseBytes} + ${offsetBytes} + ${bytesPerToken} * ${total-context}"
 "#,
-            r#"        evidence: { level: FITTED }
+            r#"        evidence: { level: FITTED, date: 2026-11-01 }
         parameters:
           offsetBytes: 7
         bindingSizing:
@@ -2100,7 +2144,7 @@ mod tests {
             parameters:
               baseBytes: 200
       - hardwareClassId: "apple"
-        evidence: { level: FITTED }
+        evidence: { level: FITTED, date: 2026-11-01 }
         parameters:
           offsetBytes: 1000
         bindingSizing:
@@ -2206,7 +2250,7 @@ mod tests {
         for (case, support_sizing, expected) in [
             (
                 "undeclared",
-                r#"        evidence: { level: FITTED }
+                r#"        evidence: { level: FITTED, date: 2026-11-01 }
         bindingSizing:
           - bindingId: "sized"
             parameters:
@@ -2220,7 +2264,7 @@ mod tests {
             ),
             (
                 "missing-binding-constant",
-                r#"        evidence: { level: FITTED }
+                r#"        evidence: { level: FITTED, date: 2026-11-01 }
         bindingSizing:
           - bindingId: "sized"
             parameters:
@@ -2231,7 +2275,7 @@ mod tests {
             ),
             (
                 "binding-without-sizing",
-                r#"        evidence: { level: FITTED }
+                r#"        evidence: { level: FITTED, date: 2026-11-01 }
         bindingSizing:
           - bindingId: "sized"
             parameters:
@@ -2241,7 +2285,7 @@ mod tests {
             ),
             (
                 "support-entry-without-constants",
-                "        evidence: { level: FITTED }\n",
+                "        evidence: { level: FITTED, date: 2026-11-01 }\n",
                 "models/fixture.yaml: model \"fixture-model\" configuration \"local\" hardware class \"nvidia\" has no sizing for binding \"second\"\nmodels/fixture.yaml: model \"fixture-model\" configuration \"local\" hardware class \"nvidia\" has no sizing for binding \"sized\"",
             ),
         ] {
@@ -2271,6 +2315,50 @@ mod tests {
 
             assert_eq!(error, format!("Catalog diagnostics: {expected}"), "{case}");
         }
+    }
+
+    #[test]
+    fn an_evidence_mark_requires_a_calendar_date() {
+        let load = |mark: &str| {
+            let root = temporary_catalog_root().join("mark-date");
+            create_empty_catalog_source(&root);
+            write_sizing_engine(&root);
+            write_sizing_model_with(
+                &root,
+                RECOMMENDED_MODEL_SIZING,
+                &format!("        evidence: {mark}\n{UNPARAMETERIZED_BINDING_SIZING}"),
+                &format!("      values:\n{SIZING_ENGINE_CACHE_DEFAULT}"),
+            );
+            let loaded = Catalog::load_with_policy(
+                &root,
+                OciArtifactPolicy::Development,
+                &ACCEPT_ENGINE_DECLARATIONS,
+            )
+            .map(|catalog| {
+                catalog
+                    .sizing_date("fixture-model", "local", "nvidia", "sized")
+                    .map(str::to_owned)
+            })
+            .map_err(|error| error.to_string());
+            fs::remove_dir_all(root).expect("Catalog fixture cleanup");
+            loaded
+        };
+
+        let rejected = |date: &str| {
+            Err(format!(
+                "Catalog diagnostics: models/fixture.yaml: model \"fixture-model\" configuration \"local\" hardware class \"nvidia\" evidence mark has date {date:?}, which must be a calendar date as YYYY-MM-DD"
+            ))
+        };
+
+        assert_eq!(
+            load("{ level: ROUGH, date: 2026-11-30 }"),
+            Ok(Some("2026-11-30".to_owned()))
+        );
+        assert_eq!(load("{ level: ROUGH }"), rejected(""));
+        assert_eq!(
+            load("{ level: ROUGH, date: 2026-11-31 }"),
+            rejected("2026-11-31")
+        );
     }
 
     #[test]
@@ -2319,7 +2407,7 @@ mod tests {
                 &root,
                 RECOMMENDED_MODEL_SIZING,
                 &format!(
-                    "        evidence: {{ level: ROUGH, engineReleaseId: \"{release}\" }}\n{UNPARAMETERIZED_BINDING_SIZING}"
+                    "        evidence: {{ level: ROUGH, date: 2026-11-01, engineReleaseId: \"{release}\" }}\n{UNPARAMETERIZED_BINDING_SIZING}"
                 ),
                 &format!("      values:\n{SIZING_ENGINE_CACHE_DEFAULT}"),
             );

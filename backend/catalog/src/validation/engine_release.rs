@@ -13,7 +13,7 @@ use dotcore_proto::dotcore::catalog::v1::{
     Selector, engine_artifact::Kind as EngineArtifactKind, parameter_definition::ParameterType,
 };
 
-use super::common::{valid_selector_memory_architecture, validate_oci_reference};
+use super::common::{is_calendar_date, valid_selector_memory_architecture, validate_oci_reference};
 use super::nix::{AcceptedProvides, nix_systems, validate_nix_artifact};
 use super::storage::{StorageOwner, validate_storage_bindings};
 use crate::{
@@ -41,7 +41,7 @@ pub fn validate_engine_release_with_policy(
     if engine.version.is_empty() {
         errors.push(anyhow::anyhow!("engine release version must not be empty"));
     }
-    if !valid_release_date(&engine.released_on) {
+    if !is_calendar_date(&engine.released_on) {
         errors.push(anyhow::anyhow!(
             "engine release date {:?} must be a calendar date as YYYY-MM-DD",
             engine.released_on
@@ -64,19 +64,6 @@ pub fn validate_engine_release_with_policy(
     validate_parameter_schema(engine.parameter_schema.as_ref(), &mut errors);
     validate_engine_storage(engine, &mut errors);
     errors
-}
-
-/// Whether a release date is a real calendar date written as YYYY-MM-DD, the one form clients
-/// show and order by.
-fn valid_release_date(value: &str) -> bool {
-    let Ok(format) = time::format_description::parse_borrowed::<2>("[year]-[month]-[day]") else {
-        return false;
-    };
-    // Formatting the parsed date back refuses forms the parser also accepts, such as a signed year.
-    time::Date::parse(value, &format)
-        .ok()
-        .and_then(|date| date.format(&format).ok())
-        .is_some_and(|formatted| formatted == value)
 }
 
 /// Returns the first two artifacts whose selectors can match the same target. Artifact selection

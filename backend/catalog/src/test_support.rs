@@ -691,7 +691,7 @@ pub const UNPARAMETERIZED_BINDING_SIZING: &str = r#"        bindingSizing:
 "#;
 
 /// Support entry sizing marked fitted that lists both fixture bindings without binding constants.
-pub const FITTED_BINDING_SIZING: &str = r#"        evidence: { level: FITTED }
+pub const FITTED_BINDING_SIZING: &str = r#"        evidence: { level: FITTED, date: 2026-11-01 }
         bindingSizing:
           - bindingId: "sized"
           - bindingId: "second"

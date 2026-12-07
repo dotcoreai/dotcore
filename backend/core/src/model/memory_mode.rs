@@ -187,10 +187,7 @@ pub(crate) fn memory_modes(
     resolved: &ResolvedLocalModelValues,
 ) -> MemoryModes {
     let available = resolved.available_modes;
-    let prefers_by_context = sizing_prefers_by_context(
-        &resolved.sizing_status,
-        resolved.selection.engine_release_pick.is_override(),
-    );
+    let prefers_by_context = resolved.operator_sizing_status != SizingStatus::NotSized;
     let values = configuration
         .engine_parameter_values
         .clone()
@@ -224,17 +221,6 @@ pub(crate) fn memory_modes(
         Err(reason) => modes.set_full_gpu_unavailable_reason(reason.to_proto()),
     }
     modes
-}
-
-/// Whether a selection's sizing makes by context the mode a request naming none prefers: it is
-/// sized, unless the operator picked an engine release its sizing is only carried over to, where
-/// the engine sizing itself is the safer start.
-pub(crate) fn sizing_prefers_by_context(sizing_status: &SizingStatus, is_override: bool) -> bool {
-    match sizing_status {
-        SizingStatus::NotSized => false,
-        SizingStatus::Sized { .. } => true,
-        SizingStatus::CarriedOver { .. } => !is_override,
-    }
 }
 
 /// The memory modes a selection can launch in on its target.

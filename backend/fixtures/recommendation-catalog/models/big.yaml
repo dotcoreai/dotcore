@@ -26,6 +26,7 @@ configurations:
       - hardwareClassId: "nvidia-dedicated"
         evidence:
           level: FITTED
+          date: "2026-11-01"
         bindingSizing: [{ bindingId: "weights" }]
     engineConfiguration:
       engineKind: "ENGINE_KIND_LLAMA_CPP"

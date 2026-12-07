@@ -127,10 +127,10 @@ keeps the result as the deployment's snapshot.
     itself against the memory it is given, and the total context is its answer.
 - A request that names no mode and sets a total context asks for by context, since only by context
   takes a total; where by context isn't offered it is rejected with that reason. One that sets no
-  total gets a mode the target offers: by context where the binding is sized, else full GPU, else
-  by context. A picked release whose sizing is only carried over counts as not sized for this
-  choice, so it gets full GPU where offered; by context stays offered. The mode is always kept in
-  the snapshot.
+  total gets a mode the target offers: by context where the binding is sized on the release the
+  deployment runs ([catalog](catalog.md#sizing)), else full GPU, else by context. So a picked
+  release it isn't sized on gets full GPU where offered, and by context stays offered. The mode is
+  always kept in the snapshot.
 - Full GPU never keeps a total context, runs no sizing derivation, and rejects a value for a
   parameter the engine sizes itself. Where the engine can pick each request's context itself, an
   empty context per request stays empty: the engine decides.
@@ -272,9 +272,9 @@ flowchart LR
 - A profile not sized on a target still runs there. With no estimate, its two fits compare its
   declared memory minimum with the total and free memory, or are unknown without one, and it gets no
   largest fits or starting context values.
-- Estimates and the compatibility read carry each hardware class's sizing status
-  ([catalog](catalog.md#sizing)), on the engine release the configuration runs. Not-sized classes
-  are listed, without estimates.
+- Estimates and the compatibility read carry each hardware class's sizing level, or not sized, on
+  the engine release they are for ([catalog](catalog.md#sizing)). A class no sizing covers is
+  listed without estimates.
 - The catalog support read answers from the catalog alone, with no site state. It gives one row per
   configuration on each hardware class it supports: the release it runs, its sizing status and
   next sizing step in work order ([catalog](catalog.md#sizing)), the profiles on it, the
