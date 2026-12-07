@@ -500,7 +500,6 @@ const stepOrder: Record<Exclude<WorkStep, "none">, number> = {
   fit: 2,
   recheck: 1,
   size: 0,
-  validate: 3,
 };
 
 // A function, since the module's definitions read it while the module loads.

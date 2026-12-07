@@ -95,8 +95,7 @@ flowchart LR
   shows with the memory preview.
 - Under Advanced, offer the engine releases the server answers a profile can run on the target,
   only when there is more than one, in the server's order, each by its version and upstream date,
-  marked unsized where the configuration has no sizing of its own on it, starting at the server's
-  pick. Another pick goes with the estimate and the deployment, starts the memory mode and the
+  marked not sized where the server answers so, starting at the server's pick. Another pick goes with the estimate and the deployment, starts the memory mode and the
   engine parameters over from that release, and shows on the review step and the deployment's
   views. The console never works out which release a configuration runs.
 - Place every message by one rule, and never let one shift the layout. Nothing is inserted as a box
@@ -126,8 +125,8 @@ flowchart LR
   setting, read from and updated through the site manager ([sites](sites.md#site-manager)).
 - Explain the impact of actions, confirm destructive ones, and show actionable failures
   ([README](README.md#principles)).
-- Show how well the catalog sizes each model profile, as the server answers it: a badge on weak or
-  carried-over profiles, a per-model roll-up and a Sizing filter with a sized-only preset.
+- Show how well the catalog sizes each model profile, as the server answers it: a badge on rough
+  and not-sized profiles, a per-model roll-up and a Sizing filter with a sized-only preset.
 - Show the catalog's support to the people who maintain it on a maintainer page under Models: the
   sizing work in work order; each engine line with its live releases, newest first, each with the
   configurations on a hardware class it lists, how many are sized on it and each one's status there,

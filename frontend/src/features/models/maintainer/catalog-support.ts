@@ -1,10 +1,6 @@
 import type { EngineCatalog } from "@/domain/engine-catalog";
 import { engineKindLabel } from "@/features/models/profiles/model-row";
-import {
-  type SizingLevelKey,
-  sizingLevelKey,
-  sizingStatusView,
-} from "@/features/models/profiles/sizing-status";
+import { type SizingLevelKey, sizingLevelKey } from "@/features/models/profiles/sizing-status";
 import type { HardwareClass } from "@/gen/dotcore/catalog/v1/hardware_class_pb";
 import type { Model } from "@/gen/dotcore/catalog/v1/model_pb";
 import { UseCase } from "@/gen/dotcore/catalog/v1/recommendation_pb";
@@ -89,7 +85,7 @@ interface RecommendationPlace {
 }
 
 /** The next sizing work step, in work order; `none` when the row needs no work. */
-export type WorkStep = "size" | "recheck" | "fit" | "validate" | "none";
+export type WorkStep = "size" | "recheck" | "fit" | "none";
 
 /** A live engine release and the setups it lists, each with its sizing on this release. */
 export interface EngineReleaseSupport {
@@ -205,7 +201,6 @@ export const workSteps: readonly { label: string; step: Exclude<WorkStep, "none"
   { label: "to size", step: "size" },
   { label: "to re-check", step: "recheck" },
   { label: "to fit", step: "fit" },
-  { label: "to validate", step: "validate" },
 ];
 
 /**
@@ -493,7 +488,7 @@ function supportSizing(
   establishment: SizingEstablishment,
 ): SupportSizing {
   return {
-    level: sizingStatusView(status)?.level ?? "not-sized",
+    level: (status && sizingLevelKey(status.level)) || "not-sized",
     onOtherRelease: establishment === SizingEstablishment.ON_OTHER_RELEASE,
   };
 }
@@ -507,7 +502,6 @@ const workStepKeys: Partial<Record<SizingWorkStep, WorkStep>> = {
   [SizingWorkStep.NONE]: "none",
   [SizingWorkStep.RECHECK]: "recheck",
   [SizingWorkStep.SIZE]: "size",
-  [SizingWorkStep.VALIDATE]: "validate",
 };
 
 const setupStatusKeys: Partial<Record<SizingEstablishment, SetupStatus>> = {

@@ -178,8 +178,7 @@ describe("maintainer tables", () => {
     expect(facets.sizing.map(({ count, value }) => [value, count])).toEqual([
       ["not-sized", 1],
       ["rough", 1],
-      ["fitted", 0],
-      ["validated", 1],
+      ["fitted", 1],
     ]);
   });
 

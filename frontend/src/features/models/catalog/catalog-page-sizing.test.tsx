@@ -13,20 +13,20 @@ import { setupUser } from "@/test/user";
 
 import { syntheticCatalog } from "./catalog-table-test-support";
 
-// The site read gives the synthetic catalog's profiles each a sizing status: fast is fitted,
-// quality is rough, sized is carried over from another release, and the rest are not sized.
+// The site read gives the synthetic catalog's profiles each a sizing level: fast and sized are
+// fitted, quality is rough, and the rest are not sized.
 function siteRead() {
-  const sized = (level: SizingLevel, carriedOver = false) => ({
+  const sized = (level: SizingLevel) => ({
     acceleratorMemoryBytes: 8_000_000_000n,
     hardwareClassId: "nvidia",
-    sizingStatus: { carriedOver, level },
+    sizingStatus: { level },
   });
   const notSized = { hardwareClassId: "nvidia", sizingStatus: { level: SizingLevel.NOT_SIZED } };
   return create(ListModelProfileCompatibilityResponseSchema, {
     profiles: [
       profileSizing("alpha-7b", "fast", sized(SizingLevel.FITTED)),
       profileSizing("alpha-7b", "quality", sized(SizingLevel.ROUGH)),
-      profileSizing("alpha-7b", "sized", sized(SizingLevel.VALIDATED, true)),
+      profileSizing("alpha-7b", "sized", sized(SizingLevel.FITTED)),
       profileSizing("alpha-7b", "cpu", notSized),
       profileSizing("alpha-7b", "orphan", notSized),
       profileSizing("bare", "plain", notSized),
@@ -58,8 +58,8 @@ function rowCells(name: string): string[] {
     .map((cell) => cell.textContent);
 }
 
-describe("Catalog sizing status", () => {
-  it("badges weak and carried-over profiles and rolls sizing up per model", async () => {
+describe("Catalog sizing", () => {
+  it("badges rough and not-sized profiles and rolls sizing up per model", async () => {
     const { user } = await renderCatalog();
     await user.click(screen.getByRole("button", { name: "Show profiles for Alpha 7B" }));
 
@@ -70,7 +70,7 @@ describe("Catalog sizing status", () => {
     // Fitted shows no badge; the others show theirs under the memory value.
     expect(rowCells("Alpha 7B · Fast")[2]).toBe("7.5 GiB");
     expect(rowCells("Alpha 7B · Quality")[2]).toBe("7.5 GiBRough");
-    expect(rowCells("Alpha 7B · Sized")[2]).toMatch(/Carried over$/);
+    expect(rowCells("Alpha 7B · Sized")[2]).toBe("7.5 GiB");
     expect(rowCells("Alpha 7B · cpu")[2]).toMatch(/Not sized$/);
   });
 
@@ -82,14 +82,12 @@ describe("Catalog sizing status", () => {
       within(await screen.findByRole("menu"))
         .getAllByRole("menuitemcheckbox")
         .map((item) => item.textContent),
-    ).toEqual(["Not sized2", "Rough1", "Fitted1", "Validated1"]);
+    ).toEqual(["Not sized2", "Rough1", "Fitted1"]);
 
     await user.click(screen.getByRole("menuitem", { name: "Sized only" }));
 
     expect(screen.getByRole("button", { name: "Sizing filter: Sized only" })).toBeVisible();
-    expect(currentLocation(router)).toBe(
-      "/models/catalog?f=sizing&sizing=rough&sizing=fitted&sizing=validated",
-    );
+    expect(currentLocation(router)).toBe("/models/catalog?f=sizing&sizing=rough&sizing=fitted");
     await user.click(screen.getByRole("button", { name: "Show profiles for Alpha 7B" }));
     expect(
       within(catalogTable())

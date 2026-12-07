@@ -22,7 +22,7 @@ import {
   type MemoryRange,
 } from "./model-table-model";
 import type { ProfileStatus } from "./profile-fields";
-import { sizingBadge, type SizingStatusView } from "./sizing-status";
+import { sizingBadge, type SizingLevelKey } from "./sizing-status";
 
 /**
  * A profile's name cell: its name and pills (see `ProfilePills`), then its quantization and an
@@ -105,7 +105,7 @@ export function MemoryValue({
   fit?: ProfileFit;
   memory: MemoryRange | ProfileMemory | undefined;
   pending: boolean;
-  sizing?: SizingStatusView;
+  sizing?: SizingLevelKey;
   unsupported?: boolean;
 }) {
   if (pending) return <MemoryPlaceholder />;

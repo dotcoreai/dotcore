@@ -712,7 +712,7 @@ function entry(
 }
 
 describe("indexProfileCompatibility sizing statuses", () => {
-  it("keys each profile's server statuses by hardware class, including a class that is not sized", () => {
+  it("keys each profile's sizing level by hardware class, including a class that is not sized", () => {
     const read = indexProfileCompatibility(
       create(ListModelProfileCompatibilityResponseSchema, {
         profiles: [
@@ -722,11 +722,7 @@ describe("indexProfileCompatibility sizing statuses", () => {
             {
               acceleratorMemoryBytes: 9n,
               hardwareClassId: "nvidia",
-              sizingStatus: {
-                carriedOver: true,
-                establishedOnEngineReleaseId: "llama-0",
-                level: SizingLevel.FITTED,
-              },
+              sizingStatus: { level: SizingLevel.FITTED },
             },
             { hardwareClassId: "apple", sizingStatus: { level: SizingLevel.NOT_SIZED } },
           ),
@@ -737,11 +733,11 @@ describe("indexProfileCompatibility sizing statuses", () => {
 
     expect(read.sizingStatuses.get(profileEstimateKey("alpha", "q4"))).toEqual(
       new Map([
-        ["nvidia", { carriedOver: true, establishedOnReleaseId: "llama-0", level: "fitted" }],
-        ["apple", { carriedOver: false, establishedOnReleaseId: undefined, level: "not-sized" }],
+        ["nvidia", "fitted"],
+        ["apple", "not-sized"],
       ]),
     );
-    // A class the answer carries no status for is left out, and a not-sized class has no estimate.
+    // A class the answer carries no level for is left out, and a not-sized class has no estimate.
     expect(read.sizingStatuses.has(profileEstimateKey("alpha", "q8"))).toBe(false);
     expect(read.estimates.get(profileEstimateKey("alpha", "q4"))).toEqual([
       { acceleratorMemoryBytes: 9n, hardwareClassId: "nvidia", hostMemoryBytes: undefined },

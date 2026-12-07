@@ -405,14 +405,12 @@ const stepLabels = {
   fit: "Fit",
   recheck: "Re-check",
   size: "Size",
-  validate: "Validate",
 } as const;
 
 const levelTones: Record<SizingLevelKey, LifecycleTone> = {
   fitted: "info",
   "not-sized": "destructive",
   rough: "warning",
-  validated: "success",
 };
 
 const roleLabels: Record<ReleaseRole, string> = {

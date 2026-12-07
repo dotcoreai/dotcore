@@ -27,7 +27,7 @@ import { type CatalogSupport, projectCatalogSupport } from "./catalog-support";
  * A synthetic catalog and its support answer for the maintainer tests. Three hardware classes, two
  * engine lines (llama.cpp with an older and a newer pinned release, vLLM), three models (one
  * unscored), and four rows in work order: a not-sized row, a re-check on a row declared on the
- * wider `nvidia` class, a rough row whose bindings differ, and a validated row that needs no work.
+ * wider `nvidia` class, a rough row whose bindings differ, and a fitted row that needs no work.
  * The live releases come newest first, each with the setups it lists and their status on it.
  */
 export function syntheticSupport(): {
@@ -90,7 +90,7 @@ export function syntheticSupport(): {
           setups: [
             setup("gamma", "llama", "apple", SizingLevel.NOT_SIZED),
             setup("alpha", "llama-pin", "nvidia-dedicated", SizingLevel.ROUGH, "llama-1"),
-            setup("beta", "llama", "nvidia-dedicated", SizingLevel.VALIDATED, "llama-2"),
+            setup("beta", "llama", "nvidia-dedicated", SizingLevel.FITTED, "llama-2"),
           ],
         },
         {
@@ -101,7 +101,7 @@ export function syntheticSupport(): {
           role: EngineReleaseRole.DEFAULT,
           setups: [
             setup("gamma", "llama", "apple", SizingLevel.NOT_SIZED),
-            setup("beta", "llama", "nvidia-dedicated", SizingLevel.VALIDATED),
+            setup("beta", "llama", "nvidia-dedicated", SizingLevel.FITTED),
           ],
         },
         {
@@ -188,7 +188,8 @@ export function syntheticSupport(): {
           ],
           relatedHardwareClassIds: ["nvidia", "nvidia-dedicated"],
           sizingEstablishment: SizingEstablishment.ON_OTHER_RELEASE,
-          sizingStatus: { establishedOnEngineReleaseId: "vllm-0", level: SizingLevel.FITTED },
+          establishedOnEngineReleaseId: "vllm-0",
+          sizingStatus: { level: SizingLevel.FITTED },
           workRank: 2,
         }),
         row({
@@ -197,13 +198,15 @@ export function syntheticSupport(): {
               bindingId: "q4",
               nextStep: SizingWorkStep.FIT,
               sizingEstablishment: SizingEstablishment.ON_RELEASE,
-              sizingStatus: { establishedOnEngineReleaseId: "llama-1", level: SizingLevel.ROUGH },
+              establishedOnEngineReleaseId: "llama-1",
+              sizingStatus: { level: SizingLevel.ROUGH },
             },
             {
               bindingId: "q8",
-              nextStep: SizingWorkStep.VALIDATE,
+              nextStep: SizingWorkStep.NONE,
               sizingEstablishment: SizingEstablishment.ON_RELEASE,
-              sizingStatus: { establishedOnEngineReleaseId: "llama-1", level: SizingLevel.FITTED },
+              establishedOnEngineReleaseId: "llama-1",
+              sizingStatus: { level: SizingLevel.FITTED },
             },
           ],
           configurationId: "llama-pin",
@@ -215,7 +218,8 @@ export function syntheticSupport(): {
           pinned: true,
           relatedHardwareClassIds: ["nvidia", "nvidia-dedicated"],
           sizingEstablishment: SizingEstablishment.ON_RELEASE,
-          sizingStatus: { establishedOnEngineReleaseId: "llama-1", level: SizingLevel.ROUGH },
+          establishedOnEngineReleaseId: "llama-1",
+          sizingStatus: { level: SizingLevel.ROUGH },
           workRank: 3,
         }),
         row({
@@ -230,7 +234,8 @@ export function syntheticSupport(): {
           ],
           relatedHardwareClassIds: ["nvidia", "nvidia-dedicated"],
           sizingEstablishment: SizingEstablishment.ON_RELEASE,
-          sizingStatus: { establishedOnEngineReleaseId: "llama-2", level: SizingLevel.VALIDATED },
+          establishedOnEngineReleaseId: "llama-2",
+          sizingStatus: { level: SizingLevel.FITTED },
         }),
       ],
     }),
