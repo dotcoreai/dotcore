@@ -15,9 +15,7 @@ Or run `dotc model deploy` from a terminal.
 Scheduling rules pause and wake model deployments for you, so models you aren't using give their memory back. A rule targets model deployments by name or id and never changes their configuration. There are two kinds.
 
 - **Idle rule**: pauses its deployments after they have had no requests for a set time, and can wake them when a request arrives. The request waits until the model is ready. A deployment belongs to at most one idle rule.
-- **Swap group**: models that share memory take turns. When a request needs a paused member, the group pauses the least recently used members that share its memory, after they finish their requests, then wakes the one that was asked for. Members on other machines are never paused. A deployment belongs to at most one swap group, and can also belong to an idle rule, which adds its idle pause.
-
-A swap group can also decide what happens when a wake isn't urgent, because another model already answered the request. **Background wake** is **Only when it fits** by default; **May pause other members** lets it swap too.
+- **Swap group**: models take turns in memory. When a request needs a paused member, the group pauses the least recently used members that share its memory, after they finish their requests, then wakes the one that was asked for. Members on other machines are never paused. A deployment belongs to at most one swap group, and can also belong to an idle rule, which adds its idle pause.
 
 - To set one up, open **Scheduling** under **Models** and use **New rule**, or run `dotc scheduler create`. Pick the kind and the deployments.
 - To see what each rule does and which of its deployments are draining, sleeping or waking, look at the **Scheduling** page, or run `dotc scheduler list` or `dotc scheduler show`.
@@ -29,7 +27,7 @@ In the terminal, run `dotc scheduler <command> --help` for the options.
 
 Any tool that speaks the OpenAI API can use your models. Each model you deploy gets a name that your tool uses as its `model`. You'll find it under **Routes**, where **Connect** shows how to hook up a tool.
 
-In a route with fallbacks, **When an earlier model is sleeping** in the route editor can make requests wait for the sleeping model to wake instead of going to the next ready one. If it fails to wake or the wait runs out, the ready model answers.
+In a route with fallbacks, **When an earlier model is sleeping** in the route editor can make requests wait for the sleeping model to wake instead of going to the next ready one. If it fails to wake or the wait runs out, the ready model answers, unless waking the sleeping one paused that model (both are in the same swap group).
 
 For coding, `dotc code` starts a coding agent already set up with your models (install the agent first). [OpenCode](https://opencode.ai) and [Pi](https://github.com/earendil-works/pi) are fully supported, and [Codex](https://github.com/openai/codex) works with some limits.
 

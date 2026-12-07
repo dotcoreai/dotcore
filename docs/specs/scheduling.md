@@ -100,9 +100,9 @@ resumes it through the inference controller.
 - Any paused deployment a rule wakes on request wakes, whether a rule or the operator paused it. A
   deployment still pausing is resumed.
 - A swap group member makes room first ([waking a swap group member](#waking-a-swap-group-member)).
-- A background wake, signaled while a fallback serves the request, starts a swap group member only
-  if it fits without pausing anyone, unless its rule lets a background wake pause others. A
-  deployment in no swap group always wakes.
+- A background wake, signaled while a fallback serves the request, wakes the member like a held
+  wake: a swap group member makes room first, so a sleeping primary comes back. It's skipped only
+  for a member a running swap closed, which is pausing on purpose.
 - A wake a request is held for is never a background wake, even when a fallback is ready and the
   route waits for the earlier member ([inference](inference.md#waking-a-sleeping-route)). It may
   pause other members, that fallback included.
@@ -150,7 +150,9 @@ members to make room for it.
 - The plan reads the members' own measured use and claims, so a memory reading that lags behind a
   pause never changes it.
 - Fit chooses who pauses and never refuses a wake. When nothing makes the member fit, or fit is
-  unknown, every sharing member pauses and the member wakes anyway.
+  unknown, every sharing member pauses and the member wakes anyway. When the node's memory can't
+  be read at all, a wake with held requests resumes the member without pausing anyone, and a wake
+  no request waits for is skipped.
 - A member that is waking, or has held requests, is never chosen to pause. A member already pausing
   for its idle rule counts as released.
 - A chosen member is closed to new requests, its admitted requests finish, then it pauses.
@@ -160,9 +162,13 @@ members to make room for it.
 - A member a running swap closed stays committed to it. A request for it is held and wakes it after
   that swap, never beside the member swapped in.
 - One swap runs per node at a time. Other wakes on that node wait their turn, and each is planned
-  when its turn starts. A waiting wake whose held requests have all ended is dropped.
+  when its turn starts. A waiting wake is dropped once no held request waits for it, or, for a background
+  wake, once its wait limit passes.
 - A swap ends at its earliest held request's deadline, or at the wait limit for a background wake.
-  Members not yet paused then reopen, and its held requests get the usual unavailable answer.
+  Members not yet paused then reopen, and its held requests end as the router decides
+  ([inference](inference.md#waking-a-sleeping-route)): a ready later member serves them, or they
+  are unavailable with the reason the wait ended.
+
 - Swap groups act only on wakes. A resume by hand, or a new deployment that overfills memory,
   pauses no one.
 - A launch that fails after a swap stays failed until you act, and the members paused for it stay
@@ -196,9 +202,7 @@ Kinds:
 - Idle rule: an optional idle time after which its deployments pause, and whether a request wakes
   them. A rule that neither pauses nor wakes is rejected. Without an idle time it only wakes: you
   pause by hand, and requests wake.
-- Swap group: deployments that take turns in memory, and how far a background wake, one no request
-  waits for, may go: start a member only when it fits without pausing anyone, or also pause others
-  to make room.
+- Swap group: the deployments that take turns in memory.
 
 A deployment is sleeping when it's paused and a rule wakes it on request: an idle rule that wakes
 on request, or a swap group. A member is draining while a swap holds it closed and its admitted
