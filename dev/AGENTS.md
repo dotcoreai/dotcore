@@ -60,6 +60,13 @@ cover what agents get wrong.
   sure it fits in the memory free there now, counting what already runs and what is still being
   released. On unified-memory machines (GB10, Apple Silicon) the OS shares that memory, so a load
   that doesn't fit freezes the whole machine until someone power-cycles it: leave the OS room.
+- Before downloading a model, check the host's free disk. When the weights won't fit with room to
+  spare, free space by deleting model folders from the Dotcore model cache (`model-artifacts` under
+  the cache directory), oldest first, until they fit. Oldest first because the oldest are the least
+  likely to be reused.
+  - Never delete a model that a running deployment of any site uses: models are shared across
+    workspaces and sites.
+  - Never delete other caches, Docker data or files outside the model cache.
 
 ## Remote hosts
 

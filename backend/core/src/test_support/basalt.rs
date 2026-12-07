@@ -2,7 +2,8 @@
 //!
 //! They provide a model whose snapshot holds one pack with vision, an MTP drafter and a DFlash 2
 //! drafter inside it; a valid Basalt configuration realizing a vision option, a KV cache precision
-//! option and both drafting options; a release with the shared context parameters; and an accepted
+//! option and both drafting options; a release with the shared context parameters and the expert
+//! memory parameters it sizes itself; and an accepted
 //! full GPU deployment snapshot on a dedicated GPU whose launch plan is the canonical plan for the
 //! profile: a 65,536-token context per request for 4 parallel requests, vision off, `int8` KV cache
 //! and no drafting.
@@ -57,6 +58,15 @@ pub(crate) const CONVERSATION_CACHE_PARAMETER_ID: &str = "conversation-cache-mib
 
 /// Path of the fixture's pack within its model artifact.
 pub(crate) const PACK_PATH: &str = "Fixture-NVFP4.basalt";
+
+/// Bytes one expert cache slot of the fixture's pack takes.
+pub(crate) const EXPERT_SLOT_BYTES: u64 = 1_769_728;
+
+/// Engine parameter of the expert cache's accelerator memory.
+pub(crate) const EXPERT_VRAM_MIB_PARAMETER_ID: &str = "expert-vram-mib";
+
+/// Engine parameter of the experts' host memory.
+pub(crate) const EXPERT_HOST_MEMORY_MIB_PARAMETER_ID: &str = "expert-host-memory-mib";
 
 /// How a fixture launch drafts, through the configuration's two drafting options.
 #[derive(Clone, Copy, Debug)]
@@ -175,7 +185,8 @@ pub(crate) fn parameter_values<'a>(
 }
 
 /// Returns a Basalt engine release with the shared context parameters, their engine defaults and
-/// Basalt's own bounds, one shared context pool, and the deployment's data folder.
+/// Basalt's own bounds, the expert memory parameters it sizes itself, one shared context pool, and
+/// the deployment's data folder.
 pub(crate) fn release() -> EngineRelease {
     EngineRelease {
         engine_release_id: "fixture-basalt".to_owned(),
@@ -230,28 +241,63 @@ pub(crate) fn release() -> EngineRelease {
                     }
                 },
             )
-            .chain([ParameterDefinition {
-                summary: "Summary.".into(),
-                parameter_id: CONVERSATION_CACHE_PARAMETER_ID.to_owned(),
-                display_name: "Conversation cache".to_owned(),
-                parameter_type: Some(parameter_definition::ParameterType::UnsignedInteger(
-                    UnsignedIntegerParameterSchema {
-                        minimum: 0,
-                        maximum: Some(8_796_093_022_207),
-                        unit: "MiB".to_owned(),
-                        default_value: Some(0),
-                        memory_pool: Some(MemoryPool::Host as i32),
+            .chain(
+                [
+                    (
+                        CONVERSATION_CACHE_PARAMETER_ID,
+                        0,
+                        Some(8_796_093_022_207),
+                        Some(0),
+                        MemoryPool::Host,
+                    ),
+                    (
+                        EXPERT_VRAM_MIB_PARAMETER_ID,
+                        1,
+                        None,
+                        None,
+                        MemoryPool::Accelerator,
+                    ),
+                    (
+                        EXPERT_HOST_MEMORY_MIB_PARAMETER_ID,
+                        1,
+                        Some(17_592_186_043_392),
+                        None,
+                        MemoryPool::Host,
+                    ),
+                ]
+                .into_iter()
+                .map(
+                    |(parameter_id, minimum, maximum, default_value, memory_pool)| {
+                        ParameterDefinition {
+                            summary: "Summary.".into(),
+                            parameter_id: parameter_id.to_owned(),
+                            display_name: parameter_id.to_owned(),
+                            parameter_type: Some(
+                                parameter_definition::ParameterType::UnsignedInteger(
+                                    UnsignedIntegerParameterSchema {
+                                        minimum,
+                                        maximum,
+                                        unit: "MiB".to_owned(),
+                                        default_value,
+                                        memory_pool: Some(memory_pool as i32),
+                                    },
+                                ),
+                            ),
+                            visibility: ParameterVisibility::Advanced as i32,
+                            description: parameter_id.to_owned(),
+                            enabled_by_parameter_id: None,
+                            group_id: None,
+                        }
                     },
-                )),
-                visibility: ParameterVisibility::Advanced as i32,
-                description: CONVERSATION_CACHE_PARAMETER_ID.to_owned(),
-                enabled_by_parameter_id: None,
-                group_id: None,
-            }])
+                ),
+            )
             .collect(),
             parameter_groups: Vec::new(),
             context_behavior: Some(conversation_cache_context_behavior()),
-            engine_sized_parameter_ids: Vec::new(),
+            engine_sized_parameter_ids: vec![
+                EXPERT_VRAM_MIB_PARAMETER_ID.to_owned(),
+                EXPERT_HOST_MEMORY_MIB_PARAMETER_ID.to_owned(),
+            ],
         }),
         storage_bindings: vec![StorageBinding {
             binding_name: "data".to_owned(),
@@ -367,6 +413,10 @@ pub(crate) fn configuration() -> ModelEngineConfiguration {
             configuration: Some(Configuration::Basalt(BasaltModelConfiguration {
                 fixed_settings: Some(BasaltFixedModelSettings {
                     pack_path: PACK_PATH.to_owned(),
+                    expert_slot_bytes: EXPERT_SLOT_BYTES,
+                    expert_vram_mib_parameter_id: EXPERT_VRAM_MIB_PARAMETER_ID.to_owned(),
+                    expert_host_memory_mib_parameter_id: EXPERT_HOST_MEMORY_MIB_PARAMETER_ID
+                        .to_owned(),
                 }),
                 option_realizations: vec![
                     realization(
@@ -513,6 +563,9 @@ parameterSchema:
     - { parameterId: "context-per-request", displayName: "Context per request", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_BASIC", description: "context-per-request", unsignedInteger: { minimum: "8192", maximum: "2147483639", unit: "tokens", defaultValue: "32768" } }
     - { parameterId: "parallel-requests", displayName: "Parallel requests", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_BASIC", description: "parallel-requests", unsignedInteger: { minimum: "1", maximum: "64", unit: "requests", defaultValue: "4" } }
     - { parameterId: "conversation-cache-mib", displayName: "Conversation cache", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_ADVANCED", description: "conversation-cache-mib", unsignedInteger: { minimum: "0", maximum: "8796093022207", unit: "MiB", defaultValue: "0", memoryPool: "MEMORY_POOL_HOST" } }
+    - { parameterId: "expert-vram-mib", displayName: "Expert accelerator memory", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_ADVANCED", description: "expert-vram-mib", unsignedInteger: { minimum: "1", unit: "MiB", memoryPool: "MEMORY_POOL_ACCELERATOR" } }
+    - { parameterId: "expert-host-memory-mib", displayName: "Expert host memory", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_ADVANCED", description: "expert-host-memory-mib", unsignedInteger: { minimum: "1", maximum: "17592186043392", unit: "MiB", memoryPool: "MEMORY_POOL_HOST" } }
+  engineSizedParameterIds: ["expert-vram-mib", "expert-host-memory-mib"]
 storageBindings:
   - { bindingName: "data", mountPath: "/data", kind: "STORAGE_KIND_CACHE", placements: ["STORAGE_PLACEMENT_DEPLOYMENT"] }
 artifacts:
@@ -552,7 +605,11 @@ configurations:
     engineConfiguration:
       engineKind: "ENGINE_KIND_BASALT"
       basalt:
-        fixedSettings: { packPath: "Fixture-NVFP4.basalt" }
+        fixedSettings:
+          packPath: "Fixture-NVFP4.basalt"
+          expertSlotBytes: "1769728"
+          expertVramMibParameterId: "expert-vram-mib"
+          expertHostMemoryMibParameterId: "expert-host-memory-mib"
     executionCapabilities: { supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"] }
     requestKinds: ['INFERENCE_REQUEST_KIND_CHAT']
     inputCapabilities:

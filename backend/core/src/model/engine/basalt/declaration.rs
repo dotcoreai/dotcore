@@ -3,9 +3,10 @@
 //! A release must declare well-formed unsigned-integer parameters, Linux artifacts only, and the
 //! deployment's data folder where Basalt keeps its logs and conversation cache. A configuration
 //! must bind model artifacts holding its pack, run on exactly one NVIDIA accelerator, keep exactly
-//! the context and parallel request parameters and the conversation cache the release names, and
-//! realize each option once: a vision option, which alone makes image input available, an MTP
-//! drafting option within the engine's draft window, a DFlash drafting switch, and a KV cache
+//! the context and parallel request parameters, the conversation cache the release names and the
+//! expert memory parameters its fixed settings name, leave out expert host memory on unified
+//! memory, and realize each option once: a vision option, which alone makes image input available,
+//! an MTP drafting option within the engine's draft window, a DFlash drafting switch, and a KV cache
 //! precision option offering precisions Basalt takes.
 
 use std::collections::BTreeSet;
@@ -14,7 +15,7 @@ use dotcore_catalog::{
     options::{SPECULATIVE_ENABLED_PARAMETER_ID, SPECULATIVE_TOKEN_COUNT_PARAMETER_ID},
     shared_parameters::{
         CONTEXT_PER_REQUEST_PARAMETER_ID, PARALLEL_REQUESTS_PARAMETER_ID,
-        TOTAL_CONTEXT_PARAMETER_ID,
+        TOTAL_CONTEXT_PARAMETER_ID, is_shared_parameter,
     },
 };
 use dotcore_domain::Accelerator;
@@ -34,6 +35,7 @@ use dotcore_proto::dotcore::{
         },
         v1::{EngineKind, engine_model_configuration::Configuration},
     },
+    observation::v1::AcceleratorMemoryArchitecture,
 };
 
 use super::plan::{CONVERSATION_CACHE_PARAMETER_ID, KV_CACHE_PRECISIONS, MAXIMUM_MTP_DRAFT_TOKENS};
@@ -97,12 +99,13 @@ pub(crate) fn validate_engine_release(engine: &EngineRelease) -> Vec<anyhow::Err
 }
 
 /// Accepts supported hardware classes that select only NVIDIA accelerators. Selectors match
-/// single-device targets only, so Basalt runs on exactly one NVIDIA accelerator.
+/// single-device targets only, so Basalt runs on exactly one NVIDIA accelerator. A configuration
+/// keeping expert host memory runs on dedicated memory only.
 pub(crate) fn validate_hardware_support(
     configuration: &ModelEngineConfiguration,
     hardware_classes: &[&HardwareClass],
 ) -> Vec<anyhow::Error> {
-    classes_outside_vendors(hardware_classes, &[Accelerator::Nvidia])
+    let mut errors = classes_outside_vendors(hardware_classes, &[Accelerator::Nvidia])
         .into_iter()
         .map(|hardware_class_id| {
             anyhow::anyhow!(
@@ -110,7 +113,31 @@ pub(crate) fn validate_hardware_support(
                 configuration.configuration_id
             )
         })
-        .collect()
+        .collect::<Vec<_>>();
+
+    // On unified memory the expert cache already holds the experts in host memory, so a host copy
+    // would hold them twice.
+    if configured_fixed_settings(configuration)
+        .is_some_and(|fixed| !fixed.expert_host_memory_mib_parameter_id.is_empty())
+    {
+        errors.extend(
+            hardware_classes
+                .iter()
+                .filter(|class| {
+                    class.selector.as_ref().is_some_and(|selector| {
+                        selector.memory_architecture == AcceleratorMemoryArchitecture::Unified as i32
+                    })
+                })
+                .map(|class| {
+                    anyhow::anyhow!(
+                        "configuration {:?} hardware class {:?} shares host memory with the accelerator, which takes no expert host memory; exclude that parameter",
+                        configuration.configuration_id,
+                        class.hardware_class_id
+                    )
+                }),
+        );
+    }
+    errors
 }
 
 pub(crate) fn validate_model_configuration(
@@ -161,23 +188,26 @@ fn validate_payload(
     if !super::valid_fixed_settings(fixed) {
         errors.push(anyhow::anyhow!(
             "configuration {:?} has invalid fixed Basalt settings: the pack path names a .basalt \
-             file at a plain relative path",
+             file at a plain relative path, and the expert slot size is above zero",
             configuration.configuration_id
         ));
     }
 
-    validate_parameters(configuration, engine, errors);
+    validate_parameters(configuration, engine, fixed, errors);
     validate_artifacts(model, configuration, fixed, errors);
     validate_execution_shape(configuration, errors);
     validate_inputs_and_options(model, configuration, payload, errors);
 }
 
 /// Every parameter of the configuration must reach the launch plan, so none can be set without
-/// effect. The total context reaches it only as the pool Basalt sizes itself, and the host cache
-/// the release's context behavior names is the conversation cache.
+/// effect. The total context reaches it through the context per request and parallel requests by
+/// context and as the pool Basalt sizes itself in full GPU, the host cache the release's context
+/// behavior names is the conversation cache, and the fixed settings name the expert memory
+/// parameters: distinct, declared and Basalt's own.
 fn validate_parameters(
     configuration: &ModelEngineConfiguration,
     engine: &EngineRelease,
+    fixed: &BasaltFixedModelSettings,
     errors: &mut Vec<anyhow::Error>,
 ) {
     let declared = engine
@@ -202,11 +232,28 @@ fn validate_parameters(
             .as_deref()
             .filter(|id| *id == CONVERSATION_CACHE_PARAMETER_ID),
     );
+    let expert_vram = fixed.expert_vram_mib_parameter_id.as_str();
+    let expert_host = fixed.expert_host_memory_mib_parameter_id.as_str();
+    let mut references = vec![expert_vram];
+    references.extend((!expert_host.is_empty()).then_some(expert_host));
+    if expert_vram == expert_host
+        || references.iter().any(|reference| {
+            !declared.contains(reference)
+                || is_shared_parameter(reference)
+                || *reference == CONVERSATION_CACHE_PARAMETER_ID
+        })
+    {
+        errors.push(anyhow::anyhow!(
+            "configuration {:?} has an invalid Basalt expert memory parameter reference",
+            configuration.configuration_id
+        ));
+    }
+    launched.extend(references);
     if declared != launched {
         errors.push(anyhow::anyhow!(
             "configuration {:?} must keep exactly the context and parallel request Basalt \
-             parameters, and the {CONVERSATION_CACHE_PARAMETER_ID} host cache when its context \
-             behavior names it",
+             parameters, the {CONVERSATION_CACHE_PARAMETER_ID} host cache when its context \
+             behavior names it, and the expert memory parameters its fixed settings name",
             configuration.configuration_id
         ));
     }
@@ -389,6 +436,20 @@ fn validate_inputs_and_options(
     }
 }
 
+fn configured_fixed_settings(
+    configuration: &ModelEngineConfiguration,
+) -> Option<&BasaltFixedModelSettings> {
+    match configuration
+        .engine_configuration
+        .as_ref()?
+        .configuration
+        .as_ref()?
+    {
+        Configuration::Basalt(payload) => payload.fixed_settings.as_ref(),
+        _ => None,
+    }
+}
+
 fn boolean_parameter(option: &ModelConfigurationOption, parameter_id: &str) -> bool {
     option
         .parameters
@@ -438,7 +499,10 @@ mod tests {
             },
         },
         test_support::{
-            basalt::{CATALOG_ENGINE, CATALOG_MODEL, configuration, load_catalog, model, release},
+            basalt::{
+                CATALOG_ENGINE, CATALOG_MODEL, EXPERT_HOST_MEMORY_MIB_PARAMETER_ID,
+                EXPERT_VRAM_MIB_PARAMETER_ID, configuration, load_catalog, model, release,
+            },
             unsigned_parameter_values,
         },
     };
@@ -533,9 +597,11 @@ mod tests {
         let mut elsewhere = super::super::realization::basalt_payload(&self::configuration())
             .expect("payload")
             .clone();
-        elsewhere.fixed_settings = Some(BasaltFixedModelSettings {
-            pack_path: "Other.basalt".to_owned(),
-        });
+        elsewhere
+            .fixed_settings
+            .as_mut()
+            .expect("fixed settings")
+            .pack_path = "Other.basalt".to_owned();
         let mut configuration = self::configuration();
         configuration
             .engine_configuration
@@ -581,9 +647,125 @@ mod tests {
                 &release
             )),
             [
-                "configuration \"basalt-nvidia\" must keep exactly the context and parallel request Basalt parameters, and the conversation-cache-mib host cache when its context behavior names it"
+                "configuration \"basalt-nvidia\" must keep exactly the context and parallel request Basalt parameters, the conversation-cache-mib host cache when its context behavior names it, and the expert memory parameters its fixed settings name"
             ]
         );
+    }
+
+    #[test]
+    fn rejects_expert_memory_references_that_are_missing_shared_or_the_same() {
+        let reference_problem = "configuration \"basalt-nvidia\" has an invalid Basalt expert memory parameter reference";
+        let keeps_problem = "configuration \"basalt-nvidia\" must keep exactly the context and parallel request Basalt parameters, the conversation-cache-mib host cache when its context behavior names it, and the expert memory parameters its fixed settings name";
+        for (vram, host, expected) in [
+            (
+                "missing",
+                EXPERT_HOST_MEMORY_MIB_PARAMETER_ID,
+                &[reference_problem, keeps_problem][..],
+            ),
+            (
+                "",
+                EXPERT_HOST_MEMORY_MIB_PARAMETER_ID,
+                &[reference_problem, keeps_problem][..],
+            ),
+            (
+                TOTAL_CONTEXT_PARAMETER_ID,
+                EXPERT_HOST_MEMORY_MIB_PARAMETER_ID,
+                &[reference_problem, keeps_problem][..],
+            ),
+            (
+                EXPERT_VRAM_MIB_PARAMETER_ID,
+                EXPERT_VRAM_MIB_PARAMETER_ID,
+                &[reference_problem, keeps_problem][..],
+            ),
+            (
+                EXPERT_VRAM_MIB_PARAMETER_ID,
+                CONVERSATION_CACHE_PARAMETER_ID,
+                &[reference_problem, keeps_problem][..],
+            ),
+            // The release still declares the host memory the configuration doesn't name.
+            (EXPERT_VRAM_MIB_PARAMETER_ID, "", &[keeps_problem][..]),
+        ] {
+            let mut configuration = configuration();
+            let fixed = fixed_settings(&mut configuration);
+            fixed.expert_vram_mib_parameter_id = vram.to_owned();
+            fixed.expert_host_memory_mib_parameter_id = host.to_owned();
+
+            assert_eq!(
+                messages(validate_model_configuration(
+                    &model(),
+                    &configuration,
+                    &release()
+                )),
+                expected,
+                "{vram:?}, {host:?}"
+            );
+        }
+
+        // Excluded, the host memory leaves the release the configuration is validated against.
+        let mut configuration = configuration();
+        fixed_settings(&mut configuration)
+            .expert_host_memory_mib_parameter_id
+            .clear();
+        let mut release = release();
+        release
+            .parameter_schema
+            .as_mut()
+            .expect("schema")
+            .parameters
+            .retain(|definition| definition.parameter_id != EXPERT_HOST_MEMORY_MIB_PARAMETER_ID);
+        assert_eq!(
+            messages(validate_model_configuration(
+                &model(),
+                &configuration,
+                &release
+            )),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn fixed_settings_need_an_expert_slot_size() {
+        let mut configuration = configuration();
+        fixed_settings(&mut configuration).expert_slot_bytes = 0;
+
+        assert_eq!(
+            messages(validate_model_configuration(
+                &model(),
+                &configuration,
+                &release()
+            )),
+            [
+                "configuration \"basalt-nvidia\" has invalid fixed Basalt settings: the pack path names a .basalt file at a plain relative path, and the expert slot size is above zero"
+            ]
+        );
+    }
+
+    #[test]
+    fn only_dedicated_memory_takes_expert_host_memory() {
+        let nvidia = vendor_hardware_class("nvidia");
+        let mut unified = vendor_hardware_class("nvidia");
+        unified.hardware_class_id = "nvidia-unified".to_owned();
+        unified
+            .selector
+            .as_mut()
+            .expect("selector")
+            .memory_architecture = AcceleratorMemoryArchitecture::Unified as i32;
+
+        assert_eq!(
+            messages(validate_hardware_support(
+                &configuration(),
+                &[&nvidia, &unified]
+            )),
+            [
+                "configuration \"basalt-nvidia\" hardware class \"nvidia-unified\" shares host memory with the accelerator, which takes no expert host memory; exclude that parameter"
+            ]
+        );
+
+        let mut without = configuration();
+        fixed_settings(&mut without)
+            .expert_host_memory_mib_parameter_id
+            .clear();
+        assert!(validate_hardware_support(&without, &[&nvidia, &unified]).is_empty());
     }
 
     #[test]
@@ -716,18 +898,60 @@ mod tests {
     }
 
     #[test]
-    fn by_context_without_sizing_is_refused_and_points_to_full_gpu() {
+    fn by_context_without_sizing_is_refused_unless_the_expert_budgets_are_set() {
         let catalog = load_catalog(CATALOG_ENGINE, CATALOG_MODEL).expect("Basalt catalog");
 
         assert!(matches!(
             launch(
                 &catalog,
                 MemoryMode::ByContext,
-                &[],
+                &[(EXPERT_VRAM_MIB_PARAMETER_ID, 17_283)],
                 MemoryArchitecture::Dedicated
             ),
             Err(ModelLaunchResolutionError::ByContextNeedsSizing)
         ));
+
+        let launched = launch(
+            &catalog,
+            MemoryMode::ByContext,
+            &[
+                (CONTEXT_PER_REQUEST_PARAMETER_ID, 32_768),
+                (EXPERT_VRAM_MIB_PARAMETER_ID, 17_283),
+                (EXPERT_HOST_MEMORY_MIB_PARAMETER_ID, 8_192),
+            ],
+            MemoryArchitecture::Dedicated,
+        )
+        .expect("by-context launch with both expert budgets");
+        let argv = launch_argv(&launched);
+        assert_eq!(
+            argv[argv.len() - 11..],
+            [
+                "--max-context",
+                "32768",
+                "--max-running",
+                "4",
+                "--vision",
+                "off",
+                "--expert-cache",
+                "10240",
+                "--vram-elastic",
+                "--resident-budget-gib",
+                "8"
+            ]
+        );
+        assert_eq!(
+            launched
+                .engine_parameter_values
+                .iter()
+                .flat_map(|values| &values.values)
+                .find(|value| value.parameter_id == TOTAL_CONTEXT_PARAMETER_ID)
+                .and_then(|value| value.value.clone()),
+            Some(
+                dotcore_proto::dotcore::catalog::v1::parameter_value::Value::UnsignedInteger(
+                    131_072
+                )
+            )
+        );
     }
 
     #[test]
@@ -866,6 +1090,21 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    fn fixed_settings(
+        configuration: &mut ModelEngineConfiguration,
+    ) -> &mut BasaltFixedModelSettings {
+        match configuration
+            .engine_configuration
+            .as_mut()
+            .and_then(|wrapper| wrapper.configuration.as_mut())
+        {
+            Some(Configuration::Basalt(payload)) => {
+                payload.fixed_settings.as_mut().expect("fixed settings")
+            }
+            _ => panic!("Basalt payload"),
+        }
     }
 
     fn messages(errors: Vec<anyhow::Error>) -> Vec<String> {

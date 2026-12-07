@@ -51,7 +51,7 @@ A bump adds the release as the line's candidate, samples it, then decides by rul
    * Never refit, never change a constant, never edit a sizing mark and never lower a margin in a bump, whatever the rows show. Report what reads low and leave refitting to a `model-sizing` task. Updating a `contextBehavior` answer to the re-read upstream source (step 2) is not a constant change.
    * Standing instruction: take the fastest safe path and leave memory margin on the table.
    * Run remote hosts one at a time, with one remote command per row: an ssh agent that prompts for approval rejects concurrent signing.
-   * Check a host's free disk before each new model download. The model cache is shared with other workspaces, so report a nearly full disk to the user instead of pruning it.
+   * Check a host's free disk before each new model download, and free model cache space as `dev/AGENTS.md` (real hardware memory) says.
 
 6. Re-check every declared parameter bound in the candidate's `catalog/engines/*.yaml` against the new pin, per `catalog/AGENTS.md`: update a changed bound or its comment, and add or drop a maximum when the pin's limits change. The `contextBehavior` answers follow the same rule (step 2).
 

@@ -114,8 +114,7 @@ keeps the result as the deployment's snapshot.
   binding, deriving the values the caller omitted and advisory estimates. Supplied values win.
 - By context on a binding that is not sized works only where every launch value resolves without
   sizing. An engine whose cache or expert budget comes from sizing rejects it, and so does oMLX,
-  whose memory limit comes from sizing by context and from the whole-pool claim in full GPU. So does
-  Basalt, whose expert cache budget comes from sizing. The
+  whose memory limit comes from sizing by context and from the whole-pool claim in full GPU. The
   rejection points to full GPU. Derived values aren't verified hardware fit.
 - Expert launch arguments don't stop derived launch values from applying. Their fit is your risk.
 
@@ -138,8 +137,10 @@ keeps the result as the deployment's snapshot.
 - ninfer, oMLX and Basalt can't pick each request's context themselves, so a full GPU deployment on
   them that sets no context per request takes the engine release's default, at most the maximum
   context, kept as a derived value as by context does.
-- Basalt never takes a total context: its one shared context pool grows to what the memory left
-  after its expert cache allows, and that is the total it reports.
+- Basalt's context behavior describes full GPU: its one shared context pool grows into the memory
+  left after its expert cache, it reports that pool as its total, and it takes no total. By context
+  each parallel request holds its whole context per request from the start, so the total context
+  is the derived total and any other is rejected.
 - In full GPU a set context per request caps each request where the engine can cap it while sizing
   its own pool. llama.cpp can't: there it is a floor the pool holds, and no request is capped. A
   hard cap on llama.cpp runs by context.

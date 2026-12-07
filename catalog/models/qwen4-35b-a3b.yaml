@@ -263,21 +263,158 @@ configurations:
         modelArtifactId: "q5-xl"
       - bindingId: "q8"
         modelArtifactId: "q8"
-    # Not sized: each minimum is the q4-xl weights' floor, not an estimate. Unified memory holds both
-    # shards (36.2 GB); a dedicated GPU holds the first (24.7 GB) and reads the n-gram table from disk.
+    # The equation follows qwen3-6-35b-a3b's, which has the same 30 Gated DeltaNet and 10 full
+    # attention layers and one MTP layer, plus the compute buffers llama.cpp reserves per request
+    # slot. The measured shared constants come from an RTX 5090 with llama.cpp b12977.
+    sizing:
+      classParameters: ["promptCacheOnAccelerator", "ngramTableInMemory"]
+      bindingParameters: ["baseAccelBytes", "accelBytesPerContextToken", "mtpBaseBytes", "ngramTableBytes", "marginBytes"]
+      parameters:
+        # Per context token with MTP: the draft layer's KV and indexer cache (2,560 B) and its compute
+        # buffers. Measured: the MTP-on over MTP-off slope.
+        mtpBytesPerContextToken: 6422
+        # Per request slot: the recurrent state, 30 linear-attention layers x (conv 3 x 8192 + state
+        # 32 heads x 128 x 128) f32 values, and the compute buffers llama.cpp reserves per sequence.
+        # Measured from 1, 4 and 8 slots. baseAccelBytes excludes it.
+        slotBytes: 185248768
+        # Per request slot with MTP: the draft context's compute buffers and the replay state.
+        mtpSlotBytes: 83886080
+        # Each draft token adds a pending token that llama.cpp replays per slot: 30 linear-attention
+        # layers x (conv 8192 + key 2048 + value 4096 + gate and beta 2 x 32) f32 values. Derived:
+        # CUDA fails from 2 draft tokens, so only 1 was measured.
+        replayBytesPerPendingToken: 1728000
+        # Measured: a launch with the projector and an image request over the same launch without it.
+        visionBytes: 1040187392
+      estimates:
+        # The prompt cache lives in host memory. Where the accelerator allocates from the host pool
+        # (promptCacheOnAccelerator 1), it counts in accelerator memory instead and the host memory
+        # estimate is unavailable. The n-gram table, the second weight file, counts there too where
+        # llama.cpp loads it into memory (ngramTableInMemory 1), outside the accelerator's own
+        # measurement.
+        acceleratorMemory:
+          unit: bytes
+          equation: >-
+            ${baseAccelBytes}
+            + ${accelBytesPerContextToken} * ${total-context}
+            + ${parallel-requests} * ${slotBytes}
+            + if(${options.mtp.token-count} > 0, 1, 0)
+            * (${mtpBaseBytes} + ${mtpBytesPerContextToken} * ${total-context} + ${parallel-requests} * ${mtpSlotBytes})
+            + ${options.mtp.token-count} * ${parallel-requests} * ${replayBytesPerPendingToken}
+            + if(${options.vision.enabled}, 1, 0) * ${visionBytes}
+          allowance: >-
+            ${promptCacheOnAccelerator} * ${prompt-cache-memory-mib} * MiB
+            + ${ngramTableInMemory} * ${ngramTableBytes}
+            + ${marginBytes}
+        hostMemory:
+          unit: bytes
+          availableWhen: "${promptCacheOnAccelerator} == 0"
+          equation: >-
+            ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "nvidia-unified"
+        # The q4-xl default estimate: 4 parallel requests of 32,768 tokens with 1 MTP draft token, the
+        # prompt cache and the n-gram table.
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "37000000000"
-          minimumSystemMemoryBytes: "37000000000"
+          minimumMemoryBytesPerDevice: "43890000000"
+          minimumSystemMemoryBytes: "43890000000"
+        # The prompt cache and the n-gram table share the unified pool with the model, outside the
+        # GPU's own measurement.
+        parameters:
+          promptCacheOnAccelerator: 1
+          ngramTableInMemory: 1
+        # Measured on a GB10 after a warm request, under load from every parallel request: q8 at total
+        # contexts 16,384 to 1,048,576, MTP off and 1 draft token, 1 and 4 parallel requests, and
+        # vision with an image request; q4-xl and q5-xl at 16,384 and 131,072. The margin covers the
+        # largest under-prediction, 30,165,742 B (q8, 16,384).
+        bindingSizing:
+          - bindingId: "q4-xl"
+            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04" }
+            parameters:
+              baseAccelBytes: 23833694208
+              accelBytesPerContextToken: 29779
+              mtpBaseBytes: 483100672
+              ngramTableBytes: 11520258240
+              marginBytes: 67108864
+          - bindingId: "q5-xl"
+            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04" }
+            parameters:
+              baseAccelBytes: 26720085334
+              accelBytesPerContextToken: 29689
+              mtpBaseBytes: 596871168
+              ngramTableBytes: 15360344256
+              marginBytes: 67108864
+          - bindingId: "q8"
+            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04" }
+            parameters:
+              baseAccelBytes: 36744788564
+              accelBytesPerContextToken: 30031
+              mtpBaseBytes: 824119998
+              ngramTableBytes: 21760487616
+              marginBytes: 67108864
       - hardwareClassId: "nvidia-dedicated"
+        # The q4-xl default estimate: 4 parallel requests of 32,768 tokens with 1 MTP draft token.
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "25000000000"
-      # Untested: the only test Mac had 36 GiB, and on unified memory the n-gram table loads into
-      # memory (about 11.5 GB at Q4) beside the weights.
+          minimumMemoryBytesPerDevice: "30630000000"
+        # The prompt cache stays in host memory, and llama.cpp reads the n-gram table from disk.
+        parameters:
+          promptCacheOnAccelerator: 0
+          ngramTableInMemory: 0
+        # Measured on an RTX 5090 after a warm request, under load from every parallel request: total
+        # contexts 32,768 to the full GPU start's 197,376 (q4-xl) and 115,200 (q5-xl), MTP off and
+        # 1 draft token, 1, 4 and 8 parallel requests on q4-xl, and vision with an image request. The
+        # margin covers the largest under-prediction, 12,906,368 B (q4-xl, 1 parallel request).
+        bindingSizing:
+          - bindingId: "q4-xl"
+            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04" }
+            parameters:
+              baseAccelBytes: 24161554594
+              accelBytesPerContextToken: 30255
+              mtpBaseBytes: 507993188
+              ngramTableBytes: 11520258240
+              marginBytes: 67108864
+          - bindingId: "q5-xl"
+            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04" }
+            parameters:
+              baseAccelBytes: 27035781573
+              accelBytesPerContextToken: 30208
+              mtpBaseBytes: 620713722
+              ngramTableBytes: 15360344256
+              marginBytes: 67108864
       - hardwareClassId: "apple"
+        evidence: { level: ROUGH }
+        # The q4-xl default estimate: 4 parallel requests of 32,768 tokens with 1 MTP draft token, the
+        # prompt cache and the n-gram table.
         hardwareRequirements:
-          minimumSystemMemoryBytes: "37000000000"
+          minimumSystemMemoryBytes: "46980000000"
+        # Apple Silicon is always unified memory: the prompt cache and the n-gram table share its pool.
+        parameters:
+          promptCacheOnAccelerator: 1
+          ngramTableInMemory: 1
+        # Copied, never launched: the only test Mac had 36 GiB. The nvidia-unified (GB10) values with
+        # each base 10% and each per-token cost 13% higher for Metal's buffers and the macOS process
+        # footprint, and a 256 MiB margin.
+        bindingSizing:
+          - bindingId: "q4-xl"
+            parameters:
+              baseAccelBytes: 26217063629
+              accelBytesPerContextToken: 33650
+              mtpBaseBytes: 483100672
+              ngramTableBytes: 11520258240
+              marginBytes: 268435456
+          - bindingId: "q5-xl"
+            parameters:
+              baseAccelBytes: 29392093867
+              accelBytesPerContextToken: 33549
+              mtpBaseBytes: 596871168
+              ngramTableBytes: 15360344256
+              marginBytes: 268435456
+          - bindingId: "q8"
+            parameters:
+              baseAccelBytes: 40419267420
+              accelBytesPerContextToken: 33935
+              mtpBaseBytes: 824119998
+              ngramTableBytes: 21760487616
+              marginBytes: 268435456
     engineConfiguration:
       engineKind: "ENGINE_KIND_LLAMA_CPP"
       llamaCpp:
@@ -352,13 +489,73 @@ configurations:
         modelArtifactId: "nvfp4"
     # Dedicated GPUs only. The GB10 waits until the n-gram table can be read from disk: vLLM keeps
     # the table (about 20 GB) in host memory, which on unified memory is the GPU's own pool.
-    # Not sized: the minimums are the nvfp4 weights' floor, not an estimate: 23.4 GiB on the GPU and
-    # the table pinned in host memory (33 GB measured on an RTX 5090 host).
+    # Fitted on nvfp4 by context on an RTX 5090, each start under load from every parallel request:
+    # MTP 0 at 65,536 and 131,072 total tokens; MTP 3 at 65,536, 131,072 (twice) and 196,608
+    # (2 requests) with 4096 batched tokens, at 131,072 with 2048, 8192 and a 4 GiB KV offload;
+    # MTP 3 with vision at 32,768 and 4096 batched tokens.
+    sizing:
+      bindingParameters: ["modelLoadingBaseBytes", "mtpBytes", "marginBytes"]
+      parameters:
+        # One KV block holds 2176 tokens of every attention layer and the QSA indexer, plus the MTP
+        # layer when MTP is on; each recurrent-state layer group's block is padded to match. Read
+        # from the block counts vLLM made of each launch's KV cache size, rounded up.
+        kvBlockBytes: 23010000
+        kvMtpBlockBytes: 26042368
+        # Each block's bytes over its 2176 tokens, rounded up.
+        kvBytesPerToken: 10575
+        kvMtpBytesPerToken: 11968
+        # Activation memory per batched token, fitted from starts at 2048, 4096 and 8192.
+        activationBytesPerBatchedToken: 362592
+        # The vision tower and the activation room it keeps, fitted.
+        visionBytes: 731202441
+        # The n-gram table vLLM pins in host memory (32 GB of shared memory measured), and the more
+        # vision adds there: about 0.5 GiB more host memory used with vision than without, rounded up.
+        ngramTableHostBytes: 33000000000
+        visionHostBytes: 1000000000
+      derivedParameters:
+        # vLLM's KV pool in whole blocks: the total context, one block of rounding, and per request
+        # one block of rounding, one ring block of the indexer and, for each of the 4
+        # recurrent-state groups, 3 blocks with prefix caching and one per MTP draft token.
+        kv-cache-memory-bytes: >-
+          if(${options.mtp.token-count} > 0, 1, 0)
+          * (${kvMtpBlockBytes} * (1 + ${parallel-requests} * (14 + 4 * ${options.mtp.token-count}))
+          + ${kvMtpBytesPerToken} * ${total-context})
+          + if(${options.mtp.token-count} == 0, 1, 0)
+          * (${kvBlockBytes} * (1 + ${parallel-requests} * 14) + ${kvBytesPerToken} * ${total-context})
+      estimates:
+        acceleratorMemory:
+          unit: bytes
+          equation: >-
+            ${modelLoadingBaseBytes}
+            + ${activationBytesPerBatchedToken} * ${maximum-batched-tokens}
+            + if(${options.mtp.token-count} > 0, 1, 0) * ${mtpBytes}
+            + if(${options.vision.enabled}, 1, 0) * ${visionBytes}
+            + ${kv-cache-memory-bytes}
+          allowance: >-
+            ${marginBytes}
+        # The n-gram table and the KV offloading size, which vLLM pins in host memory.
+        hostMemory:
+          unit: bytes
+          equation: >-
+            ${ngramTableHostBytes}
+            + if(${options.vision.enabled}, 1, 0) * ${visionHostBytes}
+            + ${kv-offloading-size-gib} * GiB
+    # fp8 is not sized: it needs a dedicated GPU above about 40 GB.
     hardwareSupport:
       - hardwareClassId: "nvidia-dedicated"
+        # The nvfp4 default estimate: 4 parallel requests of 32,768 tokens with 3 MTP draft tokens.
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "26000000000"
+          minimumMemoryBytesPerDevice: "32320000000"
           minimumSystemMemoryBytes: "34000000000"
+        # The base and the MTP term are fitted; the MTP term holds the draft layer's weights and
+        # buffers. The margin covers the largest under-prediction, 168,951,125 B.
+        bindingSizing:
+          - bindingId: "nvfp4"
+            evidence: { level: FITTED, engineReleaseId: "vllm-qwen4" }
+            parameters:
+              modelLoadingBaseBytes: 23723311267
+              mtpBytes: 2527288472
+              marginBytes: 268435456
     engineConfiguration:
       engineKind: "ENGINE_KIND_VLLM"
       vllm:
@@ -432,19 +629,97 @@ configurations:
             - parameterId: "token-count"
               unsignedInteger: "3"
   # Basalt's amd64 build holds sm_120 kernels only, so it runs the RTX 5090 and RTX PRO 6000 class.
-  # Unsized: no sizing marks.
   - configurationId: "basalt-nvidia-cuda"
     engineLineId: "basalt"
     artifactBindings:
       - bindingId: "basalt-nvfp4"
         modelArtifactId: "basalt-nvfp4"
+    # Fitted on an RTX 5090 by context, each start's peak under load from every parallel request:
+    # int8 KV at 4 x 32,768, 4 x 131,072, 1 x 262,144 and 8 x 16,384; fp16 KV at 4 x 32,768 and
+    # 4 x 131,072; MTP 3 at 4 x 131,072; and at 4 x 32,768, MTP 3 and 7, DFlash 2, vision, a
+    # conversation cache, and a 12 GiB expert budget. Full GPU starts grow their pool after Ready,
+    # so none is fitted.
+    sizing:
+      bindingParameters: ["baseAccelBytes", "expertBytes", "expertVramMib", "expertHostMib", "marginBytes"]
+      parameters:
+        # Each slot holds its whole context from the start: KV bytes per token at each precision,
+        # and each slot's recurrent state and buffers.
+        kvInt8BytesPerToken: 11908
+        kvFp16BytesPerToken: 21777
+        slotStateBytes: 73573146
+        # The MTP draft head, its buffers per draft token, and what it holds per context token.
+        mtpBytes: 722134651
+        mtpBytesPerDraftToken: 14680064
+        mtpBytesPerContextToken: 499
+        # The DFlash 2 draft head (1051 MiB logged) and its buffers.
+        dflashBytes: 1227842293
+        # Images borrow expert cache slots while they are read, so vision adds little on the GPU.
+        visionBytes: 59728629
+        # One recurrent-state checkpoint (63.1 MiB logged). The pool pins 13 plus 2 per parallel
+        # request, up to 64 in its 4 GiB.
+        checkpointBytes: 66200000
+        # The image encoder's weights, pinned in host memory (864 MiB logged), and the encoder's
+        # working memory: host memory used went up 1.2 GiB with vision.
+        visionHostBytes: 1300000000
+      derivedParameters:
+        # A fixed budget keeps memory independent of what is free at start.
+        expert-vram-mib: "${expertVramMib}"
+        expert-host-memory-mib: "${expertHostMib}"
+      estimates:
+        # Whole expert slots up to the budget, then every slot's full context.
+        acceleratorMemory:
+          unit: bytes
+          equation: >-
+            ${baseAccelBytes}
+            + if(${expert-vram-mib} * MiB < ${expertBytes}, ${expert-vram-mib} * MiB, ${expertBytes})
+            + if(${options.kv-cache.precision} == "fp16", 0, 1) * ${kvInt8BytesPerToken} * ${total-context}
+            + if(${options.kv-cache.precision} == "fp16", 1, 0) * ${kvFp16BytesPerToken} * ${total-context}
+            + ${slotStateBytes} * ${parallel-requests}
+            + if(${options.mtp.token-count} > 0, 1, 0) * (${mtpBytes} + ${mtpBytesPerContextToken} * ${total-context})
+            + ${mtpBytesPerDraftToken} * ${options.mtp.token-count}
+            + if(${options.dflash.enabled}, 1, 0) * ${dflashBytes}
+            + if(${options.vision.enabled}, 1, 0) * ${visionBytes}
+          allowance: >-
+            ${marginBytes}
+        # Basalt pins expert copies up to the host budget even when the GPU holds every expert:
+        # they back the slots prompts borrow. The conversation cache counts at its setting.
+        hostMemory:
+          unit: bytes
+          equation: >-
+            if(${expert-host-memory-mib} * MiB < ${expertBytes}, ${expert-host-memory-mib} * MiB, ${expertBytes})
+            + ${conversation-cache-mib} * MiB
+            + ${checkpointBytes} * if(13 + 2 * ${parallel-requests} < 64, 13 + 2 * ${parallel-requests}, 64)
+            + if(${options.vision.enabled}, 1, 0) * ${visionHostBytes}
     hardwareSupport:
       - hardwareClassId: "nvidia-gb202"
+        # The default estimate: 4 parallel requests of 32,768 tokens, int8 KV, 3 MTP draft tokens.
+        # The system minimum adds the engine's own host memory: about 13 GiB in use at the defaults.
+        hardwareRequirements:
+          minimumMemoryBytesPerDevice: "23990000000"
+          minimumSystemMemoryBytes: "16000000000"
+        # expertBytes: 10,240 expert slots of 1,769,728 bytes; the default budget holds them all.
+        # The host budget holds the prompt path's borrowed slots at the defaults (6.72 GiB logged).
+        # The margin covers the largest under-prediction, 28,146,291 B.
+        bindingSizing:
+          - bindingId: "basalt-nvfp4"
+            evidence: { level: FITTED, engineReleaseId: "basalt-84cc024" }
+            parameters:
+              baseAccelBytes: 3042435699
+              expertBytes: 18122014720
+              expertVramMib: 17283
+              expertHostMib: 8192
+              marginBytes: 134217728
     engineConfiguration:
       engineKind: "ENGINE_KIND_BASALT"
       basalt:
         fixedSettings:
           packPath: "Qwen4-35B-A3B-NVFP4.basalt"
+          # An NVFP4 expert of hidden size 2048 and expert width 512 is 1,769,472 bytes of codes
+          # and scales plus a 16-byte scale tail; with the expert profile Basalt ships for this
+          # model, each slot is padded to 256 bytes.
+          expertSlotBytes: "1769728"
+          expertVramMibParameterId: "expert-vram-mib"
+          expertHostMemoryMibParameterId: "expert-host-memory-mib"
         optionRealizations:
           - optionId: "vision"
             vision: { enabledParameterId: "enabled" }
@@ -495,8 +770,9 @@ configurations:
         defaultValues:
           optionId: "mtp"
           values:
+            # 3 like the vLLM configuration; measured on both Basalt classes.
             - parameterId: "token-count"
-              unsignedInteger: "0"
+              unsignedInteger: "3"
       - optionId: "dflash"
         parameters:
           - parameterId: "enabled"
@@ -518,19 +794,99 @@ configurations:
           values:
             - parameterId: "precision"
               string: "int8"
-  # Basalt's arm64 build holds sm_121 kernels only, so it runs the GB10 class. Unsized.
+  # Basalt's arm64 build holds sm_121 kernels only, so it runs the GB10 class.
   - configurationId: "basalt-nvidia-gb10"
+    # The GPU's expert cache already sits in host memory, so no host expert budget is offered;
+    # Basalt sizes its own RAM copy of experts, which the sizing counts.
+    excludedEngineParameterIds: ["expert-host-memory-mib"]
     engineLineId: "basalt"
     artifactBindings:
       - bindingId: "basalt-nvfp4"
         modelArtifactId: "basalt-nvfp4"
+    # Fitted on a GB10 by context, each start's peak under load from every parallel request: int8 KV
+    # at 4 x 8,192 to 4 x 262,144 and 1 x 131,072; fp16 KV at 4 x 32,768 and 4 x 131,072; MTP 1, 3
+    # and 7 at 4 x 32,768 and MTP 3 at 4 x 131,072; DFlash 2 at both; and at 4 x 32,768 vision, a
+    # conversation cache, and an 8 GiB expert budget.
+    sizing:
+      bindingParameters: ["baseAccelBytes", "expertBytes", "expertVramMib", "marginBytes"]
+      parameters:
+        # Each slot holds its whole context from the start: KV bytes per token at each precision,
+        # and each slot's recurrent state and buffers.
+        kvInt8BytesPerToken: 11916
+        kvFp16BytesPerToken: 21840
+        slotStateBytes: 69580000
+        # The MTP draft head, its buffers per draft token, and its KV per context token.
+        mtpBytes: 703200000
+        mtpBytesPerDraftToken: 17310000
+        mtpBytesPerContextToken: 511
+        # The DFlash 2 draft head and its buffers.
+        dflashBytes: 961500000
+        # Images borrow expert cache slots while they are read, so vision adds little on the GPU.
+        visionBytes: 69500000
+        # One recurrent-state checkpoint (63.1 MiB logged). The pool pins 13 plus 2 per parallel
+        # request, up to 64 in its 4 GiB.
+        checkpointBytes: 66200000
+        # The image encoder pinned in host memory and its working memory: host memory used went up
+        # 1.7 GB at the peak with vision.
+        visionHostBytes: 1780000000
+        # Basalt pins a RAM copy of the experts that prompts borrow from the GPU's cache. It grows
+        # with the context per request up to 12 GiB (2.55 GiB logged at 8,192 tokens, 6.72 GiB at
+        # 32,768, 12.00 GiB from 65,536); the estimate stays linear in the total context, so it
+        # counts the largest.
+        promptExpertBytes: 12890000000
+      derivedParameters:
+        # A fixed budget keeps memory independent of what is free at start.
+        expert-vram-mib: "${expertVramMib}"
+      estimates:
+        # Whole expert slots up to the budget, then every slot's full context.
+        acceleratorMemory:
+          unit: bytes
+          equation: >-
+            ${baseAccelBytes}
+            + if(${expert-vram-mib} * MiB < ${expertBytes}, ${expert-vram-mib} * MiB, ${expertBytes})
+            + if(${options.kv-cache.precision} == "fp16", 0, 1) * ${kvInt8BytesPerToken} * ${total-context}
+            + if(${options.kv-cache.precision} == "fp16", 1, 0) * ${kvFp16BytesPerToken} * ${total-context}
+            + ${slotStateBytes} * ${parallel-requests}
+            + if(${options.mtp.token-count} > 0, 1, 0) * (${mtpBytes} + ${mtpBytesPerContextToken} * ${total-context})
+            + ${mtpBytesPerDraftToken} * ${options.mtp.token-count}
+            + if(${options.dflash.enabled}, 1, 0) * ${dflashBytes}
+            + if(${options.vision.enabled}, 1, 0) * ${visionBytes}
+          allowance: >-
+            ${marginBytes}
+        # Host memory beside the GPU's own: the RAM copy of borrowed experts, and with a budget
+        # below every expert, the experts the GPU doesn't hold, counted whole as an upper bound.
+        # The conversation cache counts at its setting.
+        hostMemory:
+          unit: bytes
+          equation: >-
+            ${promptExpertBytes}
+            + if(${expert-vram-mib} * MiB < ${expertBytes}, ${expertBytes}, 0)
+            + ${conversation-cache-mib} * MiB
+            + ${checkpointBytes} * if(13 + 2 * ${parallel-requests} < 64, 13 + 2 * ${parallel-requests}, 64)
+            + if(${options.vision.enabled}, 1, 0) * ${visionHostBytes}
     hardwareSupport:
       - hardwareClassId: "nvidia-gb10"
+        # The default estimate, accelerator and host memory together: 4 parallel requests of
+        # 32,768 tokens, int8 KV, 3 MTP draft tokens.
+        hardwareRequirements:
+          minimumSystemMemoryBytes: "37840000000"
+        # expertBytes: 10,240 expert slots of 1,769,728 bytes; the default budget holds them all.
+        bindingSizing:
+          - bindingId: "basalt-nvfp4"
+            evidence: { level: FITTED, engineReleaseId: "basalt-84cc024" }
+            parameters:
+              baseAccelBytes: 2703837259
+              expertBytes: 18122014720
+              expertVramMib: 17283
+              marginBytes: 67108864
     engineConfiguration:
       engineKind: "ENGINE_KIND_BASALT"
       basalt:
         fixedSettings:
           packPath: "Qwen4-35B-A3B-NVFP4.basalt"
+          # The same pack's slots as on the RTX 5090 class.
+          expertSlotBytes: "1769728"
+          expertVramMibParameterId: "expert-vram-mib"
         optionRealizations:
           - optionId: "vision"
             vision: { enabledParameterId: "enabled" }
@@ -581,8 +937,9 @@ configurations:
         defaultValues:
           optionId: "mtp"
           values:
+            # 3 like the vLLM configuration; measured on both Basalt classes.
             - parameterId: "token-count"
-              unsignedInteger: "0"
+              unsignedInteger: "3"
       - optionId: "dflash"
         parameters:
           - parameterId: "enabled"
@@ -665,9 +1022,12 @@ profiles:
     configurationIds: ["basalt-nvidia-cuda", "basalt-nvidia-gb10"]
     defaultModelArtifactBindingId: "basalt-nvfp4"
     engineParameterDefaults: {}
-    # Basalt's total context is its own to grow, so it is not offered.
+    # Basalt's total context is the context per request times the parallel requests by context,
+    # and its own to grow in full GPU, so it is not offered.
     engineParameterVisibilityOverrides:
       - { parameterId: "total-context", visibility: "PARAMETER_VISIBILITY_HIDDEN" }
+intelligence:
+  overall: 36
 license:
   id: Apache-2.0
   termsUrl: https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/849378c8db0d4537b7c6731738147378729d8920/LICENSE

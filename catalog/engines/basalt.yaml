@@ -6,7 +6,8 @@ engineKind: "ENGINE_KIND_BASALT"
 version: "84cc024"
 releasedOn: "2026-12-05"
 parameterSchema:
-  # How Basalt uses the total context, at 84cc024.
+  # How Basalt uses the total context in full GPU, at 84cc024. By context Dotcore turns its growing
+  # pool off, so every request holds its whole context per request from the start.
   contextBehavior:
     shared:
       # Every request draws its context from one pool, and idle conversations stay in it until a
@@ -19,19 +20,28 @@ parameterSchema:
       # The conversation cache keeps only idle conversations, so a full pool still moves the
       # newest running request to host memory as above while it is on.
       hostCache: { parameterId: "conversation-cache-mib" }
+  # Verified at 84cc024: without an expert slot count Basalt fills its expert cache from free
+  # accelerator memory, and without a host budget it sizes the experts' host copy from free host
+  # memory.
+  engineSizedParameterIds: ["expert-vram-mib", "expert-host-memory-mib"]
   parameterGroups:
     - groupId: "host-memory"
       displayName: "Host memory"
       description: "Host memory the engine uses, in addition to accelerator memory, to keep context it can reuse."
       summary: "Host memory that keeps context the model can reuse later."
+    - groupId: "expert-memory"
+      displayName: "Expert memory"
+      description: "Where the model keeps its experts. Experts in accelerator memory run fastest, then host memory; the rest are read from disk."
+      summary: "Where the model keeps its experts; faster memory runs it faster."
   parameters:
     # Shared parameters: the engine adapter in backend/core/src/model/engine/ maps them to flags.
     - parameterId: "total-context"
       displayName: "Total context"
       visibility: "PARAMETER_VISIBILITY_BASIC"
-      description: "Memory the model holds for all requests at once; requests draw from it as they grow, and idle conversations stay in it for reuse until running requests need the room. Basalt grows it into the memory it is given and reports its size once started, so it can't be set. When it fills, idle conversations leave first, then the newest request moves to host memory and resumes as it was."
-      summary: "Context memory shared by all requests; Basalt sizes it from the memory it is given."
-      # At least Dotcore's context floor. Basalt takes no total: it grows its pool into free
+      description: "Memory the model holds for all requests at once. By context, every parallel request holds its full context per request from the start, so it is always the parallel requests times the context per request; change those two instead. In full GPU, requests draw from one pool as they grow, and idle conversations stay in it for reuse until running requests need the room; Basalt grows it into the memory it is given and reports its size once started. When it fills, idle conversations leave first, then the newest request moves to host memory and resumes as it was."
+      summary: "Context memory for all requests; Basalt sizes it in full GPU."
+      # At least Dotcore's context floor. Basalt takes no total: by context it holds the parallel
+      # requests times the context per request, and in full GPU it grows its pool into free
       # accelerator memory, so it bounds nothing above.
       unsignedInteger:
         minimum: "512"
@@ -39,10 +49,10 @@ parameterSchema:
     - parameterId: "context-per-request"
       displayName: "Context per request"
       visibility: "PARAMETER_VISIBILITY_BASIC"
-      description: "Largest context one request may use. Basalt always keeps room for one conversation this long; other requests draw from the rest of the total context as they grow. Keep it as small as your longest request needs."
+      description: "Largest context one request may use. By context, every parallel request holds this much from the start. In full GPU, Basalt always keeps room for one conversation this long, and other requests draw from the rest of the total context as they grow. Keep it as small as your longest request needs."
       summary: "Longest conversation one request can hold."
-      # At least 8192: Basalt's pool grows into free memory only above 4096 per request, and at or
-      # below it reports no pool size, the total context a started deployment must read. Basalt
+      # At least 8192: in full GPU Basalt's pool grows into free memory only above 4096 per request,
+      # and at or below it reports no pool size, the total context a started deployment must read. Basalt
       # refuses 2^31 - 8 or more, and the model's maximum context bounds it further.
       unsignedInteger:
         minimum: "8192"
@@ -52,7 +62,7 @@ parameterSchema:
     - parameterId: "parallel-requests"
       displayName: "Parallel requests"
       visibility: "PARAMETER_VISIBILITY_BASIC"
-      description: "Requests generated at once; more wait in arrival order. A request takes memory from the total context only as it grows, so raising it costs little while requests are short; raise it when several callers use the model together."
+      description: "Requests generated at once; more wait in arrival order. By context, each holds its full context per request from the start, so raising it multiplies the memory used. In full GPU, a request takes memory from the total context only as it grows, so raising it costs little while requests are short. Raise it when several callers use the model together."
       summary: "How many requests run at the same time."
       # Basalt runs 1 to 64 requests at once and refuses more; a model may allow fewer, and Basalt
       # refuses to start above it.
@@ -74,6 +84,32 @@ parameterSchema:
         maximum: "8796093022207"
         unit: "MiB"
         defaultValue: "0"
+        memoryPool: "MEMORY_POOL_HOST"
+    - parameterId: "expert-vram-mib"
+      displayName: "Expert accelerator memory"
+      visibility: "PARAMETER_VISIBILITY_ADVANCED"
+      groupId: "expert-memory"
+      description: "Accelerator memory for the model's most used experts, held from the start; the others run from host memory or disk, which is slower. Basalt holds whole expert slots, so it takes the most slots this fits, at least one. The model's sizing sets it; raise it to speed up generation if memory allows, or lower it to free accelerator memory. Basalt stops at start if the accelerator can't hold it."
+      summary: "Accelerator memory for the most used experts; more runs the model faster."
+      # Basalt takes an exact count of expert slots and starts with exactly that many or stops; the
+      # adapter passes the whole slots this budget holds, so at least one. No maximum: Basalt never
+      # holds more than one slot per expert.
+      unsignedInteger:
+        minimum: "1"
+        unit: "MiB"
+        memoryPool: "MEMORY_POOL_ACCELERATOR"
+    - parameterId: "expert-host-memory-mib"
+      displayName: "Expert host memory"
+      visibility: "PARAMETER_VISIBILITY_ADVANCED"
+      groupId: "expert-memory"
+      description: "Host memory, page-locked, for the most used experts that don't fit in expert accelerator memory; the rest are read from disk when needed, which is slower. The model's sizing sets it; lower it to free host memory, or raise it to speed up generation when you lower expert accelerator memory. Basalt stops at start if the host can't hold it."
+      summary: "Host memory for experts beyond accelerator memory; the rest are read from disk."
+      # Basalt takes a budget above 0 GiB and at most 2^34 - 1 GiB, and stops at start when free
+      # host memory can't hold it.
+      unsignedInteger:
+        minimum: "1"
+        maximum: "17592186043392"
+        unit: "MiB"
         memoryPool: "MEMORY_POOL_HOST"
 # The deployment's own folder: Basalt's home, where it keeps its engine log per model.
 storageBindings:
