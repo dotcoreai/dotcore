@@ -9,9 +9,7 @@ use std::{
     time::Duration,
 };
 
-use dotcore_proto::dotcore::scheduling::v1::{
-    SchedulingRule, SwapGroupBackgroundWake, scheduling_rule::Kind,
-};
+use dotcore_proto::dotcore::scheduling::v1::{SchedulingRule, scheduling_rule::Kind};
 
 use super::idle::pause_after_idle;
 
@@ -40,10 +38,9 @@ impl SchedulingPolicy {
                             policy.wakes_on_request |= idle.wake_on_request;
                         }
                     }
-                    Kind::SwapGroup(swap) => {
+                    Kind::SwapGroup(_) => {
                         if policy.swap_group.is_none() {
                             policy.swap_group = Some(rule.scheduling_rule_id.clone());
-                            policy.background_wake = BackgroundWake::from(swap.background_wake());
                             policy.wakes_on_request = true;
                         }
                     }
@@ -87,13 +84,6 @@ impl SchedulingPolicy {
             .map(|(deployment_id, _)| deployment_id.as_str())
     }
 
-    /// How far a wake of `deployment_id` that no request waits for may go.
-    pub(super) fn background_wake(&self, deployment_id: &str) -> BackgroundWake {
-        self.deployment(deployment_id)
-            .map(|policy| policy.background_wake)
-            .unwrap_or_default()
-    }
-
     /// Every deployment a rule pauses once idle, with its idle time.
     pub(super) fn idle_times(&self) -> impl Iterator<Item = (&str, Duration)> {
         self.deployments
@@ -122,30 +112,6 @@ pub(super) struct DeploymentPolicy {
 
     /// The swap group the deployment belongs to, by rule identity.
     pub(super) swap_group: Option<String>,
-
-    /// How far a wake that no request waits for may go.
-    pub(super) background_wake: BackgroundWake,
-}
-
-/// How far a wake that no request waits for may go, from least to most. A deployment in no swap
-/// group never pauses anyone to wake, so either step wakes it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum BackgroundWake {
-    /// Wake only when the deployment fits without pausing anyone.
-    #[default]
-    WhenItFits,
-
-    /// Wake and pause other swap group members to make room.
-    Swap,
-}
-
-impl From<SwapGroupBackgroundWake> for BackgroundWake {
-    fn from(value: SwapGroupBackgroundWake) -> Self {
-        match value {
-            SwapGroupBackgroundWake::Unspecified => Self::WhenItFits,
-            SwapGroupBackgroundWake::Swap => Self::Swap,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -159,7 +125,7 @@ mod tests {
 
     #[test]
     fn a_swap_group_member_with_no_idle_rule_wakes_on_request_and_never_idles() {
-        let policy = SchedulingPolicy::resolve(&[swap_group("rule-1", &["model-a"], false)]);
+        let policy = SchedulingPolicy::resolve(&[swap_group("rule-1", &["model-a"])]);
 
         assert_eq!(
             policy.deployment("model-a"),
@@ -167,7 +133,6 @@ mod tests {
                 idle_time: None,
                 wakes_on_request: true,
                 swap_group: Some("rule-1".to_owned()),
-                background_wake: BackgroundWake::WhenItFits,
             })
         );
         assert_eq!(policy.idle_times().count(), 0);
@@ -177,8 +142,8 @@ mod tests {
     #[test]
     fn group_members_are_found_by_their_swap_group() {
         let policy = SchedulingPolicy::resolve(&[
-            swap_group("rule-1", &["model-a", "model-b"], true),
-            swap_group("rule-2", &["model-c"], false),
+            swap_group("rule-1", &["model-a", "model-b"]),
+            swap_group("rule-2", &["model-c"]),
             idle("rule-3", &["model-d"], Some(60), true),
         ]);
 
@@ -188,22 +153,13 @@ mod tests {
             policy.swap_group_members("rule-1").collect::<Vec<_>>(),
             ["model-a", "model-b"]
         );
-        assert_eq!(policy.background_wake("model-a"), BackgroundWake::Swap);
-        assert_eq!(
-            policy.background_wake("model-c"),
-            BackgroundWake::WhenItFits
-        );
-        assert_eq!(
-            policy.background_wake("model-d"),
-            BackgroundWake::WhenItFits
-        );
     }
 
     #[test]
     fn an_idle_rule_adds_its_idle_time_to_a_swap_group_member() {
         let policy = SchedulingPolicy::resolve(&[
             idle("rule-1", &["model-a", "model-b"], Some(60), false),
-            swap_group("rule-2", &["model-a"], true),
+            swap_group("rule-2", &["model-a"]),
         ]);
 
         assert_eq!(
@@ -212,7 +168,6 @@ mod tests {
                 idle_time: Some(Duration::from_secs(60)),
                 wakes_on_request: true,
                 swap_group: Some("rule-2".to_owned()),
-                background_wake: BackgroundWake::Swap,
             })
         );
         assert_eq!(
@@ -221,7 +176,6 @@ mod tests {
                 idle_time: Some(Duration::from_secs(60)),
                 wakes_on_request: false,
                 swap_group: None,
-                background_wake: BackgroundWake::WhenItFits,
             })
         );
         assert_eq!(
@@ -267,19 +221,8 @@ mod tests {
         )
     }
 
-    fn swap_group(id: &str, targets: &[&str], background_swaps: bool) -> SchedulingRule {
-        let background_wake = if background_swaps {
-            SwapGroupBackgroundWake::Swap
-        } else {
-            SwapGroupBackgroundWake::Unspecified
-        };
-        rule(
-            id,
-            targets,
-            Kind::SwapGroup(SwapGroupRule {
-                background_wake: background_wake as i32,
-            }),
-        )
+    fn swap_group(id: &str, targets: &[&str]) -> SchedulingRule {
+        rule(id, targets, Kind::SwapGroup(SwapGroupRule {}))
     }
 
     fn rule(id: &str, targets: &[&str], kind: Kind) -> SchedulingRule {

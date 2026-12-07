@@ -11,9 +11,8 @@ use dotcore_proto::{
         model::v1::ModelDeployment,
         scheduling::v1::{
             CreateSchedulingRuleRequest, DeleteSchedulingRuleRequest, IdleRule,
-            ReplaceSchedulingRuleRequest, SchedulingRule, SchedulingRuleView,
-            SwapGroupBackgroundWake, SwapGroupRule, create_scheduling_rule_request,
-            replace_scheduling_rule_request, scheduling_rule::Kind,
+            ReplaceSchedulingRuleRequest, SchedulingRule, SchedulingRuleView, SwapGroupRule,
+            create_scheduling_rule_request, replace_scheduling_rule_request, scheduling_rule::Kind,
         },
     },
     google::protobuf::Duration as ProtoDuration,
@@ -39,27 +38,8 @@ pub(super) enum RuleKindArg {
     #[default]
     Idle,
 
-    /// Let deployments that share memory take turns: waking one pauses others to make room.
+    /// Let deployments take turns in memory: waking one pauses others to make room.
     SwapGroup,
-}
-
-/// How far a wake that no request waits for may go.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub(super) enum BackgroundWakeArg {
-    /// Wake the deployment only if it fits without pausing another.
-    IfFits,
-
-    /// Wake the deployment and pause others to make room.
-    Swap,
-}
-
-impl BackgroundWakeArg {
-    fn proto(self) -> SwapGroupBackgroundWake {
-        match self {
-            Self::IfFits => SwapGroupBackgroundWake::Unspecified,
-            Self::Swap => SwapGroupBackgroundWake::Swap,
-        }
-    }
 }
 
 /// Arguments for creating a rule.
@@ -86,10 +66,6 @@ pub(super) struct RuleCreateArgs {
     #[arg(long)]
     wake_on_request: bool,
 
-    /// Swap groups only: what a wake that no request waits for may do. Defaults to if-fits.
-    #[arg(long, value_enum, value_name = "MODE")]
-    background_wake: Option<BackgroundWakeArg>,
-
     #[command(flatten)]
     manager: ManagerArgs,
 }
@@ -98,9 +74,6 @@ impl RuleCreateArgs {
     /// Reports settings that do not belong to the chosen kind.
     pub(super) fn contract_error(&self) -> Option<&'static str> {
         match self.kind {
-            RuleKindArg::Idle if self.background_wake.is_some() => {
-                Some("--background-wake only applies to --kind swap-group")
-            }
             RuleKindArg::SwapGroup if self.idle_after.is_some() || self.wake_on_request => {
                 Some("--idle-after and --wake-on-request only apply to --kind idle")
             }
@@ -115,7 +88,7 @@ impl RuleCreateArgs {
     ArgGroup::new("change")
         .required(true)
         .multiple(true)
-        .args(["name", "models", "idle_after", "never_pause", "wake_on_request", "no_wake_on_request", "background_wake"])
+        .args(["name", "models", "idle_after", "never_pause", "wake_on_request", "no_wake_on_request"])
 ))]
 pub(super) struct RuleEditArgs {
     /// Name or ID of the scheduling rule.
@@ -145,10 +118,6 @@ pub(super) struct RuleEditArgs {
     /// Stop waking paused deployments on request.
     #[arg(long, conflicts_with = "wake_on_request")]
     no_wake_on_request: bool,
-
-    /// Swap groups only: what a wake that no request waits for may do.
-    #[arg(long, value_enum, value_name = "MODE")]
-    background_wake: Option<BackgroundWakeArg>,
 
     #[command(flatten)]
     manager: ManagerArgs,
@@ -189,12 +158,7 @@ pub(super) async fn rule_create(
                     wake_on_request: arguments.wake_on_request,
                 }),
                 RuleKindArg::SwapGroup => {
-                    create_scheduling_rule_request::Kind::SwapGroup(SwapGroupRule {
-                        background_wake: arguments
-                            .background_wake
-                            .map_or(SwapGroupBackgroundWake::Unspecified, |wake| wake.proto())
-                            as i32,
-                    })
+                    create_scheduling_rule_request::Kind::SwapGroup(SwapGroupRule {})
                 }
             }),
         })
@@ -246,11 +210,6 @@ fn edited_kind(
     let name = single_line(&rule.display_name);
     match rule.kind.as_ref() {
         Some(Kind::Idle(idle)) => {
-            if arguments.background_wake.is_some() {
-                anyhow::bail!(
-                    "rule {name} is an idle rule; --background-wake only applies to swap groups"
-                );
-            }
             let pause_after_idle = if arguments.never_pause {
                 None
             } else {
@@ -266,7 +225,7 @@ fn edited_kind(
                 wake_on_request,
             }))
         }
-        Some(Kind::SwapGroup(group)) => {
+        Some(Kind::SwapGroup(_)) => {
             if arguments.idle_after.is_some()
                 || arguments.never_pause
                 || arguments.wake_on_request
@@ -276,11 +235,8 @@ fn edited_kind(
                     "rule {name} is a swap group; the idle and wake-on-request settings only apply to idle rules"
                 );
             }
-            let background_wake = arguments
-                .background_wake
-                .map_or(group.background_wake, |wake| wake.proto() as i32);
             Ok(replace_scheduling_rule_request::Kind::SwapGroup(
-                SwapGroupRule { background_wake },
+                SwapGroupRule {},
             ))
         }
         None => anyhow::bail!(

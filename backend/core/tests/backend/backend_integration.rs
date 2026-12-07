@@ -40,10 +40,7 @@ use dotcore_proto::dotcore::{
         parameter_value,
     },
     deployment::v1::MemoryFit,
-    inference::v1::{
-        DeleteRouteRequest, InferenceRoute, ListRoutesRequest, ReplaceRouteRequest,
-        SleepingMemberPolicy,
-    },
+    inference::v1::{DeleteRouteRequest, InferenceRoute, ListRoutesRequest, ReplaceRouteRequest},
     model::v1::{
         CreateLocalModelDeploymentRequest, CreateModelDeploymentRequest, DirectRouteExposure,
         ListModelDeploymentsRequest, ListModelProfileCompatibilityRequest,
@@ -58,7 +55,6 @@ use dotcore_proto::dotcore::{
         model_deployment_service_server::ModelDeploymentService as ModelServiceContract,
         model_deployment_snapshot::Source as ModelDeploymentSnapshotSource,
     },
-    scheduling::v1::SwapGroupBackgroundWake,
     site::store::v1::SiteCurrentState,
     site::v1::Site,
 };
@@ -1921,9 +1917,7 @@ async fn a_request_for_a_paused_swap_member_pauses_the_running_one_and_waits_for
     let paused = route.deployment_id(1).to_owned();
     route.declare_route("running-route", &[&running]).await;
     route.declare_route("paused-route", &[&paused]).await;
-    route
-        .swap_group(&[&running, &paused], SwapGroupBackgroundWake::Unspecified)
-        .await;
+    route.swap_group(&[&running, &paused]).await;
     park(&route, &paused).await;
     route.until_memory_held(&[LARGE_MEMBER_MIB]).await;
     let running_generation = route.lifecycle_generation(&running);
@@ -2023,12 +2017,7 @@ async fn a_swap_pauses_only_the_members_needed_to_make_the_woken_one_fit() {
     let paused = route.deployment_id(2).to_owned();
     route.declare_route("used-route", &[&used]).await;
     route.declare_route("paused-route", &[&paused]).await;
-    route
-        .swap_group(
-            &[&unused, &used, &paused],
-            SwapGroupBackgroundWake::Unspecified,
-        )
-        .await;
+    route.swap_group(&[&unused, &used, &paused]).await;
     park(&route, &paused).await;
     route
         .until_memory_held(&[LARGE_MEMBER_MIB, SMALL_MEMBER_MIB])
@@ -2076,44 +2065,24 @@ async fn a_swap_pauses_only_the_members_needed_to_make_the_woken_one_fit() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_background_wake_wakes_a_swap_member_only_when_it_fits_beside_the_running_ones() {
-    let route = SleepingRoute::start_on_gpu(
-        &[LARGE_MEMBER_MIB, LARGE_MEMBER_MIB, SMALL_MEMBER_MIB],
-        |_| {},
-        true,
-        None,
-    )
-    .await;
+async fn a_background_wake_makes_room_in_its_swap_group_for_the_sleeping_first_choice() {
+    let route =
+        SleepingRoute::start_on_gpu(&[LARGE_MEMBER_MIB, LARGE_MEMBER_MIB], |_| {}, true, None)
+            .await;
     let running = route.deployment_id(0).to_owned();
-    let too_large = route.deployment_id(1).to_owned();
-    let small = route.deployment_id(2).to_owned();
-    // A ready fallback serves each request while the paused first choice wakes in the background.
-    route
-        .declare_route("large-route", &[&too_large, &running])
-        .await;
-    route
-        .declare_route("small-route", &[&small, &running])
-        .await;
-    route
-        .swap_group(
-            &[&running, &too_large, &small],
-            SwapGroupBackgroundWake::Unspecified,
-        )
-        .await;
-    park(&route, &too_large).await;
-    park(&route, &small).await;
+    let sleeping = route.deployment_id(1).to_owned();
+    // A ready fallback serves the request while the paused first choice wakes in the background.
+    route.declare_route("route", &[&sleeping, &running]).await;
+    route.swap_group(&[&running, &sleeping]).await;
+    park(&route, &sleeping).await;
     route.until_memory_held(&[LARGE_MEMBER_MIB]).await;
     let running_generation = route.lifecycle_generation(&running);
-    let too_large_generation = route.lifecycle_generation(&too_large);
-    let small_generation = route.lifecycle_generation(&small);
+    let sleeping_generation = route.lifecycle_generation(&sleeping);
 
-    // The one that doesn't fit stays asleep and pauses no one.
-    let answer = route.request(&chat("large-route")).await;
+    let answer = route.request(&chat("route")).await;
     assert_eq!(answer.status, 200, "{:?}", answer.body);
-
-    // The one that fits wakes, which shows the first request was processed by then.
-    let answer = route.request(&chat("small-route")).await;
-    assert_eq!(answer.status, 200, "{:?}", answer.body);
+    deadline(route.runtime.wait_for_stop_gate(), "fallback stopping").await;
+    route.runtime.release_stop_gate();
     deadline(
         route.runtime.wait_for_readiness_gate(),
         "background wake loading",
@@ -2121,31 +2090,23 @@ async fn a_background_wake_wakes_a_swap_member_only_when_it_fits_beside_the_runn
     .await;
     route.runtime.release_readiness_gate();
     route
-        .until_status(&small, ModelDeploymentStatus::Ready)
+        .until_status(&sleeping, ModelDeploymentStatus::Ready)
         .await;
 
-    assert_eq!(
-        route
-            .deployment(&too_large)
-            .await
-            .state
-            .map(|state| state.status),
-        Some(ModelDeploymentStatus::Paused as i32)
-    );
     assert_eq!(
         route
             .deployment(&running)
             .await
             .state
             .map(|state| state.status),
-        Some(ModelDeploymentStatus::Ready as i32)
+        Some(ModelDeploymentStatus::Paused as i32)
     );
-    assert_eq!(route.lifecycle_generation(&running), running_generation);
-    assert_eq!(route.lifecycle_generation(&too_large), too_large_generation);
-    assert_eq!(route.lifecycle_generation(&small), small_generation + 1);
-    route
-        .until_memory_held(&[LARGE_MEMBER_MIB, SMALL_MEMBER_MIB])
-        .await;
+    assert_eq!(route.lifecycle_generation(&running), running_generation + 1);
+    assert_eq!(
+        route.lifecycle_generation(&sleeping),
+        sleeping_generation + 1
+    );
+    route.until_memory_held(&[LARGE_MEMBER_MIB]).await;
     route.backend.stop().await;
 }
 
@@ -2201,7 +2162,7 @@ async fn a_deployment_torn_down_while_waking_ends_held_requests_before_the_wait_
             name: declared.name,
             enabled: true,
             fallback_groups: declared.fallback_groups[1..].to_vec(),
-            sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
+            ..Default::default()
         })
         .await
         .expect("route without the waking member");
@@ -2580,7 +2541,7 @@ async fn application_route_link_projects_its_name_without_availability_gating() 
             name: route.name.clone(),
             enabled: route.enabled,
             fallback_groups: route.fallback_groups.clone(),
-            sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
+            ..Default::default()
         })
         .await
         .expect("policy-only route generation")
@@ -2621,7 +2582,7 @@ async fn application_route_link_projects_its_name_without_availability_gating() 
             name: policy_only.name.clone(),
             enabled: false,
             fallback_groups: policy_only.fallback_groups.clone(),
-            sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
+            ..Default::default()
         })
         .await
         .expect("disable route")
@@ -2648,7 +2609,7 @@ async fn application_route_link_projects_its_name_without_availability_gating() 
             name: disabled.name.clone(),
             enabled: true,
             fallback_groups: disabled.fallback_groups.clone(),
-            sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
+            ..Default::default()
         })
         .await
         .expect("enable route")
@@ -2679,7 +2640,7 @@ async fn application_route_link_projects_its_name_without_availability_gating() 
             name: "fixture-route-renamed".to_owned(),
             enabled: true,
             fallback_groups: enabled.fallback_groups.clone(),
-            sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
+            ..Default::default()
         })
         .await
         .expect("rename route")

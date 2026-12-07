@@ -22,7 +22,7 @@ use crate::{
     scheduler::{
         CapacitySnapshot, SchedulerCapacity,
         lifecycle::DeploymentState,
-        policy::{BackgroundWake, SchedulingPolicy},
+        policy::SchedulingPolicy,
         wake::{WakeBoard, WakeEnd},
     },
 };
@@ -553,9 +553,8 @@ impl Swap {
     }
 }
 
-/// Starts the turn of `wake` on `node`: answers it at once when its member is gone or ready,
-/// skips a background wake that doesn't fit when its rule allows no swap, and otherwise plans it,
-/// closes the members to pause and starts its swap.
+/// Starts the turn of `wake` on `node`: answers it at once when its member is gone or ready, and
+/// otherwise plans it, closes the members to pause and starts its swap.
 fn start(
     wake: QueuedWake,
     node: &str,
@@ -581,25 +580,15 @@ fn start(
 
     // A member running by intent, such as one resumed by hand, needs no room: its wake follows it.
     let plan = if paused {
-        plan_wake(&deployment_id, context, queued)
+        let held = wake.deadlines.held.is_some();
+        let Some(plan) = plan_wake(&deployment_id, context, queued, held) else {
+            wake.outcome.send_replace(Some(WakeEnd::WaitLimit));
+            return None;
+        };
+        plan
     } else {
         WakePlan::default()
     };
-    let background = wake.outcome.receiver_count() == 0;
-    if paused
-        && background
-        && context.policy.background_wake(&deployment_id) == BackgroundWake::WhenItFits
-        && !plan.fits_without_pausing
-    {
-        debug!(
-            event_kind = "scheduler_background_wake_skipped",
-            deployment_id,
-            node_id = node,
-            "background wake skipped: the member doesn't fit without pausing others"
-        );
-        return None;
-    }
-
     let mut members = BTreeMap::new();
     for member in plan.pause {
         match context.activity.close(&member, CloseOwner::Swap) {
@@ -633,27 +622,31 @@ fn start(
     })
 }
 
-/// Plans the wake of `deployment_id` from one snapshot of its node's memory; pauses no one when
-/// the snapshot can't be read.
+/// Plans the wake of `deployment_id` from one snapshot of its node's memory. When the snapshot
+/// can't be read, a held wake pauses no one and a background wake, which nobody waits for, is
+/// skipped (none).
 fn plan_wake(
     deployment_id: &str,
     context: &SwapContext<'_>,
     queued: &BTreeSet<String>,
-) -> WakePlan {
+    held: bool,
+) -> Option<WakePlan> {
     match context.capacity.node_snapshot(deployment_id) {
-        Ok(Some(snapshot)) => plan(
+        Ok(Some(snapshot)) => Some(plan(
             deployment_id,
             &group_members(deployment_id, context, queued),
             snapshot.as_ref(),
-        ),
+        )),
         Ok(None) => {
             warn!(
                 event_kind = "scheduler_swap_capacity_unknown",
                 deployment_id,
                 reason = "not_placed",
-                "swap group member wakes without pausing others: its node is unknown"
+                "swap group member wake can't measure memory: its node is unknown"
             );
-            WakePlan::default()
+            // A background wake could resume next to running members it can't measure; a
+            // later signal retries it.
+            held.then(WakePlan::default)
         }
         Err(error) => {
             warn!(
@@ -661,9 +654,9 @@ fn plan_wake(
                 deployment_id,
                 reason = "capacity_unreadable",
                 error = %dotcore_domain::diagnostic::diagnostic_chain(&error),
-                "swap group member wakes without pausing others: memory capacity can't be read"
+                "swap group member wake can't measure memory: memory capacity can't be read"
             );
-            WakePlan::default()
+            held.then(WakePlan::default)
         }
     }
 }
@@ -761,7 +754,7 @@ mod tests {
         let fixture = on_one_gpu(1, &[("wanted", 4)], &[("a", 2), ("b", 2), ("used", 2)]);
         let started = fixture.now();
         drop(fixture.activity.claim_for_test("used"));
-        let scheduler = group(&fixture, &["wanted", "a", "b", "used"], false);
+        let scheduler = group(&fixture, &["wanted", "a", "b", "used"]);
         let _task = scheduler.start();
 
         let waiter = wait_in_background(fixture.signals.wake(candidates(&["wanted"])));
@@ -794,7 +787,7 @@ mod tests {
         let fixture = on_one_gpu(0, &[("wanted", 4)], &[("running", 4)]);
         fixture.lifecycle.report_paused(false);
         let started = fixture.now();
-        let scheduler = group(&fixture, &["wanted", "running"], false);
+        let scheduler = group(&fixture, &["wanted", "running"]);
         let _task = scheduler.start();
 
         let waiter = wait_in_background(fixture.signals.wake(candidates(&["wanted"])));
@@ -827,7 +820,7 @@ mod tests {
         let request = fixture.activity.claim_for_test("busy");
         fixture.clock.advance(Duration::from_secs(5));
         drop(fixture.activity.claim_for_test("idle"));
-        let scheduler = group(&fixture, &["wanted", "busy", "idle"], false);
+        let scheduler = group(&fixture, &["wanted", "busy", "idle"]);
         let _task = scheduler.start();
 
         let waiter = wait_in_background(fixture.signals.wake(candidates(&["wanted"])));
@@ -862,7 +855,7 @@ mod tests {
             .lifecycle
             .set_all(["wanted"], ModelDeploymentDesiredState::Paused);
         fixture.ready(&["a", "b", "elsewhere"]);
-        let scheduler = group(&fixture, &["wanted", "a", "b", "elsewhere"], false);
+        let scheduler = group(&fixture, &["wanted", "a", "b", "elsewhere"]);
         let _task = scheduler.start();
 
         let waiter = wait_in_background(fixture.signals.wake(candidates(&["wanted"])));
@@ -877,7 +870,7 @@ mod tests {
     #[tokio::test]
     async fn two_wakes_on_one_node_run_in_order_and_the_second_is_planned_at_its_turn() {
         let fixture = on_one_gpu(0, &[("first", 4), ("second", 4)], &[("running", 4)]);
-        let scheduler = group(&fixture, &["first", "second", "running"], false);
+        let scheduler = group(&fixture, &["first", "second", "running"]);
         let _task = scheduler.start();
 
         let first = wait_in_background(fixture.signals.wake(candidates(&["first"])));
@@ -905,7 +898,7 @@ mod tests {
     #[tokio::test]
     async fn a_candidate_already_waking_is_preferred_over_one_whose_wake_would_pause_it() {
         let fixture = on_one_gpu(0, &[("waking", 4), ("other", 4)], &[("running", 4)]);
-        let scheduler = group(&fixture, &["waking", "other", "running"], false);
+        let scheduler = group(&fixture, &["waking", "other", "running"]);
         let _task = scheduler.start();
         let first = wait_in_background(fixture.signals.wake(candidates(&["waking"])));
         assert_eq!(fixture.lifecycle.until_resumes(1).await[0].0, "waking");
@@ -927,7 +920,7 @@ mod tests {
     async fn a_request_for_a_draining_member_wakes_it_after_the_swap_never_beside_it() {
         let fixture = on_one_gpu(0, &[("wanted", 4)], &[("draining", 4)]);
         let request = fixture.activity.claim_for_test("draining");
-        let scheduler = group(&fixture, &["wanted", "draining"], false);
+        let scheduler = group(&fixture, &["wanted", "draining"]);
         let mut wakeable = fixture.signals.wakeable();
         let _task = scheduler.start();
         let wanted = wait_in_background(fixture.signals.wake(candidates(&["wanted"])));
@@ -970,7 +963,7 @@ mod tests {
         let fixture = on_one_gpu(0, &[("first", 4), ("dropped", 4)], &[("busy", 4)]);
         let recheck = Timing::test().scheduling.recheck_interval;
         let request = fixture.activity.claim_for_test("busy");
-        let scheduler = group(&fixture, &["first", "dropped", "busy"], false);
+        let scheduler = group(&fixture, &["first", "dropped", "busy"]);
         let _task = scheduler.start();
         let first = wait_in_background(fixture.signals.wake(candidates(&["first"])));
         until_member(&scheduler, "busy", |member| member.draining).await;
@@ -997,7 +990,7 @@ mod tests {
         let fixture = on_one_gpu(0, &[("wanted", 4)], &[("busy", 2), ("idle", 2)]);
         let recheck = Timing::test().scheduling.recheck_interval;
         let request = fixture.activity.claim_for_test("busy");
-        let scheduler = group(&fixture, &["wanted", "busy", "idle"], false);
+        let scheduler = group(&fixture, &["wanted", "busy", "idle"]);
         let _task = scheduler.start();
         let waiter = wait_in_background(fixture.signals.wake(candidates(&["wanted"])));
         assert_eq!(names(fixture.lifecycle.until_pauses(1).await), ["idle"]);
@@ -1030,7 +1023,7 @@ mod tests {
         let fixture = on_one_gpu(0, &[("wanted", 4)], &[("running", 4)]);
         let started = fixture.now();
         fixture.lifecycle.refuse_pauses(true);
-        let scheduler = group(&fixture, &["wanted", "running"], false);
+        let scheduler = group(&fixture, &["wanted", "running"]);
         let _task = scheduler.start();
 
         let waiter = wait_in_background(fixture.signals.wake(candidates(&["wanted"])));
@@ -1049,7 +1042,7 @@ mod tests {
         let fixture = on_one_gpu(0, &[("wanted", 8)], &[("failing", 4), ("removed", 4)]);
         fixture.lifecycle.report_paused(false);
         let started = fixture.now();
-        let scheduler = group(&fixture, &["wanted", "failing", "removed"], false);
+        let scheduler = group(&fixture, &["wanted", "failing", "removed"]);
         let _task = scheduler.start();
         let waiter = wait_in_background(fixture.signals.wake(candidates(&["wanted"])));
         assert_eq!(
@@ -1079,7 +1072,7 @@ mod tests {
         let request = fixture.activity.claim_for_test("busy");
         fixture.lifecycle.settle_pauses(false);
         fixture.lifecycle.refuse_pauses(true);
-        let scheduler = group(&fixture, &["wanted", "idling", "busy"], false);
+        let scheduler = group(&fixture, &["wanted", "idling", "busy"]);
         scheduler
             .create(idle_rule_request(
                 "Idle",
@@ -1118,55 +1111,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_background_wake_starts_a_member_only_if_it_fits_unless_its_group_swaps() {
-        let fixture = SchedulerFixture::new(&["large", "small", "kept", "swapped", "making-room"]);
+    async fn a_background_wake_makes_room_like_a_held_one() {
+        let fixture = SchedulerFixture::new(&["fits", "kept", "swapped", "making-room"]);
         fixture.lifecycle.report_paused(true);
-        place(
-            &fixture,
-            "node-1",
-            4,
-            &[("large", 8), ("small", 4), ("kept", 4)],
-        );
+        place(&fixture, "node-1", 4, &[("fits", 4), ("kept", 4)]);
         place(&fixture, "node-2", 0, &[("swapped", 4), ("making-room", 4)]);
-        fixture.lifecycle.set_all(
-            ["large", "small", "swapped"],
-            ModelDeploymentDesiredState::Paused,
-        );
+        fixture
+            .lifecycle
+            .set_all(["fits", "swapped"], ModelDeploymentDesiredState::Paused);
         fixture.ready(&["kept", "making-room"]);
-        let scheduler = fixture.scheduler();
-        for (name, members, swaps) in [
-            ("Fits only", &["large", "small", "kept"][..], false),
-            ("Swaps", &["swapped", "making-room"][..], true),
-        ] {
-            scheduler
-                .create(swap_group_request(name, members, swaps))
-                .expect("swap group");
-        }
+        let scheduler = group(&fixture, &["fits", "kept", "swapped", "making-room"]);
         let mut wakeable = fixture.signals.wakeable();
         let _task = scheduler.start();
-        until_wakeable(&mut wakeable, &["large", "small", "swapped"]).await;
+        until_wakeable(&mut wakeable, &["fits", "swapped"]).await;
 
-        // Wakes on one node take their turns in order, so the second shows the first was decided.
-        fixture.signals.wake_in_background(candidates(&["large"]));
-        fixture.signals.wake_in_background(candidates(&["small"]));
-        assert_eq!(names(fixture.lifecycle.until_resumes(1).await), ["small"]);
+        fixture.signals.wake_in_background(candidates(&["fits"]));
+        assert_eq!(names(fixture.lifecycle.until_resumes(1).await), ["fits"]);
         fixture.signals.wake_in_background(candidates(&["swapped"]));
         assert_eq!(
             names(fixture.lifecycle.until_resumes(2).await),
-            ["small", "swapped"]
+            ["fits", "swapped"]
         );
 
         assert_eq!(names(fixture.lifecycle.pauses()), ["making-room"]);
-        assert_eq!(
-            fixture.lifecycle.desired("large"),
-            Some(ModelDeploymentDesiredState::Paused)
-        );
     }
 
     #[tokio::test]
     async fn a_failed_launch_after_a_swap_leaves_the_paused_members_asleep() {
         let fixture = on_one_gpu(0, &[("wanted", 4)], &[("running", 4)]);
-        let scheduler = group(&fixture, &["wanted", "running"], false);
+        let scheduler = group(&fixture, &["wanted", "running"]);
         let _task = scheduler.start();
         let waiter = wait_in_background(fixture.signals.wake(candidates(&["wanted"])));
         fixture.lifecycle.until_resumes(1).await;
@@ -1192,7 +1165,7 @@ mod tests {
     async fn a_resume_by_hand_pauses_no_one() {
         let fixture = on_one_gpu(0, &[("resumed", 4)], &[("running", 4)]);
         let recheck = Timing::test().scheduling.recheck_interval;
-        let scheduler = group(&fixture, &["resumed", "running"], false);
+        let scheduler = group(&fixture, &["resumed", "running"]);
         let _task = scheduler.start();
         until_member(&scheduler, "resumed", |member| member.sleeping).await;
 
@@ -1213,7 +1186,7 @@ mod tests {
         let started = fixture.now();
         let idle = Duration::from_millis(500);
         fixture.lifecycle.settle_pauses(false);
-        let scheduler = group(&fixture, &["idling", "other"], false);
+        let scheduler = group(&fixture, &["idling", "other"]);
         scheduler
             .create(idle_rule_request("Idle", &["idling"], Some(idle), true))
             .expect("idle rule");
@@ -1237,7 +1210,7 @@ mod tests {
     async fn a_just_woken_member_is_admitted_to_its_held_requests_before_the_next_swap() {
         let fixture = on_one_gpu(0, &[("woken", 4), ("next", 4)], &[("running", 4)]);
         let recheck = Timing::test().scheduling.recheck_interval;
-        let scheduler = group(&fixture, &["woken", "next", "running"], false);
+        let scheduler = group(&fixture, &["woken", "next", "running"]);
         let _task = scheduler.start();
         let mut held = fixture.signals.wake(candidates(&["woken"]));
         assert_eq!(names(fixture.lifecycle.until_resumes(1).await), ["woken"]);
@@ -1273,7 +1246,7 @@ mod tests {
         let fixture = on_one_gpu(0, &[("wanted", 4), ("marker", 1)], &[("draining", 4)]);
         let recheck = Timing::test().scheduling.recheck_interval;
         let request = fixture.activity.claim_for_test("draining");
-        let scheduler = group(&fixture, &["wanted", "draining"], true);
+        let scheduler = group(&fixture, &["wanted", "draining"]);
         scheduler
             .create(idle_rule_request("Marker", &["marker"], None, true))
             .expect("idle rule");
@@ -1309,7 +1282,7 @@ mod tests {
         let fixture = on_one_gpu(0, &[("wanted", 4)], &[("busy", 4)]);
         let recheck = Timing::test().scheduling.recheck_interval;
         let request = fixture.activity.claim_for_test("busy");
-        let scheduler = group(&fixture, &["wanted", "busy"], false);
+        let scheduler = group(&fixture, &["wanted", "busy"]);
         let _task = scheduler.start();
         let waiter = wait_in_background(fixture.signals.wake(candidates(&["wanted"])));
         until_member(&scheduler, "busy", |member| member.draining).await;
@@ -1337,7 +1310,7 @@ mod tests {
         let fixture = on_one_gpu(0, &[("wanted", 4)], &[("busy", 4)]);
         let recheck = Timing::test().scheduling.recheck_interval;
         let request = fixture.activity.claim_for_test("busy");
-        let scheduler = group(&fixture, &["wanted", "busy"], false);
+        let scheduler = group(&fixture, &["wanted", "busy"]);
         let rule = scheduler.list().expect("rules")[0]
             .rule
             .clone()
@@ -1393,10 +1366,10 @@ mod tests {
     }
 
     /// The fixture's scheduler with one swap group over `members`.
-    fn group(fixture: &SchedulerFixture, members: &[&str], swaps: bool) -> ModelScheduler {
+    fn group(fixture: &SchedulerFixture, members: &[&str]) -> ModelScheduler {
         let scheduler = fixture.scheduler();
         scheduler
-            .create(swap_group_request("Group", members, swaps))
+            .create(swap_group_request("Group", members))
             .expect("swap group");
         scheduler
     }

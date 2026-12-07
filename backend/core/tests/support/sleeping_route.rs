@@ -26,8 +26,8 @@ use dotcore_proto::{
         },
         scheduling::v1::{
             CreateSchedulingRuleRequest, DeleteSchedulingRuleRequest, IdleRule,
-            ListSchedulingRulesRequest, SchedulingRule, SchedulingRuleMemberStatus,
-            SwapGroupBackgroundWake, SwapGroupRule, create_scheduling_rule_request,
+            ListSchedulingRulesRequest, SchedulingRule, SchedulingRuleMemberStatus, SwapGroupRule,
+            create_scheduling_rule_request,
         },
     },
     google::protobuf,
@@ -218,29 +218,6 @@ impl SleepingRoute {
         &self.deployments[index]
     }
 
-    /// Creates route `name` with one fallback group per deployment of `members`, in order, and
-    /// `policy` for its sleeping members, and waits until it is listed available.
-    async fn create_route(&self, name: &str, members: &[&str], policy: SleepingMemberPolicy) {
-        self.backend
-            .route_client()
-            .create_route(CreateRouteRequest {
-                name: name.to_owned(),
-                enabled: true,
-                fallback_groups: members
-                    .iter()
-                    .map(|deployment_id| FallbackGroup {
-                        selection: FallbackGroupSelection::Single as i32,
-                        model_deployment_ids: vec![(*deployment_id).to_owned()],
-                    })
-                    .collect(),
-                sleeping_member_policy: policy as i32,
-            })
-            .await
-            .expect("create route");
-        self.until_route_availability(name, |availability| availability.available)
-            .await;
-    }
-
     /// Creates an idle rule over `deployment_ids` that wakes them on request when `wakes`, and
     /// returns it; a rule that doesn't wake pauses after an idle time the test never reaches.
     pub async fn rule(&self, deployment_ids: &[&str], wakes: bool) -> SchedulingRule {
@@ -278,21 +255,15 @@ impl SleepingRoute {
             .expect("created scheduling rule")
     }
 
-    /// Creates a swap group over `deployment_ids` with `background_wake`, and returns it.
-    pub async fn swap_group(
-        &self,
-        deployment_ids: &[&str],
-        background_wake: SwapGroupBackgroundWake,
-    ) -> SchedulingRule {
+    /// Creates a swap group over `deployment_ids`, and returns it.
+    pub async fn swap_group(&self, deployment_ids: &[&str]) -> SchedulingRule {
         self.backend
             .scheduling_rule_client()
             .create_scheduling_rule(CreateSchedulingRuleRequest {
                 display_name: "Swap group".to_owned(),
                 model_deployment_ids: deployment_ids.iter().map(|id| (*id).to_owned()).collect(),
                 kind: Some(create_scheduling_rule_request::Kind::SwapGroup(
-                    SwapGroupRule {
-                        background_wake: background_wake as i32,
-                    },
+                    SwapGroupRule {},
                 )),
             })
             .await
@@ -551,6 +522,29 @@ impl SleepingRoute {
         })
         .await;
         assert!(reached.is_ok(), "route never answered; last: {last:?}");
+    }
+
+    /// Creates route `name` with one fallback group per deployment of `members`, in order, and
+    /// `policy` for its sleeping members, and waits until it is listed available.
+    async fn create_route(&self, name: &str, members: &[&str], policy: SleepingMemberPolicy) {
+        self.backend
+            .route_client()
+            .create_route(CreateRouteRequest {
+                name: name.to_owned(),
+                enabled: true,
+                fallback_groups: members
+                    .iter()
+                    .map(|deployment_id| FallbackGroup {
+                        selection: FallbackGroupSelection::Single as i32,
+                        model_deployment_ids: vec![(*deployment_id).to_owned()],
+                    })
+                    .collect(),
+                sleeping_member_policy: policy as i32,
+            })
+            .await
+            .expect("create route");
+        self.until_route_availability(name, |availability| availability.available)
+            .await;
     }
 }
 

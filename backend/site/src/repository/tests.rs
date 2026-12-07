@@ -22,9 +22,7 @@ use dotcore_proto::dotcore::{
         ModelDeploymentDeclaration, ModelDeploymentDesiredState, ModelDeploymentSnapshot,
         model_deployment_snapshot,
     },
-    scheduling::v1::{
-        IdleRule, SchedulingRule, SwapGroupBackgroundWake, SwapGroupRule, scheduling_rule,
-    },
+    scheduling::v1::{IdleRule, SchedulingRule, SwapGroupRule, scheduling_rule},
     site::v1::{
         ApplicationRuntimeBinding, ConsoleSettings, ExecutionTarget, ModelRuntimeBinding,
         SchedulingRuleIdentityAllocator, SimulatedApplicationRuntimeAdapter,
@@ -1547,8 +1545,8 @@ fn sole_member_route() -> InferenceRoute {
             selection: FallbackGroupSelection::Single as i32,
             model_deployment_ids: vec!["deployment-one".to_owned()],
         }],
-        sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
         generation: 1,
+        ..Default::default()
     }
 }
 
@@ -1654,9 +1652,7 @@ fn swap_group(id: &str, members: &[&str]) -> SchedulingRule {
         scheduling_rule_id: id.to_owned(),
         display_name: format!("Group {id}"),
         model_deployment_ids: members.iter().map(|id| (*id).to_owned()).collect(),
-        kind: Some(scheduling_rule::Kind::SwapGroup(SwapGroupRule {
-            background_wake: SwapGroupBackgroundWake::Swap as i32,
-        })),
+        kind: Some(scheduling_rule::Kind::SwapGroup(SwapGroupRule {})),
         generation: 1,
     }
 }
