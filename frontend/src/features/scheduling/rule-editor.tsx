@@ -3,33 +3,43 @@ import { type FormEvent, useRef, useState } from "react";
 
 import { ActionButton } from "@/components/ui/action-button";
 import { Button } from "@/components/ui/button";
-import { ChoiceButton, ChoiceCardGroup } from "@/components/ui/choice-cards";
+import { ChoiceButton } from "@/components/ui/choice-cards";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { LinkToggle } from "@/components/ui/link-toggle";
 import { Switch } from "@/components/ui/switch";
-import { SwapGroupBackgroundWake } from "@/gen/dotcore/scheduling/v1/rules_pb";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
 import { useDirtyFields } from "@/hooks/use-dirty-fields";
 import type { FieldMessage } from "@/lib/field-message";
 import { type FieldErrors, focusFirstInvalidField, withFieldError } from "@/lib/form-validation";
+import { cn } from "@/lib/utils";
 
-import { type RuleEditorState, type RuleKind, validateRuleEditor } from "./rule-draft";
+import {
+  effectiveRuleName,
+  type ModelNameOf,
+  type RuleEditorState,
+  type RuleKind,
+  validateRuleEditor,
+} from "./rule-draft";
 
 /**
- * The one form that creates and edits a rule of a chosen kind: its name, the models it targets,
- * and the kind's settings. An idle rule sets when it pauses its models and whether a request wakes
- * them; a swap group sets whether a wake no request waits for may pause other members. A field shows
- * its error as a tag after the operator edits it and leaves it, and rechecks it on every change
- * while the tag shows. Saving checks every field, focuses the first invalid one, and calls `onSave`
- * only for a valid draft. A server error from the last save shows on the Save button. While a rule
- * is created, `onChangeKind` offers going back to the kind choice.
+ * The one form that creates and edits a rule of a chosen kind: the models it targets, the kind's
+ * settings, then its name. An idle rule sets when it pauses its models and whether a request wakes
+ * them; a swap group has no settings. A new rule's name follows its kind and models until the
+ * operator types one, and a link toggle beside its label switches between following and typing; an
+ * existing rule keeps its name. A field shows its error as a tag after the operator edits it and
+ * leaves it, and rechecks it on every change while the tag shows. Saving checks every field,
+ * focuses the first invalid one, and calls `onSave` only for a valid draft. A server error from the
+ * last save shows on the Save button. While a rule is created, `onChangeKind` offers going back to
+ * the kind choice.
  */
 export function RuleEditor({
   deployments,
   editor,
   errors,
   loading = false,
+  modelName,
   onChange,
   onChangeKind,
   onErrors,
@@ -42,6 +52,7 @@ export function RuleEditor({
   editor: RuleEditorState;
   errors: FieldErrors;
   loading?: boolean;
+  modelName: ModelNameOf;
   onChange: (editor: RuleEditorState) => void;
   onChangeKind?: () => void;
   onErrors: (errors: FieldErrors) => void;
@@ -63,7 +74,10 @@ export function RuleEditor({
     dirty.reset();
   }
 
-  const validate = (draft: RuleEditorState) => validateRuleEditor(draft, takenNames);
+  const ruleName = effectiveRuleName(editor, modelName, takenNames);
+  const following = editor.name === undefined;
+
+  const validate = (draft: RuleEditorState) => validateRuleEditor(draft, modelName, takenNames);
 
   // A change can fix or break another field, such as turning pausing off, so every field that
   // shows an error is checked again.
@@ -100,9 +114,9 @@ export function RuleEditor({
       focusFirstInvalidField(
         validation,
         new Map<string, HTMLElement | null>([
-          ["name", nameRef.current],
           ["idleTime", idleTimeRef.current],
           ["wakeOnRequest", wakeRef.current],
+          ["name", nameRef.current],
         ]),
       );
       return;
@@ -130,23 +144,22 @@ export function RuleEditor({
           Change kind
         </Button>
       ) : null}
-      <Field
-        className="gap-1.5 text-sm font-medium"
-        controlId="rule-name"
-        error={errors.get("name")}
-        label="Rule name"
-      >
-        {(control) => (
-          <Input
-            {...control}
-            autoComplete="off"
-            onBlur={() => checkOnBlur("name")}
-            onChange={(event) => change("name", { ...editor, name: event.target.value })}
-            ref={nameRef}
-            value={editor.name}
-          />
-        )}
-      </Field>
+      <Combobox
+        closeOnSelect
+        help={
+          editor.kind === "swapGroup"
+            ? "A request for a sleeping model pauses running models that share its memory, then wakes it."
+            : undefined
+        }
+        label="Models"
+        loading={loading || loadingMessageVisible}
+        loadingMessageVisible={loadingMessageVisible}
+        multiple
+        onValueChange={(deploymentIds) => change("deploymentIds", { ...editor, deploymentIds })}
+        options={deployments}
+        placeholder="Choose deployments"
+        value={editor.deploymentIds}
+      />
       {editor.kind === "idle" ? (
         <>
           <div className="grid gap-2.5">
@@ -212,46 +225,37 @@ export function RuleEditor({
           </Field>
         </>
       ) : null}
-      <Combobox
-        closeOnSelect
-        help={
-          editor.kind === "swapGroup"
-            ? "A request for a sleeping model pauses running models that share its memory, then wakes it."
-            : undefined
-        }
-        label="Models"
-        loading={loading || loadingMessageVisible}
-        loadingMessageVisible={loadingMessageVisible}
-        multiple
-        onValueChange={(deploymentIds) => change("deploymentIds", { ...editor, deploymentIds })}
-        options={deployments}
-        placeholder="Choose deployments"
-        value={editor.deploymentIds}
-      />
-      {editor.kind === "swapGroup" ? (
-        <Field
-          className="gap-1.5 text-sm font-medium"
-          controlId="rule-background-wake"
-          label="Background wake"
-          summary="When another model already answered a request, this decides whether the sleeping model still wakes."
-        >
-          {(control) => (
-            <ChoiceCardGroup
-              aria-describedby={control["aria-describedby"]}
-              aria-label="Background wake"
-              id={control.id}
-              onValueChange={(backgroundWake) =>
-                change("backgroundWake", {
-                  ...editor,
-                  backgroundWake: backgroundWakeValues[backgroundWake],
-                })
-              }
-              options={backgroundWakeOptions}
-              value={backgroundWakeKey(editor.backgroundWake)}
+      <Field
+        className="gap-1.5 text-sm font-medium"
+        controlId="rule-name"
+        error={errors.get("name")}
+        label="Rule name"
+        labelAddons={
+          editor.view ? null : (
+            <LinkToggle
+              following={following}
+              onCustomize={() => {
+                change("name", { ...editor, name: ruleName });
+                nameRef.current?.focus();
+              }}
+              onFollow={() => change("name", { ...editor, name: undefined })}
+              source="the models"
             />
-          )}
-        </Field>
-      ) : null}
+          )
+        }
+      >
+        {(control) => (
+          <Input
+            {...control}
+            autoComplete="off"
+            className={cn(following && "text-muted-foreground")}
+            onBlur={() => checkOnBlur("name")}
+            onChange={(event) => change("name", { ...editor, name: event.target.value })}
+            ref={nameRef}
+            value={ruleName}
+          />
+        )}
+      </Field>
       <ActionButton
         className="w-fit"
         disabled={pending}
@@ -278,7 +282,7 @@ export function RuleKindStep({ onPick }: { onPick: (kind: RuleKind) => void }) {
         title="Idle rule"
       />
       <ChoiceButton
-        description="Lets models share memory: waking one pauses others in the group to make room."
+        description="Models take turns in memory: waking one pauses others in the group to make room."
         onSelect={() => onPick("swapGroup")}
         title="Swap group"
       />
@@ -286,30 +290,4 @@ export function RuleKindStep({ onPick }: { onPick: (kind: RuleKind) => void }) {
   );
 }
 
-type RuleField =
-  "backgroundWake" | "deploymentIds" | "idleTime" | "name" | "pauseWhenIdle" | "wakeOnRequest";
-
-type BackgroundWakeKey = "fits" | "swap";
-
-const backgroundWakeValues: Record<BackgroundWakeKey, SwapGroupBackgroundWake> = {
-  fits: SwapGroupBackgroundWake.UNSPECIFIED,
-  swap: SwapGroupBackgroundWake.SWAP,
-};
-
-const backgroundWakeOptions = [
-  {
-    description: "Wakes only if it fits without pausing anyone.",
-    tag: "Default",
-    title: "Only when it fits",
-    value: "fits",
-  },
-  {
-    description: "Wakes even if running members must pause to make room.",
-    title: "May pause other members",
-    value: "swap",
-  },
-] as const;
-
-function backgroundWakeKey(backgroundWake: SwapGroupBackgroundWake): BackgroundWakeKey {
-  return backgroundWake === SwapGroupBackgroundWake.SWAP ? "swap" : "fits";
-}
+type RuleField = "deploymentIds" | "idleTime" | "name" | "pauseWhenIdle" | "wakeOnRequest";

@@ -9,16 +9,13 @@ import { StatusText } from "@/components/ui/status-badge";
 import {
   formatIdleTime,
   idleRuleOf,
+  isSwapGroup,
   memberScheduleLabel,
   ruleKindLabel,
   ruleWakesOnRequest,
-  swapGroupRuleOf,
 } from "@/domain/scheduling-rules";
 import { PanelMention } from "@/features/deployments/panel-mention";
-import {
-  type SchedulingRuleView,
-  SwapGroupBackgroundWake,
-} from "@/gen/dotcore/scheduling/v1/rules_pb";
+import type { SchedulingRuleView } from "@/gen/dotcore/scheduling/v1/rules_pb";
 import type { StatusProjection } from "@/lib/status-projection";
 
 /**
@@ -83,7 +80,7 @@ export function RuleDetails({
 }) {
   const rule = view.rule!;
   const idle = idleRuleOf(rule);
-  const swapGroup = swapGroupRuleOf(rule);
+  const swapGroup = isSwapGroup(rule);
   const wakes = ruleWakesOnRequest(rule);
 
   return (
@@ -100,16 +97,6 @@ export function RuleDetails({
             />
           )}
           <Detail label="Wake on request" value={wakes ? "Yes" : "No"} />
-          {swapGroup ? (
-            <Detail
-              label="Background wake"
-              value={
-                swapGroup.backgroundWake === SwapGroupBackgroundWake.SWAP
-                  ? "May pause other members"
-                  : "Only when it fits"
-              }
-            />
-          ) : null}
         </DetailList>
       </section>
       <section aria-labelledby="rule-models-heading">

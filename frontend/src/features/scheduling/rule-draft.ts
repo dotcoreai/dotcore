@@ -7,13 +7,11 @@ import {
   parseIdleTime,
   ruleWakesOnRequest,
   sleepingMemberIds,
-  swapGroupRuleOf,
 } from "@/domain/scheduling-rules";
 import {
   IdleRuleSchema,
   type SchedulingRule,
   type SchedulingRuleView,
-  SwapGroupBackgroundWake,
   SwapGroupRuleSchema,
 } from "@/gen/dotcore/scheduling/v1/rules_pb";
 import { fieldError, type FieldMessage } from "@/lib/field-message";
@@ -25,17 +23,17 @@ export type RuleKind = "idle" | "swapGroup";
 /**
  * A scheduling rule being created or edited: its kind, name and the model deployments it targets,
  * with the settings of each kind. An idle rule says when it pauses its models and whether a request
- * wakes them; a swap group says whether a wake no request waits for may pause other members. The
- * kind is unset until the operator picks one for a new rule, and never changes for an existing
- * one. `view` is the rule being edited, absent while creating one.
+ * wakes them; a swap group has no settings. The kind is unset until the operator picks one for a
+ * new rule, and never changes for an existing one. `view` is the rule being edited, absent while
+ * creating one.
  */
 export interface RuleEditorState {
-  backgroundWake: SwapGroupBackgroundWake;
   deploymentIds: string[];
   /** The idle time as typed, kept while pausing is off so turning it back on restores it. */
   idleTime: string;
   kind?: RuleKind;
-  name: string;
+  /** The rule's name; undefined while it follows the kind and models, until the operator types one. */
+  name?: string;
   pauseWhenIdle: boolean;
   view?: SchedulingRuleView;
   wakeOnRequest: boolean;
@@ -46,14 +44,12 @@ export type RuleDeclaration = Pick<SchedulingRule, "displayName" | "kind" | "mod
 
 /**
  * A new rule's draft, with no kind or models yet: an idle rule pauses after 30 minutes idle and wakes
- * on request, and a swap group wakes in the background only when the member fits.
+ * on request. Its name follows its kind and models until the operator types one.
  */
 export function newRuleEditor(): RuleEditorState {
   return {
-    backgroundWake: SwapGroupBackgroundWake.UNSPECIFIED,
     deploymentIds: [],
     idleTime: defaultIdleTime,
-    name: "",
     pauseWhenIdle: true,
     wakeOnRequest: true,
   };
@@ -65,7 +61,6 @@ export function ruleEditorFromView(view: SchedulingRuleView): RuleEditorState {
   const idle = idleRuleOf(rule);
 
   return {
-    backgroundWake: swapGroupRuleOf(rule)?.backgroundWake ?? SwapGroupBackgroundWake.UNSPECIFIED,
     deploymentIds: [...rule.modelDeploymentIds],
     idleTime: idle?.pauseAfterIdle ? idleTimeInput(idle.pauseAfterIdle) : defaultIdleTime,
     kind: rule.kind.case,
@@ -76,20 +71,49 @@ export function ruleEditorFromView(view: SchedulingRuleView): RuleEditorState {
   };
 }
 
+/** Looks up a model deployment's name by ID; undefined while it is unknown. */
+export type ModelNameOf = (deploymentId: string) => string | undefined;
+
 /**
- * Checks a draft before it is saved: a name that is set, free of control characters, at most 128
- * characters and not used by another rule; and for an idle rule, an idle time while pausing is on
- * and a rule that pauses, wakes, or both. Errors are keyed by field (`name`, `idleTime`,
- * `wakeOnRequest`) in form order.
+ * The name the draft shows, validates and declares: the typed one, or while the name follows, a
+ * suggestion from its kind and models. The suggestion is `idle` or `swap`, then the first two
+ * models' names in lowercase words joined by dashes, then how many more models are picked, then a
+ * number from 2 when another rule already has that name. Empty until the kind is picked.
+ */
+export function effectiveRuleName(
+  editor: RuleEditorState,
+  modelName: ModelNameOf,
+  takenNames: ReadonlySet<string>,
+): string {
+  if (editor.name !== undefined) return editor.name;
+  if (!editor.kind) return "";
+
+  const prefix = editor.kind === "swapGroup" ? "swap" : "idle";
+  const shown = editor.deploymentIds
+    .map((id) => slug(modelName(id) ?? ""))
+    .filter(Boolean)
+    .slice(0, maxSuggestedModels);
+  const more = editor.deploymentIds.length - shown.length;
+  const parts = [prefix, ...shown];
+  if (more > 0) parts.push("and", String(more), "more");
+
+  return firstFreeName(parts.join("-"), takenNames);
+}
+
+/**
+ * Checks a draft before it is saved: for an idle rule, an idle time while pausing is on and a rule
+ * that pauses, wakes, or both; and a name that is set, free of control characters, at most 128
+ * characters and not used by another rule. Errors are keyed by field (`idleTime`, `wakeOnRequest`,
+ * `name`) in form order.
  */
 export function validateRuleEditor(
   editor: RuleEditorState,
+  modelName: ModelNameOf,
   takenNames: ReadonlySet<string>,
 ): FieldErrors {
   const idle = editor.kind === "idle";
 
   return toFieldErrors([
-    ["name", nameError(editor.name.trim(), takenNames)],
     [
       "idleTime",
       idle && editor.pauseWhenIdle && parseIdleTime(editor.idleTime) === undefined
@@ -105,14 +129,19 @@ export function validateRuleEditor(
         ? fieldError("Does nothing", "Turn on pausing, waking, or both.")
         : undefined,
     ],
+    ["name", nameError(effectiveRuleName(editor, modelName, takenNames).trim(), takenNames)],
   ]);
 }
 
 /** The rule a valid draft of a chosen kind declares, as the create and replace requests carry it. */
-export function ruleDeclaration(editor: RuleEditorState): RuleDeclaration {
+export function ruleDeclaration(
+  editor: RuleEditorState,
+  modelName: ModelNameOf,
+  takenNames: ReadonlySet<string>,
+): RuleDeclaration {
   return {
-    displayName: editor.name.trim(),
-    kind: editor.kind === "swapGroup" ? swapGroupKind(editor) : idleKind(editor),
+    displayName: effectiveRuleName(editor, modelName, takenNames).trim(),
+    kind: editor.kind === "swapGroup" ? swapGroupKind() : idleKind(editor),
     modelDeploymentIds: editor.deploymentIds,
   };
 }
@@ -133,6 +162,10 @@ export function membersLeftAsleep(editor: RuleEditorState): string[] {
 
 const defaultIdleTime = "30m";
 const maxNameLength = 128;
+const maxSuggestedModels = 2;
+// Leaves room in a suggested name for its kind prefix, two models, the count of the others and a
+// number.
+const maxSuggestedModelLength = 40;
 
 function idleKind(editor: RuleEditorState): RuleDeclaration["kind"] {
   const seconds = editor.pauseWhenIdle ? parseIdleTime(editor.idleTime) : undefined;
@@ -146,11 +179,8 @@ function idleKind(editor: RuleEditorState): RuleDeclaration["kind"] {
   };
 }
 
-function swapGroupKind(editor: RuleEditorState): RuleDeclaration["kind"] {
-  return {
-    case: "swapGroup",
-    value: create(SwapGroupRuleSchema, { backgroundWake: editor.backgroundWake }),
-  };
+function swapGroupKind(): RuleDeclaration["kind"] {
+  return { case: "swapGroup", value: create(SwapGroupRuleSchema) };
 }
 
 function nameError(name: string, takenNames: ReadonlySet<string>): FieldMessage | undefined {
@@ -166,4 +196,22 @@ function nameError(name: string, takenNames: ReadonlySet<string>): FieldMessage 
   if (takenNames.has(name)) return fieldError("Name taken", `A rule named ${name} already exists.`);
 
   return undefined;
+}
+
+function firstFreeName(base: string, takenNames: ReadonlySet<string>): string {
+  let name = base;
+  for (let number = 2; takenNames.has(name); number++) {
+    name = `${base}-${number}`;
+  }
+
+  return name;
+}
+
+function slug(name: string): string {
+  const dashed = name.toLowerCase().replace(/[^\p{L}\p{M}\p{N}.]+/gu, "-");
+
+  return [...dashed]
+    .slice(0, maxSuggestedModelLength)
+    .join("")
+    .replace(/^-+|-+$/g, "");
 }
