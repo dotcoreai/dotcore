@@ -165,18 +165,6 @@ message SchedulingRuleMemberStatus {
   bool draining = 6;
 }
 
-// Lets models that share memory take turns: waking a paused member pauses just enough other
-// members to make room.
-message SwapGroupRule {
-  // What a wake that no request waits for may do.
-  SwapGroupBackgroundWake background_wake = 1;
-}
-
-// How far a wake that no request waits for may go, from least to most.
-enum SwapGroupBackgroundWake {
-  // Wakes the member only if it fits without pausing anyone.
-  SWAP_GROUP_BACKGROUND_WAKE_UNSPECIFIED = 0;
-
-  // Wakes the member and pauses other members to make room.
-  SWAP_GROUP_BACKGROUND_WAKE_SWAP = 1;
-}
+// Lets models take turns in memory: waking a paused member pauses just enough other members to
+// make room.
+message SwapGroupRule {}
