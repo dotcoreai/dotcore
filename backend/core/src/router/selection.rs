@@ -734,6 +734,10 @@ fn select_group_member<'a>(
     match selection {
         FallbackGroupSelection::Single => members.into_iter().next(),
         FallbackGroupSelection::RoundRobin => {
+            if members.is_empty() {
+                return None;
+            }
+
             let counter = counters
                 .entry((
                     route.inference_route_id.clone(),
@@ -1333,6 +1337,32 @@ mod tests {
         .expect("ready target");
         assert_eq!(target.deployment_id, "ready");
         assert_eq!(group, 1);
+    }
+
+    #[test]
+    fn a_round_robin_group_with_no_ready_member_is_skipped_for_the_next_group() {
+        let route = route(
+            "balanced-route",
+            vec![
+                group(FallbackGroupSelection::RoundRobin, &["not-ready"]),
+                group(FallbackGroupSelection::Single, &["ready"]),
+            ],
+        );
+        let mut counters = BTreeMap::new();
+
+        let (target, group) = select_route_target(
+            &route,
+            &[target("ready")],
+            &request("balanced-route"),
+            &mut counters,
+            0,
+            &BTreeSet::new(),
+        )
+        .expect("ready target");
+
+        assert_eq!(target.deployment_id, "ready");
+        assert_eq!(group, 1);
+        assert!(counters.is_empty());
     }
 
     #[test]
