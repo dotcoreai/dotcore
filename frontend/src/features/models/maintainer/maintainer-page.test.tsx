@@ -55,11 +55,11 @@ describe("Maintainer page", () => {
     expect(cells(table)).toEqual([
       ["Rank", "Model · profile", "Hardware class", "Engine", "Sizing", "Recommended"],
       ["Never sized1"],
-      ["1", "Gamma 4B · default", "Apple Silicon", "llama.cpp", "Not sized", "—"],
+      ["1", "Gamma 4B · default", "Apple Silicon", "llama.cpp", "Not sized", "Chat #1"],
       ["Engine changed1"],
-      ["2", "Beta 30B · Fast", "NVIDIA", "vLLM", "Fitted", "Chat #1"],
+      ["2", "Beta 30B · Fast", "NVIDIA", "vLLM", "Fitted", "Coding #1"],
       ["Rough only1"],
-      ["3", "Alpha 7B · default", "NVIDIA · dedicated memory", "llama.cpp", "Rough", "—"],
+      ["3", "Alpha 7B · default", "NVIDIA · dedicated memory", "llama.cpp", "Rough", "Coding #2"],
     ]);
     expect(screen.getByText("3 of 3 profiles")).toBeVisible();
   });
@@ -81,8 +81,8 @@ describe("Maintainer page", () => {
 
     expect(cells(table).slice(1, 4)).toEqual([
       ["Never sized2"],
-      ["1", "Gamma 4B · Default", "Apple Silicon", "llama.cpp", "Not sized", "—"],
-      ["2", "Gamma 4B · Long context", "Apple Silicon", "llama.cpp", "Not sized", "—"],
+      ["1", "Gamma 4B · Default", "Apple Silicon", "llama.cpp", "Not sized", "Chat #1"],
+      ["2", "Gamma 4B · Long context", "Apple Silicon", "llama.cpp", "Not sized", "Chat #1"],
     ]);
     expect(rowLabels(table).slice(0, 3)).toEqual([
       "Never sized",
@@ -249,24 +249,33 @@ describe("Maintainer page", () => {
     // Each model's band and summary, then each profile's cells by name; blank where it doesn't run.
     expect(gridCells(table).slice(1)).toEqual([
       ["Gamma 4B0 of 1 sized"],
-      ["default", "Apple Silicon: Not sized", "", "", "", "", ""],
-      ["Beta 30B2 of 2 sized"],
+      ["default", "Apple Silicon: Not sized, recommended", "", "", "", "", ""],
+      ["Beta 30B3 of 3 sized"],
       [
         "Fast",
         "",
-        "NVIDIA: Fitted, engine changed, recommended",
+        "NVIDIA: Fitted, engine changed",
         "NVIDIA · dedicated memory: Fitted, recommended",
         "NVIDIA RTX 5090: Fitted, from NVIDIA · dedicated memory, recommended",
-        "NVIDIA · unified memory: Fitted, engine changed, from NVIDIA, recommended",
-        "NVIDIA GB10: Fitted, engine changed, from NVIDIA, recommended",
+        "NVIDIA · unified memory: Fitted, engine changed, from NVIDIA",
+        "NVIDIA GB10: Fitted, engine changed, from NVIDIA",
+      ],
+      [
+        "Long",
+        "",
+        "",
+        "NVIDIA · dedicated memory: Fitted, recommended",
+        "NVIDIA RTX 5090: Fitted, from NVIDIA · dedicated memory, recommended",
+        "",
+        "",
       ],
       ["Alpha 7B1 of 1 sized"],
       [
         "default",
         "",
         "",
-        "NVIDIA · dedicated memory: Rough",
-        "NVIDIA RTX 5090: Rough, from NVIDIA · dedicated memory",
+        "NVIDIA · dedicated memory: Rough, recommended",
+        "NVIDIA RTX 5090: Rough, from NVIDIA · dedicated memory, recommended",
         "",
         "",
       ],
@@ -278,22 +287,23 @@ describe("Maintainer page", () => {
         .map((cell) => cell.textContent),
     ).toEqual(["", "F", "F", "", ""]);
     expect(
+      within(within(table).getByRole("row", { name: "Beta 30B · Long" }))
+        .getAllByRole("button")
+        .map((cell) => cell.textContent),
+    ).toEqual(["F", "F"]);
+    expect(
       within(within(table).getByRole("row", { name: "Alpha 7B · default" }))
         .getAllByRole("button")
         .map((cell) => cell.textContent),
     ).toEqual(["R", "R"]);
-    expect(screen.getByText("3 of 3 models · 3 of 3 profiles")).toBeVisible();
+    expect(screen.getByText("3 of 3 models · 4 of 4 profiles")).toBeVisible();
   });
 
   it.each([
     [
       "an engine changed cell's level, releases and places",
-      "NVIDIA: Fitted, engine changed, recommended",
-      [
-        "NVIDIA · Fitted · engine changed",
-        "Sized on vllm-0, runs vLLM 0.1 · 2026-11-10",
-        "Recommended: Chat #1",
-      ],
+      "NVIDIA: Fitted, engine changed",
+      ["NVIDIA · Fitted · engine changed", "Sized on vllm-0, runs vLLM 0.1 · 2026-11-10"],
     ],
     [
       "the wider class an inherited cell comes from",
@@ -302,15 +312,20 @@ describe("Maintainer page", () => {
         "NVIDIA RTX 5090 · Fitted",
         "From NVIDIA · dedicated memory",
         "Sized on b2 · 2026-11-30",
-        "Recommended: Coding #2",
+        "Recommended: Coding #1",
       ],
     ],
-    ["a cell that was never sized", "Apple Silicon: Not sized", ["Apple Silicon · Not sized"]],
+    [
+      "a cell that was never sized",
+      "Apple Silicon: Not sized, recommended",
+      ["Apple Silicon · Not sized", "Recommended: Chat #1"],
+    ],
   ])("gives %s in a tooltip the keyboard reaches", async (_, name, lines) => {
     const user = setupUser();
     renderMaintainer("/models/maintainer/models");
     const table = await screen.findByRole("table", { name: "Models" });
-    const cell = within(table).getByRole("button", { name });
+    // Beta's Long profile shares its configuration, so its cells read the same; Fast comes first.
+    const cell = within(table).getAllByRole("button", { name })[0];
 
     // Tabs through the page until focus reaches it, bounded by the page's focus stops.
     for (let stop = 0; stop < 40 && document.activeElement !== cell; stop += 1) {
@@ -336,7 +351,7 @@ describe("Maintainer page", () => {
 
     expect(router.state.location.search).toBe("?f=sizing&sizing=rough");
     expect(firstColumn(table)).toEqual(["Alpha 7B1 of 1 sized", "default"]);
-    expect(screen.getByText("1 of 3 models · 1 of 3 profiles")).toBeVisible();
+    expect(screen.getByText("1 of 3 models · 1 of 4 profiles")).toBeVisible();
   });
 
   it("searches profiles by engine release and reads the engine filter from the URL", async () => {
@@ -345,7 +360,7 @@ describe("Maintainer page", () => {
     const table = await screen.findByRole("table", { name: "Models" });
 
     expect(screen.getByRole("button", { name: "Engine filter: vLLM" })).toBeInTheDocument();
-    expect(firstColumn(table)).toEqual(["Beta 30B2 of 2 sized", "Fast"]);
+    expect(firstColumn(table)).toEqual(["Beta 30B3 of 3 sized", "Fast"]);
   });
 
   it("closes a model on its profiles from its chevron", async () => {
@@ -376,7 +391,7 @@ describe("Maintainer page", () => {
     ).toEqual(["Sizing", "Engines", "Recommendations", "Models"]);
     expect(cells(table)).toEqual([
       ["List", "#", "Profile", "Engine", "Needs", "Context per request", "Sizing"],
-      ["NVIDIA › Dedicated memoryCoding2 entries", "", "", "", "", "", ""],
+      ["NVIDIA · dedicated memoryCoding3 entries", "", "", "", "", "", ""],
       [
         "Beta 30B",
         "1",
@@ -387,6 +402,8 @@ describe("Maintainer page", () => {
         "Fitted" + "Fittedre-check",
       ],
       ["Alpha 7B", "2", "defaultdefault", "llama-1llama.cpppinned", "None", "—", "Rough"],
+      // Two profiles on one configuration are two entries.
+      ["Beta 30B", "3", "Longlong", "llama-2llama.cpp", "None", "—", "Fitted"],
       ["Apple SiliconChat1 entry", "", "", "", "", "", ""],
       ["Gamma 4B", "1", "defaultdefault", "llama-2llama.cpp", "None", "—", "Not sized"],
     ]);
@@ -399,9 +416,10 @@ describe("Maintainer page", () => {
 
     await user.click(within(table).getByText("Apple Silicon"));
     expect(firstColumn(table)).toEqual([
-      "NVIDIA › Dedicated memoryCoding2 entries",
+      "NVIDIA · dedicated memoryCoding3 entries",
       "Beta 30B",
       "Alpha 7B",
+      "Beta 30B",
       "Apple SiliconChat1 entry",
     ]);
 
@@ -431,18 +449,30 @@ describe("Maintainer page", () => {
     const table = await screen.findByRole("table", { name: "Engine releases" });
 
     expect(cells(table)).toEqual([
-      ["Model", "Hardware class", "Status"],
+      ["Model · profile", "Hardware class", "Status"],
       ["llama.cppb3 · 0 of 3 sized"],
       ["b3Next2026-12-040 of 3 sized", "", ""],
-      ["Gamma 4B", "Apple Silicon", "Not sized"],
-      ["Alpha 7B", "NVIDIA › Dedicated memory", "Re-checkrough"],
-      ["Beta 30B", "NVIDIA › Dedicated memory", "Re-checkfitted"],
-      ["b2Default2026-11-261 of 2 sized", "", ""],
+      ["Gamma 4B · default", "Apple Silicon", "Not sized"],
+      ["Alpha 7B · default", "NVIDIA · dedicated memory", "Re-checkrough"],
+      ["Beta 30B · Fast", "NVIDIA · dedicated memory", "Re-checkfitted"],
+      ["b2Default2026-11-262 of 3 sized", "", ""],
       ["b1Pinned2026-11-131 of 1 sized", "", ""],
       ["vLLM0.1 · 0 of 1 sized"],
       ["0.1Default2026-11-200 of 1 sized", "", ""],
     ]);
     expect(screen.getByText("4 of 4 engine releases")).toBeVisible();
+  });
+
+  it("lists two profiles on one configuration as two setups, each searchable by its profile", async () => {
+    const user = setupUser();
+    renderMaintainer("/models/maintainer/engines?q=long");
+    const table = await screen.findByRole("table", { name: "Engine releases" });
+
+    await user.click(screen.getByRole("button", { name: "Expand all" }));
+
+    expect(cells(table).filter((row) => row[0].startsWith("Beta 30B"))).toEqual([
+      ["Beta 30B · Long", "NVIDIA · dedicated memory", "Sized" + "fitted"],
+    ]);
   });
 
   it("names the models that pin a release in its tooltip", async () => {
@@ -458,8 +488,12 @@ describe("Maintainer page", () => {
   });
 
   it.each([
-    ["a live release by its version", "llama.cpp b3 · Alpha 7B", "Sized on b1 · 2026-11-12"],
-    ["a retired release by its name", "vLLM 0.1 · Beta 30B", "Sized on vllm-0 · 2026-11-12"],
+    [
+      "a live release by its version",
+      "llama.cpp b3 · Alpha 7B · default",
+      "Sized on b1 · 2026-11-12",
+    ],
+    ["a retired release by its name", "vLLM 0.1 · Beta 30B · Fast", "Sized on vllm-0 · 2026-11-12"],
   ])("says in the status tooltip where and when a setup was sized, %s", async (_, setup, text) => {
     const user = setupUser();
     renderMaintainer("/models/maintainer/engines");
@@ -491,17 +525,18 @@ describe("Maintainer page", () => {
     expect(rowLabels(table)).toEqual([
       "llama.cpp",
       "llama.cpp b3",
-      "llama.cpp b3 · Gamma 4B on Apple Silicon",
-      "llama.cpp b3 · Alpha 7B on NVIDIA · dedicated memory",
-      "llama.cpp b3 · Beta 30B on NVIDIA · dedicated memory",
+      "llama.cpp b3 · Gamma 4B · default on Apple Silicon",
+      "llama.cpp b3 · Alpha 7B · default on NVIDIA · dedicated memory",
+      "llama.cpp b3 · Beta 30B · Fast on NVIDIA · dedicated memory",
       "llama.cpp b2",
-      "llama.cpp b2 · Gamma 4B on Apple Silicon",
-      "llama.cpp b2 · Beta 30B on NVIDIA · dedicated memory",
+      "llama.cpp b2 · Gamma 4B · default on Apple Silicon",
+      "llama.cpp b2 · Beta 30B · Fast on NVIDIA · dedicated memory",
+      "llama.cpp b2 · Beta 30B · Long on NVIDIA · dedicated memory",
       "llama.cpp b1",
-      "llama.cpp b1 · Alpha 7B on NVIDIA · dedicated memory",
+      "llama.cpp b1 · Alpha 7B · default on NVIDIA · dedicated memory",
       "vLLM",
       "vLLM 0.1",
-      "vLLM 0.1 · Beta 30B on NVIDIA",
+      "vLLM 0.1 · Beta 30B · Fast on NVIDIA",
     ]);
 
     await user.click(screen.getByRole("button", { name: "Collapse all" }));
@@ -517,7 +552,7 @@ describe("Maintainer page", () => {
     const table = await screen.findByRole("table", { name: "Engine releases" });
 
     await user.click(within(table).getByText("b2"));
-    expect(rowLabels(table)).toContain("llama.cpp b2 · Gamma 4B on Apple Silicon");
+    expect(rowLabels(table)).toContain("llama.cpp b2 · Gamma 4B · default on Apple Silicon");
 
     await user.click(within(table).getByRole("row", { name: "vLLM" }));
     expect(rowLabels(table).slice(-1)).toEqual(["vLLM"]);
@@ -545,9 +580,9 @@ describe("Maintainer page", () => {
     expect(rowLabels(table)).toEqual([
       "llama.cpp",
       "llama.cpp b3",
-      "llama.cpp b3 · Gamma 4B on Apple Silicon",
-      "llama.cpp b3 · Alpha 7B on NVIDIA · dedicated memory",
-      "llama.cpp b3 · Beta 30B on NVIDIA · dedicated memory",
+      "llama.cpp b3 · Gamma 4B · default on Apple Silicon",
+      "llama.cpp b3 · Alpha 7B · default on NVIDIA · dedicated memory",
+      "llama.cpp b3 · Beta 30B · Fast on NVIDIA · dedicated memory",
       "llama.cpp b2",
       "vLLM",
       "vLLM 0.1",
@@ -566,10 +601,10 @@ describe("Maintainer page", () => {
     expect(firstColumn(table)).toEqual([
       "llama.cppb3 · 0 of 3 sized",
       "b3Next2026-12-040 of 3 sized",
-      "Gamma 4B",
-      "Beta 30B",
-      "Alpha 7B",
-      "b2Default2026-11-261 of 2 sized",
+      "Gamma 4B · default",
+      "Beta 30B · Fast",
+      "Alpha 7B · default",
+      "b2Default2026-11-262 of 3 sized",
     ]);
   });
 });

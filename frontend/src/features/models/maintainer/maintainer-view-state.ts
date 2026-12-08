@@ -106,6 +106,8 @@ export const enginesDefinition: DataTableDefinition<
   childSearchText: (setup) => [
     setup.modelName,
     setup.modelId,
+    setup.profileName,
+    setup.profileId,
     setup.configurationId,
     setup.hardwareClassName,
   ],
@@ -113,9 +115,9 @@ export const enginesDefinition: DataTableDefinition<
     {
       id: "model",
       key: "model",
-      label: "Model",
+      label: "Model · profile",
       pinned: true,
-      sort: { kind: "text", value: (setup) => setup.modelName },
+      sort: { kind: "text", value: (setup) => `${setup.modelName} ${setup.profileName}` },
     },
     {
       defaultVisible: true,

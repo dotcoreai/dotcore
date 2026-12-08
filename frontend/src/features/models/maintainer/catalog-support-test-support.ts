@@ -26,8 +26,8 @@ import { type CatalogSupport, projectCatalogSupport } from "./catalog-support";
 /**
  * A synthetic catalog and its support answer for the maintainer tests. Six nested hardware classes,
  * two engine lines (llama.cpp with an older and a newer pinned release, vLLM), three models (one
- * unscored), and four profile rows in work order: a not-sized row, a re-check on a row declared on
- * the wider `nvidia` class, a rough row, and a fitted row that needs no work.
+ * unscored), and five profile rows in work order: a not-sized row, a re-check on a row declared on
+ * the wider `nvidia` class, a rough row, and two fitted profiles on one configuration that need no work.
  * The live releases come newest first, each with the setups it lists and their status on it.
  */
 export function syntheticSupport(): {
@@ -86,7 +86,13 @@ export function syntheticSupport(): {
     },
     models: [
       model("alpha", "Alpha 7B", 40),
-      model("beta", "Beta 30B", 60, { profileId: "fast", displayName: "Fast" }),
+      model(
+        "beta",
+        "Beta 30B",
+        60,
+        { profileId: "fast", displayName: "Fast" },
+        { profileId: "long", displayName: "Long" },
+      ),
       model("gamma", "Gamma 4B"),
     ],
     support: create(ListCatalogSupportResponseSchema, {
@@ -119,6 +125,7 @@ export function syntheticSupport(): {
           setups: [
             setup("gamma", "default", "llama", "apple", SizingLevel.NOT_SIZED),
             setup("beta", "fast", "llama", "nvidia-dedicated", SizingLevel.FITTED),
+            setup("beta", "long", "llama", "nvidia-dedicated", SizingLevel.FITTED),
           ],
         },
         {
@@ -165,6 +172,11 @@ export function syntheticSupport(): {
               profileId: "default",
               rows: [{ configurationId: "llama-pin", hardwareClassId: "nvidia-dedicated" }],
             },
+            {
+              modelId: "beta",
+              profileId: "long",
+              rows: [{ configurationId: "llama", hardwareClassId: "nvidia-dedicated" }],
+            },
           ],
           hardwareClassId: "nvidia-dedicated",
           useCase: UseCase.CODING,
@@ -191,6 +203,9 @@ export function syntheticSupport(): {
           modelId: "gamma",
           profileId: "default",
           nextStep: SizingWorkStep.SIZE,
+          recommendedIn: [
+            { hardwareClassId: "apple", position: 1, useCase: UseCase.CHAT_ASSISTANT },
+          ],
           relatedHardwareClassIds: ["apple"],
           sizingStatus: { level: SizingLevel.NOT_SIZED },
           workRank: 1,
@@ -205,7 +220,7 @@ export function syntheticSupport(): {
           profileId: "fast",
           nextStep: SizingWorkStep.RECHECK,
           recommendedIn: [
-            { hardwareClassId: "nvidia", position: 1, useCase: UseCase.CHAT_ASSISTANT },
+            { hardwareClassId: "nvidia-dedicated", position: 1, useCase: UseCase.CODING },
           ],
           relatedHardwareClassIds: [
             "nvidia",
@@ -230,6 +245,9 @@ export function syntheticSupport(): {
           profileId: "default",
           nextStep: SizingWorkStep.FIT,
           pinned: true,
+          recommendedIn: [
+            { hardwareClassId: "nvidia-dedicated", position: 2, useCase: UseCase.CODING },
+          ],
           relatedHardwareClassIds: ["nvidia", "nvidia-dedicated", "nvidia-gb202"],
           sizingEstablishment: SizingEstablishment.ON_RELEASE,
           establishedOnEngineReleaseId: "llama-1",
@@ -247,7 +265,25 @@ export function syntheticSupport(): {
           profileId: "fast",
           nextStep: SizingWorkStep.NONE,
           recommendedIn: [
-            { hardwareClassId: "nvidia-dedicated", position: 2, useCase: UseCase.CODING },
+            { hardwareClassId: "nvidia-dedicated", position: 1, useCase: UseCase.CODING },
+          ],
+          relatedHardwareClassIds: ["nvidia", "nvidia-dedicated", "nvidia-gb202"],
+          sizingEstablishment: SizingEstablishment.ON_RELEASE,
+          establishedOnEngineReleaseId: "llama-2",
+          sizingDate: "2026-11-30",
+          sizingStatus: { level: SizingLevel.FITTED },
+        }),
+        row({
+          bindingId: "q4",
+          configurationId: "llama",
+          engineLineId: "llama-cpp",
+          engineReleaseId: "llama-2",
+          hardwareClassId: "nvidia-dedicated",
+          modelId: "beta",
+          profileId: "long",
+          nextStep: SizingWorkStep.NONE,
+          recommendedIn: [
+            { hardwareClassId: "nvidia-dedicated", position: 3, useCase: UseCase.CODING },
           ],
           relatedHardwareClassIds: ["nvidia", "nvidia-dedicated", "nvidia-gb202"],
           sizingEstablishment: SizingEstablishment.ON_RELEASE,
@@ -304,11 +340,11 @@ function model(
   modelId: string,
   displayName: string,
   overall?: number,
-  profile?: { displayName: string; profileId: string },
+  ...profiles: { displayName: string; profileId: string }[]
 ): Model {
   return create(ModelSchema, {
     displayName,
-    profiles: profile ? [profile] : [],
+    profiles: profiles.length ? profiles : [{ displayName: "default", profileId: "default" }],
     intelligence: overall === undefined ? undefined : { overall },
     modelId,
   });

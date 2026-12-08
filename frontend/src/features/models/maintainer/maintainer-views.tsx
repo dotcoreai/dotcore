@@ -293,7 +293,8 @@ function enginesUi(
   return {
     child: {
       id: (setup: ReleaseSetup) => setup.id,
-      name: (setup: ReleaseSetup) => `${setup.modelName} on ${setup.hardwareClassName}`,
+      name: (setup: ReleaseSetup) =>
+        `${setup.modelName} · ${setup.profileName} on ${setup.hardwareClassName}`,
       noun: setupNoun,
     },
     columns: {

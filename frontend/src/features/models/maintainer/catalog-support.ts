@@ -51,7 +51,6 @@ export interface SupportRow {
   hardwareClassName: string;
   /** Position of the hardware class in the class hierarchy. */
   hardwareClassOrder: number;
-  hardwareClassPath: ClassPath;
   /** Unique among rows: model, profile and hardware class. */
   id: string;
   intelligence?: number;
@@ -85,7 +84,6 @@ export interface SupportSizing {
 interface RecommendationPlace {
   hardwareClassId: string;
   hardwareClassName: string;
-  hardwareClassPath: ClassPath;
   position: number;
   useCase: string;
 }
@@ -123,19 +121,20 @@ export type ReleaseRole = "next" | "default" | "pinned";
  */
 export interface ReleaseSetup {
   configurationId: string;
-  /** Version, or name once retired, of the release the sizing was established on, when recorded. */
+  /** Version, or name once retired, of the release the sizing was established on; absent when not sized. */
   establishedOnVersion?: string;
   hardwareClassId: string;
   hardwareClassName: string;
   /** Position of the hardware class in the class hierarchy. */
   hardwareClassOrder: number;
-  hardwareClassPath: ClassPath;
   /** Unique among a release's setups: model, profile and hardware class. */
   id: string;
   /** Sizing level, whatever release it was established on. */
   level: SizingLevelKey;
   modelId: string;
   modelName: string;
+  profileId: string;
+  profileName: string;
   /** Position in the release's setups, which is the server's order. */
   order: number;
   pinnedHere: boolean;
@@ -176,7 +175,6 @@ export interface RecommendationListSupport {
   entries: readonly RecommendationEntrySupport[];
   hardwareClassId: string;
   hardwareClassName: string;
-  hardwareClassPath: ClassPath;
   /** Position among the declared lists. */
   order: number;
   useCase: string;
@@ -224,7 +222,7 @@ export interface HardwareClassValue extends FilterValue {
 export type ClassPath = readonly string[];
 
 // A class's names, as every row, setup, list and place carries them.
-type ClassLookup = (id: string) => { hardwareClassName: string; hardwareClassPath: ClassPath };
+type ClassLookup = (id: string) => { hardwareClassName: string };
 
 // What a row needs to name its class and releases: the class's names and place in the hierarchy,
 // and each release's version.
@@ -263,10 +261,7 @@ export function projectCatalogSupport({
     hardwareClasses.map(({ displayName, hardwareClassId }) => [hardwareClassId, displayName]),
   );
   const classPaths = hardwareClassPaths(hardwareClasses, parentHardwareClassIds);
-  const classOf: ClassLookup = (id) => {
-    const hardwareClassName = classNames.get(id) || id;
-    return { hardwareClassName, hardwareClassPath: classPaths.get(id) ?? [hardwareClassName] };
-  };
+  const classOf: ClassLookup = (id) => ({ hardwareClassName: classNames.get(id) || id });
   const classOrder = new Map([...classPaths.keys()].map((id, order) => [id, order]));
   const versions = new Map(
     engines.releases.map(({ engineReleaseId, version }) => [engineReleaseId, version]),
@@ -364,11 +359,8 @@ function supportRow(
 }
 
 // A model's profiles that have rows, in the catalog's order, each with its rows in work order.
-// Rows naming a profile the catalog doesn't list come last.
 function modelProfiles(model: Model, rows: readonly SupportRow[]): ProfileSupport[] {
-  const declared = model.profiles.map(({ profileId }) => profileId);
-  const profileIds = [...new Set([...declared, ...rows.map(({ profileId }) => profileId)])];
-  return profileIds.flatMap((profileId) => {
+  return model.profiles.flatMap(({ profileId }) => {
     const own = rows.filter((row) => row.profileId === profileId);
     if (!own.length) return [];
     return [
@@ -530,6 +522,8 @@ function releaseSetup(
     modelName: row?.modelName ?? setup.modelId,
     order,
     pinnedHere: setup.pinnedHere,
+    profileId: setup.profileId,
+    profileName: row?.profileName ?? setup.profileId,
     release,
     sizingDate: setup.sizingDate || undefined,
     status,

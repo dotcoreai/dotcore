@@ -30,8 +30,8 @@ export function RankCell({ row }: { row: SupportRow }) {
   );
 }
 
-/** A row by name: the model, then its profile. */
-export function RowNameCell({ row }: { row: SupportRow }) {
+/** A model and one of its profiles by name; the model leads. */
+export function RowNameCell({ row }: { row: { modelName: string; profileName: string } }) {
   return (
     <span className="whitespace-normal">
       <span className="font-semibold">{row.modelName}</span>
@@ -152,9 +152,9 @@ export function EngineReleaseRowCell({ release }: { release: EngineReleaseSuppor
   );
 }
 
-/** A setup's model, as a release's child row name. */
+/** A setup's model and profile, as a release's child row name. */
 export function SetupModelCell({ setup }: { setup: ReleaseSetup }) {
-  return <span className="font-semibold whitespace-nowrap">{setup.modelName}</span>;
+  return <RowNameCell row={setup} />;
 }
 
 /** A setup's hardware class, and whether it pins the release; the configuration is in the tooltip. */
@@ -162,9 +162,7 @@ export function SetupClassCell({ setup }: { setup: ReleaseSetup }) {
   return (
     <span className="flex items-center gap-1.5 whitespace-nowrap">
       <Tooltip>
-        <TooltipTrigger className={tooltipTriggerClass}>
-          <ClassName path={setup.hardwareClassPath} />
-        </TooltipTrigger>
+        <TooltipTrigger className={tooltipTriggerClass}>{setup.hardwareClassName}</TooltipTrigger>
         <TooltipContent>
           <span className="font-mono">{setup.configurationId}</span>
         </TooltipContent>
@@ -204,9 +202,7 @@ export function SetupStatusCell({ setup }: { setup: ReleaseSetup }) {
 export function ListCell({ list }: { list: RecommendationListSupport }) {
   return (
     <div className="flex flex-col gap-0.5">
-      <span className="font-semibold">
-        <ClassName path={list.hardwareClassPath} />
-      </span>
+      <span className="font-semibold">{list.hardwareClassName}</span>
       <Meta
         items={[
           list.useCase,
@@ -352,20 +348,6 @@ export function ClassMenuValue({ label, path }: { label: string; path: ClassPath
         {path.at(-1)}
       </span>
       <span className="sr-only">{label}</span>
-    </>
-  );
-}
-
-// A hardware class after its wider classes, which read muted.
-function ClassName({ path }: { path: ClassPath }) {
-  return (
-    <>
-      {path.slice(0, -1).map((name) => (
-        <span className="text-muted-foreground" key={name}>
-          {name} ›{" "}
-        </span>
-      ))}
-      <span className="text-foreground">{path.at(-1)}</span>
     </>
   );
 }

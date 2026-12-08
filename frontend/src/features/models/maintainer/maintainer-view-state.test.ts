@@ -106,7 +106,11 @@ describe("maintainer tables", () => {
         "llama-2",
         "default",
         [],
-        ["gamma/default/apple not-sized", "beta/fast/nvidia-dedicated on-release"],
+        [
+          "gamma/default/apple not-sized",
+          "beta/fast/nvidia-dedicated on-release",
+          "beta/long/nvidia-dedicated on-release",
+        ],
       ],
       ["vllm-1", "default", [], ["beta/fast/nvidia other-release"]],
       ["llama-1", "pinned", ["Alpha 7B"], ["alpha/default/nvidia-dedicated on-release"]],
@@ -117,15 +121,18 @@ describe("maintainer tables", () => {
     const table = engines("?sort=-model");
 
     expect(
-      table.rows.map(({ children, row }) => [
-        row.engineReleaseId,
-        children.map(({ modelId }) => modelId),
-      ]),
+      table.rows.map(({ children, row }) => [row.engineReleaseId, children.map(({ id }) => id)]),
     ).toEqual([
-      ["llama-3", ["gamma", "beta", "alpha"]],
-      ["llama-2", ["gamma", "beta"]],
-      ["vllm-1", ["beta"]],
-      ["llama-1", ["alpha"]],
+      [
+        "llama-3",
+        ["gamma/default/apple", "beta/fast/nvidia-dedicated", "alpha/default/nvidia-dedicated"],
+      ],
+      [
+        "llama-2",
+        ["gamma/default/apple", "beta/long/nvidia-dedicated", "beta/fast/nvidia-dedicated"],
+      ],
+      ["vllm-1", ["beta/fast/nvidia"]],
+      ["llama-1", ["alpha/default/nvidia-dedicated"]],
     ]);
   });
 
@@ -175,7 +182,10 @@ describe("maintainer tables", () => {
       ),
     ).toEqual([
       [["gamma/default", ["apple"]]],
-      [["beta/fast", ["nvidia", "nvidia-dedicated"]]],
+      [
+        ["beta/fast", ["nvidia", "nvidia-dedicated"]],
+        ["beta/long", ["nvidia-dedicated"]],
+      ],
       [["alpha/default", ["nvidia-dedicated"]]],
     ]);
   });
@@ -185,14 +195,14 @@ describe("maintainer tables", () => {
 
     // The engine field drops its own selection, so it counts every line's profiles.
     expect(facets.engine).toEqual([
-      { count: 3, label: "llama.cpp", value: "llama-cpp" },
+      { count: 4, label: "llama.cpp", value: "llama-cpp" },
       { count: 1, label: "vLLM", value: "vllm" },
     ]);
     // A profile counts under each level one of its rows has.
     expect(facets.sizing.map(({ count, value }) => [value, count])).toEqual([
       ["not-sized", 1],
       ["rough", 1],
-      ["fitted", 1],
+      ["fitted", 2],
     ]);
   });
 

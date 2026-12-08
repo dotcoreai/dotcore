@@ -131,7 +131,7 @@ flowchart LR
   sizing work, each profile on a hardware class in work order, grouped by why it needs work (never
   sized, engine changed, rough only), with its engine's version and where and when it was sized on
   hover and focus; each engine line with its live releases, newest first, each with the
-  configurations on a hardware class it lists, how many are sized on it and each one's status there
+  profiles on a hardware class it lists, how many are sized on it and each one's status there
   (sized, re-check or not sized, with where and when it was sized), filtered by engine, role and
   whether any is left to size; each model as a grid of its profiles against every hardware class,
   in the class tree's order, each cell the profile's sizing level there or engine changed in its
