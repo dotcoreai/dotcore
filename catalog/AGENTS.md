@@ -31,7 +31,7 @@ skill to bump an engine. [`engines/AGENTS.md`](../engines/AGENTS.md) says where 
   class, `ROUGH` otherwise (copied from another class, derived, a single operating point, or
   unclear).
 - Set `date` (`YYYY-MM-DD`) to the day the constants the mark covers were last established: change
-  it with a measurement, refit or re-check, never with a rename or a move between layers.
+  it with a measurement or refit, never with a rename or a move between layers.
 - Name `engineReleaseId` on every mark: the catalog release the configuration ran when the constants
   were set, the oldest when terms come from several. It must be a name of the configuration's engine
   line, so a past release stays among the line's `retired` names.

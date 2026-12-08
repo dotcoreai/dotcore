@@ -79,11 +79,13 @@ pub(crate) struct ResolvedLocalModelValues {
     /// The memory modes the selection can launch in on its target with the supplied values.
     pub(crate) available_modes: AvailableModes,
 
-    pub(crate) sizing_status: SizingStatus,
+    /// Whether the catalog holds a sizing record for the selection's binding on its hardware
+    /// class, so by context can derive values and estimates, whatever release it runs.
+    pub(crate) has_sizing_record: bool,
 
-    /// The sizing status operators see for the release the selection runs, which snapshots retain
-    /// and which decides the mode a request naming none prefers.
-    pub(crate) operator_sizing_status: SizingStatus,
+    /// The sizing status on the release the selection runs, which snapshots retain and which
+    /// decides the mode a request naming none prefers.
+    pub(crate) sizing_status: SizingStatus,
 
     pub(crate) launch_rejection: Option<LaunchRejection>,
 }
@@ -126,7 +128,7 @@ impl ResolvedLocalModelValues {
             claim_while_running,
             engine_margin_bytes,
             whole_pool_claim,
-            status: Some(self.operator_sizing_status.to_proto()),
+            status: Some(self.sizing_status.to_proto()),
         }
     }
 
@@ -139,7 +141,7 @@ impl ResolvedLocalModelValues {
     /// Whether the estimates come from catalog sizing, so they follow the context values: by
     /// context on a sized selection, rather than the whole-pool claim.
     pub(crate) fn estimates_from_sizing(&self) -> bool {
-        self.memory.mode == MemoryMode::ByContext && self.sizing_status != SizingStatus::NotSized
+        self.memory.mode == MemoryMode::ByContext && self.has_sizing_record
     }
 
     /// Advisory estimate of these values on their hardware class, with the derived engine
@@ -169,7 +171,7 @@ impl ResolvedLocalModelValues {
             },
             derived_engine_parameter_values: Some(self.derived_engine_parameter_values),
             launch_rejection: self.launch_rejection.as_ref().map(launch_rejection_message),
-            sizing_status: Some(self.operator_sizing_status.to_proto()),
+            sizing_status: Some(self.sizing_status.to_proto()),
             // Only the resource estimate lists the releases the configuration can run.
             engine_release_choices: Vec::new(),
             resolved_engine_release_id: String::new(),
@@ -189,11 +191,13 @@ pub(crate) struct EvaluatedValues {
     /// The memory modes the selection can launch in on its target with the supplied values.
     pub(crate) available_modes: AvailableModes,
 
-    pub(crate) sizing_status: SizingStatus,
+    /// Whether the catalog holds a sizing record for the selection, as
+    /// [`ResolvedLocalModelValues::has_sizing_record`].
+    pub(crate) has_sizing_record: bool,
 
-    /// The sizing status operators see for the release the selection runs, which decides the mode
-    /// a request naming none prefers.
-    pub(crate) operator_sizing_status: SizingStatus,
+    /// The sizing status on the release the selection runs, which decides the mode a request
+    /// naming none prefers.
+    pub(crate) sizing_status: SizingStatus,
 
     pub(crate) launch_rejection: Option<LaunchRejection>,
 }
@@ -942,8 +946,8 @@ fn evaluate_selected_values(
         estimates,
         memory,
         available_modes,
+        has_sizing_record,
         sizing_status,
-        operator_sizing_status,
         launch_rejection,
     } = evaluate_values(catalog, profile_id, configuration, &selection)?;
     Ok(ResolvedLocalModelValues {
@@ -955,8 +959,8 @@ fn evaluate_selected_values(
         estimates,
         memory,
         available_modes,
+        has_sizing_record,
         sizing_status,
-        operator_sizing_status,
         launch_rejection,
     })
 }
@@ -1009,14 +1013,25 @@ pub(crate) fn evaluate_values(
         .hardware_class
         .hardware_class_id
         .clone();
+    let has_sizing_record = catalog
+        .sizing_record(
+            &selection.model.model_id,
+            &selection.configuration.configuration_id,
+            &hardware_class_id,
+            &selection.binding.binding_id,
+        )
+        .is_some();
     let sizing_status = selection_sizing_status(catalog, selection);
-    let operator_sizing_status = selection_operator_sizing_status(catalog, selection);
-    let sized = sizing_status != SizingStatus::NotSized;
-    let available = AvailableModes::of(selection, &schema, sized, engine_parameter_values);
+    let available = AvailableModes::of(
+        selection,
+        &schema,
+        has_sizing_record,
+        engine_parameter_values,
+    );
     let memory_mode = MemoryMode::resolve(
         configuration.memory_mode.as_ref(),
         available,
-        operator_sizing_status != SizingStatus::NotSized,
+        sizing_status != SizingStatus::NotSized,
         engine_parameter_values,
     );
     memory_mode
@@ -1087,7 +1102,7 @@ pub(crate) fn evaluate_values(
 
     let memory = resolve_memory(
         memory_mode,
-        sized,
+        has_sizing_record,
         selection.context.grows_after_ready(),
         selection.target_memory.as_ref(),
         &schema,
@@ -1123,8 +1138,8 @@ pub(crate) fn evaluate_values(
         estimates,
         memory,
         available_modes: available,
+        has_sizing_record,
         sizing_status,
-        operator_sizing_status,
         launch_rejection,
     })
 }
@@ -1133,20 +1148,6 @@ pub(crate) fn evaluate_values(
 /// it runs.
 fn selection_sizing_status(catalog: &Catalog, selection: &LocalModelSelection) -> SizingStatus {
     catalog.sizing_status(
-        &selection.model.model_id,
-        &selection.configuration.configuration_id,
-        &selection.hardware_support.hardware_class.hardware_class_id,
-        &selection.binding.binding_id,
-        &selection.engine_release.engine_release_id,
-    )
-}
-
-/// The sizing status operators see for a selection on the engine release it runs.
-fn selection_operator_sizing_status(
-    catalog: &Catalog,
-    selection: &LocalModelSelection,
-) -> SizingStatus {
-    catalog.operator_sizing_status(
         &selection.model.model_id,
         &selection.configuration.configuration_id,
         &selection.hardware_support.hardware_class.hardware_class_id,

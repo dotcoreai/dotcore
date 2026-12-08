@@ -43,7 +43,7 @@ pub use selector::{SelectorRelation, selector_relation};
 pub use sensitive_names::{is_sensitive_name, may_carry_secret};
 pub use sizing::{
     ACCELERATOR_MEMORY_RESOURCE, HOST_MEMORY_RESOURCE, ScalarResourceEstimate, SizingError,
-    SizingFitModel, SizingLevel, SizingStatus,
+    SizingFitModel, SizingLevel, SizingRecord, SizingStatus,
 };
 use sizing::{CompiledSizing, SizingKey};
 use source::{CatalogSourceRecords, CatalogSourceRole, load_catalog_source};
@@ -398,9 +398,8 @@ impl Catalog {
     }
 
     /// The engine releases a configuration can run, newest upstream date first and ties by release
-    /// ID, each with the sizing status operators see for the configuration's binding on one
-    /// hardware class when it runs it. Empty when the catalog doesn't hold the configuration or its
-    /// line.
+    /// ID, each with the sizing status of the configuration's binding on one hardware class when it
+    /// runs it. Empty when the catalog doesn't hold the configuration or its line.
     pub fn engine_release_choices(
         &self,
         model_id: &str,
@@ -430,7 +429,7 @@ impl Catalog {
                 engine_version: release.version.clone(),
                 released_on: release.released_on.clone(),
                 sizing_status: Some(
-                    self.operator_sizing_status(
+                    self.sizing_status(
                         model_id,
                         configuration_id,
                         hardware_class_id,
@@ -566,26 +565,29 @@ impl Catalog {
         }
     }
 
-    /// The date the sizing of a configuration's binding on one hardware class was last established,
-    /// as YYYY-MM-DD; none when it isn't sized.
-    pub fn sizing_date(
+    /// The sizing record of a configuration's binding on one hardware class: its level, date and
+    /// the release it was set on; none when it isn't sized. Whether estimates exist depends on it
+    /// alone, whatever release the configuration runs.
+    pub fn sizing_record(
         &self,
         model_id: &str,
         configuration_id: &str,
         hardware_class_id: &str,
         binding_id: &str,
-    ) -> Option<&str> {
+    ) -> Option<SizingRecord<'_>> {
         let key = SizingKey {
             model_id: model_id.to_owned(),
             configuration_id: configuration_id.to_owned(),
             hardware_class_id: hardware_class_id.to_owned(),
             binding_id: binding_id.to_owned(),
         };
-        self.sizing.get(&key).map(|sizing| sizing.date())
+        self.sizing.get(&key).map(CompiledSizing::record)
     }
 
     /// How well a configuration's binding is sized on one hardware class when it runs an engine
-    /// release: the release it resolves to, or the one an override names.
+    /// release. Sizing counts on the releases that hold memory the same way as the one the
+    /// configuration runs, or as the one the sizing was set on; on any other release the binding
+    /// is not sized.
     pub fn sizing_status(
         &self,
         model_id: &str,
@@ -594,52 +596,23 @@ impl Catalog {
         binding_id: &str,
         engine_release_id: &str,
     ) -> SizingStatus {
-        let key = SizingKey {
-            model_id: model_id.to_owned(),
-            configuration_id: configuration_id.to_owned(),
-            hardware_class_id: hardware_class_id.to_owned(),
-            binding_id: binding_id.to_owned(),
-        };
-        let Some(sizing) = self.sizing.get(&key) else {
+        let Some(record) =
+            self.sizing_record(model_id, configuration_id, hardware_class_id, binding_id)
+        else {
             return SizingStatus::NotSized;
         };
         // Sizing compiles only for a configuration whose engine line the catalog holds.
         let Some(line) = self.configuration_line(model_id, configuration_id) else {
             return SizingStatus::NotSized;
         };
-        sizing.status(line, model_id, configuration_id, engine_release_id)
-    }
-
-    /// The sizing status operators see for a configuration's binding on one hardware class when it
-    /// runs an engine release. Sizing counts on the releases that hold memory the same way as the
-    /// one the configuration runs when none is picked, or as the one the sizing was established
-    /// on; on any other release the binding is not sized.
-    pub fn operator_sizing_status(
-        &self,
-        model_id: &str,
-        configuration_id: &str,
-        hardware_class_id: &str,
-        binding_id: &str,
-        engine_release_id: &str,
-    ) -> SizingStatus {
-        let status = self.sizing_status(
+        sizing::sizing_status(
+            &record,
+            line,
             model_id,
             configuration_id,
-            hardware_class_id,
-            binding_id,
+            self.configuration_engine_release_id(model_id, configuration_id),
             engine_release_id,
-        );
-        let unlinked = matches!(status, SizingStatus::CarriedOver { .. })
-            && !self
-                .configuration_engine_release_id(model_id, configuration_id)
-                .is_some_and(|running| {
-                    self.shares_sizing(model_id, configuration_id, engine_release_id, running)
-                });
-        if unlinked {
-            SizingStatus::NotSized
-        } else {
-            status
-        }
+        )
     }
 
     /// Whether two engine releases hold memory the same way for a configuration: they are the same
@@ -2435,18 +2408,20 @@ mod tests {
                             "fixture-engine",
                         )
                     };
-                    let expected_status = if release == "fixture-engine" {
-                        SizingStatus::Sized {
-                            level: SizingLevel::Rough,
-                            established_on: release.to_owned(),
-                        }
-                    } else {
-                        SizingStatus::CarriedOver {
-                            level: SizingLevel::Rough,
-                            established_on: release.to_owned(),
-                        }
-                    };
-                    assert_eq!(status("nvidia"), expected_status, "{release}");
+                    // The record names its release; the binding is sized on the release it runs
+                    // whichever one that is.
+                    assert_eq!(
+                        catalog
+                            .sizing_record("fixture-model", "local", "nvidia", "sized")
+                            .map(|record| record.engine_release_id),
+                        Some(release),
+                        "{release}"
+                    );
+                    assert_eq!(
+                        status("nvidia"),
+                        SizingStatus::Sized(SizingLevel::Rough),
+                        "{release}"
+                    );
                     assert_eq!(status("apple"), SizingStatus::NotSized, "{release}");
                 }
                 Some(expected) => assert_eq!(
@@ -4772,8 +4747,8 @@ profiles:
         )
         .map(|catalog| {
             catalog
-                .sizing_date("fixture-model", "local", "nvidia", "sized")
-                .map(str::to_owned)
+                .sizing_record("fixture-model", "local", "nvidia", "sized")
+                .map(|record| record.date.to_owned())
         })
         .map_err(|error| error.to_string());
         fs::remove_dir_all(root).expect("Catalog fixture cleanup");

@@ -4201,6 +4201,48 @@ mod tests {
     }
 
     #[test]
+    fn each_class_reads_not_sized_on_a_picked_release_the_sizing_does_not_count_on() {
+        use dotcore_catalog::{SizingLevel, SizingStatus};
+
+        let target = release_fixture_target();
+        let statuses = |named| {
+            crate::model::resolution::resolve_local_values_each_class(
+                &target.repository.catalog,
+                &CatalogModelId("fixture-model".to_owned()),
+                "fixture-profile",
+                &LocalModelDeploymentConfiguration {
+                    model_artifact_binding_id: "fixture-artifact".to_owned(),
+                    ..release_configuration(named)
+                },
+            )
+            .expect("resolution per class")
+            .into_iter()
+            .map(|class| (class.hardware_class_id, class.sizing_status))
+            .collect::<Vec<_>>()
+        };
+
+        // The class with a record is sized on the release it runs, and not sized on a candidate
+        // nothing links to it; the class without one is never sized.
+        assert_eq!(
+            statuses(""),
+            [
+                (
+                    "fixture-dedicated".to_owned(),
+                    SizingStatus::Sized(SizingLevel::Fitted)
+                ),
+                ("fixture-unified".to_owned(), SizingStatus::NotSized),
+            ]
+        );
+        assert_eq!(
+            statuses("fixture-engine-candidate"),
+            [
+                ("fixture-dedicated".to_owned(), SizingStatus::NotSized),
+                ("fixture-unified".to_owned(), SizingStatus::NotSized),
+            ]
+        );
+    }
+
+    #[test]
     fn a_release_pick_the_sizing_does_not_count_on_defaults_to_full_gpu() {
         use dotcore_proto::dotcore::model::v1::{
             ByContextMemoryMode, ByContextMemoryModeOffer, DeploymentMemoryMode, FullGpuMemoryMode,

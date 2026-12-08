@@ -4,11 +4,10 @@
 //! Each support row is one profile on one hardware class its configurations support: the
 //! configuration it runs there, the sizing of its default binding, the recommendation entries that
 //! reach it, and the next sizing step. Profiles are the only source of rows. Rows that need work
-//! are ranked catalog-wide by step (size, re-check, fit), then by best recommendation position,
-//! then by model intelligence, a model with no score first. The declared recommendation lists come
-//! with the rows each entry resolves to, and each live engine release with the setups it lists and
-//! their sizing on it, so a maintainer sees what is left to size before a release can become the
-//! default. The answer reads the catalog alone, so the same catalog always gives the same answer.
+//! are ranked catalog-wide by step (size, then fit), then by best recommendation position, then by
+//! model intelligence, a model with no score first. The declared recommendation lists come with the
+//! rows each entry resolves to, and each live engine release with the setups that run it. The
+//! answer reads the catalog alone, so the same catalog always gives the same answer.
 
 use std::{cmp::Ordering, collections::BTreeMap};
 
@@ -20,8 +19,7 @@ use dotcore_proto::dotcore::{
     model::v1::{
         CatalogEngineRelease, CatalogRecommendationEntry, CatalogRecommendationList,
         CatalogRecommendationPosition, CatalogRecommendationTarget, CatalogReleaseSetup,
-        CatalogSupportRow, EngineReleaseRole, ListCatalogSupportResponse, SizingEstablishment,
-        SizingWorkStep,
+        CatalogSupportRow, EngineReleaseRole, ListCatalogSupportResponse, SizingWorkStep,
     },
 };
 
@@ -32,7 +30,7 @@ use crate::{
 };
 
 /// Every support row of `catalog` in sizing work order, its declared recommendation lists with the
-/// rows each entry resolves to, and its live engine releases with the setups each lists.
+/// rows each entry resolves to, and its live engine releases with the setups that run each.
 pub(crate) fn catalog_support(catalog: &Catalog) -> ListCatalogSupportResponse {
     let recommendation_lists = recommendation_lists(catalog);
     let positions = recommendation_positions(&recommendation_lists);
@@ -76,33 +74,23 @@ struct RankedRow {
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum WorkStep {
     Size,
-    Recheck,
     Fit,
     None,
 }
 
 impl WorkStep {
-    /// The step a sizing status needs: sizing established on another release is re-checked
-    /// whatever its level; sizing on the release counts by its level.
-    fn of(status: &SizingStatus) -> Self {
+    /// The step a sizing status needs: a first sizing when not sized, a fit when rough.
+    fn of(status: SizingStatus) -> Self {
         match status {
             SizingStatus::NotSized => Self::Size,
-            SizingStatus::CarriedOver { .. } => Self::Recheck,
-            SizingStatus::Sized {
-                level: SizingLevel::Rough,
-                ..
-            } => Self::Fit,
-            SizingStatus::Sized {
-                level: SizingLevel::Fitted,
-                ..
-            } => Self::None,
+            SizingStatus::Sized(SizingLevel::Rough) => Self::Fit,
+            SizingStatus::Sized(SizingLevel::Fitted) => Self::None,
         }
     }
 
     fn to_proto(self) -> SizingWorkStep {
         match self {
             Self::Size => SizingWorkStep::Size,
-            Self::Recheck => SizingWorkStep::Recheck,
             Self::Fit => SizingWorkStep::Fit,
             Self::None => SizingWorkStep::None,
         }
@@ -132,7 +120,8 @@ fn support_row(
         binding_id,
         engine_release_id,
     );
-    let step = WorkStep::of(&status);
+    let step = WorkStep::of(status);
+    let record = catalog.sizing_record(model_id, configuration_id, hardware_class_id, binding_id);
 
     let key = RowKey::new(model_id, &profile.profile_id, hardware_class_id);
     RankedRow {
@@ -147,12 +136,12 @@ fn support_row(
             engine_release_id: engine_release_id.to_owned(),
             pinned: configuration.pinned_engine_release_id.is_some(),
             sizing_status: Some(status.to_proto()),
-            sizing_establishment: establishment(&status) as i32,
-            established_on_engine_release_id: established_on(&status),
-            sizing_date: catalog
-                .sizing_date(model_id, configuration_id, hardware_class_id, binding_id)
-                .unwrap_or_default()
-                .to_owned(),
+            established_on_engine_release_id: record
+                .map(|record| record.engine_release_id.to_owned())
+                .unwrap_or_default(),
+            sizing_date: record
+                .map(|record| record.date.to_owned())
+                .unwrap_or_default(),
             recommended_in: positions.get(&key).cloned().unwrap_or_default(),
             next_step: step.to_proto() as i32,
             work_rank: 0,
@@ -212,19 +201,6 @@ fn intelligence_order(left: Option<f64>, right: Option<f64>) -> Ordering {
     }
 }
 
-/// The release the status's evidence was established on, as the read names it: empty for none.
-fn established_on(status: &SizingStatus) -> String {
-    status.established_on().unwrap_or_default().to_owned()
-}
-
-fn establishment(status: &SizingStatus) -> SizingEstablishment {
-    match status {
-        SizingStatus::NotSized => SizingEstablishment::Unspecified,
-        SizingStatus::Sized { .. } => SizingEstablishment::OnRelease,
-        SizingStatus::CarriedOver { .. } => SizingEstablishment::OnOtherRelease,
-    }
-}
-
 /// Every live release of every engine line, newest upstream date first, each with the setups it
 /// lists; `rows` are the support rows in work order.
 fn engine_releases(catalog: &Catalog, rows: &[CatalogSupportRow]) -> Vec<CatalogEngineRelease> {
@@ -245,7 +221,7 @@ fn engine_releases(catalog: &Catalog, rows: &[CatalogSupportRow]) -> Vec<Catalog
                 )
                 .filter_map(move |(release_id, role)| {
                     let release = catalog.engines.get(release_id)?;
-                    Some(engine_release(catalog, line, release, role, rows))
+                    Some(engine_release(line, release, role, rows))
                 })
         })
         .collect::<Vec<_>>();
@@ -260,38 +236,24 @@ fn engine_releases(catalog: &Catalog, rows: &[CatalogSupportRow]) -> Vec<Catalog
     releases
 }
 
-/// One release of `line` and the setups it lists: all of the line's when it is the candidate or
-/// newer than the default, since they would move to it as the default; otherwise the setups that
-/// run it. Setups are grouped from the least established on the release, each group in work order.
+/// One release of `line` and the setups that run it: those pinned to it, or not pinned elsewhere
+/// when it is the default. Setups are grouped from the least sized, each group in work order.
 fn engine_release(
-    catalog: &Catalog,
     line: &EngineLine,
     release: &EngineRelease,
     role: EngineReleaseRole,
     rows: &[CatalogSupportRow],
 ) -> CatalogEngineRelease {
     let release_id = release.engine_release_id.as_str();
-    let default_released_on = catalog
-        .engines
-        .get(&line.default)
-        .map(|default| default.released_on.as_str())
-        .unwrap_or_default();
-    let lists_every_setup = role == EngineReleaseRole::Candidate
-        || (role == EngineReleaseRole::Pinned
-            && release.released_on.as_str() > default_released_on);
-
     let mut setups = rows
         .iter()
         .filter(|row| row.engine_line_id == line.engine_line_id)
-        .filter(|row| lists_every_setup || row.engine_release_id == release_id)
-        .map(|row| release_setup(catalog, row, release_id))
+        .filter(|row| row.engine_release_id == release_id)
+        .map(release_setup)
         .collect::<Vec<_>>();
-    // A stable sort, so each group keeps the rows' work order.
-    setups.sort_by_key(|setup| match setup.sizing_establishment() {
-        SizingEstablishment::Unspecified => 0,
-        SizingEstablishment::OnOtherRelease => 1,
-        SizingEstablishment::OnRelease => 2,
-    });
+    // Levels are numbered from not sized to fitted. A stable sort, so each group keeps the rows'
+    // work order.
+    setups.sort_by_key(|setup| setup.sizing_level);
 
     CatalogEngineRelease {
         engine_release_id: release_id.to_owned(),
@@ -303,29 +265,20 @@ fn engine_release(
     }
 }
 
-/// A support row's setup as a release lists it: its default binding's sizing on that release.
-fn release_setup(
-    catalog: &Catalog,
-    row: &CatalogSupportRow,
-    release_id: &str,
-) -> CatalogReleaseSetup {
-    let status = catalog.sizing_status(
-        &row.model_id,
-        &row.configuration_id,
-        &row.hardware_class_id,
-        &row.binding_id,
-        release_id,
-    );
+/// A support row as the release it runs lists it, with the row's sizing.
+fn release_setup(row: &CatalogSupportRow) -> CatalogReleaseSetup {
     CatalogReleaseSetup {
         model_id: row.model_id.clone(),
         profile_id: row.profile_id.clone(),
         configuration_id: row.configuration_id.clone(),
         binding_id: row.binding_id.clone(),
         hardware_class_id: row.hardware_class_id.clone(),
-        pinned_here: row.pinned && row.engine_release_id == release_id,
-        sizing_level: status.to_proto().level,
-        sizing_establishment: establishment(&status) as i32,
-        established_on_engine_release_id: established_on(&status),
+        pinned_here: row.pinned,
+        sizing_level: row
+            .sizing_status
+            .map(|status| status.level)
+            .unwrap_or_default(),
+        established_on_engine_release_id: row.established_on_engine_release_id.clone(),
         sizing_date: row.sizing_date.clone(),
     }
 }
@@ -523,8 +476,8 @@ mod tests {
         catalog::v1::{HardwareRequirements, UseCase},
         model::v1::{
             CatalogEngineRelease, CatalogRecommendationEntry, CatalogRecommendationList,
-            CatalogRecommendationTarget, CatalogSupportRow, EngineReleaseRole, SizingEstablishment,
-            SizingLevel, SizingWorkStep,
+            CatalogRecommendationTarget, CatalogSupportRow, EngineReleaseRole, SizingLevel,
+            SizingWorkStep,
         },
     };
 
@@ -543,7 +496,7 @@ mod tests {
 
         let support = catalog.list_catalog_support();
 
-        use SizingWorkStep::{Fit, None, Recheck, Size};
+        use SizingWorkStep::{Fit, None, Size};
         assert_eq!(
             support.rows.iter().map(RowSummary::of).collect::<Vec<_>>(),
             [
@@ -554,20 +507,20 @@ mod tests {
                 summary("alpha", "balanced", "local", "nvidia", Size, 3),
                 // The profile defaulting to the configuration's not-sized binding.
                 summary("delta", "fast", "local", "nvidia", Size, 4),
-                // Re-check: a mark naming a retired release.
-                summary("gamma", "balanced", "local", "nvidia", Recheck, 5),
                 // Fit: recommendation position before intelligence, then no score first.
-                summary("epsilon", "balanced", "local", "nvidia", Fit, 6),
-                summary("zeta", "balanced", "local", "nvidia", Fit, 7),
-                summary("beta", "balanced", "local", "nvidia", Fit, 8),
-                summary("beta", "long", "local", "nvidia", Fit, 9),
-                summary("eta", "balanced", "local", "apple", Fit, 10),
-                // Fitted on the release it runs: no work. A profile with two configurations has a
-                // row per class, each naming its configuration; the profile defaulting to the
-                // fitted binding of a configuration whose other binding isn't sized.
+                summary("epsilon", "balanced", "local", "nvidia", Fit, 5),
+                summary("zeta", "balanced", "local", "nvidia", Fit, 6),
+                summary("beta", "balanced", "local", "nvidia", Fit, 7),
+                summary("beta", "long", "local", "nvidia", Fit, 8),
+                summary("eta", "balanced", "local", "apple", Fit, 9),
+                // Fitted: no work, whatever release its record names. A profile with two
+                // configurations has a row per class, each naming its configuration; the profile
+                // defaulting to the fitted binding of a configuration whose other binding isn't
+                // sized; a record naming a retired release.
                 summary("alpha", "balanced", "metal", "apple", None, 0),
                 summary("delta", "balanced", "local", "nvidia", None, 0),
                 summary("gamma", "balanced", "local", "apple", None, 0),
+                summary("gamma", "balanced", "local", "nvidia", None, 0),
             ]
         );
         fs::remove_dir_all(root).expect("catalog fixture cleanup");
@@ -601,11 +554,7 @@ mod tests {
             ),
             (
                 "sized",
-                (
-                    SizingLevel::Fitted,
-                    "fixture-engine".to_owned(),
-                    SizingEstablishment::OnRelease
-                ),
+                (SizingLevel::Fitted, "fixture-engine".to_owned()),
                 "2026-11-20"
             )
         );
@@ -616,15 +565,7 @@ mod tests {
                 sizing(not_sized),
                 not_sized.sizing_date.as_str()
             ),
-            (
-                "second",
-                (
-                    SizingLevel::NotSized,
-                    String::new(),
-                    SizingEstablishment::Unspecified
-                ),
-                ""
-            )
+            ("second", (SizingLevel::NotSized, String::new()), "")
         );
         assert_eq!(
             support
@@ -637,37 +578,28 @@ mod tests {
                     setup.configuration_id.as_str(),
                     setup.binding_id.as_str(),
                     setup.sizing_level(),
-                    setup.sizing_establishment(),
                     setup.sizing_date.as_str(),
                 ))
                 .collect::<Vec<_>>(),
             [
-                (
-                    "fast",
-                    "local",
-                    "second",
-                    SizingLevel::NotSized,
-                    SizingEstablishment::Unspecified,
-                    ""
-                ),
+                ("fast", "local", "second", SizingLevel::NotSized, ""),
                 (
                     "balanced",
                     "local",
                     "sized",
                     SizingLevel::Fitted,
-                    SizingEstablishment::OnRelease,
                     "2026-11-20"
                 ),
             ]
         );
 
-        // A class mark naming a retired release.
+        // A class mark naming a retired release keeps its level on the release the row runs.
+        let retired = row("gamma", "balanced", "nvidia");
         assert_eq!(
-            sizing(row("gamma", "balanced", "nvidia")),
+            (sizing(retired), retired.engine_release_id.as_str()),
             (
-                SizingLevel::Fitted,
-                "retired-engine".to_owned(),
-                SizingEstablishment::OnOtherRelease
+                (SizingLevel::Fitted, "retired-engine".to_owned()),
+                "fixture-engine"
             )
         );
 
@@ -772,12 +704,13 @@ mod tests {
     }
 
     #[test]
-    fn operators_see_sizing_on_releases_that_hold_memory_like_the_one_run_or_the_marks() {
+    fn sizing_counts_on_releases_that_hold_memory_like_the_one_run_or_the_marks() {
         let root = release_fixture();
         fs::write(
             root.join("engine-lines/fixture-engine.yaml"),
             r#"engineLineId: "fixture-engine"
 default: "fixture-engine"
+candidate: "next-engine"
 pinned: ["older-engine", "newer-engine"]
 retired: ["retired-engine"]
 sameSizing:
@@ -793,7 +726,7 @@ sameSizing:
         // Whether a setup counts as sized on the older, default and newer releases.
         let sized_on = |model_id: &str| {
             ["older-engine", "fixture-engine", "newer-engine"].map(|release_id| {
-                catalog.operator_sizing_status(model_id, "local", "nvidia", "sized", release_id)
+                catalog.sizing_status(model_id, "local", "nvidia", "sized", release_id)
                     != SizingStatus::NotSized
             })
         };
@@ -816,20 +749,19 @@ sameSizing:
             )
             .expect("development release override");
         assert_ne!(
-            overridden.operator_sizing_status("base", "local", "nvidia", "sized", "older-engine"),
+            overridden.sizing_status("base", "local", "nvidia", "sized", "older-engine"),
             SizingStatus::NotSized
         );
         fs::remove_dir_all(root).expect("catalog fixture cleanup");
     }
 
     #[test]
-    fn each_release_lists_its_setups_with_their_sizing_on_that_release() {
+    fn each_release_lists_the_setups_that_run_it_from_the_least_sized() {
         let root = release_fixture();
         let catalog = load(&root);
 
         let support = catalog.list_catalog_support();
 
-        use SizingEstablishment::{OnOtherRelease, OnRelease, Unspecified};
         assert_eq!(
             support
                 .engine_releases
@@ -837,100 +769,57 @@ sameSizing:
                 .map(ReleaseSummary::of)
                 .collect::<Vec<_>>(),
             [
-                // Newer than the default: every setup of the line, as they would move to it.
+                // The candidate: no setup runs it until it is promoted or pinned.
+                ReleaseSummary {
+                    engine_release_id: "next-engine".to_owned(),
+                    role: EngineReleaseRole::Candidate,
+                    engine_version: "next".to_owned(),
+                    released_on: "2026-12-01".to_owned(),
+                    setups: Vec::new(),
+                },
+                // Newer than the default: only the setup pinned to it.
                 ReleaseSummary {
                     engine_release_id: "newer-engine".to_owned(),
                     role: EngineReleaseRole::Pinned,
                     engine_version: "newer".to_owned(),
                     released_on: "2026-11-20".to_owned(),
-                    setups: vec![
-                        setup("unsized", false, SizingLevel::NotSized, Unspecified, ""),
-                        setup(
-                            "retired-mark",
-                            false,
-                            SizingLevel::Rough,
-                            OnOtherRelease,
-                            "retired-engine"
-                        ),
-                        setup(
-                            "old-pin",
-                            false,
-                            SizingLevel::Fitted,
-                            OnOtherRelease,
-                            "older-engine"
-                        ),
-                        // Established on the default, which the line says holds memory the same
-                        // way. The profile's default binding alone counts: the other binding's
-                        // mark names a retired release.
-                        setup(
-                            "mixed",
-                            false,
-                            SizingLevel::Rough,
-                            OnRelease,
-                            "fixture-engine"
-                        ),
-                        setup(
-                            "base",
-                            false,
-                            SizingLevel::Fitted,
-                            OnRelease,
-                            "fixture-engine"
-                        ),
-                        setup(
-                            "new-pin",
-                            true,
-                            SizingLevel::Fitted,
-                            OnRelease,
-                            "newer-engine"
-                        ),
-                    ],
+                    setups: vec![setup("new-pin", true, SizingLevel::Fitted, "newer-engine",)],
                 },
-                // The default: the setups not pinned to another release.
+                // The default: the setups not pinned to another release, not sized first, then
+                // rough, then fitted. A record naming a retired release keeps its level. The
+                // profile's default binding alone counts: the other binding of `mixed` is fitted.
                 ReleaseSummary {
                     engine_release_id: "fixture-engine".to_owned(),
                     role: EngineReleaseRole::Default,
                     engine_version: "fixture".to_owned(),
                     released_on: "2026-11-01".to_owned(),
                     setups: vec![
-                        setup("unsized", false, SizingLevel::NotSized, Unspecified, ""),
-                        setup(
-                            "retired-mark",
-                            false,
-                            SizingLevel::Rough,
-                            OnOtherRelease,
-                            "retired-engine"
-                        ),
-                        setup(
-                            "mixed",
-                            false,
-                            SizingLevel::Rough,
-                            OnRelease,
-                            "fixture-engine"
-                        ),
-                        setup(
-                            "base",
-                            false,
-                            SizingLevel::Fitted,
-                            OnRelease,
-                            "fixture-engine"
-                        ),
+                        setup("unsized", false, SizingLevel::NotSized, ""),
+                        setup("mixed", false, SizingLevel::Rough, "fixture-engine"),
+                        setup("retired-mark", false, SizingLevel::Rough, "retired-engine"),
+                        setup("base", false, SizingLevel::Fitted, "fixture-engine"),
                     ],
                 },
-                // Older than the default: only the setups pinned to it.
+                // Older than the default: only the setup pinned to it.
                 ReleaseSummary {
                     engine_release_id: "older-engine".to_owned(),
                     role: EngineReleaseRole::Pinned,
                     engine_version: "older".to_owned(),
                     released_on: "2026-10-01".to_owned(),
-                    setups: vec![setup(
-                        "old-pin",
-                        true,
-                        SizingLevel::Fitted,
-                        OnRelease,
-                        "older-engine"
-                    )],
+                    setups: vec![setup("old-pin", true, SizingLevel::Fitted, "older-engine",)],
                 },
             ]
+        );
+
+        // A rough record naming a retired release needs a fit on the release it runs.
+        let retired = support
+            .rows
+            .iter()
+            .find(|row| row.model_id == "retired-mark")
+            .expect("support row");
+        assert_eq!(
+            (retired.next_step(), retired.work_rank),
+            (SizingWorkStep::Fit, 3)
         );
         fs::remove_dir_all(root).expect("catalog fixture cleanup");
     }
@@ -1014,7 +903,6 @@ sameSizing:
                             &setup.model_id,
                             setup.pinned_here,
                             setup.sizing_level(),
-                            setup.sizing_establishment(),
                             &setup.established_on_engine_release_id,
                         )
                     })
@@ -1023,32 +911,27 @@ sameSizing:
         }
     }
 
-    /// A setup's model, whether it pins the release, and its sizing on that release.
-    type SetupSummary = (String, bool, SizingLevel, SizingEstablishment, String);
+    /// A setup's model, whether it pins the release, its sizing level and its record's release.
+    type SetupSummary = (String, bool, SizingLevel, String);
 
     fn setup(
         model_id: &str,
         pinned_here: bool,
         level: SizingLevel,
-        establishment: SizingEstablishment,
         established_on: &str,
     ) -> SetupSummary {
         (
             model_id.to_owned(),
             pinned_here,
             level,
-            establishment,
             established_on.to_owned(),
         )
     }
 
-    fn sizing(row: &CatalogSupportRow) -> (SizingLevel, String, SizingEstablishment) {
+    /// A row's sizing level and its record's release.
+    fn sizing(row: &CatalogSupportRow) -> (SizingLevel, String) {
         let status = row.sizing_status.as_ref().expect("sizing status");
-        (
-            status.level(),
-            row.established_on_engine_release_id.clone(),
-            row.sizing_establishment(),
-        )
+        (status.level(), row.established_on_engine_release_id.clone())
     }
 
     fn load(root: &std::path::Path) -> Catalog {
@@ -1184,15 +1067,19 @@ useCases:
         root
     }
 
-    /// A catalog whose engine line has an older pinned release, the default and a newer pinned
-    /// release that holds memory the same way as the default, a retired name, and one `nvidia`
-    /// setup per sizing case.
+    /// A catalog whose engine line has an older pinned release, the default, a newer pinned
+    /// release that holds memory the same way as the default, a candidate, a retired name, and one
+    /// `nvidia` setup per sizing case.
     fn release_fixture() -> std::path::PathBuf {
         let root = temporary_catalog_root();
         create_empty_catalog_source(&root);
         write_sizing_engine(&root);
         let engine = fs::read_to_string(root.join("engines/fixture.yaml")).expect("sizing engine");
-        for (release, released_on) in [("older", "2026-10-01"), ("newer", "2026-11-20")] {
+        for (release, released_on) in [
+            ("older", "2026-10-01"),
+            ("newer", "2026-11-20"),
+            ("next", "2026-12-01"),
+        ] {
             fs::write(
                 root.join(format!("engines/{release}.yaml")),
                 engine
@@ -1200,12 +1087,13 @@ useCases:
                     .replace("version: \"fixture\"", &format!("version: \"{release}\""))
                     .replace("\"2026-11-01\"", &format!("\"{released_on}\"")),
             )
-            .expect("pinned engine release");
+            .expect("engine release of the line");
         }
         fs::write(
             root.join("engine-lines/fixture-engine.yaml"),
             r#"engineLineId: "fixture-engine"
 default: "fixture-engine"
+candidate: "next-engine"
 pinned: ["older-engine", "newer-engine"]
 retired: ["retired-engine"]
 sameSizing:

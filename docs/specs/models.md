@@ -281,8 +281,8 @@ flowchart LR
   order ([catalog](catalog.md#sizing)), the recommendation entries that reach it and its related
   classes. It also gives the declared recommendation lists, each entry with the rows of its profile
   it resolves to ([recommendations](recommendations.md#declaring-the-lists)), and each live engine
-  release, newest first, with the profiles on a hardware class it lists and each one's sizing
-  status on that release. The console and the CLI draw it and hold no status, relation or ordering rule.
+  release, newest first, with the profiles on a hardware class that run it and each one's sizing
+  status. The console and the CLI draw it and hold no status, relation or ordering rule.
 - Resource estimates list, on each hardware class, the releases the configuration can run, newest
   upstream date first and ties by release ID, each with its version, its upstream date and its
   sizing status there, and the one it resolves to wherever it sits.

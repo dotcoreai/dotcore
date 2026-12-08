@@ -3,8 +3,7 @@
 //! The list works without a site or a running server. It prints the catalog's support rows in
 //! sizing work order: each model profile on each hardware class it runs on, with the binding whose
 //! sizing it shows, the step that takes that sizing further, the release it runs and where it is
-//! recommended. Rows that need no
-//! work are left out unless asked for.
+//! recommended. Rows that need no work are left out unless asked for.
 
 use std::collections::BTreeMap;
 
@@ -14,8 +13,8 @@ use dotcore_catalog::Catalog;
 use dotcore_proto::dotcore::{
     catalog::v1::UseCase,
     model::v1::{
-        CatalogRecommendationPosition, CatalogSupportRow, ListCatalogSupportResponse,
-        SizingEstablishment, SizingLevel, SizingWorkStep,
+        CatalogRecommendationPosition, CatalogSupportRow, ListCatalogSupportResponse, SizingLevel,
+        SizingWorkStep,
     },
 };
 
@@ -138,7 +137,6 @@ fn render(catalog: &Catalog, work: &ListCatalogSupportResponse) -> Message {
                 row.hardware_class_id.clone(),
                 row.engine_release_id.clone(),
                 level_label(row).to_owned(),
-                sized_on_label(row),
                 date_label(row),
                 recommended_label(&row.recommended_in),
             ]
@@ -154,7 +152,6 @@ fn render(catalog: &Catalog, work: &ListCatalogSupportResponse) -> Message {
             "HARDWARE CLASS",
             "ENGINE RELEASE",
             "SIZING",
-            "SIZED ON",
             "SIZING DATE",
             "RECOMMENDED IN",
         ]
@@ -175,7 +172,6 @@ fn rank_label(row: &CatalogSupportRow) -> String {
 fn step_label(step: SizingWorkStep) -> &'static str {
     match step {
         SizingWorkStep::Size => "Size",
-        SizingWorkStep::Recheck => "Re-check",
         SizingWorkStep::Fit => "Fit",
         SizingWorkStep::None | SizingWorkStep::Unspecified => "-",
     }
@@ -186,16 +182,6 @@ fn level_label(row: &CatalogSupportRow) -> &'static str {
         Some(SizingLevel::Rough) => "rough",
         Some(SizingLevel::Fitted) => "fitted",
         Some(SizingLevel::NotSized | SizingLevel::Unspecified) | None => "not sized",
-    }
-}
-
-/// The release the sizing was established on, where the row needs a re-check against the release
-/// it runs.
-fn sized_on_label(row: &CatalogSupportRow) -> String {
-    if row.sizing_establishment() == SizingEstablishment::OnOtherRelease {
-        row.established_on_engine_release_id.clone()
-    } else {
-        "-".to_owned()
     }
 }
 
@@ -300,13 +286,23 @@ mod tests {
     }
 
     /// Models named so that identity order is the reverse of the work order; the rough one has two
-    /// profiles.
+    /// profiles, and the fitted one's record names a release its line retired.
     fn fixture() -> (std::path::PathBuf, Catalog) {
         let root = temporary_catalog_root();
         create_empty_catalog_source(&root);
         write_sizing_engine(&root);
+        fs::write(
+            root.join("engine-lines/fixture-engine.yaml"),
+            "engineLineId: \"fixture-engine\"\ndefault: \"fixture-engine\"\nretired: [\"retired-engine\"]\n",
+        )
+        .expect("engine line with a retired release");
         write_hardware_classes(&root);
-        write_model(&root, "b-fitted", FITTED_BINDING_SIZING, false);
+        write_model(
+            &root,
+            "b-fitted",
+            &FITTED_BINDING_SIZING.replace("\"fixture-engine\"", "\"retired-engine\""),
+            false,
+        );
         write_model(&root, "c-rough", ROUGH, true);
         write_model(&root, "d-not-sized", "", false);
         let catalog = Catalog::load_with_policy(
@@ -343,12 +339,11 @@ mod tests {
                 "HARDWARE CLASS",
                 "ENGINE RELEASE",
                 "SIZING",
-                "SIZED ON",
                 "SIZING DATE",
                 "RECOMMENDED IN",
             ]
         );
-        let row = |cells: [&str; 11]| cells.map(str::to_owned).to_vec();
+        let row = |cells: [&str; 10]| cells.map(str::to_owned).to_vec();
         assert_eq!(
             rows,
             [
@@ -363,7 +358,6 @@ mod tests {
                     "not sized",
                     "-",
                     "-",
-                    "-",
                 ]),
                 // Two profiles of one model: one row each, by profile, with its default binding.
                 row([
@@ -375,7 +369,6 @@ mod tests {
                     "nvidia",
                     "fixture-engine",
                     "rough",
-                    "-",
                     "2026-11-01",
                     "-",
                 ]),
@@ -388,7 +381,6 @@ mod tests {
                     "nvidia",
                     "fixture-engine",
                     "rough",
-                    "-",
                     "2026-11-01",
                     "-",
                 ]),
@@ -417,12 +409,28 @@ mod tests {
                 ..arguments()
             },
         );
+        // Fitted on a release its line retired: no step, and the table doesn't name that release.
+        let (_, all_rows) = table(render(&catalog, &everything));
         assert_eq!(
-            everything
-                .rows
-                .last()
-                .map(|row| (row.model_id.as_str(), row.work_rank)),
-            Some(("b-fitted", 0))
+            all_rows.last(),
+            Some(&row([
+                "-",
+                "-",
+                "Model b-fitted",
+                "balanced",
+                "sized",
+                "nvidia",
+                "fixture-engine",
+                "fitted",
+                "2026-11-01",
+                "-",
+            ]))
+        );
+        // The YAML document keeps the release the record names.
+        let yaml = dotcore_proto::yaml::to_string(&everything).expect("work list YAML");
+        assert!(
+            yaml.contains("establishedOnEngineReleaseId: retired-engine"),
+            "{yaml}"
         );
         fs::remove_dir_all(root).expect("catalog fixture cleanup");
     }

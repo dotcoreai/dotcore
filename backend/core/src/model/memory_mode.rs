@@ -187,7 +187,7 @@ pub(crate) fn memory_modes(
     resolved: &ResolvedLocalModelValues,
 ) -> MemoryModes {
     let available = resolved.available_modes;
-    let prefers_by_context = resolved.operator_sizing_status != SizingStatus::NotSized;
+    let prefers_by_context = resolved.sizing_status != SizingStatus::NotSized;
     let values = configuration
         .engine_parameter_values
         .clone()

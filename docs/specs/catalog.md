@@ -265,21 +265,25 @@ one model.
 - Two releases share sizing when they are the same one, or a same-sizing entry that doesn't except
   the configuration links them.
 - A configuration with a mark is **sized on a release** that shares sizing with the one it runs by
-  default or with the mark's. Operators get the level there and not sized on any other release,
-  where the constants still estimate. They are never told where sizing was established.
-- Maintainers get a stricter answer: sizing is confirmed on a release that shares sizing with the
-  mark's and carried over on any other. The catalog support read gives it, with the release the
-  sizing was established on and its date.
+  default or with the mark's. It has the mark's level there and is not sized on any other release,
+  where the constants still estimate. This one answer holds for operators, maintainers and the
+  sizing work alike. The mark's release and date are provenance: they never change the answer, and
+  only the catalog support read gives them.
 - Maintainers see sizing per profile on a hardware class: the sizing of the profile's default
   binding on its configuration there. Profiles are the only source of these rows, so a binding no
   profile defaults to has none.
 - Equations and constants never leave the server.
 - The status is readable per configuration, hardware class and binding, without a site
   ([models](models.md#advisory-reads)).
-- Sizing work follows one order, which the server computes: not sized, then sizing established on
-  another release (re-checked on the release it runs, whatever its level), then rough. Fitted on the
-  release it runs is no work. Within a step: the best recommendation position, then the model's
-  intelligence, a model with no score first, then the model, profile and class identifiers.
+- Sizing work follows one order, which the server computes: not sized, then rough. Fitted is no
+  work, whatever release the mark names. Within a step: the best recommendation position, then the
+  model's intelligence, a model with no score first, then the model, profile and class identifiers.
+- An engine bump creates no sizing work. A release a sample passes on becomes the default and the
+  line links it to the old one, so every configuration stays sized at its level; a configuration
+  the sample flags stays pinned on the old release, sized there.
+- The catalog support read lists, for each live release, the profiles on a hardware class that run
+  it: those pinned to it, or not pinned elsewhere when it is the default. A candidate lists none
+  until it is promoted or pinned.
 - A binding with no mark is not sized. Its configuration still deploys, and it is never recommended
   ([recommendations](recommendations.md)). Sizing is added later as evidence arrives.
 - Sizing produces estimates only. The capacity component turns them into demands and verdicts

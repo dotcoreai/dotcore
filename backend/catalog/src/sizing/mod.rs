@@ -7,9 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dotcore_proto::dotcore::catalog::v1::{
-    EngineLine, EngineParameterSchema, ModelEngineConfiguration, ModelOptionParameterValue,
-    ModelOptionValues, ParameterValues,
-    model_option_parameter_definition::ParameterType as OptionParameterType,
+    EngineParameterSchema, ModelEngineConfiguration, ModelOptionParameterValue, ModelOptionValues,
+    ParameterValues, model_option_parameter_definition::ParameterType as OptionParameterType,
     model_option_parameter_value::Value as OptionParameterValue,
     parameter_definition::ParameterType, parameter_value::Value as ParameterValueKind,
 };
@@ -22,8 +21,8 @@ mod support;
 
 pub use layers::SizingLevel;
 pub(super) use layers::{CatalogSizingSource, ConfigurationSizingSource, SupportSizingSource};
-pub use status::SizingStatus;
-pub(super) use status::shares_sizing;
+pub use status::{SizingRecord, SizingStatus};
+pub(super) use status::{shares_sizing, sizing_status};
 pub(super) use support::catalog_support;
 
 /// Canonical estimate naming a binding's total accelerator memory footprint.
@@ -82,27 +81,13 @@ pub(super) struct CompiledSizing {
 }
 
 impl CompiledSizing {
-    /// The date this sizing's constants were last established, as YYYY-MM-DD.
-    pub(super) fn date(&self) -> &str {
-        &self.evidence.date
-    }
-
-    /// How well this sizing is established for a configuration of `line` that runs
-    /// `engine_release_id`.
-    pub(super) fn status(
-        &self,
-        line: &EngineLine,
-        model_id: &str,
-        configuration_id: &str,
-        engine_release_id: &str,
-    ) -> SizingStatus {
-        status::sizing_status(
-            &self.evidence,
-            line,
-            model_id,
-            configuration_id,
-            engine_release_id,
-        )
+    /// The record this sizing's evidence mark holds: its level, date and release.
+    pub(super) fn record(&self) -> SizingRecord<'_> {
+        SizingRecord {
+            level: self.evidence.level,
+            date: &self.evidence.date,
+            engine_release_id: &self.evidence.engine_release_id,
+        }
     }
 
     /// Evaluates derivations for the engine parameters absent from the supplied values, in

@@ -1,11 +1,11 @@
-//! Derives the sizing status of one configuration's hardware class and binding on the engine release
-//! it runs.
+//! Derives the sizing status of one configuration's hardware class and binding on an engine
+//! release, and exposes the sizing record it derives from.
 //!
-//! The status says whether sizing exists and how far it can be trusted on that release: sizing
-//! established on the release, or on one its engine line declares holds memory the same way for the
-//! configuration, keeps its level; sizing established elsewhere is carried over. Carried over is the
-//! catalog's own bookkeeping: clients get the level alone. Every caller reads the status from
-//! here, so launches, the API and the fit agree.
+//! A binding with a sizing record is sized, at the record's level, on the release its
+//! configuration runs and on any release its engine line declares holds memory the same way as that
+//! one or as the one the record was set on; on any other release it is not sized. The record's
+//! date and release are provenance only. Every caller reads the status from here, so launches, the
+//! API and the sizing work list agree.
 
 use std::collections::BTreeSet;
 
@@ -14,81 +14,69 @@ use dotcore_proto::dotcore::{
     model::v1::{SizingLevel as ProtoSizingLevel, SizingStatus as ProtoSizingStatus},
 };
 
-use super::layers::{SizingEvidence, SizingLevel};
+use super::layers::SizingLevel;
 
-/// How well one configuration's binding is sized on one hardware class for the engine release it
-/// runs.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// How well one configuration's binding is sized on one hardware class for one engine release.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SizingStatus {
-    /// No evidence mark covers the class and binding, so the deployment has no estimates.
+    /// No sizing counts on the release, so the deployment has no estimates there by default.
     NotSized,
 
-    /// The sizing was established on the release it runs, or on one that holds memory the same way
-    /// for this configuration.
-    Sized {
-        level: SizingLevel,
-        established_on: String,
-    },
-
-    /// The sizing was established on another release and is reused on this release unchecked.
-    CarriedOver {
-        level: SizingLevel,
-        established_on: String,
-    },
+    /// The sizing counts on the release, at its level.
+    Sized(SizingLevel),
 }
 
 impl SizingStatus {
-    /// The transport form of the status: its level alone.
-    pub fn to_proto(&self) -> ProtoSizingStatus {
+    /// The transport form of the status.
+    pub fn to_proto(self) -> ProtoSizingStatus {
         let level = match self {
             Self::NotSized => ProtoSizingLevel::NotSized,
-            Self::Sized { level, .. } | Self::CarriedOver { level, .. } => match level {
-                SizingLevel::Rough => ProtoSizingLevel::Rough,
-                SizingLevel::Fitted => ProtoSizingLevel::Fitted,
-            },
+            Self::Sized(SizingLevel::Rough) => ProtoSizingLevel::Rough,
+            Self::Sized(SizingLevel::Fitted) => ProtoSizingLevel::Fitted,
         };
         ProtoSizingStatus {
             level: level as i32,
         }
     }
-
-    /// The release the sizing was established on; none when not sized.
-    pub fn established_on(&self) -> Option<&str> {
-        match self {
-            Self::NotSized => None,
-            Self::Sized { established_on, .. } | Self::CarriedOver { established_on, .. } => {
-                Some(established_on)
-            }
-        }
-    }
 }
 
-/// Derives the status of the sizing a mark covers for a configuration of `line` that runs
-/// `engine_release_id`.
-pub(super) fn sizing_status(
-    evidence: &SizingEvidence,
+/// The sizing record of one configuration's binding on one hardware class: how well its constants
+/// are established, when, and on which engine release the configuration ran when they were set.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SizingRecord<'a> {
+    /// How well the constants are established.
+    pub level: SizingLevel,
+
+    /// The day the constants were last established, as YYYY-MM-DD.
+    pub date: &'a str,
+
+    /// The engine release the configuration ran when the constants were set.
+    pub engine_release_id: &'a str,
+}
+
+/// Derives the status of `record` for a configuration of `line` that runs `running_release_id`,
+/// on `engine_release_id`.
+pub(crate) fn sizing_status(
+    record: &SizingRecord<'_>,
     line: &EngineLine,
     model_id: &str,
     configuration_id: &str,
+    running_release_id: Option<&str>,
     engine_release_id: &str,
 ) -> SizingStatus {
-    let established_on = evidence.engine_release_id.clone();
-    if shares_sizing(
-        line,
-        model_id,
-        configuration_id,
-        &established_on,
-        engine_release_id,
-    ) {
-        SizingStatus::Sized {
-            level: evidence.level,
-            established_on,
-        }
+    let links = |release_id: &str| {
+        shares_sizing(
+            line,
+            model_id,
+            configuration_id,
+            release_id,
+            engine_release_id,
+        )
+    };
+    if running_release_id.is_some_and(links) || links(record.engine_release_id) {
+        SizingStatus::Sized(record.level)
     } else {
-        SizingStatus::CarriedOver {
-            level: evidence.level,
-            established_on,
-        }
+        SizingStatus::NotSized
     }
 }
 
@@ -139,54 +127,58 @@ mod tests {
         EngineLine, EngineLineSameSizing, ModelConfigurationReference,
     };
 
-    use super::{SizingEvidence, SizingLevel, SizingStatus, shares_sizing, sizing_status};
+    use super::{SizingLevel, SizingRecord, SizingStatus, shares_sizing, sizing_status};
 
     #[test]
-    fn a_mark_keeps_its_level_only_on_the_release_it_was_established_on() {
+    fn a_record_counts_on_the_release_run_whatever_release_it_names() {
         let line = line(&[]);
-        let status = |release: &str| {
+        let status = |record_release: &str, asked: &str| {
             sizing_status(
-                &SizingEvidence::new(SizingLevel::Fitted, release),
+                &record(SizingLevel::Fitted, record_release),
                 &line,
                 "model",
                 "local",
-                "current",
+                Some("current"),
+                asked,
             )
         };
 
         assert_eq!(
-            status("current"),
-            SizingStatus::Sized {
-                level: SizingLevel::Fitted,
-                established_on: "current".to_owned(),
-            }
+            status("current", "current"),
+            SizingStatus::Sized(SizingLevel::Fitted)
         );
         assert_eq!(
-            status("previous"),
-            SizingStatus::CarriedOver {
-                level: SizingLevel::Fitted,
-                established_on: "previous".to_owned(),
-            }
+            status("previous", "current"),
+            SizingStatus::Sized(SizingLevel::Fitted)
         );
+        // A release the record names, though the configuration runs another.
+        assert_eq!(
+            status("previous", "previous"),
+            SizingStatus::Sized(SizingLevel::Fitted)
+        );
+        assert_eq!(status("previous", "other"), SizingStatus::NotSized);
     }
 
     #[test]
-    fn a_mark_keeps_its_level_on_a_release_that_shares_its_sizing() {
-        let line = line(&[entry("current", "previous", &[])]);
-
-        assert_eq!(
+    fn a_record_counts_on_a_release_linked_to_the_one_run_or_the_one_it_names() {
+        let line = line(&[
+            entry("next", "current", &[]),
+            entry("kept", "previous", &[]),
+        ]);
+        let status = |asked: &str| {
             sizing_status(
-                &SizingEvidence::new(SizingLevel::Fitted, "previous"),
+                &record(SizingLevel::Rough, "previous"),
                 &line,
                 "model",
                 "local",
-                "current",
-            ),
-            SizingStatus::Sized {
-                level: SizingLevel::Fitted,
-                established_on: "previous".to_owned(),
-            }
-        );
+                Some("current"),
+                asked,
+            )
+        };
+
+        assert_eq!(status("next"), SizingStatus::Sized(SizingLevel::Rough));
+        assert_eq!(status("kept"), SizingStatus::Sized(SizingLevel::Rough));
+        assert_eq!(status("other"), SizingStatus::NotSized);
     }
 
     #[test]
@@ -222,17 +214,23 @@ mod tests {
         assert!(shares_sizing(&line, "other-model", "excepted", "a", "c"));
         assert_eq!(
             sizing_status(
-                &SizingEvidence::new(SizingLevel::Fitted, "a"),
+                &record(SizingLevel::Fitted, "a"),
                 &line,
                 "model",
                 "excepted",
+                Some("b"),
                 "c",
             ),
-            SizingStatus::CarriedOver {
-                level: SizingLevel::Fitted,
-                established_on: "a".to_owned(),
-            }
+            SizingStatus::NotSized
         );
+    }
+
+    fn record(level: SizingLevel, engine_release_id: &str) -> SizingRecord<'_> {
+        SizingRecord {
+            level,
+            date: "2026-11-01",
+            engine_release_id,
+        }
     }
 
     fn line(same_sizing: &[EngineLineSameSizing]) -> EngineLine {
