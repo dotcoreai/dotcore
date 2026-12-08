@@ -1920,7 +1920,6 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("SIZING_ESTABLISHMENT_UNSPECIFIED", 0),
             ("SIZING_ESTABLISHMENT_ON_RELEASE", 1),
             ("SIZING_ESTABLISHMENT_ON_OTHER_RELEASE", 2),
-            ("SIZING_ESTABLISHMENT_NO_RELEASE_RECORDED", 3),
         ]
     );
     assert_eq!(
