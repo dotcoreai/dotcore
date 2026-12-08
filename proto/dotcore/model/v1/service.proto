@@ -503,14 +503,14 @@ enum ModelRecommendationFit {
   MODEL_RECOMMENDATION_FIT_UNREACHABLE = 4;
 }
 
-// Asks how well the catalog supports each model configuration on each hardware class, and what it
+// Asks how well the catalog supports each model profile on each hardware class, and what it
 // recommends where. A fast, advisory read of the catalog alone; it needs no site state.
 message ListCatalogSupportRequest {}
 
 // The catalog's support rows in sizing work order, its declared recommendation lists, and its live
 // engine releases with the sizing of the setups each lists.
 message ListCatalogSupportResponse {
-  // One row per model configuration on each hardware class it supports: rows that need sizing work by work rank, then the others by model, configuration and hardware class identifier.
+  // One row per model profile on each hardware class its configurations support: rows that need sizing work by work rank, then the others by model, profile and hardware class identifier.
   repeated CatalogSupportRow rows = 1;
 
   // Declared recommendation lists, by hardware class identifier, then in the class's declared use case order.
@@ -520,14 +520,20 @@ message ListCatalogSupportResponse {
   repeated CatalogEngineRelease engine_releases = 3;
 }
 
-// One model configuration on one hardware class it supports: the engine release it runs, how well
-// it is sized there, where it is offered and recommended, and the sizing work it needs next.
+// One model profile on one hardware class: the configuration and default binding it runs there, the
+// engine release, how well it is sized, where it is recommended, and the sizing work it needs next.
 message CatalogSupportRow {
   // Catalog model identifier.
   string model_id = 1;
 
-  // Model-local configuration identifier.
+  // Model-local profile identifier.
+  string profile_id = 17;
+
+  // Model-local identifier of the profile's configuration that supports the hardware class.
   string configuration_id = 2;
+
+  // Configuration-local artifact binding identifier: the profile's default binding.
+  string binding_id = 18;
 
   // Hardware class the configuration supports.
   string hardware_class_id = 3;
@@ -544,7 +550,7 @@ message CatalogSupportRow {
   // Whether the configuration pins its engine release.
   bool pinned = 7;
 
-  // Sizing status of its weakest binding on the class: the lowest level, and of those a sizing established on another release first.
+  // Sizing status of the binding on the class, on the engine release the configuration runs.
   SizingStatus sizing_status = 8;
 
   // Where the sizing status's evidence was established, relative to the release it runs.
@@ -553,44 +559,17 @@ message CatalogSupportRow {
   // Release that evidence was established on; empty when not sized.
   string established_on_engine_release_id = 15;
 
-  // Oldest date of the bindings' sizing, as YYYY-MM-DD; empty when any binding isn't sized.
+  // Date the binding's sizing was established, as YYYY-MM-DD; empty when it isn't sized.
   string sizing_date = 16;
-
-  // Each binding's sizing, in declaration order; empty when every binding has the same status.
-  repeated CatalogSupportBinding bindings = 10;
-
-  // Profiles of the model that name the configuration, in declaration order.
-  repeated string profile_ids = 11;
 
   // Recommendation list entries that resolve to this row, best position first, ties by hardware class and use case.
   repeated CatalogRecommendationPosition recommended_in = 12;
 
-  // Most urgent sizing work step among its bindings; none when every binding needs no work.
+  // Sizing work step the binding needs next.
   SizingWorkStep next_step = 13;
 
   // Position in the catalog-wide sizing work order, from 1; 0 when the row needs no work.
   uint32 work_rank = 14;
-}
-
-// How well one artifact binding of a support row's configuration is sized on its hardware class.
-message CatalogSupportBinding {
-  // Configuration-local artifact binding identifier.
-  string binding_id = 1;
-
-  // Sizing status of the binding on the engine release its configuration runs.
-  SizingStatus sizing_status = 2;
-
-  // Where the binding's sizing evidence was established, relative to the release run.
-  SizingEstablishment sizing_establishment = 3;
-
-  // Release that evidence was established on; empty when not sized.
-  string established_on_engine_release_id = 5;
-
-  // Date the binding's sizing was established, as YYYY-MM-DD; empty when it isn't sized.
-  string sizing_date = 6;
-
-  // Sizing work step the binding needs next.
-  SizingWorkStep next_step = 4;
 }
 
 // Where a support row is recommended: one entry of one declared recommendation list.
@@ -631,11 +610,12 @@ message CatalogRecommendationEntry {
   // Memory minimums the entry declares on top of its configurations' own; absent when it declares none.
   dotcore.catalog.v1.HardwareRequirements hardware_requirements = 4;
 
-  // Support rows of the model the entry resolves to: each configuration of its profile on each supported class related to the list's class, in profile then support declaration order.
+  // Support rows of the entry's profile it resolves to: each class a configuration of the profile supports related to the list's class, in profile then support declaration order.
   repeated CatalogRecommendationTarget rows = 5;
 }
 
-// One support row a recommendation entry resolves to, with the memory minimums its ranking compares there.
+// One support row a recommendation entry resolves to, the entry's profile on one class, with the
+// memory minimums its ranking compares there.
 message CatalogRecommendationTarget {
   // Model-local configuration identifier.
   string configuration_id = 1;
@@ -669,13 +649,19 @@ message CatalogEngineRelease {
   repeated CatalogReleaseSetup setups = 6;
 }
 
-// One model configuration on one hardware class it supports, with its sizing on the release that lists it.
+// One model profile on one hardware class, with its default binding's sizing on the release that lists it.
 message CatalogReleaseSetup {
   // Catalog model identifier.
   string model_id = 1;
 
-  // Model-local configuration identifier.
+  // Model-local profile identifier.
+  string profile_id = 9;
+
+  // Model-local identifier of the profile's configuration that supports the hardware class.
   string configuration_id = 2;
+
+  // Configuration-local artifact binding identifier: the profile's default binding.
+  string binding_id = 10;
 
   // Hardware class the configuration supports.
   string hardware_class_id = 3;
@@ -683,16 +669,16 @@ message CatalogReleaseSetup {
   // Whether the configuration pins this release.
   bool pinned_here = 4;
 
-  // Sizing level of its weakest binding on the class, whatever release it was established on.
+  // Sizing level of the binding on the class, whatever release it was established on.
   SizingLevel sizing_level = 5;
 
-  // Where its weakest binding's sizing was established, relative to this release.
+  // Where the binding's sizing was established, relative to this release.
   SizingEstablishment sizing_establishment = 6;
 
   // Release that sizing was established on; empty when not sized.
   string established_on_engine_release_id = 7;
 
-  // Oldest date of the bindings' sizing, as YYYY-MM-DD; empty when any binding isn't sized.
+  // Date the binding's sizing was established, as YYYY-MM-DD; empty when it isn't sized.
   string sizing_date = 8;
 }
 

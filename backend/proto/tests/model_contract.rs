@@ -1836,7 +1836,9 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
         field_layout(service, "CatalogSupportRow"),
         [
             ("model_id", 1, "TYPE_STRING"),
+            ("profile_id", 17, "TYPE_STRING"),
             ("configuration_id", 2, "TYPE_STRING"),
+            ("binding_id", 18, "TYPE_STRING"),
             ("hardware_class_id", 3, "TYPE_STRING"),
             ("related_hardware_class_ids", 4, "TYPE_STRING"),
             ("engine_line_id", 5, "TYPE_STRING"),
@@ -1850,8 +1852,6 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ),
             ("established_on_engine_release_id", 15, "TYPE_STRING"),
             ("sizing_date", 16, "TYPE_STRING"),
-            ("bindings", 10, ".dotcore.model.v1.CatalogSupportBinding"),
-            ("profile_ids", 11, "TYPE_STRING"),
             (
                 "recommended_in",
                 12,
@@ -1892,7 +1892,9 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
         field_layout(service, "CatalogReleaseSetup"),
         [
             ("model_id", 1, "TYPE_STRING"),
+            ("profile_id", 9, "TYPE_STRING"),
             ("configuration_id", 2, "TYPE_STRING"),
+            ("binding_id", 10, "TYPE_STRING"),
             ("hardware_class_id", 3, "TYPE_STRING"),
             ("pinned_here", 4, "TYPE_BOOL"),
             ("sizing_level", 5, ".dotcore.model.v1.SizingLevel"),
