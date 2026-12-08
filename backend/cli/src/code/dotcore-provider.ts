@@ -1,7 +1,7 @@
-// Registers the site's inference API as Pi's `dotcore` provider, with one model per enabled
-// inference route, from the definition `dotc code pi` passes in the environment. Without that
-// definition it registers nothing. Routes do not expose their context and output sizes, so every
-// model gets the same fixed placeholder sizes.
+// Pi extension that registers the site's inference API as Pi's `dotcore` provider, with one
+// model per enabled inference route. Every model offers all thinking levels and allows long
+// answers; Dotcore adapts the level to each model. Routes do not expose their context size, so
+// the context window is a placeholder.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 export default function (pi: ExtensionAPI) {
@@ -17,11 +17,13 @@ export default function (pi: ExtensionAPI) {
     models: models.map((id: string) => ({
       id,
       name: id,
-      reasoning: false,
+      reasoning: true,
+      // Pi sends nothing for "off" unless it maps to a value; other levels go by name.
+      thinkingLevelMap: { off: "none", xhigh: "xhigh", max: "max" },
       input: ["text"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: 128000,
-      maxTokens: 8192,
+      maxTokens: 32000,
     })),
   });
 }

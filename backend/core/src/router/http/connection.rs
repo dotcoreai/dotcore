@@ -776,6 +776,9 @@ pub(super) fn selection_response(
         crate::router::selection::TargetSelectionError::RequestKindNotServed => {
             crate::router::openai::request_kind_not_served()
         }
+        crate::router::selection::TargetSelectionError::ImageInputNotServed => {
+            crate::router::openai::image_input_not_served()
+        }
     }
 }
 
@@ -800,6 +803,9 @@ fn selection_error_kind(error: &crate::router::selection::TargetSelectionError) 
         crate::router::selection::TargetSelectionError::InvalidRequest(_) => "invalid_request",
         crate::router::selection::TargetSelectionError::RequestKindNotServed => {
             "request_kind_not_served"
+        }
+        crate::router::selection::TargetSelectionError::ImageInputNotServed => {
+            "image_input_not_served"
         }
     }
 }

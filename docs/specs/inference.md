@@ -83,9 +83,10 @@ The router resolves the route, admits the request to an eligible member, and inv
 - Chat and decision requests travel as inference request kinds through one pipeline. Each public wire
   format decodes into one API-agnostic internal contract per kind, which travels through route
   admission, peer calls and engine invocation unchanged by wire shape.
-- A request is admitted only to route members whose engine configuration declares its kind. A kind no
-  member declares is an invalid request. A declared kind with no ready member is unavailable, unless
-  a member is sleeping ([waking a sleeping route](#waking-a-sleeping-route)).
+- A request is admitted only to route members whose engine configuration declares its kind, and
+  image input when it carries an image. A kind or image input no member declares is an invalid
+  request. A declared kind or image input with no ready member is unavailable, unless a member is
+  sleeping ([waking a sleeping route](#waking-a-sleeping-route)).
 - Decision requests are non-streaming and text-only. Upstream models serve chat only.
 - The model list shows each route's context per request: the smallest among its eligible targets,
   each counting the context it started with ([models](models.md#running-a-local-deployment)), else
@@ -320,6 +321,9 @@ flowchart LR
 - Durable Responses storage and continuation, hosted tools, structured outputs and Conversations.
 - Batch inference: queued and off-peak work, progress, durable results, and capacity shared with live
   serving.
+- Session affinity: the router passes a client's session identity, such as a coding agent's
+  session, to engines that use it to keep each conversation's cache, so concurrent sessions don't
+  evict each other.
 
 ## Open decisions
 

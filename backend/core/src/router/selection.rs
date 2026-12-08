@@ -259,8 +259,8 @@ impl InferenceRouter {
     }
 
     /// Validates the canonical request and resolves the enabled route it names, with the route
-    /// snapshot it was read from. A request whose kind no route member declares is invalid,
-    /// whether or not any member is ready.
+    /// snapshot it was read from. A request whose kind, or image input, no route member declares
+    /// is invalid, whether or not any member is ready.
     pub(crate) fn resolve_route(
         &self,
         request: &InferenceRequest,
@@ -281,6 +281,16 @@ impl InferenceRouter {
             .contains(&request.kind())
         {
             return Err(TargetSelectionError::RequestKindNotServed);
+        }
+        let kind = request.kind();
+        if request_requires_image(request)
+            && !route
+                .fallback_groups
+                .iter()
+                .flat_map(|group| &group.model_deployment_ids)
+                .any(|deployment_id| routes.member_declares(deployment_id, kind, true))
+        {
+            return Err(TargetSelectionError::ImageInputNotServed);
         }
         Ok((routes, Arc::new(route)))
     }
@@ -412,10 +422,11 @@ impl InferenceRouter {
             Err(
                 TargetSelectionError::NotFound
                 | TargetSelectionError::InvalidRequest(_)
-                | TargetSelectionError::RequestKindNotServed,
+                | TargetSelectionError::RequestKindNotServed
+                | TargetSelectionError::ImageInputNotServed,
             ) => {
                 unreachable!(
-                    "an admitted route is enabled, serves the kind and validated the request"
+                    "an admitted route is enabled, serves the kind and image input and validated the request"
                 )
             }
         }
@@ -523,6 +534,9 @@ pub(crate) enum TargetSelectionError {
 
     #[error("no member of the requested route serves the request kind")]
     RequestKindNotServed,
+
+    #[error("no member of the requested route accepts image input")]
+    ImageInputNotServed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -770,8 +784,8 @@ fn request_requires_image(request: &InferenceRequest) -> bool {
 mod tests {
     use dotcore_domain::timing::Timing;
     use dotcore_proto::dotcore::inference::v1::{
-        ChatContentPart, ChatImageContent, ChatImageMediaType, ChatMessage, ChatRequest,
-        DecisionRequest, FallbackGroup, chat_content_part,
+        ChatContentPart, ChatImageContent, ChatImageMediaType, ChatMessage, ChatMessageRole,
+        ChatRequest, DecisionRequest, FallbackGroup, chat_content_part,
     };
     use dotcore_site::{private_transport::PrivateNodeRole, worker_channels::WorkerChannels};
 
@@ -1072,6 +1086,56 @@ mod tests {
         assert!(matches!(
             admitted(&decision("chat-only")),
             Err(TargetSelectionError::RequestKindNotServed)
+        ));
+    }
+
+    #[test]
+    fn image_requests_are_invalid_only_on_routes_no_member_declares_image_input() {
+        let routing = KindRouting::new();
+        let admitted = |request: &InferenceRequest| {
+            routing
+                .router
+                .admit(request)
+                .map(|lease| lease.deployment_id().to_owned())
+        };
+
+        // No member declares image input: invalid whether or not the members are ready.
+        for ready in [false, true] {
+            routing.publisher.replace_node_targets(if ready {
+                vec![node_target_for_test("chat-model", &"b".repeat(64))]
+            } else {
+                Vec::new()
+            });
+            let result = admitted(&image_request("chat-only", 1));
+            assert!(
+                matches!(result, Err(TargetSelectionError::ImageInputNotServed)),
+                "ready {ready}: {:?}",
+                result.err()
+            );
+        }
+
+        // A member declares image input but isn't ready: unavailable, also in a later group.
+        routing
+            .publisher
+            .replace_node_targets(vec![node_target_for_test("chat-model", &"b".repeat(64))]);
+        for route in ["vision", "decision-then-vision"] {
+            assert!(
+                matches!(
+                    admitted(&image_request(route, 1)),
+                    Err(TargetSelectionError::Unavailable)
+                ),
+                "{route}"
+            );
+        }
+
+        // Text requests don't depend on image declarations.
+        assert_eq!(
+            admitted(&request("chat-only")).ok(),
+            Some("chat-model".to_owned())
+        );
+        assert!(matches!(
+            admitted(&request("vision")),
+            Err(TargetSelectionError::Unavailable)
         ));
     }
 
@@ -1621,7 +1685,17 @@ mod tests {
                 inference::v1::CreateRouteRequest, model::v1::model_deployment_snapshot::Source,
             };
 
-            let mut site = crate::test_support::routed_site(&["chat-model", "decision-model"]);
+            let mut site =
+                crate::test_support::routed_site(&["chat-model", "decision-model", "vision-model"]);
+            let vision = crate::test_support::basalt::option_values(
+                &crate::test_support::basalt::configuration(),
+                true,
+                "int8",
+                crate::test_support::basalt::Drafting::Off,
+            );
+            site.model_deployments[2].snapshot = Some(
+                crate::test_support::basalt::local_model_snapshot_with("vision-model", &vision),
+            );
             let Some(Source::Local(local)) = site.model_deployments[1]
                 .snapshot
                 .as_mut()
@@ -1652,6 +1726,11 @@ mod tests {
                 ("chat-only", vec![vec!["chat-model"]]),
                 ("decision-only", vec![vec!["decision-model"]]),
                 ("mixed", vec![vec!["chat-model"], vec!["decision-model"]]),
+                ("vision", vec![vec!["vision-model"]]),
+                (
+                    "decision-then-vision",
+                    vec![vec!["decision-model"], vec!["vision-model"]],
+                ),
             ] {
                 routes
                     .create(CreateRouteRequest {
@@ -1721,6 +1800,7 @@ mod tests {
         InferenceRequest::Chat(ChatRequest {
             model_id: model_id.to_owned(),
             messages: vec![ChatMessage {
+                role: ChatMessageRole::User as i32,
                 content_parts: (0..count)
                     .map(|_| ChatContentPart {
                         content: Some(chat_content_part::Content::ImageContent(ChatImageContent {
