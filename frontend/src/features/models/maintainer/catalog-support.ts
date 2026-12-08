@@ -152,11 +152,22 @@ export type SetupStatus = "not-sized" | "other-release" | "on-release";
 /** The setup statuses, least established first, as the server orders a release's setups. */
 export const setupStatuses: readonly SetupStatus[] = ["not-sized", "other-release", "on-release"];
 
-/** A catalog model and its rows. */
+/** A catalog model and its profiles that have rows, in the catalog's order. */
 export interface ModelSupport {
   displayName: string;
   intelligence?: number;
   modelId: string;
+  profiles: readonly ProfileSupport[];
+}
+
+/** A model profile and its rows, one per hardware class its configurations are declared on. */
+export interface ProfileSupport {
+  /** Unique among profiles: model and profile. */
+  id: string;
+  modelId: string;
+  modelName: string;
+  profileId: string;
+  profileName: string;
   rows: readonly SupportRow[];
 }
 
@@ -201,6 +212,8 @@ export interface FilterValue {
 
 /** A hardware class the class filter offers, with its place under its wider classes. */
 export interface HardwareClassValue extends FilterValue {
+  /** The class it is nested in; absent for a widest class. */
+  parentId?: string;
   path: ClassPath;
 }
 
@@ -220,13 +233,6 @@ interface RowNames {
   classOrder: Map<string, number>;
   versions: Map<string, string>;
 }
-
-/** The work steps in work order, with how a count of rows reads for each. */
-export const workSteps: readonly { label: string; step: Exclude<WorkStep, "none"> }[] = [
-  { label: "to size", step: "size" },
-  { label: "to re-check", step: "recheck" },
-  { label: "to fit", step: "fit" },
-];
 
 /** Why a row needs sizing work, by its next step, in work order: the Sizing view's groups. */
 export const workReasons: readonly { step: Exclude<WorkStep, "none">; title: string }[] = [
@@ -292,6 +298,7 @@ export function projectCatalogSupport({
     ),
     hardwareClasses: [...classPaths].map(([id, path]) => ({
       label: classOf(id).hardwareClassName,
+      parentId: parentHardwareClassIds[id],
       path,
       value: id,
     })),
@@ -299,26 +306,16 @@ export function projectCatalogSupport({
       displayName: model.displayName,
       intelligence: model.intelligence?.overall,
       modelId: model.modelId,
-      rows: rows.filter(({ modelId }) => modelId === model.modelId),
+      profiles: modelProfiles(
+        model,
+        rows.filter(({ modelId }) => modelId === model.modelId),
+      ),
     })),
     recommendationLists: support.recommendationLists.map((list, order) =>
       recommendationList(list, order, { classOf, models: modelsById, rowsById }),
     ),
     rows,
   };
-}
-
-/** How many rows wait on each work step, in work order, leaving out steps without any. */
-export function workCounts(
-  rows: readonly SupportRow[],
-): { count: number; label: string; step: WorkStep }[] {
-  return workSteps
-    .map(({ label, step }) => ({
-      count: rows.filter((row) => row.nextStep === step).length,
-      label,
-      step,
-    }))
-    .filter(({ count }) => count > 0);
 }
 
 function supportRow(
@@ -364,6 +361,27 @@ function supportRow(
     sizingDate: row.sizingDate || undefined,
     workRank: row.workRank || undefined,
   };
+}
+
+// A model's profiles that have rows, in the catalog's order, each with its rows in work order.
+// Rows naming a profile the catalog doesn't list come last.
+function modelProfiles(model: Model, rows: readonly SupportRow[]): ProfileSupport[] {
+  const declared = model.profiles.map(({ profileId }) => profileId);
+  const profileIds = [...new Set([...declared, ...rows.map(({ profileId }) => profileId)])];
+  return profileIds.flatMap((profileId) => {
+    const own = rows.filter((row) => row.profileId === profileId);
+    if (!own.length) return [];
+    return [
+      {
+        id: `${model.modelId}/${profileId}`,
+        modelId: model.modelId,
+        modelName: own[0].modelName,
+        profileId,
+        profileName: own[0].profileName,
+        rows: own,
+      },
+    ];
+  });
 }
 
 function recommendationList(

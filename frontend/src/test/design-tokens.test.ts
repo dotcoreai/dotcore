@@ -134,6 +134,8 @@ describe("design token @theme inline resolution", () => {
     "text-warning-foreground",
     "bg-info",
     "bg-danger",
+    "bg-changed",
+    "text-changed-foreground",
   ];
 
   it("compiles every new status-scale utility class to a real declaration, not a no-op", async () => {
@@ -220,6 +222,7 @@ const CONTRAST_PAIRS: [string, string][] = [
   ["--primary-foreground", "--primary"],
   ["--success-foreground", "--success"],
   ["--warning-foreground", "--warning"],
+  ["--changed-foreground", "--changed"],
   // Danger and info reuse --destructive/--primary as their foreground; verify that reuse still
   // clears the floor against the new background chip, not just against the page background.
   ["--destructive", "--danger"],

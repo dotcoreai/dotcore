@@ -667,8 +667,8 @@ function PinnedCell({
   );
 }
 
-// A chevron that only opens or closes a row or group, never the row's panel.
-function ExpandButton({
+/** A chevron that only opens or closes a row or group, never the row's panel. */
+export function ExpandButton({
   expanded,
   label,
   onToggle,

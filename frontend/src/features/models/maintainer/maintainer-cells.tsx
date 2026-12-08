@@ -1,6 +1,7 @@
-import { Fragment, type ReactNode } from "react";
+import { RefreshCwIcon, StarIcon } from "lucide-react";
+import type { ReactNode } from "react";
 
-import { Badge } from "@/components/ui/badge";
+import { Badge, badgeVariants } from "@/components/ui/badge";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { engineKindLabel } from "@/features/models/profiles/model-row";
@@ -11,7 +12,6 @@ import { cn } from "@/lib/utils";
 import {
   type ClassPath,
   type EngineReleaseSupport,
-  type ModelSupport,
   type RecommendationEntrySupport,
   type RecommendationListSupport,
   type ReleaseRole,
@@ -19,7 +19,6 @@ import {
   type SetupStatus,
   type SupportRow,
   type SupportSizing,
-  workCounts,
 } from "./catalog-support";
 
 /** A row's place in the work order, or a dash when it needs no work. */
@@ -28,27 +27,6 @@ export function RankCell({ row }: { row: SupportRow }) {
     <span className="font-mono text-xs text-muted-foreground tabular-nums">{row.workRank}</span>
   ) : (
     <Dash />
-  );
-}
-
-/** The sizing work a row needs next; the Sizing cell names the release a re-check is on. */
-export function NextStepCell({ row }: { row: SupportRow }) {
-  return row.nextStep === "none" ? (
-    <Dash />
-  ) : (
-    <span className="font-medium">{stepLabels[row.nextStep]}</span>
-  );
-}
-
-/** A row's configuration and the hardware class it is on. */
-export function ConfigurationCell({ row }: { row: SupportRow }) {
-  return (
-    <div className="min-w-36 whitespace-normal">
-      <span className="font-mono text-xs font-semibold">{row.configurationId}</span>
-      <span className="block text-xs text-muted-foreground">
-        on <ClassName path={row.hardwareClassPath} />
-      </span>
-    </div>
   );
 }
 
@@ -114,59 +92,11 @@ export function WorkReasonCell({ count, title }: { count: number; title: string 
 }
 
 /** The engine release a row runs, whether its configuration pins it, and its engine. */
-export function EngineReleaseCell({ row }: { row: SupportRow }) {
+function EngineReleaseCell({ row }: { row: SupportRow }) {
   return (
     <div>
       <span className="font-mono text-xs">{row.engineReleaseId}</span>
       <Meta items={[engineKindLabel(row.engineLineId), row.pinned && "pinned"]} />
-    </div>
-  );
-}
-
-/** A row's sizing level, with a re-check on the release it runs when it was sized on another one. */
-export function SizingCell({ row }: { row: SupportRow }) {
-  return (
-    <div className="flex flex-col items-start gap-1 whitespace-normal">
-      <LevelBadge sizing={row.sizing} />
-      {row.needsRecheck ? (
-        <span className="text-xs text-muted-foreground">
-          re-check on{" "}
-          <span className="inline-block font-mono whitespace-nowrap">{row.engineReleaseId}</span>
-        </span>
-      ) : null}
-    </div>
-  );
-}
-
-/** When the row's sizing was established, or a dash when it isn't sized. */
-export function SizingDateCell({ row }: { row: SupportRow }) {
-  return row.sizingDate ? (
-    <span className="whitespace-nowrap tabular-nums">{row.sizingDate}</span>
-  ) : (
-    <Dash />
-  );
-}
-
-/** Where a row is recommended: each use case and position, grouped by the list's hardware class. */
-export function RecommendedCell({ row }: { row: SupportRow }) {
-  if (!row.recommendedIn.length) return <Dash />;
-
-  const byClass = new Map<string, { path: ClassPath; places: string[] }>();
-  for (const { hardwareClassId, hardwareClassPath, position, useCase } of row.recommendedIn) {
-    const listed = byClass.get(hardwareClassId) ?? { path: hardwareClassPath, places: [] };
-    listed.places.push(`${useCase} #${position}`);
-    byClass.set(hardwareClassId, listed);
-  }
-  return (
-    <div className="flex min-w-32 flex-col gap-1 whitespace-normal">
-      {[...byClass].map(([hardwareClassId, { path, places }]) => (
-        <div key={hardwareClassId}>
-          <span className="block">{places.join(", ")}</span>
-          <span className="block text-xs text-muted-foreground">
-            on <ClassName path={path} />
-          </span>
-        </div>
-      ))}
     </div>
   );
 }
@@ -270,16 +200,6 @@ export function SetupStatusCell({ setup }: { setup: ReleaseSetup }) {
   );
 }
 
-/** A catalog model as the Models view's parent row: its name and the sizing work its rows wait on. */
-export function ModelCell({ model }: { model: ModelSupport }) {
-  return (
-    <div className="flex flex-col gap-1">
-      <span className="font-semibold">{model.displayName}</span>
-      <WorkCounts rows={model.rows} />
-    </div>
-  );
-}
-
 /** A declared recommendation list as the Recommendations view's parent row. */
 export function ListCell({ list }: { list: RecommendationListSupport }) {
   return (
@@ -377,6 +297,51 @@ export function EntrySizingCell({ entry }: { entry: RecommendationEntrySupport }
 }
 
 /**
+ * A sizing level as a compact square in its tone, for a grid: a letter for the level, or an icon
+ * when the engine changed since sizing, muted when the sizing comes from another place, and starred
+ * when recommended. It opens its tooltip on hover and focus.
+ */
+export function SizingSquare({
+  changed,
+  label,
+  level,
+  muted,
+  recommended,
+  tooltip,
+}: {
+  changed: boolean;
+  /** The square's accessible name. */
+  label: string;
+  level: SizingLevelKey;
+  muted: boolean;
+  recommended: boolean;
+  tooltip: ReactNode;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        aria-label={label}
+        className={cn(
+          badgeVariants({ variant: changed ? "neutral" : levelTones[level] }),
+          "relative size-control-xs overflow-visible rounded-sm p-0 text-[11px] font-bold outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+          changed && "bg-changed text-changed-foreground",
+          muted && "opacity-60",
+        )}
+      >
+        {changed ? <RefreshCwIcon aria-hidden="true" /> : levelLetters[level]}
+        {recommended ? (
+          <StarIcon
+            aria-hidden="true"
+            className="absolute -top-1 -right-1 size-2.5! fill-current text-success-foreground"
+          />
+        ) : null}
+      </TooltipTrigger>
+      <TooltipContent className="flex-col items-start gap-0.5 text-left">{tooltip}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+/**
  * A class filter value indented under its wider classes, named by what it adds to them. Screen
  * readers get its full name.
  */
@@ -431,24 +396,6 @@ function sizedCount(release: EngineReleaseSupport): string {
   return `${release.statusCounts["on-release"]} of ${release.setups.length} sized`;
 }
 
-// How many rows wait on each step, over every row whatever the filters show.
-function WorkCounts({ rows }: { rows: readonly SupportRow[] }) {
-  const counts = workCounts(rows);
-  return (
-    <Meta
-      items={
-        counts.length
-          ? counts.map(({ count, label, step }) => (
-              <Fragment key={step}>
-                <span className="font-semibold text-foreground">{count}</span> {label}
-              </Fragment>
-            ))
-          : ["Nothing to do"]
-      }
-    />
-  );
-}
-
 // Facts on one line, separated by dots; empty ones are left out.
 function Meta({ items }: { items: readonly ReactNode[] }) {
   const shown = items.filter((item) => item !== false && item !== "" && item != null);
@@ -480,16 +427,16 @@ const dayMs = 86_400_000;
 const tooltipTriggerClass =
   "rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50";
 
-const stepLabels = {
-  fit: "Fit",
-  recheck: "Re-check",
-  size: "Size",
-} as const;
-
 const levelTones: Record<SizingLevelKey, LifecycleTone> = {
   fitted: "info",
   "not-sized": "destructive",
   rough: "warning",
+};
+
+const levelLetters: Record<SizingLevelKey, string> = {
+  fitted: "F",
+  "not-sized": "–",
+  rough: "R",
 };
 
 const roleLabels: Record<ReleaseRole, string> = {

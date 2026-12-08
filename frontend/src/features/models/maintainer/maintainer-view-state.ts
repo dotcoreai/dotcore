@@ -14,12 +14,12 @@ import {
   type EngineReleaseSupport,
   type FilterValue,
   type ModelSupport,
+  type ProfileSupport,
   type RecommendationEntrySupport,
   type RecommendationListSupport,
   type ReleaseSetup,
   setupStatuses,
   type SupportRow,
-  type WorkStep,
 } from "./catalog-support";
 
 /** A column of the Sizing view. */
@@ -32,8 +32,11 @@ export type EnginesColumn = "model" | "hardwareClass" | "status";
 /** A filter field of the Engines view, which reads each release. */
 export type EnginesField = "engine" | "role" | "left";
 
-/** A column of the Models view: the model, opening on its rows. */
-export type ModelsColumn = RowColumn | "model" | "intelligence" | "engineRelease";
+/** The Models view's one data table column: the model, opening on its profiles. */
+export type ModelsColumn = "model";
+
+/** A filter field of the Models view, which reads each profile's rows. */
+export type ModelsField = Extract<MaintainerField, "engine" | "sizing">;
 
 /** A column of the Recommendations view: the list, opening on its entries. */
 export type RecommendationsColumn =
@@ -41,9 +44,6 @@ export type RecommendationsColumn =
 
 /** A filter field of the Recommendations view: the shared ones, but where an entry is recommended. */
 export type RecommendationsField = Exclude<MaintainerField, "recommended">;
-
-/** A column every maintainer view shows for each row. */
-export type RowColumn = "rank" | "next" | "sizing" | "sizingDate" | "recommended";
 
 /** A filter field every maintainer view shares. */
 export type MaintainerField = "hardwareClass" | "engine" | "sizing" | "recheck" | "recommended";
@@ -143,50 +143,33 @@ export const enginesDefinition: DataTableDefinition<
 
 /**
  * The Models view: each catalog model by intelligence, highest first and unscored ones before
- * them, opening on its rows in work order. Facets count rows, not models.
+ * them, opening on its profiles in the catalog's order. A profile matches a filter when one of its
+ * rows does, and facets count profiles. The URL carries `q`, `f`, `engine` and `sizing`.
  */
 export const modelsDefinition: DataTableDefinition<
   ModelSupport,
-  SupportRow,
+  ProfileSupport,
   ModelsColumn,
-  MaintainerField
+  ModelsField
 > = {
-  children: (model) => model.rows,
-  childSearchText: rowSearchText,
+  children: (model) => model.profiles,
+  childSearchText: (profile) => profile.rows.flatMap(rowSearchText),
   columns: [
     {
       id: "model",
       key: "model",
-      label: "Model",
+      label: "Model · profile",
       pinned: true,
       sort: { key: "name", kind: "name" },
     },
-    {
-      defaultVisible: true,
-      id: "intelligence",
-      key: "intelligence",
-      label: "Intelligence",
-      // A model without a score reads as the highest, so it is never buried at the end.
-      sort: {
-        kind: "value",
-        row: (model) => model.intelligence ?? Number.POSITIVE_INFINITY,
-        value: () => undefined,
-      },
-    },
-    rankColumn(),
-    engineReleaseColumn(),
-    sizingColumn(),
-    // Off until asked for: this view's columns already fill a laptop screen.
-    sizingDateColumn(),
-    nextColumn(),
-    recommendedColumn(),
   ],
-  compareChildren: byWorkOrder,
-  defaultSort: { column: "intelligence", direction: "desc" },
+  defaultSort: { column: "model", direction: "asc" },
   facetCounts: "children",
-  fields: fieldsWith(),
+  fields: profileFields(fieldsWith()),
   rowId: (model) => model.modelId,
   rowName: (model) => model.displayName,
+  // A model without a score reads as the highest, so it is never buried at the end.
+  rowOrder: (model) => -(model.intelligence ?? Number.MAX_VALUE),
   searchText: (model) => [model.displayName, model.modelId],
 };
 
@@ -296,6 +279,13 @@ export function supportFields(
   });
 }
 
+/** The Models view's filter fields, listing the catalog's engine lines. */
+export function modelsFields(
+  support: Pick<CatalogSupport, "engineLines" | "hardwareClasses">,
+): DataTableField<ProfileSupport, ModelsField>[] {
+  return profileFields(supportFields(support));
+}
+
 /** The Engines view's filter fields, listing the catalog's engine lines. */
 export function enginesFields(
   support: Pick<CatalogSupport, "engineLines">,
@@ -330,6 +320,23 @@ function entryFields(
             ],
           },
         ],
+  );
+}
+
+// The shared engine and sizing fields over a profile: the values of its rows.
+function profileFields(
+  fields: readonly DataTableField<SupportRow, MaintainerField>[],
+): DataTableField<ProfileSupport, ModelsField>[] {
+  return fields.flatMap((field) =>
+    field.id === "engine" || field.id === "sizing"
+      ? [
+          {
+            ...field,
+            id: field.id,
+            values: (profile: ProfileSupport) => [...new Set(profile.rows.flatMap(field.values))],
+          },
+        ]
+      : [],
   );
 }
 
@@ -436,31 +443,6 @@ function rankColumn(): DataTableColumn<SupportRow, "rank"> {
   };
 }
 
-function nextColumn(): DataTableColumn<SupportRow, "next"> {
-  return {
-    defaultVisible: true,
-    id: "next",
-    key: "next",
-    label: "Next step",
-    // By step, then in work order within a step.
-    sort: {
-      kind: "value",
-      value: (row) =>
-        row.nextStep === "none" ? undefined : stepOrder[row.nextStep] * 100_000 + row.order,
-    },
-  };
-}
-
-function engineReleaseColumn(): DataTableColumn<SupportRow, "engineRelease"> {
-  return {
-    defaultVisible: true,
-    id: "engineRelease",
-    key: "engine-release",
-    label: "Engine release",
-    sort: { kind: "text", value: (row) => row.engineReleaseId },
-  };
-}
-
 function sizingSortValue(row: SupportRow): number {
   return (
     sizingLevels.findIndex(({ value }) => value === row.sizing.level) * 2 +
@@ -476,16 +458,6 @@ function sizingColumn(): DataTableColumn<SupportRow, "sizing"> {
     label: "Sizing",
     // By level, weakest first; of one level, sized on another release first.
     sort: { kind: "value", value: sizingSortValue },
-  };
-}
-
-function sizingDateColumn(): DataTableColumn<SupportRow, "sizingDate"> {
-  return {
-    id: "sizingDate",
-    key: "sizing-date",
-    label: "Sizing date",
-    // Dates are written so that their text sorts as they do.
-    sort: { kind: "text", value: (row) => row.sizingDate },
   };
 }
 
@@ -517,16 +489,6 @@ function rowSearchText(row: SupportRow): string[] {
     row.profileName,
   ];
 }
-
-function byWorkOrder(left: SupportRow, right: SupportRow): number {
-  return left.order - right.order;
-}
-
-const stepOrder: Record<Exclude<WorkStep, "none">, number> = {
-  fit: 2,
-  recheck: 1,
-  size: 0,
-};
 
 // A function, since the module's definitions read it while the module loads.
 function yesNo(): FilterValue[] {

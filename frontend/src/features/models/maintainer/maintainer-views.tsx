@@ -4,7 +4,6 @@ import { useOutletContext } from "react-router-dom";
 
 import {
   DataTable,
-  type DataTableChildUi,
   type DataTableFieldUi,
   type DataTableNoun,
   type DataTableProps,
@@ -22,7 +21,6 @@ import { DataTableToolbar } from "@/components/data-table/data-table-toolbar";
 import type { DataTableViewCodec } from "@/components/data-table/data-table-view";
 import { useDataTableExpansion } from "@/components/data-table/use-data-table-expansion";
 import { useDataTableView } from "@/components/data-table/use-data-table-view";
-import { IntelligenceValue } from "@/features/models/profiles/profile-cells";
 import { sizingFieldUi } from "@/features/models/profiles/profile-fields";
 import { formatCount } from "@/lib/format";
 
@@ -30,7 +28,6 @@ import {
   type CatalogSupport,
   type EngineReleaseSupport,
   type HardwareClassValue,
-  type ModelSupport,
   type RecommendationEntrySupport,
   type RecommendationListSupport,
   type ReleaseSetup,
@@ -40,30 +37,23 @@ import {
 import {
   ClassCell,
   ClassMenuValue,
-  ConfigurationCell,
   ContextCell,
   EngineCell,
   EngineLineCell,
-  EngineReleaseCell,
   EngineReleaseRowCell,
   EntryEngineCell,
   EntryModelCell,
   EntryProfileCell,
   EntrySizingCell,
   ListCell,
-  ModelCell,
   NeedsCell,
-  NextStepCell,
   PositionCell,
   RankCell,
-  RecommendedCell,
   RecommendedPlacesCell,
   RowNameCell,
   SetupClassCell,
   SetupModelCell,
   SetupStatusCell,
-  SizingCell,
-  SizingDateCell,
   SizingLevelCell,
   WorkReasonCell,
 } from "./maintainer-cells";
@@ -74,15 +64,11 @@ import {
   enginesFields,
   enginesViewCodec,
   type MaintainerField,
-  type ModelsColumn,
-  modelsDefinition,
-  modelsViewCodec,
   recommendationFields,
   type RecommendationsColumn,
   recommendationsDefinition,
   type RecommendationsField,
   recommendationsViewCodec,
-  type RowColumn,
   type SizingWorkColumn,
   sizingWorkDefinition,
   sizingWorkViewCodec,
@@ -124,23 +110,6 @@ export function EnginesView() {
       rows={support.engineReleases}
       support={support}
       ui={ui}
-    />
-  );
-}
-
-/** The Models view: each catalog model, opening on its rows. */
-export function ModelsView() {
-  const support = useOutletContext<CatalogSupport>();
-
-  return (
-    <MaintainerTable
-      codec={modelsViewCodec}
-      definition={modelsDefinition}
-      label="Models"
-      noun={modelNoun}
-      rows={support.models}
-      support={support}
-      ui={modelsUi}
     />
   );
 }
@@ -253,8 +222,6 @@ function MaintainerTable<Row, Unit, C extends string, F extends string>({
   );
 }
 
-const rowNoun: DataTableNoun = { one: "configuration", other: "configurations" };
-
 const profileNoun: DataTableNoun = { one: "profile", other: "profiles" };
 
 const releaseNoun: DataTableNoun = { one: "engine release", other: "engine releases" };
@@ -265,27 +232,10 @@ const listNoun: DataTableNoun = { one: "list", other: "lists" };
 
 const entryNoun: DataTableNoun = { one: "entry", other: "entries" };
 
-const modelNoun: DataTableNoun = { one: "model", other: "models" };
-
 type Result<Row, Unit = SupportRow, F extends string = MaintainerField> = DataTableResult<
   DataTableRow<Row, Unit>,
   F
 >;
-
-const childUi: DataTableChildUi<Result<unknown>> = {
-  id: (row: SupportRow) => row.id,
-  name: (row: SupportRow) => `${row.modelName} ${row.configurationId} on ${row.hardwareClassName}`,
-  noun: rowNoun,
-};
-
-// The columns every view shows for a row, as a parent's child; the parent's own cells stay empty.
-const childColumns = {
-  next: { cell: empty, childCell: (row: SupportRow) => <NextStepCell row={row} /> },
-  rank: { cell: empty, childCell: (row: SupportRow) => <RankCell row={row} /> },
-  recommended: { cell: empty, childCell: (row: SupportRow) => <RecommendedCell row={row} /> },
-  sizing: { cell: empty, childCell: (row: SupportRow) => <SizingCell row={row} /> },
-  sizingDate: { cell: empty, childCell: (row: SupportRow) => <SizingDateCell row={row} /> },
-} satisfies Record<RowColumn, unknown>;
 
 function fieldUi(support: CatalogSupport): Record<MaintainerField, DataTableFieldUi> {
   return {
@@ -372,24 +322,6 @@ function enginesUi(
     },
   };
 }
-
-const modelsUi: ViewUi<ModelSupport, SupportRow, ModelsColumn, MaintainerField> = {
-  fields: supportFields,
-  fieldUi,
-  child: childUi,
-  columns: {
-    ...childColumns,
-    engineRelease: {
-      cell: empty,
-      childCell: (row: SupportRow) => <EngineReleaseCell row={row} />,
-    },
-    intelligence: { cell: ({ row }) => <IntelligenceValue score={row.intelligence} /> },
-    model: {
-      cell: ({ row }) => <ModelCell model={row} />,
-      childCell: (row: SupportRow) => <ConfigurationCell row={row} />,
-    },
-  },
-};
 
 const recommendationsUi: ViewUi<
   RecommendationListSupport,

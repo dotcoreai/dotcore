@@ -133,14 +133,17 @@ flowchart LR
   hover and focus; each engine line with its live releases, newest first, each with the
   configurations on a hardware class it lists, how many are sized on it and each one's status there
   (sized, re-check or not sized, with where and when it was sized), filtered by engine, role and
-  whether any is left to size; each model with its configurations on a
-  hardware class; and each declared recommendation list with its entries in order. Those other views
-  filter by hardware class (related classes included), engine, sizing level, needs re-check and
-  recommended. The models view can show when each configuration was sized. Every view filters
-  through the console's usual table controls. The hardware class filter shows each class under its
-  wider classes, by the parent the server answers for each; cells name the class alone. The page
-  draws the server's support answer and holds no ranking, roll-up, status or class rule. A
-  per-browser developer preference shows the page and its menu entry; it is off by default.
+  whether any is left to size; each model as a grid of its profiles against every hardware class,
+  in the class tree's order, each cell the profile's sizing level there or engine changed in its
+  place, marked where it is recommended, repeated muted on the narrower classes a wider one covers,
+  and blank where the profile doesn't run, with how many of the model's cells are sized; and each
+  declared recommendation list with its entries in order. The models grid filters by engine and
+  sizing level; the other views by hardware class (related classes included), engine, sizing level,
+  needs re-check and recommended. Every view filters through the console's usual table controls.
+  The hardware class filter shows each class under its wider classes, by the parent the server
+  answers for each; cells name the class alone. The page draws the server's support answer and
+  holds no ranking, roll-up, status or class rule. A per-browser developer preference shows the
+  page and its menu entry; it is off by default.
 
 #### Boundaries
 

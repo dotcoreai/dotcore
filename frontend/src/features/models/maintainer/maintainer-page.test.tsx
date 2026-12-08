@@ -16,8 +16,9 @@ import { renderWithClients } from "@/test/render-with-clients";
 import { setupUser } from "@/test/user";
 
 import { syntheticSupport } from "./catalog-support-test-support";
+import { ModelsView } from "./maintainer-grid";
 import { MaintainerPage } from "./maintainer-page";
-import { EnginesView, ModelsView, RecommendationsView, SizingWorkView } from "./maintainer-views";
+import { EnginesView, RecommendationsView, SizingWorkView } from "./maintainer-views";
 
 describe("Maintainer page", () => {
   it.each([
@@ -168,26 +169,10 @@ describe("Maintainer page", () => {
     ]);
   });
 
-  it("shows sizing dates on the models view once their column is turned on", async () => {
+  it("lists the classes under their wider class, counting the profiles each shows", async () => {
     const user = setupUser();
-    const { router } = renderMaintainer("/models/maintainer/models");
-    const table = await screen.findByRole("table", { name: "Models" });
-    expect(cells(table)[0]).not.toContain("Sizing date");
-
-    await user.click(screen.getByRole("button", { name: "View" }));
-    await user.click(await screen.findByRole("menuitemcheckbox", { name: "Sizing date" }));
-    await user.keyboard("{Escape}");
-    await user.click(screen.getByRole("button", { name: "Expand all" }));
-
-    expect(router.state.location.search).toContain("sizing-date");
-    expect(cells(table)[0]).toContain("Sizing date");
-    expect(within(table).getByText("2026-11-10")).toBeVisible();
-  });
-
-  it("lists the classes under their wider class, counting the configurations each shows", async () => {
-    const user = setupUser();
-    renderMaintainer("/models/maintainer/models");
-    await screen.findByRole("table", { name: "Models" });
+    renderMaintainer("/models/maintainer");
+    await screen.findByRole("table", { name: "Sizing" });
 
     await addFilter(user, "Hardware class");
     const values = within(await screen.findByRole("menu")).getAllByRole("menuitemcheckbox");
@@ -207,20 +192,20 @@ describe("Maintainer page", () => {
       ["GB10", "1.75rem"],
     ]);
     expect(
-      screen.getByRole("menuitemcheckbox", { name: /^Apple Silicon\s*1 configuration$/ }),
+      screen.getByRole("menuitemcheckbox", { name: /^Apple Silicon\s*1 profile$/ }),
     ).toBeVisible();
     expect(
-      screen.getByRole("menuitemcheckbox", { name: /^NVIDIA GB10\s*1 configuration$/ }),
+      screen.getByRole("menuitemcheckbox", { name: /^NVIDIA GB10\s*1 profile$/ }),
     ).toBeVisible();
     expect(
-      screen.getByRole("menuitemcheckbox", { name: /^NVIDIA RTX 5090\s*3 configurations$/ }),
+      screen.getByRole("menuitemcheckbox", { name: /^NVIDIA RTX 5090\s*2 profiles$/ }),
     ).toBeVisible();
   });
 
   it("filters by a class, matching rows declared on a wider class", async () => {
     const user = setupUser();
-    const { router } = renderMaintainer("/models/maintainer/models");
-    const table = await screen.findByRole("table", { name: "Models" });
+    const { router } = renderMaintainer("/models/maintainer");
+    const table = await screen.findByRole("table", { name: "Sizing" });
 
     await addFilter(user, "Hardware class");
     await user.click(
@@ -232,20 +217,7 @@ describe("Maintainer page", () => {
     expect(
       screen.getByRole("button", { name: "Hardware class filter: NVIDIA · dedicated memory" }),
     ).toBeInTheDocument();
-
-    for (const model of ["Beta 30B", "Alpha 7B"]) {
-      await user.click(
-        within(table).getByRole("button", { name: `Show configurations for ${model}` }),
-      );
-    }
-    expect(rowLabels(table)).toEqual([
-      "Beta 30B",
-      "Beta 30B · Beta 30B vllm on NVIDIA",
-      "Beta 30B · Beta 30B llama on NVIDIA · dedicated memory",
-      "Alpha 7B",
-      "Alpha 7B · Alpha 7B llama-pin on NVIDIA · dedicated memory",
-    ]);
-    expect(screen.getByText(/2 of 3 models · 3 of 4 configurations/)).toBeVisible();
+    expect(firstColumn(table)).toEqual(["Engine changed1", "2", "Rough only1", "3"]);
   });
 
   it("filters by a leaf class, keeping the rows a wider class covers", async () => {
@@ -257,6 +229,139 @@ describe("Maintainer page", () => {
       screen.getByRole("button", { name: "Hardware class filter: NVIDIA GB10" }),
     ).toBeInTheDocument();
     expect(firstColumn(table)).toEqual(["Engine changed1", "2"]);
+  });
+
+  it("shows each model's profiles against every class, in the class tree's order", async () => {
+    renderMaintainer("/models/maintainer/models");
+
+    const table = await screen.findByRole("table", { name: "Models" });
+
+    // The spare-width filler column is hidden from assistive technology, and left out here.
+    expect(gridCells(table, true)[0]).toEqual([
+      "Model · profile",
+      "Apple Silicon",
+      "NVIDIA",
+      "NVIDIA · dedicated memory",
+      "NVIDIA RTX 5090",
+      "NVIDIA · unified memory",
+      "NVIDIA GB10",
+    ]);
+    // Each model's band and summary, then each profile's cells by name; blank where it doesn't run.
+    expect(gridCells(table).slice(1)).toEqual([
+      ["Gamma 4B0 of 1 sized"],
+      ["default", "Apple Silicon: Not sized", "", "", "", "", ""],
+      ["Beta 30B2 of 2 sized"],
+      [
+        "Fast",
+        "",
+        "NVIDIA: Fitted, engine changed, recommended",
+        "NVIDIA · dedicated memory: Fitted, recommended",
+        "NVIDIA RTX 5090: Fitted, from NVIDIA · dedicated memory, recommended",
+        "NVIDIA · unified memory: Fitted, engine changed, from NVIDIA, recommended",
+        "NVIDIA GB10: Fitted, engine changed, from NVIDIA, recommended",
+      ],
+      ["Alpha 7B1 of 1 sized"],
+      [
+        "default",
+        "",
+        "",
+        "NVIDIA · dedicated memory: Rough",
+        "NVIDIA RTX 5090: Rough, from NVIDIA · dedicated memory",
+        "",
+        "",
+      ],
+    ]);
+    // Letters for levels; the engine changed cell shows an icon instead.
+    expect(
+      within(within(table).getByRole("row", { name: "Beta 30B · Fast" }))
+        .getAllByRole("button")
+        .map((cell) => cell.textContent),
+    ).toEqual(["", "F", "F", "", ""]);
+    expect(
+      within(within(table).getByRole("row", { name: "Alpha 7B · default" }))
+        .getAllByRole("button")
+        .map((cell) => cell.textContent),
+    ).toEqual(["R", "R"]);
+    expect(screen.getByText("3 of 3 models · 3 of 3 profiles")).toBeVisible();
+  });
+
+  it.each([
+    [
+      "an engine changed cell's level, releases and places",
+      "NVIDIA: Fitted, engine changed, recommended",
+      [
+        "NVIDIA · Fitted · engine changed",
+        "Sized on vllm-0, runs vLLM 0.1 · 2026-11-10",
+        "Recommended: Chat #1",
+      ],
+    ],
+    [
+      "the wider class an inherited cell comes from",
+      "NVIDIA RTX 5090: Fitted, from NVIDIA · dedicated memory, recommended",
+      [
+        "NVIDIA RTX 5090 · Fitted",
+        "From NVIDIA · dedicated memory",
+        "Sized on b2 · 2026-11-30",
+        "Recommended: Coding #2",
+      ],
+    ],
+    ["a cell that was never sized", "Apple Silicon: Not sized", ["Apple Silicon · Not sized"]],
+  ])("gives %s in a tooltip the keyboard reaches", async (_, name, lines) => {
+    const user = setupUser();
+    renderMaintainer("/models/maintainer/models");
+    const table = await screen.findByRole("table", { name: "Models" });
+    const cell = within(table).getByRole("button", { name });
+
+    // Tabs through the page until focus reaches it, bounded by the page's focus stops.
+    for (let stop = 0; stop < 40 && document.activeElement !== cell; stop += 1) {
+      await user.tab();
+    }
+
+    expect(cell).toHaveFocus();
+    const tooltip = (await screen.findByText(lines[0])).parentElement!;
+    // The popup's last child is its arrow, which holds no text.
+    expect(
+      [...tooltip.children].map((line) => line.textContent).filter((line) => line !== ""),
+    ).toEqual(lines);
+  });
+
+  it("filters profiles by sizing level, records it in the URL and keeps the matching models", async () => {
+    const user = setupUser();
+    const { router } = renderMaintainer("/models/maintainer/models");
+    const table = await screen.findByRole("table", { name: "Models" });
+
+    await addFilter(user, "Sizing");
+    await user.click(await screen.findByRole("menuitemcheckbox", { name: /^Rough/ }));
+    await user.keyboard("{Escape}");
+
+    expect(router.state.location.search).toBe("?f=sizing&sizing=rough");
+    expect(firstColumn(table)).toEqual(["Alpha 7B1 of 1 sized", "default"]);
+    expect(screen.getByText("1 of 3 models · 1 of 3 profiles")).toBeVisible();
+  });
+
+  it("searches profiles by engine release and reads the engine filter from the URL", async () => {
+    renderMaintainer("/models/maintainer/models?q=vllm-1&f=engine&engine=vllm");
+
+    const table = await screen.findByRole("table", { name: "Models" });
+
+    expect(screen.getByRole("button", { name: "Engine filter: vLLM" })).toBeInTheDocument();
+    expect(firstColumn(table)).toEqual(["Beta 30B2 of 2 sized", "Fast"]);
+  });
+
+  it("closes a model on its profiles from its chevron", async () => {
+    const user = setupUser();
+    renderMaintainer("/models/maintainer/models");
+    const table = await screen.findByRole("table", { name: "Models" });
+
+    await user.click(within(table).getByRole("button", { name: "Hide profiles for Beta 30B" }));
+
+    expect(rowLabels(table)).toEqual([
+      "Gamma 4B",
+      "Gamma 4B · default",
+      "Beta 30B",
+      "Alpha 7B",
+      "Alpha 7B · default",
+    ]);
   });
 
   it("shows the lists in declared order, open on their entries in order", async () => {
@@ -535,6 +640,26 @@ function cells(table: HTMLElement): string[][] {
   return within(table)
     .getAllByRole("row")
     .map((row) => [...row.querySelectorAll("th, td")].map((cell) => cell.textContent ?? ""));
+}
+
+// Each grid row, header first: its first cell's text, then each class cell by its square's name,
+// or empty, or by its text with `text`. The hidden filler column is left out.
+function gridCells(table: HTMLElement, text = false): string[][] {
+  return within(table)
+    .getAllByRole("row")
+    .map((row) => {
+      const [first, ...classCells] = [
+        ...row.querySelectorAll("th:not([aria-hidden]), td:not([aria-hidden])"),
+      ];
+      return [
+        first.textContent ?? "",
+        ...classCells.map((cell) =>
+          text
+            ? (cell.textContent ?? "")
+            : (cell.querySelector("button")?.getAttribute("aria-label") ?? ""),
+        ),
+      ];
+    });
 }
 
 function rowLabels(table: HTMLElement): (string | null)[] {

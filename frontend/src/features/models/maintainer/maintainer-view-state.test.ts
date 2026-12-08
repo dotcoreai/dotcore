@@ -8,9 +8,9 @@ import {
   enginesFields,
   enginesViewCodec,
   modelsDefinition,
+  modelsFields,
   modelsViewCodec,
   sizingWorkViewCodec,
-  supportFields,
 } from "./maintainer-view-state";
 
 const support = syntheticCatalogSupport();
@@ -25,7 +25,7 @@ function engines(search = "") {
 
 function models(search = "") {
   return buildDataTable(
-    { ...modelsDefinition, fields: supportFields(support) },
+    { ...modelsDefinition, fields: modelsFields(support) },
     support.models,
     modelsViewCodec.parse(search),
   );
@@ -38,10 +38,7 @@ describe("maintainer view codecs", () => {
     expect(modelsViewCodec.serialize(modelsViewCodec.defaultView)).toBe("");
     expect(sizingWorkViewCodec.defaultView.sort).toEqual({ column: "rank", direction: "asc" });
     expect(enginesViewCodec.defaultView.sort).toEqual({ column: "status", direction: "asc" });
-    expect(modelsViewCodec.defaultView.sort).toEqual({
-      column: "intelligence",
-      direction: "desc",
-    });
+    expect(modelsViewCodec.defaultView.sort).toEqual({ column: "model", direction: "asc" });
   });
 
   it("round-trips filters, search, sort and columns under their URL keys", () => {
@@ -76,10 +73,10 @@ describe("maintainer view codecs", () => {
   });
 
   it("falls back to the pinned column's sort while the sorted column is hidden", () => {
-    const view = modelsViewCodec.parse("?cols=model,rank");
+    const view = sizingWorkViewCodec.parse("?cols=model,sizing");
 
     expect(view.sort).toEqual({ column: "model", direction: "asc" });
-    expect(modelsViewCodec.serialize(view)).toBe("?cols=model%2Crank");
+    expect(sizingWorkViewCodec.serialize(view)).toBe("?cols=model%2Csizing");
   });
 });
 
@@ -171,23 +168,27 @@ describe("maintainer tables", () => {
     expect(models().rows.map(({ row }) => row.modelId)).toEqual(["gamma", "beta", "alpha"]);
   });
 
-  it("counts matching rows, not models, in each facet", () => {
+  it("opens each model on its profiles, each with its rows on every class it is declared on", () => {
+    expect(
+      models().rows.map(({ children }) =>
+        children.map(({ id, rows }) => [id, rows.map(({ hardwareClassId }) => hardwareClassId)]),
+      ),
+    ).toEqual([
+      [["gamma/default", ["apple"]]],
+      [["beta/fast", ["nvidia", "nvidia-dedicated"]]],
+      [["alpha/default", ["nvidia-dedicated"]]],
+    ]);
+  });
+
+  it("counts matching profiles, not models, in each facet", () => {
     const { facets } = models("?engine=llama-cpp");
 
-    // Classes are listed depth first, whatever order the catalog answers them in.
-    expect(facets.hardwareClass).toEqual([
-      { count: 1, label: "Apple Silicon", value: "apple" },
-      { count: 2, label: "NVIDIA", value: "nvidia" },
-      { count: 2, label: "NVIDIA · dedicated memory", value: "nvidia-dedicated" },
-      { count: 2, label: "NVIDIA RTX 5090", value: "nvidia-gb202" },
-      { count: 0, label: "NVIDIA · unified memory", value: "nvidia-unified" },
-      { count: 0, label: "NVIDIA GB10", value: "nvidia-gb10" },
-    ]);
-    // The engine field drops its own selection, so it counts every line's rows.
+    // The engine field drops its own selection, so it counts every line's profiles.
     expect(facets.engine).toEqual([
       { count: 3, label: "llama.cpp", value: "llama-cpp" },
       { count: 1, label: "vLLM", value: "vllm" },
     ]);
+    // A profile counts under each level one of its rows has.
     expect(facets.sizing.map(({ count, value }) => [value, count])).toEqual([
       ["not-sized", 1],
       ["rough", 1],
@@ -195,14 +196,14 @@ describe("maintainer tables", () => {
     ]);
   });
 
-  it("matches rows declared on a wider class when filtering by a narrower one", () => {
-    const table = models("?class=nvidia-dedicated");
+  it("keeps a profile when one of its rows matches, with all its rows", () => {
+    const table = models("?engine=vllm");
 
     expect(
-      table.rows.map(({ children, row }) => [row.modelId, children.map(({ id }) => id)]),
-    ).toEqual([
-      ["beta", ["beta/fast/nvidia", "beta/fast/nvidia-dedicated"]],
-      ["alpha", ["alpha/default/nvidia-dedicated"]],
-    ]);
+      table.rows.map(({ children, row }) => [
+        row.modelId,
+        children.map(({ rows }) => rows.map(({ id }) => id)),
+      ]),
+    ).toEqual([["beta", [["beta/fast/nvidia", "beta/fast/nvidia-dedicated"]]]]);
   });
 });
