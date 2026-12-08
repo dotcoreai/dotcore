@@ -553,10 +553,7 @@ message CatalogSupportRow {
   // Sizing status of the binding on the class, on the engine release the configuration runs.
   SizingStatus sizing_status = 8;
 
-  // Where the sizing status's evidence was established, relative to the release it runs.
-  SizingEstablishment sizing_establishment = 9;
-
-  // Release that evidence was established on; empty when not sized.
+  // Release the configuration ran when the binding's sizing was established; empty when not sized.
   string established_on_engine_release_id = 15;
 
   // Date the binding's sizing was established, as YYYY-MM-DD; empty when it isn't sized.
@@ -627,8 +624,8 @@ message CatalogRecommendationTarget {
   dotcore.catalog.v1.HardwareRequirements compared_requirements = 3;
 }
 
-// One live engine release and the setups it lists: every setup of its line when it is the candidate
-// or newer than the default, the setups not pinned elsewhere when it is the default, else those pinned to it.
+// One live engine release and the setups that run it: the setups not pinned elsewhere when it is
+// the default, those pinned to it otherwise, so a candidate lists none.
 message CatalogEngineRelease {
   // Stable engine release identifier.
   string engine_release_id = 1;
@@ -645,11 +642,11 @@ message CatalogEngineRelease {
   // UTC calendar date of the upstream commit the release pins, as YYYY-MM-DD.
   string released_on = 5;
 
-  // Setups the release lists: not sized on it first, then sized on another release, and sized on it; each group in sizing work order.
+  // Setups that run the release: not sized first, then rough, then fitted; each group in sizing work order.
   repeated CatalogReleaseSetup setups = 6;
 }
 
-// One model profile on one hardware class, with its default binding's sizing on the release that lists it.
+// One model profile on one hardware class that runs a release, with its default binding's sizing there.
 message CatalogReleaseSetup {
   // Catalog model identifier.
   string model_id = 1;
@@ -669,45 +666,26 @@ message CatalogReleaseSetup {
   // Whether the configuration pins this release.
   bool pinned_here = 4;
 
-  // Sizing level of the binding on the class, whatever release it was established on.
+  // Sizing level of the binding on the class, on this release.
   SizingLevel sizing_level = 5;
 
-  // Where the binding's sizing was established, relative to this release.
-  SizingEstablishment sizing_establishment = 6;
-
-  // Release that sizing was established on; empty when not sized.
+  // Release the configuration ran when the binding's sizing was established; empty when not sized.
   string established_on_engine_release_id = 7;
 
   // Date the binding's sizing was established, as YYYY-MM-DD; empty when it isn't sized.
   string sizing_date = 8;
 }
 
-// Where sizing evidence was established, relative to one engine release: the one its configuration
-// runs, or the one whose setups list it.
-enum SizingEstablishment {
-  // Not sized, so no evidence was established.
-  SIZING_ESTABLISHMENT_UNSPECIFIED = 0;
-
-  // On that release, or on one that holds memory the same way for the configuration.
-  SIZING_ESTABLISHMENT_ON_RELEASE = 1;
-
-  // On another release, named beside it, so the sizing needs a re-check on that release.
-  SIZING_ESTABLISHMENT_ON_OTHER_RELEASE = 2;
-}
-
-// The next sizing work step, in work order: size, re-check, fit.
+// The next sizing work step, in work order: size, then fit.
 enum SizingWorkStep {
   // No step was supplied.
   SIZING_WORK_STEP_UNSPECIFIED = 0;
 
-  // Fitted on the release it runs; no work.
+  // Fitted; no work.
   SIZING_WORK_STEP_NONE = 1;
 
   // Not sized: write a first sizing.
   SIZING_WORK_STEP_SIZE = 2;
-
-  // Established on another release: re-check it on the release it runs.
-  SIZING_WORK_STEP_RECHECK = 3;
 
   // Rough: fit it by measuring on its hardware class.
   SIZING_WORK_STEP_FIT = 4;

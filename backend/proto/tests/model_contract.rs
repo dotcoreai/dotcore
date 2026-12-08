@@ -1845,11 +1845,6 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("engine_release_id", 6, "TYPE_STRING"),
             ("pinned", 7, "TYPE_BOOL"),
             ("sizing_status", 8, ".dotcore.model.v1.SizingStatus"),
-            (
-                "sizing_establishment",
-                9,
-                ".dotcore.model.v1.SizingEstablishment"
-            ),
             ("established_on_engine_release_id", 15, "TYPE_STRING"),
             ("sizing_date", 16, "TYPE_STRING"),
             (
@@ -1898,11 +1893,6 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("hardware_class_id", 3, "TYPE_STRING"),
             ("pinned_here", 4, "TYPE_BOOL"),
             ("sizing_level", 5, ".dotcore.model.v1.SizingLevel"),
-            (
-                "sizing_establishment",
-                6,
-                ".dotcore.model.v1.SizingEstablishment"
-            ),
             ("established_on_engine_release_id", 7, "TYPE_STRING"),
             ("sizing_date", 8, "TYPE_STRING"),
         ]
@@ -1917,11 +1907,12 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
         ]
     );
     assert_eq!(
-        enum_values(service, "SizingEstablishment"),
+        enum_values(service, "SizingWorkStep"),
         [
-            ("SIZING_ESTABLISHMENT_UNSPECIFIED", 0),
-            ("SIZING_ESTABLISHMENT_ON_RELEASE", 1),
-            ("SIZING_ESTABLISHMENT_ON_OTHER_RELEASE", 2),
+            ("SIZING_WORK_STEP_UNSPECIFIED", 0),
+            ("SIZING_WORK_STEP_NONE", 1),
+            ("SIZING_WORK_STEP_SIZE", 2),
+            ("SIZING_WORK_STEP_FIT", 4),
         ]
     );
     assert_eq!(
