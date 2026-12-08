@@ -268,17 +268,18 @@ one model.
   default or with the mark's. Operators get the level there and not sized on any other release,
   where the constants still estimate. They are never told where sizing was established.
 - Maintainers get a stricter answer: sizing is confirmed on a release that shares sizing with the
-  mark's and carried over on any other. The catalog support read
-  gives it, with the release the sizing was established on and its date. A configuration on a class
-  shows the oldest date of its bindings.
+  mark's and carried over on any other. The catalog support read gives it, with the release the
+  sizing was established on and its date.
+- Maintainers see sizing per profile on a hardware class: the sizing of the profile's default
+  binding on its configuration there. Profiles are the only source of these rows, so a binding no
+  profile defaults to has none.
 - Equations and constants never leave the server.
 - The status is readable per configuration, hardware class and binding, without a site
-  ([models](models.md#advisory-reads)). A configuration on a class takes its weakest binding's
-  status: the lowest level.
+  ([models](models.md#advisory-reads)).
 - Sizing work follows one order, which the server computes: not sized, then sizing established on
   another release (re-checked on the release it runs, whatever its level), then rough. Fitted on the
   release it runs is no work. Within a step: the best recommendation position, then the model's
-  intelligence, a model with no score first, then identifiers.
+  intelligence, a model with no score first, then the model, profile and class identifiers.
 - A binding with no mark is not sized. Its configuration still deploys, and it is never recommended
   ([recommendations](recommendations.md)). Sizing is added later as evidence arrives.
 - Sizing produces estimates only. The capacity component turns them into demands and verdicts

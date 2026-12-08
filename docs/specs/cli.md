@@ -27,7 +27,8 @@ Code: `backend/cli/`.
 - Reclaim a machine's disk from images and shared storage nothing uses
   ([storage](storage.md#machine-cleanup)).
 - Show a machine's hardware and the models recommended for it, without a site.
-- List the master catalog's sizing work in the order to do it, for maintainers, without a site.
+- List the master catalog's sizing work, one row per profile on a hardware class, in the order to
+  do it, for maintainers, without a site.
 
 ## Architecture
 

@@ -1,8 +1,9 @@
 //! `dotc dev sizing`: the maintainer's sizing work list, read from the master catalog.
 //!
 //! The list works without a site or a running server. It prints the catalog's support rows in
-//! sizing work order: each configuration on each hardware class it supports, with the step that
-//! takes its sizing further, the release it runs and where it is recommended. Rows that need no
+//! sizing work order: each model profile on each hardware class it runs on, with the binding whose
+//! sizing it shows, the step that takes that sizing further, the release it runs and where it is
+//! recommended. Rows that need no
 //! work are left out unless asked for.
 
 use std::collections::BTreeMap;
@@ -41,8 +42,8 @@ pub struct SizingCommand {
 enum SizingSubcommand {
     /// List the catalog's sizing work in the order to do it
     ///
-    /// Each row is one configuration on one hardware class. Rows with nothing left to do are
-    /// hidden unless asked for.
+    /// Each row is one model profile on one hardware class, with the sizing of the profile's
+    /// default weights. Rows with nothing left to do are hidden unless asked for.
     List(ListArgs),
 }
 
@@ -132,7 +133,8 @@ fn render(catalog: &Catalog, work: &ListCatalogSupportResponse) -> Message {
                 rank_label(row),
                 step_label(row.next_step()).to_owned(),
                 model.clone(),
-                row.configuration_id.clone(),
+                row.profile_id.clone(),
+                row.binding_id.clone(),
                 row.hardware_class_id.clone(),
                 row.engine_release_id.clone(),
                 level_label(row).to_owned(),
@@ -147,7 +149,8 @@ fn render(catalog: &Catalog, work: &ListCatalogSupportResponse) -> Message {
             "RANK",
             "NEXT STEP",
             "MODEL",
-            "CONFIGURATION",
+            "PROFILE",
+            "BINDING",
             "HARDWARE CLASS",
             "ENGINE RELEASE",
             "SIZING",
@@ -245,9 +248,9 @@ mod tests {
     use dotcore_catalog::{
         OciArtifactPolicy,
         test_support::{
-            ACCEPT_ENGINE_DECLARATIONS, FITTED_BINDING_SIZING, create_empty_catalog_source,
-            temporary_catalog_root, write_hardware_classes, write_sizing_engine,
-            write_sizing_model_with,
+            ACCEPT_ENGINE_DECLARATIONS, FITTED_BINDING_SIZING, add_fast_sizing_profile,
+            create_empty_catalog_source, temporary_catalog_root, write_hardware_classes,
+            write_sizing_engine, write_sizing_model_with,
         },
     };
 
@@ -265,8 +268,9 @@ mod tests {
     }
 
     /// Writes one model with the fixture's configuration under `model_id`, its sizing marked by
-    /// `support_sizing` on the `nvidia` class.
-    fn write_model(root: &std::path::Path, model_id: &str, support_sizing: &str) {
+    /// `support_sizing` on the `nvidia` class; with `fast`, a second profile defaults to the other
+    /// binding.
+    fn write_model(root: &std::path::Path, model_id: &str, support_sizing: &str, fast: bool) {
         let sizing = if support_sizing.is_empty() {
             ""
         } else {
@@ -281,6 +285,9 @@ mod tests {
                 dotcore_catalog::test_support::SIZING_ENGINE_CACHE_DEFAULT
             ),
         );
+        if fast {
+            add_fast_sizing_profile(root);
+        }
         let model = fs::read_to_string(root.join("models/fixture.yaml")).expect("fixture model");
         fs::remove_file(root.join("models/fixture.yaml")).expect("fixture model removal");
         fs::write(
@@ -292,15 +299,16 @@ mod tests {
         .expect("renamed fixture model");
     }
 
-    /// Models named so that identity order is the reverse of the work order.
+    /// Models named so that identity order is the reverse of the work order; the rough one has two
+    /// profiles.
     fn fixture() -> (std::path::PathBuf, Catalog) {
         let root = temporary_catalog_root();
         create_empty_catalog_source(&root);
         write_sizing_engine(&root);
         write_hardware_classes(&root);
-        write_model(&root, "b-fitted", FITTED_BINDING_SIZING);
-        write_model(&root, "c-rough", ROUGH);
-        write_model(&root, "d-not-sized", "");
+        write_model(&root, "b-fitted", FITTED_BINDING_SIZING, false);
+        write_model(&root, "c-rough", ROUGH, true);
+        write_model(&root, "d-not-sized", "", false);
         let catalog = Catalog::load_with_policy(
             &root,
             OciArtifactPolicy::Development,
@@ -310,9 +318,9 @@ mod tests {
         (root, catalog)
     }
 
-    fn cells(table: Message) -> Vec<Vec<String>> {
-        match table {
-            Message::Table { rows, .. } => rows,
+    fn table(message: Message) -> (Vec<String>, Vec<Vec<String>>) {
+        match message {
+            Message::Table { header, rows } => (header, rows),
             other => panic!("expected a table, got {other:?}"),
         }
     }
@@ -322,35 +330,68 @@ mod tests {
         let (root, catalog) = fixture();
 
         let work = work_list(&catalog, &arguments());
-        let table = cells(render(&catalog, &work));
+        let (header, rows) = table(render(&catalog, &work));
 
-        let order = |rows: &[Vec<String>]| {
-            rows.iter()
-                .map(|row| {
-                    (
-                        row[0].clone(),
-                        row[1].clone(),
-                        row[2].clone(),
-                        row[6].clone(),
-                        row[8].clone(),
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
-        let expected = |rank: &str, step: &str, model: &str, level: &str, date: &str| {
-            (
-                rank.to_owned(),
-                step.to_owned(),
-                model.to_owned(),
-                level.to_owned(),
-                date.to_owned(),
-            )
-        };
         assert_eq!(
-            order(&table),
+            header,
             [
-                expected("1", "Size", "Model d-not-sized", "not sized", "-"),
-                expected("2", "Fit", "Model c-rough", "rough", "2026-11-01"),
+                "RANK",
+                "NEXT STEP",
+                "MODEL",
+                "PROFILE",
+                "BINDING",
+                "HARDWARE CLASS",
+                "ENGINE RELEASE",
+                "SIZING",
+                "SIZED ON",
+                "SIZING DATE",
+                "RECOMMENDED IN",
+            ]
+        );
+        let row = |cells: [&str; 11]| cells.map(str::to_owned).to_vec();
+        assert_eq!(
+            rows,
+            [
+                row([
+                    "1",
+                    "Size",
+                    "Model d-not-sized",
+                    "balanced",
+                    "sized",
+                    "nvidia",
+                    "fixture-engine",
+                    "not sized",
+                    "-",
+                    "-",
+                    "-",
+                ]),
+                // Two profiles of one model: one row each, by profile, with its default binding.
+                row([
+                    "2",
+                    "Fit",
+                    "Model c-rough",
+                    "balanced",
+                    "sized",
+                    "nvidia",
+                    "fixture-engine",
+                    "rough",
+                    "-",
+                    "2026-11-01",
+                    "-",
+                ]),
+                row([
+                    "3",
+                    "Fit",
+                    "Model c-rough",
+                    "fast",
+                    "second",
+                    "nvidia",
+                    "fixture-engine",
+                    "rough",
+                    "-",
+                    "2026-11-01",
+                    "-",
+                ]),
             ]
         );
         // Same rows, same order as the catalog's own work order.
@@ -410,7 +451,7 @@ mod tests {
                 engine_line: Some("fixture-engine".to_owned()),
                 ..arguments()
             }),
-            ["d-not-sized", "c-rough"]
+            ["d-not-sized", "c-rough", "c-rough"]
         );
         assert_eq!(
             ids(ListArgs {
@@ -424,7 +465,7 @@ mod tests {
                 hardware_class: Some("nvidia".to_owned()),
                 ..arguments()
             }),
-            ["d-not-sized", "c-rough"]
+            ["d-not-sized", "c-rough", "c-rough"]
         );
         fs::remove_dir_all(root).expect("catalog fixture cleanup");
     }

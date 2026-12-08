@@ -35,7 +35,7 @@ A bump adds the release as the line's candidate, samples it, then decides by rul
 
 5. Qualify the candidate on every platform the engine runs on (root `AGENTS.md` "Platform scope"), macOS included. Flag audits miss default-behaviour changes, which only the hardware tests and real deployments catch, so this step is required:
    * Run the hardware tests in the engine's `AGENTS.md` "Validate" on a host of each platform.
-   * Sample, per platform, at most 10 rows. Each row is one configuration launched once through the candidate with two completions: `dotc dev workload launch --engine-release-id <candidate>` (see `--help`). A sized row runs by context at profile defaults; a not-sized row runs full GPU. A row passes when it reaches Ready, answers both completions, shows draft acceptance above 0 where speculative, and launches with the argv the adapter produces. Pick:
+   * Sample, per platform, at most 10 rows. Each row is one profile on a hardware class, its configuration launched once through the candidate with two completions: `dotc dev workload launch --engine-release-id <candidate>` (see `--help`). A sized row runs by context at profile defaults; a not-sized row runs full GPU. A row passes when it reaches Ready, answers both completions, shows draft acceptance above 0 where speculative, and launches with the argv the adapter produces. Rows sharing a model, binding and class read the same sizing record, so they are one piece of work; sample one of them. Pick:
      * the top recommended entry of each hardware class;
      * one configuration per memory-relevant feature in the line: speculative drafts, vision, decision requests, host cache, each KV layout family;
      * every configuration the audit (step 2) flags;

@@ -1,27 +1,27 @@
-//! Answers how well the catalog supports each model configuration on each hardware class, and in
-//! which order its sizing work should be done.
+//! Answers how well the catalog supports each model profile on each hardware class, and in which
+//! order its sizing work should be done.
 //!
-//! Each support row is one configuration on one hardware class it supports, with its bindings'
-//! sizing rolled up to the weakest, the profiles and recommendation entries that reach it, and the
-//! next sizing step. Rows that need work are ranked catalog-wide by step (size, re-check, fit),
-//! then by best recommendation position, then by model intelligence, a model with no
-//! score first. The declared recommendation lists come with the rows each entry resolves to, and
-//! each live engine release with the setups it lists and their sizing on it, so a maintainer sees
-//! what is left to size before a release can become the default. The answer reads the catalog
-//! alone, so the same catalog always gives the same answer.
+//! Each support row is one profile on one hardware class its configurations support: the
+//! configuration it runs there, the sizing of its default binding, the recommendation entries that
+//! reach it, and the next sizing step. Profiles are the only source of rows. Rows that need work
+//! are ranked catalog-wide by step (size, re-check, fit), then by best recommendation position,
+//! then by model intelligence, a model with no score first. The declared recommendation lists come
+//! with the rows each entry resolves to, and each live engine release with the setups it lists and
+//! their sizing on it, so a maintainer sees what is left to size before a release can become the
+//! default. The answer reads the catalog alone, so the same catalog always gives the same answer.
 
 use std::{cmp::Ordering, collections::BTreeMap};
 
 use dotcore_proto::dotcore::{
     catalog::v1::{
         EngineLine, EngineRelease, HardwareClass, HardwareClassRecommendations,
-        HardwareRequirements, Model, ModelEngineConfiguration, ModelRecommendation,
+        HardwareRequirements, Model, ModelEngineConfiguration, ModelProfile, ModelRecommendation,
     },
     model::v1::{
         CatalogEngineRelease, CatalogRecommendationEntry, CatalogRecommendationList,
         CatalogRecommendationPosition, CatalogRecommendationTarget, CatalogReleaseSetup,
-        CatalogSupportBinding, CatalogSupportRow, EngineReleaseRole, ListCatalogSupportResponse,
-        SizingEstablishment, SizingWorkStep,
+        CatalogSupportRow, EngineReleaseRole, ListCatalogSupportResponse, SizingEstablishment,
+        SizingWorkStep,
     },
 };
 
@@ -39,15 +39,18 @@ pub(crate) fn catalog_support(catalog: &Catalog) -> ListCatalogSupportResponse {
 
     let mut rows = Vec::new();
     for model in catalog.models.values() {
-        for configuration in &model.configurations {
-            for support in &configuration.hardware_support {
-                rows.push(support_row(
-                    catalog,
-                    model,
-                    configuration,
-                    &support.hardware_class_id,
-                    &positions,
-                ));
+        for profile in &model.profiles {
+            for configuration in profile_configurations(model, profile) {
+                for support in &configuration.hardware_support {
+                    rows.push(support_row(
+                        catalog,
+                        model,
+                        profile,
+                        configuration,
+                        &support.hardware_class_id,
+                        &positions,
+                    ));
+                }
             }
         }
     }
@@ -106,87 +109,50 @@ impl WorkStep {
     }
 }
 
-/// One configuration on one class: each binding's status on the release the configuration runs,
-/// rolled up to the weakest, and where the row is offered and recommended.
+/// One profile on one class: its default binding's status on the release the configuration runs,
+/// and where the row is recommended.
 fn support_row(
     catalog: &Catalog,
     model: &Model,
+    profile: &ModelProfile,
     configuration: &ModelEngineConfiguration,
     hardware_class_id: &str,
     positions: &BTreeMap<RowKey, Vec<CatalogRecommendationPosition>>,
 ) -> RankedRow {
     let model_id = &model.model_id;
     let configuration_id = &configuration.configuration_id;
+    let binding_id = &profile.default_model_artifact_binding_id;
     let engine_release_id = catalog
         .configuration_engine_release_id(model_id, configuration_id)
         .unwrap_or_default();
-    let bindings = configuration
-        .artifact_bindings
-        .iter()
-        .map(|binding| {
-            let status = catalog.sizing_status(
-                model_id,
-                configuration_id,
-                hardware_class_id,
-                &binding.binding_id,
-                engine_release_id,
-            );
-            (binding.binding_id.as_str(), status)
-        })
-        .collect::<Vec<_>>();
+    let status = catalog.sizing_status(
+        model_id,
+        configuration_id,
+        hardware_class_id,
+        binding_id,
+        engine_release_id,
+    );
+    let step = WorkStep::of(&status);
 
-    let weakest = bindings
-        .iter()
-        .map(|(_, status)| status)
-        .min_by_key(|status| (level_rank(status), WorkStep::of(status)))
-        .cloned()
-        .unwrap_or(SizingStatus::NotSized);
-    let step = bindings
-        .iter()
-        .map(|(_, status)| WorkStep::of(status))
-        .min()
-        .unwrap_or(WorkStep::Size);
-    let differ = bindings.iter().any(|(_, status)| *status != weakest);
-    let date = |binding_id: &str| {
-        catalog.sizing_date(model_id, configuration_id, hardware_class_id, binding_id)
-    };
-    let oldest = oldest_date(bindings.iter().map(|(binding_id, _)| date(binding_id)));
-
-    let key = RowKey::new(model_id, configuration_id, hardware_class_id);
+    let key = RowKey::new(model_id, &profile.profile_id, hardware_class_id);
     RankedRow {
         row: CatalogSupportRow {
             model_id: model_id.clone(),
+            profile_id: profile.profile_id.clone(),
             configuration_id: configuration_id.clone(),
+            binding_id: binding_id.clone(),
             hardware_class_id: hardware_class_id.to_owned(),
             related_hardware_class_ids: related_classes(catalog, hardware_class_id),
             engine_line_id: configuration.engine_line_id.clone(),
             engine_release_id: engine_release_id.to_owned(),
             pinned: configuration.pinned_engine_release_id.is_some(),
-            sizing_status: Some(weakest.to_proto()),
-            sizing_establishment: establishment(&weakest) as i32,
-            established_on_engine_release_id: established_on(&weakest),
-            sizing_date: oldest,
-            bindings: if differ {
-                bindings
-                    .iter()
-                    .map(|(binding_id, status)| CatalogSupportBinding {
-                        binding_id: (*binding_id).to_owned(),
-                        sizing_status: Some(status.to_proto()),
-                        sizing_establishment: establishment(status) as i32,
-                        established_on_engine_release_id: established_on(status),
-                        sizing_date: date(binding_id).unwrap_or_default().to_owned(),
-                        next_step: WorkStep::of(status).to_proto() as i32,
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            },
-            profile_ids: model
-                .profiles
-                .iter()
-                .filter(|profile| profile.configuration_ids.contains(configuration_id))
-                .map(|profile| profile.profile_id.clone())
-                .collect(),
+            sizing_status: Some(status.to_proto()),
+            sizing_establishment: establishment(&status) as i32,
+            established_on_engine_release_id: established_on(&status),
+            sizing_date: catalog
+                .sizing_date(model_id, configuration_id, hardware_class_id, binding_id)
+                .unwrap_or_default()
+                .to_owned(),
             recommended_in: positions.get(&key).cloned().unwrap_or_default(),
             next_step: step.to_proto() as i32,
             work_rank: 0,
@@ -212,7 +178,7 @@ fn rank(rows: &mut [RankedRow]) {
                 }
             })
             .then_with(|| left.row.model_id.cmp(&right.row.model_id))
-            .then_with(|| left.row.configuration_id.cmp(&right.row.configuration_id))
+            .then_with(|| left.row.profile_id.cmp(&right.row.profile_id))
             .then_with(|| left.row.hardware_class_id.cmp(&right.row.hardware_class_id))
     });
     for (rank, row) in rows
@@ -244,29 +210,6 @@ fn intelligence_order(left: Option<f64>, right: Option<f64>) -> Ordering {
         (Some(_), None) => Ordering::Greater,
         (Some(left), Some(right)) => right.total_cmp(&left),
     }
-}
-
-/// Sizing levels from the weakest: not sized, rough, fitted.
-fn level_rank(status: &SizingStatus) -> u8 {
-    match status {
-        SizingStatus::NotSized => 0,
-        SizingStatus::Sized { level, .. } | SizingStatus::CarriedOver { level, .. } => {
-            match level {
-                SizingLevel::Rough => 1,
-                SizingLevel::Fitted => 2,
-            }
-        }
-    }
-}
-
-/// The oldest of the bindings' sizing dates, as the read names it: empty when any isn't sized.
-/// Dates are validated as YYYY-MM-DD, so their text sorts as the dates do.
-fn oldest_date<'a>(dates: impl Iterator<Item = Option<&'a str>>) -> String {
-    dates
-        .collect::<Option<Vec<_>>>()
-        .and_then(|dates| dates.into_iter().min())
-        .unwrap_or_default()
-        .to_owned()
 }
 
 /// The release the status's evidence was established on, as the read names it: empty for none.
@@ -343,7 +286,12 @@ fn engine_release(
         .filter(|row| lists_every_setup || row.engine_release_id == release_id)
         .map(|row| release_setup(catalog, row, release_id))
         .collect::<Vec<_>>();
-    setups.sort_by_key(|(_, status)| establishment_rank(status));
+    // A stable sort, so each group keeps the rows' work order.
+    setups.sort_by_key(|setup| match setup.sizing_establishment() {
+        SizingEstablishment::Unspecified => 0,
+        SizingEstablishment::OnOtherRelease => 1,
+        SizingEstablishment::OnRelease => 2,
+    });
 
     CatalogEngineRelease {
         engine_release_id: release_id.to_owned(),
@@ -351,68 +299,34 @@ fn engine_release(
         role: role as i32,
         engine_version: release.version.clone(),
         released_on: release.released_on.clone(),
-        setups: setups.into_iter().map(|(setup, _)| setup).collect(),
+        setups,
     }
 }
 
-/// A support row's setup as a release lists it: its bindings' sizing on that release, the weakest
-/// establishment and the weakest level taken apart, with that establishment's status.
+/// A support row's setup as a release lists it: its default binding's sizing on that release.
 fn release_setup(
     catalog: &Catalog,
     row: &CatalogSupportRow,
     release_id: &str,
-) -> (CatalogReleaseSetup, SizingStatus) {
-    let binding_ids = catalog
-        .model_configuration(&row.model_id, &row.configuration_id)
-        .map(|configuration| {
-            configuration
-                .artifact_bindings
-                .iter()
-                .map(|binding| binding.binding_id.as_str())
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let statuses = binding_ids
-        .iter()
-        .map(|binding_id| {
-            catalog.sizing_status(
-                &row.model_id,
-                &row.configuration_id,
-                &row.hardware_class_id,
-                binding_id,
-                release_id,
-            )
-        })
-        .collect::<Vec<_>>();
-    let weakest = |key: fn(&SizingStatus) -> u8| {
-        statuses
-            .iter()
-            .min_by_key(|status| key(status))
-            .cloned()
-            .unwrap_or(SizingStatus::NotSized)
-    };
-    let established = weakest(establishment_rank);
-    let level = weakest(level_rank);
-
-    let setup = CatalogReleaseSetup {
+) -> CatalogReleaseSetup {
+    let status = catalog.sizing_status(
+        &row.model_id,
+        &row.configuration_id,
+        &row.hardware_class_id,
+        &row.binding_id,
+        release_id,
+    );
+    CatalogReleaseSetup {
         model_id: row.model_id.clone(),
+        profile_id: row.profile_id.clone(),
         configuration_id: row.configuration_id.clone(),
+        binding_id: row.binding_id.clone(),
         hardware_class_id: row.hardware_class_id.clone(),
         pinned_here: row.pinned && row.engine_release_id == release_id,
-        sizing_level: level.to_proto().level,
-        sizing_establishment: establishment(&established) as i32,
-        established_on_engine_release_id: established_on(&established),
+        sizing_level: status.to_proto().level,
+        sizing_establishment: establishment(&status) as i32,
+        established_on_engine_release_id: established_on(&status),
         sizing_date: row.sizing_date.clone(),
-    };
-    (setup, established)
-}
-
-/// Establishments on a release from the least: not sized, on another release, on the release.
-fn establishment_rank(status: &SizingStatus) -> u8 {
-    match status {
-        SizingStatus::NotSized => 0,
-        SizingStatus::CarriedOver { .. } => 1,
-        SizingStatus::Sized { .. } => 2,
     }
 }
 
@@ -440,33 +354,22 @@ fn recommendation_lists(catalog: &Catalog) -> Vec<CatalogRecommendationList> {
         .collect()
 }
 
-/// One entry and the rows it resolves to: each configuration of its profile on each supported
-/// class related to the list's class, with the minimums the ranking compares there.
+/// One entry and the rows of its profile it resolves to: each class a configuration of the profile
+/// supports related to the list's class, with the minimums the ranking compares there.
 fn recommendation_entry(
     catalog: &Catalog,
     list_class_id: &str,
     entry: &ModelRecommendation,
 ) -> CatalogRecommendationEntry {
-    let model = catalog.models.get(&entry.model_id);
-    let configurations = model
+    let configurations = catalog
+        .models
+        .get(&entry.model_id)
         .and_then(|model| {
             model
                 .profiles
                 .iter()
                 .find(|profile| profile.profile_id == entry.profile_id)
-                .map(|profile| (model, profile))
-        })
-        .map(|(model, profile)| {
-            profile
-                .configuration_ids
-                .iter()
-                .filter_map(|configuration_id| {
-                    model
-                        .configurations
-                        .iter()
-                        .find(|configuration| &configuration.configuration_id == configuration_id)
-                })
-                .collect::<Vec<_>>()
+                .map(|profile| profile_configurations(model, profile))
         })
         .unwrap_or_default();
     let rows = configurations
@@ -507,7 +410,7 @@ fn recommendation_positions(
                 positions
                     .entry(RowKey::new(
                         &entry.model_id,
-                        &target.configuration_id,
+                        &entry.profile_id,
                         &target.hardware_class_id,
                     ))
                     .or_default()
@@ -530,22 +433,39 @@ fn recommendation_positions(
     positions
 }
 
-/// Identity of one support row: a model configuration on one hardware class.
+/// Identity of one support row: a model profile on one hardware class.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct RowKey {
     model_id: String,
-    configuration_id: String,
+    profile_id: String,
     hardware_class_id: String,
 }
 
 impl RowKey {
-    fn new(model_id: &str, configuration_id: &str, hardware_class_id: &str) -> Self {
+    fn new(model_id: &str, profile_id: &str, hardware_class_id: &str) -> Self {
         Self {
             model_id: model_id.to_owned(),
-            configuration_id: configuration_id.to_owned(),
+            profile_id: profile_id.to_owned(),
             hardware_class_id: hardware_class_id.to_owned(),
         }
     }
+}
+
+/// The configurations a profile names, in its declaration order.
+fn profile_configurations<'a>(
+    model: &'a Model,
+    profile: &ModelProfile,
+) -> Vec<&'a ModelEngineConfiguration> {
+    profile
+        .configuration_ids
+        .iter()
+        .filter_map(|configuration_id| {
+            model
+                .configurations
+                .iter()
+                .find(|configuration| &configuration.configuration_id == configuration_id)
+        })
+        .collect()
 }
 
 /// The catalog's classes related to one class, itself included, in identifier order.
@@ -617,88 +537,94 @@ mod tests {
     };
 
     #[test]
-    fn rows_follow_the_work_order_with_their_next_steps() {
+    fn rows_are_profiles_on_classes_in_the_work_order_with_their_next_steps() {
         let root = support_fixture();
         let catalog = load(&root);
 
         let support = catalog.list_catalog_support();
 
+        use SizingWorkStep::{Fit, None, Recheck, Size};
         assert_eq!(
             support.rows.iter().map(RowSummary::of).collect::<Vec<_>>(),
             [
-                // Size: a model with no intelligence score before a scored one.
-                summary("beta", "apple", SizingWorkStep::Size, 1),
-                summary("alpha", "nvidia", SizingWorkStep::Size, 2),
-                // Re-check: a mark naming a retired release, then a binding whose mark names one.
-                summary("gamma", "nvidia", SizingWorkStep::Recheck, 3),
-                summary("delta", "nvidia", SizingWorkStep::Recheck, 4),
+                // Size: a model with no intelligence score before a scored one. Two profiles on
+                // one binding with the same recommendations: same status, adjacent ranks.
+                summary("beta", "balanced", "local", "apple", Size, 1),
+                summary("beta", "long", "local", "apple", Size, 2),
+                summary("alpha", "balanced", "local", "nvidia", Size, 3),
+                // The profile defaulting to the configuration's not-sized binding.
+                summary("delta", "fast", "local", "nvidia", Size, 4),
+                // Re-check: a mark naming a retired release.
+                summary("gamma", "balanced", "local", "nvidia", Recheck, 5),
                 // Fit: recommendation position before intelligence, then no score first.
-                summary("epsilon", "nvidia", SizingWorkStep::Fit, 5),
-                summary("zeta", "nvidia", SizingWorkStep::Fit, 6),
-                summary("beta", "nvidia", SizingWorkStep::Fit, 7),
-                summary("eta", "apple", SizingWorkStep::Fit, 8),
-                // Fitted on the release it runs: no work.
-                summary("alpha", "apple", SizingWorkStep::None, 0),
-                summary("gamma", "apple", SizingWorkStep::None, 0),
+                summary("epsilon", "balanced", "local", "nvidia", Fit, 6),
+                summary("zeta", "balanced", "local", "nvidia", Fit, 7),
+                summary("beta", "balanced", "local", "nvidia", Fit, 8),
+                summary("beta", "long", "local", "nvidia", Fit, 9),
+                summary("eta", "balanced", "local", "apple", Fit, 10),
+                // Fitted on the release it runs: no work. A profile with two configurations has a
+                // row per class, each naming its configuration; the profile defaulting to the
+                // fitted binding of a configuration whose other binding isn't sized.
+                summary("alpha", "balanced", "metal", "apple", None, 0),
+                summary("delta", "balanced", "local", "nvidia", None, 0),
+                summary("gamma", "balanced", "local", "apple", None, 0),
             ]
         );
         fs::remove_dir_all(root).expect("catalog fixture cleanup");
     }
 
     #[test]
-    fn a_row_rolls_its_bindings_up_to_the_weakest_and_names_the_release_to_recheck() {
+    fn a_row_and_its_release_setups_carry_the_profile_default_binding_sizing() {
         let root = support_fixture();
         let catalog = load(&root);
 
         let support = catalog.list_catalog_support();
-        let row = |model_id: &str, hardware_class_id: &str| {
+        let row = |model_id: &str, profile_id: &str, hardware_class_id: &str| {
             support
                 .rows
                 .iter()
-                .find(|row| row.model_id == model_id && row.hardware_class_id == hardware_class_id)
+                .find(|row| {
+                    row.model_id == model_id
+                        && row.profile_id == profile_id
+                        && row.hardware_class_id == hardware_class_id
+                })
                 .expect("support row")
         };
 
-        // Bindings at different levels: the row takes the rough one, its next step the re-check.
-        let delta = row("delta", "nvidia");
+        // One configuration, a profile per binding: each row has its binding's sizing and date.
+        let fitted = row("delta", "balanced", "nvidia");
         assert_eq!(
-            sizing(delta),
             (
-                SizingLevel::Rough,
-                "fixture-engine".to_owned(),
-                SizingEstablishment::OnRelease
+                fitted.binding_id.as_str(),
+                sizing(fitted),
+                fitted.sizing_date.as_str()
+            ),
+            (
+                "sized",
+                (
+                    SizingLevel::Fitted,
+                    "fixture-engine".to_owned(),
+                    SizingEstablishment::OnRelease
+                ),
+                "2026-11-20"
             )
         );
+        let not_sized = row("delta", "fast", "nvidia");
         assert_eq!(
-            delta
-                .bindings
-                .iter()
-                .map(|binding| (
-                    binding.binding_id.as_str(),
-                    binding.sizing_establishment(),
-                    binding.next_step()
-                ))
-                .collect::<Vec<_>>(),
-            [
-                ("sized", SizingEstablishment::OnRelease, SizingWorkStep::Fit),
+            (
+                not_sized.binding_id.as_str(),
+                sizing(not_sized),
+                not_sized.sizing_date.as_str()
+            ),
+            (
+                "second",
                 (
-                    "second",
-                    SizingEstablishment::OnOtherRelease,
-                    SizingWorkStep::Recheck
+                    SizingLevel::NotSized,
+                    String::new(),
+                    SizingEstablishment::Unspecified
                 ),
-            ]
-        );
-
-        // The row shows its oldest binding date, each binding its own, and each release setup the
-        // row's; an unsized row has none.
-        assert_eq!(delta.sizing_date, "2026-11-05");
-        assert_eq!(
-            delta
-                .bindings
-                .iter()
-                .map(|binding| binding.sizing_date.as_str())
-                .collect::<Vec<_>>(),
-            ["2026-11-20", "2026-11-05"]
+                ""
+            )
         );
         assert_eq!(
             support
@@ -706,49 +632,61 @@ mod tests {
                 .iter()
                 .flat_map(|release| &release.setups)
                 .filter(|setup| setup.model_id == "delta")
-                .map(|setup| setup.sizing_date.as_str())
+                .map(|setup| (
+                    setup.profile_id.as_str(),
+                    setup.configuration_id.as_str(),
+                    setup.binding_id.as_str(),
+                    setup.sizing_level(),
+                    setup.sizing_establishment(),
+                    setup.sizing_date.as_str(),
+                ))
                 .collect::<Vec<_>>(),
-            ["2026-11-05"]
+            [
+                (
+                    "fast",
+                    "local",
+                    "second",
+                    SizingLevel::NotSized,
+                    SizingEstablishment::Unspecified,
+                    ""
+                ),
+                (
+                    "balanced",
+                    "local",
+                    "sized",
+                    SizingLevel::Fitted,
+                    SizingEstablishment::OnRelease,
+                    "2026-11-20"
+                ),
+            ]
         );
-        assert_eq!(row("alpha", "nvidia").sizing_date, "");
 
-        // A class mark naming a retired release: both bindings agree, so none are listed.
-        let gamma = row("gamma", "nvidia");
+        // A class mark naming a retired release.
         assert_eq!(
-            sizing(gamma),
+            sizing(row("gamma", "balanced", "nvidia")),
             (
                 SizingLevel::Fitted,
                 "retired-engine".to_owned(),
                 SizingEstablishment::OnOtherRelease
             )
         );
-        assert!(gamma.bindings.is_empty());
-        assert_eq!(
-            sizing(row("beta", "nvidia")),
-            (
-                SizingLevel::Rough,
-                "fixture-engine".to_owned(),
-                SizingEstablishment::OnRelease
-            )
-        );
 
+        let alpha = row("alpha", "balanced", "apple");
         assert_eq!(
             (
-                delta.engine_line_id.as_str(),
-                delta.engine_release_id.as_str(),
-                delta.pinned,
-                delta.profile_ids.as_slice(),
-                delta.related_hardware_class_ids.as_slice(),
+                alpha.configuration_id.as_str(),
+                alpha.binding_id.as_str(),
+                alpha.engine_line_id.as_str(),
+                alpha.engine_release_id.as_str(),
+                alpha.pinned,
             ),
-            (
-                "fixture-engine",
-                "fixture-engine",
-                false,
-                ["balanced".to_owned()].as_slice(),
-                ["nvidia".to_owned(), "nvidia-dedicated".to_owned()].as_slice(),
-            )
+            ("metal", "sized", "fixture-engine", "fixture-engine", false)
         );
-        assert_eq!(row("eta", "apple").related_hardware_class_ids, ["apple"]);
+        assert_eq!(
+            row("alpha", "balanced", "nvidia").related_hardware_class_ids,
+            ["nvidia", "nvidia-dedicated"]
+        );
+        assert_eq!(alpha.related_hardware_class_ids, ["apple"]);
         fs::remove_dir_all(root).expect("catalog fixture cleanup");
     }
 
@@ -781,6 +719,17 @@ mod tests {
                         }],
                     },
                     CatalogRecommendationEntry {
+                        model_id: "delta".to_owned(),
+                        profile_id: "balanced".to_owned(),
+                        context_tokens_per_request: None,
+                        hardware_requirements: None,
+                        rows: vec![CatalogRecommendationTarget {
+                            configuration_id: "local".to_owned(),
+                            hardware_class_id: "nvidia".to_owned(),
+                            compared_requirements: None,
+                        }],
+                    },
+                    CatalogRecommendationEntry {
                         model_id: "zeta".to_owned(),
                         profile_id: "balanced".to_owned(),
                         context_tokens_per_request: None,
@@ -797,23 +746,28 @@ mod tests {
                 ],
             }]
         );
-        let epsilon = support
-            .rows
-            .iter()
-            .find(|row| row.model_id == "epsilon")
-            .expect("epsilon row");
-        assert_eq!(
-            epsilon
+        // A target resolves to its profile's row, not to other profiles of the configuration.
+        let recommended_in = |model_id: &str, profile_id: &str| {
+            support
+                .rows
+                .iter()
+                .find(|row| row.model_id == model_id && row.profile_id == profile_id)
+                .expect("support row")
                 .recommended_in
                 .iter()
-                .map(|position| (
-                    position.hardware_class_id.as_str(),
-                    position.use_case(),
-                    position.position
-                ))
-                .collect::<Vec<_>>(),
-            [("nvidia-dedicated", UseCase::Coding, 1)]
-        );
+                .map(|position| {
+                    (
+                        position.hardware_class_id.clone(),
+                        position.use_case(),
+                        position.position,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let coding = |position| vec![("nvidia-dedicated".to_owned(), UseCase::Coding, position)];
+        assert_eq!(recommended_in("epsilon", "balanced"), coding(1));
+        assert_eq!(recommended_in("delta", "balanced"), coding(2));
+        assert_eq!(recommended_in("delta", "fast"), []);
         fs::remove_dir_all(root).expect("catalog fixture cleanup");
     }
 
@@ -891,14 +845,6 @@ sameSizing:
                     released_on: "2026-11-20".to_owned(),
                     setups: vec![
                         setup("unsized", false, SizingLevel::NotSized, Unspecified, ""),
-                        // The weakest establishment and the weakest level come from different bindings.
-                        setup(
-                            "mixed",
-                            false,
-                            SizingLevel::Rough,
-                            OnOtherRelease,
-                            "retired-engine"
-                        ),
                         setup(
                             "retired-mark",
                             false,
@@ -913,7 +859,16 @@ sameSizing:
                             OnOtherRelease,
                             "older-engine"
                         ),
-                        // Established on the default, which the line says holds memory the same way.
+                        // Established on the default, which the line says holds memory the same
+                        // way. The profile's default binding alone counts: the other binding's
+                        // mark names a retired release.
+                        setup(
+                            "mixed",
+                            false,
+                            SizingLevel::Rough,
+                            OnRelease,
+                            "fixture-engine"
+                        ),
                         setup(
                             "base",
                             false,
@@ -939,18 +894,18 @@ sameSizing:
                     setups: vec![
                         setup("unsized", false, SizingLevel::NotSized, Unspecified, ""),
                         setup(
-                            "mixed",
+                            "retired-mark",
                             false,
                             SizingLevel::Rough,
                             OnOtherRelease,
                             "retired-engine"
                         ),
                         setup(
-                            "retired-mark",
+                            "mixed",
                             false,
                             SizingLevel::Rough,
-                            OnOtherRelease,
-                            "retired-engine"
+                            OnRelease,
+                            "fixture-engine"
                         ),
                         setup(
                             "base",
@@ -980,10 +935,12 @@ sameSizing:
         fs::remove_dir_all(root).expect("catalog fixture cleanup");
     }
 
-    /// The parts of a row its work order decides.
+    /// A row's identity, the configuration it runs, and the parts its work order decides.
     #[derive(Debug, PartialEq)]
     struct RowSummary {
         model_id: String,
+        profile_id: String,
+        configuration_id: String,
         hardware_class_id: String,
         next_step: SizingWorkStep,
         work_rank: u32,
@@ -993,6 +950,8 @@ sameSizing:
         fn of(row: &CatalogSupportRow) -> Self {
             summary(
                 &row.model_id,
+                &row.profile_id,
+                &row.configuration_id,
                 &row.hardware_class_id,
                 row.next_step(),
                 row.work_rank,
@@ -1002,20 +961,24 @@ sameSizing:
 
     fn summary(
         model_id: &str,
+        profile_id: &str,
+        configuration_id: &str,
         hardware_class_id: &str,
         next_step: SizingWorkStep,
         work_rank: u32,
     ) -> RowSummary {
         RowSummary {
             model_id: model_id.to_owned(),
+            profile_id: profile_id.to_owned(),
+            configuration_id: configuration_id.to_owned(),
             hardware_class_id: hardware_class_id.to_owned(),
             next_step,
             work_rank,
         }
     }
 
-    /// A release with its setups as the console shows them; every fixture setup is `local` on
-    /// `nvidia`.
+    /// A release with its setups as the console shows them; every fixture setup is the `balanced`
+    /// profile's `sized` binding of `local` on `nvidia`.
     #[derive(Debug, PartialEq)]
     struct ReleaseSummary {
         engine_release_id: String,
@@ -1038,10 +1001,12 @@ sameSizing:
                     .inspect(|setup| {
                         assert_eq!(
                             (
+                                setup.profile_id.as_str(),
                                 setup.configuration_id.as_str(),
+                                setup.binding_id.as_str(),
                                 setup.hardware_class_id.as_str()
                             ),
-                            ("local", "nvidia")
+                            ("balanced", "local", "sized", "nvidia")
                         );
                     })
                     .map(|setup| {
@@ -1097,7 +1062,9 @@ sameSizing:
 
     /// A catalog whose rows cover every work step: one engine line with a retired release, the
     /// `nvidia` and `apple` classes plus `nvidia-dedicated` nested in `nvidia`, and one list on the
-    /// nested class reaching rows declared on `nvidia`.
+    /// nested class reaching rows declared on `nvidia`. `alpha` has a profile with a configuration
+    /// per class, `beta` two profiles on one binding, and `delta` a profile per binding of one
+    /// configuration, one binding fitted and the other not sized.
     fn support_fixture() -> std::path::PathBuf {
         let root = temporary_catalog_root();
         create_empty_catalog_source(&root);
@@ -1119,22 +1086,30 @@ sameSizing:
             )
         };
         let on_release = "fixture-engine";
-        write_model(
+        write_model_with(
             &root,
             "alpha",
             Some(50),
             &[
-                ("nvidia", String::new()),
-                ("apple", mark("FITTED", on_release)),
+                ("local", vec![("nvidia", String::new())]),
+                ("metal", vec![("apple", mark("FITTED", on_release))]),
             ],
+            &[("balanced", &["local", "metal"], "sized")],
         );
-        write_model(
+        write_model_with(
             &root,
             "beta",
             None,
+            &[(
+                "local",
+                vec![
+                    ("nvidia", mark("ROUGH", on_release)),
+                    ("apple", String::new()),
+                ],
+            )],
             &[
-                ("nvidia", mark("ROUGH", on_release)),
-                ("apple", String::new()),
+                ("balanced", &["local"], "sized"),
+                ("long", &["local"], "sized"),
             ],
         );
         write_model(
@@ -1146,14 +1121,21 @@ sameSizing:
                 ("apple", mark("FITTED", on_release)),
             ],
         );
-        write_model(
+        write_model_with(
             &root,
             "delta",
             Some(30),
             &[(
-                "nvidia",
-                "        evidence: { level: ROUGH, engineReleaseId: \"fixture-engine\", date: 2026-11-20 }\n        bindingSizing:\n          - bindingId: \"sized\"\n          - bindingId: \"second\"\n            evidence: { level: FITTED, engineReleaseId: \"retired-engine\", date: 2026-11-05 }\n".to_owned(),
+                "local",
+                vec![(
+                    "nvidia",
+                    "        bindingSizing:\n          - bindingId: \"sized\"\n            evidence: { level: FITTED, engineReleaseId: \"fixture-engine\", date: 2026-11-20 }\n".to_owned(),
+                )],
             )],
+            &[
+                ("balanced", &["local"], "sized"),
+                ("fast", &["local"], "second"),
+            ],
         );
         write_model(
             &root,
@@ -1191,6 +1173,8 @@ useCases:
         contextTokensPerRequest: "16384"
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "16000000000"
+      - modelId: "delta"
+        profileId: "balanced"
       - modelId: "zeta"
         profileId: "balanced"
         hardwareRequirements:
@@ -1277,20 +1261,93 @@ sameSizing:
     const BOTH_BINDINGS: &str = "        bindingSizing:\n          - bindingId: \"sized\"\n          - bindingId: \"second\"\n";
 
     /// Writes model `model_id` with one llama.cpp configuration `local`, bindings `sized` and
-    /// `second`, and a `balanced` profile; each support entry is a class and its sizing lines
-    /// (eight-space indent, empty when not sized).
+    /// `second`, and a `balanced` profile defaulting to `sized`; each support entry is a class and
+    /// its sizing lines (eight-space indent, empty when not sized).
     fn write_model(
         root: &std::path::Path,
         model_id: &str,
         intelligence: Option<u32>,
         support: &[(&str, String)],
     ) {
+        write_model_with(
+            root,
+            model_id,
+            intelligence,
+            &[("local", support.to_vec())],
+            &[("balanced", &["local"], "sized")],
+        );
+    }
+
+    /// Writes model `model_id` with llama.cpp configurations, each with its support entries and
+    /// bindings `sized` and `second`, and profiles, each naming its configurations and default
+    /// binding.
+    fn write_model_with(
+        root: &std::path::Path,
+        model_id: &str,
+        intelligence: Option<u32>,
+        configurations: &[(&str, Vec<(&str, String)>)],
+        profiles: &[(&str, &[&str], &str)],
+    ) {
         let intelligence = intelligence
             .map(|score| format!("intelligence: {{ overall: {score} }}\n"))
             .unwrap_or_default();
-        let support = support
+        let configurations = configurations
             .iter()
-            .map(|(class, sizing)| format!("      - hardwareClassId: \"{class}\"\n{sizing}"))
+            .map(|(configuration_id, support)| {
+                let support = support
+                    .iter()
+                    .map(|(class, sizing)| {
+                        format!("      - hardwareClassId: \"{class}\"\n{sizing}")
+                    })
+                    .collect::<String>();
+                format!(
+                    r#"  - configurationId: "{configuration_id}"
+    engineLineId: "fixture-engine"
+    artifactBindings:
+      - bindingId: "sized"
+        modelArtifactId: "sized-weights"
+      - bindingId: "second"
+        modelArtifactId: "second-weights"
+    sizing:
+      estimates:
+        acceleratorMemory:
+          unit: bytes
+          equation: "${{total-context}}"
+    hardwareSupport:
+{support}    engineConfiguration:
+      engineKind: "ENGINE_KIND_LLAMA_CPP"
+      llamaCpp:
+        fixedSettings:
+          gpuLayers: 1
+          flashAttention: true
+    executionCapabilities:
+      supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
+    requestKinds: ['INFERENCE_REQUEST_KIND_CHAT']
+    inputCapabilities:
+      supportedModalities: ["MODEL_INPUT_MODALITY_TEXT"]
+"#
+                )
+            })
+            .collect::<String>();
+        let profiles = profiles
+            .iter()
+            .map(|(profile_id, configuration_ids, binding_id)| {
+                let configuration_ids = configuration_ids
+                    .iter()
+                    .map(|id| format!("\"{id}\""))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!(
+                    r#"  - profileId: "{profile_id}"
+    configurationIds: [{configuration_ids}]
+    defaultModelArtifactBindingId: "{binding_id}"
+    engineParameterDefaults:
+      values:
+        - parameterId: "prompt-cache-memory-mib"
+          unsignedInteger: "0"
+"#
+                )
+            })
             .collect::<String>();
         fs::write(
             root.join(format!("models/{model_id}.yaml")),
@@ -1317,39 +1374,8 @@ maximumContextTokens: 262144
         path: "second.gguf"
         provenanceDigest: "3333333333333333333333333333333333333333333333333333333333333333"
 configurations:
-  - configurationId: "local"
-    engineLineId: "fixture-engine"
-    artifactBindings:
-      - bindingId: "sized"
-        modelArtifactId: "sized-weights"
-      - bindingId: "second"
-        modelArtifactId: "second-weights"
-    sizing:
-      estimates:
-        acceleratorMemory:
-          unit: bytes
-          equation: "${{total-context}}"
-    hardwareSupport:
-{support}    engineConfiguration:
-      engineKind: "ENGINE_KIND_LLAMA_CPP"
-      llamaCpp:
-        fixedSettings:
-          gpuLayers: 1
-          flashAttention: true
-    executionCapabilities:
-      supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
-    requestKinds: ['INFERENCE_REQUEST_KIND_CHAT']
-    inputCapabilities:
-      supportedModalities: ["MODEL_INPUT_MODALITY_TEXT"]
-profiles:
-  - profileId: "balanced"
-    configurationIds: ["local"]
-    defaultModelArtifactBindingId: "sized"
-    engineParameterDefaults:
-      values:
-        - parameterId: "prompt-cache-memory-mib"
-          unsignedInteger: "0"
-"#
+{configurations}profiles:
+{profiles}"#
             ),
         )
         .expect("support fixture model");
