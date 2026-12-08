@@ -177,9 +177,7 @@ export function EngineReleaseRowCell({ release }: { release: EngineReleaseSuppor
           </span>
         ) : null}
         <span>{release.statusCounts["on-release"]} sized</span>
-        <span>
-          {release.statusCounts["other-release"] + release.statusCounts["no-release"]} to re-check
-        </span>
+        <span>{release.statusCounts["other-release"]} to re-check</span>
         <span>{release.statusCounts["not-sized"]} not sized</span>
       </TooltipContent>
     </Tooltip>
@@ -401,9 +399,7 @@ function sizingLevelStatus(level: SizingLevelKey): StatusProjection {
 
 // Where and when a setup's sizing was established.
 function establishment({ establishedOnVersion, sizingDate }: ReleaseSetup): string {
-  const release = establishedOnVersion
-    ? `Sized on ${establishedOnVersion}`
-    : "Sized, version not recorded";
+  const release = establishedOnVersion ? `Sized on ${establishedOnVersion}` : "Sized";
   return sizingDate ? `${release} · ${sizingDate}` : release;
 }
 
@@ -477,14 +473,12 @@ const roleLabels: Record<ReleaseRole, string> = {
 };
 
 const statusLabels: Record<SetupStatus, string> = {
-  "no-release": "Re-check",
   "not-sized": "Not sized",
   "on-release": "Sized",
   "other-release": "Re-check",
 };
 
 const statusTones: Record<SetupStatus, LifecycleTone> = {
-  "no-release": "warning",
   "not-sized": "destructive",
   "on-release": "success",
   "other-release": "warning",

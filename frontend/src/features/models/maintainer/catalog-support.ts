@@ -148,15 +148,10 @@ export interface ReleaseSetup {
 }
 
 /** Where a setup's sizing stands on a release, least established first. */
-export type SetupStatus = "not-sized" | "other-release" | "no-release" | "on-release";
+export type SetupStatus = "not-sized" | "other-release" | "on-release";
 
 /** The setup statuses, least established first, as the server orders a release's setups. */
-export const setupStatuses: readonly SetupStatus[] = [
-  "not-sized",
-  "other-release",
-  "no-release",
-  "on-release",
-];
+export const setupStatuses: readonly SetupStatus[] = ["not-sized", "other-release", "on-release"];
 
 /** A catalog model and its rows. */
 export interface ModelSupport {
@@ -559,7 +554,6 @@ const workStepKeys: Partial<Record<SizingWorkStep, WorkStep>> = {
 };
 
 const setupStatusKeys: Partial<Record<SizingEstablishment, SetupStatus>> = {
-  [SizingEstablishment.NO_RELEASE_RECORDED]: "no-release",
   [SizingEstablishment.ON_OTHER_RELEASE]: "other-release",
   [SizingEstablishment.ON_RELEASE]: "on-release",
   [SizingEstablishment.UNSPECIFIED]: "not-sized",
