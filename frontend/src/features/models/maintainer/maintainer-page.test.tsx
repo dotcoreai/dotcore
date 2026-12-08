@@ -4,6 +4,7 @@ import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 
 import type { ModelClient } from "@/api/model-client";
+import { ModelProfileSchema } from "@/gen/dotcore/catalog/v1/model_pb";
 import {
   ListEngineLinesResponseSchema,
   ListEngineReleasesResponseSchema,
@@ -43,34 +44,91 @@ describe("Maintainer page", () => {
     },
   );
 
-  it("opens on the sizing work in work order, leaving out rows without work", async () => {
+  it("opens on the sizing work grouped by reason in work order, leaving out rows without work", async () => {
     renderMaintainer("/models/maintainer");
 
     const table = await screen.findByRole("table", { name: "Sizing" });
 
     expect(screen.getByRole("link", { name: "Sizing" })).toHaveAttribute("aria-current", "page");
+    // Each band holds its title and count only.
     expect(cells(table)).toEqual([
-      ["Rank", "Next step", "Model", "Engine release", "Sizing", "Sizing date", "Recommended"],
-      ["1", "Size", "Gamma 4Bllama on Apple Silicon", "llama-2llama.cpp", "Not sized", "—", "—"],
-      [
-        "2",
-        "Re-check",
-        "Beta 30Bvllm on NVIDIA",
-        "vllm-1vLLM",
-        "Fittedre-check on vllm-1",
-        "2026-11-10",
-        "Chat #1on NVIDIA",
-      ],
-      [
-        "3",
-        "Fit",
-        "Alpha 7Bllama-pin on NVIDIA › Dedicated memory",
-        "llama-1llama.cpppinned",
-        "Rough",
-        "2026-11-12",
-        "—",
-      ],
+      ["Rank", "Model · profile", "Hardware class", "Engine", "Sizing", "Recommended"],
+      ["Never sized1"],
+      ["1", "Gamma 4B · default", "Apple Silicon", "llama.cpp", "Not sized", "—"],
+      ["Engine changed1"],
+      ["2", "Beta 30B · Fast", "NVIDIA", "vLLM", "Fitted", "Chat #1"],
+      ["Rough only1"],
+      ["3", "Alpha 7B · default", "NVIDIA · dedicated memory", "llama.cpp", "Rough", "—"],
     ]);
+    expect(screen.getByText("3 of 3 profiles")).toBeVisible();
+  });
+
+  it("lists each profile on a class as its own row, even when profiles share a configuration", async () => {
+    renderMaintainer("/models/maintainer", {
+      edit: ({ models, support }) => {
+        const gamma = models.find(({ modelId }) => modelId === "gamma")!;
+        gamma.profiles = [
+          create(ModelProfileSchema, { displayName: "Default", profileId: "default" }),
+          create(ModelProfileSchema, { displayName: "Long context", profileId: "long" }),
+        ];
+        const [first, ...rest] = support.rows;
+        support.rows = [first, { ...first, profileId: "long", workRank: 2 }, ...rest];
+      },
+    });
+
+    const table = await screen.findByRole("table", { name: "Sizing" });
+
+    expect(cells(table).slice(1, 4)).toEqual([
+      ["Never sized2"],
+      ["1", "Gamma 4B · Default", "Apple Silicon", "llama.cpp", "Not sized", "—"],
+      ["2", "Gamma 4B · Long context", "Apple Silicon", "llama.cpp", "Not sized", "—"],
+    ]);
+    expect(rowLabels(table).slice(0, 3)).toEqual([
+      "Never sized",
+      "Gamma 4B · Default",
+      "Gamma 4B · Long context",
+    ]);
+  });
+
+  it.each([
+    ["the engine version", "Beta 30B · Fast", "vLLM", "vLLM 0.1"],
+    [
+      "the engine version of a pinned release",
+      "Alpha 7B · default",
+      "llama.cpp",
+      "llama.cpp b1 · pinned",
+    ],
+    ["where and when a row was sized", "Alpha 7B · default", "Rough", "Sized on b1 · 2026-11-12"],
+    [
+      "a retired release it was sized on by its name",
+      "Beta 30B · Fast",
+      "Fitted",
+      "Sized on vllm-0 · 2026-11-10",
+    ],
+  ])("gives %s in a tooltip the keyboard reaches", async (_, rowName, trigger, text) => {
+    const user = setupUser();
+    renderMaintainer("/models/maintainer");
+    const table = await screen.findByRole("table", { name: "Sizing" });
+    const button = within(within(table).getByRole("row", { name: rowName })).getByRole("button", {
+      name: trigger,
+    });
+
+    // Tabs through the page until focus reaches it, bounded by the page's focus stops.
+    for (let stop = 0; stop < 40 && document.activeElement !== button; stop += 1) {
+      await user.tab();
+    }
+
+    expect(button).toHaveFocus();
+    expect(await screen.findByText(text)).toBeVisible();
+  });
+
+  it("has no tooltip on a row that was never sized", async () => {
+    renderMaintainer("/models/maintainer");
+    const table = await screen.findByRole("table", { name: "Sizing" });
+    const row = within(table).getByRole("row", { name: "Gamma 4B · default" });
+
+    expect(within(row).queryByRole("button", { name: "Not sized" })).toBeNull();
+    expect(within(row).getByText("Not sized")).toBeVisible();
   });
 
   it("sorts by a column and records the sort in the URL", async () => {
@@ -82,7 +140,14 @@ describe("Maintainer page", () => {
     await user.click(await screen.findByRole("menuitem", { name: "High → low" }));
 
     expect(router.state.location.search).toBe("?sort=-sizing");
-    expect(firstColumn(table)).toEqual(["2", "3", "1"]);
+    expect(firstColumn(table)).toEqual([
+      "Engine changed1",
+      "2",
+      "Rough only1",
+      "3",
+      "Never sized1",
+      "1",
+    ]);
   });
 
   it("hides a column and records the visible columns in the URL", async () => {
@@ -93,16 +158,13 @@ describe("Maintainer page", () => {
     await user.click(within(table).getByRole("button", { name: "Recommended column options" }));
     await user.click(await screen.findByRole("menuitem", { name: "Hide column" }));
 
-    expect(router.state.location.search).toBe(
-      "?cols=rank%2Cnext%2Cmodel%2Cengine-release%2Csizing%2Csizing-date",
-    );
+    expect(router.state.location.search).toBe("?cols=rank%2Cmodel%2Cclass%2Cengine%2Csizing");
     expect(cells(table)[0]).toEqual([
       "Rank",
-      "Next step",
-      "Model",
-      "Engine release",
+      "Model · profile",
+      "Hardware class",
+      "Engine",
       "Sizing",
-      "Sizing date",
     ]);
   });
 
@@ -194,7 +256,7 @@ describe("Maintainer page", () => {
     expect(
       screen.getByRole("button", { name: "Hardware class filter: NVIDIA GB10" }),
     ).toBeInTheDocument();
-    expect(firstColumn(table)).toEqual(["2"]);
+    expect(firstColumn(table)).toEqual(["Engine changed1", "2"]);
   });
 
   it("shows the lists in declared order, open on their entries in order", async () => {
@@ -407,12 +469,24 @@ describe("Maintainer page", () => {
   });
 });
 
-function renderMaintainer(path: string, { enabled = true }: { enabled?: boolean } = {}) {
+function renderMaintainer(
+  path: string,
+  {
+    edit,
+    enabled = true,
+  }: {
+    /** Changes the synthetic catalog and support answer before the page reads them. */
+    edit?: (synthetic: ReturnType<typeof syntheticSupport>) => void;
+    enabled?: boolean;
+  } = {},
+) {
   writeDeveloperSettings(window.localStorage, {
     ...DEFAULT_DEVELOPER_SETTINGS,
     maintainerViewEnabled: enabled,
   });
-  const { engines, hardwareClasses, models, parentHardwareClassIds, support } = syntheticSupport();
+  const synthetic = syntheticSupport();
+  edit?.(synthetic);
+  const { engines, hardwareClasses, models, parentHardwareClassIds, support } = synthetic;
   const client = {
     catalog: {
       listEngineLines: vi.fn(() =>

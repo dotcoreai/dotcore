@@ -66,6 +66,15 @@ describe("maintainer view codecs", () => {
     );
   });
 
+  it("reads the Sizing view's columns by their URL values, dropping values it doesn't have", () => {
+    const view = sizingWorkViewCodec.parse("?cols=rank,next,model,class,engine,sizing-date,sizing");
+
+    expect(view.columns).toEqual(["rank", "model", "hardwareClass", "engine", "sizing"]);
+    expect(sizingWorkViewCodec.serialize(view)).toBe(
+      "?cols=rank%2Cmodel%2Cclass%2Cengine%2Csizing",
+    );
+  });
+
   it("falls back to the pinned column's sort while the sorted column is hidden", () => {
     const view = modelsViewCodec.parse("?cols=model,rank");
 

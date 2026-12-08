@@ -23,7 +23,8 @@ import {
 } from "./catalog-support";
 
 /** A column of the Sizing view. */
-export type SizingWorkColumn = RowColumn | "model" | "engineRelease";
+export type SizingWorkColumn =
+  "rank" | "model" | "hardwareClass" | "engine" | "sizing" | "recommended";
 
 /** A column of the Engines view: the release, opening on the setups it lists. */
 export type EnginesColumn = "model" | "hardwareClass" | "status";
@@ -48,8 +49,8 @@ export type RowColumn = "rank" | "next" | "sizing" | "sizingDate" | "recommended
 export type MaintainerField = "hardwareClass" | "engine" | "sizing" | "recheck" | "recommended";
 
 /**
- * The Sizing view: the rows that need work, flat, in the server's work order. The URL carries
- * `q`, `f`, `class`, `engine`, `sizing`, `recheck`, `rec`, `sort` and `cols`.
+ * The Sizing view: the rows that need work, in the server's work order. The URL carries `q`, `f`,
+ * `class`, `engine`, `sizing`, `recheck`, `rec`, `sort` and `cols`.
  */
 export const sizingWorkDefinition: DataTableDefinition<
   SupportRow,
@@ -59,23 +60,34 @@ export const sizingWorkDefinition: DataTableDefinition<
 > = {
   columns: [
     rankColumn(),
-    nextColumn(),
     {
       id: "model",
       key: "model",
-      label: "Model",
+      label: "Model · profile",
       pinned: true,
       sort: { key: "name", kind: "name" },
     },
-    engineReleaseColumn(),
+    {
+      defaultVisible: true,
+      id: "hardwareClass",
+      key: "class",
+      label: "Hardware class",
+      sort: { kind: "value", value: (row) => row.hardwareClassOrder },
+    },
+    {
+      defaultVisible: true,
+      id: "engine",
+      key: "engine",
+      label: "Engine",
+      sort: { kind: "text", value: (row) => row.engineLineName },
+    },
     sizingColumn(),
-    { ...sizingDateColumn(), defaultVisible: true },
     recommendedColumn(),
   ],
   defaultSort: { column: "rank", direction: "asc" },
   fields: fieldsWith(),
   rowId: (row) => row.id,
-  rowName: (row) => row.modelName,
+  rowName: (row) => `${row.modelName} · ${row.profileName}`,
   searchText: rowSearchText,
 };
 
@@ -502,6 +514,7 @@ function rowSearchText(row: SupportRow): string[] {
     row.engineReleaseId,
     row.hardwareClassName,
     row.profileId,
+    row.profileName,
   ];
 }
 

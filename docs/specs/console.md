@@ -128,18 +128,19 @@ flowchart LR
 - Show how well the catalog sizes each model profile, as the server answers it: a badge on rough
   and not-sized profiles, a per-model roll-up and a Sizing filter with a sized-only preset.
 - Show the catalog's support to the people who maintain it on a maintainer page under Models: the
-  sizing work in work order; each engine line with its live releases, newest first, each with the
+  sizing work, each profile on a hardware class in work order, grouped by why it needs work (never
+  sized, engine changed, rough only), with its engine's version and where and when it was sized on
+  hover and focus; each engine line with its live releases, newest first, each with the
   configurations on a hardware class it lists, how many are sized on it and each one's status there
   (sized, re-check or not sized, with where and when it was sized), filtered by engine, role and
   whether any is left to size; each model with its configurations on a
   hardware class; and each declared recommendation list with its entries in order. Those other views
   filter by hardware class (related classes included), engine, sizing level, needs re-check and
-  recommended. The sizing work view shows when each configuration was sized, and the models view
-  can. Every view filters through the console's usual table controls. A hardware class shows
-  under its wider classes, in the filter and wherever it is named, by the parent the server answers
-  for each. The page draws the server's support answer and holds no ranking, roll-up, status or
-  class rule. A per-browser developer preference shows the page and its menu entry; it is off by
-  default.
+  recommended. The models view can show when each configuration was sized. Every view filters
+  through the console's usual table controls. The hardware class filter shows each class under its
+  wider classes, by the parent the server answers for each; cells name the class alone. The page
+  draws the server's support answer and holds no ranking, roll-up, status or class rule. A
+  per-browser developer preference shows the page and its menu entry; it is off by default.
 
 #### Boundaries
 

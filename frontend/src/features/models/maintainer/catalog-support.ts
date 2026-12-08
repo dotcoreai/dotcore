@@ -41,9 +41,16 @@ export interface SupportRow {
   bindingId: string;
   configurationId: string;
   engineLineId: string;
+  engineLineName: string;
   engineReleaseId: string;
+  /** Version of the release it runs. */
+  engineVersion: string;
+  /** Version, or name once retired, of the release the sizing was established on; absent when not sized. */
+  establishedOnVersion?: string;
   hardwareClassId: string;
   hardwareClassName: string;
+  /** Position of the hardware class in the class hierarchy. */
+  hardwareClassOrder: number;
   hardwareClassPath: ClassPath;
   /** Unique among rows: model, profile and hardware class. */
   id: string;
@@ -57,6 +64,7 @@ export interface SupportRow {
   order: number;
   pinned: boolean;
   profileId: string;
+  profileName: string;
   recommendedIn: readonly RecommendationPlace[];
   /** Hardware classes equal to, wider or narrower than the row's, which the class filter matches. */
   relatedHardwareClassIds: readonly string[];
@@ -205,11 +213,26 @@ export type ClassPath = readonly string[];
 // A class's names, as every row, setup, list and place carries them.
 type ClassLookup = (id: string) => { hardwareClassName: string; hardwareClassPath: ClassPath };
 
+// What a row needs to name its class and releases: the class's names and place in the hierarchy,
+// and each release's version.
+interface RowNames {
+  classOf: ClassLookup;
+  classOrder: Map<string, number>;
+  versions: Map<string, string>;
+}
+
 /** The work steps in work order, with how a count of rows reads for each. */
 export const workSteps: readonly { label: string; step: Exclude<WorkStep, "none"> }[] = [
   { label: "to size", step: "size" },
   { label: "to re-check", step: "recheck" },
   { label: "to fit", step: "fit" },
+];
+
+/** Why a row needs sizing work, by its next step, in work order: the Sizing view's groups. */
+export const workReasons: readonly { step: Exclude<WorkStep, "none">; title: string }[] = [
+  { step: "size", title: "Never sized" },
+  { step: "recheck", title: "Engine changed" },
+  { step: "fit", title: "Rough only" },
 ];
 
 /**
@@ -238,20 +261,20 @@ export function projectCatalogSupport({
     const hardwareClassName = classNames.get(id) || id;
     return { hardwareClassName, hardwareClassPath: classPaths.get(id) ?? [hardwareClassName] };
   };
-  const rows = support.rows.map((row, order) =>
-    supportRow(row, order, modelsById.get(row.modelId), classOf),
-  );
-
-  const rowsById = new Map(rows.map((row) => [row.id, row]));
+  const classOrder = new Map([...classPaths.keys()].map((id, order) => [id, order]));
   const versions = new Map(
     engines.releases.map(({ engineReleaseId, version }) => [engineReleaseId, version]),
   );
+  const rows = support.rows.map((row, order) =>
+    supportRow(row, order, modelsById.get(row.modelId), { classOf, classOrder, versions }),
+  );
+
+  const rowsById = new Map(rows.map((row) => [row.id, row]));
   const defaultDates = new Map(
     support.engineReleases
       .filter(({ role }) => role === EngineReleaseRole.DEFAULT)
       .map(({ engineLineId, releasedOn }) => [engineLineId, releasedOn]),
   );
-  const classOrder = new Map([...classPaths.keys()].map((id, order) => [id, order]));
 
   return {
     engineLines: engines.lines.map(({ engineLineId }) => ({
@@ -302,17 +325,24 @@ function supportRow(
   row: CatalogSupportRow,
   order: number,
   model: Model | undefined,
-  classOf: ClassLookup,
+  { classOf, classOrder, versions }: RowNames,
 ): SupportRow {
   const sizing = supportSizing(row.sizingStatus, row.sizingEstablishment);
+  const profile = model?.profiles.find(({ profileId }) => profileId === row.profileId);
 
   return {
     bindingId: row.bindingId,
     configurationId: row.configurationId,
     engineLineId: row.engineLineId,
+    engineLineName: engineKindLabel(row.engineLineId),
     engineReleaseId: row.engineReleaseId,
+    engineVersion: versionOf(row.engineReleaseId, versions),
+    establishedOnVersion: row.establishedOnEngineReleaseId
+      ? versionOf(row.establishedOnEngineReleaseId, versions)
+      : undefined,
     hardwareClassId: row.hardwareClassId,
     ...classOf(row.hardwareClassId),
+    hardwareClassOrder: classOrder.get(row.hardwareClassId) ?? classOrder.size,
     id: `${row.modelId}/${row.profileId}/${row.hardwareClassId}`,
     intelligence: model?.intelligence?.overall,
     modelId: row.modelId,
@@ -322,6 +352,7 @@ function supportRow(
     order,
     pinned: row.pinned,
     profileId: row.profileId,
+    profileName: profile?.displayName || row.profileId,
     recommendedIn: row.recommendedIn.map((place) => ({
       hardwareClassId: place.hardwareClassId,
       ...classOf(place.hardwareClassId),
@@ -471,7 +502,7 @@ function releaseSetup(
 
   return {
     configurationId: setup.configurationId,
-    establishedOnVersion: establishedOn ? versions.get(establishedOn) || establishedOn : undefined,
+    establishedOnVersion: establishedOn ? versionOf(establishedOn, versions) : undefined,
     hardwareClassId: setup.hardwareClassId,
     ...classOf(setup.hardwareClassId),
     hardwareClassOrder: classOrder.get(setup.hardwareClassId) ?? classOrder.size,
@@ -522,6 +553,11 @@ function supportSizing(
     level: (status && sizingLevelKey(status.level)) || "not-sized",
     onOtherRelease: establishment === SizingEstablishment.ON_OTHER_RELEASE,
   };
+}
+
+// A release's version, or its name once retired, when the catalog no longer declares it.
+function versionOf(engineReleaseId: string, versions: Map<string, string>): string {
+  return versions.get(engineReleaseId) || engineReleaseId;
 }
 
 function workStep(step: SizingWorkStep): WorkStep {

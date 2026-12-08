@@ -85,7 +85,7 @@ function MaintainerContent() {
           <NavLink
             className={({ isActive }) =>
               cn(
-                "-mb-px border-b-2 border-transparent px-3 pt-2 pb-2.5 text-[13.5px] whitespace-nowrap text-muted-foreground hover:text-foreground focus-visible:rounded-sm",
+                "-mb-px border-b-2 border-transparent px-2 pt-2 pb-2.5 text-[13.5px] whitespace-nowrap text-muted-foreground sm:px-3 hover:text-foreground focus-visible:rounded-sm",
                 isActive && "border-primary font-semibold text-foreground",
               )
             }

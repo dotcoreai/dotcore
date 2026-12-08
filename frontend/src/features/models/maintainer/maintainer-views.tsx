@@ -26,20 +26,23 @@ import { IntelligenceValue } from "@/features/models/profiles/profile-cells";
 import { sizingFieldUi } from "@/features/models/profiles/profile-fields";
 import { formatCount } from "@/lib/format";
 
-import type {
-  CatalogSupport,
-  EngineReleaseSupport,
-  HardwareClassValue,
-  ModelSupport,
-  RecommendationEntrySupport,
-  RecommendationListSupport,
-  ReleaseSetup,
-  SupportRow,
+import {
+  type CatalogSupport,
+  type EngineReleaseSupport,
+  type HardwareClassValue,
+  type ModelSupport,
+  type RecommendationEntrySupport,
+  type RecommendationListSupport,
+  type ReleaseSetup,
+  type SupportRow,
+  workReasons,
 } from "./catalog-support";
 import {
+  ClassCell,
   ClassMenuValue,
   ConfigurationCell,
   ContextCell,
+  EngineCell,
   EngineLineCell,
   EngineReleaseCell,
   EngineReleaseRowCell,
@@ -54,12 +57,15 @@ import {
   PositionCell,
   RankCell,
   RecommendedCell,
+  RecommendedPlacesCell,
   RowNameCell,
   SetupClassCell,
   SetupModelCell,
   SetupStatusCell,
   SizingCell,
   SizingDateCell,
+  SizingLevelCell,
+  WorkReasonCell,
 } from "./maintainer-cells";
 import {
   type EnginesColumn,
@@ -83,7 +89,7 @@ import {
   supportFields,
 } from "./maintainer-view-state";
 
-/** The Sizing view: the rows that need sizing work, flat, in work order. */
+/** The Sizing view: the rows that need sizing work, in work order, grouped by why they need it. */
 export function SizingWorkView() {
   const support = useOutletContext<CatalogSupport>();
   const rows = useMemo(() => support.rows.filter(({ workRank }) => workRank), [support]);
@@ -93,7 +99,7 @@ export function SizingWorkView() {
       codec={sizingWorkViewCodec}
       definition={sizingWorkDefinition}
       label="Sizing"
-      noun={rowNoun}
+      noun={profileNoun}
       rows={rows}
       support={support}
       ui={sizingWorkUi}
@@ -249,6 +255,8 @@ function MaintainerTable<Row, Unit, C extends string, F extends string>({
 
 const rowNoun: DataTableNoun = { one: "configuration", other: "configurations" };
 
+const profileNoun: DataTableNoun = { one: "profile", other: "profiles" };
+
 const releaseNoun: DataTableNoun = { one: "engine release", other: "engine releases" };
 
 const setupNoun: DataTableNoun = { one: "setup", other: "setups" };
@@ -302,13 +310,22 @@ const sizingWorkUi: ViewUi<SupportRow, SupportRow, SizingWorkColumn, MaintainerF
   fields: supportFields,
   fieldUi,
   columns: {
-    engineRelease: { cell: ({ row }) => <EngineReleaseCell row={row} /> },
+    engine: { cell: ({ row }) => <EngineCell row={row} /> },
+    hardwareClass: { cell: ({ row }) => <ClassCell row={row} /> },
     model: { cell: ({ row }) => <RowNameCell row={row} /> },
-    next: { cell: ({ row }) => <NextStepCell row={row} /> },
     rank: { cell: ({ row }) => <RankCell row={row} /> },
-    recommended: { cell: ({ row }) => <RecommendedCell row={row} /> },
-    sizing: { cell: ({ row }) => <SizingCell row={row} /> },
-    sizingDate: { cell: ({ row }) => <SizingDateCell row={row} /> },
+    recommended: { cell: ({ row }) => <RecommendedPlacesCell row={row} /> },
+    sizing: { cell: ({ row }) => <SizingLevelCell row={row} /> },
+  },
+  group: {
+    cell: (step, table) => (
+      <WorkReasonCell
+        count={table.rows.filter(({ row }) => row.nextStep === step).length}
+        title={reasonTitle(step)}
+      />
+    ),
+    id: ({ row }) => row.nextStep,
+    name: reasonTitle,
   },
 };
 
@@ -404,4 +421,9 @@ const recommendationsUi: ViewUi<
 
 function empty() {
   return null;
+}
+
+// A Sizing view group's title, from the work step its rows share.
+function reasonTitle(step: string): string {
+  return workReasons.find((reason) => reason.step === step)?.title ?? step;
 }

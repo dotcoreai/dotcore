@@ -52,16 +52,64 @@ export function ConfigurationCell({ row }: { row: SupportRow }) {
   );
 }
 
-/** A row by name: the model, then its configuration and hardware class. */
+/** A row by name: the model, then its profile. */
 export function RowNameCell({ row }: { row: SupportRow }) {
   return (
-    <div className="whitespace-normal">
+    <span className="whitespace-normal">
       <span className="font-semibold">{row.modelName}</span>
-      <span className="block text-xs text-muted-foreground">
-        <span className="font-mono">{row.configurationId}</span> on{" "}
-        <ClassName path={row.hardwareClassPath} />
-      </span>
-    </div>
+      <span className="text-muted-foreground"> · </span>
+      {row.profileName}
+    </span>
+  );
+}
+
+/** A row's hardware class by its name. */
+export function ClassCell({ row }: { row: SupportRow }) {
+  return <span className="whitespace-nowrap">{row.hardwareClassName}</span>;
+}
+
+/** The engine a row runs; the tooltip gives the release's version and whether it is pinned. */
+export function EngineCell({ row }: { row: SupportRow }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger className={tooltipTriggerClass}>{row.engineLineName}</TooltipTrigger>
+      <TooltipContent>
+        {row.engineLineName} {row.engineVersion}
+        {row.pinned ? " · pinned" : ""}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+/** A row's sizing level; the tooltip says on which release and when it was sized. */
+export function SizingLevelCell({ row }: { row: SupportRow }) {
+  return row.sizing.level === "not-sized" ? (
+    <LevelBadge sizing={row.sizing} />
+  ) : (
+    <Tooltip>
+      <TooltipTrigger className={cn(tooltipTriggerClass, "rounded-full")}>
+        <LevelBadge sizing={row.sizing} />
+      </TooltipTrigger>
+      <TooltipContent>{establishment(row)}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+/** The lists a row is recommended in, by use case and position. */
+export function RecommendedPlacesCell({ row }: { row: SupportRow }) {
+  const places = [
+    ...new Set(row.recommendedIn.map(({ position, useCase }) => `${useCase} #${position}`)),
+  ];
+  return places.length ? <span className="whitespace-nowrap">{places.join(", ")}</span> : <Dash />;
+}
+
+/** A Sizing view group's band: why its rows need work, and how many show. */
+export function WorkReasonCell({ count, title }: { count: number; title: string }) {
+  return (
+    <span className="flex items-center gap-2 whitespace-nowrap">
+      <span className="text-[12.5px] font-semibold text-foreground">{title}</span>
+      <span className="tabular-nums">{count}</span>
+    </span>
   );
 }
 
@@ -184,7 +232,7 @@ export function SetupClassCell({ setup }: { setup: ReleaseSetup }) {
   return (
     <span className="flex items-center gap-1.5 whitespace-nowrap">
       <Tooltip>
-        <TooltipTrigger className="rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+        <TooltipTrigger className={tooltipTriggerClass}>
           <ClassName path={setup.hardwareClassPath} />
         </TooltipTrigger>
         <TooltipContent>
@@ -211,7 +259,7 @@ export function SetupStatusCell({ setup }: { setup: ReleaseSetup }) {
         status
       ) : (
         <Tooltip>
-          <TooltipTrigger className="rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+          <TooltipTrigger className={cn(tooltipTriggerClass, "rounded-full")}>
             {status}
           </TooltipTrigger>
           <TooltipContent>{establishment(setup)}</TooltipContent>
@@ -369,8 +417,11 @@ function sizingLevelStatus(level: SizingLevelKey): StatusProjection {
   };
 }
 
-// Where and when a setup's sizing was established.
-function establishment({ establishedOnVersion, sizingDate }: ReleaseSetup): string {
+// Where and when a sizing was established.
+function establishment({
+  establishedOnVersion,
+  sizingDate,
+}: Pick<ReleaseSetup, "establishedOnVersion" | "sizingDate">): string {
   const release = establishedOnVersion ? `Sized on ${establishedOnVersion}` : "Sized";
   return sizingDate ? `${release} · ${sizingDate}` : release;
 }
@@ -425,6 +476,9 @@ function ageInDays(date: string): number | undefined {
 }
 
 const dayMs = 86_400_000;
+
+const tooltipTriggerClass =
+  "rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50";
 
 const stepLabels = {
   fit: "Fit",
