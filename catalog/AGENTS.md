@@ -32,10 +32,9 @@ skill to bump an engine. [`engines/AGENTS.md`](../engines/AGENTS.md) says where 
   unclear).
 - Set `date` (`YYYY-MM-DD`) to the day the constants the mark covers were last established: change
   it with a measurement, refit or re-check, never with a rename or a move between layers.
-- Name `engineReleaseId` only when the measuring build is or was a catalog release, the oldest when
-  terms come from several; it must be a name of the configuration's engine line, so a past release
-  stays among the line's `retired` names. Otherwise leave it out; never default it to the current
-  release.
+- Name `engineReleaseId` on every mark: the catalog release the configuration ran when the constants
+  were set, the oldest when terms come from several. It must be a name of the configuration's engine
+  line, so a past release stays among the line's `retired` names.
 - An engine bump never edits a mark, its date included: it records where and when the sizing was
   established, so a bump's search and replace of the old release id leaves marks alone.
 

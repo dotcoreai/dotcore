@@ -381,7 +381,7 @@ configurations:
               ngramTableBytes: 15360344256
               marginBytes: 67108864
       - hardwareClassId: "apple"
-        evidence: { level: ROUGH, date: "2026-12-06" }
+        evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-12-04", date: "2026-12-06" }
         # The q4-xl default estimate: 4 parallel requests of 32,768 tokens with 1 MTP draft token, the
         # prompt cache and the n-gram table.
         hardwareRequirements:

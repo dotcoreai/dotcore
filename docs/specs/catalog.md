@@ -259,17 +259,16 @@ one model.
 - A class or binding is sized exactly when a sizing evidence mark covers it. A class's mark covers
   all its bindings and a binding's own mark overrides it. Constants no mark covers are rejected.
 - A mark states how well the sizing is established: rough (copied, derived or unclear) or fitted
-  (measured on that class), and the date its constants were last established. It may name the
-  engine release the sizing was established on: a name of the configuration's engine line, retired
-  names included. Marks stay private with the constants, except for what the catalog support read
-  answers below.
+  (measured on that class), the date its constants were last established, and the engine release
+  the configuration ran then: a name of the configuration's engine line, retired names included.
+  Marks stay private with the constants, except for what the catalog support read answers below.
 - Two releases share sizing when they are the same one, or a same-sizing entry that doesn't except
   the configuration links them.
 - A configuration with a mark is **sized on a release** that shares sizing with the one it runs by
   default or with the mark's. Operators get the level there and not sized on any other release,
   where the constants still estimate. They are never told where sizing was established.
 - Maintainers get a stricter answer: sizing is confirmed on a release that shares sizing with the
-  mark's and carried over on any other, a mark naming no release included. The catalog support read
+  mark's and carried over on any other. The catalog support read
   gives it, with the release the sizing was established on and its date. A configuration on a class
   shows the oldest date of its bindings.
 - Equations and constants never leave the server.
@@ -277,10 +276,9 @@ one model.
   ([models](models.md#advisory-reads)). A configuration on a class takes its weakest binding's
   status: the lowest level.
 - Sizing work follows one order, which the server computes: not sized, then sizing established on
-  another release (re-checked on the release it runs, whatever its level), then rough. A mark naming
-  no release counts by its level, since there is nothing to re-check against. Fitted on the release
-  it runs is no work. Within a step: the best recommendation position,
-  then the model's intelligence, a model with no score first, then identifiers.
+  another release (re-checked on the release it runs, whatever its level), then rough. Fitted on the
+  release it runs is no work. Within a step: the best recommendation position, then the model's
+  intelligence, a model with no score first, then identifiers.
 - A binding with no mark is not sized. Its configuration still deploys, and it is never recommended
   ([recommendations](recommendations.md)). Sizing is added later as evidence arrives.
 - Sizing produces estimates only. The capacity component turns them into demands and verdicts

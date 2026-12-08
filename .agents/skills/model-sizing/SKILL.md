@@ -16,7 +16,7 @@ A model reaches sizing in tiers; each tier is its own task and change. A not-siz
 
 A full GPU record, from a smoke test or a live deployment, counts at the total its engine started with; `fit` lists the records it leaves out and why. Use it as one cheap measurement point and a cross-check only: it never sets an evidence level on its own, never stands in for the run at the line, and never feeds placement. Its engine kept its own headroom, not Dotcore's, and vLLM sized from the memory free at that instant, so two starts on one host can differ. Settings that take activation memory move the started total, such as vLLM's maximum batched tokens: note them with the record. Drop a start capped at the model's maximum context as a fit point: it says nothing about how far memory goes.
 
-Each tier sets the sizing evidence mark of every class and binding it sizes, with its level, the day and the release it was established on, by the rules in `catalog/AGENTS.md`.
+Each tier sets the sizing evidence mark of every class and binding it sizes, with its level, the day and the release the configuration ran when the constants were set, by the rules in `catalog/AGENTS.md`.
 
 Do only the tier asked for. Fastest safe path: stop at the lowest tier that answers the request, and leave memory margin on the table rather than spending launches to win it back. Never refit outside a sizing task: an engine bump samples constants (see `bump-engines`) and reports what reads low.
 

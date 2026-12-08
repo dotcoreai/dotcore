@@ -813,7 +813,7 @@ configurations:
             ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "apple"
-        evidence: { level: ROUGH, date: "2026-11-30" }
+        evidence: { level: ROUGH, engineReleaseId: "omlx-0-8-4", date: "2026-11-30" }
         # The default 4 x 32k context estimates about 34.9 GB with the oQ3e weights and 39.7 GB with
         # the 4-bit weights.
         hardwareRequirements:
