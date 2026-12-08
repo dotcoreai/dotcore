@@ -37,13 +37,13 @@ describe("maintainer view codecs", () => {
     expect(enginesViewCodec.serialize(enginesViewCodec.defaultView)).toBe("");
     expect(modelsViewCodec.serialize(modelsViewCodec.defaultView)).toBe("");
     expect(sizingWorkViewCodec.defaultView.sort).toEqual({ column: "rank", direction: "asc" });
-    expect(enginesViewCodec.defaultView.sort).toEqual({ column: "status", direction: "asc" });
+    expect(enginesViewCodec.defaultView.sort).toEqual({ column: "sizing", direction: "asc" });
     expect(modelsViewCodec.defaultView.sort).toEqual({ column: "model", direction: "asc" });
   });
 
   it("round-trips filters, search, sort and columns under their URL keys", () => {
     const view = sizingWorkViewCodec.parse(
-      "?q=qwen&class=nvidia-dedicated&engine=vllm&sizing=rough&sizing=bogus&recheck=yes&rec=no&sort=-sizing&cols=model,rank,sizing",
+      "?q=qwen&class=nvidia-dedicated&engine=vllm&sizing=rough&sizing=bogus&rec=no&sort=-sizing&cols=model,rank,sizing",
     );
 
     expect(view).toEqual({
@@ -52,14 +52,13 @@ describe("maintainer view codecs", () => {
         { field: "hardwareClass", values: ["nvidia-dedicated"] },
         { field: "engine", values: ["vllm"] },
         { field: "sizing", values: ["rough"] },
-        { field: "recheck", values: ["yes"] },
         { field: "recommended", values: ["no"] },
       ],
       search: "qwen",
       sort: { column: "sizing", direction: "desc" },
     });
     expect(sizingWorkViewCodec.serialize(view)).toBe(
-      "?q=qwen&f=class%2Cengine%2Csizing%2Crecheck%2Crec&class=nvidia-dedicated&engine=vllm&sizing=rough&recheck=yes&rec=no&sort=-sizing&cols=rank%2Cmodel%2Csizing",
+      "?q=qwen&f=class%2Cengine%2Csizing%2Crec&class=nvidia-dedicated&engine=vllm&sizing=rough&rec=no&sort=-sizing&cols=rank%2Cmodel%2Csizing",
     );
   });
 
@@ -81,7 +80,7 @@ describe("maintainer view codecs", () => {
 });
 
 describe("maintainer tables", () => {
-  it("orders releases newest first, reads a pinned release newer than the default as next, and orders setups least sized first", () => {
+  it("orders releases newest first with the server's roles, each over the setups that run it, weakest first", () => {
     const table = engines();
 
     expect(
@@ -89,31 +88,22 @@ describe("maintainer tables", () => {
         row.engineReleaseId,
         row.role,
         row.pinnedBy,
-        children.map(({ id, status }) => `${id} ${status}`),
+        children.map(({ id, level }) => `${id} ${level}`),
       ]),
     ).toEqual([
-      [
-        "llama-3",
-        "next",
-        [],
-        [
-          "gamma/default/apple not-sized",
-          "alpha/default/nvidia-dedicated other-release",
-          "beta/fast/nvidia-dedicated other-release",
-        ],
-      ],
+      ["llama-3", "candidate", [], []],
       [
         "llama-2",
         "default",
         [],
         [
           "gamma/default/apple not-sized",
-          "beta/fast/nvidia-dedicated on-release",
-          "beta/long/nvidia-dedicated on-release",
+          "beta/fast/nvidia-dedicated fitted",
+          "beta/long/nvidia-dedicated fitted",
         ],
       ],
-      ["vllm-1", "default", [], ["beta/fast/nvidia other-release"]],
-      ["llama-1", "pinned", ["Alpha 7B"], ["alpha/default/nvidia-dedicated on-release"]],
+      ["vllm-1", "default", [], ["beta/fast/nvidia fitted"]],
+      ["llama-1", "pinned", ["Alpha 7B"], ["alpha/default/nvidia-dedicated rough"]],
     ]);
   });
 
@@ -123,10 +113,7 @@ describe("maintainer tables", () => {
     expect(
       table.rows.map(({ children, row }) => [row.engineReleaseId, children.map(({ id }) => id)]),
     ).toEqual([
-      [
-        "llama-3",
-        ["gamma/default/apple", "beta/fast/nvidia-dedicated", "alpha/default/nvidia-dedicated"],
-      ],
+      ["llama-3", []],
       [
         "llama-2",
         ["gamma/default/apple", "beta/long/nvidia-dedicated", "beta/fast/nvidia-dedicated"],
@@ -136,27 +123,24 @@ describe("maintainer tables", () => {
     ]);
   });
 
-  it("counts releases in each facet, and hides a fully sized release under setups left to size", () => {
+  it("counts releases in each facet, and keeps releases with a setup not sized or rough under setups left to size", () => {
+    // A release no setup runs carries no filter values, so it counts under none.
     const table = engines("?left=yes");
 
     expect(table.facets.left).toEqual([
-      { count: 3, label: "Yes", value: "yes" },
+      { count: 2, label: "Yes", value: "yes" },
       { count: 1, label: "No", value: "no" },
     ]);
     expect(table.facets.role.map(({ count, value }) => [value, count])).toEqual([
-      ["next", 1],
-      ["default", 2],
-      ["pinned", 0],
+      ["candidate", 0],
+      ["default", 1],
+      ["pinned", 1],
     ]);
     expect(table.facets.engine.map(({ count, value }) => [value, count])).toEqual([
       ["llama-cpp", 2],
-      ["vllm", 1],
+      ["vllm", 0],
     ]);
-    expect(table.rows.map(({ row }) => row.engineReleaseId)).toEqual([
-      "llama-3",
-      "llama-2",
-      "vllm-1",
-    ]);
+    expect(table.rows.map(({ row }) => row.engineReleaseId)).toEqual(["llama-2", "llama-1"]);
     expect(table.rows[0].children).toHaveLength(3);
   });
 
@@ -165,10 +149,7 @@ describe("maintainer tables", () => {
 
     expect(
       table.rows.map(({ children, row }) => [row.engineReleaseId, children.map(({ id }) => id)]),
-    ).toEqual([
-      ["llama-3", ["alpha/default/nvidia-dedicated"]],
-      ["llama-1", ["alpha/default/nvidia-dedicated"]],
-    ]);
+    ).toEqual([["llama-1", ["alpha/default/nvidia-dedicated"]]]);
   });
 
   it("orders models by intelligence with an unscored model first", () => {

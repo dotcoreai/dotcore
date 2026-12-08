@@ -1,11 +1,15 @@
-import { RefreshCwIcon, StarIcon } from "lucide-react";
+import { StarIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { Badge, badgeVariants } from "@/components/ui/badge";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { engineKindLabel } from "@/features/models/profiles/model-row";
-import { type SizingLevelKey, sizingLevels } from "@/features/models/profiles/sizing-status";
+import {
+  type SizingLevelKey,
+  sizingLevelLabel,
+  sizingLevels,
+} from "@/features/models/profiles/sizing-status";
 import type { LifecycleTone, StatusProjection } from "@/lib/status-projection";
 import { cn } from "@/lib/utils";
 
@@ -16,9 +20,7 @@ import {
   type RecommendationListSupport,
   type ReleaseRole,
   type ReleaseSetup,
-  type SetupStatus,
   type SupportRow,
-  type SupportSizing,
 } from "./catalog-support";
 
 /** A row's place in the work order, or a dash when it needs no work. */
@@ -59,14 +61,18 @@ export function EngineCell({ row }: { row: SupportRow }) {
   );
 }
 
-/** A row's sizing level; the tooltip says on which release and when it was sized. */
-export function SizingLevelCell({ row }: { row: SupportRow }) {
-  return row.sizing.level === "not-sized" ? (
-    <LevelBadge sizing={row.sizing} />
+/** A row's or setup's sizing level; the tooltip says on which release and when it was sized. */
+export function SizingLevelCell({
+  row,
+}: {
+  row: Pick<SupportRow, "establishedOnVersion" | "level" | "sizingDate">;
+}) {
+  return row.level === "not-sized" ? (
+    <LevelBadge level={row.level} />
   ) : (
     <Tooltip>
       <TooltipTrigger className={cn(tooltipTriggerClass, "rounded-full")}>
-        <LevelBadge sizing={row.sizing} />
+        <LevelBadge level={row.level} />
       </TooltipTrigger>
       <TooltipContent>{establishment(row)}</TooltipContent>
     </Tooltip>
@@ -81,7 +87,7 @@ export function RecommendedPlacesCell({ row }: { row: SupportRow }) {
   return places.length ? <span className="whitespace-nowrap">{places.join(", ")}</span> : <Dash />;
 }
 
-/** A Sizing view group's band: why its rows need work, and how many show. */
+/** A Sizing view group's band: the sizing level its rows share, and how many show. */
 export function WorkReasonCell({ count, title }: { count: number; title: string }) {
   return (
     <span className="flex items-center gap-2 whitespace-nowrap">
@@ -101,22 +107,23 @@ function EngineReleaseCell({ row }: { row: SupportRow }) {
   );
 }
 
-/** An engine line as the Engines view's band: its newest release and how many setups are sized on it. */
-export function EngineLineCell({ newest }: { newest: EngineReleaseSupport }) {
+/** An engine line as the Engines view's band: its name and the sizing work left across its releases. */
+export function EngineLineCell({ releases }: { releases: readonly EngineReleaseSupport[] }) {
+  const counts = sumLevelCounts(releases);
   return (
     <span className="flex items-center gap-2 whitespace-nowrap">
-      <span className="text-[12.5px] font-semibold text-foreground">{newest.engineLineName}</span>
-      <span>
-        <span className="font-mono">{newest.version}</span> · {sizedCount(newest)}
+      <span className="text-[12.5px] font-semibold text-foreground">
+        {releases[0]?.engineLineName}
       </span>
+      <WorkCounts counts={counts} />
     </span>
   );
 }
 
 /**
  * A live engine release as the Engines view's parent row, on one line: version, role, upstream date
- * and how many of its setups are sized on it. The tooltip adds its identifier, age, the models that
- * pin it and how many setups have each status.
+ * and how many of the setups that run it are not sized or rough. The tooltip adds its identifier,
+ * age and the models that pin it.
  */
 export function EngineReleaseRowCell({ release }: { release: EngineReleaseSupport }) {
   const age = release.releasedOn ? ageInDays(release.releasedOn) : undefined;
@@ -126,27 +133,18 @@ export function EngineReleaseRowCell({ release }: { release: EngineReleaseSuppor
         <span className="font-mono text-[12.5px] font-semibold">{release.version}</span>
         <Badge variant="outline">{roleLabels[release.role]}</Badge>
         <span className="text-[12.5px] text-muted-foreground">{release.releasedOn}</span>
-        <span className="text-[12.5px] text-muted-foreground">
-          <span className="font-semibold text-foreground">
-            {release.statusCounts["on-release"]} of {release.setups.length}
-          </span>{" "}
-          sized
-        </span>
+        {release.setups.length ? (
+          <WorkCounts counts={release.levelCounts} />
+        ) : (
+          <span className="text-[12.5px] text-muted-foreground">No profiles</span>
+        )}
       </TooltipTrigger>
       <TooltipContent className="flex-col items-start gap-0.5 text-left">
         <span>
           {release.engineReleaseId}
           {age !== undefined ? `, ${age} ${age === 1 ? "day" : "days"} old` : ""}
         </span>
-        {release.pinnedBy.length ? (
-          <span>
-            {release.role === "next" ? "Already pinned by" : "Pinned by"}{" "}
-            {release.pinnedBy.join(", ")}
-          </span>
-        ) : null}
-        <span>{release.statusCounts["on-release"]} sized</span>
-        <span>{release.statusCounts["other-release"]} to re-check</span>
-        <span>{release.statusCounts["not-sized"]} not sized</span>
+        {release.pinnedBy.length ? <span>Pinned by {release.pinnedBy.join(", ")}</span> : null}
       </TooltipContent>
     </Tooltip>
   );
@@ -168,32 +166,6 @@ export function SetupClassCell({ setup }: { setup: ReleaseSetup }) {
         </TooltipContent>
       </Tooltip>
       {setup.pinnedHere ? <Badge variant="outline">pinned here</Badge> : null}
-    </span>
-  );
-}
-
-/**
- * A setup's status on the release, and its sizing level unless it is not sized. The status tooltip
- * says where and when the sizing was established.
- */
-export function SetupStatusCell({ setup }: { setup: ReleaseSetup }) {
-  const level = sizingLevels.find(({ value }) => value === setup.level)?.label.toLowerCase();
-  const status = (
-    <StatusBadge status={{ label: statusLabels[setup.status], tone: statusTones[setup.status] }} />
-  );
-  return (
-    <span className="flex items-center gap-1.5 whitespace-nowrap">
-      {setup.status === "not-sized" ? (
-        status
-      ) : (
-        <Tooltip>
-          <TooltipTrigger className={cn(tooltipTriggerClass, "rounded-full")}>
-            {status}
-          </TooltipTrigger>
-          <TooltipContent>{establishment(setup)}</TooltipContent>
-        </Tooltip>
-      )}
-      {setup.status === "not-sized" ? null : <Badge variant="outline">{level}</Badge>}
     </span>
   );
 }
@@ -271,20 +243,13 @@ export function ContextCell({ entry }: { entry: RecommendationEntrySupport }) {
   );
 }
 
-/** The distinct sizings of the rows an entry resolves to, with the re-check each one needs. */
+/** The distinct sizing levels of the rows an entry resolves to. */
 export function EntrySizingCell({ entry }: { entry: RecommendationEntrySupport }) {
-  const sizings = new Map(
-    entry.rows.map(({ sizing }) => [`${sizing.level}/${sizing.onOtherRelease}`, sizing]),
-  );
-  return sizings.size ? (
+  const levels = [...new Set(entry.rows.map(({ level }) => level))];
+  return levels.length ? (
     <div className="flex flex-col items-start gap-1">
-      {[...sizings].map(([key, sizing]) => (
-        <div className="flex items-center gap-1.5 whitespace-nowrap" key={key}>
-          <LevelBadge sizing={sizing} />
-          {sizing.onOtherRelease ? (
-            <span className="text-xs text-muted-foreground">re-check</span>
-          ) : null}
-        </div>
+      {levels.map((level) => (
+        <LevelBadge key={level} level={level} />
       ))}
     </div>
   ) : (
@@ -293,19 +258,17 @@ export function EntrySizingCell({ entry }: { entry: RecommendationEntrySupport }
 }
 
 /**
- * A sizing level as a compact square in its tone, for a grid: a letter for the level, or an icon
- * when the engine changed since sizing, muted when the sizing comes from another place, and starred
- * when recommended. It opens its tooltip on hover and focus.
+ * A sizing level as a compact square in its tone, for a grid: a letter for the level, muted when
+ * the sizing comes from another place, and starred when recommended. It opens its tooltip on hover
+ * and focus.
  */
 export function SizingSquare({
-  changed,
   label,
   level,
   muted,
   recommended,
   tooltip,
 }: {
-  changed: boolean;
   /** The square's accessible name. */
   label: string;
   level: SizingLevelKey;
@@ -318,13 +281,12 @@ export function SizingSquare({
       <TooltipTrigger
         aria-label={label}
         className={cn(
-          badgeVariants({ variant: changed ? "neutral" : levelTones[level] }),
+          badgeVariants({ variant: levelTones[level] }),
           "relative size-control-xs overflow-visible rounded-sm p-0 text-[11px] font-bold outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
-          changed && "bg-changed text-changed-foreground",
           muted && "opacity-60",
         )}
       >
-        {changed ? <RefreshCwIcon aria-hidden="true" /> : levelLetters[level]}
+        {levelLetters[level]}
         {recommended ? (
           <StarIcon
             aria-hidden="true"
@@ -352,30 +314,44 @@ export function ClassMenuValue({ label, path }: { label: string; path: ClassPath
   );
 }
 
-function LevelBadge({ sizing }: { sizing: SupportSizing }) {
-  return <StatusBadge status={sizingLevelStatus(sizing.level)} />;
+function LevelBadge({ level }: { level: SizingLevelKey }) {
+  return <StatusBadge status={sizingLevelStatus(level)} />;
 }
 
 // How far a sizing is established reads as a status: the weaker, the more it calls for work.
 function sizingLevelStatus(level: SizingLevelKey): StatusProjection {
-  return {
-    label: sizingLevels.find(({ value }) => value === level)?.label ?? level,
-    tone: levelTones[level],
-  };
+  return { label: sizingLevelLabel(level), tone: levelTones[level] };
+}
+
+// How many setups are not sized and rough, the levels that still call for work.
+function WorkCounts({ counts }: { counts: Readonly<Record<SizingLevelKey, number>> }) {
+  return (
+    <span className="text-[12.5px] text-muted-foreground">
+      <span className="font-semibold text-foreground">{counts["not-sized"]}</span> not sized ·{" "}
+      <span className="font-semibold text-foreground">{counts.rough}</span> rough
+    </span>
+  );
 }
 
 // Where and when a sizing was established.
 function establishment({
   establishedOnVersion,
   sizingDate,
-}: Pick<ReleaseSetup, "establishedOnVersion" | "sizingDate">): string {
+}: Pick<SupportRow, "establishedOnVersion" | "sizingDate">): string {
   const release = establishedOnVersion ? `Sized on ${establishedOnVersion}` : "Sized";
   return sizingDate ? `${release} · ${sizingDate}` : release;
 }
 
-// How many of a release's setups are sized on it, out of all it lists.
-function sizedCount(release: EngineReleaseSupport): string {
-  return `${release.statusCounts["on-release"]} of ${release.setups.length} sized`;
+// The setups of several releases counted by sizing level.
+function sumLevelCounts(releases: readonly EngineReleaseSupport[]): Record<SizingLevelKey, number> {
+  const counts = Object.fromEntries(sizingLevels.map(({ value }) => [value, 0])) as Record<
+    SizingLevelKey,
+    number
+  >;
+  for (const release of releases) {
+    for (const { value } of sizingLevels) counts[value] += release.levelCounts[value];
+  }
+  return counts;
 }
 
 // Facts on one line, separated by dots; empty ones are left out.
@@ -422,19 +398,7 @@ const levelLetters: Record<SizingLevelKey, string> = {
 };
 
 const roleLabels: Record<ReleaseRole, string> = {
+  candidate: "Candidate",
   default: "Default",
-  next: "Next",
   pinned: "Pinned",
-};
-
-const statusLabels: Record<SetupStatus, string> = {
-  "not-sized": "Not sized",
-  "on-release": "Sized",
-  "other-release": "Re-check",
-};
-
-const statusTones: Record<SetupStatus, LifecycleTone> = {
-  "not-sized": "destructive",
-  "on-release": "success",
-  "other-release": "warning",
 };

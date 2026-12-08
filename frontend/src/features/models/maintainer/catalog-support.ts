@@ -1,10 +1,13 @@
 import type { EngineCatalog } from "@/domain/engine-catalog";
 import { engineKindLabel } from "@/features/models/profiles/model-row";
-import { type SizingLevelKey, sizingLevelKey } from "@/features/models/profiles/sizing-status";
+import {
+  type SizingLevelKey,
+  sizingLevelKey,
+  sizingLevels,
+} from "@/features/models/profiles/sizing-status";
 import type { HardwareClass } from "@/gen/dotcore/catalog/v1/hardware_class_pb";
 import type { Model } from "@/gen/dotcore/catalog/v1/model_pb";
 import { UseCase } from "@/gen/dotcore/catalog/v1/recommendation_pb";
-import type { SizingStatus } from "@/gen/dotcore/model/v1/deployment_pb";
 import {
   type CatalogEngineRelease,
   type CatalogRecommendationEntry,
@@ -13,14 +16,13 @@ import {
   type CatalogSupportRow,
   EngineReleaseRole,
   type ListCatalogSupportResponse,
-  SizingEstablishment,
   SizingWorkStep,
 } from "@/gen/dotcore/model/v1/service_pb";
 import { formatBytes } from "@/lib/format";
 
 /**
  * What the Maintainer page draws: the server's support rows in work order, the live engine
- * releases with the setups each lists, the model parents rows group under, and the values the
+ * releases with the setups that run each, the model parents rows group under, and the values the
  * filters offer.
  */
 export interface CatalogSupport {
@@ -54,10 +56,9 @@ export interface SupportRow {
   /** Unique among rows: model, profile and hardware class. */
   id: string;
   intelligence?: number;
+  level: SizingLevelKey;
   modelId: string;
   modelName: string;
-  /** Whether the row is sized on another release than the one it runs. */
-  needsRecheck: boolean;
   nextStep: WorkStep;
   /** Position in the server's answer, which is the work order. */
   order: number;
@@ -67,17 +68,10 @@ export interface SupportRow {
   recommendedIn: readonly RecommendationPlace[];
   /** Hardware classes equal to, wider or narrower than the row's, which the class filter matches. */
   relatedHardwareClassIds: readonly string[];
-  sizing: SupportSizing;
   /** Date the sizing was established; absent when it isn't sized. */
   sizingDate?: string;
   /** Position in the catalog-wide work order; absent when the row needs no work. */
   workRank?: number;
-}
-
-/** How far a sizing is established, and whether it was on another release than the one run. */
-export interface SupportSizing {
-  level: SizingLevelKey;
-  onOtherRelease: boolean;
 }
 
 /** One place a row is recommended: a list's hardware class and use case, and its position there. */
@@ -89,13 +83,15 @@ interface RecommendationPlace {
 }
 
 /** The next sizing work step, in work order; `none` when the row needs no work. */
-export type WorkStep = "size" | "recheck" | "fit" | "none";
+export type WorkStep = "size" | "fit" | "none";
 
-/** A live engine release and the setups it lists, each with its sizing on this release. */
+/** A live engine release and the setups that run it, each with its sizing level there. */
 export interface EngineReleaseSupport {
   engineLineId: string;
   engineLineName: string;
   engineReleaseId: string;
+  /** How many of its setups have each sizing level. */
+  levelCounts: Readonly<Record<SizingLevelKey, number>>;
   /** Position in the server's answer: newest upstream date first. */
   order: number;
   /** Models with a configuration that pins the release, by name. */
@@ -103,21 +99,18 @@ export interface EngineReleaseSupport {
   releasedOn: string;
   role: ReleaseRole;
   setups: readonly ReleaseSetup[];
-  /** How many of its setups have each status. */
-  statusCounts: Readonly<Record<SetupStatus, number>>;
   version: string;
 }
 
 /**
- * What a live release is to its line: the default; next, when newer than the default (the
- * candidate, or a release some models pin ahead of it); or pinned, when kept for the models that
- * pin it.
+ * What a live release is to its line, as the server answers it: the default, the candidate under
+ * evaluation, or pinned, when kept for the models that pin it.
  */
-export type ReleaseRole = "next" | "default" | "pinned";
+export type ReleaseRole = "default" | "candidate" | "pinned";
 
 /**
- * One model profile on one hardware class that a release lists, with its default binding's sizing
- * on that release as the server answers it.
+ * One model profile on one hardware class that runs a release, with its default binding's sizing
+ * level as the server answers it.
  */
 export interface ReleaseSetup {
   configurationId: string;
@@ -129,7 +122,6 @@ export interface ReleaseSetup {
   hardwareClassOrder: number;
   /** Unique among a release's setups: model, profile and hardware class. */
   id: string;
-  /** Sizing level, whatever release it was established on. */
   level: SizingLevelKey;
   modelId: string;
   modelName: string;
@@ -138,18 +130,11 @@ export interface ReleaseSetup {
   /** Position in the release's setups, which is the server's order. */
   order: number;
   pinnedHere: boolean;
-  /** The release that lists it, which its filters read. */
+  /** The release it runs, which its filters read. */
   release: EngineReleaseSupport;
   /** Date the sizing was established; absent when it isn't sized. */
   sizingDate?: string;
-  status: SetupStatus;
 }
-
-/** Where a setup's sizing stands on a release, least established first. */
-export type SetupStatus = "not-sized" | "other-release" | "on-release";
-
-/** The setup statuses, least established first, as the server orders a release's setups. */
-export const setupStatuses: readonly SetupStatus[] = ["not-sized", "other-release", "on-release"];
 
 /** A catalog model and its profiles that have rows, in the catalog's order. */
 export interface ModelSupport {
@@ -232,11 +217,10 @@ interface RowNames {
   versions: Map<string, string>;
 }
 
-/** Why a row needs sizing work, by its next step, in work order: the Sizing view's groups. */
-export const workReasons: readonly { step: Exclude<WorkStep, "none">; title: string }[] = [
-  { step: "size", title: "Never sized" },
-  { step: "recheck", title: "Engine changed" },
-  { step: "fit", title: "Rough only" },
+/** The Sizing view's groups, by the next step their rows share, in work order. */
+export const workGroups: readonly { step: Exclude<WorkStep, "none">; title: string }[] = [
+  { step: "size", title: "Not sized" },
+  { step: "fit", title: "Rough" },
 ];
 
 /**
@@ -271,11 +255,6 @@ export function projectCatalogSupport({
   );
 
   const rowsById = new Map(rows.map((row) => [row.id, row]));
-  const defaultDates = new Map(
-    support.engineReleases
-      .filter(({ role }) => role === EngineReleaseRole.DEFAULT)
-      .map(({ engineLineId, releasedOn }) => [engineLineId, releasedOn]),
-  );
 
   return {
     engineLines: engines.lines.map(({ engineLineId }) => ({
@@ -283,13 +262,7 @@ export function projectCatalogSupport({
       value: engineLineId,
     })),
     engineReleases: support.engineReleases.map((release, order) =>
-      engineRelease(release, order, {
-        classOf,
-        classOrder,
-        defaultReleasedOn: defaultDates.get(release.engineLineId),
-        rowsById,
-        versions,
-      }),
+      engineRelease(release, order, { classOf, classOrder, rowsById, versions }),
     ),
     hardwareClasses: [...classPaths].map(([id, path]) => ({
       label: classOf(id).hardwareClassName,
@@ -319,7 +292,6 @@ function supportRow(
   model: Model | undefined,
   { classOf, classOrder, versions }: RowNames,
 ): SupportRow {
-  const sizing = supportSizing(row.sizingStatus, row.sizingEstablishment);
   const profile = model?.profiles.find(({ profileId }) => profileId === row.profileId);
 
   return {
@@ -337,9 +309,9 @@ function supportRow(
     hardwareClassOrder: classOrder.get(row.hardwareClassId) ?? classOrder.size,
     id: `${row.modelId}/${row.profileId}/${row.hardwareClassId}`,
     intelligence: model?.intelligence?.overall,
+    level: (row.sizingStatus && sizingLevelKey(row.sizingStatus.level)) || "not-sized",
     modelId: row.modelId,
     modelName: model?.displayName || row.modelId,
-    needsRecheck: sizing.onOtherRelease,
     nextStep: workStep(row.nextStep),
     order,
     pinned: row.pinned,
@@ -352,7 +324,6 @@ function supportRow(
       useCase: useCaseLabels[place.useCase] ?? "",
     })),
     relatedHardwareClassIds: row.relatedHardwareClassIds,
-    sizing,
     sizingDate: row.sizingDate || undefined,
     workRank: row.workRank || undefined,
   };
@@ -445,14 +416,12 @@ function engineRelease(
   context: {
     classOf: ClassLookup;
     classOrder: Map<string, number>;
-    /** Upstream date of the line's default release. */
-    defaultReleasedOn?: string;
     rowsById: Map<string, SupportRow>;
     versions: Map<string, string>;
   },
 ): EngineReleaseSupport {
-  const statusCounts = Object.fromEntries(setupStatuses.map((status) => [status, 0])) as Record<
-    SetupStatus,
+  const levelCounts = Object.fromEntries(sizingLevels.map(({ value }) => [value, 0])) as Record<
+    SizingLevelKey,
     number
   >;
   const setups: ReleaseSetup[] = [];
@@ -461,32 +430,23 @@ function engineRelease(
     engineLineId: release.engineLineId,
     engineLineName: engineKindLabel(release.engineLineId),
     engineReleaseId: release.engineReleaseId,
+    levelCounts,
     order,
     pinnedBy,
     releasedOn: release.releasedOn,
-    role: releaseRole(release, context.defaultReleasedOn),
+    role: releaseRoles[release.role] ?? "pinned",
     setups,
-    statusCounts,
     version: release.engineVersion,
   };
   for (const [index, setup] of release.setups.entries()) {
     const projectedSetup = releaseSetup(setup, index, projected, context);
     setups.push(projectedSetup);
-    statusCounts[projectedSetup.status] += 1;
+    levelCounts[projectedSetup.level] += 1;
     if (projectedSetup.pinnedHere && !pinnedBy.includes(projectedSetup.modelName)) {
       pinnedBy.push(projectedSetup.modelName);
     }
   }
   return projected;
-}
-
-// The server's role, with a pinned release newer than the line's default reading as next.
-function releaseRole(release: CatalogEngineRelease, defaultReleasedOn?: string): ReleaseRole {
-  if (release.role === EngineReleaseRole.DEFAULT) return "default";
-  if (release.role === EngineReleaseRole.CANDIDATE) return "next";
-  return defaultReleasedOn !== undefined && release.releasedOn > defaultReleasedOn
-    ? "next"
-    : "pinned";
 }
 
 function releaseSetup(
@@ -507,7 +467,6 @@ function releaseSetup(
 ): ReleaseSetup {
   const id = `${setup.modelId}/${setup.profileId}/${setup.hardwareClassId}`;
   const row = rowsById.get(id);
-  const status = setupStatusKeys[setup.sizingEstablishment] ?? "not-sized";
   const establishedOn = setup.establishedOnEngineReleaseId;
 
   return {
@@ -526,7 +485,6 @@ function releaseSetup(
     profileName: row?.profileName ?? setup.profileId,
     release,
     sizingDate: setup.sizingDate || undefined,
-    status,
   };
 }
 
@@ -557,16 +515,6 @@ function nameUnder(name: string, widest: string): string {
   return added.charAt(0).toUpperCase() + added.slice(1);
 }
 
-function supportSizing(
-  status: SizingStatus | undefined,
-  establishment: SizingEstablishment,
-): SupportSizing {
-  return {
-    level: (status && sizingLevelKey(status.level)) || "not-sized",
-    onOtherRelease: establishment === SizingEstablishment.ON_OTHER_RELEASE,
-  };
-}
-
 // A release's version, or its name once retired, when the catalog no longer declares it.
 function versionOf(engineReleaseId: string, versions: Map<string, string>): string {
   return versions.get(engineReleaseId) || engineReleaseId;
@@ -579,14 +527,13 @@ function workStep(step: SizingWorkStep): WorkStep {
 const workStepKeys: Partial<Record<SizingWorkStep, WorkStep>> = {
   [SizingWorkStep.FIT]: "fit",
   [SizingWorkStep.NONE]: "none",
-  [SizingWorkStep.RECHECK]: "recheck",
   [SizingWorkStep.SIZE]: "size",
 };
 
-const setupStatusKeys: Partial<Record<SizingEstablishment, SetupStatus>> = {
-  [SizingEstablishment.ON_OTHER_RELEASE]: "other-release",
-  [SizingEstablishment.ON_RELEASE]: "on-release",
-  [SizingEstablishment.UNSPECIFIED]: "not-sized",
+const releaseRoles: Partial<Record<EngineReleaseRole, ReleaseRole>> = {
+  [EngineReleaseRole.CANDIDATE]: "candidate",
+  [EngineReleaseRole.DEFAULT]: "default",
+  [EngineReleaseRole.PINNED]: "pinned",
 };
 
 const useCaseLabels: Partial<Record<UseCase, string>> = {

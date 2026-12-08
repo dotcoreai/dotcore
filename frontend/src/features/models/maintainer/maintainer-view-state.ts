@@ -18,7 +18,6 @@ import {
   type RecommendationEntrySupport,
   type RecommendationListSupport,
   type ReleaseSetup,
-  setupStatuses,
   type SupportRow,
 } from "./catalog-support";
 
@@ -26,8 +25,8 @@ import {
 export type SizingWorkColumn =
   "rank" | "model" | "hardwareClass" | "engine" | "sizing" | "recommended";
 
-/** A column of the Engines view: the release, opening on the setups it lists. */
-export type EnginesColumn = "model" | "hardwareClass" | "status";
+/** A column of the Engines view: the release, opening on the setups that run it. */
+export type EnginesColumn = "model" | "hardwareClass" | "sizing";
 
 /** A filter field of the Engines view, which reads each release. */
 export type EnginesField = "engine" | "role" | "left";
@@ -46,11 +45,11 @@ export type RecommendationsColumn =
 export type RecommendationsField = Exclude<MaintainerField, "recommended">;
 
 /** A filter field every maintainer view shares. */
-export type MaintainerField = "hardwareClass" | "engine" | "sizing" | "recheck" | "recommended";
+export type MaintainerField = "hardwareClass" | "engine" | "sizing" | "recommended";
 
 /**
  * The Sizing view: the rows that need work, in the server's work order. The URL carries `q`, `f`,
- * `class`, `engine`, `sizing`, `recheck`, `rec`, `sort` and `cols`.
+ * `class`, `engine`, `sizing`, `rec`, `sort` and `cols`.
  */
 export const sizingWorkDefinition: DataTableDefinition<
   SupportRow,
@@ -92,8 +91,8 @@ export const sizingWorkDefinition: DataTableDefinition<
 };
 
 /**
- * The Engines view: each live engine release, newest upstream date first, opening on the setups it
- * lists, least sized on it first. Releases keep their order under every sort; filters and facets
+ * The Engines view: each live engine release, newest upstream date first, opening on the setups
+ * that run it, weakest sizing first. Releases keep their order under every sort; filters and facets
  * read and count releases.
  */
 export const enginesDefinition: DataTableDefinition<
@@ -128,14 +127,14 @@ export const enginesDefinition: DataTableDefinition<
     },
     {
       defaultVisible: true,
-      id: "status",
-      key: "status",
-      label: "Status",
-      sort: { kind: "value", value: (setup) => setupStatuses.indexOf(setup.status) },
+      id: "sizing",
+      key: "sizing",
+      label: "Sizing",
+      sort: { kind: "value", value: levelSortValue },
     },
   ],
   compareChildren: (left, right) => left.order - right.order,
-  defaultSort: { column: "status", direction: "asc" },
+  defaultSort: { column: "sizing", direction: "asc" },
   fields: enginesFieldsWith(),
   rowId: (release) => release.engineReleaseId,
   rowName: (release) => `${release.engineLineName} ${release.version}`,
@@ -247,7 +246,7 @@ export const recommendationsDefinition: DataTableDefinition<
       sort: {
         kind: "value",
         value: (entry) =>
-          entry.rows.length ? Math.min(...entry.rows.map(sizingSortValue)) : undefined,
+          entry.rows.length ? Math.min(...entry.rows.map(levelSortValue)) : undefined,
       },
     },
   ],
@@ -359,7 +358,7 @@ function enginesFieldsWith(
       domain: {
         kind: "closed",
         values: [
-          { label: "Next", value: "next" },
+          { label: "Candidate", value: "candidate" },
           { label: "Default", value: "default" },
           { label: "Pinned", value: "pinned" },
         ],
@@ -377,7 +376,7 @@ function enginesFieldsWith(
       label: "To size",
       match: "any",
       values: (setup) => [
-        setup.release.statusCounts["on-release"] < setup.release.setups.length ? "yes" : "no",
+        setup.release.levelCounts["not-sized"] + setup.release.levelCounts.rough ? "yes" : "no",
       ],
     },
   ];
@@ -414,15 +413,7 @@ function fieldsWith(values?: {
       key: "sizing",
       label: "Sizing",
       match: "any",
-      values: (row) => [row.sizing.level],
-    },
-    {
-      domain: { kind: "closed", values: yesNo() },
-      id: "recheck",
-      key: "recheck",
-      label: "Needs re-check",
-      match: "any",
-      values: (row) => [row.needsRecheck ? "yes" : "no"],
+      values: (row) => [row.level],
     },
     {
       domain: { kind: "closed", values: yesNo() },
@@ -445,11 +436,9 @@ function rankColumn(): DataTableColumn<SupportRow, "rank"> {
   };
 }
 
-function sizingSortValue(row: SupportRow): number {
-  return (
-    sizingLevels.findIndex(({ value }) => value === row.sizing.level) * 2 +
-    (row.sizing.onOtherRelease ? 0 : 1)
-  );
+// A sizing level's place in work order, weakest first.
+function levelSortValue({ level }: Pick<SupportRow, "level">): number {
+  return sizingLevels.findIndex(({ value }) => value === level);
 }
 
 function sizingColumn(): DataTableColumn<SupportRow, "sizing"> {
@@ -458,8 +447,8 @@ function sizingColumn(): DataTableColumn<SupportRow, "sizing"> {
     id: "sizing",
     key: "sizing",
     label: "Sizing",
-    // By level, weakest first; of one level, sized on another release first.
-    sort: { kind: "value", value: sizingSortValue },
+    // By level, weakest first.
+    sort: { kind: "value", value: levelSortValue },
   };
 }
 

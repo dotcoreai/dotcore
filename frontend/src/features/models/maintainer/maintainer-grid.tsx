@@ -271,14 +271,12 @@ function GridCell({
   if (!cell) return null;
 
   const { from, recommended, row } = cell;
-  const changed = row.sizing.onOtherRelease;
-  const level = sizingLevelLabel(row.sizing.level);
+  const level = sizingLevelLabel(row.level);
   const places = [
     ...new Set(row.recommendedIn.map(({ position, useCase }) => `${useCase} #${position}`)),
   ];
   const label = [
     `${hardwareClass.label}: ${level}`,
-    changed && "engine changed",
     from && `from ${from.label}`,
     recommended && "recommended",
   ]
@@ -287,22 +285,19 @@ function GridCell({
 
   return (
     <SizingSquare
-      changed={changed}
       label={label}
-      level={row.sizing.level}
+      level={row.level}
       muted={Boolean(from)}
       recommended={recommended}
       tooltip={
         <>
           <span className="font-semibold">
             {hardwareClass.label} · {level}
-            {changed ? " · engine changed" : ""}
           </span>
           {from ? <span>From {from.label}</span> : null}
-          {row.sizing.level === "not-sized" ? null : (
+          {row.level === "not-sized" ? null : (
             <span>
               Sized on {row.establishedOnVersion ?? row.engineVersion}
-              {changed ? `, runs ${row.engineLineName} ${row.engineVersion}` : ""}
               {row.sizingDate ? ` · ${row.sizingDate}` : ""}
             </span>
           )}
@@ -316,7 +311,7 @@ function GridCell({
 // How many of the cells a model's profiles declare have a sizing record, at any level.
 function SizedCount({ model }: { model: ModelSupport }) {
   const rows = model.profiles.flatMap((profile) => profile.rows);
-  const sized = rows.filter(({ sizing }) => sizing.level !== "not-sized").length;
+  const sized = rows.filter(({ level }) => level !== "not-sized").length;
   return (
     <span className="text-xs text-muted-foreground">
       <span className="font-semibold text-foreground">{sized}</span> of {rows.length} sized

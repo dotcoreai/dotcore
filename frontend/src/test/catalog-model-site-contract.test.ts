@@ -183,7 +183,6 @@ describe("separate catalog and model read contracts", () => {
       "LaunchRejectionReason",
       "ContextBoundReason",
       "ModelRecommendationFit",
-      "SizingEstablishment",
       "SizingWorkStep",
       "EngineReleaseRole",
       "ModelCompatibilityStatus",

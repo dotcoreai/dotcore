@@ -1,4 +1,4 @@
-import { CpuIcon, ListTodoIcon, RefreshCwIcon, ServerIcon, StarIcon, TagIcon } from "lucide-react";
+import { CpuIcon, ListTodoIcon, ServerIcon, StarIcon, TagIcon } from "lucide-react";
 import { useMemo } from "react";
 import { useOutletContext } from "react-router-dom";
 
@@ -32,7 +32,7 @@ import {
   type RecommendationListSupport,
   type ReleaseSetup,
   type SupportRow,
-  workReasons,
+  workGroups,
 } from "./catalog-support";
 import {
   ClassCell,
@@ -53,7 +53,6 @@ import {
   RowNameCell,
   SetupClassCell,
   SetupModelCell,
-  SetupStatusCell,
   SizingLevelCell,
   WorkReasonCell,
 } from "./maintainer-cells";
@@ -75,7 +74,7 @@ import {
   supportFields,
 } from "./maintainer-view-state";
 
-/** The Sizing view: the rows that need sizing work, in work order, grouped by why they need it. */
+/** The Sizing view: the rows that need sizing work, in work order, grouped by sizing level. */
 export function SizingWorkView() {
   const support = useOutletContext<CatalogSupport>();
   const rows = useMemo(() => support.rows.filter(({ workRank }) => workRank), [support]);
@@ -94,8 +93,8 @@ export function SizingWorkView() {
 }
 
 /**
- * The Engines view: each engine line, newest release first, over its live releases, each opening
- * on the setups it lists. Lines start open; only the newest release starts open.
+ * The Engines view: each engine line over its live releases, newest first, each opening on the
+ * setups that run it. Lines and their default releases start open.
  */
 export function EnginesView() {
   const support = useOutletContext<CatalogSupport>();
@@ -241,7 +240,6 @@ function fieldUi(support: CatalogSupport): Record<MaintainerField, DataTableFiel
   return {
     engine: { icon: CpuIcon },
     hardwareClass: { icon: ServerIcon, renderValue: classMenuValue(support.hardwareClasses) },
-    recheck: { icon: RefreshCwIcon },
     recommended: { icon: StarIcon },
     sizing: sizingFieldUi,
   };
@@ -271,24 +269,23 @@ const sizingWorkUi: ViewUi<SupportRow, SupportRow, SizingWorkColumn, MaintainerF
     cell: (step, table) => (
       <WorkReasonCell
         count={table.rows.filter(({ row }) => row.nextStep === step).length}
-        title={reasonTitle(step)}
+        title={groupTitle(step)}
       />
     ),
     id: ({ row }) => row.nextStep,
-    name: reasonTitle,
+    name: groupTitle,
   },
 };
 
-// Builds over the support answer, since each line's band reads its newest release whatever the
+// Builds over the support answer, since each line's band counts all its releases whatever the
 // filters show.
 function enginesUi(
   support: CatalogSupport,
 ): ViewUi<EngineReleaseSupport, ReleaseSetup, EnginesColumn, EnginesField> {
-  const newest = new Map<string, EngineReleaseSupport>();
+  const lines = new Map<string, EngineReleaseSupport[]>();
   for (const release of support.engineReleases) {
-    if (!newest.has(release.engineLineId)) newest.set(release.engineLineId, release);
+    lines.set(release.engineLineId, [...(lines.get(release.engineLineId) ?? []), release]);
   }
-  const first = support.engineReleases[0]?.engineReleaseId;
 
   return {
     child: {
@@ -303,10 +300,10 @@ function enginesUi(
         cell: ({ row }) => <EngineReleaseRowCell release={row} />,
         childCell: (setup) => <SetupModelCell setup={setup} />,
       },
-      status: { cell: empty, childCell: (setup) => <SetupStatusCell setup={setup} /> },
+      sizing: { cell: empty, childCell: (setup) => <SizingLevelCell row={setup} /> },
     },
     countsRows: true,
-    defaultExpanded: ({ row }) => row.engineReleaseId === first,
+    defaultExpanded: ({ row }) => row.role === "default",
     fields: enginesFields,
     fieldUi: () => ({
       engine: { icon: CpuIcon },
@@ -314,12 +311,9 @@ function enginesUi(
       role: { icon: TagIcon },
     }),
     group: {
-      cell: (lineId) => {
-        const release = newest.get(lineId);
-        return release ? <EngineLineCell newest={release} /> : null;
-      },
+      cell: (lineId) => <EngineLineCell releases={lines.get(lineId) ?? []} />,
       id: ({ row }) => row.engineLineId,
-      name: (lineId) => newest.get(lineId)?.engineLineName ?? lineId,
+      name: (lineId) => lines.get(lineId)?.[0]?.engineLineName ?? lineId,
     },
   };
 }
@@ -357,6 +351,6 @@ function empty() {
 }
 
 // A Sizing view group's title, from the work step its rows share.
-function reasonTitle(step: string): string {
-  return workReasons.find((reason) => reason.step === step)?.title ?? step;
+function groupTitle(step: string): string {
+  return workGroups.find((group) => group.step === step)?.title ?? step;
 }

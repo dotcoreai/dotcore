@@ -127,19 +127,20 @@ flowchart LR
   ([README](README.md#principles)).
 - Show how well the catalog sizes each model profile, as the server answers it: a badge on rough
   and not-sized profiles, a per-model roll-up and a Sizing filter with a sized-only preset.
-- Show the catalog's support to the people who maintain it on a maintainer page under Models: the
-  sizing work, each profile on a hardware class in work order, grouped by why it needs work (never
-  sized, engine changed, rough only), with its engine's version and where and when it was sized on
-  hover and focus; each engine line with its live releases, newest first, each with the
-  profiles on a hardware class it lists, how many are sized on it and each one's status there
-  (sized, re-check or not sized, with where and when it was sized), filtered by engine, role and
-  whether any is left to size; each model as a grid of its profiles against every hardware class,
-  in the class tree's order, each cell the profile's sizing level there or engine changed in its
-  place, marked where it is recommended, repeated muted on the narrower classes a wider one covers,
-  and blank where the profile doesn't run, with how many of the model's cells are sized; and each
-  declared recommendation list with its entries in order. The models grid filters by engine and
-  sizing level; the other views by hardware class (related classes included), engine, sizing level,
-  needs re-check and recommended. Every view filters through the console's usual table controls.
+- Show the catalog's support to the people who maintain it on a maintainer page under Models, in
+  one vocabulary, the sizing levels not sized, rough and fitted: the sizing work, each profile on a
+  hardware class that needs work, in work order, grouped as not sized then rough with their counts,
+  with its engine's version and where and when it was sized on hover and focus; each engine line
+  with its live releases, newest first, each with its role (default, candidate or pinned), how many
+  of the profiles on a hardware class that run it are not sized and rough, and each one's level
+  (with where and when it was sized), filtered by engine, role and whether any is not sized or
+  rough; each model as a grid of its profiles against every hardware class, in the class tree's
+  order, each cell the profile's sizing level there, marked where it is recommended, repeated muted
+  on the narrower classes a wider one covers, and blank where the profile doesn't run, with how
+  many of the model's cells are sized; and each declared recommendation list with its entries in
+  order and their levels. The models grid filters by engine and sizing level; the other views by
+  hardware class (related classes included), engine, sizing level and recommended. Every view
+  filters through the console's usual table controls.
   The hardware class filter shows each class under its wider classes, by the parent the server
   answers for each; cells name the class alone. The page draws the server's support answer and
   holds no ranking, roll-up, status or class rule. A per-browser developer preference shows the

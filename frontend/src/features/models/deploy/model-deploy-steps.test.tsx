@@ -1857,8 +1857,8 @@ const candidateRelease = (() => {
 
 const candidateEngines = singleReleaseLines([...runtimeSchemaReleases, candidateRelease]);
 
-// The server's choices for the llama.cpp profiles, newest first: a candidate whose sizing is
-// carried over, then its default, sized.
+// The server's choices for the llama.cpp profiles, newest first: a candidate not sized, then its
+// default, sized.
 const candidateChoices: EngineReleaseChoice[] = [
   {
     engineReleaseId: candidateRelease.engineReleaseId,
