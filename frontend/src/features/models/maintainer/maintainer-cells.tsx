@@ -75,10 +75,7 @@ export function EngineReleaseCell({ row }: { row: SupportRow }) {
   );
 }
 
-/**
- * A row's sizing level, with a re-check on the release it runs when it or a binding was sized on
- * another one, and each binding's sizing when they differ.
- */
+/** A row's sizing level, with a re-check on the release it runs when it was sized on another one. */
 export function SizingCell({ row }: { row: SupportRow }) {
   return (
     <div className="flex flex-col items-start gap-1 whitespace-normal">
@@ -89,13 +86,6 @@ export function SizingCell({ row }: { row: SupportRow }) {
           <span className="inline-block font-mono whitespace-nowrap">{row.engineReleaseId}</span>
         </span>
       ) : null}
-      {row.bindings.map(({ bindingId, sizing }) => (
-        <div className="flex items-center gap-1.5 text-xs whitespace-nowrap" key={bindingId}>
-          <span className="font-mono text-muted-foreground">{bindingId}</span>
-          <LevelBadge sizing={sizing} />
-          {sizing.onOtherRelease ? <span className="text-muted-foreground">re-check</span> : null}
-        </div>
-      ))}
     </div>
   );
 }
@@ -208,8 +198,7 @@ export function SetupClassCell({ setup }: { setup: ReleaseSetup }) {
 
 /**
  * A setup's status on the release, and its sizing level unless it is not sized. The status tooltip
- * says where and when the sizing was established. When its bindings differ, the level is the weakest
- * and its tooltip lists each.
+ * says where and when the sizing was established.
  */
 export function SetupStatusCell({ setup }: { setup: ReleaseSetup }) {
   const level = sizingLevels.find(({ value }) => value === setup.level)?.label.toLowerCase();
@@ -228,24 +217,7 @@ export function SetupStatusCell({ setup }: { setup: ReleaseSetup }) {
           <TooltipContent>{establishment(setup)}</TooltipContent>
         </Tooltip>
       )}
-      {setup.status === "not-sized" ? null : setup.bindings.length ? (
-        <Tooltip>
-          <TooltipTrigger className="rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
-            <Badge variant="outline">{level}</Badge>
-          </TooltipTrigger>
-          <TooltipContent>
-            Weakest of{" "}
-            {setup.bindings
-              .map(
-                ({ bindingId, sizing }) =>
-                  `${bindingId}: ${sizingLevels.find(({ value }) => value === sizing.level)?.label.toLowerCase()}`,
-              )
-              .join(", ")}
-          </TooltipContent>
-        </Tooltip>
-      ) : (
-        <Badge variant="outline">{level}</Badge>
-      )}
+      {setup.status === "not-sized" ? null : <Badge variant="outline">{level}</Badge>}
     </span>
   );
 }

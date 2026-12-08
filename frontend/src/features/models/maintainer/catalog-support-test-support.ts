@@ -26,8 +26,8 @@ import { type CatalogSupport, projectCatalogSupport } from "./catalog-support";
 /**
  * A synthetic catalog and its support answer for the maintainer tests. Six nested hardware classes,
  * two engine lines (llama.cpp with an older and a newer pinned release, vLLM), three models (one
- * unscored), and four rows in work order: a not-sized row, a re-check on a row declared on the
- * wider `nvidia` class, a rough row whose bindings differ, and a fitted row that needs no work.
+ * unscored), and four profile rows in work order: a not-sized row, a re-check on a row declared on
+ * the wider `nvidia` class, a rough row, and a fitted row that needs no work.
  * The live releases come newest first, each with the setups it lists and their status on it.
  */
 export function syntheticSupport(): {
@@ -98,9 +98,16 @@ export function syntheticSupport(): {
           releasedOn: "2026-12-04",
           role: EngineReleaseRole.PINNED,
           setups: [
-            setup("gamma", "llama", "apple", SizingLevel.NOT_SIZED),
-            setup("alpha", "llama-pin", "nvidia-dedicated", SizingLevel.ROUGH, "llama-1"),
-            setup("beta", "llama", "nvidia-dedicated", SizingLevel.FITTED, "llama-2"),
+            setup("gamma", "default", "llama", "apple", SizingLevel.NOT_SIZED),
+            setup(
+              "alpha",
+              "default",
+              "llama-pin",
+              "nvidia-dedicated",
+              SizingLevel.ROUGH,
+              "llama-1",
+            ),
+            setup("beta", "fast", "llama", "nvidia-dedicated", SizingLevel.FITTED, "llama-2"),
           ],
         },
         {
@@ -110,8 +117,8 @@ export function syntheticSupport(): {
           releasedOn: "2026-11-26",
           role: EngineReleaseRole.DEFAULT,
           setups: [
-            setup("gamma", "llama", "apple", SizingLevel.NOT_SIZED),
-            setup("beta", "llama", "nvidia-dedicated", SizingLevel.FITTED),
+            setup("gamma", "default", "llama", "apple", SizingLevel.NOT_SIZED),
+            setup("beta", "fast", "llama", "nvidia-dedicated", SizingLevel.FITTED),
           ],
         },
         {
@@ -120,7 +127,7 @@ export function syntheticSupport(): {
           engineVersion: "0.1",
           releasedOn: "2026-11-20",
           role: EngineReleaseRole.DEFAULT,
-          setups: [setup("beta", "vllm", "nvidia", SizingLevel.FITTED, "vllm-0")],
+          setups: [setup("beta", "fast", "vllm", "nvidia", SizingLevel.FITTED, "vllm-0")],
         },
         {
           engineLineId: "llama-cpp",
@@ -130,7 +137,7 @@ export function syntheticSupport(): {
           role: EngineReleaseRole.PINNED,
           setups: [
             {
-              ...setup("alpha", "llama-pin", "nvidia-dedicated", SizingLevel.ROUGH),
+              ...setup("alpha", "default", "llama-pin", "nvidia-dedicated", SizingLevel.ROUGH),
               pinnedHere: true,
             },
           ],
@@ -176,22 +183,26 @@ export function syntheticSupport(): {
       ],
       rows: [
         row({
+          bindingId: "q4",
           configurationId: "llama",
           engineLineId: "llama-cpp",
           engineReleaseId: "llama-2",
           hardwareClassId: "apple",
           modelId: "gamma",
+          profileId: "default",
           nextStep: SizingWorkStep.SIZE,
           relatedHardwareClassIds: ["apple"],
           sizingStatus: { level: SizingLevel.NOT_SIZED },
           workRank: 1,
         }),
         row({
+          bindingId: "q4",
           configurationId: "vllm",
           engineLineId: "vllm",
           engineReleaseId: "vllm-1",
           hardwareClassId: "nvidia",
           modelId: "beta",
+          profileId: "fast",
           nextStep: SizingWorkStep.RECHECK,
           recommendedIn: [
             { hardwareClassId: "nvidia", position: 1, useCase: UseCase.CHAT_ASSISTANT },
@@ -210,27 +221,13 @@ export function syntheticSupport(): {
           workRank: 2,
         }),
         row({
-          bindings: [
-            {
-              bindingId: "q4",
-              nextStep: SizingWorkStep.FIT,
-              sizingEstablishment: SizingEstablishment.ON_RELEASE,
-              establishedOnEngineReleaseId: "llama-1",
-              sizingStatus: { level: SizingLevel.ROUGH },
-            },
-            {
-              bindingId: "q8",
-              nextStep: SizingWorkStep.NONE,
-              sizingEstablishment: SizingEstablishment.ON_RELEASE,
-              establishedOnEngineReleaseId: "llama-1",
-              sizingStatus: { level: SizingLevel.FITTED },
-            },
-          ],
+          bindingId: "q4",
           configurationId: "llama-pin",
           engineLineId: "llama-cpp",
           engineReleaseId: "llama-1",
           hardwareClassId: "nvidia-dedicated",
           modelId: "alpha",
+          profileId: "default",
           nextStep: SizingWorkStep.FIT,
           pinned: true,
           relatedHardwareClassIds: ["nvidia", "nvidia-dedicated", "nvidia-gb202"],
@@ -241,11 +238,13 @@ export function syntheticSupport(): {
           workRank: 3,
         }),
         row({
+          bindingId: "q4",
           configurationId: "llama",
           engineLineId: "llama-cpp",
           engineReleaseId: "llama-2",
           hardwareClassId: "nvidia-dedicated",
           modelId: "beta",
+          profileId: "fast",
           nextStep: SizingWorkStep.NONE,
           recommendedIn: [
             { hardwareClassId: "nvidia-dedicated", position: 2, useCase: UseCase.CODING },
@@ -273,16 +272,19 @@ function row(init: MessageInitShape<typeof CatalogSupportRowSchema>) {
 // A setup a release lists: not sized, sized on the release, or sized on the release named.
 function setup(
   modelId: string,
+  profileId: string,
   configurationId: string,
   hardwareClassId: string,
   sizingLevel: SizingLevel,
   establishedOnEngineReleaseId?: string,
 ): MessageInitShape<typeof CatalogReleaseSetupSchema> {
   return {
+    bindingId: "q4",
     configurationId,
     establishedOnEngineReleaseId,
     hardwareClassId,
     modelId,
+    profileId,
     sizingEstablishment:
       sizingLevel === SizingLevel.NOT_SIZED
         ? SizingEstablishment.UNSPECIFIED

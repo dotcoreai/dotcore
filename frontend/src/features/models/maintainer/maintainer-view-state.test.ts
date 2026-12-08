@@ -91,19 +91,19 @@ describe("maintainer tables", () => {
         "next",
         [],
         [
-          "gamma/llama/apple not-sized",
-          "alpha/llama-pin/nvidia-dedicated other-release",
-          "beta/llama/nvidia-dedicated other-release",
+          "gamma/default/apple not-sized",
+          "alpha/default/nvidia-dedicated other-release",
+          "beta/fast/nvidia-dedicated other-release",
         ],
       ],
       [
         "llama-2",
         "default",
         [],
-        ["gamma/llama/apple not-sized", "beta/llama/nvidia-dedicated on-release"],
+        ["gamma/default/apple not-sized", "beta/fast/nvidia-dedicated on-release"],
       ],
-      ["vllm-1", "default", [], ["beta/vllm/nvidia other-release"]],
-      ["llama-1", "pinned", ["Alpha 7B"], ["alpha/llama-pin/nvidia-dedicated on-release"]],
+      ["vllm-1", "default", [], ["beta/fast/nvidia other-release"]],
+      ["llama-1", "pinned", ["Alpha 7B"], ["alpha/default/nvidia-dedicated on-release"]],
     ]);
   });
 
@@ -153,8 +153,8 @@ describe("maintainer tables", () => {
     expect(
       table.rows.map(({ children, row }) => [row.engineReleaseId, children.map(({ id }) => id)]),
     ).toEqual([
-      ["llama-3", ["alpha/llama-pin/nvidia-dedicated"]],
-      ["llama-1", ["alpha/llama-pin/nvidia-dedicated"]],
+      ["llama-3", ["alpha/default/nvidia-dedicated"]],
+      ["llama-1", ["alpha/default/nvidia-dedicated"]],
     ]);
   });
 
@@ -192,8 +192,8 @@ describe("maintainer tables", () => {
     expect(
       table.rows.map(({ children, row }) => [row.modelId, children.map(({ id }) => id)]),
     ).toEqual([
-      ["beta", ["beta/vllm/nvidia", "beta/llama/nvidia-dedicated"]],
-      ["alpha", ["alpha/llama-pin/nvidia-dedicated"]],
+      ["beta", ["beta/fast/nvidia", "beta/fast/nvidia-dedicated"]],
+      ["alpha", ["alpha/default/nvidia-dedicated"]],
     ]);
   });
 });

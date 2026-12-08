@@ -501,7 +501,7 @@ function rowSearchText(row: SupportRow): string[] {
     row.configurationId,
     row.engineReleaseId,
     row.hardwareClassName,
-    ...row.profileIds,
+    row.profileId,
   ];
 }
 

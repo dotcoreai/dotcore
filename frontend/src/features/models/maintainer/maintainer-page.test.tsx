@@ -66,7 +66,7 @@ describe("Maintainer page", () => {
         "Fit",
         "Alpha 7Bllama-pin on NVIDIA › Dedicated memory",
         "llama-1llama.cpppinned",
-        "Roughq4Roughq8Fitted",
+        "Rough",
         "2026-11-12",
         "—",
       ],

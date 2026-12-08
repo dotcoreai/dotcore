@@ -147,7 +147,6 @@ describe("separate catalog and model read contracts", () => {
       "ListCatalogSupportRequest",
       "ListCatalogSupportResponse",
       "CatalogSupportRow",
-      "CatalogSupportBinding",
       "CatalogRecommendationPosition",
       "CatalogRecommendationList",
       "CatalogRecommendationEntry",

@@ -34,44 +34,37 @@ export interface CatalogSupport {
 }
 
 /**
- * One model configuration on one hardware class it supports, as the server answers it: the release
- * it runs, its rolled-up sizing, where it is recommended, and the sizing work it needs next.
+ * One model profile on one hardware class, as the server answers it: the configuration and release
+ * it runs, its default binding's sizing, where it is recommended, and the sizing work it needs next.
  */
 export interface SupportRow {
-  /** Each binding's sizing; empty when every binding is sized the same. */
-  bindings: readonly SupportBinding[];
+  bindingId: string;
   configurationId: string;
   engineLineId: string;
   engineReleaseId: string;
   hardwareClassId: string;
   hardwareClassName: string;
   hardwareClassPath: ClassPath;
-  /** Unique among rows: model, configuration and hardware class. */
+  /** Unique among rows: model, profile and hardware class. */
   id: string;
   intelligence?: number;
   modelId: string;
   modelName: string;
-  /** Whether the row or one of its bindings is sized on another release than the one it runs. */
+  /** Whether the row is sized on another release than the one it runs. */
   needsRecheck: boolean;
   nextStep: WorkStep;
   /** Position in the server's answer, which is the work order. */
   order: number;
   pinned: boolean;
-  profileIds: readonly string[];
+  profileId: string;
   recommendedIn: readonly RecommendationPlace[];
   /** Hardware classes equal to, wider or narrower than the row's, which the class filter matches. */
   relatedHardwareClassIds: readonly string[];
   sizing: SupportSizing;
-  /** Oldest date of the bindings' sizing; absent when any binding isn't sized. */
+  /** Date the sizing was established; absent when it isn't sized. */
   sizingDate?: string;
   /** Position in the catalog-wide work order; absent when the row needs no work. */
   workRank?: number;
-}
-
-export interface SupportBinding {
-  bindingId: string;
-  nextStep: WorkStep;
-  sizing: SupportSizing;
 }
 
 /** How far a sizing is established, and whether it was on another release than the one run. */
@@ -117,12 +110,10 @@ export interface EngineReleaseSupport {
 export type ReleaseRole = "next" | "default" | "pinned";
 
 /**
- * One model configuration on one hardware class that a release lists, with its sizing on that
- * release as the server answers it.
+ * One model profile on one hardware class that a release lists, with its default binding's sizing
+ * on that release as the server answers it.
  */
 export interface ReleaseSetup {
-  /** Each binding's sizing, from the configuration's support row; empty when they are the same. */
-  bindings: readonly SupportBinding[];
   configurationId: string;
   /** Version, or name once retired, of the release the sizing was established on, when recorded. */
   establishedOnVersion?: string;
@@ -131,9 +122,9 @@ export interface ReleaseSetup {
   /** Position of the hardware class in the class hierarchy. */
   hardwareClassOrder: number;
   hardwareClassPath: ClassPath;
-  /** Unique among a release's setups: model, configuration and hardware class. */
+  /** Unique among a release's setups: model, profile and hardware class. */
   id: string;
-  /** Sizing level of the weakest binding, whatever release it was established on. */
+  /** Sizing level, whatever release it was established on. */
   level: SizingLevelKey;
   modelId: string;
   modelName: string;
@@ -142,7 +133,7 @@ export interface ReleaseSetup {
   pinnedHere: boolean;
   /** The release that lists it, which its filters read. */
   release: EngineReleaseSupport;
-  /** Oldest date of the bindings' sizing; absent when any binding isn't sized. */
+  /** Date the sizing was established; absent when it isn't sized. */
   sizingDate?: string;
   status: SetupStatus;
 }
@@ -314,29 +305,23 @@ function supportRow(
   classOf: ClassLookup,
 ): SupportRow {
   const sizing = supportSizing(row.sizingStatus, row.sizingEstablishment);
-  const bindings = row.bindings.map((binding) => ({
-    bindingId: binding.bindingId,
-    nextStep: workStep(binding.nextStep),
-    sizing: supportSizing(binding.sizingStatus, binding.sizingEstablishment),
-  }));
 
   return {
-    bindings,
+    bindingId: row.bindingId,
     configurationId: row.configurationId,
     engineLineId: row.engineLineId,
     engineReleaseId: row.engineReleaseId,
     hardwareClassId: row.hardwareClassId,
     ...classOf(row.hardwareClassId),
-    id: `${row.modelId}/${row.configurationId}/${row.hardwareClassId}`,
+    id: `${row.modelId}/${row.profileId}/${row.hardwareClassId}`,
     intelligence: model?.intelligence?.overall,
     modelId: row.modelId,
     modelName: model?.displayName || row.modelId,
-    needsRecheck:
-      sizing.onOtherRelease || bindings.some((binding) => binding.sizing.onOtherRelease),
+    needsRecheck: sizing.onOtherRelease,
     nextStep: workStep(row.nextStep),
     order,
     pinned: row.pinned,
-    profileIds: row.profileIds,
+    profileId: row.profileId,
     recommendedIn: row.recommendedIn.map((place) => ({
       hardwareClassId: place.hardwareClassId,
       ...classOf(place.hardwareClassId),
@@ -381,9 +366,7 @@ function recommendationEntry(
   const model = models.get(entry.modelId);
   const profile = model?.profiles.find(({ profileId }) => profileId === entry.profileId);
   const rows = entry.rows.flatMap((target) => {
-    const row = rowsById.get(
-      `${entry.modelId}/${target.configurationId}/${target.hardwareClassId}`,
-    );
+    const row = rowsById.get(`${entry.modelId}/${entry.profileId}/${target.hardwareClassId}`);
     return row ? [row] : [];
   });
   const needs = entry.rows.flatMap(({ comparedRequirements }) => {
@@ -481,13 +464,12 @@ function releaseSetup(
     versions: Map<string, string>;
   },
 ): ReleaseSetup {
-  const id = `${setup.modelId}/${setup.configurationId}/${setup.hardwareClassId}`;
+  const id = `${setup.modelId}/${setup.profileId}/${setup.hardwareClassId}`;
   const row = rowsById.get(id);
   const status = setupStatusKeys[setup.sizingEstablishment] ?? "not-sized";
   const establishedOn = setup.establishedOnEngineReleaseId;
 
   return {
-    bindings: row?.bindings ?? [],
     configurationId: setup.configurationId,
     establishedOnVersion: establishedOn ? versions.get(establishedOn) || establishedOn : undefined,
     hardwareClassId: setup.hardwareClassId,
