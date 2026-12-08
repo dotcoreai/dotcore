@@ -2011,7 +2011,7 @@ mod tests {
           unit: bytes
           equation: "${baseBytes}"
 "#,
-            r#"        evidence: { level: FITTED, date: 2026-11-01 }
+            r#"        evidence: { level: FITTED, engineReleaseId: "fixture-engine", date: 2026-11-01 }
         bindingSizing:
           - bindingId: "sized"
             parameters:
@@ -2148,7 +2148,7 @@ mod tests {
           unit: bytes
           equation: "${baseBytes} + ${offsetBytes} + ${bytesPerToken} * ${total-context}"
 "#,
-            r#"        evidence: { level: FITTED, date: 2026-11-01 }
+            r#"        evidence: { level: FITTED, engineReleaseId: "fixture-engine", date: 2026-11-01 }
         parameters:
           offsetBytes: 7
         bindingSizing:
@@ -2159,7 +2159,7 @@ mod tests {
             parameters:
               baseBytes: 200
       - hardwareClassId: "apple"
-        evidence: { level: FITTED, date: 2026-11-01 }
+        evidence: { level: FITTED, engineReleaseId: "fixture-engine", date: 2026-11-01 }
         parameters:
           offsetBytes: 1000
         bindingSizing:
@@ -2265,7 +2265,7 @@ mod tests {
         for (case, support_sizing, expected) in [
             (
                 "undeclared",
-                r#"        evidence: { level: FITTED, date: 2026-11-01 }
+                r#"        evidence: { level: FITTED, engineReleaseId: "fixture-engine", date: 2026-11-01 }
         bindingSizing:
           - bindingId: "sized"
             parameters:
@@ -2279,7 +2279,7 @@ mod tests {
             ),
             (
                 "missing-binding-constant",
-                r#"        evidence: { level: FITTED, date: 2026-11-01 }
+                r#"        evidence: { level: FITTED, engineReleaseId: "fixture-engine", date: 2026-11-01 }
         bindingSizing:
           - bindingId: "sized"
             parameters:
@@ -2290,7 +2290,7 @@ mod tests {
             ),
             (
                 "binding-without-sizing",
-                r#"        evidence: { level: FITTED, date: 2026-11-01 }
+                r#"        evidence: { level: FITTED, engineReleaseId: "fixture-engine", date: 2026-11-01 }
         bindingSizing:
           - bindingId: "sized"
             parameters:
@@ -2300,7 +2300,7 @@ mod tests {
             ),
             (
                 "support-entry-without-constants",
-                "        evidence: { level: FITTED, date: 2026-11-01 }\n",
+                "        evidence: { level: FITTED, engineReleaseId: \"fixture-engine\", date: 2026-11-01 }\n",
                 "models/fixture.yaml: model \"fixture-model\" configuration \"local\" hardware class \"nvidia\" has no sizing for binding \"second\"\nmodels/fixture.yaml: model \"fixture-model\" configuration \"local\" hardware class \"nvidia\" has no sizing for binding \"sized\"",
             ),
         ] {
@@ -2334,31 +2334,6 @@ mod tests {
 
     #[test]
     fn an_evidence_mark_requires_a_calendar_date() {
-        let load = |mark: &str| {
-            let root = temporary_catalog_root().join("mark-date");
-            create_empty_catalog_source(&root);
-            write_sizing_engine(&root);
-            write_sizing_model_with(
-                &root,
-                RECOMMENDED_MODEL_SIZING,
-                &format!("        evidence: {mark}\n{UNPARAMETERIZED_BINDING_SIZING}"),
-                &format!("      values:\n{SIZING_ENGINE_CACHE_DEFAULT}"),
-            );
-            let loaded = Catalog::load_with_policy(
-                &root,
-                OciArtifactPolicy::Development,
-                &ACCEPT_ENGINE_DECLARATIONS,
-            )
-            .map(|catalog| {
-                catalog
-                    .sizing_date("fixture-model", "local", "nvidia", "sized")
-                    .map(str::to_owned)
-            })
-            .map_err(|error| error.to_string());
-            fs::remove_dir_all(root).expect("Catalog fixture cleanup");
-            loaded
-        };
-
         let rejected = |date: &str| {
             Err(format!(
                 "Catalog diagnostics: models/fixture.yaml: model \"fixture-model\" configuration \"local\" hardware class \"nvidia\" evidence mark has date {date:?}, which must be a calendar date as YYYY-MM-DD"
@@ -2366,13 +2341,28 @@ mod tests {
         };
 
         assert_eq!(
-            load("{ level: ROUGH, date: 2026-11-30 }"),
+            load_mark_date(
+                r#"{ level: ROUGH, engineReleaseId: "fixture-engine", date: 2026-11-30 }"#
+            ),
             Ok(Some("2026-11-30".to_owned()))
         );
-        assert_eq!(load("{ level: ROUGH }"), rejected(""));
         assert_eq!(
-            load("{ level: ROUGH, date: 2026-11-31 }"),
+            load_mark_date(r#"{ level: ROUGH, engineReleaseId: "fixture-engine" }"#),
+            rejected("")
+        );
+        assert_eq!(
+            load_mark_date(
+                r#"{ level: ROUGH, engineReleaseId: "fixture-engine", date: 2026-11-31 }"#
+            ),
             rejected("2026-11-31")
+        );
+    }
+
+    #[test]
+    fn an_evidence_mark_without_an_engine_release_is_rejected_naming_the_mark() {
+        assert_eq!(
+            load_mark_date("{ level: ROUGH, date: 2026-11-30 }"),
+            Err("Catalog diagnostics: models/fixture.yaml: model \"fixture-model\" configuration \"local\" hardware class \"nvidia\" evidence mark names no engine release; name the release the configuration ran when the sizing was established".to_owned())
         );
     }
 
@@ -2389,14 +2379,14 @@ mod tests {
             (
                 "",
                 Some(
-                    "models/fixture.yaml: model \"fixture-model\" configuration \"local\" hardware class \"nvidia\" evidence mark names an empty engine release; name the release the sizing was established at, or leave it out"
+                    "models/fixture.yaml: model \"fixture-model\" configuration \"local\" hardware class \"nvidia\" evidence mark names no engine release; name the release the configuration ran when the sizing was established"
                         .to_owned(),
                 ),
             ),
             (
                 " ",
                 Some(
-                    "models/fixture.yaml: model \"fixture-model\" configuration \"local\" hardware class \"nvidia\" evidence mark names an empty engine release; name the release the sizing was established at, or leave it out"
+                    "models/fixture.yaml: model \"fixture-model\" configuration \"local\" hardware class \"nvidia\" evidence mark names no engine release; name the release the configuration ran when the sizing was established"
                         .to_owned(),
                 ),
             ),
@@ -2453,7 +2443,7 @@ mod tests {
                     } else {
                         SizingStatus::CarriedOver {
                             level: SizingLevel::Rough,
-                            established_on: Some(release.to_owned()),
+                            established_on: release.to_owned(),
                         }
                     };
                     assert_eq!(status("nvidia"), expected_status, "{release}");
@@ -4762,5 +4752,31 @@ profiles:
             dotcore_proto::yaml::to_string(application).expect("Application YAML"),
         )
         .expect("Application fixture");
+    }
+    /// Loads the sizing fixture with `mark` as its class evidence mark and returns the mark's date,
+    /// or the load error.
+    fn load_mark_date(mark: &str) -> Result<Option<String>, String> {
+        let root = temporary_catalog_root().join("mark-date");
+        create_empty_catalog_source(&root);
+        write_sizing_engine(&root);
+        write_sizing_model_with(
+            &root,
+            RECOMMENDED_MODEL_SIZING,
+            &format!("        evidence: {mark}\n{UNPARAMETERIZED_BINDING_SIZING}"),
+            &format!("      values:\n{SIZING_ENGINE_CACHE_DEFAULT}"),
+        );
+        let loaded = Catalog::load_with_policy(
+            &root,
+            OciArtifactPolicy::Development,
+            &ACCEPT_ENGINE_DECLARATIONS,
+        )
+        .map(|catalog| {
+            catalog
+                .sizing_date("fixture-model", "local", "nvidia", "sized")
+                .map(str::to_owned)
+        })
+        .map_err(|error| error.to_string());
+        fs::remove_dir_all(root).expect("Catalog fixture cleanup");
+        loaded
     }
 }

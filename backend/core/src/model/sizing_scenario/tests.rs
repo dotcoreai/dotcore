@@ -2181,7 +2181,8 @@ fn scenario_catalog() -> Catalog {
                 LLAMA_OPEN_FLAT_MODEL,
                 "engineLineId: \"llama\"",
                 "engineLineId: \"llama-open\"",
-            ),
+            )
+            .replace("engineReleaseId: \"llama\"", "engineReleaseId: \"llama-open\""),
         ),
         (
             "models/llama-micro-batch.yaml",
@@ -2204,8 +2205,8 @@ fn scenario_catalog() -> Catalog {
                 NINFER_MODEL_DECLARATION,
                 NINFER_MODEL,
                 NINFER_UNIFIED_MODEL,
-                "      - hardwareClassId: \"dedicated\"\n        evidence:\n          level: FITTED\n          date: 2026-11-01\n        bindingSizing: [{ bindingId: \"weights\" }]\n",
-                "      - hardwareClassId: \"dedicated\"\n        evidence:\n          level: FITTED\n          date: 2026-11-01\n        bindingSizing: [{ bindingId: \"weights\" }]\n      - hardwareClassId: \"unified\"\n        evidence:\n          level: FITTED\n          date: 2026-11-01\n        bindingSizing: [{ bindingId: \"weights\" }]\n",
+                "      - hardwareClassId: \"dedicated\"\n        evidence:\n          level: FITTED\n          engineReleaseId: \"ninfer\"\n          date: 2026-11-01\n        bindingSizing: [{ bindingId: \"weights\" }]\n",
+                "      - hardwareClassId: \"dedicated\"\n        evidence:\n          level: FITTED\n          engineReleaseId: \"ninfer\"\n          date: 2026-11-01\n        bindingSizing: [{ bindingId: \"weights\" }]\n      - hardwareClassId: \"unified\"\n        evidence:\n          level: FITTED\n          engineReleaseId: \"ninfer\"\n          date: 2026-11-01\n        bindingSizing: [{ bindingId: \"weights\" }]\n",
             ),
         ),
         (
@@ -2263,12 +2264,14 @@ fn scenario_catalog() -> Catalog {
         parameters: { kvBytesPerToken: 65536 }
         evidence:
           level: FITTED
+          engineReleaseId: "vllm"
           date: 2026-11-01
         bindingSizing: [{ bindingId: "snapshot" }]
       - hardwareClassId: "unified"
         parameters: { kvBytesPerToken: 131072 }
         evidence:
           level: FITTED
+          engineReleaseId: "vllm"
           date: 2026-11-01
         bindingSizing: [{ bindingId: "snapshot" }]
 "#,
@@ -2372,11 +2375,13 @@ configurations:
       - hardwareClassId: "dedicated"
         evidence:
           level: FITTED
+          engineReleaseId: "llama"
           date: 2026-11-01
         bindingSizing: [{ bindingId: "weights" }]
       - hardwareClassId: "unified"
         evidence:
           level: FITTED
+          engineReleaseId: "llama"
           date: 2026-11-01
         bindingSizing: [{ bindingId: "weights" }]
     engineConfiguration:
@@ -2500,12 +2505,14 @@ configurations:
         parameters: { kvBytesPerToken: 65536 }
         evidence:
           level: FITTED
+          engineReleaseId: "vllm"
           date: 2026-11-01
         bindingSizing: [{ bindingId: "snapshot" }]
       - hardwareClassId: "unified"
         parameters: { kvBytesPerToken: 131072 }
         evidence:
           level: FITTED
+          engineReleaseId: "vllm"
           date: 2026-11-01
         bindingSizing: [{ bindingId: "snapshot" }]
     engineConfiguration:
@@ -2600,6 +2607,7 @@ configurations:
       - hardwareClassId: "dedicated"
         evidence:
           level: FITTED
+          engineReleaseId: "ninfer"
           date: 2026-11-01
         bindingSizing: [{ bindingId: "weights" }]
     engineConfiguration:

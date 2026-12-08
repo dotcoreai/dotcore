@@ -3,9 +3,9 @@
 //!
 //! The status says whether sizing exists and how far it can be trusted on that release: sizing
 //! established on the release, or on one its engine line declares holds memory the same way for the
-//! configuration, keeps its level; sizing established elsewhere, or on no recorded release, is
-//! carried over. Carried over is the catalog's own bookkeeping: clients get the level alone. Every
-//! caller reads the status from here, so launches, the API and the fit agree.
+//! configuration, keeps its level; sizing established elsewhere is carried over. Carried over is the
+//! catalog's own bookkeeping: clients get the level alone. Every caller reads the status from
+//! here, so launches, the API and the fit agree.
 
 use std::collections::BTreeSet;
 
@@ -30,11 +30,10 @@ pub enum SizingStatus {
         established_on: String,
     },
 
-    /// The sizing was established on another release, or on one the mark doesn't record, and is
-    /// reused on this release unchecked.
+    /// The sizing was established on another release and is reused on this release unchecked.
     CarriedOver {
         level: SizingLevel,
-        established_on: Option<String>,
+        established_on: String,
     },
 }
 
@@ -53,12 +52,13 @@ impl SizingStatus {
         }
     }
 
-    /// The release the sizing was established on; none when not sized or no release is recorded.
+    /// The release the sizing was established on; none when not sized.
     pub fn established_on(&self) -> Option<&str> {
         match self {
             Self::NotSized => None,
-            Self::Sized { established_on, .. } => Some(established_on),
-            Self::CarriedOver { established_on, .. } => established_on.as_deref(),
+            Self::Sized { established_on, .. } | Self::CarriedOver { established_on, .. } => {
+                Some(established_on)
+            }
         }
     }
 }
@@ -72,25 +72,23 @@ pub(super) fn sizing_status(
     configuration_id: &str,
     engine_release_id: &str,
 ) -> SizingStatus {
-    match &evidence.engine_release_id {
-        Some(established_on)
-            if shares_sizing(
-                line,
-                model_id,
-                configuration_id,
-                established_on,
-                engine_release_id,
-            ) =>
-        {
-            SizingStatus::Sized {
-                level: evidence.level,
-                established_on: established_on.clone(),
-            }
-        }
-        established_on => SizingStatus::CarriedOver {
+    let established_on = evidence.engine_release_id.clone();
+    if shares_sizing(
+        line,
+        model_id,
+        configuration_id,
+        &established_on,
+        engine_release_id,
+    ) {
+        SizingStatus::Sized {
             level: evidence.level,
-            established_on: established_on.clone(),
-        },
+            established_on,
+        }
+    } else {
+        SizingStatus::CarriedOver {
+            level: evidence.level,
+            established_on,
+        }
     }
 }
 
@@ -146,7 +144,7 @@ mod tests {
     #[test]
     fn a_mark_keeps_its_level_only_on_the_release_it_was_established_on() {
         let line = line(&[]);
-        let status = |release: Option<&str>| {
+        let status = |release: &str| {
             sizing_status(
                 &SizingEvidence::new(SizingLevel::Fitted, release),
                 &line,
@@ -157,24 +155,17 @@ mod tests {
         };
 
         assert_eq!(
-            status(Some("current")),
+            status("current"),
             SizingStatus::Sized {
                 level: SizingLevel::Fitted,
                 established_on: "current".to_owned(),
             }
         );
         assert_eq!(
-            status(Some("previous")),
+            status("previous"),
             SizingStatus::CarriedOver {
                 level: SizingLevel::Fitted,
-                established_on: Some("previous".to_owned()),
-            }
-        );
-        assert_eq!(
-            status(None),
-            SizingStatus::CarriedOver {
-                level: SizingLevel::Fitted,
-                established_on: None,
+                established_on: "previous".to_owned(),
             }
         );
     }
@@ -185,7 +176,7 @@ mod tests {
 
         assert_eq!(
             sizing_status(
-                &SizingEvidence::new(SizingLevel::Fitted, Some("previous")),
+                &SizingEvidence::new(SizingLevel::Fitted, "previous"),
                 &line,
                 "model",
                 "local",
@@ -231,7 +222,7 @@ mod tests {
         assert!(shares_sizing(&line, "other-model", "excepted", "a", "c"));
         assert_eq!(
             sizing_status(
-                &SizingEvidence::new(SizingLevel::Fitted, Some("a")),
+                &SizingEvidence::new(SizingLevel::Fitted, "a"),
                 &line,
                 "model",
                 "excepted",
@@ -239,7 +230,7 @@ mod tests {
             ),
             SizingStatus::CarriedOver {
                 level: SizingLevel::Fitted,
-                established_on: Some("a".to_owned()),
+                established_on: "a".to_owned(),
             }
         );
     }

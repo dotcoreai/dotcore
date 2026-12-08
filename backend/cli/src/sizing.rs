@@ -254,7 +254,7 @@ mod tests {
     use super::*;
 
     const SIZING: &str = "    sizing:\n      estimates:\n        acceleratorMemory:\n          unit: bytes\n          equation: \"${total-context}\"\n";
-    const ROUGH: &str = "        evidence: { level: ROUGH, date: 2026-11-01 }\n        bindingSizing:\n          - bindingId: \"sized\"\n          - bindingId: \"second\"\n";
+    const ROUGH: &str = "        evidence: { level: ROUGH, engineReleaseId: \"fixture-engine\", date: 2026-11-01 }\n        bindingSizing:\n          - bindingId: \"sized\"\n          - bindingId: \"second\"\n";
 
     fn arguments() -> ListArgs {
         ListArgs {

@@ -2277,6 +2277,7 @@ configurations:
           minimumSystemMemoryBytes: "1"
         evidence:
           level: FITTED
+          engineReleaseId: "{engine}"
           date: 2026-11-01
         bindingSizing: [{{ bindingId: "probe-artifact" }}]
     engineConfiguration:
@@ -2303,6 +2304,7 @@ configurations:
           minimumSystemMemoryBytes: "1"
         evidence:
           level: FITTED
+          engineReleaseId: "{engine}"
           date: 2026-11-01
         bindingSizing: [{{ bindingId: "probe-artifact" }}]
     engineConfiguration:

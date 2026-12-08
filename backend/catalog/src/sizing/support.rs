@@ -80,19 +80,19 @@ enum WorkStep {
 
 impl WorkStep {
     /// The step a sizing status needs: sizing established on another release is re-checked
-    /// whatever its level, and sizing on no recorded release counts by its level.
+    /// whatever its level; sizing on the release counts by its level.
     fn of(status: &SizingStatus) -> Self {
-        let level = match status {
-            SizingStatus::NotSized => return Self::Size,
-            SizingStatus::CarriedOver {
-                established_on: Some(_),
+        match status {
+            SizingStatus::NotSized => Self::Size,
+            SizingStatus::CarriedOver { .. } => Self::Recheck,
+            SizingStatus::Sized {
+                level: SizingLevel::Rough,
                 ..
-            } => return Self::Recheck,
-            SizingStatus::Sized { level, .. } | SizingStatus::CarriedOver { level, .. } => level,
-        };
-        match level {
-            SizingLevel::Rough => Self::Fit,
-            SizingLevel::Fitted => Self::None,
+            } => Self::Fit,
+            SizingStatus::Sized {
+                level: SizingLevel::Fitted,
+                ..
+            } => Self::None,
         }
     }
 
@@ -278,14 +278,7 @@ fn establishment(status: &SizingStatus) -> SizingEstablishment {
     match status {
         SizingStatus::NotSized => SizingEstablishment::Unspecified,
         SizingStatus::Sized { .. } => SizingEstablishment::OnRelease,
-        SizingStatus::CarriedOver {
-            established_on: Some(_),
-            ..
-        } => SizingEstablishment::OnOtherRelease,
-        SizingStatus::CarriedOver {
-            established_on: None,
-            ..
-        } => SizingEstablishment::NoReleaseRecorded,
+        SizingStatus::CarriedOver { .. } => SizingEstablishment::OnOtherRelease,
     }
 }
 
@@ -414,20 +407,12 @@ fn release_setup(
     (setup, established)
 }
 
-/// Establishments on a release from the least: not sized, on another release, on no recorded
-/// release, on the release.
+/// Establishments on a release from the least: not sized, on another release, on the release.
 fn establishment_rank(status: &SizingStatus) -> u8 {
     match status {
         SizingStatus::NotSized => 0,
-        SizingStatus::CarriedOver {
-            established_on: Some(_),
-            ..
-        } => 1,
-        SizingStatus::CarriedOver {
-            established_on: None,
-            ..
-        } => 2,
-        SizingStatus::Sized { .. } => 3,
+        SizingStatus::CarriedOver { .. } => 1,
+        SizingStatus::Sized { .. } => 2,
     }
 }
 
@@ -742,8 +727,8 @@ mod tests {
             sizing(row("beta", "nvidia")),
             (
                 SizingLevel::Rough,
-                String::new(),
-                SizingEstablishment::NoReleaseRecorded
+                "fixture-engine".to_owned(),
+                SizingEstablishment::OnRelease
             )
         );
 
@@ -859,8 +844,6 @@ sameSizing:
             })
         };
         assert_eq!(sized_on("unsized"), [false, false, false]);
-        // No release recorded: where it runs and on the release linked to that one.
-        assert_eq!(sized_on("unrecorded"), [false, true, true]);
         // Established on a release its line retired: the same.
         assert_eq!(sized_on("retired-mark"), [false, true, true]);
         // The link excepts it.
@@ -873,19 +856,13 @@ sameSizing:
         // A development launch that runs another release makes it the release the setup runs.
         let overridden = catalog
             .with_engine_release(
-                &CatalogModelId("unrecorded".to_owned()),
+                &CatalogModelId("base".to_owned()),
                 "older-engine",
                 &AcceptEngineDeclarations,
             )
             .expect("development release override");
         assert_ne!(
-            overridden.operator_sizing_status(
-                "unrecorded",
-                "local",
-                "nvidia",
-                "sized",
-                "older-engine"
-            ),
+            overridden.operator_sizing_status("base", "local", "nvidia", "sized", "older-engine"),
             SizingStatus::NotSized
         );
         fs::remove_dir_all(root).expect("catalog fixture cleanup");
@@ -898,7 +875,7 @@ sameSizing:
 
         let support = catalog.list_catalog_support();
 
-        use SizingEstablishment::{NoReleaseRecorded, OnOtherRelease, OnRelease, Unspecified};
+        use SizingEstablishment::{OnOtherRelease, OnRelease, Unspecified};
         assert_eq!(
             support
                 .engine_releases
@@ -914,6 +891,14 @@ sameSizing:
                     released_on: "2026-11-20".to_owned(),
                     setups: vec![
                         setup("unsized", false, SizingLevel::NotSized, Unspecified, ""),
+                        // The weakest establishment and the weakest level come from different bindings.
+                        setup(
+                            "mixed",
+                            false,
+                            SizingLevel::Rough,
+                            OnOtherRelease,
+                            "retired-engine"
+                        ),
                         setup(
                             "retired-mark",
                             false,
@@ -927,15 +912,6 @@ sameSizing:
                             SizingLevel::Fitted,
                             OnOtherRelease,
                             "older-engine"
-                        ),
-                        // The weakest establishment and the weakest level come from different bindings.
-                        setup("mixed", false, SizingLevel::Rough, NoReleaseRecorded, ""),
-                        setup(
-                            "unrecorded",
-                            false,
-                            SizingLevel::Rough,
-                            NoReleaseRecorded,
-                            ""
                         ),
                         // Established on the default, which the line says holds memory the same way.
                         setup(
@@ -963,19 +939,18 @@ sameSizing:
                     setups: vec![
                         setup("unsized", false, SizingLevel::NotSized, Unspecified, ""),
                         setup(
-                            "retired-mark",
+                            "mixed",
                             false,
                             SizingLevel::Rough,
                             OnOtherRelease,
                             "retired-engine"
                         ),
-                        setup("mixed", false, SizingLevel::Rough, NoReleaseRecorded, ""),
                         setup(
-                            "unrecorded",
+                            "retired-mark",
                             false,
                             SizingLevel::Rough,
-                            NoReleaseRecorded,
-                            ""
+                            OnOtherRelease,
+                            "retired-engine"
                         ),
                         setup(
                             "base",
@@ -1138,15 +1113,12 @@ sameSizing:
         )
         .expect("nested hardware class");
 
-        let mark = |level: &str, release: Option<&str>| {
-            let release = release
-                .map(|release| format!(", engineReleaseId: \"{release}\""))
-                .unwrap_or_default();
+        let mark = |level: &str, release: &str| {
             format!(
-                "        evidence: {{ level: {level}, date: 2026-11-01{release} }}\n{BOTH_BINDINGS}"
+                "        evidence: {{ level: {level}, engineReleaseId: \"{release}\", date: 2026-11-01 }}\n{BOTH_BINDINGS}"
             )
         };
-        let on_release = Some("fixture-engine");
+        let on_release = "fixture-engine";
         write_model(
             &root,
             "alpha",
@@ -1160,14 +1132,17 @@ sameSizing:
             &root,
             "beta",
             None,
-            &[("nvidia", mark("ROUGH", None)), ("apple", String::new())],
+            &[
+                ("nvidia", mark("ROUGH", on_release)),
+                ("apple", String::new()),
+            ],
         );
         write_model(
             &root,
             "gamma",
             Some(80),
             &[
-                ("nvidia", mark("FITTED", Some("retired-engine"))),
+                ("nvidia", mark("FITTED", "retired-engine")),
                 ("apple", mark("FITTED", on_release)),
             ],
         );
@@ -1177,7 +1152,7 @@ sameSizing:
             Some(30),
             &[(
                 "nvidia",
-                "        evidence: { level: ROUGH, date: 2026-11-20, engineReleaseId: \"fixture-engine\" }\n        bindingSizing:\n          - bindingId: \"sized\"\n          - bindingId: \"second\"\n            evidence: { level: FITTED, date: 2026-11-05, engineReleaseId: \"retired-engine\" }\n".to_owned(),
+                "        evidence: { level: ROUGH, engineReleaseId: \"fixture-engine\", date: 2026-11-20 }\n        bindingSizing:\n          - bindingId: \"sized\"\n          - bindingId: \"second\"\n            evidence: { level: FITTED, engineReleaseId: \"retired-engine\", date: 2026-11-05 }\n".to_owned(),
             )],
         );
         write_model(
@@ -1198,7 +1173,12 @@ sameSizing:
                 ),
             )],
         );
-        write_model(&root, "eta", Some(95), &[("apple", mark("ROUGH", None))]);
+        write_model(
+            &root,
+            "eta",
+            Some(95),
+            &[("apple", mark("ROUGH", on_release))],
+        );
         write_recommendations(
             &root,
             "nvidia-dedicated",
@@ -1250,25 +1230,21 @@ sameSizing:
         )
         .expect("engine line with pinned releases");
 
-        let mark = |level: &str, release: Option<&str>| {
-            let release = release
-                .map(|release| format!(", engineReleaseId: \"{release}\""))
-                .unwrap_or_default();
+        let mark = |level: &str, release: &str| {
             vec![(
                 "nvidia",
                 format!(
-                    "        evidence: {{ level: {level}, date: 2026-11-01{release} }}\n{BOTH_BINDINGS}"
+                    "        evidence: {{ level: {level}, engineReleaseId: \"{release}\", date: 2026-11-01 }}\n{BOTH_BINDINGS}"
                 ),
             )]
         };
-        write_model(&root, "base", None, &mark("FITTED", Some("fixture-engine")));
+        write_model(&root, "base", None, &mark("FITTED", "fixture-engine"));
         write_model(
             &root,
             "retired-mark",
             None,
-            &mark("ROUGH", Some("retired-engine")),
+            &mark("ROUGH", "retired-engine"),
         );
-        write_model(&root, "unrecorded", None, &mark("ROUGH", None));
         write_model(&root, "unsized", None, &[("nvidia", String::new())]);
         write_model(
             &root,
@@ -1276,14 +1252,14 @@ sameSizing:
             None,
             &[(
                 "nvidia",
-                "        evidence: { level: ROUGH, date: 2026-11-01, engineReleaseId: \"fixture-engine\" }\n        bindingSizing:\n          - bindingId: \"sized\"\n          - bindingId: \"second\"\n            evidence: { level: FITTED, date: 2026-11-01 }\n".to_owned(),
+                "        evidence: { level: ROUGH, engineReleaseId: \"fixture-engine\", date: 2026-11-01 }\n        bindingSizing:\n          - bindingId: \"sized\"\n          - bindingId: \"second\"\n            evidence: { level: FITTED, engineReleaseId: \"retired-engine\", date: 2026-11-01 }\n".to_owned(),
             )],
         );
         for (model_id, release, level) in [
             ("old-pin", "older-engine", "FITTED"),
             ("new-pin", "newer-engine", "FITTED"),
         ] {
-            write_model(&root, model_id, None, &mark(level, Some(release)));
+            write_model(&root, model_id, None, &mark(level, release));
             let path = root.join(format!("models/{model_id}.yaml"));
             let model = fs::read_to_string(&path).expect("pinned model");
             fs::write(

@@ -1061,7 +1061,7 @@ mod tests {
 
     fn source(equation: &str, available_when: Option<&str>) -> SizingSource {
         SizingSource {
-            evidence: SizingEvidence::new(SizingLevel::Fitted, None),
+            evidence: SizingEvidence::new(SizingLevel::Fitted, "release"),
             parameters: BTreeMap::from([
                 ("baseVramBytes".to_owned(), 100),
                 ("vramBytesPerContextToken".to_owned(), 3),

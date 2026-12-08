@@ -3346,6 +3346,7 @@ mod tests {
           cacheOnAccelerator: 1
         evidence:
           level: FITTED
+          engineReleaseId: "fixture-engine"
           date: 2026-11-01
         bindingSizing:
           - bindingId: "fixture-artifact"
@@ -3354,6 +3355,7 @@ mod tests {
           cacheOnAccelerator: 0
         evidence:
           level: FITTED
+          engineReleaseId: "fixture-engine"
           date: 2026-11-01
         bindingSizing:
           - bindingId: "fixture-artifact"
@@ -3661,7 +3663,7 @@ mod tests {
         evidence: { level: ROUGH, date: 2026-11-01, engineReleaseId: "fixture-engine" }
         bindingSizing: [{ bindingId: "fixture-artifact" }]
       - hardwareClassId: "fixture-unified"
-        evidence: { level: FITTED, date: 2026-11-01 }
+        evidence: { level: FITTED, engineReleaseId: "fixture-engine", date: 2026-11-01 }
         bindingSizing: [{ bindingId: "fixture-artifact" }]
       - hardwareClassId: "fixture-device-model"
         evidence: { level: FITTED, date: 2026-11-01, engineReleaseId: "fixture-engine-0" }
@@ -4853,6 +4855,7 @@ mod tests {
           minimumSystemMemoryBytes: "1"
         evidence:
           level: FITTED
+          engineReleaseId: "fixture-engine"
           date: 2026-11-01
         bindingSizing:
           - bindingId: "fixture-artifact"
@@ -4968,7 +4971,7 @@ mod tests {
     /// The sizing block `sizing` with fitted marks on the dedicated and unified classes.
     fn sized_support(sizing: &str) -> String {
         format!(
-            "    sizing:\n{sizing}    hardwareSupport:\n      - hardwareClassId: \"fixture-unified\"\n        evidence:\n          level: FITTED\n          date: 2026-11-01\n        bindingSizing: [{{ bindingId: \"fixture-artifact\" }}]\n      - hardwareClassId: \"fixture-dedicated\"\n        evidence:\n          level: FITTED\n          date: 2026-11-01\n        bindingSizing: [{{ bindingId: \"fixture-artifact\" }}]\n"
+            "    sizing:\n{sizing}    hardwareSupport:\n      - hardwareClassId: \"fixture-unified\"\n        evidence:\n          level: FITTED\n          engineReleaseId: \"fixture-engine\"\n          date: 2026-11-01\n        bindingSizing: [{{ bindingId: \"fixture-artifact\" }}]\n      - hardwareClassId: \"fixture-dedicated\"\n        evidence:\n          level: FITTED\n          engineReleaseId: \"fixture-engine\"\n          date: 2026-11-01\n        bindingSizing: [{{ bindingId: \"fixture-artifact\" }}]\n"
         )
     }
 

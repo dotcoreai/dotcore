@@ -30,7 +30,7 @@ const VISION_BASE: u64 = 1_700_000;
 const VISION_GROWTH: u64 = 400;
 const VISION_PROJECTOR: &str = "vision-projector";
 const LINEAR_EQUATION: &str = "${base} + ${perToken} * ${total-context}";
-const FITTED_SIZING: &str = r#"        evidence: { level: FITTED, date: 2026-11-01 }
+const FITTED_SIZING: &str = r#"        evidence: { level: FITTED, engineReleaseId: "fixture-engine", date: 2026-11-01 }
         bindingSizing:
           - bindingId: "sized"
             parameters: { base: 1, perToken: 1 }
@@ -1753,7 +1753,7 @@ fn two_class_catalog() -> Catalog {
 "#
         ),
         &format!(
-            r#"        evidence: {{ level: FITTED, date: 2026-11-01 }}
+            r#"        evidence: {{ level: FITTED, engineReleaseId: "fixture-engine", date: 2026-11-01 }}
         bindingSizing:
           - bindingId: "sized"
             parameters: {{ base: 1, perToken: 1 }}
@@ -1762,6 +1762,7 @@ fn two_class_catalog() -> Catalog {
       - hardwareClassId: "{NVIDIA_AMD64}"
         evidence:
           level: FITTED
+          engineReleaseId: "fixture-engine"
           date: 2026-11-01
         bindingSizing:
           - bindingId: "sized"
@@ -2095,7 +2096,7 @@ fn kv_cache_catalog(binding_parameters: &str) -> Catalog {
 "#
         ),
         &format!(
-            r#"        evidence: {{ level: FITTED, date: 2026-11-01 }}
+            r#"        evidence: {{ level: FITTED, engineReleaseId: "fixture-engine", date: 2026-11-01 }}
         bindingSizing:
           - bindingId: "sized"
             parameters: {{ {binding_parameters} }}
@@ -2237,6 +2238,7 @@ fn vision_sizing() -> String {
       - hardwareClassId: "nvidia"
         evidence:
           level: FITTED
+          engineReleaseId: "fixture-engine"
           date: 2026-11-01
         bindingSizing:
           - bindingId: "sized"
@@ -2259,6 +2261,7 @@ fn additive_vision_sizing() -> String {
       - hardwareClassId: "nvidia"
         evidence:
           level: FITTED
+          engineReleaseId: "fixture-engine"
           date: 2026-11-01
         bindingSizing:
           - bindingId: "sized"
@@ -2280,6 +2283,7 @@ fn linear_sizing() -> String {
       - hardwareClassId: "nvidia"
         evidence:
           level: FITTED
+          engineReleaseId: "fixture-engine"
           date: 2026-11-01
         bindingSizing:
           - bindingId: "sized"

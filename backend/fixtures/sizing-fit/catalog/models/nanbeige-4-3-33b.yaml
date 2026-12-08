@@ -55,6 +55,7 @@ configurations:
           promptCacheOnAccelerator: 1
         evidence:
           level: FITTED
+          engineReleaseId: "llama-cpp-linux-2026-10-19"
           date: "2026-11-01"
         bindingSizing:
           - bindingId: "q3-iq3-s"

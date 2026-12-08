@@ -329,9 +329,9 @@ struct BindingSizingSource {
 }
 
 /// A sizing evidence mark: how well a class's or binding's sizing is established, when its
-/// constants were last established, and the engine release it was established on, when known.
-/// Dotcore derives the sizing status from the level and the release; the reference points sizing
-/// work at the measurements behind the mark.
+/// constants were last established, and the engine release the configuration ran when they were
+/// set. Dotcore derives the sizing status from the level and the release; the reference points
+/// sizing work at the measurements behind the mark.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct SizingEvidence {
@@ -339,8 +339,9 @@ pub(crate) struct SizingEvidence {
     // A mark without one reads as empty, which loading rejects by naming the mark.
     #[serde(default)]
     pub(crate) date: String,
+    // A mark without one reads as empty, which loading rejects by naming the mark.
     #[serde(default)]
-    pub(crate) engine_release_id: Option<String>,
+    pub(crate) engine_release_id: String,
     #[expect(
         dead_code,
         reason = "only people doing sizing work read the reference, in the catalog source"
@@ -351,11 +352,11 @@ pub(crate) struct SizingEvidence {
 
 impl SizingEvidence {
     #[cfg(test)]
-    pub(crate) fn new(level: SizingLevel, engine_release_id: Option<&str>) -> Self {
+    pub(crate) fn new(level: SizingLevel, engine_release_id: &str) -> Self {
         Self {
             level,
             date: "2026-11-01".to_owned(),
-            engine_release_id: engine_release_id.map(str::to_owned),
+            engine_release_id: engine_release_id.to_owned(),
             reference: None,
         }
     }
@@ -583,7 +584,7 @@ mod tests {
                         &[("a", &[("base", 40)]), ("b", &[("base", 50)])],
                     );
                     support.binding_sizing[0].evidence =
-                        Some(SizingEvidence::new(SizingLevel::Rough, Some("release")));
+                        Some(SizingEvidence::new(SizingLevel::Rough, "binding-release"));
                     support
                 }),
             ],
@@ -599,18 +600,18 @@ mod tests {
                     flat.hardware_class_id.as_str(),
                     flat.binding_id.as_str(),
                     flat.source.evidence.level,
-                    flat.source.evidence.engine_release_id.as_deref(),
+                    flat.source.evidence.engine_release_id.as_str(),
                 )
             })
             .collect::<Vec<_>>();
         assert_eq!(
             marks,
             [
-                ("class-marked", "a", SizingLevel::Fitted, None),
-                ("class-marked", "b", SizingLevel::Fitted, None),
-                ("binding-marked", "a", SizingLevel::Rough, None),
-                ("both-marked", "a", SizingLevel::Rough, Some("release")),
-                ("both-marked", "b", SizingLevel::Fitted, None),
+                ("class-marked", "a", SizingLevel::Fitted, "release"),
+                ("class-marked", "b", SizingLevel::Fitted, "release"),
+                ("binding-marked", "a", SizingLevel::Rough, "release"),
+                ("both-marked", "a", SizingLevel::Rough, "binding-release"),
+                ("both-marked", "b", SizingLevel::Fitted, "release"),
             ]
         );
     }
@@ -719,7 +720,7 @@ mod tests {
         bindings: &[(&str, &[(&str, u64)])],
     ) -> SupportSizingSource {
         serde_json::from_value(serde_json::json!({
-            "evidence": { "level": "FITTED" },
+            "evidence": { "level": "FITTED", "engineReleaseId": "release" },
             "parameters": parameters(class_values),
             "bindingSizing": bindings
                 .iter()
@@ -748,7 +749,8 @@ mod tests {
                         "parameters": parameters(values),
                     });
                     if marked.contains(binding_id) {
-                        binding["evidence"] = serde_json::json!({ "level": "ROUGH" });
+                        binding["evidence"] =
+                            serde_json::json!({ "level": "ROUGH", "engineReleaseId": "release" });
                     }
                     binding
                 })

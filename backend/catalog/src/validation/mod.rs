@@ -347,14 +347,12 @@ fn compile_sizing(
                     ),
                 ));
             }
-            let Some(release_id) = &evidence.engine_release_id else {
-                continue;
-            };
+            let release_id = &evidence.engine_release_id;
             if release_id.trim().is_empty() {
                 diagnostics.push(CatalogDiagnostic::new(
                     &location,
                     anyhow::anyhow!(
-                        "{context} evidence mark names an empty engine release; name the release the sizing was established at, or leave it out"
+                        "{context} evidence mark names no engine release; name the release the configuration ran when the sizing was established"
                     ),
                 ));
             } else if !engine_line::is_line_name(line, release_id) {

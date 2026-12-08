@@ -77,6 +77,7 @@ configurations:
           minimumSystemMemoryBytes: "8000000000"
         evidence:
           level: FITTED
+          engineReleaseId: "vllm-v0-34-0"
           date: "2026-11-01"
         bindingSizing:
           - bindingId: "qualification-binding"

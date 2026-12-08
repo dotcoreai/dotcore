@@ -2027,6 +2027,7 @@ mod tests {
           minimumSystemMemoryBytes: "16000000000"
         evidence:
           level: FITTED
+          engineReleaseId: "fixture-engine"
           date: 2026-11-01
         bindingSizing:
           - bindingId: "sized"
@@ -2034,6 +2035,7 @@ mod tests {
       - hardwareClassId: "apple"
         evidence:
           level: FITTED
+          engineReleaseId: "fixture-engine"
           date: 2026-11-01
         bindingSizing:
           - bindingId: "sized"
@@ -2156,6 +2158,7 @@ mod tests {
         let two_classes = hardware_class_catalog(
             r#"        evidence:
           level: FITTED
+          engineReleaseId: "fixture-engine"
           date: 2026-11-01
         bindingSizing:
           - bindingId: "sized"
@@ -2163,6 +2166,7 @@ mod tests {
       - hardwareClassId: "apple"
         evidence:
           level: FITTED
+          engineReleaseId: "fixture-engine"
           date: 2026-11-01
         bindingSizing:
           - bindingId: "sized"

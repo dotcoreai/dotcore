@@ -968,7 +968,7 @@ mod tests {
             .expect("hardware support");
         let not_sized = format!("{}{}", &CATALOG_MODEL[..start], &CATALOG_MODEL[end..])
             .replace(
-                "        evidence:\n          level: FITTED\n          date: 2026-11-01\n        bindingSizing: [{ bindingId: \"snapshot\" }]\n",
+                "        evidence:\n          level: FITTED\n          engineReleaseId: \"fixture-vllm\"\n          date: 2026-11-01\n        bindingSizing: [{ bindingId: \"snapshot\" }]\n",
                 "",
             );
         let catalog = catalog_with_model(&not_sized);
@@ -1374,6 +1374,7 @@ configurations:
       - hardwareClassId: "nvidia"
         evidence:
           level: FITTED
+          engineReleaseId: "fixture-vllm"
           date: 2026-11-01
         bindingSizing: [{ bindingId: "snapshot" }]
     engineConfiguration:
