@@ -50,7 +50,7 @@ jobs:
       - name: Delete superseded cargo caches
         run: ci/prune-cargo-caches.sh ${DRY_RUN:+--dry-run}
 
-      - uses: cachix/install-nix-action@v31.11.3
+      - uses: cachix/install-nix-action@v32.1.0
 
       # Keep in step with the hestia version in the ci-task action: both share one manifest format.
       - uses: Mic92/hestia@v3.1.0
