@@ -45,12 +45,15 @@ describe("Maintainer page", () => {
     },
   );
 
-  it("opens on the sizing work grouped as not sized then rough, leaving out fitted rows", async () => {
+  it("opens on the sizing work grouped as not sized then rough, filtering out fitted rows", async () => {
     renderMaintainer("/models/maintainer");
 
     const table = await screen.findByRole("table", { name: "Sizing" });
 
     expect(screen.getByRole("link", { name: "Sizing" })).toHaveAttribute("aria-current", "page");
+    expect(
+      screen.getByRole("button", { name: "Sizing filter: Not sized, Rough" }),
+    ).toBeInTheDocument();
     // Each band holds its title and count only.
     expect(cells(table)).toEqual([
       ["Rank", "Model · profile", "Hardware class", "Engine", "Sizing", "Recommended"],
@@ -59,9 +62,58 @@ describe("Maintainer page", () => {
       ["Rough1"],
       ["2", "Alpha 7B · default", "NVIDIA · dedicated memory", "llama.cpp", "Rough", "Coding #2"],
     ]);
-    // Fitted on a retired release it no longer runs, it still needs no work.
     expect(within(table).queryByRole("row", { name: "Beta 30B · Fast" })).toBeNull();
-    expect(screen.getByText("2 of 2 profiles")).toBeVisible();
+    expect(screen.getByText("2 of 5 profiles")).toBeVisible();
+  });
+
+  it("counts every level in the sizing filter and shows fitted rows last once the filter is removed", async () => {
+    const user = setupUser();
+    const { router } = renderMaintainer("/models/maintainer");
+    const table = await screen.findByRole("table", { name: "Sizing" });
+
+    await user.click(screen.getByRole("button", { name: "Sizing filter: Not sized, Rough" }));
+    expect(
+      await screen.findByRole("menuitemcheckbox", { name: /^Not sized\s*1 profile$/ }),
+    ).toBeVisible();
+    expect(screen.getByRole("menuitemcheckbox", { name: /^Rough\s*1 profile$/ })).toBeVisible();
+    expect(screen.getByRole("menuitemcheckbox", { name: /^Fitted\s*3 profiles$/ })).toBeVisible();
+    await user.keyboard("{Escape}");
+
+    await user.click(screen.getByRole("button", { name: "Remove Sizing filter" }));
+
+    expect(router.state.location.search).toBe("?f=");
+    // Fitted rows need no work, so they have no rank.
+    expect(cells(table).slice(1)).toEqual([
+      ["Not sized1"],
+      ["1", "Gamma 4B · default", "Apple Silicon", "llama.cpp", "Not sized", "Chat #1"],
+      ["Rough1"],
+      ["2", "Alpha 7B · default", "NVIDIA · dedicated memory", "llama.cpp", "Rough", "Coding #2"],
+      ["Fitted3"],
+      ["—", "Beta 30B · Fast", "NVIDIA", "vLLM", "Fitted", "Coding #1"],
+      ["—", "Beta 30B · Fast", "NVIDIA · dedicated memory", "llama.cpp", "Fitted", "Coding #1"],
+      ["—", "Beta 30B · Long", "NVIDIA · dedicated memory", "llama.cpp", "Fitted", "Coding #3"],
+    ]);
+
+    await user.click(screen.getByRole("button", { name: "Reset" }));
+
+    expect(router.state.location.search).toBe("");
+    expect(firstColumn(table)).toEqual(["Not sized1", "1", "Rough1", "2"]);
+  });
+
+  it.each([
+    ["the fitted level", "?f=sizing&sizing=fitted", ["Fitted3", "—", "—", "—"]],
+    [
+      "the sized only preset",
+      "?f=sizing&sizing=rough&sizing=fitted",
+      ["Rough1", "2", "Fitted3", "—", "—", "—"],
+    ],
+    ["a link from before the default filter", "?sort=rank", ["Not sized1", "1", "Rough1", "2"]],
+  ])("reads %s from the URL", async (_, search, shown) => {
+    renderMaintainer(`/models/maintainer${search}`);
+
+    const table = await screen.findByRole("table", { name: "Sizing" });
+
+    expect(firstColumn(table)).toEqual(shown);
   });
 
   it("lists each profile on a class as its own row, even when profiles share a configuration", async () => {
@@ -197,7 +249,10 @@ describe("Maintainer page", () => {
     );
     await user.keyboard("{Escape}");
 
-    expect(router.state.location.search).toBe("?f=class&class=nvidia-dedicated");
+    // The default sizing chip stays beside the new one.
+    expect(router.state.location.search).toBe(
+      "?f=sizing%2Cclass&sizing=not-sized&sizing=rough&class=nvidia-dedicated",
+    );
     expect(
       screen.getByRole("button", { name: "Hardware class filter: NVIDIA · dedicated memory" }),
     ).toBeInTheDocument();
@@ -212,7 +267,8 @@ describe("Maintainer page", () => {
     expect(
       screen.getByRole("button", { name: "Hardware class filter: NVIDIA RTX 5090" }),
     ).toBeInTheDocument();
-    expect(firstColumn(table)).toEqual(["Rough1", "2"]);
+    // A link naming its chips replaces the default sizing chip, so fitted rows show too.
+    expect(firstColumn(table)).toEqual(["Rough1", "2", "Fitted3", "—", "—", "—"]);
   });
 
   it("shows each model's profiles against every class, in the class tree's order", async () => {
@@ -427,30 +483,58 @@ describe("Maintainer page", () => {
     expect(firstColumn(table)).toEqual(["Apple SiliconChat1 entry", "Gamma 4B"]);
   });
 
+  it("opens on the not sized and rough profiles, like the Sizing view, and shows every level once the filter is removed", async () => {
+    const user = setupUser();
+    const { router } = renderMaintainer("/models/maintainer/engines");
+    const table = await screen.findByRole("table", { name: "Engine releases" });
+
+    expect(
+      screen.getByRole("button", { name: "Sizing filter: Not sized, Rough" }),
+    ).toBeInTheDocument();
+    // Counts stay those of every profile; releases with no matching profile drop.
+    expect(firstColumn(table)).toEqual([
+      "llama.cpp1 not sized · 1 rough · 2 fitted",
+      "b2Default2026-11-261 not sized · 0 rough · 2 fitted",
+      "Gamma 4B · default",
+      "b1Pinned2026-11-130 not sized · 1 rough · 0 fitted",
+    ]);
+    expect(screen.getByText("2 of 4 engine releases")).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "Remove Sizing filter" }));
+
+    expect(router.state.location.search).toBe("?f=");
+    expect(screen.getByText("4 of 4 engine releases")).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "Reset" }));
+
+    expect(router.state.location.search).toBe("");
+    expect(screen.getByText("2 of 4 engine releases")).toBeVisible();
+  });
+
   it("groups releases under their engine line, newest first, open on each default release", async () => {
-    renderMaintainer("/models/maintainer/engines");
+    renderMaintainer("/models/maintainer/engines?f=");
 
     const table = await screen.findByRole("table", { name: "Engine releases" });
 
-    // A line counts the work left across its releases; a candidate lists no profiles.
+    // A line counts its releases' profiles by level; a candidate lists no profiles.
     expect(cells(table)).toEqual([
       ["Model · profile", "Hardware class", "Sizing"],
-      ["llama.cpp1 not sized · 1 rough"],
+      ["llama.cpp1 not sized · 1 rough · 2 fitted"],
       ["b3Candidate2026-12-04No profiles", "", ""],
-      ["b2Default2026-11-261 not sized · 0 rough", "", ""],
+      ["b2Default2026-11-261 not sized · 0 rough · 2 fitted", "", ""],
       ["Gamma 4B · default", "Apple Silicon", "Not sized"],
       ["Beta 30B · Fast", "NVIDIA · dedicated memory", "Fitted"],
       ["Beta 30B · Long", "NVIDIA · dedicated memory", "Fitted"],
-      ["b1Pinned2026-11-130 not sized · 1 rough", "", ""],
-      ["vLLM0 not sized · 0 rough"],
-      ["0.1Default2026-11-200 not sized · 0 rough", "", ""],
+      ["b1Pinned2026-11-130 not sized · 1 rough · 0 fitted", "", ""],
+      ["vLLM0 not sized · 0 rough · 1 fitted"],
+      ["0.1Default2026-11-200 not sized · 0 rough · 1 fitted", "", ""],
       ["Beta 30B · Fast", "NVIDIA", "Fitted"],
     ]);
     expect(screen.getByText("4 of 4 engine releases")).toBeVisible();
   });
 
   it("lists two profiles on one configuration as two setups, each searchable by its profile", async () => {
-    renderMaintainer("/models/maintainer/engines?q=long");
+    renderMaintainer("/models/maintainer/engines?f=&q=long");
     const table = await screen.findByRole("table", { name: "Engine releases" });
 
     expect(cells(table).filter((row) => row[0].startsWith("Beta 30B"))).toEqual([
@@ -458,14 +542,23 @@ describe("Maintainer page", () => {
     ]);
   });
 
-  it("names the models that pin a release in its tooltip", async () => {
+  it("names the models that pin a release in its tooltip, not on their rows", async () => {
     const user = setupUser();
-    renderMaintainer("/models/maintainer/engines");
+    renderMaintainer("/models/maintainer/engines?f=");
     const table = await screen.findByRole("table", { name: "Engine releases" });
 
     await user.hover(within(table).getByText("b1"));
 
     expect(await screen.findByText("Pinned by Alpha 7B")).toBeVisible();
+
+    await user.click(within(table).getByText("b1"));
+
+    // The release's role already says its profiles pin it.
+    expect(cells(table).find(([name]) => name === "Alpha 7B · default")).toEqual([
+      "Alpha 7B · default",
+      "NVIDIA · dedicated memory",
+      "Rough",
+    ]);
   });
 
   it.each([
@@ -485,7 +578,7 @@ describe("Maintainer page", () => {
     "says in the level tooltip where and when a setup was sized, %s",
     async (_, setup, level, text) => {
       const user = setupUser();
-      renderMaintainer("/models/maintainer/engines");
+      renderMaintainer("/models/maintainer/engines?f=");
       const table = await screen.findByRole("table", { name: "Engine releases" });
       await user.click(screen.getByRole("button", { name: "Expand all" }));
 
@@ -501,7 +594,7 @@ describe("Maintainer page", () => {
 
   it("opens and closes every line and release at once from the toolbar", async () => {
     const user = setupUser();
-    renderMaintainer("/models/maintainer/engines");
+    renderMaintainer("/models/maintainer/engines?f=");
     const table = await screen.findByRole("table", { name: "Engine releases" });
     const expandAll = screen.getByRole("button", { name: "Expand all" });
 
@@ -535,7 +628,7 @@ describe("Maintainer page", () => {
 
   it("toggles a line or a release from a click anywhere on its row", async () => {
     const user = setupUser();
-    renderMaintainer("/models/maintainer/engines");
+    renderMaintainer("/models/maintainer/engines?f=");
     const table = await screen.findByRole("table", { name: "Engine releases" });
 
     await user.click(within(table).getByText("b1"));
@@ -550,49 +643,66 @@ describe("Maintainer page", () => {
     expect(rowLabels(table)).toEqual(["llama.cpp", "vLLM"]);
   });
 
-  it("filters releases with setups not sized or rough, counting releases, and keeps it in the URL", async () => {
+  it("filters profiles by sizing level, keeping their releases, counting releases, and keeps it in the URL", async () => {
     const user = setupUser();
-    const { router } = renderMaintainer("/models/maintainer/engines");
+    const { router } = renderMaintainer("/models/maintainer/engines?f=");
     const table = await screen.findByRole("table", { name: "Engine releases" });
 
-    await addFilter(user, "To size");
+    await addFilter(user, "Sizing");
     // Each value counts the releases it would show.
     expect(
-      await screen.findByRole("menuitemcheckbox", { name: /^Yes\s*2 engine releases$/ }),
+      await screen.findByRole("menuitemcheckbox", { name: /^Not sized\s*1 engine release$/ }),
     ).toBeVisible();
-    expect(screen.getByRole("menuitemcheckbox", { name: /^No\s*1 engine release$/ })).toBeVisible();
+    expect(
+      screen.getByRole("menuitemcheckbox", { name: /^Rough\s*1 engine release$/ }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("menuitemcheckbox", { name: /^Fitted\s*2 engine releases$/ }),
+    ).toBeVisible();
 
-    await user.click(screen.getByRole("menuitemcheckbox", { name: /^Yes/ }));
+    await user.click(screen.getByRole("menuitemcheckbox", { name: /^Fitted/ }));
     await user.keyboard("{Escape}");
 
-    expect(router.state.location.search).toBe("?f=left&left=yes");
-    expect(rowLabels(table)).toEqual([
-      "llama.cpp",
-      "llama.cpp b2",
-      "llama.cpp b2 · Gamma 4B · default on Apple Silicon",
-      "llama.cpp b2 · Beta 30B · Fast on NVIDIA · dedicated memory",
-      "llama.cpp b2 · Beta 30B · Long on NVIDIA · dedicated memory",
-      "llama.cpp b1",
+    expect(router.state.location.search).toBe("?f=sizing&sizing=fitted");
+    // Line and release counts stay those of every profile.
+    expect(cells(table).slice(1)).toEqual([
+      ["llama.cpp1 not sized · 1 rough · 2 fitted"],
+      ["b2Default2026-11-261 not sized · 0 rough · 2 fitted", "", ""],
+      ["Beta 30B · Fast", "NVIDIA · dedicated memory", "Fitted"],
+      ["Beta 30B · Long", "NVIDIA · dedicated memory", "Fitted"],
+      ["vLLM0 not sized · 0 rough · 1 fitted"],
+      ["0.1Default2026-11-200 not sized · 0 rough · 1 fitted", "", ""],
+      ["Beta 30B · Fast", "NVIDIA", "Fitted"],
     ]);
     expect(screen.getByText("2 of 4 engine releases")).toBeVisible();
   });
 
   it("reads the filters and sort of the Engines view from the URL", async () => {
     renderMaintainer(
-      "/models/maintainer/engines?f=engine%2Cleft&engine=llama-cpp&left=yes&sort=-model",
+      "/models/maintainer/engines?f=engine%2Csizing&engine=llama-cpp&sizing=not-sized&sizing=fitted&sort=-model",
     );
 
     const table = await screen.findByRole("table", { name: "Engine releases" });
 
     expect(screen.getByRole("button", { name: "Engine filter: llama.cpp" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Sizing filter: Not sized, Fitted" }),
+    ).toBeInTheDocument();
     expect(firstColumn(table)).toEqual([
-      "llama.cpp1 not sized · 1 rough",
-      "b2Default2026-11-261 not sized · 0 rough",
+      "llama.cpp1 not sized · 1 rough · 2 fitted",
+      "b2Default2026-11-261 not sized · 0 rough · 2 fitted",
       "Gamma 4B · default",
       "Beta 30B · Long",
       "Beta 30B · Fast",
-      "b1Pinned2026-11-130 not sized · 1 rough",
     ]);
+  });
+
+  it("loads a link naming a filter the Engines view no longer has, filtering nothing", async () => {
+    renderMaintainer("/models/maintainer/engines?f=left&left=yes");
+
+    await screen.findByRole("table", { name: "Engine releases" });
+
+    expect(screen.getByText("4 of 4 engine releases")).toBeVisible();
   });
 });
 

@@ -81,7 +81,7 @@ describe("maintainer view codecs", () => {
 
 describe("maintainer tables", () => {
   it("orders releases newest first with the server's roles, each over the setups that run it, weakest first", () => {
-    const table = engines();
+    const table = engines("?f=");
 
     expect(
       table.rows.map(({ children, row }) => [
@@ -108,7 +108,7 @@ describe("maintainer tables", () => {
   });
 
   it("keeps the release order when a column sorts their setups", () => {
-    const table = engines("?sort=-model");
+    const table = engines("?f=&sort=-model");
 
     expect(
       table.rows.map(({ children, row }) => [row.engineReleaseId, children.map(({ id }) => id)]),
@@ -123,25 +123,31 @@ describe("maintainer tables", () => {
     ]);
   });
 
-  it("counts releases in each facet, and keeps releases with a setup not sized or rough under setups left to size", () => {
+  it("counts releases in each facet, and keeps releases with a setup at a filtered level, with those setups only", () => {
     // A release no setup runs carries no filter values, so it counts under none.
-    const table = engines("?left=yes");
+    const table = engines("?sizing=rough&sizing=fitted");
 
-    expect(table.facets.left).toEqual([
-      { count: 2, label: "Yes", value: "yes" },
-      { count: 1, label: "No", value: "no" },
+    expect(table.facets.sizing.map(({ count, value }) => [value, count])).toEqual([
+      ["not-sized", 1],
+      ["rough", 1],
+      ["fitted", 2],
     ]);
     expect(table.facets.role.map(({ count, value }) => [value, count])).toEqual([
       ["candidate", 0],
-      ["default", 1],
+      ["default", 2],
       ["pinned", 1],
     ]);
     expect(table.facets.engine.map(({ count, value }) => [value, count])).toEqual([
       ["llama-cpp", 2],
-      ["vllm", 0],
+      ["vllm", 1],
     ]);
-    expect(table.rows.map(({ row }) => row.engineReleaseId)).toEqual(["llama-2", "llama-1"]);
-    expect(table.rows[0].children).toHaveLength(3);
+    expect(
+      table.rows.map(({ children, row }) => [row.engineReleaseId, children.map(({ id }) => id)]),
+    ).toEqual([
+      ["llama-2", ["beta/fast/nvidia-dedicated", "beta/long/nvidia-dedicated"]],
+      ["vllm-1", ["beta/fast/nvidia"]],
+      ["llama-1", ["alpha/default/nvidia-dedicated"]],
+    ]);
   });
 
   it("searches the setups under a release by model name", () => {

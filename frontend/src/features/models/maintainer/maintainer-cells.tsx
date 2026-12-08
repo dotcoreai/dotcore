@@ -107,7 +107,7 @@ function EngineReleaseCell({ row }: { row: SupportRow }) {
   );
 }
 
-/** An engine line as the Engines view's band: its name and the sizing work left across its releases. */
+/** An engine line as the Engines view's band: its name and its releases' setups by sizing level. */
 export function EngineLineCell({ releases }: { releases: readonly EngineReleaseSupport[] }) {
   const counts = sumLevelCounts(releases);
   return (
@@ -115,14 +115,14 @@ export function EngineLineCell({ releases }: { releases: readonly EngineReleaseS
       <span className="text-[12.5px] font-semibold text-foreground">
         {releases[0]?.engineLineName}
       </span>
-      <WorkCounts counts={counts} />
+      <LevelCounts counts={counts} />
     </span>
   );
 }
 
 /**
  * A live engine release as the Engines view's parent row, on one line: version, role, upstream date
- * and how many of the setups that run it are not sized or rough. The tooltip adds its identifier,
+ * and how many of the setups that run it are at each sizing level. The tooltip adds its identifier,
  * age and the models that pin it.
  */
 export function EngineReleaseRowCell({ release }: { release: EngineReleaseSupport }) {
@@ -134,7 +134,7 @@ export function EngineReleaseRowCell({ release }: { release: EngineReleaseSuppor
         <Badge variant="outline">{roleLabels[release.role]}</Badge>
         <span className="text-[12.5px] text-muted-foreground">{release.releasedOn}</span>
         {release.setups.length ? (
-          <WorkCounts counts={release.levelCounts} />
+          <LevelCounts counts={release.levelCounts} />
         ) : (
           <span className="text-[12.5px] text-muted-foreground">No profiles</span>
         )}
@@ -155,17 +155,16 @@ export function SetupModelCell({ setup }: { setup: ReleaseSetup }) {
   return <RowNameCell row={setup} />;
 }
 
-/** A setup's hardware class, and whether it pins the release; the configuration is in the tooltip. */
+/** A setup's hardware class; the configuration is in the tooltip. */
 export function SetupClassCell({ setup }: { setup: ReleaseSetup }) {
   return (
-    <span className="flex items-center gap-1.5 whitespace-nowrap">
+    <span className="whitespace-nowrap">
       <Tooltip>
         <TooltipTrigger className={tooltipTriggerClass}>{setup.hardwareClassName}</TooltipTrigger>
         <TooltipContent>
           <span className="font-mono">{setup.configurationId}</span>
         </TooltipContent>
       </Tooltip>
-      {setup.pinnedHere ? <Badge variant="outline">pinned here</Badge> : null}
     </span>
   );
 }
@@ -323,12 +322,13 @@ function sizingLevelStatus(level: SizingLevelKey): StatusProjection {
   return { label: sizingLevelLabel(level), tone: levelTones[level] };
 }
 
-// How many setups are not sized and rough, the levels that still call for work.
-function WorkCounts({ counts }: { counts: Readonly<Record<SizingLevelKey, number>> }) {
+// How many setups are at each sizing level, weakest first.
+function LevelCounts({ counts }: { counts: Readonly<Record<SizingLevelKey, number>> }) {
   return (
     <span className="text-[12.5px] text-muted-foreground">
       <span className="font-semibold text-foreground">{counts["not-sized"]}</span> not sized ·{" "}
-      <span className="font-semibold text-foreground">{counts.rough}</span> rough
+      <span className="font-semibold text-foreground">{counts.rough}</span> rough ·{" "}
+      <span className="font-semibold text-foreground">{counts.fitted}</span> fitted
     </span>
   );
 }

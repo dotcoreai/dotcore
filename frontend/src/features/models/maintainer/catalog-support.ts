@@ -217,10 +217,11 @@ interface RowNames {
   versions: Map<string, string>;
 }
 
-/** The Sizing view's groups, by the next step their rows share, in work order. */
-export const workGroups: readonly { step: Exclude<WorkStep, "none">; title: string }[] = [
+/** The Sizing view's groups, by the next step their rows share, in work order; fitted rows need none. */
+export const workGroups: readonly { step: WorkStep; title: string }[] = [
   { step: "size", title: "Not sized" },
   { step: "fit", title: "Rough" },
+  { step: "none", title: "Fitted" },
 ];
 
 /**

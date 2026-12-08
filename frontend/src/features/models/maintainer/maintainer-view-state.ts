@@ -5,6 +5,7 @@ import type {
 } from "@/components/data-table/data-table-model";
 import {
   createDataTableViewCodec,
+  type DataTablePredicate,
   type DataTableValueDomain,
 } from "@/components/data-table/data-table-view";
 import { sizingLevels } from "@/features/models/profiles/sizing-status";
@@ -28,8 +29,8 @@ export type SizingWorkColumn =
 /** A column of the Engines view: the release, opening on the setups that run it. */
 export type EnginesColumn = "model" | "hardwareClass" | "sizing";
 
-/** A filter field of the Engines view, which reads each release. */
-export type EnginesField = "engine" | "role" | "left";
+/** A filter field of the Engines view: the engine and role read each release, the sizing each setup. */
+export type EnginesField = "engine" | "role" | "sizing";
 
 /** The Models view's one data table column: the model, opening on its profiles. */
 export type ModelsColumn = "model";
@@ -48,8 +49,9 @@ export type RecommendationsField = Exclude<MaintainerField, "recommended">;
 export type MaintainerField = "hardwareClass" | "engine" | "sizing" | "recommended";
 
 /**
- * The Sizing view: the rows that need work, in the server's work order. The URL carries `q`, `f`,
- * `class`, `engine`, `sizing`, `rec`, `sort` and `cols`.
+ * The Sizing view: every row in the server's work order, rows that need work first. Its default view
+ * keeps the not sized and rough rows. The URL carries `q`, `f`, `class`, `engine`, `sizing`, `rec`,
+ * `sort` and `cols`.
  */
 export const sizingWorkDefinition: DataTableDefinition<
   SupportRow,
@@ -83,6 +85,7 @@ export const sizingWorkDefinition: DataTableDefinition<
     sizingColumn(),
     recommendedColumn(),
   ],
+  defaultPredicates: workLevels(),
   defaultSort: { column: "rank", direction: "asc" },
   fields: fieldsWith(),
   rowId: (row) => row.id,
@@ -92,8 +95,9 @@ export const sizingWorkDefinition: DataTableDefinition<
 
 /**
  * The Engines view: each live engine release, newest upstream date first, opening on the setups
- * that run it, weakest sizing first. Releases keep their order under every sort; filters and facets
- * read and count releases.
+ * that run it, weakest sizing first. Releases keep their order under every sort; facets count
+ * releases, and a release shows when one of its setups matches. Like the Sizing view, its default
+ * view keeps the not sized and rough setups.
  */
 export const enginesDefinition: DataTableDefinition<
   EngineReleaseSupport,
@@ -134,6 +138,7 @@ export const enginesDefinition: DataTableDefinition<
     },
   ],
   compareChildren: (left, right) => left.order - right.order,
+  defaultPredicates: workLevels(),
   defaultSort: { column: "sizing", direction: "asc" },
   fields: enginesFieldsWith(),
   rowId: (release) => release.engineReleaseId,
@@ -341,7 +346,8 @@ function profileFields(
   );
 }
 
-// The Engines view's fields. Each reads the setup's release, so a release matches as a whole.
+// The Engines view's fields. The engine and role read the setup's release, so a release matches as
+// a whole; the sizing reads the setup's own level.
 function enginesFieldsWith(
   engines?: readonly FilterValue[],
 ): DataTableField<ReleaseSetup, EnginesField>[] {
@@ -370,14 +376,12 @@ function enginesFieldsWith(
       values: (setup) => [setup.release.role],
     },
     {
-      domain: { kind: "closed", values: yesNo() },
-      id: "left",
-      key: "left",
-      label: "To size",
+      domain: { kind: "closed", values: sizingLevels },
+      id: "sizing",
+      key: "sizing",
+      label: "Sizing",
       match: "any",
-      values: (setup) => [
-        setup.release.levelCounts["not-sized"] + setup.release.levelCounts.rough ? "yes" : "no",
-      ],
+      values: (setup) => [setup.level],
     },
   ];
 }
@@ -479,6 +483,12 @@ function rowSearchText(row: SupportRow): string[] {
     row.profileId,
     row.profileName,
   ];
+}
+
+// The default chip of the Sizing and Engines views: the levels that still call for work. A
+// function, since the module's definitions read it while the module loads.
+function workLevels(): DataTablePredicate<"sizing">[] {
+  return [{ field: "sizing", values: ["not-sized", "rough"] }];
 }
 
 // A function, since the module's definitions read it while the module loads.

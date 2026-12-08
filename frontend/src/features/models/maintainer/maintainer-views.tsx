@@ -1,4 +1,4 @@
-import { CpuIcon, ListTodoIcon, ServerIcon, StarIcon, TagIcon } from "lucide-react";
+import { CpuIcon, ServerIcon, StarIcon, TagIcon } from "lucide-react";
 import { useMemo } from "react";
 import { useOutletContext } from "react-router-dom";
 
@@ -74,10 +74,9 @@ import {
   supportFields,
 } from "./maintainer-view-state";
 
-/** The Sizing view: the rows that need sizing work, in work order, grouped by sizing level. */
+/** The Sizing view: every row in work order, grouped by sizing level. */
 export function SizingWorkView() {
   const support = useOutletContext<CatalogSupport>();
-  const rows = useMemo(() => support.rows.filter(({ workRank }) => workRank), [support]);
 
   return (
     <MaintainerTable
@@ -85,7 +84,7 @@ export function SizingWorkView() {
       definition={sizingWorkDefinition}
       label="Sizing"
       noun={profileNoun}
-      rows={rows}
+      rows={support.rows}
       support={support}
       ui={sizingWorkUi}
     />
@@ -307,8 +306,8 @@ function enginesUi(
     fields: enginesFields,
     fieldUi: () => ({
       engine: { icon: CpuIcon },
-      left: { icon: ListTodoIcon },
       role: { icon: TagIcon },
+      sizing: sizingFieldUi,
     }),
     group: {
       cell: (lineId) => <EngineLineCell releases={lines.get(lineId) ?? []} />,
