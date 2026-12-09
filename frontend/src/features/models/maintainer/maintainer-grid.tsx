@@ -3,6 +3,7 @@ import { useMemo } from "react";
 import { useOutletContext } from "react-router-dom";
 
 import {
+  ColumnMenu,
   type DataTableNoun,
   type DataTableUiDefinition,
   ExpandButton,
@@ -13,6 +14,7 @@ import {
   type DataTableRow,
 } from "@/components/data-table/data-table-model";
 import { DataTableToolbar } from "@/components/data-table/data-table-toolbar";
+import { ariaSort, type DataTableView } from "@/components/data-table/data-table-view";
 import {
   type DataTableExpansion,
   useDataTableExpansion,
@@ -27,6 +29,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { IntelligenceValue } from "@/features/models/profiles/profile-cells";
 import { sizingFieldUi } from "@/features/models/profiles/profile-fields";
 import { sizingLevelLabel } from "@/features/models/profiles/sizing-status";
 import { formatCount } from "@/lib/format";
@@ -49,11 +52,11 @@ import {
 } from "./maintainer-view-state";
 
 /**
- * The Models view: a grid of each catalog model's profiles against every hardware class, in the
+ * The Coverage view: a grid of each catalog model's profiles against every hardware class, in the
  * class hierarchy's order. A cell shows the profile's sizing on that class, or on a wider class it
  * runs on there; a blank cell means the profile doesn't run on the class. Models start open.
  */
-export function ModelsView() {
+export function CoverageView() {
   const support = useOutletContext<CatalogSupport>();
   const view = useDataTableView(modelsViewCodec);
   const models = useMemo(() => support.models.filter(({ profiles }) => profiles.length), [support]);
@@ -65,11 +68,11 @@ export function ModelsView() {
         noun: profileNoun,
       },
       codec: modelsViewCodec,
-      columns: { model: { cell: () => null } },
+      columns: { intelligence: { cell: () => null }, model: { cell: () => null } },
       definition: { ...modelsDefinition, fields: modelsFields(support) },
       fields: { engine: { icon: CpuIcon }, sizing: sizingFieldUi },
       fixedColumns: true,
-      label: "Models",
+      label: "Coverage",
       noun: modelNoun,
     }),
     [support],
@@ -85,7 +88,7 @@ export function ModelsView() {
   });
 
   return (
-    <section aria-label="Models" className="flex min-w-0 flex-col gap-2">
+    <section aria-label="Coverage" className="flex min-w-0 flex-col gap-2">
       <DataTableToolbar
         expansion={expansion}
         facets={table.facets}
@@ -97,6 +100,7 @@ export function ModelsView() {
         classes={support.hardwareClasses}
         expansion={expansion}
         models={models}
+        onSortChange={(sort) => view.set({ ...view.state, sort })}
         onReset={() =>
           view.set({
             ...view.state,
@@ -104,6 +108,7 @@ export function ModelsView() {
             search: "",
           })
         }
+        sort={view.state.sort}
         table={table}
       />
     </section>
@@ -111,6 +116,8 @@ export function ModelsView() {
 }
 
 type ModelRow = DataTableRow<ModelSupport, ProfileSupport>;
+
+type ModelsSort = DataTableView<ModelsColumn, ModelsField>["sort"];
 
 type ModelsUi = DataTableUiDefinition<ModelSupport, ProfileSupport, ModelsColumn, ModelsField>;
 
@@ -123,31 +130,55 @@ function ModelsGrid({
   expansion,
   models,
   onReset,
+  onSortChange,
+  sort,
   table,
 }: {
   classes: readonly HardwareClassValue[];
   expansion: DataTableExpansion<ModelRow>;
   models: readonly ModelSupport[];
   onReset: () => void;
+  onSortChange: (sort: ModelsSort) => void;
+  sort: ModelsSort;
   table: DataTableResult<ModelRow, ModelsField>;
 }) {
-  // The name column, a column per class, and a filler taking the spare width.
-  const columnSpan = classes.length + 2;
+  // The name and score columns, a column per class, and a filler taking the spare width.
+  const columnSpan = classes.length + 3;
   const profileCount = (rows: readonly { profiles: readonly unknown[] }[]) =>
     rows.reduce((total, { profiles }) => total + profiles.length, 0);
   const shownProfiles = table.rows.reduce((total, { children }) => total + children.length, 0);
 
   return (
     <div className="min-w-0 overflow-hidden rounded-xl border border-border bg-card">
-      <Table aria-label="Models">
+      <Table aria-label="Coverage">
         <TableHeader>
           <TableRow className="hover:bg-transparent">
-            <TableHead className="sticky left-0 z-10 h-auto bg-card px-3 py-2 align-bottom text-xs text-muted-foreground">
-              Model · profile
+            <TableHead
+              aria-sort={ariaSort(sort, "model")}
+              className="sticky left-0 z-10 h-auto bg-card px-3 py-2 align-bottom text-xs text-muted-foreground"
+            >
+              <SortHeader
+                column="model"
+                label="Model · profile"
+                nameSort
+                onSort={onSortChange}
+                sort={sort}
+              />
+            </TableHead>
+            <TableHead
+              aria-sort={ariaSort(sort, "intelligence")}
+              className="h-auto px-3 py-2 align-bottom text-xs text-muted-foreground"
+            >
+              <SortHeader
+                column="intelligence"
+                label="Intelligence"
+                onSort={onSortChange}
+                sort={sort}
+              />
             </TableHead>
             {classes.map(({ label, value }) => (
-              <TableHead className="h-auto px-1 py-2 align-bottom" key={value}>
-                <span className="mx-auto block max-h-36 rotate-180 text-xs font-medium whitespace-normal text-muted-foreground [writing-mode:vertical-rl]">
+              <TableHead className="h-auto w-12 min-w-12 px-1 py-2 align-bottom" key={value}>
+                <span className="mx-auto block rotate-180 text-xs font-medium whitespace-nowrap text-muted-foreground [writing-mode:vertical-rl]">
                   {label}
                 </span>
               </TableHead>
@@ -165,7 +196,7 @@ function ModelsGrid({
                 <TableRow
                   aria-label={name}
                   className={cn(
-                    "bg-muted/40 hover:bg-muted/60",
+                    "group/band bg-muted/40 hover:bg-muted/60",
                     row.expandable && "cursor-pointer",
                   )}
                   key={row.row.modelId}
@@ -176,9 +207,9 @@ function ModelsGrid({
                     }
                   }}
                 >
-                  <TableCell className="px-3 py-1.5" colSpan={columnSpan}>
-                    {/* Pinned to the visible width, so the band stays in view when the grid scrolls. */}
-                    <div className="sticky left-3 flex w-fit items-center gap-2">
+                  <TableCell className="sticky left-0 z-10 bg-card p-0">
+                    {/* Tinted inside the opaque cell, so the classes scrolling under it stay hidden. */}
+                    <div className="flex h-full max-w-40 items-center whitespace-normal gap-2 bg-muted/40 px-3 py-1.5 group-hover/band:bg-muted/60 sm:max-w-none">
                       {row.expandable ? (
                         <ExpandButton
                           expanded={open}
@@ -188,9 +219,16 @@ function ModelsGrid({
                       ) : (
                         <span aria-hidden="true" className="w-control-xs shrink-0" />
                       )}
-                      <span className="text-[13px] font-semibold">{name}</span>
-                      <SizedCount model={row.row} />
+                      <span className="min-w-0 text-[13px] font-semibold sm:whitespace-nowrap">
+                        {name}
+                      </span>
                     </div>
+                  </TableCell>
+                  <TableCell className="px-3 py-1.5">
+                    <IntelligenceValue score={row.row.intelligence} />
+                  </TableCell>
+                  <TableCell className="px-3 py-1.5" colSpan={columnSpan - 2}>
+                    <SizedCount model={row.row} />
                   </TableCell>
                 </TableRow>,
                 ...(open
@@ -201,12 +239,16 @@ function ModelsGrid({
                         key={profile.id}
                       >
                         <TableCell className="sticky left-0 z-10 bg-card px-3 py-1.5 text-[12.5px]">
-                          <div className="max-w-40 pl-8 whitespace-normal sm:max-w-none sm:min-w-56">
+                          <div className="max-w-40 pl-8 whitespace-normal sm:max-w-none sm:whitespace-nowrap">
                             {profile.profileName}
                           </div>
                         </TableCell>
+                        <TableCell />
                         {classes.map((hardwareClass) => (
-                          <TableCell className="px-1 py-1.5 text-center" key={hardwareClass.value}>
+                          <TableCell
+                            className="w-12 min-w-12 px-1 py-1.5 text-center"
+                            key={hardwareClass.value}
+                          >
                             <GridCell
                               cell={gridCell(profile, hardwareClass, classes)}
                               hardwareClass={hardwareClass}
@@ -304,6 +346,32 @@ function GridCell({
           {recommended ? <span>Recommended: {places.join(", ")}</span> : null}
         </>
       }
+    />
+  );
+}
+
+// A header cell's sort menu: the view's sort marks it when it sorts the grid.
+function SortHeader({
+  column,
+  label,
+  nameSort = false,
+  onSort,
+  sort,
+}: {
+  column: ModelsColumn;
+  label: string;
+  nameSort?: boolean;
+  onSort: (sort: ModelsSort) => void;
+  sort: ModelsSort;
+}) {
+  return (
+    <ColumnMenu
+      hideable={false}
+      label={label}
+      nameSort={nameSort}
+      onHide={() => undefined}
+      onSort={(direction) => onSort({ column, direction })}
+      sort={sort.column === column ? sort.direction : undefined}
     />
   );
 }

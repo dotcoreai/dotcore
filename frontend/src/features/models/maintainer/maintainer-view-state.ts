@@ -32,10 +32,10 @@ export type EnginesColumn = "model" | "hardwareClass" | "sizing";
 /** A filter field of the Engines view: the engine and role read each release, the sizing each setup. */
 export type EnginesField = "engine" | "role" | "sizing";
 
-/** The Models view's one data table column: the model, opening on its profiles. */
-export type ModelsColumn = "model";
+/** A column of the Coverage view: the model, opening on its profiles, and its intelligence score. */
+export type ModelsColumn = "model" | "intelligence";
 
-/** A filter field of the Models view, which reads each profile's rows. */
+/** A filter field of the Coverage view, which reads each profile's rows. */
 export type ModelsField = Extract<MaintainerField, "engine" | "sizing">;
 
 /** A column of the Recommendations view: the list, opening on its entries. */
@@ -148,9 +148,9 @@ export const enginesDefinition: DataTableDefinition<
 };
 
 /**
- * The Models view: each catalog model by intelligence, highest first and unscored ones before
- * them, opening on its profiles in the catalog's order. A profile matches a filter when one of its
- * rows does, and facets count profiles. The URL carries `q`, `f`, `engine` and `sizing`.
+ * The Coverage view: each catalog model by intelligence, highest first and unscored ones last,
+ * opening on its profiles in the catalog's order. A profile matches a filter when one of its rows
+ * does, and facets count profiles. The URL carries `q`, `f`, `engine`, `sizing` and `sort`.
  */
 export const modelsDefinition: DataTableDefinition<
   ModelSupport,
@@ -168,14 +168,20 @@ export const modelsDefinition: DataTableDefinition<
       pinned: true,
       sort: { key: "name", kind: "name" },
     },
+    {
+      defaultVisible: true,
+      id: "intelligence",
+      key: "intelligence",
+      label: "Intelligence",
+      // The model's own score; profiles keep the catalog's order.
+      sort: { kind: "value", row: (model) => model.intelligence, value: () => undefined },
+    },
   ],
-  defaultSort: { column: "model", direction: "asc" },
+  defaultSort: { column: "intelligence", direction: "desc" },
   facetCounts: "children",
   fields: profileFields(fieldsWith()),
   rowId: (model) => model.modelId,
   rowName: (model) => model.displayName,
-  // A model without a score reads as the highest, so it is never buried at the end.
-  rowOrder: (model) => -(model.intelligence ?? Number.MAX_VALUE),
   searchText: (model) => [model.displayName, model.modelId],
 };
 
@@ -285,7 +291,7 @@ export function supportFields(
   });
 }
 
-/** The Models view's filter fields, listing the catalog's engine lines. */
+/** The Coverage view's filter fields, listing the catalog's engine lines. */
 export function modelsFields(
   support: Pick<CatalogSupport, "engineLines" | "hardwareClasses">,
 ): DataTableField<ProfileSupport, ModelsField>[] {

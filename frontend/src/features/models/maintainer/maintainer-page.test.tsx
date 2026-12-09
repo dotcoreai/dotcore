@@ -16,7 +16,7 @@ import { renderWithClients } from "@/test/render-with-clients";
 import { setupUser } from "@/test/user";
 
 import { syntheticSupport } from "./catalog-support-test-support";
-import { ModelsView } from "./maintainer-grid";
+import { CoverageView } from "./maintainer-grid";
 import { MaintainerPage } from "./maintainer-page";
 import { EnginesView, RecommendationsView, SizingWorkView } from "./maintainer-views";
 
@@ -25,7 +25,7 @@ describe("Maintainer page", () => {
     "/models/maintainer",
     "/models/maintainer/engines",
     "/models/maintainer/recommendations",
-    "/models/maintainer/models",
+    "/models/maintainer/coverage",
   ])(
     "shows a notice linking Preferences, and reads nothing, on %s while the view is off",
     async (path) => {
@@ -272,13 +272,14 @@ describe("Maintainer page", () => {
   });
 
   it("shows each model's profiles against every class, in the class tree's order", async () => {
-    renderMaintainer("/models/maintainer/models");
+    renderMaintainer("/models/maintainer/coverage");
 
-    const table = await screen.findByRole("table", { name: "Models" });
+    const table = await screen.findByRole("table", { name: "Coverage" });
 
     // The spare-width filler column is hidden from assistive technology, and left out here.
     expect(gridCells(table, true)[0]).toEqual([
       "Model · profile",
+      "Intelligence",
       "Apple Silicon",
       "NVIDIA",
       "NVIDIA · dedicated memory",
@@ -288,11 +289,10 @@ describe("Maintainer page", () => {
     ]);
     // Each model's band and summary, then each profile's cells by name; blank where it doesn't run.
     expect(gridCells(table).slice(1)).toEqual([
-      ["Gamma 4B0 of 1 sized"],
-      ["default", "Apple Silicon: Not sized, recommended", "", "", "", "", ""],
-      ["Beta 30B3 of 3 sized"],
+      ["Beta 30B", "60", "3 of 3 sized"],
       [
         "Fast",
+        "",
         "",
         "NVIDIA: Fitted",
         "NVIDIA · dedicated memory: Fitted, recommended",
@@ -304,14 +304,16 @@ describe("Maintainer page", () => {
         "Long",
         "",
         "",
+        "",
         "NVIDIA · dedicated memory: Fitted, recommended",
         "NVIDIA RTX 5090: Fitted, from NVIDIA · dedicated memory, recommended",
         "",
         "",
       ],
-      ["Alpha 7B1 of 1 sized"],
+      ["Alpha 7B", "40", "1 of 1 sized"],
       [
         "default",
+        "",
         "",
         "",
         "NVIDIA · dedicated memory: Rough, recommended",
@@ -319,6 +321,8 @@ describe("Maintainer page", () => {
         "",
         "",
       ],
+      ["Gamma 4B", "", "0 of 1 sized"],
+      ["default", "", "Apple Silicon: Not sized, recommended", "", "", "", "", ""],
     ]);
     // A letter per level, also where the sizing names a retired release.
     expect(
@@ -362,8 +366,8 @@ describe("Maintainer page", () => {
     ],
   ])("gives %s in a tooltip the keyboard reaches", async (_, name, lines) => {
     const user = setupUser();
-    renderMaintainer("/models/maintainer/models");
-    const table = await screen.findByRole("table", { name: "Models" });
+    renderMaintainer("/models/maintainer/coverage");
+    const table = await screen.findByRole("table", { name: "Coverage" });
     // Beta's Long profile shares its configuration, so its cells read the same; Fast comes first.
     const cell = within(table).getAllByRole("button", { name })[0];
 
@@ -382,40 +386,118 @@ describe("Maintainer page", () => {
 
   it("filters profiles by sizing level, records it in the URL and keeps the matching models", async () => {
     const user = setupUser();
-    const { router } = renderMaintainer("/models/maintainer/models");
-    const table = await screen.findByRole("table", { name: "Models" });
+    const { router } = renderMaintainer("/models/maintainer/coverage");
+    const table = await screen.findByRole("table", { name: "Coverage" });
 
     await addFilter(user, "Sizing");
     await user.click(await screen.findByRole("menuitemcheckbox", { name: /^Rough/ }));
     await user.keyboard("{Escape}");
 
     expect(router.state.location.search).toBe("?f=sizing&sizing=rough");
-    expect(firstColumn(table)).toEqual(["Alpha 7B1 of 1 sized", "default"]);
+    expect(firstColumn(table)).toEqual(["Alpha 7B", "default"]);
     expect(screen.getByText("1 of 3 models · 1 of 4 profiles")).toBeVisible();
   });
 
   it("searches profiles by engine release and reads the engine filter from the URL", async () => {
-    renderMaintainer("/models/maintainer/models?q=vllm-1&f=engine&engine=vllm");
+    renderMaintainer("/models/maintainer/coverage?q=vllm-1&f=engine&engine=vllm");
 
-    const table = await screen.findByRole("table", { name: "Models" });
+    const table = await screen.findByRole("table", { name: "Coverage" });
 
     expect(screen.getByRole("button", { name: "Engine filter: vLLM" })).toBeInTheDocument();
-    expect(firstColumn(table)).toEqual(["Beta 30B3 of 3 sized", "Fast"]);
+    expect(firstColumn(table)).toEqual(["Beta 30B", "Fast"]);
+  });
+
+  it("opens the coverage grid from the Coverage tab at its own path", async () => {
+    const user = setupUser();
+    const { router } = renderMaintainer("/models/maintainer");
+    const nav = await screen.findByRole("navigation", { name: "Maintainer views" });
+
+    await user.click(within(nav).getByRole("link", { name: "Coverage" }));
+
+    expect(router.state.location.pathname).toBe("/models/maintainer/coverage");
+    expect(await screen.findByRole("table", { name: "Coverage" })).toBeVisible();
+    expect(within(nav).getByRole("link", { name: "Coverage" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+  });
+
+  it("orders models by intelligence, highest first and unscored last, from the header", async () => {
+    const user = setupUser();
+    const { router } = renderMaintainer("/models/maintainer/coverage");
+    const table = await screen.findByRole("table", { name: "Coverage" });
+    const headers = () => within(table).getAllByRole("columnheader");
+
+    expect(modelBands(table)).toEqual(["Beta 30B", "Alpha 7B", "Gamma 4B"]);
+    expect(headers()[1]).toHaveAttribute("aria-sort", "descending");
+    expect(headers()[0]).not.toHaveAttribute("aria-sort");
+
+    await user.click(screen.getByRole("button", { name: "Intelligence column options" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Low → high" }));
+
+    // Unscored models stay last in both directions; profiles keep their order.
+    expect(modelBands(table)).toEqual(["Alpha 7B", "Beta 30B", "Gamma 4B"]);
+    expect(headers()[1]).toHaveAttribute("aria-sort", "ascending");
+    expect(router.state.location.search).toBe("?sort=intelligence");
+    expect(rowLabels(table).filter((label) => label?.startsWith("Beta 30B ·"))).toEqual([
+      "Beta 30B · Fast",
+      "Beta 30B · Long",
+    ]);
+  });
+
+  it("orders models by name from the Model · profile header, with the sort in the URL", async () => {
+    const user = setupUser();
+    const { router } = renderMaintainer("/models/maintainer/coverage");
+    const table = await screen.findByRole("table", { name: "Coverage" });
+
+    await user.click(screen.getByRole("button", { name: "Model · profile column options" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Z → A" }));
+
+    expect(modelBands(table)).toEqual(["Gamma 4B", "Beta 30B", "Alpha 7B"]);
+    expect(within(table).getAllByRole("columnheader")[0]).toHaveAttribute(
+      "aria-sort",
+      "descending",
+    );
+    expect(router.state.location.search).toBe("?sort=-name");
+
+    await user.click(screen.getByRole("button", { name: "Model · profile column options" }));
+    await user.click(await screen.findByRole("menuitem", { name: "A → Z" }));
+
+    expect(modelBands(table)).toEqual(["Alpha 7B", "Beta 30B", "Gamma 4B"]);
+    expect(router.state.location.search).toBe("?sort=name");
+  });
+
+  it("reads the sort from the URL", async () => {
+    renderMaintainer("/models/maintainer/coverage?sort=-name");
+    const table = await screen.findByRole("table", { name: "Coverage" });
+
+    expect(modelBands(table)).toEqual(["Gamma 4B", "Beta 30B", "Alpha 7B"]);
+  });
+
+  it("opens an old link with no sort on the default order", async () => {
+    renderMaintainer("/models/maintainer/coverage?q=default");
+    const table = await screen.findByRole("table", { name: "Coverage" });
+
+    expect(modelBands(table)).toEqual(["Alpha 7B", "Gamma 4B"]);
+    expect(within(table).getAllByRole("columnheader")[1]).toHaveAttribute(
+      "aria-sort",
+      "descending",
+    );
   });
 
   it("closes a model on its profiles from its chevron", async () => {
     const user = setupUser();
-    renderMaintainer("/models/maintainer/models");
-    const table = await screen.findByRole("table", { name: "Models" });
+    renderMaintainer("/models/maintainer/coverage");
+    const table = await screen.findByRole("table", { name: "Coverage" });
 
     await user.click(within(table).getByRole("button", { name: "Hide profiles for Beta 30B" }));
 
     expect(rowLabels(table)).toEqual([
-      "Gamma 4B",
-      "Gamma 4B · default",
       "Beta 30B",
       "Alpha 7B",
       "Alpha 7B · default",
+      "Gamma 4B",
+      "Gamma 4B · default",
     ]);
   });
 
@@ -428,7 +510,7 @@ describe("Maintainer page", () => {
       within(screen.getByRole("navigation", { name: "Maintainer views" }))
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["Sizing", "Engines", "Recommendations", "Models"]);
+    ).toEqual(["Sizing", "Engines", "Recommendations", "Coverage"]);
     expect(cells(table)).toEqual([
       ["List", "#", "Profile", "Engine", "Needs", "Context per request", "Sizing"],
       ["NVIDIA · dedicated memoryCoding3 entries", "", "", "", "", "", ""],
@@ -752,7 +834,7 @@ function renderMaintainer(
           { index: true, element: <SizingWorkView /> },
           { path: "engines", element: <EnginesView /> },
           { path: "recommendations", element: <RecommendationsView /> },
-          { path: "models", element: <ModelsView /> },
+          { path: "coverage", element: <CoverageView /> },
         ],
       },
     ],
@@ -788,10 +870,15 @@ function gridCells(table: HTMLElement, text = false): string[][] {
         ...classCells.map((cell) =>
           text
             ? (cell.textContent ?? "")
-            : (cell.querySelector("button")?.getAttribute("aria-label") ?? ""),
+            : (cell.querySelector("button")?.getAttribute("aria-label") ?? cell.textContent ?? ""),
         ),
       ];
     });
+}
+
+// The names on the model bands, in order: a band's first cell, which profile rows don't label.
+function modelBands(table: HTMLElement): string[] {
+  return rowLabels(table).filter((label): label is string => !label?.includes(" · "));
 }
 
 function rowLabels(table: HTMLElement): (string | null)[] {
