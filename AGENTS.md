@@ -68,6 +68,8 @@ in the same change that adds, removes or renames a folder it lists.
   `image-lock` and `image-test` may fetch images and packages from public registries. Ask before
   pushing images, logging in to a registry, using private credentials, or changing any external
   service.
+- An extra workspace's own development stack, site and remote footprint are the agent's sandbox:
+  [dev/AGENTS.md](dev/AGENTS.md#workspace-sandbox) says what agents may do there without asking.
 
 ## Product and architecture
 
