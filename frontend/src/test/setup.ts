@@ -6,12 +6,13 @@ import { afterEach, beforeEach, vi } from "vitest";
 
 import { setTiming, type Timing } from "@/lib/timing";
 
-// testing-library's default async-utility timeout (asyncUtilTimeout, 1s) is too tight for async
-// UI callbacks when the suite runs under parallel-worker load in CI; a callback that lands just
-// over 1s flakes the test even though it is correct. Raise the default so these waits tolerate
-// load-induced slowness. This only gives assertions more time to pass; a callback that never
-// fires still fails.
-configure({ asyncUtilTimeout: 4000 });
+import { ASYNC_UTIL_TIMEOUT_MS } from "./deadlines";
+
+// One deadline policy: the test timeout and this lookup limit come from `./deadlines`. The defaults
+// (5s per test, 1s per lookup) flake correct tests under parallel-worker load in CI, for example a
+// module re-import after `vi.resetModules()` or an async UI callback. The limits only give
+// assertions more time to pass; a test or lookup that never resolves still fails.
+configure({ asyncUtilTimeout: ASYNC_UTIL_TIMEOUT_MS });
 
 // Tests run without UI delays, and retries and reconnects come quickly without spinning. A steady
 // refresh waits on nothing, so it never comes within a test. A test whose behavior depends on a
