@@ -25,16 +25,19 @@ mod view;
 mod wizard;
 
 use clap::{Args, Subcommand};
-use dotcore_proto::dotcore::{
-    deployment::v1::ExactPlacement,
-    inference::v1::ListRoutesRequest,
-    model::v1::{
-        DeploymentLogEntry, DeploymentLogResumePosition, DeploymentLogSourceState,
-        FollowDeploymentLogsRequest, ListModelDeploymentsRequest, ModelDeployment,
-        ModelDeploymentDesiredState, PauseModelRequest, ReadDeploymentLogsRequest,
-        RemoveModelDeploymentRequest, ResumeModelRequest, follow_deployment_logs_response,
+use dotcore_proto::{
+    dotcore::{
+        deployment::v1::ExactPlacement,
+        inference::v1::ListRoutesRequest,
+        model::v1::{
+            DeploymentLogEntry, DeploymentLogResumePosition, DeploymentLogSourceState,
+            FollowDeploymentLogsRequest, ListModelDeploymentsRequest, ModelDeployment,
+            ModelDeploymentDesiredState, PauseModelRequest, ReadDeploymentLogsRequest,
+            RemoveModelDeploymentRequest, ResumeModelRequest, follow_deployment_logs_response,
+        },
+        watch::v1::{keyed_resource, resource_subscription},
     },
-    watch::v1::{keyed_resource, resource_subscription},
+    google::protobuf::Timestamp,
 };
 use futures_util::StreamExt;
 use tonic::Status;
@@ -104,7 +107,7 @@ enum ModelSubcommand {
     ///
     /// Shows its start steps while it starts. Exits 0 once it is ready, 1 when it fails, is
     /// paused, torn down or removed, or the manager is lost, and 124 when `--timeout` passes
-    /// first. Right after a resume, it can end at once on the failure from before the resume.
+    /// first.
     #[command(mut_arg("reference", |argument| argument.help("Name or ID of the model deployment")))]
     Wait(WaitArgs),
 }
@@ -349,6 +352,10 @@ impl WaitedDeployment for ModelDeployment {
 
     fn wait_view(&self) -> WaitView {
         projection::wait_view(self)
+    }
+
+    fn updated_at(&self) -> Option<&Timestamp> {
+        self.state.as_ref()?.updated_at.as_ref()
     }
 
     /// The routes that name the deployment as a member. Routes only decorate the ready line, so

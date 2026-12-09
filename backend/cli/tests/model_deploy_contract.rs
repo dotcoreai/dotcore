@@ -627,7 +627,8 @@ fn deploy_with_yes_and_wait_starts_the_model_on_a_simulated_site() {
   overcommitted        once the total context is full, active requests fail
 
 Parameters
-  Context per request  8192 tokens
+  Total context        507904 tokens (engine)
+  Context per request  262144 tokens (engine)
   Parallel requests    2 requests
 ",
             node = simulated_manager::NODE_NAME,
@@ -730,7 +731,7 @@ fn deploy_on_a_line_terminal_asks_each_field_and_creates_what_was_reviewed() {
     assert_eq!(run.stdout(), "OK Qwen 3.8 27B is ready (4m12s)\n");
     assert_eq!(
         run.stderr(),
-        "\nWaiting for Qwen 3.8 27B (created-1) on gb10-host\nLoading model\n"
+        "\nWaiting for Qwen 3.8 27B (created-1) on gb10-host\nQueued\nLoading model\n"
     );
     let session = run.session();
     let model = session
@@ -1317,6 +1318,7 @@ fn wait_without_a_terminal_writes_a_line_per_step_change_then_the_ready_line() {
     assert_eq!(
         text(&output.stderr),
         "Waiting for Qwen (qwen-1) on gb10-host
+Queued
 Checking artifacts
 Downloading artifacts: 0 bytes / 7.2 GiB downloaded · 0%
 Downloading artifacts: 3.1 GiB / 7.2 GiB downloaded · 43%
@@ -1357,6 +1359,7 @@ fn wait_on_a_failed_deployment_names_the_failure_and_its_logs_command_on_stderr_
     assert_eq!(
         text(&output.stderr),
         "Waiting for Qwen (qwen-1) on gb10-host
+Queued
 Downloading artifacts: 1 GiB / 2 GiB downloaded · 50%
 model deployment Qwen (qwen-1) failed: the engine exited (exit code 137; out of memory); see \
 `dotc model logs qwen-1`
@@ -1407,6 +1410,39 @@ fn wait_ends_when_the_deployment_is_removed_paused_or_torn_down() {
 }
 
 #[test]
+fn wait_right_after_a_resume_skips_the_watchs_read_from_before_the_resume() {
+    let at = |seconds| Timestamp { seconds, nanos: 0 };
+    let mut resuming = qwen(ModelDeploymentStatus::Queued);
+    resuming.state.as_mut().expect("state").updated_at = Some(at(1_100));
+    let mut paused = qwen(ModelDeploymentStatus::Paused);
+    paused.desired_state = ModelDeploymentDesiredState::Paused as i32;
+    paused.state.as_mut().expect("state").updated_at = Some(at(1_050));
+    let mut loading = starting(ModelDeploymentStatus::Loading, 4, None);
+    loading.state.as_mut().expect("state").updated_at = Some(at(1_200));
+    let mut site = wait_site();
+    site.model_deployments = vec![resuming];
+    let manager = FakeManager::start(site);
+    let watch = manager.script_watch();
+
+    let child = spawn_model(&manager, &["wait", "qwen-1"], Timing::test());
+    watch.wait_subscribed();
+    for deployment in [paused, loading, ready()] {
+        watch.push_models(vec![deployment]);
+    }
+    let output = child.wait_with_output().expect("dotc model wait");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stderr),
+        "Waiting for Qwen (qwen-1) on gb10-host\nQueued\nLoading model\n"
+    );
+    assert_eq!(
+        text(&output.stdout),
+        "✔ Qwen is ready (4m12s) · route qwen-chat\n"
+    );
+}
+
+#[test]
 fn wait_past_its_timeout_exits_124_with_the_last_state() {
     let manager = FakeManager::start(wait_site());
     let watch = manager.script_watch();
@@ -1425,6 +1461,7 @@ fn wait_past_its_timeout_exits_124_with_the_last_state() {
     assert_eq!(
         text(&output.stderr),
         "Waiting for Qwen (qwen-1) on gb10-host
+Queued
 Preparing engine
 model deployment Qwen (qwen-1) is not ready after 300ms; its last state is Preparing engine; wait \
 again with `dotc model wait qwen-1`
@@ -1503,19 +1540,23 @@ fn wait_reopens_a_watch_the_manager_ends_as_unavailable() {
 }
 
 #[test]
-fn wait_in_yaml_prints_the_ready_deployment_as_show_does() {
+fn wait_on_a_ready_deployment_ends_from_its_read_and_in_yaml_prints_it_as_show_does() {
     let mut site = wait_site();
     site.model_deployments = vec![ready()];
     let manager = FakeManager::start(site);
-    let watch = manager.script_watch();
 
-    let child = spawn_model(&manager, &["wait", "qwen-1", "--yaml"], Timing::test());
-    watch.wait_subscribed();
-    watch.push_models(vec![ready()]);
-    let waited = child.wait_with_output().expect("dotc model wait");
+    let waited = spawn_model(&manager, &["wait", "qwen-1", "--yaml"], Timing::test())
+        .wait_with_output()
+        .expect("dotc model wait");
     let shown = run(&manager, &["show", "qwen-1", "--yaml"]);
 
     assert_eq!(text(&waited.stderr), "");
+    assert!(
+        !manager
+            .calls()
+            .iter()
+            .any(|call| call.rpc == Rpc::WatchResources)
+    );
     assert_eq!(waited.status.code(), Some(0));
     assert_eq!(text(&shown.stderr), "");
     assert_eq!(
@@ -1670,7 +1711,7 @@ fn wait_on_a_terminal_with_stderr_redirected_writes_plain_progress_lines() {
     assert_eq!(run.code(), Some(0), "screen:\n{}", run.session());
     assert_eq!(
         run.stderr(),
-        "Waiting for Qwen (qwen-1) on gb10-host\nPreparing engine\n"
+        "Waiting for Qwen (qwen-1) on gb10-host\nQueued\nPreparing engine\n"
     );
 }
 

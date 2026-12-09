@@ -1,13 +1,15 @@
 //! Follows one model or application deployment until it runs or fails, for example right after a
 //! deploy, showing its start steps as they change.
 //!
-//! The manager's resource watch sends every deployment of the kind whenever they change; the wait
-//! picks the one it follows from each read and decides where it stands. Ready ends the wait with a
-//! summary line, or the deployment's document when asked for YAML; a failure, a pause, a teardown
-//! or a removal ends it with a failure, and anything else keeps it waiting. A removal counts only
-//! once the deployment was seen, since a new watch can start from a read older than a deployment
-//! just created. A watch the manager ends as worth retrying is opened again a few times; a silent
-//! or broken one ends the wait. An optional time limit ends it with its own exit code, and an
+//! The wait first decides from a direct read of the deployment, then follows the manager's resource
+//! watch, which sends every deployment of the kind whenever they change, and decides again from
+//! each of its reads. Ready ends the wait with a summary line, or the deployment's document when
+//! asked for YAML; a failure, a pause, a teardown or a removal ends it with a failure, and anything
+//! else keeps it waiting. A new watch can start from a read older than the direct one, such as the
+//! paused deployment from before a resume, so a watch read of the deployment older than the newest
+//! read the wait accepted is skipped, and a removal counts only once a watch read held the
+//! deployment. A watch the manager ends as worth retrying is opened again a few times; a silent or
+//! broken one ends the wait. An optional time limit ends it with its own exit code, and an
 //! interrupt stops following and leaves the deployment as it is.
 
 use std::{fmt, str::FromStr, time::Duration};
@@ -108,10 +110,19 @@ pub(crate) async fn wait_for<T: WaitedDeployment>(
 
     let stop = {
         let mut block = terminal.live_block(&title);
-        let stop = tokio::select! {
-            stop = follow(manager, &mut tracker, block.as_mut(), timing) => stop,
-            _ = tokio::signal::ctrl_c() => Stop::Interrupted,
-            () = until(deadline) => Stop::TimedOut,
+        let stop = match tracker.accept(deployment) {
+            Observation::Ended(outcome) => Stop::Ended(outcome),
+            observation => {
+                if let Observation::Starting(content) = observation {
+                    // Progress only; a closed stderr doesn't stop the wait.
+                    let _ = block.show(&content);
+                }
+                tokio::select! {
+                    stop = follow(manager, &mut tracker, block.as_mut(), timing) => stop,
+                    _ = tokio::signal::ctrl_c() => Stop::Interrupted,
+                    () = until(deadline) => Stop::TimedOut,
+                }
+            }
         };
         // Progress only; a closed stderr leaves the outcome to stdout and the exit code.
         if matches!(stop, Stop::Ended(Outcome::Ready)) && tracker.showed_status {
@@ -161,6 +172,10 @@ pub(crate) trait WaitedDeployment: ManagedDeployment {
 
     /// What the deployment shows while it starts, and where it stands.
     fn wait_view(&self) -> WaitView;
+
+    /// When the manager last updated the deployment's state, when known. Reads of one deployment
+    /// are ordered by it: a read with an earlier time predates one with a later time.
+    fn updated_at(&self) -> Option<&Timestamp>;
 
     /// What the ready line names after the deployment, such as the route callers use, when
     /// there is something to name.
@@ -241,10 +256,7 @@ pub(crate) fn elapsed(
     started: Option<&Timestamp>,
     updated: Option<&Timestamp>,
 ) -> Option<Duration> {
-    let nanos = |timestamp: &Timestamp| {
-        i128::from(timestamp.seconds) * 1_000_000_000 + i128::from(timestamp.nanos)
-    };
-    let span = nanos(updated?) - nanos(started?);
+    let span = instant(updated?) - instant(started?);
     u64::try_from(span).ok().map(Duration::from_nanos)
 }
 
@@ -439,17 +451,22 @@ enum Observation {
     /// The read doesn't hold it, and no read held it yet.
     Unseen,
 
+    /// The read holds it as it was before the newest read the wait accepted.
+    Stale,
+
     /// Still on its way, showing this.
     Starting(BlockContent),
 
     Ended(Outcome),
 }
 
-/// The followed deployment across reads: whether a read held it yet, and the last one that did.
+/// The followed deployment across reads: whether a watch read held it yet, the last read the wait
+/// accepted, and when the manager last updated it in the newest accepted read.
 struct Tracker<T> {
     id: String,
     seen: bool,
     last: Option<T>,
+    updated_at: Option<Timestamp>,
 
     /// Whether the last content shown was a status word rather than steps.
     showed_status: bool,
@@ -461,11 +478,12 @@ impl<T: WaitedDeployment> Tracker<T> {
             id: id.to_owned(),
             seen: false,
             last: None,
+            updated_at: None,
             showed_status: false,
         }
     }
 
-    /// Picks the followed deployment from one read and says where it stands.
+    /// Picks the followed deployment from one watch read and says where it stands.
     fn observe(&mut self, deployments: Vec<T>) -> Observation {
         let Some(deployment) = deployments
             .into_iter()
@@ -477,7 +495,22 @@ impl<T: WaitedDeployment> Tracker<T> {
                 Observation::Unseen
             };
         };
+        if let (Some(read), Some(accepted)) = (deployment.updated_at(), &self.updated_at)
+            && instant(read) < instant(accepted)
+        {
+            return Observation::Stale;
+        }
         self.seen = true;
+        self.accept(deployment)
+    }
+
+    /// Takes a read of the deployment as its latest state and says where it stands. The direct
+    /// read the wait starts from goes here without counting as seen, since a watch read older than
+    /// it may not hold a deployment just created.
+    fn accept(&mut self, deployment: T) -> Observation {
+        if let Some(read) = deployment.updated_at() {
+            self.updated_at = Some(*read);
+        }
         let view = deployment.wait_view();
         self.last = Some(deployment);
 
@@ -646,7 +679,7 @@ async fn watch_once<T: WaitedDeployment>(
         delivered = true;
 
         match tracker.observe(deployments) {
-            Observation::Unseen => {}
+            Observation::Unseen | Observation::Stale => {}
             Observation::Starting(content) => {
                 // Progress only; a closed stderr doesn't stop the wait.
                 let _ = block.show(&content);
@@ -690,6 +723,11 @@ async fn until(deadline: Option<Instant>) {
         Some(deadline) => real_time::deadline(deadline).await,
         None => std::future::pending().await,
     }
+}
+
+/// A timestamp as nanoseconds since the Unix epoch, which orders timestamps.
+fn instant(timestamp: &Timestamp) -> i128 {
+    i128::from(timestamp.seconds) * 1_000_000_000 + i128::from(timestamp.nanos)
 }
 
 /// A duration as its largest units, such as `4m12s`, `2h5m` or `300ms`.
@@ -757,6 +795,13 @@ mod tests {
         }
     }
 
+    /// `deployment` with its state last updated `seconds` after the Unix epoch.
+    fn updated(mut deployment: ModelDeployment, seconds: i64) -> ModelDeployment {
+        deployment.state.as_mut().expect("state").updated_at =
+            Some(Timestamp { seconds, nanos: 0 });
+        deployment
+    }
+
     fn status(label: &str) -> Observation {
         Observation::Starting(BlockContent::Status(label.to_owned()))
     }
@@ -805,6 +850,91 @@ mod tests {
                 vec![present("other", ModelDeploymentStatus::Loading)],
             ]),
             [status("Loading"), Observation::Ended(Outcome::Removed)]
+        );
+    }
+
+    #[test]
+    fn the_direct_read_decides_before_any_watch_read() {
+        let mut ready = Tracker::<ModelDeployment>::new("model-1");
+        let mut paused = Tracker::<ModelDeployment>::new("model-1");
+        let mut queued = Tracker::<ModelDeployment>::new("model-1");
+
+        assert_eq!(
+            ready.accept(present("model-1", ModelDeploymentStatus::Ready)),
+            Observation::Ended(Outcome::Ready)
+        );
+        assert_eq!(
+            paused.accept(model(
+                "model-1",
+                ModelDeploymentStatus::Paused,
+                ModelDeploymentDesiredState::Paused
+            )),
+            Observation::Ended(Outcome::Paused)
+        );
+        assert_eq!(
+            queued.accept(present("model-1", ModelDeploymentStatus::Queued)),
+            status("Queued")
+        );
+    }
+
+    #[test]
+    fn watch_reads_older_than_the_newest_accepted_read_are_skipped() {
+        let mut tracker = Tracker::<ModelDeployment>::new("model-1");
+        let resuming = updated(present("model-1", ModelDeploymentStatus::Queued), 2_000);
+        let before_resume = updated(
+            model(
+                "model-1",
+                ModelDeploymentStatus::Paused,
+                ModelDeploymentDesiredState::Paused,
+            ),
+            1_500,
+        );
+        let loading = updated(present("model-1", ModelDeploymentStatus::Loading), 2_100);
+        let ready_before_loading = updated(present("model-1", ModelDeploymentStatus::Ready), 1_900);
+        let unchanged = updated(present("model-1", ModelDeploymentStatus::Loading), 2_100);
+        let ready = updated(present("model-1", ModelDeploymentStatus::Ready), 2_200);
+
+        let observations = [
+            tracker.accept(resuming),
+            tracker.observe(vec![before_resume]),
+            tracker.observe(vec![loading]),
+            tracker.observe(vec![ready_before_loading]),
+            tracker.observe(vec![unchanged]),
+            tracker.observe(vec![ready]),
+        ];
+
+        assert_eq!(
+            observations,
+            [
+                status("Queued"),
+                Observation::Stale,
+                status("Loading"),
+                Observation::Stale,
+                status("Loading"),
+                Observation::Ended(Outcome::Ready),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_removal_counts_only_once_a_watch_read_held_the_deployment() {
+        let mut tracker = Tracker::<ModelDeployment>::new("model-1");
+
+        let observations = [
+            tracker.accept(present("model-1", ModelDeploymentStatus::Queued)),
+            tracker.observe(vec![]),
+            tracker.observe(vec![present("model-1", ModelDeploymentStatus::Loading)]),
+            tracker.observe(vec![]),
+        ];
+
+        assert_eq!(
+            observations,
+            [
+                status("Queued"),
+                Observation::Unseen,
+                status("Loading"),
+                Observation::Ended(Outcome::Removed),
+            ]
         );
     }
 

@@ -127,7 +127,8 @@ describe("maintainer tables", () => {
   });
 
   it("counts releases in each facet, and keeps releases with a setup at a filtered level, with those setups only", () => {
-    // A release no setup runs carries no filter values, so it counts under none.
+    // The candidate no setup runs counts on its engine and role, never on a sizing level, and the
+    // sizing filter doesn't hide it.
     const table = engines("?sizing=rough&sizing=fitted");
 
     expect(table.facets.sizing.map(({ count, value }) => [value, count])).toEqual([
@@ -136,17 +137,18 @@ describe("maintainer tables", () => {
       ["fitted", 2],
     ]);
     expect(table.facets.role.map(({ count, value }) => [value, count])).toEqual([
-      ["candidate", 0],
+      ["candidate", 1],
       ["default", 2],
       ["pinned", 1],
     ]);
     expect(table.facets.engine.map(({ count, value }) => [value, count])).toEqual([
-      ["llama-cpp", 2],
+      ["llama-cpp", 3],
       ["vllm", 1],
     ]);
     expect(
       table.rows.map(({ children, row }) => [row.engineReleaseId, children.map(({ id }) => id)]),
     ).toEqual([
+      ["llama-3", []],
       ["llama-2", ["beta/fast/nvidia-dedicated", "beta/long/nvidia-dedicated"]],
       ["vllm-1", ["beta/fast/nvidia"]],
       ["llama-1", ["alpha/default/nvidia-dedicated"]],
