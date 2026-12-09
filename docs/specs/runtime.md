@@ -167,8 +167,8 @@ Each backend realizes workloads for one kind of target:
   estimate of that machine's memory, except a not-sized deployment by context and every full GPU
   deployment. Their claim is the whole pool, so they use the class's declared memory minimum, at
   most the claim, or half the claim without one, and observations stay within the machine's total.
-  Each model reports a started context: in full GPU its claim at a fixed size per token, by context
-  the resolved total. Each running app unit uses a fixed synthetic share of its host memory and CPU
+  Each model reports a started context: the total is, in full GPU, its claim at a fixed size per
+  token, by context the resolved total; the context per request is the one the launch sets. Each running app unit uses a fixed synthetic share of its host memory and CPU
   time, so observations, capacity and fit move as on the real machine. Its targets name the declared
   GPUs and pass the same checks as real targets. It never downloads engine artifacts.
 

@@ -688,7 +688,7 @@ async fn a_full_gpu_deployment_whose_context_per_request_is_above_its_started_co
 }
 
 #[tokio::test]
-async fn a_full_gpu_deployment_lists_the_context_its_engine_started_with_above_its_own() {
+async fn a_full_gpu_deployment_lists_the_context_per_request_its_engine_started_with() {
     let root = support::temporary_fast_fixture();
     let machine = support::declare_fixture_machine(&root, &["rtx-5090"]);
     fs::write(
@@ -724,7 +724,7 @@ async fn a_full_gpu_deployment_lists_the_context_its_engine_started_with_above_i
     .await;
     support::wait_for_ready(backend.management_address(), &deployment_id).await;
 
-    // The engine applies its own limit, so the model list follows it past the 65,536 set.
+    // The engine starts with the 65,536 set, and the model list follows it.
     support::wait_for_served_models(
         backend.inference_address(),
         &serde_json::json!({
@@ -734,7 +734,7 @@ async fn a_full_gpu_deployment_lists_the_context_its_engine_started_with_above_i
                 "object": "model",
                 "created": 0,
                 "owned_by": "dotcore",
-                "context_length": FULL_GPU_STARTED_TOKENS,
+                "context_length": 65_536,
             }],
         }),
     )

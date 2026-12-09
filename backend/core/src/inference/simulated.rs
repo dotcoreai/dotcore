@@ -11,7 +11,9 @@ use std::{
     },
 };
 
-use dotcore_catalog::shared_parameters::TOTAL_CONTEXT_PARAMETER_ID;
+use dotcore_catalog::shared_parameters::{
+    CONTEXT_PER_REQUEST_PARAMETER_ID, TOTAL_CONTEXT_PARAMETER_ID,
+};
 use dotcore_domain::{clock::Clock, timing::SimulatedTiming};
 use dotcore_proto::{
     dotcore::{
@@ -204,9 +206,10 @@ impl NativeInferenceProvider for SimulatedNativeProvider {
         ))
     }
 
-    /// Reports the total context a simulated engine starts with: in full GPU, as much as its
-    /// claim holds at a fixed size per token, in whole steps; by context, the resolved one, even
-    /// when its claim is the whole pool.
+    /// Reports the context a simulated engine starts with. The total is, in full GPU, as much as
+    /// its claim holds at a fixed size per token, in whole steps; by context, the resolved one,
+    /// even when its claim is the whole pool. The context per request is the launch's when it sets
+    /// one, at most the total the engine started with, else left for the caller to fill.
     fn started_context(
         &self,
         snapshot: &ResolvedLocalModelDeploymentSnapshot,
@@ -219,21 +222,27 @@ impl NativeInferenceProvider for SimulatedNativeProvider {
                 claim / SIMULATED_CONTEXT_BYTES_PER_TOKEN / SIMULATED_CONTEXT_STEP_TOKENS
                     * SIMULATED_CONTEXT_STEP_TOKENS
             }),
-            _ => snapshot
-                .engine_parameter_values
-                .iter()
-                .flat_map(|values| &values.values)
-                .find(|value| value.parameter_id == TOTAL_CONTEXT_PARAMETER_ID)
-                .and_then(|value| match value.value {
-                    Some(parameter_value::Value::UnsignedInteger(tokens)) => Some(tokens),
-                    _ => None,
-                }),
+            _ => set_tokens(snapshot, TOTAL_CONTEXT_PARAMETER_ID),
         };
         Ok(ReportedContext {
             total_context_tokens,
-            context_tokens_per_request: None,
+            context_tokens_per_request: set_tokens(snapshot, CONTEXT_PER_REQUEST_PARAMETER_ID)
+                .map(|tokens| total_context_tokens.map_or(tokens, |total| tokens.min(total))),
         })
     }
+}
+
+/// The unsigned value the launch sets for an engine parameter, if any.
+fn set_tokens(snapshot: &ResolvedLocalModelDeploymentSnapshot, parameter_id: &str) -> Option<u64> {
+    snapshot
+        .engine_parameter_values
+        .iter()
+        .flat_map(|values| &values.values)
+        .find(|value| value.parameter_id == parameter_id)
+        .and_then(|value| match value.value {
+            Some(parameter_value::Value::UnsignedInteger(tokens)) => Some(tokens),
+            _ => None,
+        })
 }
 
 struct SimulatedReadinessProbe {
@@ -1019,6 +1028,77 @@ mod tests {
         // to whole steps of 1,024.
         snapshot.memory_mode = Some(MemoryMode::FullGpu.to_proto());
         assert_eq!(total(&snapshot), Some(394_240));
+    }
+
+    #[test]
+    fn a_simulated_engine_reports_the_context_per_request_the_launch_sets() {
+        let mut snapshot =
+            match dotcore_domain::test_support::model::local_model_snapshot("fixture-model").source
+            {
+                Some(
+                    dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(
+                        local,
+                    ),
+                ) => local,
+                _ => panic!("fixture snapshot is local"),
+            };
+        snapshot.sizing = Some(dotcore_proto::dotcore::model::v1::ResolvedSizing {
+            accelerator_memory_bytes: Some((24 << 30) + (100 << 20)),
+            whole_pool_claim: true,
+            ..Default::default()
+        });
+        snapshot.memory_mode = Some(MemoryMode::FullGpu.to_proto());
+        snapshot.engine_parameter_values = None;
+        let reported = |snapshot: &ResolvedLocalModelDeploymentSnapshot| {
+            let reported = test_provider()
+                .started_context(snapshot)
+                .expect("simulated report");
+            (
+                reported.total_context_tokens,
+                reported.context_tokens_per_request,
+            )
+        };
+
+        // Nothing set: no per request, left for the caller to fill.
+        assert_eq!(reported(&snapshot), (Some(394_240), None));
+
+        // A set per request is reported with the claim-derived total.
+        snapshot.engine_parameter_values =
+            Some(dotcore_proto::dotcore::catalog::v1::ParameterValues {
+                values: vec![dotcore_proto::dotcore::catalog::v1::ParameterValue {
+                    parameter_id: CONTEXT_PER_REQUEST_PARAMETER_ID.to_owned(),
+                    value: Some(parameter_value::Value::UnsignedInteger(65_536)),
+                }],
+            });
+        assert_eq!(reported(&snapshot), (Some(394_240), Some(65_536)));
+
+        // One above the total is reported at the total, the most the engine can start with.
+        snapshot
+            .engine_parameter_values
+            .as_mut()
+            .expect("values")
+            .values[0]
+            .value = Some(parameter_value::Value::UnsignedInteger(394_241));
+        assert_eq!(reported(&snapshot), (Some(394_240), Some(394_240)));
+        snapshot
+            .engine_parameter_values
+            .as_mut()
+            .expect("values")
+            .values[0]
+            .value = Some(parameter_value::Value::UnsignedInteger(65_536));
+
+        // By context, the total is the resolved one and the set per request is still reported.
+        snapshot.memory_mode = Some(MemoryMode::ByContext.to_proto());
+        snapshot
+            .engine_parameter_values
+            .as_mut()
+            .expect("values")
+            .values
+            .push(dotcore_proto::dotcore::catalog::v1::ParameterValue {
+                parameter_id: TOTAL_CONTEXT_PARAMETER_ID.to_owned(),
+                value: Some(parameter_value::Value::UnsignedInteger(131_072)),
+            });
+        assert_eq!(reported(&snapshot), (Some(131_072), Some(65_536)));
     }
 
     fn test_provider() -> SimulatedNativeProvider {
