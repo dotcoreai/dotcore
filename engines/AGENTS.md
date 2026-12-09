@@ -46,6 +46,6 @@ run.
   flag.
 - When a shared parameter's meaning changes, update the glossary in the root
   [`AGENTS.md`](../AGENTS.md) and the catalog descriptions in the same change.
-- Keep [`docs/engines.md`](../docs/engines.md) in step when a change alters what a user picks or
-  trips on: an engine added or removed, a memory mode, or an engine limit users notice. Its rules
-  are in [`apps/AGENTS.md`](../apps/AGENTS.md), "Folder docs".
+- When a change makes something in [`docs/engines.md`](../docs/engines.md) false (an engine, a
+  memory mode, a limit users notice), rewrite it in the same change. Its rules are in
+  [`apps/AGENTS.md`](../apps/AGENTS.md), "Folder docs".

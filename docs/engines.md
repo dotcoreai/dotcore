@@ -71,3 +71,7 @@ Upstream: [Basalt](https://github.com/jesdga95/basalt), a fork of Strata.
 - It runs only models packed for it, such as Qwen4.
 - NVIDIA driver 615 before 615.71.09 makes replies loop; use another version.
 - It reads the model pack from disk as it runs, so keep model files on a fast local disk.
+
+---
+
+Next: [Scheduling](scheduling.md).
