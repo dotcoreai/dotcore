@@ -186,7 +186,14 @@ async fn route_availability_is_derived_in_member_order_without_changing_generati
     .route
     .expect("created route");
     let created_route = created.route.expect("created declaration");
-    let availability = created.availability.expect("created availability");
+
+    // The router publishes the ready deployment as a target shortly after it reports Ready.
+    let ready = wait_for_available_route(&mut routes, &created_route.inference_route_id).await;
+    assert_eq!(
+        ready.route.expect("ready declaration").generation,
+        created_route.generation
+    );
+    let availability = ready.availability.expect("ready availability");
     assert!(availability.available);
     assert_eq!(
         availability.available_input_modalities,
@@ -588,31 +595,19 @@ async fn unavailable_targets_project_only_lean_not_ready_reasons() {
 
     // Warming assertions are done; let the deployment become Ready.
     runtime.release_readiness_gate();
-    support::wait_for_ready_deployment(&backend, &deployment_id).await;
-    let ready_route = routes
-        .get_route(GetRouteRequest {
-            inference_route_id: route
-                .route
-                .as_ref()
-                .expect("warming declaration")
-                .inference_route_id
-                .clone(),
-        })
-        .await
-        .expect("get ready route")
-        .into_inner()
-        .route
-        .expect("ready route");
+    let ready_route = wait_for_available_route(
+        &mut routes,
+        &route
+            .route
+            .as_ref()
+            .expect("warming declaration")
+            .inference_route_id,
+    )
+    .await;
     assert_eq!(
         ready_route.route.expect("ready declaration").generation,
         1,
         "availability changes must not change desired route generation"
-    );
-    assert!(
-        ready_route
-            .availability
-            .expect("ready availability")
-            .available
     );
 
     backend.stop().await;
@@ -749,6 +744,41 @@ async fn create_route(
             ..Default::default()
         })
         .await
+}
+
+/// Waits until the route reads available and returns that view. Availability follows the
+/// router's ready targets, which catch up with a deployment's Ready status asynchronously.
+async fn wait_for_available_route(
+    routes: &mut dotcore_proto::dotcore::inference::v1::route_service_client::RouteServiceClient<
+        tonic::transport::Channel,
+    >,
+    inference_route_id: &str,
+) -> dotcore_proto::dotcore::inference::v1::InferenceRouteView {
+    let mut last = None;
+    tokio::time::timeout(support::CONVERGENCE_DEADLINE, async {
+        loop {
+            let view = routes
+                .get_route(GetRouteRequest {
+                    inference_route_id: inference_route_id.to_owned(),
+                })
+                .await
+                .expect("get route")
+                .into_inner()
+                .route
+                .expect("route view");
+            if view
+                .availability
+                .as_ref()
+                .is_some_and(|availability| availability.available)
+            {
+                return view;
+            }
+            last = Some(view);
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("route availability deadline; last view: {last:?}"))
 }
 
 fn direct_exposure(route_name: &str) -> ModelDeploymentExposure {
