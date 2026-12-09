@@ -19,17 +19,20 @@ mod site;
 mod wizard;
 
 use clap::{Args, Subcommand};
-use dotcore_proto::dotcore::{
-    application::v1::{
-        ApplicationDeployment, ApplicationDeploymentDesiredState, DeploymentLogEntry,
-        DeploymentLogResumePosition, DeploymentLogSourceState, FollowDeploymentLogsRequest,
-        GetApplicationDeploymentRequest, ListApplicationDeploymentsRequest, PauseDeploymentRequest,
-        ReadDeploymentLogsRequest, RemoveApplicationDeploymentRequest, ResumeDeploymentRequest,
-        follow_deployment_logs_response,
+use dotcore_proto::{
+    dotcore::{
+        application::v1::{
+            ApplicationDeployment, ApplicationDeploymentDesiredState, DeploymentLogEntry,
+            DeploymentLogResumePosition, DeploymentLogSourceState, FollowDeploymentLogsRequest,
+            GetApplicationDeploymentRequest, ListApplicationDeploymentsRequest,
+            PauseDeploymentRequest, ReadDeploymentLogsRequest, RemoveApplicationDeploymentRequest,
+            ResumeDeploymentRequest, follow_deployment_logs_response,
+        },
+        catalog::v1::StoragePlacement,
+        deployment::v1::ExactPlacement,
+        watch::v1::{keyed_resource, resource_subscription},
     },
-    catalog::v1::StoragePlacement,
-    deployment::v1::ExactPlacement,
-    watch::v1::{keyed_resource, resource_subscription},
+    google::protobuf::Timestamp,
 };
 use futures_util::StreamExt;
 use tonic::Status;
@@ -100,7 +103,7 @@ enum ApplicationSubcommand {
     ///
     /// Shows its start steps while it starts. Exits 0 once it is ready, 1 when it fails, is
     /// paused, torn down or removed, or the manager is lost, and 124 when `--timeout` passes
-    /// first. Right after a resume, it can end at once on the failure from before the resume.
+    /// first.
     #[command(mut_arg("reference", |argument| argument.help("Name or ID of the application deployment")))]
     Wait(WaitArgs),
 }
@@ -385,6 +388,10 @@ impl WaitedDeployment for ApplicationDeployment {
 
     fn wait_view(&self) -> WaitView {
         projection::wait_view(self)
+    }
+
+    fn updated_at(&self) -> Option<&Timestamp> {
+        self.state.as_ref()?.updated_at.as_ref()
     }
 
     async fn ready_detail(&self, _manager: &Manager) -> Option<String> {

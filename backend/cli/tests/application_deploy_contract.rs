@@ -380,7 +380,7 @@ fn deploy_on_a_line_terminal_asks_each_step_and_creates_what_was_reviewed() {
     assert_eq!(run.stdout(), "OK Open WebUI is ready\n");
     assert_eq!(
         run.stderr(),
-        "\nWaiting for Open WebUI (app-created-1) on gb10-host\nStarting\nReady\n"
+        "\nWaiting for Open WebUI (app-created-1) on gb10-host\nUnknown\nStarting\nReady\n"
     );
     for expected in [
         "OK Inference route: qwen",
@@ -438,7 +438,7 @@ fn wait_follows_the_start_steps_and_names_the_endpoint_once_ready() {
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(
         text(&output.stderr),
-        "Waiting for Chat (chat-1) on gb10-host\nPreparing image\nWaiting for endpoint\nRunning\nReady\n"
+        "Waiting for Chat (chat-1) on gb10-host\nQueued\nPreparing image\nWaiting for endpoint\nRunning\nReady\n"
     );
     assert_eq!(
         text(&output.stdout),
@@ -468,8 +468,8 @@ fn wait_on_a_failed_application_names_the_failure_and_its_logs_command() {
     assert_eq!(text(&output.stdout), "");
     assert_eq!(
         text(&output.stderr),
-        "application deployment Chat (chat-1) failed: the image pull failed (manifest unknown); \
-         see `dotc application logs chat-1`\n"
+        "Waiting for Chat (chat-1) on gb10-host\nQueued\napplication deployment Chat (chat-1) \
+         failed: the image pull failed (manifest unknown); see `dotc application logs chat-1`\n"
     );
 }
 
