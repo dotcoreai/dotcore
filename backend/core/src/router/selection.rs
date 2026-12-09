@@ -7,7 +7,7 @@ use std::{
 
 use dotcore_proto::dotcore::catalog::v1::InferenceRequestKind;
 use dotcore_proto::dotcore::inference::v1::{
-    AvailableModel, AvailableModels, FallbackGroupSelection, InferenceRoute,
+    AvailableModel, AvailableModels, FallbackGroupSelection, InferenceRoute, SleepingMemberPolicy,
 };
 use tokio::sync::watch;
 use tracing::{debug, debug_span, field, warn};
@@ -62,6 +62,15 @@ pub(super) struct RouterWakes {
 
     /// The deployments a wake could bring back, which discovery lists like ready ones.
     wakeable: WakeableDeployments,
+}
+
+/// The sleeping member a request to a waiting route is held for.
+pub(super) struct WaitedMember {
+    pub(super) deployment_id: String,
+
+    /// The fallback groups up to and including the member's, the only ones the held request is
+    /// admitted from.
+    pub(super) group_count: usize,
 }
 
 /// A selected private target for a later serving adapter invocation.
@@ -303,7 +312,19 @@ impl InferenceRouter {
         route: Arc<InferenceRoute>,
         request: &InferenceRequest,
     ) -> Result<InferenceTargetLease, TargetSelectionError> {
-        self.admit_route_from_group(routes, route, request, 0, &BTreeSet::new())
+        self.admit_route_groups(routes, route, request, 0, None, &BTreeSet::new())
+    }
+
+    /// Atomically admits one of the eligible deployment targets of a resolved route's first
+    /// `group_limit` fallback groups, or of all of them without a limit.
+    pub(super) fn admit_route_up_to(
+        &self,
+        routes: Arc<CompiledRouteSnapshot>,
+        route: Arc<InferenceRoute>,
+        request: &InferenceRequest,
+        group_limit: Option<usize>,
+    ) -> Result<InferenceTargetLease, TargetSelectionError> {
+        self.admit_route_groups(routes, route, request, 0, group_limit, &BTreeSet::new())
     }
 
     /// Admits the next declared fallback group from an already admitted route.
@@ -315,21 +336,23 @@ impl InferenceRouter {
         first_group_index: usize,
         attempted_deployments: &BTreeSet<String>,
     ) -> Result<InferenceTargetLease, TargetSelectionError> {
-        self.admit_route_from_group(
+        self.admit_route_groups(
             routes,
             route,
             request,
             first_group_index,
+            None,
             attempted_deployments,
         )
     }
 
-    fn admit_route_from_group(
+    fn admit_route_groups(
         &self,
         routes: Arc<CompiledRouteSnapshot>,
         route: Arc<InferenceRoute>,
         request: &InferenceRequest,
-        first_group_index: usize,
+        first_group: usize,
+        group_limit: Option<usize>,
         attempted_deployments: &BTreeSet<String>,
     ) -> Result<InferenceTargetLease, TargetSelectionError> {
         let span = debug_span!(
@@ -367,7 +390,8 @@ impl InferenceRouter {
                     &targets,
                     request,
                     &mut counters.values,
-                    first_group_index,
+                    first_group,
+                    group_limit,
                     attempted_deployments,
                 )?
             };
@@ -399,13 +423,17 @@ impl InferenceRouter {
                 );
                 span.record("outcome", "unavailable");
                 span.record("error_kind", "target_unavailable");
-                warn!(
-                    parent: &span,
-                    event_kind = "inference_target_unavailable",
-                    route_name = %route.name,
-                    error_kind = "target_unavailable",
-                    "inference target unavailable",
-                );
+                // Nothing ready in a waiting route's earlier groups is no outage: a later group
+                // may still serve, and the hold logs how it ended.
+                if group_limit.is_none() {
+                    warn!(
+                        parent: &span,
+                        event_kind = "inference_target_unavailable",
+                        route_name = %route.name,
+                        error_kind = "target_unavailable",
+                        "inference target unavailable",
+                    );
+                }
             }
             Err(TargetSelectionError::InvalidImage(cause)) => {
                 span.record("outcome", "rejected");
@@ -447,15 +475,15 @@ impl InferenceRouter {
         self.wakes.as_ref()
     }
 
-    /// Members of the first `group_count` fallback groups of a resolved route that declare they
-    /// serve `request` and can't be admitted now, in fallback order: the ones a wake could bring
-    /// back. The scheduler decides which of them, if any, wake.
+    /// Members of the first `group_limit` fallback groups of a resolved route, or of all of them
+    /// without a limit, that declare they serve `request` and can't be admitted now, in fallback
+    /// order: the ones a wake could bring back. The scheduler decides which of them, if any, wake.
     pub(super) fn wake_candidates(
         &self,
         routes: &CompiledRouteSnapshot,
         route: &InferenceRoute,
         request: &InferenceRequest,
-        group_count: usize,
+        group_limit: Option<usize>,
     ) -> Vec<String> {
         let ready = self
             .source
@@ -476,7 +504,7 @@ impl InferenceRouter {
         for deployment_id in route
             .fallback_groups
             .iter()
-            .take(group_count)
+            .take(group_limit.unwrap_or(route.fallback_groups.len()))
             .flat_map(|group| &group.model_deployment_ids)
         {
             if routes.member_declares(deployment_id, request.kind(), requires_image)
@@ -487,6 +515,46 @@ impl InferenceRouter {
             }
         }
         candidates
+    }
+
+    /// The member a request to a resolved route waits for when the route waits for its sleeping
+    /// members: the first one, in fallback order, a wake could bring back. None when the route
+    /// doesn't wait or no such member is left.
+    pub(super) fn waited_member(
+        &self,
+        routes: &CompiledRouteSnapshot,
+        route: &InferenceRoute,
+        request: &InferenceRequest,
+    ) -> Option<WaitedMember> {
+        if route.sleeping_member_policy() != SleepingMemberPolicy::WaitForWake {
+            return None;
+        }
+        let wakeable = self.wakes.as_ref()?.wakeable.current();
+        let candidates = self.wake_candidates(routes, route, request, None);
+        route
+            .fallback_groups
+            .iter()
+            .enumerate()
+            .find_map(|(index, group)| {
+                group
+                    .model_deployment_ids
+                    .iter()
+                    .find(|deployment_id| {
+                        wakeable.contains(*deployment_id) && candidates.contains(*deployment_id)
+                    })
+                    .map(|deployment_id| WaitedMember {
+                        deployment_id: deployment_id.clone(),
+                        group_count: index + 1,
+                    })
+            })
+    }
+
+    /// Follows the route snapshots the router admits from. Without bound routes, its sender is
+    /// already gone, so it never reports a change.
+    pub(super) fn route_changes(&self) -> watch::Receiver<()> {
+        self.routes
+            .as_ref()
+            .map_or_else(|| watch::channel(()).1, RouteManager::changes)
     }
 
     fn router_targets(&self) -> Vec<RouterTarget> {
@@ -658,7 +726,8 @@ fn select_route_target(
     targets: &[RouterTarget],
     request: &InferenceRequest,
     counters: &mut RouteCounterValues,
-    first_group_index: usize,
+    first_group: usize,
+    group_limit: Option<usize>,
     attempted_deployments: &BTreeSet<String>,
 ) -> Result<(RouterTarget, usize), TargetSelectionError> {
     let requires_image = request_requires_image(request);
@@ -667,7 +736,8 @@ fn select_route_target(
         .fallback_groups
         .iter()
         .enumerate()
-        .skip(first_group_index)
+        .take(group_limit.unwrap_or(route.fallback_groups.len()))
+        .skip(first_group)
     {
         let members = group
             .model_deployment_ids
@@ -734,6 +804,10 @@ fn select_group_member<'a>(
     match selection {
         FallbackGroupSelection::Single => members.into_iter().next(),
         FallbackGroupSelection::RoundRobin => {
+            if members.is_empty() {
+                return None;
+            }
+
             let counter = counters
                 .entry((
                     route.inference_route_id.clone(),
@@ -789,7 +863,10 @@ mod tests {
     };
     use dotcore_site::{private_transport::PrivateNodeRole, worker_channels::WorkerChannels};
 
-    use super::*;
+    use super::{
+        test_support::{RoutingFixture, group, request},
+        *,
+    };
     use crate::{
         model::{
             controller::serving_targets::{
@@ -798,7 +875,7 @@ mod tests {
             },
             domain::ModelDeploymentId,
         },
-        router::{activity::CloseOwner, hold::Admission, metrics::RequestMeter},
+        router::activity::CloseOwner,
         test_support::private_tls::TestAuthority,
     };
 
@@ -816,11 +893,12 @@ mod tests {
         let snapshot = Arc::new(CompiledRouteSnapshot::new(vec![(*route).clone()], &[]));
 
         let (result, records, _) = capture_records(|| {
-            router.admit_route_from_group(
+            router.admit_route_groups(
                 snapshot,
                 route,
                 &image_request("route", 1),
                 0,
+                None,
                 &BTreeSet::new(),
             )
         });
@@ -981,11 +1059,12 @@ mod tests {
         let request = request("route");
 
         let lease = router
-            .admit_route_from_group(
+            .admit_route_groups(
                 Arc::clone(&snapshot),
                 Arc::clone(&route),
                 &request,
                 0,
+                None,
                 &BTreeSet::new(),
             )
             .expect("peer target admitted");
@@ -1023,7 +1102,7 @@ mod tests {
 
     #[test]
     fn routes_admit_only_members_serving_the_request_kind() {
-        let routing = KindRouting::new();
+        let routing = RoutingFixture::kinds();
         let ready = |chat: bool, decision: bool| {
             let mut targets = Vec::new();
             if chat {
@@ -1091,7 +1170,7 @@ mod tests {
 
     #[test]
     fn image_requests_are_invalid_only_on_routes_no_member_declares_image_input() {
-        let routing = KindRouting::new();
+        let routing = RoutingFixture::kinds();
         let admitted = |request: &InferenceRequest| {
             routing
                 .router
@@ -1141,7 +1220,7 @@ mod tests {
 
     #[test]
     fn a_closed_deployment_is_not_admitted_and_its_request_falls_to_another_member() {
-        let routing = KindRouting::new();
+        let routing = RoutingFixture::kinds();
         // Both members of the mixed route serve chat.
         routing.publisher.replace_node_targets(vec![
             node_target_for_test("chat-model", &"b".repeat(64)),
@@ -1171,7 +1250,7 @@ mod tests {
 
     #[test]
     fn an_admitted_request_counts_in_flight_until_its_claim_ends() {
-        let routing = KindRouting::new();
+        let routing = RoutingFixture::kinds();
         routing
             .publisher
             .replace_node_targets(vec![node_target_for_test("chat-model", &"b".repeat(64))]);
@@ -1187,7 +1266,7 @@ mod tests {
 
     #[test]
     fn upstream_targets_are_never_admitted_for_decisions() {
-        let routing = KindRouting::new();
+        let routing = RoutingFixture::kinds();
         // The decision member is served by an upstream target, which serves chat only.
         routing
             .publisher
@@ -1328,11 +1407,39 @@ mod tests {
             &request("fallback-route"),
             &mut counters,
             0,
+            None,
             &BTreeSet::new(),
         )
         .expect("ready target");
         assert_eq!(target.deployment_id, "ready");
         assert_eq!(group, 1);
+    }
+
+    #[test]
+    fn a_round_robin_group_with_no_ready_member_is_skipped_for_the_next_group() {
+        let route = route(
+            "balanced-route",
+            vec![
+                group(FallbackGroupSelection::RoundRobin, &["not-ready"]),
+                group(FallbackGroupSelection::Single, &["ready"]),
+            ],
+        );
+        let mut counters = BTreeMap::new();
+
+        let (target, group) = select_route_target(
+            &route,
+            &[target("ready")],
+            &request("balanced-route"),
+            &mut counters,
+            0,
+            None,
+            &BTreeSet::new(),
+        )
+        .expect("ready target");
+
+        assert_eq!(target.deployment_id, "ready");
+        assert_eq!(group, 1);
+        assert!(counters.is_empty());
     }
 
     #[test]
@@ -1355,6 +1462,7 @@ mod tests {
                     &request("balanced-route"),
                     &mut counters,
                     0,
+                    None,
                     &BTreeSet::new(),
                 )
                 .expect("round-robin route admission")
@@ -1386,6 +1494,7 @@ mod tests {
             &request("balanced-route"),
             &mut counters.values,
             0,
+            None,
             &BTreeSet::new(),
         )
         .expect("initial round-robin admission");
@@ -1403,6 +1512,7 @@ mod tests {
             &request("balanced-route"),
             &mut counters.values,
             0,
+            None,
             &BTreeSet::new(),
         )
         .expect("recreated round-robin admission");
@@ -1428,6 +1538,7 @@ mod tests {
             &request("fallback-route"),
             &mut counters,
             1,
+            None,
             &attempted,
         )
         .expect("second fallback group");
@@ -1451,6 +1562,7 @@ mod tests {
             &request("dotcore-route"),
             &mut BTreeMap::new(),
             0,
+            None,
             &BTreeSet::new(),
         )
         .expect("route member target");
@@ -1479,6 +1591,7 @@ mod tests {
                 &image_request("route", 1),
                 &mut BTreeMap::new(),
                 0,
+                None,
                 &BTreeSet::new(),
             ),
             Err(TargetSelectionError::Unavailable)
@@ -1493,6 +1606,7 @@ mod tests {
                 &image_request("route", 1),
                 &mut BTreeMap::new(),
                 0,
+                None,
                 &BTreeSet::new(),
             ),
             Err(TargetSelectionError::InvalidImage(_))
@@ -1520,6 +1634,7 @@ mod tests {
                     &request("route"),
                     &mut BTreeMap::new(),
                     0,
+                    None,
                     &BTreeSet::new(),
                 ),
                 Err(TargetSelectionError::Unavailable)
@@ -1548,7 +1663,7 @@ mod tests {
             )),
             Timing::test().scheduling,
         );
-        let routing = KindRouting::new();
+        let routing = RoutingFixture::kinds();
         let router = routing.router.clone().with_wakes(signals.clone());
         let listed = || {
             router
@@ -1569,7 +1684,7 @@ mod tests {
 
     #[test]
     fn a_closed_deployment_drops_out_of_discovery() {
-        let routing = KindRouting::new();
+        let routing = RoutingFixture::kinds();
         routing
             .publisher
             .replace_node_targets(vec![node_target_for_test("chat-model", &"b".repeat(64))]);
@@ -1592,57 +1707,6 @@ mod tests {
 
         routing.activity.reopen("chat-model", CloseOwner::IdlePause);
         assert_eq!(listed(), ["chat-only", "mixed"]);
-    }
-
-    #[tokio::test]
-    async fn a_request_for_a_swap_closed_member_is_held_until_it_is_back() {
-        let (signals, _inbox) = crate::scheduler::wake_channel(
-            Arc::new(dotcore_domain::clock::VirtualClock::starting_at(
-                std::time::UNIX_EPOCH,
-            )),
-            Timing::test().scheduling,
-        );
-        let routing = KindRouting::new();
-        let router = routing.router.clone().with_wakes(signals);
-        routing
-            .publisher
-            .replace_node_targets(vec![node_target_for_test("chat-model", &"b".repeat(64))]);
-        let admitted = routing.activity.claim_for_test("chat-model");
-        routing
-            .activity
-            .close("chat-model", CloseOwner::Swap)
-            .expect("swap close");
-
-        let request = request("chat-only");
-        let (_cancel, mut cancellation) = watch::channel(None);
-        let mut meter = RequestMeter::unmetered(request.kind());
-        let (routes, route) = router.resolve_route(&request).expect("route");
-        let mut admission = std::pin::pin!(router.admit_or_hold(
-            routes,
-            route,
-            &request,
-            &mut cancellation,
-            &mut meter,
-        ));
-        assert!(futures_util::poll!(admission.as_mut()).is_pending());
-
-        // The member drains and pauses; the swap then reopens it and its wake brings it back.
-        drop(admitted);
-        routing.publisher.replace_node_targets(vec![]);
-        assert!(futures_util::poll!(admission.as_mut()).is_pending());
-        assert_eq!(routing.activity.activity("chat-model").in_flight, 0);
-
-        routing.activity.reopen("chat-model", CloseOwner::Swap);
-        routing
-            .publisher
-            .replace_node_targets(vec![node_target_for_test("chat-model", &"b".repeat(64))]);
-        let std::task::Poll::Ready(Admission::Admitted(lease)) =
-            futures_util::poll!(admission.as_mut())
-        else {
-            panic!("the held request is admitted once the member is back");
-        };
-        assert_eq!(lease.deployment_id(), "chat-model");
-        assert_eq!(routing.activity.activity("chat-model").in_flight, 1);
     }
 
     fn peer_client() -> PeerInferenceClient {
@@ -1670,94 +1734,6 @@ mod tests {
         )
     }
 
-    /// A router over a site declaring a chat model and a decision model, with a chat-only, a
-    /// decision-only, and a mixed route; no target is ready until the test publishes one.
-    struct KindRouting {
-        router: InferenceRouter,
-        publisher: ServingTargetsPublisher,
-        activity: ActivityTracker,
-        _directory: tempfile::TempDir,
-    }
-
-    impl KindRouting {
-        fn new() -> Self {
-            use dotcore_proto::dotcore::{
-                inference::v1::CreateRouteRequest, model::v1::model_deployment_snapshot::Source,
-            };
-
-            let mut site =
-                crate::test_support::routed_site(&["chat-model", "decision-model", "vision-model"]);
-            let vision = crate::test_support::basalt::option_values(
-                &crate::test_support::basalt::configuration(),
-                true,
-                "int8",
-                crate::test_support::basalt::Drafting::Off,
-            );
-            site.model_deployments[2].snapshot = Some(
-                crate::test_support::basalt::local_model_snapshot_with("vision-model", &vision),
-            );
-            let Some(Source::Local(local)) = site.model_deployments[1]
-                .snapshot
-                .as_mut()
-                .and_then(|snapshot| snapshot.source.as_mut())
-            else {
-                panic!("local fixture snapshot");
-            };
-            local.request_kinds = vec![InferenceRequestKind::Decision as i32];
-            let directory = crate::test_support::canonical_tempdir().expect("site directory");
-            let path = directory.path().join("site.yaml");
-            std::fs::write(
-                &path,
-                dotcore_proto::yaml::to_string(&site).expect("site YAML"),
-            )
-            .expect("site fixture");
-            let site = dotcore_site::repository::SiteRepository::load(
-                &path,
-                crate::test_support::site_declaration_rules(),
-            )
-            .expect("site");
-            let (publisher, source) = ServingTargetsPublisher::new();
-            let routes = RouteManager::new(
-                crate::route_manager::RouteDeclarationRepository::new(site),
-                crate::route_manager::RouteAvailabilityTargetsSource::new(source.clone()),
-            )
-            .expect("route manager");
-            for (name, groups) in [
-                ("chat-only", vec![vec!["chat-model"]]),
-                ("decision-only", vec![vec!["decision-model"]]),
-                ("mixed", vec![vec!["chat-model"], vec!["decision-model"]]),
-                ("vision", vec![vec!["vision-model"]]),
-                (
-                    "decision-then-vision",
-                    vec![vec!["decision-model"], vec!["vision-model"]],
-                ),
-            ] {
-                routes
-                    .create(CreateRouteRequest {
-                        name: name.to_owned(),
-                        enabled: true,
-                        fallback_groups: groups
-                            .iter()
-                            .map(|members| group(FallbackGroupSelection::Single, members))
-                            .collect(),
-                    })
-                    .expect("created route");
-            }
-            let activity = ActivityTracker::new(Arc::new(
-                dotcore_domain::clock::VirtualClock::starting_at(std::time::UNIX_EPOCH),
-            ));
-            activity.follow_serving_targets(&source);
-            Self {
-                router: InferenceRouter::new(source)
-                    .with_routes(routes)
-                    .with_activity(activity.clone()),
-                publisher,
-                activity,
-                _directory: directory,
-            }
-        }
-    }
-
     fn route(name: &str, fallback_groups: Vec<FallbackGroup>) -> InferenceRoute {
         InferenceRoute {
             inference_route_id: format!("{name}-id"),
@@ -1765,13 +1741,7 @@ mod tests {
             enabled: true,
             fallback_groups,
             generation: 1,
-        }
-    }
-
-    fn group(selection: FallbackGroupSelection, members: &[&str]) -> FallbackGroup {
-        FallbackGroup {
-            selection: selection as i32,
-            model_deployment_ids: members.iter().map(ToString::to_string).collect(),
+            ..Default::default()
         }
     }
 
@@ -1780,13 +1750,6 @@ mod tests {
             deployment_id,
             &"b".repeat(64),
         )))
-    }
-
-    fn request(model_id: &str) -> InferenceRequest {
-        InferenceRequest::Chat(ChatRequest {
-            model_id: model_id.to_owned(),
-            ..Default::default()
-        })
     }
 
     fn decision(model_id: &str) -> InferenceRequest {
@@ -1811,6 +1774,149 @@ mod tests {
                     .collect(),
                 ..Default::default()
             }],
+            ..Default::default()
+        })
+    }
+}
+
+/// Routing fixtures shared by the router's admission tests: a router over a site's routes, and
+/// the groups and requests they declare.
+#[cfg(test)]
+pub(super) mod test_support {
+    use std::sync::Arc;
+
+    use dotcore_proto::dotcore::{
+        catalog::v1::InferenceRequestKind,
+        inference::v1::{
+            ChatRequest, CreateRouteRequest, FallbackGroup, FallbackGroupSelection,
+            SleepingMemberPolicy,
+        },
+        model::v1::model_deployment_snapshot::Source,
+        site::v1::Site,
+    };
+
+    use super::InferenceRouter;
+    use crate::{
+        inference::InferenceRequest,
+        model::controller::serving_targets::ServingTargetsPublisher,
+        route_manager::{RouteAvailabilityTargetsSource, RouteDeclarationRepository, RouteManager},
+        router::activity::ActivityTracker,
+    };
+
+    /// A router over a site's model deployments and routes; no target is ready until the test
+    /// publishes one.
+    pub(crate) struct RoutingFixture {
+        pub(crate) router: InferenceRouter,
+        pub(crate) routes: RouteManager,
+        pub(crate) publisher: ServingTargetsPublisher,
+        pub(crate) activity: ActivityTracker,
+        _directory: tempfile::TempDir,
+    }
+
+    impl RoutingFixture {
+        /// A site declaring a chat model, a decision model and a vision model, with chat-only,
+        /// decision-only, mixed, vision-only and decision-then-vision routes.
+        pub(crate) fn kinds() -> Self {
+            let mut site =
+                crate::test_support::routed_site(&["chat-model", "decision-model", "vision-model"]);
+            let vision = crate::test_support::basalt::option_values(
+                &crate::test_support::basalt::configuration(),
+                true,
+                "int8",
+                crate::test_support::basalt::Drafting::Off,
+            );
+            site.model_deployments[2].snapshot = Some(
+                crate::test_support::basalt::local_model_snapshot_with("vision-model", &vision),
+            );
+            let Some(Source::Local(local)) = site.model_deployments[1]
+                .snapshot
+                .as_mut()
+                .and_then(|snapshot| snapshot.source.as_mut())
+            else {
+                panic!("local fixture snapshot");
+            };
+            local.request_kinds = vec![InferenceRequestKind::Decision as i32];
+            let single = |members: &[&str]| group(FallbackGroupSelection::Single, members);
+            Self::over(
+                &site,
+                [
+                    ("chat-only", vec![single(&["chat-model"])]),
+                    ("decision-only", vec![single(&["decision-model"])]),
+                    (
+                        "mixed",
+                        vec![single(&["chat-model"]), single(&["decision-model"])],
+                    ),
+                    ("vision", vec![single(&["vision-model"])]),
+                    (
+                        "decision-then-vision",
+                        vec![single(&["decision-model"]), single(&["vision-model"])],
+                    ),
+                ]
+                .map(|(name, groups)| (name, groups, SleepingMemberPolicy::Unspecified)),
+            )
+        }
+
+        /// `site` with `routes`, each a name, its fallback groups and its sleeping member policy.
+        pub(crate) fn over<const N: usize>(
+            site: &Site,
+            routes: [(&str, Vec<FallbackGroup>, SleepingMemberPolicy); N],
+        ) -> Self {
+            let directory = crate::test_support::canonical_tempdir().expect("site directory");
+            let path = directory.path().join("site.yaml");
+            std::fs::write(
+                &path,
+                dotcore_proto::yaml::to_string(site).expect("site YAML"),
+            )
+            .expect("site fixture");
+            let site = dotcore_site::repository::SiteRepository::load(
+                &path,
+                crate::test_support::site_declaration_rules(),
+            )
+            .expect("site");
+            let (publisher, source) = ServingTargetsPublisher::new();
+            let manager = RouteManager::new(
+                RouteDeclarationRepository::new(site),
+                RouteAvailabilityTargetsSource::new(source.clone()),
+            )
+            .expect("route manager");
+            for (name, fallback_groups, policy) in routes {
+                manager
+                    .create(CreateRouteRequest {
+                        name: name.to_owned(),
+                        enabled: true,
+                        fallback_groups,
+                        sleeping_member_policy: policy as i32,
+                    })
+                    .expect("created route");
+            }
+            let activity = ActivityTracker::new(Arc::new(
+                dotcore_domain::clock::VirtualClock::starting_at(std::time::UNIX_EPOCH),
+            ));
+            activity.follow_serving_targets(&source);
+            Self {
+                router: InferenceRouter::new(source)
+                    .with_routes(manager.clone())
+                    .with_activity(activity.clone()),
+                routes: manager,
+                publisher,
+                activity,
+                _directory: directory,
+            }
+        }
+    }
+
+    /// A fallback group of `members` picked by `selection`.
+    pub(crate) fn group(selection: FallbackGroupSelection, members: &[&str]) -> FallbackGroup {
+        FallbackGroup {
+            selection: selection as i32,
+            model_deployment_ids: members.iter().map(ToString::to_string).collect(),
+        }
+    }
+
+    /// A chat request for route `model_id`.
+    pub(crate) fn request(model_id: &str) -> InferenceRequest {
+        InferenceRequest::Chat(ChatRequest {
+            model_id: model_id.to_owned(),
             ..Default::default()
         })
     }

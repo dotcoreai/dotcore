@@ -25,8 +25,8 @@ use dotcore_proto::{
             model_deployment_snapshot::Source,
         },
         scheduling::v1::{
-            CreateSchedulingRuleRequest, IdleRule, SchedulingRuleMemberStatus,
-            SwapGroupBackgroundWake, SwapGroupRule, create_scheduling_rule_request,
+            CreateSchedulingRuleRequest, IdleRule, SchedulingRuleMemberStatus, SwapGroupRule,
+            create_scheduling_rule_request,
         },
     },
     google::protobuf,
@@ -174,25 +174,13 @@ pub(crate) fn idle_rule_request(
     }
 }
 
-/// A request creating a swap group named `name` over `members`, whose background wakes swap
-/// when `background_swaps`.
-pub(crate) fn swap_group_request(
-    name: &str,
-    members: &[&str],
-    background_swaps: bool,
-) -> CreateSchedulingRuleRequest {
-    let background_wake = if background_swaps {
-        SwapGroupBackgroundWake::Swap
-    } else {
-        SwapGroupBackgroundWake::Unspecified
-    };
+/// A request creating a swap group named `name` over `members`.
+pub(crate) fn swap_group_request(name: &str, members: &[&str]) -> CreateSchedulingRuleRequest {
     CreateSchedulingRuleRequest {
         display_name: name.to_owned(),
         model_deployment_ids: members.iter().map(|id| (*id).to_owned()).collect(),
         kind: Some(create_scheduling_rule_request::Kind::SwapGroup(
-            SwapGroupRule {
-                background_wake: background_wake as i32,
-            },
+            SwapGroupRule {},
         )),
     }
 }

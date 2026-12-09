@@ -7,8 +7,8 @@ use dotcore_proto::{
         model::v1::{ModelDeployment, ModelDeploymentDesiredState, ModelDeploymentStatus},
         scheduling::v1::{
             CreateSchedulingRuleRequest, IdleRule, ReplaceSchedulingRuleRequest,
-            SchedulingRuleView, SwapGroupBackgroundWake, SwapGroupRule,
-            create_scheduling_rule_request, replace_scheduling_rule_request,
+            SchedulingRuleView, SwapGroupRule, create_scheduling_rule_request,
+            replace_scheduling_rule_request,
         },
     },
     google::protobuf::{Duration, Timestamp},
@@ -40,7 +40,7 @@ fn list_prints_a_table_with_targets_by_name() {
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(
         text(&output.stdout),
-        "  NAME         ID      KIND  IDLE TIME  WAKE  BACKGROUND  MODELS\n  Night saver  rule-1  Idle  1h30m      yes   -           Gemma, Qwen\n  Wake only    rule-2  Idle  never      yes   -           Llama\n"
+        "  NAME         ID      KIND  IDLE TIME  WAKE  MODELS\n  Night saver  rule-1  Idle  1h30m      yes   Gemma, Qwen\n  Wake only    rule-2  Idle  never      yes   Llama\n"
     );
     assert_eq!(
         manager.calls(),
@@ -613,7 +613,7 @@ fn a_yaml_failure_prints_nothing_on_stdout_and_the_plain_failure_on_stderr() {
 }
 
 #[test]
-fn create_swap_group_sends_the_default_background_wake() {
+fn create_swap_group_sends_its_members() {
     let manager = FakeManager::start(FakeState::with_models(deployments()));
 
     let output = run(
@@ -638,37 +638,10 @@ fn create_swap_group_sends_the_default_background_wake() {
         vec![CreateSchedulingRuleRequest {
             display_name: "Shared GPU".to_owned(),
             model_deployment_ids: vec!["model-1".to_owned(), "model-2".to_owned()],
-            kind: Some(create_scheduling_rule_request::Kind::SwapGroup(swap_group(
-                SwapGroupBackgroundWake::Unspecified
-            ))),
+            kind: Some(create_scheduling_rule_request::Kind::SwapGroup(
+                SwapGroupRule {}
+            )),
         }]
-    );
-}
-
-#[test]
-fn create_swap_group_with_a_swapping_background_wake() {
-    let manager = FakeManager::start(FakeState::with_models(deployments()));
-
-    let output = run(
-        &manager,
-        &[
-            "create",
-            "Shared GPU",
-            "--kind",
-            "swap-group",
-            "--model",
-            "Gemma",
-            "--background-wake",
-            "swap",
-        ],
-    );
-
-    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
-    assert_eq!(
-        manager.state().scheduling.created[0].kind,
-        Some(create_scheduling_rule_request::Kind::SwapGroup(swap_group(
-            SwapGroupBackgroundWake::Swap
-        )))
     );
 }
 
@@ -676,17 +649,6 @@ fn create_swap_group_with_a_swapping_background_wake() {
 fn create_with_settings_of_the_other_kind_is_a_usage_error() {
     let manager = FakeManager::start(FakeState::with_models(deployments()));
 
-    let idle_with_wake = run(
-        &manager,
-        &[
-            "create",
-            "A",
-            "--model",
-            "Gemma",
-            "--background-wake",
-            "swap",
-        ],
-    );
     let group_with_idle = run(
         &manager,
         &[
@@ -701,11 +663,6 @@ fn create_with_settings_of_the_other_kind_is_a_usage_error() {
         ],
     );
 
-    assert_eq!(idle_with_wake.status.code(), Some(2));
-    assert_eq!(
-        text(&idle_with_wake.stderr).lines().next(),
-        Some("error: --background-wake only applies to --kind swap-group")
-    );
     assert_eq!(group_with_idle.status.code(), Some(2));
     assert_eq!(
         text(&group_with_idle.stderr).lines().next(),
@@ -754,12 +711,12 @@ fn show_prints_a_swap_group_with_draining_sleeping_and_awake_members() {
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(
         text(&output.stdout),
-        "Scheduling rule Shared GPU\n  name             Shared GPU\n  id               rule-3\n  kind             Swap group\n  generation       2\n  background wake  swap\n  MODEL  STATE     WAITING  PAUSES AT\n  Gemma  Draining  1        -\n  Qwen   Sleeping  0        -\n  Llama  Awake     0        -\n"
+        "Scheduling rule Shared GPU\n  name        Shared GPU\n  id          rule-3\n  kind        Swap group\n  generation  2\n  MODEL  STATE     WAITING  PAUSES AT\n  Gemma  Draining  1        -\n  Qwen   Sleeping  0        -\n  Llama  Awake     0        -\n"
     );
 }
 
 #[test]
-fn list_shows_the_kind_and_background_wake_of_a_swap_group() {
+fn list_shows_the_kind_of_a_swap_group() {
     let mut state = seeded();
     state
         .scheduling
@@ -772,7 +729,7 @@ fn list_shows_the_kind_and_background_wake_of_a_swap_group() {
     assert_eq!(text(&output.stderr), "");
     assert_eq!(
         text(&output.stdout),
-        "  NAME         ID      KIND        IDLE TIME  WAKE  BACKGROUND  MODELS\n  Night saver  rule-1  Idle        1h30m      yes   -           Gemma, Qwen\n  Wake only    rule-2  Idle        never      yes   -           Llama\n  Shared GPU   rule-3  Swap group  -          yes   swap        Gemma, Qwen, Llama\n"
+        "  NAME         ID      KIND        IDLE TIME  WAKE  MODELS\n  Night saver  rule-1  Idle        1h30m      yes   Gemma, Qwen\n  Wake only    rule-2  Idle        never      yes   Llama\n  Shared GPU   rule-3  Swap group  -          yes   Gemma, Qwen, Llama\n"
     );
 }
 
@@ -790,7 +747,7 @@ fn yaml_show_prints_the_swap_group_with_its_draining_member() {
                 "schedulingRuleId": "rule-3",
                 "displayName": "Shared GPU",
                 "modelDeploymentIds": ["model-1", "model-2", "model-3"],
-                "swapGroup": { "backgroundWake": "SWAP_GROUP_BACKGROUND_WAKE_SWAP" },
+                "swapGroup": {},
                 "generation": "2",
             },
             "members": [
@@ -804,37 +761,34 @@ fn yaml_show_prints_the_swap_group_with_its_draining_member() {
 }
 
 #[test]
-fn edit_changes_the_background_wake_and_keeps_the_kind_and_targets() {
+fn edit_renames_a_swap_group_and_keeps_the_kind_and_targets() {
     let manager = FakeManager::start(swap_seeded());
 
-    let output = run(
-        &manager,
-        &["edit", "Shared GPU", "--background-wake", "if-fits"],
-    );
+    let output = run(&manager, &["edit", "Shared GPU", "--name", "Turns"]);
 
     assert_eq!(text(&output.stderr), "");
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(text(&output.stdout), "✔ Updated rule Shared GPU\n");
+    assert_eq!(text(&output.stdout), "✔ Updated rule Turns\n");
     assert_eq!(
         manager.state().scheduling.replaced,
         vec![ReplaceSchedulingRuleRequest {
             scheduling_rule_id: "rule-3".to_owned(),
             expected_generation: 2,
-            display_name: "Shared GPU".to_owned(),
+            display_name: "Turns".to_owned(),
             model_deployment_ids: vec![
                 "model-1".to_owned(),
                 "model-2".to_owned(),
                 "model-3".to_owned()
             ],
             kind: Some(replace_scheduling_rule_request::Kind::SwapGroup(
-                swap_group(SwapGroupBackgroundWake::Unspecified)
+                SwapGroupRule {}
             )),
         }]
     );
 }
 
 #[test]
-fn edit_replaces_the_members_of_a_swap_group_and_keeps_its_background_wake() {
+fn edit_replaces_the_members_of_a_swap_group_and_keeps_its_kind() {
     let manager = FakeManager::start(swap_seeded());
 
     let output = run(
@@ -849,7 +803,7 @@ fn edit_replaces_the_members_of_a_swap_group_and_keeps_its_background_wake() {
     assert_eq!(
         replaced.kind,
         Some(replace_scheduling_rule_request::Kind::SwapGroup(
-            swap_group(SwapGroupBackgroundWake::Swap)
+            SwapGroupRule {}
         ))
     );
 }
@@ -864,17 +818,11 @@ fn edit_with_settings_of_the_other_kind_fails_before_asking_the_manager_to_repla
     let manager = FakeManager::start(state);
 
     let group = run(&manager, &["edit", "rule-3", "--idle-after", "5m"]);
-    let idle = run(&manager, &["edit", "rule-1", "--background-wake", "swap"]);
 
     assert_eq!(group.status.code(), Some(1));
     assert_eq!(
         text(&group.stderr),
         "rule Shared GPU is a swap group; the idle and wake-on-request settings only apply to idle rules\n"
-    );
-    assert_eq!(idle.status.code(), Some(1));
-    assert_eq!(
-        text(&idle.stderr),
-        "rule Night saver is an idle rule; --background-wake only applies to swap groups\n"
     );
     assert!(manager.state().scheduling.replaced.is_empty());
 }
@@ -910,9 +858,9 @@ fn a_terminal_shows_the_list_as_a_table() {
     assert_eq!(run.stdout(), "");
     assert_eq!(run.stderr(), "");
     for expected in [
-        "NAME         ID      KIND  IDLE TIME  WAKE  BACKGROUND  MODELS",
-        "Night saver  rule-1  Idle  1h30m      yes   -           Gemma, Qwen",
-        "Wake only    rule-2  Idle  never      yes   -           Llama",
+        "NAME         ID      KIND  IDLE TIME  WAKE  MODELS",
+        "Night saver  rule-1  Idle  1h30m      yes   Gemma, Qwen",
+        "Wake only    rule-2  Idle  never      yes   Llama",
     ] {
         assert!(
             run.screen().lines().any(|line| line.trim() == expected),
@@ -1044,7 +992,7 @@ fn seeded() -> FakeState {
     state
 }
 
-/// The three deployments in one swap group that wakes in the background by swapping: Gemma is
+/// The three deployments in one swap group: Gemma is
 /// draining with a held request, Qwen sleeps and Llama is awake.
 fn swap_seeded() -> FakeState {
     let mut state = FakeState::with_models(deployments());
@@ -1053,19 +1001,13 @@ fn swap_seeded() -> FakeState {
         "Shared GPU",
         2,
         &["model-1", "model-2", "model-3"],
-        swap_group(SwapGroupBackgroundWake::Swap),
+        SwapGroupRule {},
     );
     group.members[0].draining = true;
     group.members[0].waiting_requests = 1;
     group.members[1].sleeping = true;
     state.scheduling.rules = vec![group];
     state
-}
-
-fn swap_group(background_wake: SwapGroupBackgroundWake) -> SwapGroupRule {
-    SwapGroupRule {
-        background_wake: background_wake as i32,
-    }
 }
 
 fn deployments() -> Vec<ModelDeployment> {

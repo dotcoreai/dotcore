@@ -180,7 +180,7 @@ export function useRuleSidebarHost({
   };
 
   const save = async (draft: RuleEditorState) => {
-    const declaration = ruleDeclaration(draft);
+    const declaration = ruleDeclaration(draft, deploymentName, takenNames);
     const rule = draft.view?.rule;
     setMutationError(undefined);
     setMutationPending(true);
@@ -369,6 +369,7 @@ export function useRuleSidebarHost({
               editor={editor}
               errors={fieldErrors}
               loading={deployments === undefined}
+              modelName={deploymentName}
               onChange={(next) => {
                 setEditorDirty(true);
                 setEditor(next);

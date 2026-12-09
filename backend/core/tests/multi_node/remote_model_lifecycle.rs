@@ -1257,6 +1257,7 @@ async fn manager_falls_back_from_a_worker_only_before_dispatch() {
                 model_deployment_ids: vec![deployment_id.clone()],
             })
             .collect(),
+        ..Default::default()
     })
     .await
     .expect("manager accepts the fallback route");

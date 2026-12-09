@@ -1179,6 +1179,7 @@ mod tests {
                 model_deployment_ids: vec!["deployment-one".to_owned()],
             }],
             generation: 1,
+            ..Default::default()
         };
         let deployments = BTreeMap::from([(
             "deployment-one".to_owned(),

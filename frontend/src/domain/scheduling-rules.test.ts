@@ -6,7 +6,6 @@ import {
   SchedulingRuleMemberStatusSchema,
   SchedulingRuleSchema,
   SchedulingRuleViewSchema,
-  SwapGroupBackgroundWake,
 } from "@/gen/dotcore/scheduling/v1/rules_pb";
 
 import {
@@ -41,15 +40,11 @@ function idleRule(id: string, members: string[], pauseSeconds?: bigint, wake = t
   });
 }
 
-function swapGroup(
-  id: string,
-  members: string[],
-  backgroundWake = SwapGroupBackgroundWake.UNSPECIFIED,
-) {
+function swapGroup(id: string, members: string[]) {
   return create(SchedulingRuleSchema, {
     displayName: id,
     generation: 1n,
-    kind: { case: "swapGroup", value: { backgroundWake } },
+    kind: { case: "swapGroup", value: {} },
     modelDeploymentIds: members,
     schedulingRuleId: id,
   });
@@ -176,11 +171,6 @@ describe("scheduling rules", () => {
     expect(ruleBehaviorLabels(swapGroup("s", []))).toEqual([
       "Wakes on request",
       "Pauses other members to make room",
-    ]);
-    expect(ruleBehaviorLabels(swapGroup("t", [], SwapGroupBackgroundWake.SWAP))).toEqual([
-      "Wakes on request",
-      "Pauses other members to make room",
-      "Background wakes may pause others",
     ]);
   });
 

@@ -17,14 +17,12 @@ use dotcore_proto::dotcore::{
     },
     catalog::v1::{ModelParallelShape, OciPlatform},
     deployment::v1::ExactPlacement,
-    inference::v1::{FallbackGroup, FallbackGroupSelection, InferenceRoute},
+    inference::v1::{FallbackGroup, FallbackGroupSelection, InferenceRoute, SleepingMemberPolicy},
     model::v1::{
         ModelDeploymentDeclaration, ModelDeploymentDesiredState, ModelDeploymentSnapshot,
         model_deployment_snapshot,
     },
-    scheduling::v1::{
-        IdleRule, SchedulingRule, SwapGroupBackgroundWake, SwapGroupRule, scheduling_rule,
-    },
+    scheduling::v1::{IdleRule, SchedulingRule, SwapGroupRule, scheduling_rule},
     site::v1::{
         ApplicationRuntimeBinding, ConsoleSettings, ExecutionTarget, ModelRuntimeBinding,
         SchedulingRuleIdentityAllocator, SimulatedApplicationRuntimeAdapter,
@@ -351,6 +349,14 @@ fn route_mutation_round_trips_exact_declarations_without_mutating_model_records(
             .inference_routes,
         [route]
     );
+    // Only a policy other than the unset default is written.
+    let written = fs::read_to_string(&path).expect("written site YAML");
+    assert_eq!(
+        written.matches("sleepingMemberPolicy").count(),
+        1,
+        "{written}"
+    );
+    assert!(written.contains("sleepingMemberPolicy: SLEEPING_MEMBER_POLICY_WAIT_FOR_WAKE"));
     fs::remove_dir_all(directory).expect("fixture cleanup");
 }
 
@@ -1540,6 +1546,7 @@ fn sole_member_route() -> InferenceRoute {
             model_deployment_ids: vec!["deployment-one".to_owned()],
         }],
         generation: 1,
+        ..Default::default()
     }
 }
 
@@ -1561,6 +1568,7 @@ fn shared_route() -> InferenceRoute {
                 model_deployment_ids: vec!["deployment-three".to_owned()],
             },
         ],
+        sleeping_member_policy: SleepingMemberPolicy::WaitForWake as i32,
         generation: 7,
     }
 }
@@ -1644,9 +1652,7 @@ fn swap_group(id: &str, members: &[&str]) -> SchedulingRule {
         scheduling_rule_id: id.to_owned(),
         display_name: format!("Group {id}"),
         model_deployment_ids: members.iter().map(|id| (*id).to_owned()).collect(),
-        kind: Some(scheduling_rule::Kind::SwapGroup(SwapGroupRule {
-            background_wake: SwapGroupBackgroundWake::Swap as i32,
-        })),
+        kind: Some(scheduling_rule::Kind::SwapGroup(SwapGroupRule {})),
         generation: 1,
     }
 }

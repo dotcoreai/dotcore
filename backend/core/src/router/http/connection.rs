@@ -169,7 +169,8 @@ async fn serve_route(
                 "inference request admission rejected after its hold",
             );
             let result =
-                write_openai_response(writer, crate::router::openai::no_ready_target()).await;
+                write_openai_response(writer, crate::router::openai::not_ready_after_hold(end))
+                    .await;
             meter.finish(match end {
                 crate::scheduler::WakeEnd::WaitLimit => RequestOutcome::TimedOutWaiting,
                 _ => RequestOutcome::Rejected,

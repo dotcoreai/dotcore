@@ -275,6 +275,40 @@ pub(crate) struct WakeInbox {
     pub(super) board: Arc<WakeBoard>,
 }
 
+impl WakeInbox {
+    /// Answers the next held request's signal by waking its first candidate, as the scheduler
+    /// would, and returns the signal's candidates; none when no held signal waits.
+    #[cfg(test)]
+    pub(crate) fn wake_next_held_for_test(&mut self) -> Option<Vec<String>> {
+        let signal = self.receivers.held.try_recv().ok()?;
+        let deployment_id = signal.candidates.first().expect("a candidate").clone();
+        let outcome = self.board.begin(&deployment_id);
+        let sent = signal
+            .reply
+            .expect("a held signal")
+            .send(WakeAnswer::Waking {
+                deployment_id,
+                outcome,
+            });
+        assert!(sent.is_ok(), "held request still waiting");
+        Some(signal.candidates)
+    }
+
+    /// Ends the wake of `deployment_id` with `end`, as the scheduler would.
+    #[cfg(test)]
+    pub(crate) fn end_wake_for_test(&self, deployment_id: &str, end: WakeEnd) {
+        self.board.end(deployment_id, end);
+    }
+
+    /// Takes the background wake signals received so far and returns their candidates.
+    #[cfg(test)]
+    pub(crate) fn background_for_test(&mut self) -> Vec<Vec<String>> {
+        std::iter::from_fn(|| self.receivers.background.try_recv().ok())
+            .map(|signal| signal.candidates)
+            .collect()
+    }
+}
+
 /// The wake signals of held requests and background ones, received apart.
 pub(super) struct WakeReceivers {
     pub(super) held: mpsc::Receiver<WakeSignal>,

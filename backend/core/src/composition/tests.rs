@@ -1078,6 +1078,7 @@ async fn composed_route_manager_changes_are_shared_by_route_application_and_rout
                 selection: FallbackGroupSelection::Single as i32,
                 model_deployment_ids: vec![deployment.model_deployment_id.clone()],
             }],
+            ..Default::default()
         }),
     )
     .await
@@ -1130,6 +1131,7 @@ async fn composed_route_manager_changes_are_shared_by_route_application_and_rout
             name: "route-two".to_owned(),
             enabled: true,
             fallback_groups: created.fallback_groups.clone(),
+            ..Default::default()
         }),
     )
     .await

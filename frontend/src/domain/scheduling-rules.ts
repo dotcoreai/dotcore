@@ -5,8 +5,6 @@ import {
   type SchedulingRule,
   type SchedulingRuleMemberStatus,
   type SchedulingRuleView,
-  SwapGroupBackgroundWake,
-  type SwapGroupRule,
 } from "@/gen/dotcore/scheduling/v1/rules_pb";
 import { formatRelativeTime } from "@/lib/format";
 
@@ -15,9 +13,9 @@ export function idleRuleOf(rule: SchedulingRule | undefined): IdleRule | undefin
   return rule?.kind.case === "idle" ? rule.kind.value : undefined;
 }
 
-/** The swap group settings of a rule, or undefined for a rule of another kind. */
-export function swapGroupRuleOf(rule: SchedulingRule | undefined): SwapGroupRule | undefined {
-  return rule?.kind.case === "swapGroup" ? rule.kind.value : undefined;
+/** Whether a rule is a swap group. */
+export function isSwapGroup(rule: SchedulingRule | undefined): boolean {
+  return rule?.kind.case === "swapGroup";
 }
 
 /** The short name of a rule's kind, such as "Idle". */
@@ -54,15 +52,8 @@ export function ruleBehaviorLabels(rule: SchedulingRule): string[] {
     ];
   }
 
-  const swapGroup = swapGroupRuleOf(rule);
-  if (swapGroup) {
-    return [
-      wakesOnRequestLabel,
-      "Pauses other members to make room",
-      ...(swapGroup.backgroundWake === SwapGroupBackgroundWake.SWAP
-        ? ["Background wakes may pause others"]
-        : []),
-    ];
+  if (isSwapGroup(rule)) {
+    return [wakesOnRequestLabel, "Pauses other members to make room"];
   }
 
   return [];
@@ -70,7 +61,7 @@ export function ruleBehaviorLabels(rule: SchedulingRule): string[] {
 
 /** Whether a rule wakes its paused models when a request reaches one of their routes. */
 export function ruleWakesOnRequest(rule: SchedulingRule | undefined): boolean {
-  return Boolean(idleRuleOf(rule)?.wakeOnRequest || swapGroupRuleOf(rule));
+  return Boolean(idleRuleOf(rule)?.wakeOnRequest || isSwapGroup(rule));
 }
 
 /**
@@ -133,7 +124,7 @@ export function deploymentRuleSummaries(
     const rule = view.rule;
     if (!rule) return [];
 
-    const others = swapGroupRuleOf(rule)
+    const others = isSwapGroup(rule)
       ? rule.modelDeploymentIds.filter((id) => id !== modelDeploymentId)
       : [];
 

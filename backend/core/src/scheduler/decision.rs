@@ -26,7 +26,7 @@ use super::{
     CapacitySnapshot,
     idle::pause_deadline,
     lifecycle::{DeploymentState, LifecycleError},
-    policy::{BackgroundWake, SchedulingPolicy},
+    policy::SchedulingPolicy,
     service::SchedulerShared,
     swap::{SwapAction, SwapContext, SwapQueues},
     wake::{WakeAnswer, WakeEnd, WakeReceivers, WakeSignal},
@@ -352,14 +352,12 @@ impl DecisionTask {
         } else if let Some(node) = swap_node {
             self.swaps
                 .enqueue(&node, deployment_id, signal.deadline, held)
-        } else if !held
-            && policy.swap_group(deployment_id).is_some()
-            && policy.background_wake(deployment_id) == BackgroundWake::WhenItFits
-        {
-            // Without its node's memory fit is unknown, which counts as not fitting.
+        } else if !held && policy.swap_group(deployment_id).is_some() {
+            // Its node's memory can't be read, so nothing says what it may pause: nobody waits
+            // for this wake, so it is left to a later signal.
             debug!(
                 event_kind = "scheduler_background_wake_skipped",
-                deployment_id, "background wake skipped: the member's fit is unknown"
+                deployment_id, "background wake skipped: the member's node memory is unknown"
             );
             return;
         } else {
@@ -1191,7 +1189,7 @@ mod tests {
         fixture.ready(&["running"]);
         let scheduler = fixture.scheduler();
         scheduler
-            .create(swap_group_request("Group", &["member", "running"], false))
+            .create(swap_group_request("Group", &["member", "running"]))
             .expect("rule");
         let mut wakeable = fixture.signals.wakeable();
         let _task = scheduler.start();
@@ -1205,6 +1203,54 @@ mod tests {
             until_member(&scheduler, "running", |member| !member.sleeping).await,
             member("running", false, false, 0)
         );
+    }
+
+    #[tokio::test]
+    async fn a_background_wake_skips_a_swap_group_member_whose_memory_is_unknown() {
+        let fixture = SchedulerFixture::new(&["member", "running"]);
+        fixture
+            .lifecycle
+            .set_all(["member"], ModelDeploymentDesiredState::Paused);
+        fixture.ready(&["running"]);
+        let scheduler = fixture.scheduler();
+        scheduler
+            .create(swap_group_request("Group", &["member", "running"]))
+            .expect("rule");
+        let mut wakeable = fixture.signals.wakeable();
+        let _task = scheduler.start();
+        until_wakeable(&mut wakeable, &["member"]).await;
+
+        fixture.signals.wake_in_background(candidates(&["member"]));
+
+        // A held wake right after proves the background one was processed and not resumed.
+        let waiter = wait_in_background(fixture.signals.wake(candidates(&["member"])));
+
+        assert_eq!(fixture.lifecycle.until_resumes(1).await[0].0, "member");
+        assert_eq!(fixture.lifecycle.resumes().len(), 1);
+        fixture.ready(&["member"]);
+        assert_eq!(join(waiter).await, WakeEnd::Ready);
+    }
+
+    #[tokio::test]
+    async fn a_held_wake_resumes_a_swap_group_member_whose_memory_is_unknown() {
+        let fixture = SchedulerFixture::new(&["member", "running"]);
+        fixture
+            .lifecycle
+            .set_all(["member"], ModelDeploymentDesiredState::Paused);
+        fixture.ready(&["running"]);
+        let scheduler = fixture.scheduler();
+        scheduler
+            .create(swap_group_request("Group", &["member", "running"]))
+            .expect("rule");
+        let mut wakeable = fixture.signals.wakeable();
+        let _task = scheduler.start();
+        until_wakeable(&mut wakeable, &["member"]).await;
+
+        let waiter = wait_in_background(fixture.signals.wake(candidates(&["member"])));
+
+        assert_eq!(fixture.lifecycle.until_resumes(1).await[0].0, "member");
+        fixture.ready(&["member"]);
+        assert_eq!(join(waiter).await, WakeEnd::Ready);
     }
 
     #[tokio::test]

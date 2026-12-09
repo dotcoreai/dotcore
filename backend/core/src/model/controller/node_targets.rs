@@ -1201,6 +1201,7 @@ mod tests {
                             model_deployment_ids: vec![deployment_id.to_owned()],
                         }],
                         generation: 1,
+                        ..Default::default()
                     });
                     Ok::<_, std::convert::Infallible>(())
                 })

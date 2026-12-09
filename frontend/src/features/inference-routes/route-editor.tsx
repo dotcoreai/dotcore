@@ -3,11 +3,13 @@ import { type FormEvent, useRef, useState } from "react";
 
 import { ActionButton } from "@/components/ui/action-button";
 import { Button } from "@/components/ui/button";
+import { ChoiceCardGroup } from "@/components/ui/choice-cards";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import { Field } from "@/components/ui/field";
 import { FieldMessageTag } from "@/components/ui/field-message";
 import { Input } from "@/components/ui/input";
 import { selectionForMemberCount, selectionLabel, tierLabel } from "@/domain/route-projection";
+import { SleepingMemberPolicy } from "@/gen/dotcore/inference/v1/routes_pb";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
 import { useDirtyFields } from "@/hooks/use-dirty-fields";
 import type { FieldMessage } from "@/lib/field-message";
@@ -18,7 +20,9 @@ import {
   newEditorGroup,
   type RouteEditorGroup,
   type RouteEditorState,
+  sleepingMemberPolicyLabel,
   validateRouteEditor,
+  waitForWakeTitle,
 } from "./route-draft";
 
 /**
@@ -195,6 +199,29 @@ export function RouteEditor({
         </Button>
         {groupsError ? <FieldMessageTag id="route-groups-error" message={groupsError} /> : null}
       </div>
+      {editor.groups.length > 1 ? (
+        <Field
+          className="gap-1.5 text-sm font-medium"
+          controlId="route-sleeping-policy"
+          label={sleepingMemberPolicyLabel}
+        >
+          {(control) => (
+            <ChoiceCardGroup
+              aria-describedby={control["aria-describedby"]}
+              aria-label={sleepingMemberPolicyLabel}
+              id={control.id}
+              onValueChange={(key) =>
+                change("sleepingMemberPolicy", {
+                  ...editor,
+                  sleepingMemberPolicy: sleepingPolicies[key],
+                })
+              }
+              options={sleepingPolicyOptions}
+              value={sleepingPolicyKey(editor.sleepingMemberPolicy)}
+            />
+          )}
+        </Field>
+      ) : null}
       <ActionButton
         className="w-fit"
         disabled={pending}
@@ -326,6 +353,36 @@ function RouteEditorTier({
       </div>
     </>
   );
+}
+
+const sleepingPolicyOptions = [
+  {
+    description: "A ready fallback answers at once while the sleeping model wakes.",
+    tag: "Default",
+    title: "Use the next ready one",
+    value: "ready",
+  },
+  {
+    description:
+      "The request waits for the sleeping model. A fallback answers only if it fails to wake or the wait runs out.",
+    title: waitForWakeTitle,
+    value: "wait",
+  },
+] as const;
+
+type SleepingPolicyKey = "ready" | "wait";
+
+// The one mapping between the choice keys and the policies they stand for. The choice cards
+// are written from it and read through `sleepingPolicyKey`.
+const sleepingPolicies: Record<SleepingPolicyKey, SleepingMemberPolicy> = {
+  ready: SleepingMemberPolicy.USE_READY,
+  wait: SleepingMemberPolicy.WAIT_FOR_WAKE,
+};
+
+// A policy the table doesn't name, such as unspecified, reads as the default "ready" choice.
+function sleepingPolicyKey(policy: SleepingMemberPolicy): SleepingPolicyKey {
+  const keys = Object.keys(sleepingPolicies) as SleepingPolicyKey[];
+  return keys.find((key) => sleepingPolicies[key] === policy) ?? "ready";
 }
 
 function moveGroup(groups: RouteEditorGroup[], index: number, offset: -1 | 1): RouteEditorGroup[] {

@@ -1,4 +1,7 @@
-import type { InferenceRouteView } from "@/gen/dotcore/inference/v1/routes_pb";
+import {
+  type InferenceRouteView,
+  SleepingMemberPolicy,
+} from "@/gen/dotcore/inference/v1/routes_pb";
 import { fieldError, type FieldMessage } from "@/lib/field-message";
 import { type FieldErrors, toFieldErrors } from "@/lib/form-validation";
 
@@ -12,11 +15,19 @@ export type RouteEditorState = {
   route?: InferenceRouteView;
   name: string;
   groups: RouteEditorGroup[];
+  /** What a request does when an earlier group's model is asleep; never unspecified in a draft. */
+  sleepingMemberPolicy: SleepingMemberPolicy;
 };
 
 /** Route names: a lowercase letter, then up to 62 lowercase letters, digits, dashes, or periods. */
 const ROUTE_NAME_PATTERN = /^[a-z][a-z0-9.-]{0,62}$/;
 export const MAX_ROUTE_GROUPS = 8;
+
+/** The field label of the sleeping member policy, where a route's policy is edited or shown. */
+export const sleepingMemberPolicyLabel = "When an earlier model is sleeping";
+
+/** The choice that holds a request until the sleeping model wakes. */
+export const waitForWakeTitle = "Wait for it to wake";
 export const MAX_GROUP_MEMBERS = 32;
 
 /**
@@ -63,6 +74,21 @@ export function validateRouteEditor(
   }
 
   return toFieldErrors(entries);
+}
+
+/** The policy a draft reads from a stored route: unspecified means use the ready member. */
+export function sleepingPolicyFromRoute(policy: SleepingMemberPolicy): SleepingMemberPolicy {
+  return policy === SleepingMemberPolicy.WAIT_FOR_WAKE
+    ? SleepingMemberPolicy.WAIT_FOR_WAKE
+    : SleepingMemberPolicy.USE_READY;
+}
+
+/**
+ * The policy a save sends. With no fallback group there is no earlier model to wait for, so the
+ * route keeps the default whatever the draft last held.
+ */
+export function sleepingPolicyForSave(editor: RouteEditorState): SleepingMemberPolicy {
+  return editor.groups.length > 1 ? editor.sleepingMemberPolicy : SleepingMemberPolicy.USE_READY;
 }
 
 /** A new, empty group with a fresh draft identity. */

@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 
+import { SleepingMemberPolicy } from "@/gen/dotcore/inference/v1/routes_pb";
 import { fieldError } from "@/lib/field-message";
 
 import {
   MAX_GROUP_MEMBERS,
   MAX_ROUTE_GROUPS,
   type RouteEditorState,
+  sleepingPolicyForSave,
+  sleepingPolicyFromRoute,
   validateRouteEditor,
 } from "./route-draft";
 
@@ -13,6 +16,7 @@ function editor(name: string, groups: string[][]): RouteEditorState {
   return {
     groups: groups.map((deploymentIds, index) => ({ deploymentIds, key: `group-${index}` })),
     name,
+    sleepingMemberPolicy: SleepingMemberPolicy.USE_READY,
   };
 }
 
@@ -92,5 +96,26 @@ describe("route editor validation", () => {
     expect([
       ...validateRouteEditor(editor("", [[], ["a"], ["a"]]), new Set(), label).keys(),
     ]).toEqual(["name", "group-0-deployment", "group-2-deployment"]);
+  });
+});
+
+describe("sleeping member policy", () => {
+  it.each([
+    [SleepingMemberPolicy.UNSPECIFIED, SleepingMemberPolicy.USE_READY],
+    [SleepingMemberPolicy.USE_READY, SleepingMemberPolicy.USE_READY],
+    [SleepingMemberPolicy.WAIT_FOR_WAKE, SleepingMemberPolicy.WAIT_FOR_WAKE],
+  ])("reads %s from a stored route as %s", (stored, draft) => {
+    expect(sleepingPolicyFromRoute(stored)).toBe(draft);
+  });
+
+  it("saves the chosen policy only when there is a fallback group", () => {
+    const wait = SleepingMemberPolicy.WAIT_FOR_WAKE;
+
+    expect(
+      sleepingPolicyForSave({ ...editor("chat", [["a"], ["b"]]), sleepingMemberPolicy: wait }),
+    ).toBe(wait);
+    expect(sleepingPolicyForSave({ ...editor("chat", [["a"]]), sleepingMemberPolicy: wait })).toBe(
+      SleepingMemberPolicy.USE_READY,
+    );
   });
 });

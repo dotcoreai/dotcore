@@ -26,6 +26,7 @@ import {
   InferenceRouteSchema,
   InferenceRouteUnavailabilityReason,
   InferenceRouteViewSchema,
+  SleepingMemberPolicy,
 } from "@/gen/dotcore/inference/v1/routes_pb";
 import type { MetricSeries } from "@/gen/dotcore/metrics/v1/metric_pb";
 import { ModelDeploymentStatus } from "@/gen/dotcore/model/v1/state_pb";
@@ -144,6 +145,20 @@ describe("RouteDetails requests", () => {
     render(<RouteDetails deploymentMentions={new Map()} view={view()} />);
 
     expect(screen.queryByRole("region", { name: "Requests" })).toBeNull();
+  });
+});
+
+describe("RouteDetails sleeping member policy", () => {
+  it("shows the wait choice as a detail row", () => {
+    const waiting = view();
+    waiting.route!.sleepingMemberPolicy = SleepingMemberPolicy.WAIT_FOR_WAKE;
+
+    render(<RouteDetails deploymentMentions={new Map()} view={waiting} />);
+
+    const details = screen.getByRole("region", { name: "Details" });
+    expect(
+      within(details).getByText("When an earlier model is sleeping").nextElementSibling,
+    ).toHaveTextContent("Wait for it to wake");
   });
 });
 
@@ -343,6 +358,9 @@ describe("RouteInspector", () => {
       "text",
     );
     expect(inspector.lastElementChild).toBe(details);
+    expect(
+      within(details).queryByText("When an earlier model is sleeping"),
+    ).not.toBeInTheDocument();
   });
 
   it.each([

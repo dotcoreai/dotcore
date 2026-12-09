@@ -449,6 +449,7 @@ async fn a_worker_hosted_application_relaunches_when_its_linked_route_is_renamed
             name: RENAMED_ROUTE_NAME.to_owned(),
             enabled: true,
             fallback_groups: route.fallback_groups.clone(),
+            ..Default::default()
         })
         .await
         .expect("manager renames the linked route");
@@ -1188,6 +1189,7 @@ async fn create_manager_route(manager_address: SocketAddr) -> InferenceRoute {
                 selection: FallbackGroupSelection::Single as i32,
                 model_deployment_ids: vec![model_deployment_id],
             }],
+            ..Default::default()
         })
         .await
         .expect("manager accepts the route")

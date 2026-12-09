@@ -26,6 +26,7 @@ Code: `backend/core/src/route_manager/`, `backend/core/src/router/`,
 - Use ordered fallback groups and selection among eligible deployments, within bounded retry safety.
 - Call a sleeping model: the request wakes it and is served once it's ready
   ([scheduling](scheduling.md)).
+- Choose, per route, whether a sleeping earlier member is waited for while a later one is ready.
 - Get connection information and integration examples for a route.
 
 ## Architecture
@@ -155,25 +156,44 @@ choice in the form its engine takes ([runtime](runtime.md#engine-integration-reg
 ```mermaid
 flowchart TB
   REQ["Request resolved to a route"] --> Q{"Any group has a ready member?"}
-  Q -->|"yes"| SERVE["Serve from the ready member"]
+  Q -->|"yes"| W{"Route waits, and an earlier group has a wakeable member?"}
+  W -->|"no"| SERVE["Serve from the ready member"]
   SERVE -.->|"sleeping members of earlier groups"| BG["Background wake signal"]
+  W -->|"yes"| CAP
   Q -->|"no"| CAP{"Waiting requests within bounds?"}
-  CAP -->|"no"| NA["Unavailable at once"]
+  CAP -->|"no"| RDY{"Any group has a ready member?"}
   CAP -->|"yes"| SIG["Wake signal to the model scheduler"]
-  SIG -->|"not wakeable"| NA
+  SIG -->|"not wakeable"| RDY
   SIG -->|"wake outcome"| HOLD["Hold the request"]
   HOLD -->|"member ready"| ADMIT["Admit and serve"]
-  HOLD -->|"wake ends without it, or wait limit passes"| NA2["Unavailable"]
+  HOLD -->|"wake ends without it, or wait limit passes"| RDY
   HOLD -->|"client cancels"| STOP["Stop waiting, the wake continues"]
+  RDY -->|"yes"| SERVE
+  RDY -->|"no"| NA["Unavailable"]
 ```
 
 When a route's members are [sleeping](scheduling.md#scheduling-rule), the router signals the model
 scheduler to wake one and holds the request until a member is ready.
 
-- The router holds a request only when no group of its route has a ready member for it. Otherwise
-  it serves the request from the ready member at once, in fallback order, and signals a background
-  wake for sleeping members of earlier groups, so a sleeping primary comes back. The scheduler may
-  skip a background wake ([scheduling](scheduling.md#waking-on-request)).
+- A route says what happens when an earlier member is sleeping and a later group has a ready
+  member: use the ready member, the default, or wait for it to wake.
+- When the route uses the ready member, the router holds a request only when no group of its route
+  has a ready member for it. Otherwise it serves the request from the ready member at once, in
+  fallback order, and signals a background wake for sleeping members of earlier groups, so a
+  sleeping primary comes back. The scheduler may skip a background wake
+  ([scheduling](scheduling.md#waking-on-request)).
+- When the route waits for it to wake, a request a later group could serve is held while the first
+  wakeable sleeping member of the earlier groups wakes, exactly like a request no member can serve.
+  It's a held wake, not a background wake. With no wakeable sleeping member in an earlier group, the
+  ready member serves at once.
+- Waiting works only across fallback groups. A ready member in the same group as a sleeping one
+  serves at once, whatever the route says.
+- When the hold ends without the earlier member ready, because the wake failed, the wait limit
+  passed or waiting requests are past their bound, a ready member serves the request as if the
+  route used the ready member.
+- In a swap group, a held wake may pause other members that share its memory, the ready fallback
+  included ([scheduling](scheduling.md#waking-a-swap-group-member)). If that wake then fails or
+  outlasts the wait limit, no member may be ready, and the request is unavailable.
 - Requests for a deployment the scheduler closed to new requests before a pause are held like those
   for a sleeping member, never refused, while its admitted requests finish.
 - It hands the scheduler the route's members that could serve the request, by request kind and
@@ -182,13 +202,15 @@ scheduler to wake one and holds the request until a member is ready.
 - A wake signal never waits on the scheduler or the inference controller. A held request waits only
   for an eligible target or the end of the wake.
 - A held request waits at most a wait limit. Waiting requests are bounded per deployment and in
-  total. Past that bound a request is unavailable at once, so held requests never stop ready
-  deployments from serving.
-- A held request gets the usual unavailable answer when the wake ends without a ready member or the
-  wait limit passes. A client's cancellation ends its own wait, never the wake.
+  total. Past that bound a request is served by a ready member, or is unavailable at once, so held
+  requests never stop ready deployments from serving.
+- A held request with no ready member left is unavailable when the wake ends without a ready member
+  or the wait limit passes, and its answer says why the wait ended. A client's cancellation ends its
+  own wait, never the wake.
 - A fallback after an availability refusal during a request never wakes.
-- The time a request is held is measured apart from request latency and time to first output, and a
-  request that runs out of time waiting has its own outcome.
+- The time a request is held is measured apart from request latency and time to first output. A
+  hold a later member answered and a request that runs out of time waiting each have their own
+  outcome.
 - Model discovery lists every route with a ready or sleeping member, so clients still offer a
   sleeping model.
 
@@ -244,6 +266,8 @@ flowchart LR
 
 - Has an identity, a callable name, members, a routing policy, availability and status.
 - References deployments. Deployments and catalog models aren't directly callable.
+- Its routing policy includes what happens when an earlier member is sleeping: use the ready member,
+  or wait for it to wake ([waking a sleeping route](#waking-a-sleeping-route)).
 - Apps link a route by identity ([apps](apps.md#linking-a-route)).
 
 ## Components

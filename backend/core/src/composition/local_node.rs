@@ -420,6 +420,7 @@ async fn a_manager_node_application_relaunches_when_its_linked_route_is_renamed(
             name: "chat-renamed".to_owned(),
             enabled: true,
             fallback_groups: route.fallback_groups.clone(),
+            ..Default::default()
         }),
     )
     .await
@@ -684,6 +685,7 @@ impl LocalNodeHarness {
                     selection: FallbackGroupSelection::Single as i32,
                     model_deployment_ids: vec![model_deployment_id.to_owned()],
                 }],
+                ..Default::default()
             }),
         )
         .await

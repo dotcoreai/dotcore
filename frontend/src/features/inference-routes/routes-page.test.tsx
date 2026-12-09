@@ -56,6 +56,7 @@ import {
   InferenceRouteViewSchema,
   ListRoutesResponseSchema,
   ReplaceRouteResponseSchema,
+  SleepingMemberPolicy,
 } from "@/gen/dotcore/inference/v1/routes_pb";
 import {
   ListMetricDescriptorsResponseSchema,
@@ -284,6 +285,7 @@ function routeView({
   available = true,
   generation = 1n,
   groups = [{ selection: FallbackGroupSelection.SINGLE, modelDeploymentIds: ["deployment-a"] }],
+  sleepingMemberPolicy = SleepingMemberPolicy.UNSPECIFIED,
 }: {
   id: string;
   name: string;
@@ -291,9 +293,11 @@ function routeView({
   available?: boolean;
   generation?: bigint;
   groups?: { selection: FallbackGroupSelection; modelDeploymentIds: string[] }[];
+  sleepingMemberPolicy?: SleepingMemberPolicy;
 }) {
   return create(InferenceRouteViewSchema, {
     route: create(InferenceRouteSchema, {
+      sleepingMemberPolicy,
       inferenceRouteId: id,
       name,
       enabled,
@@ -1125,6 +1129,7 @@ describe("RoutesPage", () => {
       expectedGeneration: 1n,
       name: "fallback",
       enabled: true,
+      sleepingMemberPolicy: SleepingMemberPolicy.USE_READY,
       fallbackGroups: [
         {
           selection: FallbackGroupSelection.ROUND_ROBIN,
@@ -1152,7 +1157,11 @@ describe("RoutesPage", () => {
     await user.click(screen.getByRole("button", { name: "Show Primary deployments options" }));
     await user.click(await screen.findByRole("option", { name: "Primary Ready" }));
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(screen.queryByRole("radiogroup")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Add fallback" }));
+    const policy = screen.getByRole("radiogroup", { name: "When an earlier model is sleeping" });
+    expect(within(policy).getByRole("radio", { name: /Use the next ready one/ })).toBeChecked();
+    await user.click(within(policy).getByRole("radio", { name: /Wait for it to wake/ }));
     await user.click(screen.getByRole("button", { name: "Show Fallback 1 deployments options" }));
     await user.click(await screen.findByRole("option", { name: "Backup Ready" }));
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
@@ -1163,6 +1172,7 @@ describe("RoutesPage", () => {
     expect(route.route.createRoute).toHaveBeenCalledWith({
       name: "chat",
       enabled: true,
+      sleepingMemberPolicy: SleepingMemberPolicy.WAIT_FOR_WAKE,
       fallbackGroups: [
         { selection: FallbackGroupSelection.SINGLE, modelDeploymentIds: ["deployment-a"] },
         {
@@ -1207,6 +1217,7 @@ describe("RoutesPage", () => {
       expectedGeneration: 3n,
       name: "gemma",
       enabled: true,
+      sleepingMemberPolicy: SleepingMemberPolicy.USE_READY,
       fallbackGroups: [
         { selection: FallbackGroupSelection.SINGLE, modelDeploymentIds: ["deployment-a"] },
         { selection: FallbackGroupSelection.SINGLE, modelDeploymentIds: ["deployment-b"] },
@@ -1241,6 +1252,7 @@ describe("RoutesPage", () => {
       expectedGeneration: 7n,
       name: "renamed",
       enabled: true,
+      sleepingMemberPolicy: SleepingMemberPolicy.USE_READY,
       fallbackGroups: [
         { selection: FallbackGroupSelection.SINGLE, modelDeploymentIds: ["deployment-a"] },
       ],
@@ -1390,6 +1402,7 @@ describe("RoutesPage", () => {
     expect(route.route.createRoute).toHaveBeenCalledWith({
       name: "chat-new",
       enabled: true,
+      sleepingMemberPolicy: SleepingMemberPolicy.USE_READY,
       fallbackGroups: [
         { selection: FallbackGroupSelection.SINGLE, modelDeploymentIds: ["deployment-a"] },
       ],
@@ -1407,6 +1420,7 @@ describe("RoutesPage", () => {
       expectedGeneration: 1n,
       name: "chat-renamed",
       enabled: true,
+      sleepingMemberPolicy: SleepingMemberPolicy.USE_READY,
       fallbackGroups: [
         { selection: FallbackGroupSelection.SINGLE, modelDeploymentIds: ["deployment-a"] },
       ],
@@ -1418,7 +1432,14 @@ describe("RoutesPage", () => {
     const groups = [
       { selection: FallbackGroupSelection.ROUND_ROBIN, modelDeploymentIds: ["a", "b"] },
     ];
-    const { model, route } = clients([routeView({ id: "route-chat", name: "chat", groups })]);
+    const { model, route } = clients([
+      routeView({
+        id: "route-chat",
+        name: "chat",
+        groups,
+        sleepingMemberPolicy: SleepingMemberPolicy.WAIT_FOR_WAKE,
+      }),
+    ]);
     vi.mocked(route.route.replaceRoute)
       .mockResolvedValueOnce(
         create(ReplaceRouteResponseSchema, {
@@ -1428,12 +1449,19 @@ describe("RoutesPage", () => {
             enabled: false,
             generation: 2n,
             groups,
+            sleepingMemberPolicy: SleepingMemberPolicy.WAIT_FOR_WAKE,
           }),
         }),
       )
       .mockResolvedValueOnce(
         create(ReplaceRouteResponseSchema, {
-          route: routeView({ id: "route-chat", name: "chat", generation: 3n, groups }),
+          route: routeView({
+            id: "route-chat",
+            name: "chat",
+            generation: 3n,
+            groups,
+            sleepingMemberPolicy: SleepingMemberPolicy.WAIT_FOR_WAKE,
+          }),
         }),
       );
     render(<RoutesPage client={route} metricsClient={idleMetricsClient} modelClient={model} />);
@@ -1448,6 +1476,7 @@ describe("RoutesPage", () => {
       name: "chat",
       enabled: false,
       fallbackGroups: groups,
+      sleepingMemberPolicy: SleepingMemberPolicy.WAIT_FOR_WAKE,
     });
     expect(await within(panel).findByText("Disabled")).toHaveAttribute("data-slot", "badge");
     expect(await moreActionNames(user, panel)).toEqual(["Edit", "Enable", "Delete…"]);
@@ -1458,6 +1487,7 @@ describe("RoutesPage", () => {
       name: "chat",
       enabled: true,
       fallbackGroups: groups,
+      sleepingMemberPolicy: SleepingMemberPolicy.WAIT_FOR_WAKE,
     });
     expect(await within(panel).findByText("Available")).toHaveAttribute("data-slot", "badge");
     await user.click(within(panel).getByRole("button", { name: "More actions" }));
@@ -1790,6 +1820,7 @@ describe("RoutesPage", () => {
     expect(route.route.createRoute).toHaveBeenCalledWith({
       name: "created",
       enabled: true,
+      sleepingMemberPolicy: SleepingMemberPolicy.USE_READY,
       fallbackGroups: [
         { selection: FallbackGroupSelection.SINGLE, modelDeploymentIds: ["deployment-a"] },
       ],
@@ -2113,6 +2144,7 @@ describe("RoutesPage", () => {
     expect(route.route.createRoute).toHaveBeenCalledWith({
       name: "chat",
       enabled: true,
+      sleepingMemberPolicy: SleepingMemberPolicy.USE_READY,
       fallbackGroups: [
         { selection: FallbackGroupSelection.SINGLE, modelDeploymentIds: ["deployment-c"] },
         { selection: FallbackGroupSelection.SINGLE, modelDeploymentIds: ["deployment-a"] },

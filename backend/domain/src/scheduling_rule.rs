@@ -7,9 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use dotcore_proto::dotcore::scheduling::v1::{
-    IdleRule, SchedulingRule, SwapGroupBackgroundWake, SwapGroupRule, scheduling_rule::Kind,
-};
+use dotcore_proto::dotcore::scheduling::v1::{IdleRule, SchedulingRule, scheduling_rule::Kind};
 
 use crate::valid_id;
 
@@ -19,7 +17,7 @@ const MAX_DISPLAY_NAME_CHARS: usize = 128;
 ///
 /// A rule has a valid identity, a positive generation, a display name of 1 to 128 characters
 /// without control characters, no repeated target, and a kind. An idle rule must pause or wake,
-/// and its idle time, when set, is positive. A swap group's background wake is one it knows.
+/// and its idle time, when set, is positive.
 pub fn validate_rule_shape(rule: &SchedulingRule) -> Result<(), SchedulingRuleShapeError> {
     if !valid_id(&rule.scheduling_rule_id) {
         return Err(SchedulingRuleShapeError::RuleId);
@@ -49,7 +47,7 @@ pub fn validate_rule_shape(rule: &SchedulingRule) -> Result<(), SchedulingRuleSh
 
     match &rule.kind {
         Some(Kind::Idle(idle)) => validate_idle_rule(idle),
-        Some(Kind::SwapGroup(swap)) => validate_swap_group(swap),
+        Some(Kind::SwapGroup(_)) => Ok(()),
         None => Err(SchedulingRuleShapeError::Kind),
     }
 }
@@ -101,9 +99,6 @@ pub enum SchedulingRuleShapeError {
 
     #[error("idle rule idle time must be positive")]
     IdleTime,
-
-    #[error("swap group background wake {0} is unknown")]
-    BackgroundWake(i32),
 }
 
 fn validate_idle_rule(idle: &IdleRule) -> Result<(), SchedulingRuleShapeError> {
@@ -123,15 +118,9 @@ fn validate_idle_rule(idle: &IdleRule) -> Result<(), SchedulingRuleShapeError> {
     }
 }
 
-fn validate_swap_group(swap: &SwapGroupRule) -> Result<(), SchedulingRuleShapeError> {
-    SwapGroupBackgroundWake::try_from(swap.background_wake)
-        .map(|_| ())
-        .map_err(|_| SchedulingRuleShapeError::BackgroundWake(swap.background_wake))
-}
-
 #[cfg(test)]
 mod tests {
-    use dotcore_proto::google::protobuf::Duration;
+    use dotcore_proto::{dotcore::scheduling::v1::SwapGroupRule, google::protobuf::Duration};
 
     use super::*;
 
@@ -144,16 +133,13 @@ mod tests {
     }
 
     #[test]
-    fn accepts_swap_groups_with_a_known_background_wake() {
-        for background_wake in [
-            SwapGroupBackgroundWake::Unspecified,
-            SwapGroupBackgroundWake::Swap,
-        ] {
-            let rule = swap_group("rule-1", &["model-a", "model-b"], background_wake as i32);
-            assert_eq!(validate_rule_shape(&rule), Ok(()), "{background_wake:?}");
-        }
+    fn accepts_swap_groups_with_or_without_members() {
         assert_eq!(
-            validate_rule_shape(&swap_group("rule-1", &[], 0)),
+            validate_rule_shape(&swap_group("rule-1", &["model-a", "model-b"])),
+            Ok(())
+        );
+        assert_eq!(
+            validate_rule_shape(&swap_group("rule-1", &[])),
             Ok(()),
             "a swap group left without members stays valid"
         );
@@ -162,11 +148,7 @@ mod tests {
     #[test]
     fn rejects_swap_groups_with_invalid_shape() {
         assert_eq!(
-            validate_rule_shape(&swap_group("rule-1", &["model-a"], 7)),
-            Err(SchedulingRuleShapeError::BackgroundWake(7))
-        );
-        assert_eq!(
-            validate_rule_shape(&swap_group("rule-1", &["model-a", "model-a"], 0)),
+            validate_rule_shape(&swap_group("rule-1", &["model-a", "model-a"])),
             Err(SchedulingRuleShapeError::DuplicateTarget(
                 "model-a".to_owned()
             ))
@@ -213,7 +195,7 @@ mod tests {
             rule("rule-1", &["model-a", "model-b"], None, true),
             rule("rule-2", &["model-a"], None, true),
             rule("rule-3", &["model-b"], None, true),
-            swap_group("rule-4", &["model-a", "model-c"], 0),
+            swap_group("rule-4", &["model-a", "model-c"]),
         ];
 
         let changed = remove_deployments(&mut rules, &BTreeSet::from(["model-a"]));
@@ -247,12 +229,12 @@ mod tests {
         }
     }
 
-    fn swap_group(id: &str, targets: &[&str], background_wake: i32) -> SchedulingRule {
+    fn swap_group(id: &str, targets: &[&str]) -> SchedulingRule {
         SchedulingRule {
             scheduling_rule_id: id.to_owned(),
             display_name: format!("Group {id}"),
             model_deployment_ids: targets.iter().map(|id| (*id).to_owned()).collect(),
-            kind: Some(Kind::SwapGroup(SwapGroupRule { background_wake })),
+            kind: Some(Kind::SwapGroup(SwapGroupRule {})),
             generation: 1,
         }
     }

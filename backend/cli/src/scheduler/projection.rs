@@ -11,7 +11,7 @@ use dotcore_proto::{
         model::v1::ModelDeployment,
         scheduling::v1::{
             IdleRule, SchedulingRule, SchedulingRuleMemberStatus, SchedulingRuleView,
-            SwapGroupBackgroundWake, scheduling_rule::Kind,
+            scheduling_rule::Kind,
         },
     },
     google::protobuf::Duration as ProtoDuration,
@@ -128,20 +128,6 @@ pub(super) fn idle_of(rule: &SchedulingRule) -> Option<&IdleRule> {
     }
 }
 
-/// How a swap group's background wake reads, or `None` for another kind.
-pub(super) fn background_wake_label(rule: &SchedulingRule) -> Option<&'static str> {
-    match rule.kind.as_ref()? {
-        Kind::SwapGroup(group) => Some(
-            if group.background_wake() == SwapGroupBackgroundWake::Swap {
-                "swap"
-            } else {
-                "if it fits"
-            },
-        ),
-        Kind::Idle(_) => None,
-    }
-}
-
 /// Parses an idle time such as `90s`, `30m` or `1h30m` into a positive duration.
 pub(super) fn parse_idle_time(text: &str) -> Result<ProtoDuration, String> {
     let mut seconds = 0u64;
@@ -181,8 +167,8 @@ pub(super) fn parse_idle_time(text: &str) -> Result<ProtoDuration, String> {
 
 /// The idle time as the operator types it, for example `1h30m`; empty when the rule never
 /// pauses.
-pub(super) fn idle_time_label(idle: Option<&IdleRule>) -> String {
-    let Some(duration) = idle.and_then(|idle| idle.pause_after_idle.as_ref()) else {
+pub(super) fn idle_time_label(idle: &IdleRule) -> String {
+    let Some(duration) = idle.pause_after_idle.as_ref() else {
         return String::new();
     };
     let seconds = u64::try_from(duration.seconds).unwrap_or(0);
@@ -277,10 +263,9 @@ mod tests {
 
     #[test]
     fn idle_times_show_as_typed_and_empty_when_the_rule_never_pauses() {
-        assert_eq!(idle_time_label(Some(&idle(5400, 0))), "1h30m");
-        assert_eq!(idle_time_label(Some(&idle(45, 0))), "45s");
-        assert_eq!(idle_time_label(Some(&idle(3600, 500_000_000))), "1h500ms");
-        assert_eq!(idle_time_label(Some(&IdleRule::default())), "");
-        assert_eq!(idle_time_label(None), "");
+        assert_eq!(idle_time_label(&idle(5400, 0)), "1h30m");
+        assert_eq!(idle_time_label(&idle(45, 0)), "45s");
+        assert_eq!(idle_time_label(&idle(3600, 500_000_000)), "1h500ms");
+        assert_eq!(idle_time_label(&IdleRule::default()), "");
     }
 }

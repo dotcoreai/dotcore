@@ -217,6 +217,7 @@ mod tests {
                             model_deployment_ids: vec![(*member).to_owned()],
                         })
                         .collect(),
+                    ..Default::default()
                 })
                 .expect("created route")
         };
@@ -293,6 +294,7 @@ mod tests {
                 name: "chat".to_owned(),
                 enabled: true,
                 fallback_groups: vec![group("model-one")],
+                ..Default::default()
             })
             .expect("created route")
             .route
@@ -327,6 +329,7 @@ mod tests {
                     name: name.to_owned(),
                     enabled,
                     fallback_groups: vec![group(member)],
+                    ..Default::default()
                 })
                 .expect("replaced route");
         };

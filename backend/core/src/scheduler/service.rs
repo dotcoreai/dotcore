@@ -640,14 +640,14 @@ mod tests {
         .expect("idle rule");
         let group = create(
             &service,
-            swap_group_request("Group", &["model-a", "model-b"], true),
+            swap_group_request("Group", &["model-a", "model-b"]),
         )
         .await
         .expect("swap group beside an idle rule");
 
         let twice = create(
             &service,
-            swap_group_request("Twice", &["model-c", "model-b"], false),
+            swap_group_request("Twice", &["model-c", "model-b"]),
         )
         .await
         .expect_err("deployment in two swap groups");
@@ -657,24 +657,6 @@ mod tests {
                 Code::FailedPrecondition,
                 "model deployment \"model-b\" is already targeted by swap group \"rule-2\"; \
                  remove it from that rule first"
-            )
-        );
-        let unknown = create(
-            &service,
-            CreateSchedulingRuleRequest {
-                kind: Some(create_scheduling_rule_request::Kind::SwapGroup(
-                    dotcore_proto::dotcore::scheduling::v1::SwapGroupRule { background_wake: 9 },
-                )),
-                ..swap_group_request("Unknown", &["model-c"], false)
-            },
-        )
-        .await
-        .expect_err("unknown background wake");
-        assert_eq!(
-            (unknown.code(), unknown.message()),
-            (
-                Code::InvalidArgument,
-                "swap group background wake 9 is unknown"
             )
         );
         assert_eq!(list(&service).await, [group, idle]);

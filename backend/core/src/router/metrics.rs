@@ -430,8 +430,12 @@ pub(crate) enum HoldOutcome {
     /// The wake ended without a ready member, or the request was refused once one was ready.
     Unavailable,
 
-    /// The wait limit passed.
+    /// The wait limit passed without a ready member.
     TimedOut,
+
+    /// The hold for a sleeping member ended without it, and a ready member of a later group of
+    /// the route was admitted instead.
+    Fallback,
 
     /// The client went away or the request ran out of time while held.
     Cancelled,
@@ -443,6 +447,7 @@ impl HoldOutcome {
             Self::Admitted => "admitted",
             Self::Unavailable => "unavailable",
             Self::TimedOut => "timed_out",
+            Self::Fallback => "fallback",
             Self::Cancelled => "cancelled",
         }
     }

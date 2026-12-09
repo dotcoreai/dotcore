@@ -1894,6 +1894,7 @@ impl MeteredRouter {
                             model_deployment_ids: vec![(*deployment).to_owned()],
                         })
                         .collect(),
+                    ..Default::default()
                 })
                 .expect("created route")
                 .route

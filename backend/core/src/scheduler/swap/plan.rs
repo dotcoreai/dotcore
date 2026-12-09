@@ -19,9 +19,6 @@ pub(super) struct WakePlan {
 
     /// Members already pausing, which the plan counts as released; the resume waits for them too.
     pub(super) releasing: Vec<String>,
-
-    /// Whether the deployment fits with no member paused for it.
-    pub(super) fits_without_pausing: bool,
 }
 
 /// Another member of the requested member's swap group, as the plan sees it.
@@ -97,9 +94,8 @@ pub(super) fn plan(
     let mut released = releasing.clone();
     let fits =
         |released: &[String]| snapshot.fit_if_released(requested, released) == MemoryFit::Fits;
-    let fits_without_pausing = fits(&released);
     let mut pause = Vec::new();
-    if !fits_without_pausing {
+    if !fits(&released) {
         // Without a fit along the way, this adds every running sharing member.
         for (deployment_id, _) in running {
             pause.push(deployment_id.to_owned());
@@ -109,11 +105,7 @@ pub(super) fn plan(
             }
         }
     }
-    WakePlan {
-        pause,
-        releasing,
-        fits_without_pausing,
-    }
+    WakePlan { pause, releasing }
 }
 
 #[cfg(test)]
@@ -153,7 +145,6 @@ mod tests {
             WakePlan {
                 pause: vec!["c".to_owned(), "d".to_owned()],
                 releasing: Vec::new(),
-                fits_without_pausing: false,
             }
         );
     }
@@ -220,7 +211,6 @@ mod tests {
             WakePlan {
                 pause: Vec::new(),
                 releasing: vec!["pausing".to_owned()],
-                fits_without_pausing: true,
             }
         );
     }
@@ -250,7 +240,6 @@ mod tests {
             snapshot(&unknown, "requested").as_ref(),
         );
         assert_eq!(unknown_plan.pause, ["a", "b"]);
-        assert!(!unknown_plan.fits_without_pausing);
     }
 
     #[test]

@@ -918,6 +918,8 @@ fn application_site_yaml() -> String {
                     as i32,
                 model_deployment_ids: vec!["model-one".to_owned()],
             }],
+            sleeping_member_policy:
+                dotcore_proto::dotcore::inference::v1::SleepingMemberPolicy::Unspecified as i32,
             generation: 1,
         });
     let mut application = application_assignment("application-one", 1)
