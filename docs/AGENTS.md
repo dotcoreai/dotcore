@@ -2,7 +2,7 @@
 
 `docs/` holds three kinds of documents, each for a different reader:
 
-- `install.md` and `usage.md`: guides for people who run Dotcore.
+- `install.md`, `usage.md`, `engines.md` and `apps.md`: guides for people who run Dotcore.
 - `development/`: guides for people who change Dotcore.
 - `specs/`: the product and architecture specs. [`specs/AGENTS.md`](specs/AGENTS.md) owns their
   rules.

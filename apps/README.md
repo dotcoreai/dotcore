@@ -1,14 +1,16 @@
-# Applications
+# Apps
 
-The apps Dotcore can run next to your models. Each one runs in Docker, on Linux and on macOS.
+The apps Dotcore can run next to your models. This folder holds the Docker image of each one.
 
-| App                       | What it's for                                  | Login                          |
-| ------------------------- | ---------------------------------------------- | ------------------------------ |
-| [Open WebUI](open-webui/) | Chat with your models                          | Optional, set when you deploy  |
-| [ComfyUI](comfyui/)       | Generate images and video from workflows       | None                           |
-| [Hermes](hermes/)         | An AI agent with tools, memory and a dashboard | Set when you deploy            |
-| [n8n](n8n/)               | Automate workflows that call your models       | Set when you deploy            |
+**Using an app?** The [apps guide](../docs/apps.md) says what each one is for and how to use it.
 
-Deploy them from the console. Each folder's README says how to use the app and what to watch for.
+| App        | Folder                       | In the guide                            |
+| ---------- | ---------------------------- | --------------------------------------- |
+| Open WebUI | [`open-webui/`](open-webui/) | [Open WebUI](../docs/apps.md#open-webui) |
+| ComfyUI    | [`comfyui/`](comfyui/)       | [ComfyUI](../docs/apps.md#comfyui)       |
+| Hermes     | [`hermes/`](hermes/)         | [Hermes](../docs/apps.md#hermes)         |
+| n8n        | [`n8n/`](n8n/)               | [n8n](../docs/apps.md#n8n)               |
 
-Maintaining the images: [`AGENTS.md`](AGENTS.md).
+**Working on an app?** Each folder's `AGENTS.md` has its update and test steps, and
+[`AGENTS.md`](AGENTS.md) here covers every app and engine image. Apps are declared in
+[`catalog/applications/`](../catalog/applications).

@@ -171,10 +171,10 @@ in the same change that adds, removes or renames a folder it lists.
 - Docs fall in four categories, each for its own reader. Put content in the one whose reader needs
   it:
   - User docs, for people installing and running Dotcore: the root `README.md`, `docs/install.md`,
-    `docs/usage.md` and `SECURITY.md`. They say what you can do and where: which console screen or
-    `dotc` command. The console and `dotc` guide each task, so these docs don't describe what the
-    screen or command already shows. Write to the reader as "you", in the words the console uses,
-    never component, crate or code names.
+    `docs/usage.md`, `docs/engines.md`, `docs/apps.md` and `SECURITY.md`. They say what you can do
+    and where: which console screen or `dotc` command. The console and `dotc` guide each task, so
+    these docs don't describe what the screen or command already shows. Write to the reader as
+    "you", in the words the console uses, never component, crate or code names.
   - Development docs, for people changing Dotcore: `docs/development/`, `CONTRIBUTING.md` and the
     folder READMEs, such as `apps/` and `engines/`. They say how to set up, build, test and change
     each area, and what a folder holds and how it fits. Write them as steps and facts a newcomer can

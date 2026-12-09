@@ -40,6 +40,7 @@ See [docs/install.md](docs/install.md) for the full steps, then [Run your first 
 - **Authentication** Sign in and control who can reach your site.
 - **Share models with friends** Use a friend's models, and let them use yours, without setting anything up by hand.
 - **Better sizing from real use** Opt in to share how models perform and how much memory they use, so everyone gets better estimates.
+- **Memory budget** Set how much GPU memory a model may use, and it fits itself in that.
 - **Models across GPUs and machines** Split one model over several GPUs, or several machines.
 - **More accelerators** AMD first, then others such as Intel.
 - **Binary cache** Prebuilt downloads, so installs don't build everything on your machine.
@@ -56,6 +57,8 @@ Have hardware Dotcore doesn't support yet? Get in touch through [Discussions](ht
 
 - [Installing Dotcore](docs/install.md)
 - [Using Dotcore](docs/usage.md)
+- [Engines](docs/engines.md)
+- [Apps](docs/apps.md)
 - [Developing Dotcore](docs/development/README.md)
 - [Product and architecture](docs/specs/README.md)
 

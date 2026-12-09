@@ -10,6 +10,8 @@ This guide takes you from your first model to a site spread over several machine
 
 Or run `dotc model deploy` from a terminal.
 
+To pick an engine and a memory mode, see [Engines](engines.md).
+
 ## Schedule models
 
 Scheduling rules pause and wake model deployments for you, so models you aren't using give their memory back. A rule targets model deployments by name or id and never changes their configuration. There are two kinds.
@@ -33,7 +35,7 @@ For coding, `dotc code` starts a coding agent already set up with your models (i
 
 ## Add apps
 
-Apps like Open WebUI and ComfyUI run next to your models and use them. Find them under **Apps**, then **Catalog**, or deploy one from a terminal with `dotc app deploy`.
+Apps like Open WebUI and ComfyUI run next to your models and use them. Find them under **Apps**, then **Catalog**, or deploy one from a terminal with `dotc app deploy`. [Apps](apps.md) says how to use each one and what to watch for.
 
 ## Add more machines
 
