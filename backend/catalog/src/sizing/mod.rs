@@ -190,6 +190,13 @@ impl CompiledSizing {
         self.estimate_fit_model(estimate, &[])
     }
 
+    /// Whether the binding declares an estimate of `resource`.
+    pub(super) fn declares_estimate(&self, resource: &str) -> bool {
+        self.estimates
+            .iter()
+            .any(|estimate| estimate.resource == resource)
+    }
+
     /// The binding's declared sizing parameters.
     pub(super) fn parameters(&self) -> &BTreeMap<String, u64> {
         &self.parameters

@@ -17,11 +17,11 @@ use super::{Pool, PoolKind, PoolView, TargetCapacity, WorkloadKey};
 /// capacity.
 const DEVICE_HEADROOM_PERCENT: u64 = 1;
 
-/// Bytes of a host pool left out of its free memory before anything is judged to fit there. The
-/// operating system, the node's other processes and each engine's own host processes live in host
-/// memory and draw from it as a workload starts, whatever the pool's size, so the reserve is a
-/// fixed amount rather than a share of the total. On unified devices, accelerator memory comes
-/// from this pool too and can't be paged out, so running short stalls the whole host.
+/// Bytes of a host pool left out of its free memory before anything is judged to fit there, for
+/// the operating system and the node's other processes, whose use moves whatever the pool's size,
+/// so the reserve is a fixed amount rather than a share of the total. On unified devices,
+/// accelerator memory comes from this pool too and can't be paged out, so running short stalls the
+/// whole host; a workload's own processes count in its host estimate there, not in the reserve.
 const HOST_RESERVE_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 
 /// Largest share of a host pool's total the reserve takes, as a divisor, so a small host keeps
@@ -88,8 +88,8 @@ impl Policy {
     }
 }
 
-/// Bytes a host pool of `total` bytes keeps free for the operating system and a starting
-/// workload's processes: the fixed reserve, at most an eighth of the total.
+/// Bytes a host pool of `total` bytes keeps free for the operating system and the node's other
+/// processes: the fixed reserve, at most an eighth of the total.
 pub(crate) fn host_reserve_bytes(total: u64) -> u64 {
     HOST_RESERVE_BYTES.min(total / HOST_RESERVE_MAXIMUM_DIVISOR)
 }

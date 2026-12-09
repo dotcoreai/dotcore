@@ -27,13 +27,14 @@ use dotcore_proto::{
             ResolvedLocalModelDeploymentSnapshot, StartedContext,
         },
         observation::v1::{
-            AcceleratorFacts, accelerator_observation, host_observation::Result as HostResult,
+            AcceleratorFacts, AcceleratorMemoryArchitecture, accelerator_observation,
+            host_observation::Result as HostResult,
         },
         site::v1::ExecutionTarget,
         telemetry::v1::{
-            WorkloadRealizationKey, WorkloadResourceDevice, WorkloadResourceInputs,
-            WorkloadResourceNode, WorkloadResourceObservation, WorkloadResourceObservationKind,
-            WorkloadResourceRecord, WorkloadResourceSource,
+            AttributedMemoryScope, WorkloadRealizationKey, WorkloadResourceDevice,
+            WorkloadResourceInputs, WorkloadResourceNode, WorkloadResourceObservation,
+            WorkloadResourceObservationKind, WorkloadResourceRecord, WorkloadResourceSource,
             workload_resource_observation::EngineFacts,
         },
     },
@@ -271,6 +272,7 @@ async fn sample(
     let mut pending_facts = first_ready.then_some(engine_facts);
     let mut engine_facts = None;
     let mut sampler = Sampler {
+        attributed_scope: crate::hardware::attribution::attributed_memory_scope(&target),
         realization: WorkloadRealizationKey {
             owner_id: desired.model_deployment_id.clone(),
             generation,
@@ -326,6 +328,8 @@ async fn sample(
 
 /// Decides which samples become records for one realization.
 struct Sampler {
+    /// What the realization's attributed memory covers on its target.
+    attributed_scope: AttributedMemoryScope,
     realization: WorkloadRealizationKey,
     inputs: WorkloadResourceInputs,
     started_context: Option<StartedContext>,
@@ -397,10 +401,19 @@ impl Sampler {
         let since_ready = observed_at
             .duration_since(self.ready_at)
             .unwrap_or_default();
+        let node = node(usage, collection);
+        // Only a whole process tree's memory is the total memory use; accelerator allocations alone
+        // fall short of it.
+        let unified = node.devices.iter().any(|device| {
+            device.memory_architecture == AcceleratorMemoryArchitecture::Unified as i32
+        });
+        let total_memory_use_bytes = (unified
+            && self.attributed_scope == AttributedMemoryScope::ProcessTree)
+            .then_some(total);
         WorkloadResourceRecord {
             realization: Some(self.realization.clone()),
             inputs: Some(self.inputs.clone()),
-            node: Some(node(usage, collection)),
+            node: Some(node),
             observation: Some(WorkloadResourceObservation {
                 kind: kind.into(),
                 since_ready: Some(ProtoDuration {
@@ -409,6 +422,9 @@ impl Sampler {
                 }),
                 attributed_memory_bytes: total,
                 started_context: self.started_context,
+                attributed_scope: self.attributed_scope.into(),
+                total_memory_use_bytes,
+                host_used_increase_bytes: None,
                 engine_facts: None,
             }),
             ..new_workload_resource_record(WorkloadResourceSource::Deployment, now)
@@ -544,6 +560,9 @@ mod tests {
                 }),
                 attributed_memory_bytes: 1_000 * MIB,
                 started_context: Some(started_context()),
+                attributed_scope: AttributedMemoryScope::Accelerator.into(),
+                total_memory_use_bytes: None,
+                host_used_increase_bytes: None,
                 engine_facts: None,
             })
         );
@@ -592,6 +611,40 @@ mod tests {
         assert_eq!(observation.started_context, Some(started_context()));
         assert_eq!(observation.engine_facts, None);
         assert_ne!(peak.record_id, startup.record_id);
+    }
+
+    #[test]
+    fn unified_process_tree_memory_is_recorded_as_the_total_memory_use() {
+        let (publisher, inventory) = HardwareInventoryPublisher::new();
+        let mut whole_tree = Sampler {
+            attributed_scope: AttributedMemoryScope::ProcessTree,
+            ..sampler(true)
+        };
+        let mut accelerator_only = sampler(true);
+
+        publish_on(
+            &publisher,
+            101,
+            1_000 * MIB,
+            AcceleratorMemoryArchitecture::Unified,
+        );
+        let whole_tree = sample(&mut whole_tree, &inventory)
+            .and_then(|record| record.observation)
+            .expect("whole tree startup");
+        let accelerator_only = sample(&mut accelerator_only, &inventory)
+            .and_then(|record| record.observation)
+            .expect("accelerator startup");
+
+        assert_eq!(
+            whole_tree.attributed_scope,
+            AttributedMemoryScope::ProcessTree as i32
+        );
+        assert_eq!(whole_tree.total_memory_use_bytes, Some(1_000 * MIB));
+        assert_eq!(
+            accelerator_only.attributed_scope,
+            AttributedMemoryScope::Accelerator as i32
+        );
+        assert_eq!(accelerator_only.total_memory_use_bytes, None);
     }
 
     #[test]
@@ -663,6 +716,7 @@ mod tests {
 
     fn sampler(first_ready: bool) -> Sampler {
         Sampler {
+            attributed_scope: AttributedMemoryScope::Accelerator,
             realization: WorkloadRealizationKey {
                 owner_id: "deployment-a".to_owned(),
                 generation: 3,
@@ -731,6 +785,20 @@ mod tests {
     }
 
     fn publish(publisher: &HardwareInventoryPublisher, observed_at: i64, bytes: u64) {
+        publish_on(
+            publisher,
+            observed_at,
+            bytes,
+            AcceleratorMemoryArchitecture::Dedicated,
+        );
+    }
+
+    fn publish_on(
+        publisher: &HardwareInventoryPublisher,
+        observed_at: i64,
+        bytes: u64,
+        architecture: AcceleratorMemoryArchitecture,
+    ) {
         publisher.publish(
             &SiteNodeId::for_test("node-a"),
             HardwareInventoryEntry::succeeded(
@@ -751,8 +819,7 @@ mod tests {
                                     facts: vec![AcceleratorFacts {
                                         vendor: AcceleratorVendor::Nvidia.into(),
                                         model: "NVIDIA GeForce RTX 5090".to_owned(),
-                                        memory_architecture:
-                                            AcceleratorMemoryArchitecture::Dedicated.into(),
+                                        memory_architecture: architecture.into(),
                                         total_memory_bytes: Some(32_000 * MIB),
                                         driver_or_runtime_version: "580.95".to_owned(),
                                         device_id: "GPU-a".to_owned(),

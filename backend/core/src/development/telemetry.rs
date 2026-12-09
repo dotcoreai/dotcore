@@ -1,7 +1,9 @@
 //! Builds the workload resource telemetry record for one development workload VRAM
 //! measurement, pairing the launch inputs kept with the workload's ownership
 //! handle with the measured peak accelerator memory, the peak memory of other processes
-//! sharing the device, the context the engine started with, and any engine startup facts.
+//! sharing the device, on unified memory the workload's peak total memory use and the host's peak use
+//! over its reading before the launch, the context the engine started with, and any engine
+//! startup facts.
 //!
 //! The record names the measuring host instead of a site node, since development
 //! workloads run outside any site, and has no time since readiness.
@@ -13,9 +15,9 @@ use dotcore_proto::dotcore::{
     model::v1::StartedContext,
     observation::v1::AcceleratorMemoryArchitecture,
     telemetry::v1::{
-        WorkloadRealizationKey, WorkloadResourceDevice, WorkloadResourceNode,
-        WorkloadResourceObservation, WorkloadResourceObservationKind, WorkloadResourceRecord,
-        WorkloadResourceSource, workload_resource_observation::EngineFacts,
+        AttributedMemoryScope, WorkloadRealizationKey, WorkloadResourceDevice,
+        WorkloadResourceNode, WorkloadResourceObservation, WorkloadResourceObservationKind,
+        WorkloadResourceRecord, WorkloadResourceSource, workload_resource_observation::EngineFacts,
     },
 };
 use sysinfo::System;
@@ -90,6 +92,12 @@ fn host_measurement_record(
             since_ready: None,
             attributed_memory_bytes: observation.observed_max_bytes,
             started_context,
+            attributed_scope: AttributedMemoryScope::Accelerator.into(),
+            total_memory_use_bytes: observation.total_memory_use_max_bytes,
+            host_used_increase_bytes: observation
+                .host_used_max_bytes
+                .zip(identity.host_used_before_launch_bytes)
+                .map(|(peak, before)| peak.saturating_sub(before)),
             engine_facts,
         }),
         ..crate::telemetry::new_workload_resource_record(
@@ -171,9 +179,36 @@ mod tests {
                 since_ready: None,
                 attributed_memory_bytes: 30_000,
                 started_context: Some(started),
+                attributed_scope: AttributedMemoryScope::Accelerator.into(),
+                total_memory_use_bytes: Some(45_000),
+                host_used_increase_bytes: Some(40_000),
                 engine_facts: Some(facts),
             })
         );
+    }
+
+    #[test]
+    fn unified_measurement_without_a_baseline_records_no_host_increase() {
+        let identity = DevelopmentWorkloadProcessIdentity {
+            host_used_before_launch_bytes: None,
+            ..identity()
+        };
+
+        let record = host_measurement_record(
+            "spark".to_owned(),
+            &identity,
+            &observation(VramGpuMemory::Unified {
+                host_total_bytes: 130_000_000_000,
+                host_available_bytes: 90_000_000_000,
+            }),
+            None,
+            None,
+            UNIX_EPOCH,
+        );
+
+        let observation = record.observation.expect("observation");
+        assert_eq!(observation.total_memory_use_bytes, Some(45_000));
+        assert_eq!(observation.host_used_increase_bytes, None);
     }
 
     #[test]
@@ -196,7 +231,10 @@ mod tests {
             node.devices[0].memory_architecture,
             AcceleratorMemoryArchitecture::Dedicated as i32
         );
-        assert_eq!(record.observation.expect("observation").engine_facts, None);
+        let observation = record.observation.expect("observation");
+        assert_eq!(observation.engine_facts, None);
+        assert_eq!(observation.total_memory_use_bytes, None);
+        assert_eq!(observation.host_used_increase_bytes, None);
     }
 
     fn identity() -> DevelopmentWorkloadProcessIdentity {
@@ -217,10 +255,12 @@ mod tests {
                 }),
                 ..WorkloadResourceInputs::default()
             },
+            host_used_before_launch_bytes: Some(20_000),
         }
     }
 
     fn observation(memory: VramGpuMemory) -> VramObservation {
+        let unified = matches!(memory, VramGpuMemory::Unified { .. });
         VramObservation {
             process_id: 42,
             process_start_token: 1,
@@ -239,6 +279,8 @@ mod tests {
             samples: Vec::new(),
             observed_max_bytes: 30_000,
             unattributed_max_bytes: 4_000,
+            host_used_max_bytes: unified.then_some(60_000),
+            total_memory_use_max_bytes: unified.then_some(45_000),
             processes: Vec::new(),
             other_processes: vec![VramOtherProcess {
                 process_id: 99,

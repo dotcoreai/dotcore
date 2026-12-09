@@ -39,8 +39,8 @@ use dotcore_proto::dotcore::{
     },
     model::v1::deployment_memory_mode::Mode,
     telemetry::v1::{
-        VllmStartupFacts, WorkloadResourceObservationKind, WorkloadResourceRecord,
-        workload_resource_observation::EngineFacts,
+        AttributedMemoryScope, VllmStartupFacts, WorkloadResourceObservationKind,
+        WorkloadResourceRecord, workload_resource_observation::EngineFacts,
     },
 };
 use serde::Serialize;
@@ -92,6 +92,9 @@ pub enum ObservedQuantity {
     /// Accelerator memory attributed to the workload.
     AttributedBytes,
 
+    /// All the memory the workload took from a unified host pool, by its largest reading.
+    TotalMemoryUse,
+
     /// One vLLM startup fact.
     VllmFact(VllmFact),
 
@@ -105,6 +108,9 @@ impl FromStr for ObservedQuantity {
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         if value == "attributed-bytes" {
             return Ok(Self::AttributedBytes);
+        }
+        if value == "total-memory-use" {
+            return Ok(Self::TotalMemoryUse);
         }
         if let Some(parameter) = value.strip_prefix("engine.") {
             return Ok(Self::EngineParameter(parameter.to_owned()));
@@ -121,6 +127,7 @@ impl ObservedQuantity {
     fn name(&self) -> String {
         match self {
             Self::AttributedBytes => "attributed-bytes".to_owned(),
+            Self::TotalMemoryUse => "total-memory-use".to_owned(),
             Self::VllmFact(fact) => fact.symbol().to_owned(),
             Self::EngineParameter(parameter) => format!("engine.{parameter}"),
         }
@@ -130,6 +137,7 @@ impl ObservedQuantity {
         let observation = record.observation.as_ref()?;
         match self {
             Self::AttributedBytes => Some(observation.attributed_memory_bytes),
+            Self::TotalMemoryUse => total_memory_use(record).map(|reading| reading.bytes),
             Self::VllmFact(fact) => match &observation.engine_facts {
                 Some(EngineFacts::Vllm(facts)) => fact.value(facts),
                 None => None,
@@ -148,6 +156,33 @@ impl ObservedQuantity {
                 }),
         }
     }
+}
+
+/// One record's total memory use and the reading it came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TotalMemoryUseReading {
+    name: &'static str,
+    bytes: u64,
+}
+
+/// Returns a record's total memory use: the largest of its unified readings, since each one can miss
+/// memory the others see, or none without a reading.
+fn total_memory_use(record: &WorkloadResourceRecord) -> Option<TotalMemoryUseReading> {
+    let observation = record.observation.as_ref()?;
+    let whole_tree = observation.attributed_scope == AttributedMemoryScope::ProcessTree as i32;
+    [
+        observation
+            .host_used_increase_bytes
+            .map(|bytes| ("host-used-increase", bytes)),
+        observation
+            .total_memory_use_bytes
+            .map(|bytes| ("total-memory-use", bytes)),
+        whole_tree.then_some(("attributed-bytes", observation.attributed_memory_bytes)),
+    ]
+    .into_iter()
+    .flatten()
+    .max_by_key(|(_, bytes)| *bytes)
+    .map(|(name, bytes)| TotalMemoryUseReading { name, bytes })
 }
 
 /// Which measurement series of a binding a fit reads.

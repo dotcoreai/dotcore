@@ -65,6 +65,11 @@ pub struct VramObservation {
     pub samples: Vec<VramSample>,
     pub observed_max_bytes: u64,
     pub unattributed_max_bytes: u64,
+    /// Peak host used memory over the window, read on unified devices only.
+    pub host_used_max_bytes: Option<u64>,
+    /// Peak total memory use over the window, read on unified devices when the workload's own host memory
+    /// is readable.
+    pub total_memory_use_max_bytes: Option<u64>,
     pub processes: Vec<VramProcess>,
     pub other_processes: Vec<VramOtherProcess>,
 }
@@ -102,13 +107,28 @@ pub enum VramGpuMemory {
 }
 
 /// One VRAM sample: the summed memory of every attributed process on the device, and the known
-/// memory of other processes sharing it. Elapsed time is relative to the start of the window.
+/// memory of other processes sharing it. On a unified device it also holds the host's used memory
+/// and the workload's total memory use, read with it. Elapsed time is relative to the start of the window.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VramSample {
     pub elapsed_millis: u128,
     pub used_bytes: u64,
     pub unattributed_bytes: u64,
+    pub host_used_bytes: Option<u64>,
+    pub total_memory_use_bytes: Option<u64>,
+}
+
+/// Where the workload's own host memory is read, which a unified device's total memory use adds to its
+/// accelerator memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkloadHostMemory {
+    /// The workload runs in a container whose memory accounting covers its processes; the memory
+    /// it holds leaves out the file cache the host can reclaim.
+    Container,
+
+    /// The workload's own host memory isn't read, so no total memory use is reported.
+    Unread,
 }
 
 /// One workload process attributed to the observed device at any point of the window.
@@ -149,11 +169,18 @@ pub enum VramAvailability<T> {
     Unavailable { reason: String },
 }
 
+/// Reads the host's used memory now: total less what a workload can obtain without evicting
+/// others. Measurements take it before a launch, the baseline a unified host's use grows from.
+pub fn host_used_bytes() -> Result<u64> {
+    SystemHost.used_bytes()
+}
+
 /// Samples one workload's process tree for at most one hour, automatically locating its sole
 /// NVIDIA device. The call rejects root identity changes, ambiguous attribution, and missing
 /// workload memory; other processes on the device are reported, not rejected.
 pub fn sample_process(
     process_id: u32,
+    host_memory: WorkloadHostMemory,
     duration: Duration,
     interval: Duration,
     cancellation: &VramCancellation,
@@ -161,6 +188,7 @@ pub fn sample_process(
     sample_process_observing(
         process_id,
         None,
+        host_memory,
         duration,
         interval,
         cancellation,
@@ -174,6 +202,7 @@ pub fn sample_process(
 pub fn sample_process_observing(
     process_id: u32,
     selected_device: Option<u32>,
+    host_memory: WorkloadHostMemory,
     duration: Duration,
     interval: Duration,
     cancellation: &VramCancellation,
@@ -183,8 +212,10 @@ pub fn sample_process_observing(
     sample_process_from(
         &source,
         &HostProcessTable,
+        &SystemHost,
         process_id,
         selected_device,
+        host_memory,
         SamplingWindow { duration, interval },
         cancellation,
         observer,
@@ -218,6 +249,16 @@ trait NvidiaSource {
     ) -> Result<VramAvailability<VramAccounting>>;
 }
 
+/// Host memory readings a unified device's samples carry.
+trait HostSource {
+    /// The host's used memory: total less what a workload can obtain without evicting others.
+    fn used_bytes(&self) -> Result<u64>;
+
+    /// The memory the container holding `process_id` holds for its processes, without the file
+    /// cache the host can reclaim.
+    fn container_memory_bytes(&self, process_id: u32) -> Result<u64>;
+}
+
 /// Workload processes and other processes found on one device.
 #[derive(Debug, Default)]
 struct DeviceAttribution {
@@ -232,11 +273,14 @@ enum Membership {
     Other,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sample_process_from(
     source: &impl NvidiaSource,
     processes: &dyn ProcessTable,
+    host: &dyn HostSource,
     process_id: u32,
     selected_device: Option<u32>,
+    host_memory: WorkloadHostMemory,
     window: SamplingWindow,
     cancellation: &VramCancellation,
     observer: &mut dyn FnMut(&VramSample) -> Result<()>,
@@ -272,10 +316,15 @@ fn sample_process_from(
         }
         ensure_root_unchanged(processes, root)?;
         let (_, attribution) = locate_workload(source, processes, root, Some(device_index))?;
+        let used_bytes = workload_used_bytes(&attribution, device_index, &mut attributed)?;
+        let (host_used_bytes, total_memory_use_bytes) =
+            host_readings(host, &gpu.memory, host_memory, process_id, used_bytes)?;
         let sample = VramSample {
             elapsed_millis: started.elapsed().as_millis(),
-            used_bytes: workload_used_bytes(&attribution, device_index, &mut attributed)?,
+            used_bytes,
             unattributed_bytes: unattributed_used_bytes(&attribution, &mut others)?,
+            host_used_bytes,
+            total_memory_use_bytes,
         };
         observer(&sample)?;
         samples.push(sample);
@@ -303,6 +352,14 @@ fn sample_process_from(
         .map(|sample| sample.unattributed_bytes)
         .max()
         .unwrap_or(0);
+    let host_used_max_bytes = samples
+        .iter()
+        .filter_map(|sample| sample.host_used_bytes)
+        .max();
+    let total_memory_use_max_bytes = samples
+        .iter()
+        .filter_map(|sample| sample.total_memory_use_bytes)
+        .max();
     let processes = attributed
         .into_iter()
         .map(|process| {
@@ -325,6 +382,8 @@ fn sample_process_from(
         samples,
         observed_max_bytes,
         unattributed_max_bytes,
+        host_used_max_bytes,
+        total_memory_use_max_bytes,
         processes,
         other_processes: others
             .into_iter()
@@ -334,6 +393,31 @@ fn sample_process_from(
             })
             .collect(),
     })
+}
+
+/// Reads the host's used memory and the workload's total memory use beside one unified sample; a
+/// dedicated device reads neither.
+fn host_readings(
+    host: &dyn HostSource,
+    memory: &VramGpuMemory,
+    host_memory: WorkloadHostMemory,
+    process_id: u32,
+    used_bytes: u64,
+) -> Result<(Option<u64>, Option<u64>)> {
+    if matches!(memory, VramGpuMemory::Dedicated { .. }) {
+        return Ok((None, None));
+    }
+    let host_used = host.used_bytes().context("read host used memory")?;
+    let total_memory_use = match host_memory {
+        WorkloadHostMemory::Container => Some(
+            used_bytes.saturating_add(
+                host.container_memory_bytes(process_id)
+                    .with_context(|| format!("read the container memory of PID {process_id}"))?,
+            ),
+        ),
+        WorkloadHostMemory::Unread => None,
+    };
+    Ok((Some(host_used), total_memory_use))
 }
 
 fn ensure_root_unchanged(processes: &dyn ProcessTable, root: ProcessLifetime) -> Result<()> {
@@ -601,6 +685,58 @@ fn read_host_memory() -> Result<HostMemory> {
     HostMemory::read().context("host memory total is unavailable")
 }
 
+/// Host readings from the running system: its memory, and each container's control group.
+struct SystemHost;
+
+impl HostSource for SystemHost {
+    fn used_bytes(&self) -> Result<u64> {
+        let memory = read_host_memory()?;
+        Ok(memory.total_bytes.saturating_sub(memory.available_bytes))
+    }
+
+    fn container_memory_bytes(&self, process_id: u32) -> Result<u64> {
+        let membership = fs::read_to_string(format!("/proc/{process_id}/cgroup"))
+            .context("read the process's control groups")?;
+        let group = cgroup_v2_path(&membership)
+            .context("the process is in no unified (v2) control group")?;
+        let read = |file: &str| {
+            fs::read_to_string(format!("/sys/fs/cgroup{group}/{file}"))
+                .with_context(|| format!("read {file} of control group {group}"))
+        };
+        held_memory(&read("memory.current")?, &read("memory.stat")?)
+            .with_context(|| format!("parse the memory of control group {group}"))
+    }
+}
+
+/// Returns the memory a control group holds: its charged memory less its file cache, which the
+/// host reclaims under pressure, keeping shared memory, which the kernel counts as file cache
+/// but can't reclaim. A model file read through the cache otherwise reads as tens of GB held.
+fn held_memory(current: &str, stat: &str) -> Result<u64> {
+    let current = current
+        .trim()
+        .parse::<u64>()
+        .context("parse the charged memory")?;
+    let stat_value = |key: &str| {
+        stat.lines()
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix(' '))
+            .with_context(|| format!("memory statistics have no {key}"))?
+            .trim()
+            .parse::<u64>()
+            .with_context(|| format!("parse the {key} memory statistic"))
+    };
+    Ok(current
+        .saturating_sub(stat_value("file")?)
+        .saturating_add(stat_value("shmem")?))
+}
+
+/// Returns the unified (v2) control group path from a process's control group membership.
+fn cgroup_v2_path(membership: &str) -> Option<&str> {
+    membership
+        .lines()
+        .find_map(|line| line.strip_prefix("0::"))
+        .filter(|path| path.starts_with('/'))
+}
+
 fn accounting_matches_process(start_token: u64, accounting_start_micros: u64) -> Result<bool> {
     // NVIDIA accounting exists only on Linux, whose start token counts clock ticks since boot.
     let boot_seconds = fs::read_to_string("/proc/stat")
@@ -699,6 +835,109 @@ mod tests {
         assert_eq!(observation.unattributed_max_bytes, 0);
         assert_eq!(observation.other_processes, Vec::new());
         assert_eq!(process_lifetimes(&observation), vec![(41, 700)]);
+        assert_eq!(observation.samples[0].host_used_bytes, None);
+        assert_eq!(observation.samples[0].total_memory_use_bytes, None);
+        assert_eq!(observation.host_used_max_bytes, None);
+        assert_eq!(observation.total_memory_use_max_bytes, None);
+    }
+
+    #[test]
+    fn unified_samples_add_the_container_memory_to_the_total_memory_use() {
+        let source = FakeNvidia::unified(vec![
+            vec![usage(41, Some(1_000))],
+            vec![usage(41, Some(1_000))],
+            vec![usage(41, Some(3_000))],
+            vec![usage(41, Some(2_000))],
+        ]);
+        let host = FakeHost::new(&[20_000, 25_000, 24_000], 500);
+        let window = SamplingWindow {
+            duration: Duration::from_millis(45),
+            interval: Duration::from_millis(20),
+        };
+
+        let observation = sample_process_from(
+            &source,
+            &workload_table(),
+            &host,
+            41,
+            None,
+            WorkloadHostMemory::Container,
+            window,
+            &VramCancellation::default(),
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+
+        let readings = observation
+            .samples
+            .iter()
+            .map(|sample| {
+                (
+                    sample.used_bytes,
+                    sample.host_used_bytes,
+                    sample.total_memory_use_bytes,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            readings[..2],
+            [
+                (1_000, Some(20_000), Some(1_500)),
+                (3_000, Some(25_000), Some(3_500)),
+            ]
+        );
+        assert_eq!(observation.observed_max_bytes, 3_000);
+        assert_eq!(observation.host_used_max_bytes, Some(25_000));
+        assert_eq!(observation.total_memory_use_max_bytes, Some(3_500));
+    }
+
+    #[test]
+    fn unified_samples_without_a_container_reading_report_no_total_memory_use() {
+        let source = FakeNvidia::unified(vec![vec![usage(41, Some(1_000))]]);
+        let host = FakeHost::new(&[20_000], 500);
+
+        let observation = observe_host(
+            &source,
+            &workload_table(),
+            &host,
+            WorkloadHostMemory::Unread,
+        )
+        .unwrap();
+
+        assert_eq!(observation.samples[0].host_used_bytes, Some(20_000));
+        assert_eq!(observation.samples[0].total_memory_use_bytes, None);
+        assert_eq!(observation.host_used_max_bytes, Some(20_000));
+        assert_eq!(observation.total_memory_use_max_bytes, None);
+    }
+
+    #[test]
+    fn held_memory_leaves_out_reclaimable_file_cache_but_keeps_shared_memory() {
+        // A llama.cpp container on a GB10 at Ready, its model file in the cache.
+        let stat = "anon 11942961152\nfile 22873169920\nkernel 92798976\nshmem 678744064\nfile_mapped 175554560\n";
+
+        assert_eq!(
+            held_memory("34911694848\n", stat).expect("held memory"),
+            34_911_694_848 - 22_873_169_920 + 678_744_064
+        );
+        assert_eq!(
+            held_memory("34911694848\n", "anon 1\n")
+                .expect_err("no file statistic")
+                .to_string(),
+            "memory statistics have no file"
+        );
+    }
+
+    #[test]
+    fn cgroup_v2_path_reads_the_unified_hierarchy_entry() {
+        assert_eq!(
+            cgroup_v2_path("0::/system.slice/docker-abc.scope\n"),
+            Some("/system.slice/docker-abc.scope")
+        );
+        assert_eq!(
+            cgroup_v2_path("12:memory:/docker/abc\n0::/docker/abc\n"),
+            Some("/docker/abc")
+        );
+        assert_eq!(cgroup_v2_path("12:memory:/docker/abc\n"), None);
     }
 
     #[test]
@@ -882,8 +1121,10 @@ mod tests {
         let observation = sample_process_from(
             &source,
             &processes,
+            &FakeHost::new(&[], 0),
             41,
             None,
+            WorkloadHostMemory::Container,
             short_window(),
             &VramCancellation::default(),
             &mut restart_child,
@@ -908,8 +1149,10 @@ mod tests {
         let error = sample_process_from(
             &source,
             &processes,
+            &FakeHost::new(&[], 0),
             41,
             None,
+            WorkloadHostMemory::Container,
             short_window(),
             &VramCancellation::default(),
             &mut replace_root,
@@ -965,8 +1208,10 @@ mod tests {
         let error = sample_process_from(
             &source,
             &workload_table(),
+            &FakeHost::new(&[], 0),
             41,
             None,
+            WorkloadHostMemory::Container,
             SamplingWindow {
                 duration: Duration::from_millis(1),
                 interval: Duration::from_millis(20),
@@ -993,8 +1238,10 @@ mod tests {
         let error = sample_process_from(
             &source,
             &workload_table(),
+            &FakeHost::new(&[], 0),
             41,
             None,
+            WorkloadHostMemory::Container,
             SamplingWindow {
                 duration: Duration::from_millis(100),
                 interval: Duration::from_millis(20),
@@ -1046,8 +1293,10 @@ mod tests {
             let error = sample_process_from(
                 &source,
                 &workload_table(),
+                &FakeHost::new(&[], 0),
                 41,
                 None,
+                WorkloadHostMemory::Container,
                 window,
                 &VramCancellation::default(),
                 &mut |_| Ok(()),
@@ -1062,11 +1311,27 @@ mod tests {
         source: &impl NvidiaSource,
         processes: &dyn ProcessTable,
     ) -> Result<VramObservation> {
+        observe_host(
+            source,
+            processes,
+            &FakeHost::new(&[], 0),
+            WorkloadHostMemory::Container,
+        )
+    }
+
+    fn observe_host(
+        source: &impl NvidiaSource,
+        processes: &dyn ProcessTable,
+        host: &dyn HostSource,
+        host_memory: WorkloadHostMemory,
+    ) -> Result<VramObservation> {
         sample_process_from(
             source,
             processes,
+            host,
             41,
             None,
+            host_memory,
             short_window(),
             &VramCancellation::default(),
             &mut |_| Ok(()),
@@ -1127,9 +1392,41 @@ mod tests {
         }
     }
 
+    /// Host readings served in order, the last one repeating; the container memory is fixed.
+    struct FakeHost {
+        used: Mutex<VecDeque<u64>>,
+        container_bytes: u64,
+    }
+
+    impl FakeHost {
+        fn new(used: &[u64], container_bytes: u64) -> Self {
+            Self {
+                used: Mutex::new(used.iter().copied().collect()),
+                container_bytes,
+            }
+        }
+    }
+
+    impl HostSource for FakeHost {
+        fn used_bytes(&self) -> Result<u64> {
+            let mut used = self.used.lock().unwrap();
+            match used.len() {
+                0 => bail!("host memory is not read for dedicated devices"),
+                1 => Ok(*used.front().unwrap()),
+                _ => Ok(used.pop_front().unwrap()),
+            }
+        }
+
+        fn container_memory_bytes(&self, process_id: u32) -> Result<u64> {
+            assert_eq!(process_id, 41);
+            Ok(self.container_bytes)
+        }
+    }
+
     struct FakeNvidia {
         devices: Vec<Mutex<VecDeque<Vec<ProcessUsage>>>>,
         failing_accounting: BTreeSet<u32>,
+        memory: VramGpuMemory,
     }
 
     impl FakeNvidia {
@@ -1144,6 +1441,19 @@ mod tests {
                     .map(|samples| Mutex::new(VecDeque::from(samples)))
                     .collect(),
                 failing_accounting: BTreeSet::new(),
+                memory: VramGpuMemory::Dedicated {
+                    total_bytes: 1_000_000,
+                },
+            }
+        }
+
+        fn unified(samples: Vec<Vec<ProcessUsage>>) -> Self {
+            Self {
+                memory: VramGpuMemory::Unified {
+                    host_total_bytes: 128_000,
+                    host_available_bytes: 100_000,
+                },
+                ..Self::new(vec![samples])
             }
         }
     }
@@ -1160,9 +1470,7 @@ mod tests {
                 name: format!("Fixture GPU {index}"),
                 driver_version: "fixture-driver".into(),
                 cuda_driver_version: 13_000,
-                memory: VramGpuMemory::Dedicated {
-                    total_bytes: 1_000_000,
-                },
+                memory: self.memory,
             })
         }
 
