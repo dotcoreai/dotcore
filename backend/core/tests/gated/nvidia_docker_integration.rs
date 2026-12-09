@@ -2098,7 +2098,7 @@ struct PackEngineCase {
     /// Sends one request with the per-request cap of small images.
     many_images: bool,
     /// The drafter whose accepted drafts the engine must report. Strata profiles run DFlash 2 by
-    /// default; Basalt cases turn their drafter's option on.
+    /// default; Basalt cases turn their drafter's option on, and only one drafter may be on.
     drafter: Option<Drafter>,
 }
 
@@ -2122,6 +2122,12 @@ impl PackEngineCase {
                 OptionValue::UnsignedInteger(tokens),
             )),
             (PackEngine::Basalt, Some(Drafter::Dflash2)) => {
+                // The profile turns MTP on by default.
+                overrides.push(option_value(
+                    "mtp",
+                    "token-count",
+                    OptionValue::UnsignedInteger(0),
+                ));
                 overrides.push(option_value(
                     "dflash",
                     "enabled",

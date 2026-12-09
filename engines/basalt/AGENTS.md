@@ -3,7 +3,8 @@
 ## How it is built
 
 * [`docker-image.nix`](docker-image.nix) builds upstream's own Dockerfile at a pinned commit; no
-  Dockerfile is vendored here. The pin is an unreleased `main` commit and carries a `CHECK` comment.
+  Dockerfile is vendored here. The pin is a release tag's commit; an unreleased `main` commit
+  carries a `CHECK` comment saying which release to wait for.
 * Upstream's CMake compiles for one chip per build: sm_121 on arm64 (GB10), sm_120 elsewhere. Each
   platform therefore needs its own build, on its own architecture. Every model is built in
   (upstream's `BASALT_MODELS=all` default).
@@ -38,7 +39,8 @@
 3. `just image-store` on an x86_64 Linux host and on a GB10 host: each updates its platform's entry
    in `docker-image.stored.json`; commit both. See
    [Dockerfile images](../../docs/development/images.md#dockerfile-images) for remote runs.
-4. Set the release id (`basalt-<short-sha>`) and version in the catalog declaration, and make it
+4. Set the release id (`basalt-<version>` with dashes, such as `basalt-0-7-2`, or
+   `basalt-<short-sha>` for an unreleased commit) and version in the catalog declaration, and make it
    the candidate of the `basalt` engine line (`catalog/engine-lines/`); the `bump-engines` skill
    promotes it.
 

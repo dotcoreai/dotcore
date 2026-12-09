@@ -1,12 +1,11 @@
 # Basalt built from its pinned source by `engines/basalt/docker-image.nix`, with `tini` added,
 # loaded from its stored image or built locally on the hosting node.
-# CHECK(https://github.com/jesdga95/basalt/issues/1322): 0.7.0 released -> pin the v0.7.0 tag
-engineReleaseId: "basalt-84cc024"
+engineReleaseId: "basalt-0-7-2"
 engineKind: "ENGINE_KIND_BASALT"
-version: "84cc024"
-releasedOn: "2026-12-05"
+version: "0.7.2"
+releasedOn: "2026-12-09"
 parameterSchema:
-  # How Basalt uses the total context in full GPU, at 84cc024. By context Dotcore turns its growing
+  # How Basalt uses the total context in full GPU, at 0.7.2. By context Dotcore turns its growing
   # pool off, so every request holds its whole context per request from the start.
   contextBehavior:
     shared:
@@ -20,7 +19,7 @@ parameterSchema:
       # The conversation cache keeps only idle conversations, so a full pool still moves the
       # newest running request to host memory as above while it is on.
       hostCache: { parameterId: "conversation-cache-mib" }
-  # Verified at 84cc024: without an expert slot count Basalt fills its expert cache from free
+  # Verified at 0.7.2: without an expert slot count Basalt fills its expert cache from free
   # accelerator memory, and without a host budget it sizes the experts' host copy from free host
   # memory.
   engineSizedParameterIds: ["expert-vram-mib", "expert-host-memory-mib"]
