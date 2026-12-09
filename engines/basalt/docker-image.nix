@@ -5,13 +5,12 @@
     # Upstream publishes only source; its own Dockerfile builds the image. The only addition is
     # `tini` in the final stage, appended to that Dockerfile while fetching, so the context's store
     # path (and the recipe hash) is the same on every system. See AGENTS.md.
-    # CHECK(https://github.com/jesdga95/basalt/issues/1322): 0.7.0 released -> pin the v0.7.0 tag
-    # The pin is an unreleased `main` commit: it holds Qwen4, which no release has yet.
+    # The pin is the v0.7.2 tag's commit.
     context = fetchFromGitHub {
       owner = "jesdga95";
       repo = "basalt";
-      rev = "84cc024c754e6a8eef883b20b163de46c1b674e5";
-      hash = "sha256-FDJssVllrRg4dL7aUXn5FAL9EAD0UElX/UwfJgXDbpM=";
+      rev = "c696074aa19b348df8efcdf2ce5da31f3a61293e";
+      hash = "sha256-V/eF0T9pkKL7BjrtECDC272Cfk1IOq8rpXTIbvak8T0=";
       postFetch = ''
         cat >> $out/Dockerfile <<'DOCKERFILE'
 
