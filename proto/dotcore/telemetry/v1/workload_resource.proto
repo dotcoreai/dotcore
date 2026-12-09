@@ -154,6 +154,16 @@ message WorkloadResourceObservation {
   // Context the engine started with, reported or filled; absent when none was read.
   dotcore.model.v1.StartedContext started_context = 5;
 
+  // What the attributed memory covers: accelerator allocations only, or the whole process tree.
+  AttributedMemoryScope attributed_scope = 6;
+
+  // On unified memory, the workload's peak total memory use; absent when not read.
+  optional uint64 total_memory_use_bytes = 7;
+
+  // On unified memory, the host's peak used memory over its reading before launch; development
+  // measurements only, absent when not read.
+  optional uint64 host_used_increase_bytes = 8;
+
   // Engine-specific facts extracted from the workload's startup output.
   oneof engine_facts {
     // Facts reported by a vLLM engine.
@@ -174,6 +184,18 @@ enum WorkloadResourceObservationKind {
 
   // Development tooling measured the workload on request.
   WORKLOAD_RESOURCE_OBSERVATION_KIND_MEASUREMENT = 3;
+}
+
+// What a workload's attributed memory covers.
+enum AttributedMemoryScope {
+  // Missing scope, read as accelerator allocations only.
+  ATTRIBUTED_MEMORY_SCOPE_UNSPECIFIED = 0;
+
+  // Accelerator allocations of the workload's processes, as NVIDIA reports them.
+  ATTRIBUTED_MEMORY_SCOPE_ACCELERATOR = 1;
+
+  // The workload's whole process tree, accelerator allocations included, as macOS reports it.
+  ATTRIBUTED_MEMORY_SCOPE_PROCESS_TREE = 2;
 }
 
 // Memory facts a vLLM engine reports while starting; each is absent when its log line was not found.
