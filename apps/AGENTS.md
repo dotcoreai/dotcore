@@ -22,7 +22,14 @@ Use the `add-app` skill to add an app or engine image.
 
 ## Folder docs
 
-Every image folder has a `README.md` for the people who use the app or engine, and an `AGENTS.md`
+What a user reads about an app or engine lives in its section of [`docs/apps.md`](../docs/apps.md)
+or [`docs/engines.md`](../docs/engines.md), so users never leave `docs/`. Keep that section in step
+in the same change that adds, removes or changes the image in a way users notice, and add its table
+row when adding one. Write it as bullets, the steps to use it first (how to open it, how it reaches
+the site's models, its login), then what a user can trip on (where data lives, hardware, known
+limits). No image sources, catalog paths, build or update detail.
+
+Every image folder has a short `README.md` for someone browsing the repository, and an `AGENTS.md`
 for whoever maintains the image:
 
 ```markdown
@@ -30,14 +37,7 @@ for whoever maintains the image:
 
 <One sentence: what it is for, linking the upstream project.>
 
-## Using it
-* Apps only: how to open it and how it reaches the site's models, in a few bullets.
-
-## <Feature>
-* Optional: a feature only some users need, such as n8n's webhooks.
-
-## Good to know
-* What a user can trip on: login, where data lives, hardware, known limits.
+Using it: [<Name> in the apps guide](../../docs/apps.md#<anchor>).   (or: engines guide)
 
 Maintaining it: [`AGENTS.md`](AGENTS.md).
 ```
@@ -56,7 +56,5 @@ Maintaining it: [`AGENTS.md`](AGENTS.md).
 1. Automated checks first (`just image-test`, `just backend::test-nvidia`, ...), then manual ones.
 ```
 
-* READMEs are for users: no image sources, catalog paths, build or update detail. Those go in
-  `AGENTS.md`.
-* Bullets and numbered steps only; no other sections. Recipes stay in the `Justfile`, listed by
-  `just --list`. Detail the code owns stays in the code.
+* `AGENTS.md` uses bullets and numbered steps only; no other sections. Recipes stay in the
+  `Justfile`, listed by `just --list`. Detail the code owns stays in the code.

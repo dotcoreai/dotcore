@@ -44,5 +44,8 @@ run.
 - After an engine bump, check the adapter's flags, the release's `contextBehavior` and the catalog
   descriptions against the new upstream behavior; upstream can change a default without touching a
   flag.
-- When a shared parameter's meaning changes, update [`README.md`](README.md), the glossary in the
-  root [`AGENTS.md`](../AGENTS.md) and the catalog descriptions in the same change.
+- When a shared parameter's meaning changes, update the glossary in the root
+  [`AGENTS.md`](../AGENTS.md) and the catalog descriptions in the same change.
+- Keep [`docs/engines.md`](../docs/engines.md) in step when a change alters what a user picks or
+  trips on: an engine added or removed, a memory mode, or an engine limit users notice. Its rules
+  are in [`apps/AGENTS.md`](../apps/AGENTS.md), "Folder docs".

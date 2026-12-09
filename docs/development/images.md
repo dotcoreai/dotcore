@@ -1,6 +1,6 @@
 # Images
 
-Every Docker image the catalog uses is built by Nix. Each one has a folder under `apps/` or `engines/` with a `docker-image.nix` and a `Justfile`. The folder's README says what to know when using it, and its `AGENTS.md` how to update and test the image. The `add-app` skill in `.agents/skills/` says how to add one.
+Every Docker image the catalog uses is built by Nix. Each one has a folder under `apps/` or `engines/` with a `docker-image.nix` and a `Justfile`. [Engines](../engines.md) and [Apps](../apps.md) say what to know when using it, and the folder's `AGENTS.md` how to update and test the image. The `add-app` skill in `.agents/skills/` says how to add one.
 
 Each image is a `just` module, such as `apps::open-webui`; `just --list apps` and `just --list engines` show their names, and `just --list <module>` an image's recipes. An engine with releases, such as `engines::vllm`, has one module whose recipes take the release key: `just engines::vllm::image-load v0-34-0`. The common ones, written for an `<image>` module:
 

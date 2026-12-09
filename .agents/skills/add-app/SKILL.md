@@ -35,7 +35,7 @@ Each image has a folder under `apps/` (or `engines/` for an engine image) with a
    * Group related parameters, and put a parameter that only matters when another is on (a login's email and password) behind it. Give every parameter and plain group a `summary` as `catalog/AGENTS.md` describes.
    * Declare `useCases` when the app is the master catalog's app for a use case (one app per use case), and `preferredAccelerators` (vendor names) when it runs best on one vendor's GPUs. Both are advisory metadata.
 
-5. Write the folder's `README.md` and `AGENTS.md` from the templates in `apps/AGENTS.md`.
+5. Write the folder's `README.md` and `AGENTS.md`, and the app's or engine's section and table row in `docs/apps.md` or `docs/engines.md`, following "Folder docs" in `apps/AGENTS.md`.
 
 6. Validate.
    * `just image-load` in the folder, then `just image-test` when the image has one.
