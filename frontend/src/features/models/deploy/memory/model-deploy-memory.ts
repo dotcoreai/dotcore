@@ -126,7 +126,7 @@ export type PredictedMemory =
  * A pool this deployment pushes past its fit line: either beyond the pool's total, or into the
  * headroom kept free just under it.
  */
-export interface MemoryOverCapacity {
+interface MemoryOverCapacity {
   /** Whether drawn use is beyond the pool's total, not only past the fit line. */
   beyondTotal: boolean;
   /** Drawn use beyond the pool's total, or beyond the fit line while use is still under the total. */

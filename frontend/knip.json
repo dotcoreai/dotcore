@@ -1,0 +1,12 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "ignore": ["src/gen/**"],
+  "ignoreBinaries": ["just"],
+  "project": [
+    "src/**/*.{ts,tsx,css}!",
+    "tools/**/*.{ts,mjs}",
+    "!src/test/**!",
+    "!src/**/*-test-support.{ts,tsx}!",
+    "!src/**/*-test-steps.ts!"
+  ]
+}

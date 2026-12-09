@@ -100,7 +100,7 @@ export interface LocalResourceEstimate extends ContextAnswers {
  * What capacity answers about one configuration's context: each context field's bound, the
  * derived total, whether the values are overcommitted, and why a launch would reject them.
  */
-export interface ContextAnswers {
+interface ContextAnswers {
   /** The context per request's upper bound with the other values, and what sets it. */
   contextPerRequestBound?: ContextFieldBound;
   /** The total context the engine derives from the context per request and parallel requests. */

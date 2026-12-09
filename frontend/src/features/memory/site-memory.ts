@@ -66,7 +66,7 @@ export interface MemoryMachine {
   name: string;
 }
 
-export interface MemoryDevice {
+interface MemoryDevice {
   label: string;
   totalBytes: bigint;
   usedBytes: bigint;

@@ -97,4 +97,3 @@ function InspectorRow({
 }
 
 export { InspectorRow, InspectorRowList };
-export type { InspectorRowListProps, InspectorRowProps };

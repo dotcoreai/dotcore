@@ -4,7 +4,7 @@ import { InferenceRequestKind } from "@/gen/dotcore/catalog/v1/model_capabilitie
 import type { InferenceRouteView } from "@/gen/dotcore/inference/v1/routes_pb";
 
 /** The inspector action's label: "Ask" for decisions only, "Chat" whenever chat is served. */
-export type ChatActionLabel = "Chat" | "Ask";
+type ChatActionLabel = "Chat" | "Ask";
 
 /**
  * Where a Chat or Ask action takes the operator: a route the console chat can use, in the mode

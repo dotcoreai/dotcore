@@ -73,7 +73,7 @@ export interface MetricCardSpec {
 }
 
 /** What a card shows over the range: its value, an optional figure below, and per-step values. */
-export interface MetricCardFigures {
+interface MetricCardFigures {
   line?: MetricCardLine;
   /** Per-step values for a sparkline, gaps kept as `null`. */
   sparkline: (number | null)[];
@@ -101,7 +101,7 @@ export interface MetricCardSplit {
 }
 
 /** One group of a split with the card's value over the range; `null` when it holds no data. */
-export interface MetricCardGroupValue {
+interface MetricCardGroupValue {
   labels: Readonly<Record<string, string>>;
   value: number | null;
 }

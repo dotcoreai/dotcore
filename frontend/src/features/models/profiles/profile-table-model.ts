@@ -95,7 +95,7 @@ export interface ProfileTableModel extends DataTableResult<ProfileTableRow, Prof
   noneRun: boolean;
 }
 
-export interface ProfileTableRow extends DataTableRow<ProfileRow, ProfileRow> {
+interface ProfileTableRow extends DataTableRow<ProfileRow, ProfileRow> {
   availability?: ProfileAvailability;
 }
 

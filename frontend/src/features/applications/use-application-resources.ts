@@ -43,7 +43,7 @@ export function useApplicationResources(
  * Each deployment's current use from the CPU and memory grids grouped by deployment. A deployment
  * with no recent reading in either is absent.
  */
-export function applicationResources(
+function applicationResources(
   cpu: MetricGrid | undefined,
   memory: MetricGrid | undefined,
 ): Map<string, ApplicationResources> {

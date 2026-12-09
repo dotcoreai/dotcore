@@ -48,4 +48,4 @@ const noticeIcons = {
   warning: TriangleAlertIcon,
 } as const;
 
-export { Notice, noticeVariants };
+export { Notice };

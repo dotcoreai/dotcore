@@ -118,7 +118,7 @@ export function renderAppsSection({
  * client's list reads, and routes from the route client's when given, read again every manager
  * tick like the management API does. The machines are sent as given.
  */
-export function appsResourceWatch(
+function appsResourceWatch(
   client: ApplicationClient,
   routeClient?: RouteClient,
   machines: MessageInitShape<typeof MachineSchema>[] = [],
@@ -143,7 +143,7 @@ export function app(applicationId: string, displayName = applicationId) {
   return create(ApplicationSchema, { applicationId, displayName, version: "1.0" });
 }
 
-export function resolvedSnapshot(application: Application) {
+function resolvedSnapshot(application: Application) {
   return {
     applicationId: application.applicationId,
     displayName: application.displayName,

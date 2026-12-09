@@ -28,7 +28,7 @@ export interface TargetIdentity {
 export type RunsOnScope = { kind: "site" } | { kind: "node"; siteNodeId: string };
 
 /** Whether a profile runs, can't run, or can't be judged from the target's current facts. */
-export type CompatibilityStatus = "cannot-run" | "runs" | "unknown";
+type CompatibilityStatus = "cannot-run" | "runs" | "unknown";
 
 /**
  * Whether a profile's estimate fits a target's memory, exceeds it, can't be judged, or can't be

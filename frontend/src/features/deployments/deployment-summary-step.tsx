@@ -29,7 +29,7 @@ interface DeploymentSummaryStepProps {
 }
 
 /** What a linked deployment name follows, and how it switches between following and custom. */
-export interface DeploymentNameLink {
+interface DeploymentNameLink {
   following: boolean;
   /** What the name follows, such as "the model ID". */
   source: string;

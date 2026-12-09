@@ -33,7 +33,7 @@ export function ruleKindLabel(rule: SchedulingRule): string {
 }
 
 /** Wording for a rule that wakes its paused deployments when a request arrives. */
-export const wakesOnRequestLabel = "Wakes on request";
+const wakesOnRequestLabel = "Wakes on request";
 
 /** The status of a deployment that is paused and wakes when a request arrives. */
 export const sleepingLabel = "Sleeping";
@@ -93,7 +93,7 @@ export function memberScheduleLabel(
 }
 
 /** The rules that target a model deployment, in listed order. */
-export function rulesTargeting(
+function rulesTargeting(
   views: readonly SchedulingRuleView[],
   modelDeploymentId: string,
 ): SchedulingRuleView[] {

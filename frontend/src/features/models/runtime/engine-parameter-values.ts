@@ -61,7 +61,7 @@ export interface RuntimeParameterGroups {
 }
 
 /** The context parameters a profile exposes; every engine declares all three. */
-export interface ContextParameterGroup {
+interface ContextParameterGroup {
   contextPerRequest?: ParameterDefinition;
   parallelRequests?: ParameterDefinition;
   totalContext?: ParameterDefinition;

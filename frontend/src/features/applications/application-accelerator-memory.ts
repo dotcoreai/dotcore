@@ -6,7 +6,7 @@ import { ApplicationLifecycleState } from "@/gen/dotcore/application/v1/state_pb
 import { formatBytes, formatRelativeTime } from "@/lib/format";
 
 /** One accelerator device's attributed usage as reported for one unit. */
-export interface UnitAcceleratorDeviceMemory {
+interface UnitAcceleratorDeviceMemory {
   bytes: bigint;
   deviceId: string;
 }

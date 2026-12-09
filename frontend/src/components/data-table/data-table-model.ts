@@ -47,7 +47,7 @@ export interface DataTableColumn<Unit, C extends string> extends DataTableViewCo
  * then by name, and orders each row's children by their own value. A text sort does the same on
  * strings, comparing ignoring case and accents.
  */
-export type DataTableColumnSort<Unit> =
+type DataTableColumnSort<Unit> =
   | { key?: string; kind: "name" }
   | { key?: string; kind: "value"; value: (unit: Unit) => number | undefined }
   | { key?: string; kind: "text"; value: (unit: Unit) => string | undefined };

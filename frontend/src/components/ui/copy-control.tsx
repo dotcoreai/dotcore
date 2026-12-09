@@ -135,4 +135,3 @@ function useCopyFeedback(value: string) {
 }
 
 export { CodeCopyControl, IconCopyControl, InlineCopyControl };
-export type { CodeCopyControlProps, CopyControlProps, InlineCopyControlProps };

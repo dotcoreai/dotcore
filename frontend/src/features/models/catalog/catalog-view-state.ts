@@ -2,7 +2,6 @@ import type { DataTableDefinition, DataTableField } from "@/components/data-tabl
 import {
   createDataTableViewCodec,
   type DataTablePredicate,
-  type DataTableSort,
   type DataTableView,
 } from "@/components/data-table/data-table-view";
 import type { ModelRow, ProfileRow } from "@/features/models/profiles/model-row";
@@ -33,8 +32,6 @@ export type CatalogColumnId =
  * A filter field of the Catalog table: the shared profile fields, Sizing, and Runs on when known.
  */
 export type CatalogPredicateField = ProfilePredicateField | SizingField | RunsOnField;
-
-export type CatalogSort = DataTableSort<CatalogColumnId>;
 
 /** A shown filter chip. A predicate without values is shown and matches everything. */
 export type CatalogPredicate = DataTablePredicate<CatalogPredicateField>;

@@ -78,7 +78,7 @@ export function usedAgainstCapacity(
 }
 
 /** Per step, the sum of the members reporting in it; absent when none does. */
-export function sumPerStep(
+function sumPerStep(
   members: readonly { provisional: readonly boolean[]; values: readonly (number | null)[] }[],
   stepCount: number,
 ): StepValues {

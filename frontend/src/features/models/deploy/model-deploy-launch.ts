@@ -43,7 +43,6 @@ import {
   ExactPlacementSchema,
 } from "@/gen/dotcore/deployment/v1/placement_pb";
 import type { ConfiguredExecutionTarget } from "@/gen/dotcore/site/v1/service_pb";
-import type { FieldErrors } from "@/lib/form-validation";
 
 import type { LocalResourceEstimateValues } from "./use-resource-estimate";
 
@@ -298,16 +297,6 @@ export function followingContext(context: LaunchContext): LaunchContext {
   const scenario = { ...context.scenario };
   delete scenario.totalContextTokens;
   return { edits, scenario };
-}
-
-/**
- * The errors without those of the context parameters, which a context chosen or reset elsewhere
- * replaces.
- */
-export function withoutChosenContextErrors(errors: FieldErrors): FieldErrors {
-  const nextErrors = new Map(errors);
-  for (const parameterId of CONTEXT_PARAMETER_IDS) nextErrors.delete(parameterId);
-  return nextErrors;
 }
 
 /** The scenario input an engine parameter edits, if it is one of the context parameters. */

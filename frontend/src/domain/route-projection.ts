@@ -103,7 +103,7 @@ export function unavailabilityReasonLabel(reason: InferenceRouteUnavailabilityRe
   return "Unspecified";
 }
 
-export function memberExclusionReasonLabel(reason: InferenceRouteMemberExclusionReason): string {
+function memberExclusionReasonLabel(reason: InferenceRouteMemberExclusionReason): string {
   if (reason === InferenceRouteMemberExclusionReason.MODEL_DEPLOYMENT_NOT_READY) {
     return "Model deployment not ready";
   }

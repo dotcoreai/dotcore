@@ -29,7 +29,7 @@ export type DecisionAnswer =
   | { type: "score"; score: number; probabilities?: readonly number[]; confidence?: number }
   | { type: "noul"; yesProbability: number; confidence?: number };
 
-export interface DecisionUsage {
+interface DecisionUsage {
   inputTokens: number;
 }
 

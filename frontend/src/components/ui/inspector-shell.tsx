@@ -642,4 +642,4 @@ function useNarrowInspector(): boolean {
 
 // eslint-disable-next-line react-refresh/only-export-components
 export { InspectorDismissalSuspension, InspectorShell, useInspectorFloatingLayerRegistration };
-export type { InspectorDismissReason, InspectorOpenChangeDetails, InspectorShellProps };
+export type { InspectorDismissReason };

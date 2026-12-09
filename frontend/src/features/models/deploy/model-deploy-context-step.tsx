@@ -245,7 +245,7 @@ export function ModelDeployContextStep({
 }
 
 /** The launch's memory mode as the Context step offers it. */
-export interface MemoryModeChoice {
+interface MemoryModeChoice {
   /** The launch's mode; undefined until an estimate names one. */
   mode?: MemoryModeKind;
   /** The modes the latest estimate offers for the profile on the target. */

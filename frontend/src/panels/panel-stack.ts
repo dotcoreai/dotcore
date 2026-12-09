@@ -38,7 +38,7 @@ export interface PanelRegistry {
   parent?: (entry: PanelEntry) => PanelEntry | undefined;
 }
 
-export interface PanelHistoryMetadata {
+interface PanelHistoryMetadata {
   sessionId: string;
   step: number;
 }

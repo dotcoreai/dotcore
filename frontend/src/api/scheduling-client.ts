@@ -4,7 +4,7 @@ import { createConsoleTransport } from "@/api/console-transport";
 import { resolveManagementOrigin } from "@/api/management-origin";
 import { SchedulingRuleService } from "@/gen/dotcore/scheduling/v1/rules_pb";
 
-export type SchedulingRuleServiceClient = Pick<
+type SchedulingRuleServiceClient = Pick<
   Client<typeof SchedulingRuleService>,
   | "listSchedulingRules"
   | "getSchedulingRule"

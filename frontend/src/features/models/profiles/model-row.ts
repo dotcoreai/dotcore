@@ -121,7 +121,7 @@ export interface ProfileRow {
 }
 
 /** A profile's sizing status over the hardware classes in view, as the server answered it. */
-export interface ProfileSizing {
+interface ProfileSizing {
   classes: ClassSizingStatus[];
   /** The least established status among the classes. */
   status: SizingStatusView;
@@ -168,12 +168,12 @@ export interface ProfileMemory extends ValueRange {
 }
 
 /** One supported hardware class's estimate of a profile, with the class's display name. */
-export interface ProfileHardwareClassEstimate extends HardwareClassEstimate {
+interface ProfileHardwareClassEstimate extends HardwareClassEstimate {
   /** Display name of the hardware class, or its id when the class is unknown. */
   displayName: string;
 }
 
-export interface ProfilePlatform {
+interface ProfilePlatform {
   architecture: string;
   operatingSystem: string;
 }
@@ -273,7 +273,7 @@ export function projectProfileRows(model: Model, input: ProfileRowInput): Profil
 }
 
 /** The speculative decoding options a model declares. */
-export function modelSpeculativeOptions(model: Model): ModelOption[] {
+function modelSpeculativeOptions(model: Model): ModelOption[] {
   return model.options.filter((option) => option.kind.case === "speculativeDecoding");
 }
 

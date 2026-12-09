@@ -4,7 +4,7 @@ import { createConsoleTransport } from "@/api/console-transport";
 import { resolveManagementOrigin } from "@/api/management-origin";
 import { MetricsService } from "@/gen/dotcore/metrics/v1/service_pb";
 
-export type MetricsServiceClient = Pick<
+type MetricsServiceClient = Pick<
   Client<typeof MetricsService>,
   "listMetricDescriptors" | "watchMetrics"
 >;

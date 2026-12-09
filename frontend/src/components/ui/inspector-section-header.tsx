@@ -30,4 +30,3 @@ function InspectorSectionHeader({ action, headingId, meta, title }: InspectorSec
 }
 
 export { InspectorSectionHeader };
-export type { InspectorSectionHeaderProps };

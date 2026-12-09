@@ -5,7 +5,7 @@ import { timing } from "@/lib/timing";
 
 import { createLogViewerState, logViewerReducer, MAX_DISPLAYED_LOG_ROWS } from "./state";
 
-export const MAX_PENDING_LOG_ENTRIES = MAX_DISPLAYED_LOG_ROWS;
+const MAX_PENDING_LOG_ENTRIES = MAX_DISPLAYED_LOG_ROWS;
 
 export interface UseLogViewerOptions<Position> {
   enabled: boolean;

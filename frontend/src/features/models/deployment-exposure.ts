@@ -78,10 +78,7 @@ export function deriveRouteName(deploymentName: string): string {
   return stableId.slice(0, 63).replace(/[-.]+$/g, "");
 }
 
-export function routeNameCollides(
-  routeName: string,
-  existingRouteNames: Iterable<string>,
-): boolean {
+function routeNameCollides(routeName: string, existingRouteNames: Iterable<string>): boolean {
   return new Set(existingRouteNames).has(routeName);
 }
 
@@ -111,7 +108,7 @@ export function validateRouteName(
   return undefined;
 }
 
-export function routeNameTakenMessage(routeName: string): string {
+function routeNameTakenMessage(routeName: string): string {
   return `An inference route named "${routeName}" already exists.`;
 }
 

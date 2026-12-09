@@ -70,9 +70,9 @@ type GeneratedModelDeploymentServiceClient = Pick<
     typeof ModelDeploymentService
   >["listModelProfileCompatibility"];
 };
-export type ModelDeploymentLogClient = DeploymentLogOperations;
+type ModelDeploymentLogClient = DeploymentLogOperations;
 
-export type ModelDeploymentServiceClient = GeneratedModelDeploymentServiceClient & {
+type ModelDeploymentServiceClient = GeneratedModelDeploymentServiceClient & {
   updateModelDeploymentMetadata: (
     deploymentId: string,
     update: DeploymentMetadataUpdate,
@@ -183,14 +183,14 @@ export function createModelClient(baseUrl = modelServerUrl): ModelClient {
   };
 }
 
-export class ModelResponseProtocolError extends Error {
+class ModelResponseProtocolError extends Error {
   constructor(action: "Create" | "Update metadata" | "Pause" | "Resume", message: string) {
     super(`${action} response protocol error: ${message}`);
     this.name = "ModelResponseProtocolError";
   }
 }
 
-export function validateCreateModelResponse(
+function validateCreateModelResponse(
   requestedName: string | undefined,
   response: Awaited<ReturnType<Client<typeof ModelDeploymentService>["createModelDeployment"]>>,
 ): typeof response {
@@ -213,7 +213,7 @@ export function validateCreateModelResponse(
   return response;
 }
 
-export function validateUpdateModelDeploymentMetadataResponse(
+function validateUpdateModelDeploymentMetadataResponse(
   modelDeploymentId: string,
   requestedMetadata: DeploymentMetadata,
   response: Awaited<
@@ -239,7 +239,7 @@ export function validateUpdateModelDeploymentMetadataResponse(
   return { displayName: deployment.modelDeploymentName };
 }
 
-export function validatePauseModelResponse(
+function validatePauseModelResponse(
   modelDeploymentId: string,
   response: Awaited<ReturnType<Client<typeof ModelDeploymentService>["pauseModel"]>>,
 ): typeof response {
@@ -256,7 +256,7 @@ export function validatePauseModelResponse(
   );
 }
 
-export function validateResumeModelResponse(
+function validateResumeModelResponse(
   modelDeploymentId: string,
   response: Awaited<ReturnType<Client<typeof ModelDeploymentService>["resumeModel"]>>,
 ): typeof response {

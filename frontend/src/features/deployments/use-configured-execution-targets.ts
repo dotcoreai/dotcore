@@ -94,7 +94,7 @@ interface FreshRead {
 
 const noTargets: readonly ConfiguredExecutionTarget[] = [];
 
-export function configuredExecutionTargetLoadError(error?: unknown): string {
+function configuredExecutionTargetLoadError(error?: unknown): string {
   const detail = error instanceof Error && error.message ? `: ${error.message}` : "";
   return `Couldn't load the machines${detail}. Try again in a moment.`;
 }

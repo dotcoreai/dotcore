@@ -18,7 +18,7 @@ export interface ChatRequest {
   signal?: AbortSignal;
 }
 
-export interface ChatUsage {
+interface ChatUsage {
   promptTokens?: number;
   completionTokens?: number;
   totalTokens?: number;
