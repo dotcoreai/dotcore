@@ -11,7 +11,7 @@ import { RoutesPage } from "@/features/inference-routes/routes-page";
 import { MachinesPage } from "@/features/machines/machines-page";
 import { ModelCatalogPage } from "@/features/models/catalog/model-catalog-page";
 import { ModelsPage } from "@/features/models/deployed/models-page";
-import { ModelsView } from "@/features/models/maintainer/maintainer-grid";
+import { CoverageView } from "@/features/models/maintainer/maintainer-grid";
 import { MaintainerPage } from "@/features/models/maintainer/maintainer-page";
 import {
   EnginesView,
@@ -71,8 +71,8 @@ export const routes = [
                 element: createElement(RecommendationsView),
               },
               {
-                path: "models",
-                element: createElement(ModelsView),
+                path: "coverage",
+                element: createElement(CoverageView),
               },
             ],
           },

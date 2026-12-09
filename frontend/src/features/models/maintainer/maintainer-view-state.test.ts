@@ -38,7 +38,10 @@ describe("maintainer view codecs", () => {
     expect(modelsViewCodec.serialize(modelsViewCodec.defaultView)).toBe("");
     expect(sizingWorkViewCodec.defaultView.sort).toEqual({ column: "rank", direction: "asc" });
     expect(enginesViewCodec.defaultView.sort).toEqual({ column: "sizing", direction: "asc" });
-    expect(modelsViewCodec.defaultView.sort).toEqual({ column: "model", direction: "asc" });
+    expect(modelsViewCodec.defaultView.sort).toEqual({
+      column: "intelligence",
+      direction: "desc",
+    });
   });
 
   it("round-trips filters, search, sort and columns under their URL keys", () => {
@@ -158,8 +161,21 @@ describe("maintainer tables", () => {
     ).toEqual([["llama-1", ["alpha/default/nvidia-dedicated"]]]);
   });
 
-  it("orders models by intelligence with an unscored model first", () => {
-    expect(models().rows.map(({ row }) => row.modelId)).toEqual(["gamma", "beta", "alpha"]);
+  it("orders models by intelligence, highest first, with the unscored model last either way", () => {
+    expect(models().rows.map(({ row }) => row.modelId)).toEqual(["beta", "alpha", "gamma"]);
+    expect(models("?sort=intelligence").rows.map(({ row }) => row.modelId)).toEqual([
+      "alpha",
+      "beta",
+      "gamma",
+    ]);
+  });
+
+  it("orders models by name when sorted on the name", () => {
+    expect(models("?sort=-name").rows.map(({ row }) => row.modelId)).toEqual([
+      "gamma",
+      "beta",
+      "alpha",
+    ]);
   });
 
   it("opens each model on its profiles, each with its rows on every class it is declared on", () => {
@@ -168,12 +184,12 @@ describe("maintainer tables", () => {
         children.map(({ id, rows }) => [id, rows.map(({ hardwareClassId }) => hardwareClassId)]),
       ),
     ).toEqual([
-      [["gamma/default", ["apple"]]],
       [
         ["beta/fast", ["nvidia", "nvidia-dedicated"]],
         ["beta/long", ["nvidia-dedicated"]],
       ],
       [["alpha/default", ["nvidia-dedicated"]]],
+      [["gamma/default", ["apple"]]],
     ]);
   });
 

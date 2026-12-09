@@ -210,6 +210,15 @@ export function createDataTableViewCodec<C extends string, F extends string>(
   };
 }
 
+/** The `aria-sort` of a column header under the view's sort. */
+export function ariaSort<C extends string>(
+  sort: DataTableSort<C>,
+  column: C,
+): "ascending" | "descending" | undefined {
+  if (sort.column !== column) return undefined;
+  return sort.direction === "asc" ? "ascending" : "descending";
+}
+
 const searchKey = "q";
 const fieldsKey = "f";
 const sortKey = "sort";

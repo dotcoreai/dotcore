@@ -115,5 +115,5 @@ const maintainerTabs: readonly { label: string; path: string }[] = [
   { label: "Sizing", path: "/models/maintainer" },
   { label: "Engines", path: "/models/maintainer/engines" },
   { label: "Recommendations", path: "/models/maintainer/recommendations" },
-  { label: "Models", path: "/models/maintainer/models" },
+  { label: "Coverage", path: "/models/maintainer/coverage" },
 ];

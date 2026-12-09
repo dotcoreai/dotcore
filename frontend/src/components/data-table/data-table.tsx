@@ -14,11 +14,11 @@ import type {
   DataTableRow,
   FacetValue,
 } from "@/components/data-table/data-table-model";
-import type {
-  DataTableSort,
-  DataTableSortDirection,
-  DataTableView,
-  DataTableViewCodec,
+import {
+  ariaSort,
+  type DataTableSortDirection,
+  type DataTableView,
+  type DataTableViewCodec,
 } from "@/components/data-table/data-table-view";
 import {
   type DataTableExpansion,
@@ -568,7 +568,8 @@ function showFromClass(column: { showFrom?: DataTableShowFrom }): string | undef
   return column.showFrom && showFromClasses[column.showFrom];
 }
 
-function ColumnMenu({
+/** A column header's sort menu: ascending and descending, and hiding when the column can hide. */
+export function ColumnMenu({
   hideable,
   label,
   nameSort,
@@ -718,12 +719,4 @@ function toggleOnClick(toggle: () => void) {
       return;
     toggle();
   };
-}
-
-function ariaSort<C extends string>(
-  sort: DataTableSort<C>,
-  column: C,
-): "ascending" | "descending" | undefined {
-  if (sort.column !== column) return undefined;
-  return sort.direction === "asc" ? "ascending" : "descending";
 }
