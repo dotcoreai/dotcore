@@ -18,7 +18,11 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use bollard::{Docker, errors::Error as BollardError, query_parameters::CreateImageOptionsBuilder};
+use bollard::{
+    Docker,
+    errors::Error as BollardError,
+    query_parameters::{CreateImageOptionsBuilder, InspectImageOptions},
+};
 use dotcore_domain::SitePaths;
 use dotcore_proto::dotcore::application::v1::{
     ApplicationDeployment, ApplicationDeploymentDesiredState, ApplicationLifecycleState,
@@ -4688,7 +4692,12 @@ async fn inspect_pinned_image(
     docker: &Docker,
     image: &str,
 ) -> Result<Option<PinnedImageInspection>, String> {
-    match timeout(IMAGE_INSPECT_TIMEOUT, docker.inspect_image(image)).await {
+    match timeout(
+        IMAGE_INSPECT_TIMEOUT,
+        docker.inspect_image(image, None::<InspectImageOptions>),
+    )
+    .await
+    {
         Ok(Ok(inspection)) => Ok(Some(PinnedImageInspection {
             repository_digests: inspection.repo_digests.unwrap_or_default(),
             operating_system: inspection.os.unwrap_or_default(),

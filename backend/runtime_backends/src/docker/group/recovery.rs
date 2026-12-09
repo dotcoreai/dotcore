@@ -198,7 +198,6 @@ impl<C: DockerClient> DockerAdapter<C> {
             };
             if let Err(error) = self.client.stop_container(&unit.container_id).await
                 && !error.is_not_found()
-                && !error.is_not_modified()
             {
                 return Err(super::runtime_error_with_source(
                     "Docker partial-group stop failed",

@@ -438,7 +438,6 @@ impl<C: DockerClient> DockerAdapter<C> {
             let unit = known.units.get(name).expect("started retained group unit");
             if let Err(error) = self.client.stop_container(&unit.container_id).await
                 && !error.is_not_found()
-                && !error.is_not_modified()
                 && rollback_error.is_none()
             {
                 rollback_error = Some(super::runtime_error_with_source(

@@ -12,7 +12,7 @@ rust-version = "1.99"
 [dependencies]
 anyhow.workspace = true
 base64.workspace = true
-bollard = { version = "0.21.0", default-features = false, features = ["pipe"] }
+bollard = { version = "0.22.0", default-features = false, features = ["pipe"] }
 dotcore-domain.workspace = true
 dotcore-proto.workspace = true
 futures-util.workspace = true

@@ -766,7 +766,7 @@ impl<C: DockerClient> RuntimeBackend for DockerAdapter<C> {
                 .stop_container(&known.container_id)
                 .await
                 .or_else(|error| {
-                    if error.is_not_found() || error.is_not_modified() {
+                    if error.is_not_found() {
                         Ok(())
                     } else {
                         Err(error)

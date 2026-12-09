@@ -124,7 +124,6 @@ impl<C: DockerClient> DockerAdapter<C> {
                 self.validate_cleanup_container(container).await?;
                 if let Err(error) = self.client.stop_container(&container.listed.id).await
                     && !error.is_not_found()
-                    && !error.is_not_modified()
                 {
                     return Err(super::runtime_error_with_source(
                         "Docker workload group cleanup stop failed",
@@ -477,7 +476,6 @@ impl<C: DockerClient> DockerAdapter<C> {
                 }
                 if let Err(error) = self.client.stop_container(&unit.container_id).await
                     && !error.is_not_found()
-                    && !error.is_not_modified()
                 {
                     return Err(super::runtime_error_with_source(
                         "Docker group unit stop before removal failed",

@@ -72,7 +72,7 @@ rcgen = { workspace = true, features = ["x509-parser"] }
 x509-parser.workspace = true
 dotcore = { path = ".", features = ["test-support"] }
 dotcore-nvml = { path = "../nvml" }
-bollard = { version = "0.21.0", default-features = false, features = ["pipe"] }
+bollard = { version = "0.22.0", default-features = false, features = ["pipe"] }
 async-openai = { version = "0.43.0", default-features = false, features = ["chat-completion", "model"] }
 tempfile.workspace = true
 bytes = "1.11.0"

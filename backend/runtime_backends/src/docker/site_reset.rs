@@ -363,7 +363,6 @@ impl<C: DockerClient> DockerSiteReset<C> {
         container.validate_current(&self.client).await?;
         if let Err(source) = self.client.stop_container(container.id()).await
             && !source.is_not_found()
-            && !source.is_not_modified()
         {
             return Err(mutation_error("container stop", source));
         }

@@ -22,9 +22,9 @@ use bollard::{
         HostConfigLogConfig, Mount, MountType, NetworkCreateRequest, NetworkingConfig, PortBinding,
     },
     query_parameters::{
-        CreateContainerOptionsBuilder, InspectNetworkOptionsBuilder, ListContainersOptionsBuilder,
-        ListNetworksOptionsBuilder, LogsOptionsBuilder, RemoveContainerOptionsBuilder,
-        StatsOptionsBuilder, StopContainerOptionsBuilder,
+        CreateContainerOptionsBuilder, InspectImageOptions, InspectNetworkOptionsBuilder,
+        ListContainersOptionsBuilder, ListNetworksOptionsBuilder, LogsOptionsBuilder,
+        RemoveContainerOptionsBuilder, StatsOptionsBuilder, StopContainerOptionsBuilder,
     },
 };
 use dotcore_domain::{docker::DOCKER_OPERATION_TIMEOUT, real_time};
@@ -324,7 +324,8 @@ impl DockerClient for LocalDockerClient {
     async fn image_exists(&self, image: &str) -> Result<bool, ClientError> {
         match bounded_operation(
             LOCAL_IMAGE_AVAILABILITY_INSPECTION,
-            self.docker.inspect_image(image),
+            self.docker
+                .inspect_image(image, None::<InspectImageOptions>),
         )
         .await
         {
@@ -347,7 +348,8 @@ impl DockerClient for LocalDockerClient {
     ) -> Result<dotcore_domain::ExecutionPlatform, ClientError> {
         let inspection = bounded_operation(
             "Docker group image platform inspection",
-            self.docker.inspect_image(image),
+            self.docker
+                .inspect_image(image, None::<InspectImageOptions>),
         )
         .await?;
         dotcore_domain::ExecutionPlatform::normalize(
@@ -363,6 +365,7 @@ impl DockerClient for LocalDockerClient {
             self.docker.start_container(workload_id, None),
         )
         .await
+        .map(|_| ())
     }
 
     async fn inspect_container(
@@ -417,6 +420,7 @@ impl DockerClient for LocalDockerClient {
             self.docker.stop_container(workload_id, Some(options)),
         )
         .await
+        .map(|_| ())
     }
 
     async fn remove_container(&self, workload_id: &str) -> Result<(), ClientError> {
@@ -693,7 +697,8 @@ impl DockerClient for LocalDockerClient {
             .ok_or_else(|| ClientError::new("Docker group container has no image identity"))?;
         let image = bounded_operation(
             "Docker group image inspect",
-            self.docker.inspect_image(&image),
+            self.docker
+                .inspect_image(&image, None::<InspectImageOptions>),
         )
         .await?;
         Ok(GroupContainerOwnership {
@@ -1052,16 +1057,6 @@ impl ClientError {
         };
         let message = message.to_ascii_lowercase();
         message.contains("port is already allocated") || message.contains("address already in use")
-    }
-
-    pub(super) fn is_not_modified(&self) -> bool {
-        matches!(
-            self,
-            Self::Docker(bollard::errors::Error::DockerResponseServerError {
-                status_code: 304,
-                ..
-            })
-        )
     }
 }
 

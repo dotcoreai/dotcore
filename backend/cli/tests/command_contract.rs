@@ -6713,7 +6713,9 @@ fn read_docker_request(
 
 fn fake_docker_response(request: &DockerRequest) -> Result<String, String> {
     match (request.method.as_str(), request.target.as_str()) {
-        ("GET", "/version") => Ok(r#"{"ApiVersion":"1.48","Version":"fake"}"#.to_owned()),
+        ("GET", "/version") => Ok(format!(
+            r#"{{"ApiVersion":"{FAKE_DOCKER_API_VERSION}","Version":"fake"}}"#
+        )),
         ("GET", target) if docker_list_request(target, "/containers/json") => Ok("[]".to_owned()),
         ("GET", target) if docker_list_request(target, "/networks") => Ok("[]".to_owned()),
         _ => Err(format!("unexpected Docker request {request:?}")),
@@ -6721,7 +6723,10 @@ fn fake_docker_response(request: &DockerRequest) -> Result<String, String> {
 }
 
 fn docker_list_request(target: &str, endpoint: &str) -> bool {
-    let Some(query) = target.strip_prefix(endpoint) else {
+    let Some(query) = target
+        .strip_prefix(&format!("/v{FAKE_DOCKER_API_VERSION}"))
+        .and_then(|target| target.strip_prefix(endpoint))
+    else {
         return false;
     };
     let parameters = query.strip_prefix('?').map(|query| {
@@ -6791,7 +6796,7 @@ fn empty_site_reset_requests(site_ids: &[&str]) -> Vec<DockerRequest> {
                 requests.push(DockerRequest {
                     method: "GET".to_owned(),
                     target: format!(
-                        "{endpoint}?{}filters=%7B%22label%22%3A%5B%22com.dotcore.site%3D{site_id}%22%5D%7D",
+                        "/v{FAKE_DOCKER_API_VERSION}{endpoint}?{}filters=%7B%22label%22%3A%5B%22com.dotcore.site%3D{site_id}%22%5D%7D",
                         if endpoint == "/containers/json" {
                             "all=true&size=false&"
                         } else {
@@ -6804,6 +6809,9 @@ fn empty_site_reset_requests(site_ids: &[&str]) -> Vec<DockerRequest> {
     }
     requests
 }
+
+// The Docker client pins the API version the fake reports and prefixes every later request with it.
+const FAKE_DOCKER_API_VERSION: &str = "1.48";
 
 const KEY_UP: &[u8] = b"\x1b[A";
 const KEY_DOWN: &[u8] = b"\x1b[B";
