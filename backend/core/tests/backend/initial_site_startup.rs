@@ -40,7 +40,7 @@ const SYSTEM_INFO_JSON: &str = r#"{"OperatingSystem":"NixOS 26.05 (Yarara)","OST
 
 #[tokio::test]
 async fn joined_node_folders_are_accepted_by_backend_preparation_for_all_combinations() {
-    // This suite does not include the shared support module that relaxes file sync.
+    // This test builds its own site paths and never enters the support fixtures that relax file sync.
     dotcore::testing::relax_sync_for_tests();
     let _docker_host_guard = DOCKER_HOST_LOCK
         .get_or_init(tokio::sync::Mutex::default)
@@ -127,6 +127,7 @@ async fn joined_node_folders_are_accepted_by_backend_preparation_for_all_combina
         drop(contender);
         drop(backend);
         if index == 0 {
+            crate::support::wait_for_site_store_release(&backend_configuration.site_paths).await;
             fs::remove_dir(site_root.join("trust/worker-pins"))
                 .expect("remove empty worker pin registry");
             let failure =

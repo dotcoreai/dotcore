@@ -21,6 +21,8 @@ removing it is not an irreversible action and needs no approval.
 - Ask before touching another workspace's stack or site, anything outside the workspace, or any
   external resource. The shared-state rules below still apply: real hardware memory, the model
   cache, and other sites' workloads on shared hosts.
+- Ask before saturating the host's CPU with busy loops, stress runs or full suites run in a loop:
+  other workspaces, agents and the user share it. Propose the load, its scope and duration first.
 - Leave the stack running when you finish so the user can review it.
 
 ## Nix and the environment
