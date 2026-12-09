@@ -6,6 +6,23 @@ that direnv loads, a Process Compose stack (backend, frontend, ingress) and a de
 [docs/development/](../docs/development/README.md) explains the workflows for people. These rules
 cover what agents get wrong.
 
+## Workspace sandbox
+
+An extra workspace is a jj workspace other than `default`, or a Git linked worktree. Its development
+state is your sandbox: isolated from other workspaces and rebuilt by the recipes, so changing or
+removing it is not an irreversible action and needs no approval.
+
+- In an extra workspace, run any `dev` recipe, its submodules included, without asking: start,
+  stop, restart, reset and clean its stack, development site, workloads, and scratch and build
+  output, and its copies, sites, clusters and workers on remote hosts.
+- Clean up through the `dev` recipes, never by hand: they remove only this workspace's state.
+- In the `default` workspace (the main checkout), ask first: its stack and site are likely the
+  user's own. `jj workspace list` marks the current workspace.
+- Ask before touching another workspace's stack or site, anything outside the workspace, or any
+  external resource. The shared-state rules below still apply: real hardware memory, the model
+  cache, and other sites' workloads on shared hosts.
+- Leave the stack running when you finish so the user can review it.
+
 ## Nix and the environment
 
 - Run every command in the workspace's direnv shell. Nix provides the tools there, plus `dotc` and
@@ -32,7 +49,7 @@ cover what agents get wrong.
 
 - Start it with `just dev::up-daemon`. `just dev::up` is the interactive terminal UI, not for
   agents.
-- Reuse a running stack, and leave the stack running when you finish so the user can review it.
+- Reuse a running stack.
 - `just dev::pc` runs any Process Compose command against this workspace's stack.
 - A running process shows `Launching`, since the stack defines no readiness probe. Judge readiness
   by `is_running` in `just dev::pc process get <process> -o json`, the listening ports and the
@@ -51,8 +68,6 @@ cover what agents get wrong.
 - Stop the stack with `just dev::down` before a reset, then retry if the site lock is held.
 - Run destructive recipes non-interactively: `DOTCORE_YES=1` plus both runtime choices, such as
   `DOTCORE_YES=1 just dev::site-reset simulated docker`.
-- You may reset or clear a development site inside a jj workspace or Git repository without
-  asking. Ask before touching a site or resource outside one, or any external resource.
 
 ## Real hardware memory
 
@@ -73,12 +88,9 @@ cover what agents get wrong.
 Use a remote development host whenever work needs hardware or an OS this machine lacks, such as
 NVIDIA on Linux arm64 or a Mac. It runs your uncommitted workspace state.
 [remote-hosts.md](../docs/development/remote-hosts.md) owns setup and behavior, and
-`just --list dev::remote` lists the commands.
+`just --list dev::remote` lists the commands. These tools exist for agents to run work on remote
+hosts by themselves, within the [workspace sandbox](#workspace-sandbox).
 
-- These tools exist for agents to run work on remote hosts by themselves. Run any `dev::remote` or
-  `dev::cluster` recipe, locally or on a remote host, without asking first: syncing, building,
-  running, and initializing, joining, starting, stopping or cleaning your workspace's sites,
-  clusters and workers.
 - Run `just dev::remote::list` first. If no host is usable, stop and report its output; don't retry
   or edit the host configuration.
 - `just dev::remote::run <group>[:<host>] <recipe...>` syncs your workspace and runs a recipe
