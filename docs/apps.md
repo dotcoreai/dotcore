@@ -1,6 +1,6 @@
 # Apps
 
-Apps run next to your models and use them. Each one runs in Docker, on Linux and on macOS. Find them under **Apps**, then **Catalog**, or deploy one from a terminal with `dotc app deploy`.
+Apps run next to your models and use them. Deploy one from **Apps**, then **Catalog**, or with `dotc app deploy`.
 
 | App                       | What it's for                                  | Login                         |
 | ------------------------- | ---------------------------------------------- | ----------------------------- |
@@ -11,51 +11,65 @@ Apps run next to your models and use them. Each one runs in Docker, on Linux and
 
 ## Open WebUI
 
-[Open WebUI](https://github.com/open-webui/open-webui), a chat interface for your models.
+Upstream: [Open WebUI](https://github.com/open-webui/open-webui).
 
-- Open it from the console. Login is off by default, so it opens straight into the chat. It lists the site's inference routes as models.
-- To require login, turn on "Require login" when you deploy, then sign in with the email and password in the deployment's sidebar.
-- The admin email and password apply only when login is required. Sign-up is closed.
-- The password is the admin's initial one. If you change it inside Open WebUI, the sidebar still shows the old one.
-- Each start re-applies the settings Dotcore sets, so changes you make to them in the app don't last.
-- Chats and settings live in the deployment's data.
+**Using it**
+
+- Open it from the console. It opens straight into the chat, with your routes listed as models.
+- To require a login, turn on **Require login** when you deploy. Sign in with the email and password in the deployment's sidebar.
+
+**Good to know**
+
+- Sign-up is closed: only the admin account exists.
+- If you change the admin password inside Open WebUI, the sidebar still shows the first one.
+- Dotcore re-applies its settings at each start, so editing those in the app doesn't last.
 
 ## ComfyUI
 
-[ComfyUI](https://github.com/Comfy-Org/ComfyUI), a node-based editor for generating images and video.
+Upstream: [ComfyUI](https://github.com/Comfy-Org/ComfyUI).
+
+**Using it**
 
 - Open it from the console.
-- When a workflow needs a model you don't have, the editor offers to download it onto the server. Public models from Hugging Face and Civitai work. Models that need a login don't; download them yourself and place them in the models storage.
-- By default, downloaded models live in storage shared by every ComfyUI deployment on the node. They survive restarts and removing a deployment, and stay until the site is reset or an operator removes them. Choosing "This deployment" for models in Advanced keeps them with the deployment and deletes them at teardown.
-- Custom nodes, inputs, outputs and user state live in the deployment's own storage. Removing the deployment deletes them.
-- It has no login, and custom nodes can run any code. Use it on a trusted network only.
-- With shared models, one deployment on a node can place a model file that another loads, including formats that run code when loaded. Each already runs as root without a login, so this grants no new authority.
-- It uses an NVIDIA GPU when the machine has one (driver 580 or newer), and the CPU otherwise, as on a Mac.
-- Keep the VRAM mode setting on `auto`. The other modes need an NVIDIA GPU.
+- When a workflow needs a model you don't have, the editor offers to download it. Public models from Hugging Face and Civitai work; for ones that need a login, download them yourself and put them in the models storage.
+
+**Good to know**
+
+- No login, and custom nodes can run any code: use it on a trusted network only.
+- Downloaded models are shared by every ComfyUI deployment on the machine and survive removing a deployment. To keep them with one deployment instead, pick **This deployment** for models under **Advanced**.
+- Custom nodes, inputs and outputs belong to the deployment and go away with it.
+- It runs on an NVIDIA GPU when there is one, otherwise on the CPU (as on a Mac). Keep the VRAM mode setting on `auto`.
 - Custom nodes that need extra Python packages aren't supported.
-- Dotcore doesn't estimate its memory use, since it depends on each workflow.
+- Dotcore doesn't estimate its memory: it depends on each workflow.
 
 ## Hermes
 
-[Hermes Agent](https://github.com/NousResearch/hermes-agent), an AI agent with tools, memory and a web dashboard.
+Upstream: [Hermes Agent](https://github.com/NousResearch/hermes-agent).
 
-- Open the dashboard from the console. Its address stays the same for the deployment's life.
-- Log in with the username and password in the deployment's sidebar. The password is generated at deploy unless you type one.
-- Chat with the agent on the dashboard's Chat page.
-- Link an inference route to make it the default model. Without one, pick a route in the dashboard before chatting.
-- The chat runs the agent with full tool and terminal access inside its container.
+**Using it**
+
+- Open the dashboard from the console and log in with the username and password in the deployment's sidebar.
+- Link a route when you deploy to give it a default model; otherwise pick one in the dashboard before chatting.
+- Chat with the agent on the dashboard's **Chat** page.
+
+**Good to know**
+
+- The agent has full tool and terminal access inside its container.
+- Its sessions, memory and settings are lost when the app is redeployed.
 - Restarting the app logs you out.
-- The Hermes agent API is off.
-- Hermes keeps its data (sessions, memory, settings) inside the app. It is lost when the app is redeployed or recreated.
 
 ## n8n
 
-[n8n](https://github.com/n8n-io/n8n), workflow automation that can call your models.
+Upstream: [n8n](https://github.com/n8n-io/n8n).
 
-- Open it from the console and sign in with the email and password in the deployment's sidebar. Set them when you deploy, or leave the password empty to get a generated one.
-- A ready-made `Dotcore Inference` credential connects n8n's OpenAI nodes to your models.
-- In the OpenAI node's "Message a model", turn off the "Store" option. Dotcore doesn't store responses, so the request fails with it on.
-- Webhooks use the app's address and have no login. Their path is the only guard.
-- Webhook URLs use the machine's address from when the app was deployed. If that address changes, deploy the app again.
-- Workflows, credentials and settings live in the deployment's data. Losing it loses them.
+**Using it**
+
+- Open it from the console and sign in with the email and password in the deployment's sidebar.
+- Use the ready-made **Dotcore Inference** credential in n8n's OpenAI nodes.
+- In the OpenAI node's **Message a model**, turn off **Store**: Dotcore doesn't store responses, so the request fails with it on.
+
+**Good to know**
+
+- Webhooks have no login: their path is the only guard.
+- Webhook URLs use the machine's address at deploy time. If it changes, deploy the app again.
 - Telemetry, version notifications and the AI Assistant are off.

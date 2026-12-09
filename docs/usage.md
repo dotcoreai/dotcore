@@ -10,7 +10,7 @@ This guide takes you from your first model to a site spread over several machine
 
 Or run `dotc model deploy` from a terminal.
 
-To pick an engine and how much memory the model takes, see [Engines and memory](engines.md).
+To pick an engine and a memory mode, see [Engines](engines.md).
 
 ## Schedule models
 

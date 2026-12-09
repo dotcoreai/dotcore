@@ -1,79 +1,73 @@
-# Engines and memory
+# Engines
 
-An engine is the program that runs a model. Each model in the catalog lists the engines it can run on, and you pick one, and how its memory is decided, when you deploy it: in the console, or with `dotc model deploy`.
+An engine is the program that runs a model. Each model in the catalog lists the engines it can run on, and you pick one when you deploy it, in the console or with `dotc model deploy`.
 
-## Pick an engine
+| Engine                 | Best for                                                                | Runs on                                                          |
+| ---------------------- | ----------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| [llama.cpp](#llamacpp) | Most models, on NVIDIA GPUs and Macs alike                              | NVIDIA GPUs on Linux, Apple Silicon Macs                         |
+| [oMLX](#omlx)          | Chat models running natively on a Mac                                   | Apple Silicon Macs on macOS 26 or newer                          |
+| [vLLM](#vllm)          | Many requests at once                                                   | NVIDIA GPUs on x86_64 and arm64 Linux                            |
+| [ninfer](#ninfer)      | Speed, tuned for the RTX 5090 and RTX PRO 6000                          | RTX 5090, RTX PRO 6000 on x86_64 Linux                           |
+| [Strata](#strata)      | Mixture-of-experts models larger than your GPU, spilling to host memory | NVIDIA GPUs on x86_64 Linux                                      |
+| [Basalt](#basalt)      | Strata's approach, tuned for Blackwell GPUs                             | RTX 50 series, RTX PRO 6000 on x86_64 Linux; GB10 on arm64 Linux |
 
-| Engine                  | Runs on                                                          | Good to know                                       |
-| ----------------------- | ---------------------------------------------------------------- | -------------------------------------------------- |
-| [llama.cpp](#llamacpp)  | NVIDIA GPUs on Linux, Apple Silicon Macs                         | Runs on every supported Mac                        |
-| [oMLX](#omlx)           | Apple Silicon Macs on macOS 26 or newer                          | Manages its own memory; chat models only           |
-| [vLLM](#vllm)           | NVIDIA GPUs on Linux                                             | Shares prompt prefixes between requests            |
-| [ninfer](#ninfer)       | RTX 5090, RTX PRO 6000 on x86_64 Linux                           | Shares prompt prefixes; first deployment builds it |
-| [Strata](#strata)       | NVIDIA GPUs on x86_64 Linux                                      | Splits large models between GPU and host memory    |
-| [Basalt](#basalt)       | RTX 50 series, RTX PRO 6000 on x86_64 Linux; GB10 on arm64 Linux | Blackwell only; keep model files on a fast disk    |
+## Memory modes
 
-On Linux, every engine needs an NVIDIA GPU with driver 580 or newer. A machine downloads an engine the first time a model uses it, unless its section below says otherwise.
+The memory mode decides how much memory a model deployment takes. You pick it when you deploy.
 
-## Choose a memory mode
+| Mode                   | You set                                            | What happens                                                                   | Pick it when                                                            |
+| ---------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------ | ----------------------------------------------------------------------- |
+| By context             | Context per request and parallel requests          | The engine gets exactly that, and Dotcore estimates the memory it needs        | You know the context you need, or the GPU is shared with other models   |
+| Full GPU               | Parallel requests, and optionally context per request | The engine sizes itself to the GPU memory that is free, and holds all of it while it runs | The model has the machine to itself, or by context isn't available for it |
+| Memory budget (coming) | How much GPU memory the model may use              | The engine fits itself in that amount                                          | You want to share a GPU without working out the context                 |
 
-The deploy screen offers two memory modes, and says why when one isn't available on the machine.
+Which modes each engine supports:
 
-- **By context** fits when you know the context you need. You set the context per request and the parallel requests, and Dotcore estimates the memory from the model's sizing. Pick it to share a GPU with other deployments, or to put a hard limit on each request.
-- **Full GPU** fits when the model has the machine to itself, or when the model isn't sized for that machine. The engine sizes itself to the GPU memory free when you deploy, and the deployment claims all of it while it runs, so the machine shows no free memory for other deployments.
+| Engine    | By context        | Full GPU | Memory budget | Note                                                                           |
+| --------- | ----------------- | -------- | ------------- | ------------------------------------------------------------------------------ |
+| llama.cpp | Yes               | Yes      | No            | In full GPU, context per request isn't a limit; use by context to cap requests |
+| oMLX      | Yes               | Yes      | No            |                                                                                |
+| vLLM      | Yes               | Yes      | No            | Fits more than the estimate when requests start with the same prompt           |
+| ninfer    | Yes               | Yes      | No            | Fits more than the estimate when requests start with the same prompt           |
+| Strata    | Yes               | Yes      | No            | Each parallel request holds its full context, so each one adds memory          |
+| Basalt    | Yes               | Yes      | No            |                                                                                |
 
-Some engines change the choice:
+## llama.cpp
 
-- On llama.cpp in full GPU, the context per request you set isn't a limit: any request can grow past it. To limit each request, use by context.
-- On llama.cpp in full GPU, parallel requests share one pool of at most the model's maximum context, so with several of them, not every request can reach that maximum at once.
+Upstream: [llama.cpp](https://github.com/ggml-org/llama.cpp).
 
-Memory estimates assume requests share no prompt prefix. Engines that share prefixes, vLLM and ninfer, can fit more than the estimate.
+- On a Mac, it runs directly on the GPU, outside Docker.
 
-A third mode is coming: you set how much GPU memory a deployment may use, and it fits itself in that.
+## oMLX
 
-## Engine notes
+Upstream: [oMLX](https://github.com/jundot/omlx).
 
-### llama.cpp
+- It runs directly on the GPU, outside Docker.
+- It manages its own memory and can use a bit more than the estimate. It stays under a ceiling Dotcore sets and refuses prompts that would cross it.
 
-[llama.cpp](https://github.com/ggml-org/llama.cpp), for NVIDIA GPUs on Linux and Apple Silicon Macs.
+## vLLM
 
-- On a Mac, models run directly on the GPU, outside Docker.
-- Some models stay on an older release, such as Clef Flash on v1.0.0: newer releases need far more memory for it at its usual contexts.
+Upstream: [vLLM](https://github.com/vllm-project/vllm).
 
-### oMLX
+## ninfer
 
-[oMLX](https://github.com/jundot/omlx), an MLX-based engine for Apple Silicon Macs. Chat models only.
+Upstream: [ninfer](https://github.com/Neroued/ninfer).
 
-- It needs macOS 26 or newer on an Apple Silicon Mac. Models run directly on the GPU, outside Docker.
-- It manages its own memory, so it can use more than the estimate. Dotcore gives it a memory ceiling it respects, and it refuses prompts that would cross it.
+- The first deployment may build the engine on the machine, which takes 3 to 9 minutes.
+- The RTX PRO 6000 uses the same chip as the RTX 5090 but hasn't been tested on a real card yet.
 
-### vLLM
+## Strata
 
-[vLLM](https://github.com/vllm-project/vllm), for NVIDIA GPUs on Linux.
+Upstream: [Strata](https://github.com/Niko1221/Strata).
 
-- Linux only, x86_64 and arm64.
-- Looped-architecture models such as Inkling-2-Mini run an upstream nightly build until a stable release runs them; every other model runs the stable release.
+- It keeps the most used experts on the GPU and the rest in host memory, or on disk for models that support it. **Advanced** settings change the split; a smaller host memory share saves memory but makes long prompts and replies slower.
+- Inkling models place their experts themselves: the GPU takes as many as fit.
+- It has no API key: anything that can reach its port can use the model.
 
-### ninfer
+## Basalt
 
-[ninfer](https://github.com/Neroued/ninfer), for the RTX 5090 and the RTX PRO 6000 Blackwell.
+Upstream: [Basalt](https://github.com/jesdga95/basalt), a fork of Strata.
 
-- RTX 5090 or RTX PRO 6000 Blackwell on x86_64 Linux only. Both use the same chip; the RTX PRO 6000 has not run ninfer on a real card yet.
-- The first deployment may build the engine on the machine, which takes about 3 to 9 minutes.
-
-### Strata
-
-[Strata](https://github.com/Niko1221/Strata), for large mixture-of-experts models on NVIDIA GPUs, splitting the model between GPU memory, host memory and disk.
-
-- Strata keeps the most used parts of the model (its experts) on the GPU. On a dedicated GPU, models that support it keep the next ones in host memory and read the rest from disk; other models keep everything else in host memory. Advanced deployment settings change how much goes where, and the defaults come from each model's sizing.
-- A smaller host memory share saves memory but makes long prompts and decoding slower.
-- Inkling models place their experts themselves: the GPU takes as many as fit, and the rest stay in host memory.
-- Strata runs without an API key: anything that can reach its port can use the model.
-
-### Basalt
-
-[Basalt](https://github.com/jesdga95/basalt), for Qwen4 and other models packed for it, on NVIDIA Blackwell GPUs.
-
-- Blackwell GPUs only: RTX 50 series and RTX PRO 6000 on x86_64 Linux, GB10 on arm64 Linux.
-- NVIDIA driver 580 or newer. Driver 615 before 615.71.09 makes replies loop; use a different version.
-- Models come as packs, and Basalt reads the pack's n-gram table from disk as it runs. Keep model files on a fast local disk.
+- It runs only models packed for it, such as Qwen4.
+- NVIDIA driver 615 before 615.71.09 makes replies loop; use another version.
+- It reads the model pack from disk as it runs, so keep model files on a fast local disk.

@@ -57,7 +57,7 @@ Have hardware Dotcore doesn't support yet? Get in touch through [Discussions](ht
 
 - [Installing Dotcore](docs/install.md)
 - [Using Dotcore](docs/usage.md)
-- [Engines and memory](docs/engines.md)
+- [Engines](docs/engines.md)
 - [Apps](docs/apps.md)
 - [Developing Dotcore](docs/development/README.md)
 - [Product and architecture](docs/specs/README.md)
