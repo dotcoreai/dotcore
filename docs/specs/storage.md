@@ -207,9 +207,9 @@ Operator-triggered cleanup of one machine's disk.
 ### Workload resource records
 
 - A node-local dataset of the records written through observability's telemetry sink: resolved
-  launch inputs, the hardware class and observed GPU memory, never protected values. The inference
-  controller records them on the hosting node for its ready local deployments, and development
-  tooling for its own workload measurements.
+  launch inputs, the hardware class, observed GPU memory and, on unified memory, the workload's
+  total memory use, never protected values. The inference controller records them on the hosting
+  node for its ready local deployments, and development tooling for its own workload measurements.
 - They have no query, export or console surface. They're read only to fit catalog sizing constants
   per hardware class. A configuration's fit uses the records of its own release and of releases its
   engine line says hold memory the same way, except for configurations it names.

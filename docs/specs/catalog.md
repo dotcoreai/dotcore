@@ -230,7 +230,8 @@ one model.
 - May mark an integer parameter in bytes, MiB or GiB with the sizing estimate it feeds, accelerator
   or host (its memory pool). The mark lets clients show it as a memory size; placement doesn't rely
   on it. Where a configuration gives it, a memory parameter's declared estimate never decreases as
-  its value grows. Apps may not declare a memory pool.
+  its value grows. Where a configuration gives it on a class that can be unified, the accelerator
+  and host estimates together never decrease either, since one pool holds both. Apps may not declare a memory pool.
 
 ### Engine line
 
@@ -246,6 +247,7 @@ one model.
 
 - Its selector matches a target's concrete platform and observed facts. Resolution chooses among the
   matches ([models](models.md#resolving-a-deployment)).
+- A class can be unified when its selector can match a GPU with unified memory.
 - Its selector may name exact GPU models, matching a target only when every GPU the target uses
   reports one. Engine artifact selectors can't.
 - The master catalog's classes form one hierarchy: any two nest one in the other or match no target
@@ -286,6 +288,11 @@ one model.
   until it is promoted or pinned.
 - A binding with no mark is not sized. Its configuration still deploys, and it is never recommended
   ([recommendations](recommendations.md)). Sizing is added later as evidence arrives.
+- On a class that can be unified, the accelerator and resolved host estimates together cover the
+  workload's peak total memory use ([machines](machines.md#memory-pool)), its engine's own process
+  memory included.
+- A fitted or validated mark on a class that can be unified comes from records that read the total
+  memory use at the sized values, with the two estimates together at or above it.
 - Sizing produces estimates only. The capacity component turns them into demands and verdicts
   ([machines](machines.md)).
 
@@ -363,3 +370,5 @@ The artifact manager also owns artifact bytes ([storage](storage.md)).
 
 - App and artifact signing, supply-chain and acquisition policy.
 - Which model and hardware profiles are supported, and the evidence needed to qualify them.
+- Where an engine's own process memory on unified memory is declared: in each configuration's host
+  estimate or once per engine release.

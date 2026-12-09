@@ -288,6 +288,9 @@ in the same change that adds, removes or renames a folder it lists.
   operator picks to estimate memory; advisory, never used for admission or placement.
 - **memory pool**: memory a target draws from: one pool per dedicated GPU, and one host pool per
   node, which unified GPUs share.
+- **total memory use**: all the memory one workload takes from a unified host pool, its accelerator
+  allocations and its processes' own memory together; attributed GPU memory alone falls short of it
+  on NVIDIA unified GPUs.
 - **occupancy**: what is in use in a memory pool: measured use per deployment, other use, and
   claims. A **claim** is a starting model deployment's estimate, counted until it reports measured
   use, or for its whole life when it is claimed while running (full GPU, growing engines); advisory,

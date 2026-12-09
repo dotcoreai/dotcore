@@ -37,6 +37,20 @@ skill to bump an engine. [`engines/AGENTS.md`](../engines/AGENTS.md) says where 
   line, so a past release stays among the line's `retired` names.
 - An engine bump never edits a mark, its date included: it records where and when the sizing was
   established, so a bump's search and replace of the old release id leaves marks alone.
+- On a class that can be unified (its selector doesn't require dedicated memory), one pool holds
+  both estimates, so together they must cover the workload's peak total memory use
+  ([catalog spec](../docs/specs/catalog.md#sizing)). Sizing only the GPU memory there is the
+  mistake agents keep making.
+  - On NVIDIA, give a live `hostMemory` estimate for what the engine holds beside its GPU
+    allocations, its own process memory included: a flat constant only when measured flat across
+    three contexts, else a slope. Follow `clef-flash` on `nvidia-unified` and Qwen4 on Basalt on
+    `nvidia-gb10`.
+  - On Apple, the measured memory is already the whole process tree, so the accelerator estimate
+    covers it and the host estimate stays unavailable, as in `clef-flash`.
+  - A memory parameter never shrinks the two estimates' sum there, and a new `FITTED` or
+    `VALIDATED` mark there needs `dotc dev telemetry check` to pass on records that read the total
+    memory use. The backend's catalog contract tests list the entries outside this convention: move
+    one in and remove it from the list, never add one.
 
 ## Parameters
 
