@@ -13,7 +13,7 @@ import {
 import { safeNumber } from "@/lib/safe-integer";
 
 import { type HardwareClassEstimate, profileEstimateKey, type ProfileEstimates } from "./model-row";
-import { type SizingStatusView, sizingStatusView } from "./sizing-status";
+import { type SizingLevelKey, sizingLevelKey } from "./sizing-status";
 
 /** One configured execution target, identified across the site. */
 export interface TargetIdentity {
@@ -121,7 +121,7 @@ export interface ProfileCompatibility {
    * How well the catalog sizes each profile's default binding on each of its supported hardware
    * classes, keyed like estimates, then by class. A class the catalog doesn't size reads not sized.
    */
-  sizingStatuses: ReadonlyMap<string, ReadonlyMap<string, SizingStatusView>>;
+  sizingStatuses: ReadonlyMap<string, ReadonlyMap<string, SizingLevelKey>>;
   targetVerdicts: ReadonlyMap<string, CompatibilityVerdict>;
   /**
    * Each profile's total context answers for the read's scenario, before any machine, keyed like
@@ -204,8 +204,8 @@ export function indexProfileCompatibility(
     sizingStatuses: new Map(
       response.profiles.flatMap(({ hardwareClassEstimates, modelId, profileId }) => {
         const classes = hardwareClassEstimates.flatMap(({ hardwareClassId, sizingStatus }) => {
-          const status = sizingStatusView(sizingStatus);
-          return status ? [[hardwareClassId, status] as const] : [];
+          const level = sizingStatus && sizingLevelKey(sizingStatus.level);
+          return level ? [[hardwareClassId, level] as const] : [];
         });
         return classes.length
           ? [[profileEstimateKey(modelId, profileId), new Map(classes)] as const]

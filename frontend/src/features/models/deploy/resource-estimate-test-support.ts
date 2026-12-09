@@ -48,8 +48,8 @@ export function sharedContextEstimate(model: Model): ResourceEstimateLoader {
             choices: [
               {
                 engineReleaseId: resolvedId,
+                notSized: false,
                 releasedOn: "2026-11-01",
-                unsized: false,
                 version: resolvedId,
               },
             ],

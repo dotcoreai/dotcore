@@ -81,7 +81,7 @@ export const catalogTableUi: DataTableUiDefinition<
           fit={table.showFit ? profile.fit : undefined}
           memory={profile.memory}
           pending={table.memoryPending}
-          sizing={profile.sizing?.status}
+          sizing={profile.sizing?.level}
           unsupported={Boolean(profile.scenarioUnsupported)}
         />
       ),

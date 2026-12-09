@@ -229,7 +229,7 @@ configurations:
     hardwareSupport:
       # The minimum covers the largest default profile estimate, which keeps 32 GB GPUs below it.
       - hardwareClassId: "nvidia"
-        evidence: { level: ROUGH, engineReleaseId: "vllm-v0-32-0" }
+        evidence: { level: ROUGH, engineReleaseId: "vllm-v0-32-0", date: "2026-11-26" }
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "46100000000"
           minimumSystemMemoryBytes: "64000000000"
@@ -359,7 +359,7 @@ configurations:
     hardwareSupport:
       # The minimum covers the largest default profile estimate.
       - hardwareClassId: "nvidia"
-        evidence: { level: FITTED, engineReleaseId: "vllm-v0-32-0" }
+        evidence: { level: FITTED, engineReleaseId: "vllm-v0-32-0", date: "2026-11-26" }
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "29500000000"
           minimumSystemMemoryBytes: "64000000000"
@@ -491,7 +491,7 @@ configurations:
             ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "nvidia-unified"
-        evidence: { level: ROUGH }
+        evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-11-26" }
         # The prompt cache shares the unified pool with the model.
         parameters:
           promptCacheOnAccelerator: 1
@@ -528,7 +528,7 @@ configurations:
               mtpBaseBytes: 1087752192
               marginBytes: 134217728
       - hardwareClassId: "nvidia-dedicated"
-        evidence: { level: ROUGH }
+        evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-11-26" }
         # The prompt cache stays in host memory, outside the GPU's own memory.
         parameters:
           promptCacheOnAccelerator: 0
@@ -562,7 +562,7 @@ configurations:
               mtpBaseBytes: 1087752192
               marginBytes: 134217728
       - hardwareClassId: "apple"
-        evidence: { level: ROUGH }
+        evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-11-26" }
         # Apple Silicon is always unified memory.
         parameters:
           promptCacheOnAccelerator: 1

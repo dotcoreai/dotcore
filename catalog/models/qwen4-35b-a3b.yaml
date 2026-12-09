@@ -328,7 +328,7 @@ configurations:
         # largest under-prediction, 30,165,742 B (q8, 16,384).
         bindingSizing:
           - bindingId: "q4-xl"
-            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04" }
+            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04", date: "2026-12-06" }
             parameters:
               baseAccelBytes: 23833694208
               accelBytesPerContextToken: 29779
@@ -336,7 +336,7 @@ configurations:
               ngramTableBytes: 11520258240
               marginBytes: 67108864
           - bindingId: "q5-xl"
-            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04" }
+            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04", date: "2026-12-06" }
             parameters:
               baseAccelBytes: 26720085334
               accelBytesPerContextToken: 29689
@@ -344,7 +344,7 @@ configurations:
               ngramTableBytes: 15360344256
               marginBytes: 67108864
           - bindingId: "q8"
-            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04" }
+            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04", date: "2026-12-06" }
             parameters:
               baseAccelBytes: 36744788564
               accelBytesPerContextToken: 30031
@@ -365,7 +365,7 @@ configurations:
         # margin covers the largest under-prediction, 12,906,368 B (q4-xl, 1 parallel request).
         bindingSizing:
           - bindingId: "q4-xl"
-            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04" }
+            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04", date: "2026-12-06" }
             parameters:
               baseAccelBytes: 24161554594
               accelBytesPerContextToken: 30255
@@ -373,7 +373,7 @@ configurations:
               ngramTableBytes: 11520258240
               marginBytes: 67108864
           - bindingId: "q5-xl"
-            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04" }
+            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04", date: "2026-12-06" }
             parameters:
               baseAccelBytes: 27035781573
               accelBytesPerContextToken: 30208
@@ -381,7 +381,7 @@ configurations:
               ngramTableBytes: 15360344256
               marginBytes: 67108864
       - hardwareClassId: "apple"
-        evidence: { level: ROUGH }
+        evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-12-04", date: "2026-12-06" }
         # The q4-xl default estimate: 4 parallel requests of 32,768 tokens with 1 MTP draft token, the
         # prompt cache and the n-gram table.
         hardwareRequirements:
@@ -551,7 +551,7 @@ configurations:
         # buffers. The margin covers the largest under-prediction, 168,951,125 B.
         bindingSizing:
           - bindingId: "nvfp4"
-            evidence: { level: FITTED, engineReleaseId: "vllm-qwen4" }
+            evidence: { level: FITTED, engineReleaseId: "vllm-qwen4", date: "2026-12-06" }
             parameters:
               modelLoadingBaseBytes: 23723311267
               mtpBytes: 2527288472
@@ -702,7 +702,7 @@ configurations:
         # The margin covers the largest under-prediction, 28,146,291 B.
         bindingSizing:
           - bindingId: "basalt-nvfp4"
-            evidence: { level: FITTED, engineReleaseId: "basalt-84cc024" }
+            evidence: { level: FITTED, engineReleaseId: "basalt-84cc024", date: "2026-12-06" }
             parameters:
               baseAccelBytes: 3042435699
               expertBytes: 18122014720
@@ -873,7 +873,7 @@ configurations:
         # expertBytes: 10,240 expert slots of 1,769,728 bytes; the default budget holds them all.
         bindingSizing:
           - bindingId: "basalt-nvfp4"
-            evidence: { level: FITTED, engineReleaseId: "basalt-84cc024" }
+            evidence: { level: FITTED, engineReleaseId: "basalt-84cc024", date: "2026-12-06" }
             parameters:
               baseAccelBytes: 2703837259
               expertBytes: 18122014720

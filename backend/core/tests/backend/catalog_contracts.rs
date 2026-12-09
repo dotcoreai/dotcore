@@ -1129,7 +1129,7 @@ fn llama_cpp_request_state_scales_the_estimate_with_the_parallel_requests() {
           unit: bytes
           equation: "${baseAccelBytes} + 10 * ${total-context} + ${parallel-requests} * ${slotStateBytes}"
 "#,
-        r#"        evidence: { level: FITTED }
+        r#"        evidence: { level: FITTED, engineReleaseId: "fixture-engine", date: 2026-11-01 }
         bindingSizing:
           - bindingId: "sized"
             parameters: { baseAccelBytes: 5000 }
@@ -3592,6 +3592,54 @@ fn repository_catalog() -> Catalog {
     .expect("repository catalog")
 }
 
+/// The class read gives the master hierarchy, which a fixture layer's classes leave alone.
+#[test]
+fn hardware_classes_form_one_hierarchy() {
+    let parents = std::collections::BTreeMap::from(
+        [
+            ("nvidia-dedicated", "nvidia"),
+            ("nvidia-gb10", "nvidia-unified"),
+            ("nvidia-gb202", "nvidia-dedicated"),
+            ("nvidia-unified", "nvidia"),
+        ]
+        .map(|(class, parent)| (class.to_owned(), parent.to_owned())),
+    );
+    let master = repository_catalog();
+    assert_eq!(
+        master
+            .list_hardware_classes()
+            .iter()
+            .map(|class| class.hardware_class_id.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "apple",
+            "nvidia",
+            "nvidia-dedicated",
+            "nvidia-gb10",
+            "nvidia-gb202",
+            "nvidia-unified"
+        ]
+    );
+    assert_eq!(master.hardware_class_parents(), &parents);
+
+    // Each layer adds a class matching what `nvidia` matches, so it has no parent either.
+    for layer in [
+        "simulated-site/catalog",
+        "simulated-docker-site/catalog",
+        "development-catalog",
+    ] {
+        let catalog = Catalog::load_development_sources(
+            &repository_catalog_root(),
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../fixtures")
+                .join(layer),
+            dotcore::model::engine::declaration_validator(),
+        )
+        .expect(layer);
+        assert_eq!(catalog.hardware_class_parents(), &parents, "{layer}");
+    }
+}
+
 fn repository_catalog_root() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -3739,7 +3787,7 @@ fn synthetic_sizing_catalog() -> Catalog {
           unit: bytes
           equation: "${parallel-requests} * MiB"
 "#,
-        r#"        evidence: { level: FITTED }
+        r#"        evidence: { level: FITTED, engineReleaseId: "fixture-engine", date: 2026-11-01 }
         bindingSizing:
           - bindingId: "sized"
             parameters: { base: 1000 }
@@ -4239,6 +4287,8 @@ configurations:
         hardwareRequirements: { minimumSystemMemoryBytes: "16000000000" }
         evidence:
           level: FITTED
+          engineReleaseId: "fixture-omlx"
+          date: 2026-11-01
         bindingSizing: [{ bindingId: "fixture-mlx-4bit" }]
     engineConfiguration:
       engineKind: "ENGINE_KIND_OMLX"

@@ -9,6 +9,7 @@
 //! aborting the whole load, so one bad file never hides the rest.
 
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -46,12 +47,20 @@ pub(super) fn load_catalog_source(
     );
     load_engines(catalog_root, source, &mut records.engines, diagnostics);
     load_engine_lines(catalog_root, source, &mut records.engine_lines, diagnostics);
+    let earlier_classes = records.hardware_classes.len();
     load_hardware_classes(
         catalog_root,
         source,
         &mut records.hardware_classes,
         diagnostics,
     );
+    if role == CatalogSourceRole::Master {
+        records.master_hardware_class_ids.extend(
+            records.hardware_classes[earlier_classes..]
+                .iter()
+                .map(|(_, class)| class.hardware_class_id.clone()),
+        );
+    }
     load_recommendations(
         catalog_root,
         source,
@@ -89,6 +98,7 @@ pub(super) struct CatalogSourceRecords {
     pub(super) engines: Vec<(String, EngineRelease)>,
     pub(super) engine_lines: Vec<(String, EngineLine)>,
     pub(super) hardware_classes: Vec<(String, HardwareClass)>,
+    pub(super) master_hardware_class_ids: BTreeSet<String>,
     pub(super) recommendations: Vec<(String, HardwareClassRecommendations)>,
     pub(super) applications: Vec<(String, Application)>,
     pub(super) upstream_model_templates: Vec<(String, UpstreamModelTemplate)>,

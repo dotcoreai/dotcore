@@ -40,11 +40,11 @@ impl<'a> Releases<'a> {
             .find(|choice| choice.engine_release_id == id)
     }
 
-    /// A choice in one phrase: its version and upstream date, and "unsized" where the
-    /// configuration has no sizing of its own on it.
+    /// A choice in one phrase: its version and upstream date, and whether the configuration is
+    /// not sized on it.
     pub(super) fn describe(&self, choice: &EngineReleaseChoice) -> String {
         let release = format!("{} · {}", choice.engine_version, choice.released_on);
-        match unsized_label(choice.sizing_status.as_ref()) {
+        match not_sized_label(choice.sizing_status.as_ref()) {
             "" => release,
             label => format!("{release} · {label}"),
         }
@@ -61,7 +61,7 @@ pub(super) fn picked(estimate: &EstimateLocalModelResourcesResponse) -> Option<&
 }
 
 /// The dry run's table of releases, in the server's order: each with its version, upstream date
-/// and whether it is unsized, marking the one used without the flag.
+/// and whether it is not sized, marking the one used without the flag.
 pub(super) fn release_messages(estimate: &EstimateLocalModelResourcesResponse) -> Vec<Message> {
     let Some(releases) = Releases::of(estimate) else {
         return Vec::new();
@@ -79,7 +79,7 @@ pub(super) fn release_messages(estimate: &EstimateLocalModelResourcesResponse) -
                 choice.engine_release_id.clone(),
                 choice.engine_version.clone(),
                 choice.released_on.clone(),
-                unsized_label(choice.sizing_status.as_ref()).to_owned(),
+                not_sized_label(choice.sizing_status.as_ref()).to_owned(),
                 mark.to_owned(),
             ]
         })
@@ -95,17 +95,10 @@ pub(super) fn release_messages(estimate: &EstimateLocalModelResourcesResponse) -
     ]
 }
 
-/// "unsized" where the configuration has no sizing of its own on a release, carried over or not
-/// sized; empty where it has.
-fn unsized_label(status: Option<&SizingStatus>) -> &'static str {
-    match status {
-        Some(status)
-            if !status.carried_over
-                && status.level() != SizingLevel::NotSized
-                && status.level() != SizingLevel::Unspecified =>
-        {
-            ""
-        }
-        _ => "unsized",
+/// What a release the configuration isn't sized on reads as; empty where it is sized.
+fn not_sized_label(status: Option<&SizingStatus>) -> &'static str {
+    match status.map(SizingStatus::level) {
+        Some(SizingLevel::Rough | SizingLevel::Fitted) => "",
+        Some(SizingLevel::NotSized | SizingLevel::Unspecified) | None => "not sized",
     }
 }

@@ -12,27 +12,20 @@ import {
 } from "./engine-release-choices";
 
 describe("engineReleaseChoices", () => {
-  it("reads each choice's version, date and whether it is unsized in the server's order, and the release the class resolves to", () => {
+  it("reads each choice's version, date and whether it is not sized in the server's order, and the release the class resolves to", () => {
     const estimate = create(HardwareClassResourceEstimateSchema, {
       engineReleaseChoices: [
         {
           engineReleaseId: "llama-cpp-2026-11-26",
           engineVersion: "b7210",
           releasedOn: "2026-11-26",
-          sizingStatus: {
-            carriedOver: true,
-            establishedOnEngineReleaseId: "llama-cpp-2026-11-13",
-            level: SizingLevel.FITTED,
-          },
+          sizingStatus: { level: SizingLevel.NOT_SIZED },
         },
         {
           engineReleaseId: "llama-cpp-2026-11-13",
           engineVersion: "b7100",
           releasedOn: "2026-11-13",
-          sizingStatus: {
-            establishedOnEngineReleaseId: "llama-cpp-2026-11-13",
-            level: SizingLevel.FITTED,
-          },
+          sizingStatus: { level: SizingLevel.ROUGH },
         },
       ],
       hardwareClassId: "nvidia",
@@ -43,14 +36,14 @@ describe("engineReleaseChoices", () => {
       choices: [
         {
           engineReleaseId: "llama-cpp-2026-11-26",
+          notSized: true,
           releasedOn: "2026-11-26",
-          unsized: true,
           version: "b7210",
         },
         {
           engineReleaseId: "llama-cpp-2026-11-13",
+          notSized: false,
           releasedOn: "2026-11-13",
-          unsized: false,
           version: "b7100",
         },
       ],
@@ -65,27 +58,27 @@ describe("engineReleaseChoices", () => {
     expect(engineReleaseChoices(undefined)).toBeUndefined();
   });
 
-  it("labels a picked release by its version, marked unsized where the configuration has no sizing of its own", () => {
+  it("labels a picked release by its version, marked where the configuration is not sized on it", () => {
     expect(engineReleaseChoiceLabel(sized)).toBe("b7100");
-    expect(engineReleaseChoiceLabel(carriedOver)).toBe("b7210 · unsized");
+    expect(engineReleaseChoiceLabel(notSized)).toBe("b7210 · not sized");
   });
 
-  it("labels a release in the picker by its version and date, marked unsized where it applies", () => {
+  it("labels a release in the picker by its version and date, marked not sized where it applies", () => {
     expect(engineReleaseOptionLabel(sized)).toBe("b7100 · 2026-11-13");
-    expect(engineReleaseOptionLabel(carriedOver)).toBe("b7210 · 2026-11-26 · unsized");
+    expect(engineReleaseOptionLabel(notSized)).toBe("b7210 · 2026-11-26 · not sized");
   });
 });
 
 const sized: EngineReleaseChoice = {
   engineReleaseId: "a",
+  notSized: false,
   releasedOn: "2026-11-13",
-  unsized: false,
   version: "b7100",
 };
 
-const carriedOver: EngineReleaseChoice = {
+const notSized: EngineReleaseChoice = {
   engineReleaseId: "b",
+  notSized: true,
   releasedOn: "2026-11-26",
-  unsized: true,
   version: "b7210",
 };

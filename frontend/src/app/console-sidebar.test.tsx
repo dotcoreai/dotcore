@@ -54,6 +54,10 @@ function renderNavigation(initialEntry = "/models", pending = false) {
             element: <NavigationPage title="Maintainer page" pending={pending} />,
           },
           {
+            path: "/models/maintainer/engines",
+            element: <NavigationPage title="Maintainer engines page" pending={pending} />,
+          },
+          {
             path: "/routes",
             element: <NavigationPage title="Routes page" pending={pending} />,
           },
@@ -175,6 +179,26 @@ describe("ConsoleSidebar primary destinations", () => {
     });
 
     expect(modelsLinks().map(([label]) => label)).toEqual(["Models", "Catalog", "Scheduling"]);
+  });
+
+  it("keeps Maintainer the current destination on its views", async () => {
+    setViewportWidth(1280);
+    writeDeveloperSettings(window.localStorage, {
+      ...DEFAULT_DEVELOPER_SETTINGS,
+      maintainerViewEnabled: true,
+    });
+    renderNavigation("/models/maintainer/engines");
+
+    const maintainer = await screen.findByRole("link", { name: "Maintainer" });
+
+    expect(maintainer).toHaveAttribute("aria-current", "page");
+    expect(maintainer).toHaveAttribute("data-active");
+    expect(
+      screen
+        .getAllByRole("link")
+        .filter((link) => link.hasAttribute("data-active"))
+        .map((link) => link.textContent),
+    ).toEqual(["Maintainer"]);
   });
 
   it("groups the Apps and Catalog links under Apps, open on the Apps pages", () => {

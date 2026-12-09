@@ -124,7 +124,7 @@ function EngineReleaseField({ choices, disabled, onChange, value }: EngineReleas
   return (
     <Field
       controlId="model-deploy-engine-release"
-      help="Which engine version runs the profile. It starts on the release Dotcore picks; one marked unsized starts in full GPU."
+      help="Which engine version runs the profile. It starts on the release Dotcore picks; one marked not sized starts in full GPU."
       label="Engine release"
     >
       {(control) => (

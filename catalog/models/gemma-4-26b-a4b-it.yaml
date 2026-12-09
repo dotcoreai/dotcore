@@ -158,7 +158,7 @@ configurations:
             ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "nvidia-unified"
-        evidence: { level: FITTED }
+        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-11-30" }
         # The prompt cache shares the unified pool with the model.
         parameters:
           promptCacheOnAccelerator: 1
@@ -181,7 +181,7 @@ configurations:
               accelBytesPerContextToken: 22144
               marginBytes: 181403648
       - hardwareClassId: "nvidia-dedicated"
-        evidence: { level: ROUGH }
+        evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-11-30" }
         # The prompt cache stays in host memory, outside the GPU's own memory.
         parameters:
           promptCacheOnAccelerator: 0
@@ -207,7 +207,7 @@ configurations:
               accelBytesPerContextToken: 22144
               marginBytes: 181403648
       - hardwareClassId: "apple"
-        evidence: { level: ROUGH }
+        evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-11-30" }
         # Apple Silicon is always unified memory.
         parameters:
           promptCacheOnAccelerator: 1
@@ -336,7 +336,7 @@ configurations:
             ${kv-offloading-size-gib} * GiB
     hardwareSupport:
       - hardwareClassId: "nvidia"
-        evidence: { level: ROUGH }
+        evidence: { level: ROUGH, engineReleaseId: "vllm-v0-34-0", date: "2026-11-26" }
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "24000000000"
           minimumSystemMemoryBytes: "64000000000"

@@ -128,6 +128,8 @@ option effects itself.
 - Every engine release declares its upstream date: the UTC calendar date of the upstream commit it
   pins, the tag's commit for a tagged release, so every engine is dated by one rule whatever its
   version looks like. A release without a valid date is refused.
+- Every sizing evidence mark and same-sizing entry declares a calendar date, and is refused without
+  a valid one.
 - A configuration may exclude release parameters, never a shared engine parameter. Its profiles and
   sizing may name only the parameters it keeps. Exclusions apply before the other checks; engine
   adapters decide which exclusions an engine path requires.
@@ -235,7 +237,8 @@ one model.
 - Names the releases of one engine and their roles: one default, at most one candidate under
   evaluation that nothing runs by default, the releases configurations pin, and retired names whose
   release is gone, kept so older sizing marks still resolve.
-- May say that two of its releases hold memory the same way, except for named configurations.
+- May say that two of its releases hold memory the same way, except for named configurations, with
+  the date of the check that showed it.
 - A bump adds a release as the candidate, then promotes it to the default. A parameter that changes
   type, unit or meaning starts a new line.
 
@@ -245,6 +248,9 @@ one model.
   matches ([models](models.md#resolving-a-deployment)).
 - Its selector may name exact GPU models, matching a target only when every GPU the target uses
   reports one. Engine artifact selectors can't.
+- The master catalog's classes form one hierarchy: any two nest one in the other or match no target
+  in common. The class read gives each class's parent, the narrowest master class wider than it, so
+  clients show the hierarchy without comparing selectors.
 
 ### Sizing
 
@@ -252,16 +258,32 @@ one model.
   parameter values the caller omitted, and advisory estimates for GPU and host memory.
 - A class or binding is sized exactly when a sizing evidence mark covers it. A class's mark covers
   all its bindings and a binding's own mark overrides it. Constants no mark covers are rejected.
-- A mark states how well the sizing is established: rough (copied, derived or unclear), fitted
-  (measured on that class) or validated (checked at its engine release). It may name the engine
-  release the sizing was established on: a name of the configuration's engine line, retired names
-  included. Marks stay private with the constants.
-- A mark keeps its level on its own release, or on one linked to it by a same-sizing entry that
-  doesn't except the configuration. Otherwise the sizing is carried over: it still estimates, with
-  its level unchanged, and shows it was established elsewhere. A mark that names no release is
-  always carried over.
-- Clients get this derived sizing status: not sized or the level, the release it was established
-  on, and whether it is carried over. Equations, constants and marks never leave the server.
+- A mark states how well the sizing is established: rough (copied, derived or unclear) or fitted
+  (measured on that class), the date its constants were last established, and the engine release
+  the configuration ran then: a name of the configuration's engine line, retired names included.
+  Marks stay private with the constants, except for what the catalog support read answers below.
+- Two releases share sizing when they are the same one, or a same-sizing entry that doesn't except
+  the configuration links them.
+- A configuration with a mark is **sized on a release** that shares sizing with the one it runs by
+  default or with the mark's. It has the mark's level there and is not sized on any other release,
+  where the constants still estimate. This one answer holds for operators, maintainers and the
+  sizing work alike. The mark's release and date are provenance: they never change the answer, and
+  only the catalog support read gives them.
+- Maintainers see sizing per profile on a hardware class: the sizing of the profile's default
+  binding on its configuration there. Profiles are the only source of these rows, so a binding no
+  profile defaults to has none.
+- Equations and constants never leave the server.
+- The status is readable per configuration, hardware class and binding, without a site
+  ([models](models.md#advisory-reads)).
+- Sizing work follows one order, which the server computes: not sized, then rough. Fitted is no
+  work, whatever release the mark names. Within a step: the best recommendation position, then the
+  model's intelligence, a model with no score first, then the model, profile and class identifiers.
+- An engine bump creates no sizing work. A release a sample passes on becomes the default and the
+  line links it to the old one, so every configuration stays sized at its level; a configuration
+  the sample flags stays pinned on the old release, sized there.
+- The catalog support read lists, for each live release, the profiles on a hardware class that run
+  it: those pinned to it, or not pinned elsewhere when it is the default. A candidate lists none
+  until it is promoted or pinned.
 - A binding with no mark is not sized. Its configuration still deploys, and it is never recommended
   ([recommendations](recommendations.md)). Sizing is added later as evidence arrives.
 - Sizing produces estimates only. The capacity component turns them into demands and verdicts

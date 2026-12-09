@@ -260,7 +260,7 @@ function profileTableUi(
           <MemoryValue
             memory={row.memory}
             pending={table.memoryPending}
-            sizing={row.sizing?.status}
+            sizing={row.sizing?.level}
           />
         ),
       },

@@ -27,7 +27,8 @@ use dotcore_proto::dotcore::{
     model::v1::{
         CreateModelDeploymentRequest, CreateModelDeploymentResponse,
         EstimateLocalModelResourcesRequest, EstimateLocalModelResourcesResponse,
-        FollowDeploymentLogsRequest, ListModelDeploymentsRequest, ListModelDeploymentsResponse,
+        FollowDeploymentLogsRequest, ListCatalogSupportRequest, ListCatalogSupportResponse,
+        ListModelDeploymentsRequest, ListModelDeploymentsResponse,
         ListModelProfileCompatibilityRequest, ListModelProfileCompatibilityResponse,
         ListModelRecommendationsRequest, ListModelRecommendationsResponse, PauseModelRequest,
         PauseModelResponse, PreviewLocalModelDeploymentRequest,
@@ -146,6 +147,13 @@ impl ModelDeploymentServiceContract for IsolatedModelService {
         request: Request<ListModelRecommendationsRequest>,
     ) -> Result<Response<ListModelRecommendationsResponse>, Status> {
         self.service.list_model_recommendations(request).await
+    }
+
+    async fn list_catalog_support(
+        &self,
+        request: Request<ListCatalogSupportRequest>,
+    ) -> Result<Response<ListCatalogSupportResponse>, Status> {
+        self.service.list_catalog_support(request).await
     }
 
     async fn create_model_deployment(

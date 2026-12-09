@@ -28,14 +28,15 @@ skill to bump an engine. [`engines/AGENTS.md`](../engines/AGENTS.md) says where 
 - Every sized hardware class or binding carries an `evidence` mark; the
   [catalog spec](../docs/specs/catalog.md#sizing) says what it covers. Give the level its source
   supports: `FITTED` when the base and the default launch's context slope were measured on that
-  class, `VALIDATED` only when it was checked at its engine release, `ROUGH` otherwise (copied
-  from another class, derived, a single operating point, or unclear).
-- Name `engineReleaseId` only when the measuring build is or was a catalog release, the oldest when
-  terms come from several; it must be a name of the configuration's engine line, so a past release
-  stays among the line's `retired` names. Otherwise leave it out; never default it to the current
-  release.
-- An engine bump never edits a mark: it records where the sizing was established, so a bump's
-  search and replace of the old release id leaves marks alone.
+  class, `ROUGH` otherwise (copied from another class, derived, a single operating point, or
+  unclear).
+- Set `date` (`YYYY-MM-DD`) to the day the constants the mark covers were last established: change
+  it with a measurement or refit, never with a rename or a move between layers.
+- Name `engineReleaseId` on every mark: the catalog release the configuration ran when the constants
+  were set, the oldest when terms come from several. It must be a name of the configuration's engine
+  line, so a past release stays among the line's `retired` names.
+- An engine bump never edits a mark, its date included: it records where and when the sizing was
+  established, so a bump's search and replace of the old release id leaves marks alone.
 
 ## Parameters
 

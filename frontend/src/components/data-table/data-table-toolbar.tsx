@@ -1,4 +1,11 @@
-import { Columns3Icon, ListFilterIcon, SearchIcon, XIcon } from "lucide-react";
+import {
+  ChevronsDownUpIcon,
+  ChevronsUpDownIcon,
+  Columns3Icon,
+  ListFilterIcon,
+  SearchIcon,
+  XIcon,
+} from "lucide-react";
 import { type ReactNode, useState } from "react";
 
 import type {
@@ -7,6 +14,7 @@ import type {
   FacetValue,
 } from "@/components/data-table/data-table-model";
 import type { DataTablePredicate, DataTableView } from "@/components/data-table/data-table-view";
+import type { DataTableExpansion } from "@/components/data-table/use-data-table-expansion";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -34,6 +42,8 @@ export interface DataTableToolbarProps<
   chipSettings?: Partial<Record<F, DataTableChipSetting>>;
   /** Host controls shown after the filters and Reset, before the View menu. */
   controls?: ReactNode;
+  /** The table's open rows, for a button beside the View menu that opens or closes them all. */
+  expansion?: Pick<DataTableExpansion<unknown>, "allOpen" | "setAllOpen">;
   facets: T["facets"];
   /**
    * Restores the default view and every chip setting in one update, for a host that keeps them
@@ -64,7 +74,8 @@ export interface DataTableChipSetting {
 /**
  * A data table toolbar: row search, one chip per shown filter predicate with its value menu and any
  * setting it carries, the Filter menu that adds predicates, Reset while the view or a shown chip's
- * setting differs from its default, and the View menu that toggles columns unless the columns are fixed.
+ * setting differs from its default, Expand all or Collapse all with `expansion`, and the View menu
+ * that toggles columns unless the columns are fixed.
  */
 export function DataTableToolbar<
   Row,
@@ -75,6 +86,7 @@ export function DataTableToolbar<
 >({
   chipSettings,
   controls,
+  expansion,
   facets,
   onReset,
   onViewChange,
@@ -82,6 +94,8 @@ export function DataTableToolbar<
   view,
 }: DataTableToolbarProps<Row, Unit, C, F, T>) {
   const { codec, definition } = ui;
+  // A facet counts what its definition says: the rows, or the children they open on.
+  const facetNoun = (definition.facetCounts === "children" && ui.child?.noun) || ui.noun;
   // The chip whose value menu is open, so a predicate added from the Filter menu opens its values.
   const [openField, setOpenField] = useState<F>();
   const hiddenFields = definition.fields.filter(
@@ -137,7 +151,7 @@ export function DataTableToolbar<
             field={ui.fields[predicate.field]}
             key={predicate.field}
             label={field.label}
-            noun={ui.noun}
+            noun={facetNoun}
             onOpenChange={(open) => setOpenField(open ? predicate.field : undefined)}
             onRemove={() => removePredicate(predicate.field)}
             onValuesChange={(values) => setValues(predicate.field, values)}
@@ -182,9 +196,24 @@ export function DataTableToolbar<
         </Button>
       )}
       {controls}
+      {expansion || !ui.fixedColumns ? <span className="flex-1" /> : null}
+      {expansion ? (
+        <Button
+          onClick={() => expansion.setAllOpen(!expansion.allOpen)}
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          {expansion.allOpen ? (
+            <ChevronsDownUpIcon aria-hidden="true" />
+          ) : (
+            <ChevronsUpDownIcon aria-hidden="true" />
+          )}
+          {expansion.allOpen ? "Collapse all" : "Expand all"}
+        </Button>
+      ) : null}
       {ui.fixedColumns ? null : (
         <>
-          <span className="flex-1" />
           <DropdownMenu>
             <DropdownMenuTrigger render={<Button size="sm" type="button" variant="outline" />}>
               <Columns3Icon aria-hidden="true" />
@@ -283,7 +312,12 @@ function PredicateChip({
         >
           <Icon aria-hidden="true" className="text-muted-foreground" />
           <span className="text-muted-foreground">{label}</span>
-          <span className={cn(summary ? "font-semibold" : "text-muted-foreground italic")}>
+          <span
+            className={cn(
+              "min-w-0 truncate",
+              summary ? "font-semibold" : "text-muted-foreground italic",
+            )}
+          >
             {summary || "any"}
           </span>
           {settingSummary ? (

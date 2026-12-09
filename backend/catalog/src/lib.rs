@@ -20,9 +20,9 @@ use dotcore_proto::dotcore::catalog::v1::{
     HardwareRequirements, Model, ModelArtifact, ModelArtifactBinding, ModelEngineConfiguration,
     ModelOptionValues, ModelProfile, ParameterValues, UpstreamModelTemplate,
 };
-use dotcore_proto::dotcore::model::v1::EngineReleaseChoice;
 #[cfg(test)]
 use dotcore_proto::dotcore::model::v1::ResolvedLocalModelDeploymentSnapshot;
+use dotcore_proto::dotcore::model::v1::{EngineReleaseChoice, ListCatalogSupportResponse};
 
 pub mod context_behavior;
 pub mod launch_rejection;
@@ -43,7 +43,7 @@ pub use selector::{SelectorRelation, selector_relation};
 pub use sensitive_names::{is_sensitive_name, may_carry_secret};
 pub use sizing::{
     ACCELERATOR_MEMORY_RESOURCE, HOST_MEMORY_RESOURCE, ScalarResourceEstimate, SizingError,
-    SizingFitModel, SizingLevel, SizingStatus,
+    SizingFitModel, SizingLevel, SizingRecord, SizingStatus,
 };
 use sizing::{CompiledSizing, SizingKey};
 use source::{CatalogSourceRecords, CatalogSourceRole, load_catalog_source};
@@ -63,6 +63,7 @@ pub struct Catalog {
     engines: BTreeMap<String, EngineRelease>,
     engine_lines: BTreeMap<String, EngineLine>,
     hardware_classes: BTreeMap<String, HardwareClass>,
+    hardware_class_parents: BTreeMap<String, String>,
     recommendations: BTreeMap<String, HardwareClassRecommendations>,
     applications: BTreeMap<String, Application>,
     upstream_model_templates: BTreeMap<String, UpstreamModelTemplate>,
@@ -265,10 +266,23 @@ impl Catalog {
         self.hardware_classes.values().cloned().collect()
     }
 
+    /// The narrowest master catalog class wider than each hardware class, keyed by class id; a
+    /// class no master class is wider than has none.
+    pub fn hardware_class_parents(&self) -> &BTreeMap<String, String> {
+        &self.hardware_class_parents
+    }
+
     /// Returns the model recommendations of every hardware class that declares them, ordered by
     /// class id, each list in its declared priority order.
     pub fn list_hardware_class_recommendations(&self) -> Vec<HardwareClassRecommendations> {
         self.recommendations.values().cloned().collect()
+    }
+
+    /// How well the catalog supports each model configuration on each hardware class it supports,
+    /// in sizing work order, with the declared recommendation lists and the rows each entry
+    /// resolves to. Advisory, and read from the catalog alone.
+    pub fn list_catalog_support(&self) -> ListCatalogSupportResponse {
+        sizing::catalog_support(self)
     }
 
     /// Returns cloned application declarations in deterministic identity order.
@@ -384,7 +398,7 @@ impl Catalog {
     }
 
     /// The engine releases a configuration can run, newest upstream date first and ties by release
-    /// ID, each with how well the configuration's binding is sized on one hardware class when it
+    /// ID, each with the sizing status of the configuration's binding on one hardware class when it
     /// runs it. Empty when the catalog doesn't hold the configuration or its line.
     pub fn engine_release_choices(
         &self,
@@ -551,8 +565,29 @@ impl Catalog {
         }
     }
 
+    /// The sizing record of a configuration's binding on one hardware class: its level, date and
+    /// the release it was set on; none when it isn't sized. Whether estimates exist depends on it
+    /// alone, whatever release the configuration runs.
+    pub fn sizing_record(
+        &self,
+        model_id: &str,
+        configuration_id: &str,
+        hardware_class_id: &str,
+        binding_id: &str,
+    ) -> Option<SizingRecord<'_>> {
+        let key = SizingKey {
+            model_id: model_id.to_owned(),
+            configuration_id: configuration_id.to_owned(),
+            hardware_class_id: hardware_class_id.to_owned(),
+            binding_id: binding_id.to_owned(),
+        };
+        self.sizing.get(&key).map(CompiledSizing::record)
+    }
+
     /// How well a configuration's binding is sized on one hardware class when it runs an engine
-    /// release: the release it resolves to, or the one an override names.
+    /// release. Sizing counts on the releases that hold memory the same way as the one the
+    /// configuration runs, or as the one the sizing was set on; on any other release the binding
+    /// is not sized.
     pub fn sizing_status(
         &self,
         model_id: &str,
@@ -561,20 +596,23 @@ impl Catalog {
         binding_id: &str,
         engine_release_id: &str,
     ) -> SizingStatus {
-        let key = SizingKey {
-            model_id: model_id.to_owned(),
-            configuration_id: configuration_id.to_owned(),
-            hardware_class_id: hardware_class_id.to_owned(),
-            binding_id: binding_id.to_owned(),
-        };
-        let Some(sizing) = self.sizing.get(&key) else {
+        let Some(record) =
+            self.sizing_record(model_id, configuration_id, hardware_class_id, binding_id)
+        else {
             return SizingStatus::NotSized;
         };
         // Sizing compiles only for a configuration whose engine line the catalog holds.
         let Some(line) = self.configuration_line(model_id, configuration_id) else {
             return SizingStatus::NotSized;
         };
-        sizing.status(line, model_id, configuration_id, engine_release_id)
+        sizing::sizing_status(
+            &record,
+            line,
+            model_id,
+            configuration_id,
+            self.configuration_engine_release_id(model_id, configuration_id),
+            engine_release_id,
+        )
     }
 
     /// Whether two engine releases hold memory the same way for a configuration: they are the same
@@ -796,6 +834,7 @@ impl Catalog {
                 engines: validated.engines,
                 engine_lines: validated.engine_lines,
                 hardware_classes: validated.hardware_classes,
+                hardware_class_parents: validated.hardware_class_parents,
                 recommendations: validated.recommendations,
                 applications: validated.applications,
                 upstream_model_templates: validated.upstream_model_templates,
@@ -1122,13 +1161,6 @@ pub struct EngineReleasePick {
     named_release: Option<String>,
 }
 
-impl EngineReleasePick {
-    /// Whether the operator picked a release other than the one the configurations resolve to.
-    pub fn is_override(&self) -> bool {
-        self.named_release.is_some()
-    }
-}
-
 /// A release named for a local selection that its profile's configurations can't run, with the
 /// reason and the releases they can run.
 #[derive(Debug, thiserror::Error)]
@@ -1343,8 +1375,14 @@ impl CatalogBuilder {
     pub fn build(self) -> Result<Catalog, CatalogError> {
         let mut diagnostics = Vec::new();
         let engine_validator = self.engine_validator.unwrap_or(&REJECT_ENGINE_DECLARATIONS);
+        let master_hardware_class_ids = self
+            .hardware_classes
+            .iter()
+            .map(|(_, class)| class.hardware_class_id.clone())
+            .collect();
         let validated = validation::validate_catalog(
             CatalogSourceRecords {
+                master_hardware_class_ids,
                 models: self.models,
                 sizing_sources: Vec::new(),
                 engines: self.engines,
@@ -1364,6 +1402,7 @@ impl CatalogBuilder {
                 engines: validated.engines,
                 engine_lines: validated.engine_lines,
                 hardware_classes: validated.hardware_classes,
+                hardware_class_parents: validated.hardware_class_parents,
                 recommendations: validated.recommendations,
                 applications: validated.applications,
                 upstream_model_templates: validated.upstream_model_templates,
@@ -1805,7 +1844,7 @@ mod tests {
         let pick = |catalog: &Catalog, model_id: &str, release_id: &str| {
             catalog
                 .pick_engine_release(&CatalogModelId(model_id.to_owned()), "balanced", release_id)
-                .map(|picked| picked.is_override())
+                .map(|picked| picked != crate::EngineReleasePick::default())
                 .map_err(|error| error.to_string())
         };
         let choices = |catalog: &Catalog, model_id: &str| {
@@ -1945,7 +1984,7 @@ mod tests {
           unit: bytes
           equation: "${baseBytes}"
 "#,
-            r#"        evidence: { level: FITTED }
+            r#"        evidence: { level: FITTED, engineReleaseId: "fixture-engine", date: 2026-11-01 }
         bindingSizing:
           - bindingId: "sized"
             parameters:
@@ -2082,7 +2121,7 @@ mod tests {
           unit: bytes
           equation: "${baseBytes} + ${offsetBytes} + ${bytesPerToken} * ${total-context}"
 "#,
-            r#"        evidence: { level: FITTED }
+            r#"        evidence: { level: FITTED, engineReleaseId: "fixture-engine", date: 2026-11-01 }
         parameters:
           offsetBytes: 7
         bindingSizing:
@@ -2093,7 +2132,7 @@ mod tests {
             parameters:
               baseBytes: 200
       - hardwareClassId: "apple"
-        evidence: { level: FITTED }
+        evidence: { level: FITTED, engineReleaseId: "fixture-engine", date: 2026-11-01 }
         parameters:
           offsetBytes: 1000
         bindingSizing:
@@ -2199,7 +2238,7 @@ mod tests {
         for (case, support_sizing, expected) in [
             (
                 "undeclared",
-                r#"        evidence: { level: FITTED }
+                r#"        evidence: { level: FITTED, engineReleaseId: "fixture-engine", date: 2026-11-01 }
         bindingSizing:
           - bindingId: "sized"
             parameters:
@@ -2213,7 +2252,7 @@ mod tests {
             ),
             (
                 "missing-binding-constant",
-                r#"        evidence: { level: FITTED }
+                r#"        evidence: { level: FITTED, engineReleaseId: "fixture-engine", date: 2026-11-01 }
         bindingSizing:
           - bindingId: "sized"
             parameters:
@@ -2224,7 +2263,7 @@ mod tests {
             ),
             (
                 "binding-without-sizing",
-                r#"        evidence: { level: FITTED }
+                r#"        evidence: { level: FITTED, engineReleaseId: "fixture-engine", date: 2026-11-01 }
         bindingSizing:
           - bindingId: "sized"
             parameters:
@@ -2234,7 +2273,7 @@ mod tests {
             ),
             (
                 "support-entry-without-constants",
-                "        evidence: { level: FITTED }\n",
+                "        evidence: { level: FITTED, engineReleaseId: \"fixture-engine\", date: 2026-11-01 }\n",
                 "models/fixture.yaml: model \"fixture-model\" configuration \"local\" hardware class \"nvidia\" has no sizing for binding \"second\"\nmodels/fixture.yaml: model \"fixture-model\" configuration \"local\" hardware class \"nvidia\" has no sizing for binding \"sized\"",
             ),
         ] {
@@ -2267,6 +2306,40 @@ mod tests {
     }
 
     #[test]
+    fn an_evidence_mark_requires_a_calendar_date() {
+        let rejected = |date: &str| {
+            Err(format!(
+                "Catalog diagnostics: models/fixture.yaml: model \"fixture-model\" configuration \"local\" hardware class \"nvidia\" evidence mark has date {date:?}, which must be a calendar date as YYYY-MM-DD"
+            ))
+        };
+
+        assert_eq!(
+            load_mark_date(
+                r#"{ level: ROUGH, engineReleaseId: "fixture-engine", date: 2026-11-30 }"#
+            ),
+            Ok(Some("2026-11-30".to_owned()))
+        );
+        assert_eq!(
+            load_mark_date(r#"{ level: ROUGH, engineReleaseId: "fixture-engine" }"#),
+            rejected("")
+        );
+        assert_eq!(
+            load_mark_date(
+                r#"{ level: ROUGH, engineReleaseId: "fixture-engine", date: 2026-11-31 }"#
+            ),
+            rejected("2026-11-31")
+        );
+    }
+
+    #[test]
+    fn an_evidence_mark_without_an_engine_release_is_rejected_naming_the_mark() {
+        assert_eq!(
+            load_mark_date("{ level: ROUGH, date: 2026-11-30 }"),
+            Err("Catalog diagnostics: models/fixture.yaml: model \"fixture-model\" configuration \"local\" hardware class \"nvidia\" evidence mark names no engine release; name the release the configuration ran when the sizing was established".to_owned())
+        );
+    }
+
+    #[test]
     fn an_evidence_mark_names_a_release_of_the_configurations_engine_line() {
         let not_a_line_name = |release: &str| {
             format!(
@@ -2279,14 +2352,14 @@ mod tests {
             (
                 "",
                 Some(
-                    "models/fixture.yaml: model \"fixture-model\" configuration \"local\" hardware class \"nvidia\" evidence mark names an empty engine release; name the release the sizing was established at, or leave it out"
+                    "models/fixture.yaml: model \"fixture-model\" configuration \"local\" hardware class \"nvidia\" evidence mark names no engine release; name the release the configuration ran when the sizing was established"
                         .to_owned(),
                 ),
             ),
             (
                 " ",
                 Some(
-                    "models/fixture.yaml: model \"fixture-model\" configuration \"local\" hardware class \"nvidia\" evidence mark names an empty engine release; name the release the sizing was established at, or leave it out"
+                    "models/fixture.yaml: model \"fixture-model\" configuration \"local\" hardware class \"nvidia\" evidence mark names no engine release; name the release the configuration ran when the sizing was established"
                         .to_owned(),
                 ),
             ),
@@ -2312,7 +2385,7 @@ mod tests {
                 &root,
                 RECOMMENDED_MODEL_SIZING,
                 &format!(
-                    "        evidence: {{ level: ROUGH, engineReleaseId: \"{release}\" }}\n{UNPARAMETERIZED_BINDING_SIZING}"
+                    "        evidence: {{ level: ROUGH, date: 2026-11-01, engineReleaseId: \"{release}\" }}\n{UNPARAMETERIZED_BINDING_SIZING}"
                 ),
                 &format!("      values:\n{SIZING_ENGINE_CACHE_DEFAULT}"),
             );
@@ -2335,18 +2408,20 @@ mod tests {
                             "fixture-engine",
                         )
                     };
-                    let expected_status = if release == "fixture-engine" {
-                        SizingStatus::Sized {
-                            level: SizingLevel::Rough,
-                            established_on: release.to_owned(),
-                        }
-                    } else {
-                        SizingStatus::CarriedOver {
-                            level: SizingLevel::Rough,
-                            established_on: Some(release.to_owned()),
-                        }
-                    };
-                    assert_eq!(status("nvidia"), expected_status, "{release}");
+                    // The record names its release; the binding is sized on the release it runs
+                    // whichever one that is.
+                    assert_eq!(
+                        catalog
+                            .sizing_record("fixture-model", "local", "nvidia", "sized")
+                            .map(|record| record.engine_release_id),
+                        Some(release),
+                        "{release}"
+                    );
+                    assert_eq!(
+                        status("nvidia"),
+                        SizingStatus::Sized(SizingLevel::Rough),
+                        "{release}"
+                    );
                     assert_eq!(status("apple"), SizingStatus::NotSized, "{release}");
                 }
                 Some(expected) => assert_eq!(
@@ -2371,19 +2446,31 @@ mod tests {
             "Catalog diagnostics: models/fixture.yaml: model \"fixture-model\" configuration \"local\" references unknown hardware class \"tpu\""
         );
 
-        let overlapping = support_errors(
+        // Only a layer's class can overlap a master one.
+        let root = temporary_catalog_root();
+        let (master, layer) = (root.join("master"), root.join("layer"));
+        create_empty_catalog_source(&master);
+        write_sizing_engine(&master);
+        write_support_model(
+            &master,
             r#"      - hardwareClassId: "nvidia"
       - hardwareClassId: "linux-gpu"
 "#,
-            &[(
-                "linux-gpu",
-                "selector:\n  platform: { operatingSystem: \"linux\", architecture: \"amd64\" }\n  accelerators: [\"nvidia\", \"apple\"]\n",
-            )],
+        );
+        create_empty_catalog_source(&layer);
+        fs::create_dir_all(layer.join("hardware-classes")).expect("layer hardware classes");
+        write_hardware_class(
+            &layer,
+            "linux-gpu",
+            "selector:\n  platform: { operatingSystem: \"linux\", architecture: \"amd64\" }\n  accelerators: [\"nvidia\", \"apple\"]\n",
         );
         assert_eq!(
-            overlapping,
-            "Catalog diagnostics: models/fixture.yaml: model \"fixture-model\" configuration \"local\" supports hardware classes \"nvidia\" and \"linux-gpu\", whose selectors overlap without one nesting in the other"
+            Catalog::load_development_sources(&master, &layer, &ACCEPT_ENGINE_DECLARATIONS)
+                .expect_err("overlapping supported classes must reject")
+                .to_string(),
+            "Catalog diagnostics: master catalog models/fixture.yaml: model \"fixture-model\" configuration \"local\" supports hardware classes \"nvidia\" and \"linux-gpu\", whose selectors overlap without one nesting in the other"
         );
+        fs::remove_dir_all(root).expect("Catalog fixture cleanup");
 
         let repeated = support_errors(
             r#"      - hardwareClassId: "nvidia"
@@ -3662,22 +3749,8 @@ useCases:
                 ],
                 "recommendations/nvidia.yaml: duplicate model recommendations for hardware class id \"nvidia\"; first declared by recommendations/copy.yaml".to_owned(),
             ),
-            (
-                "overlapping classes",
-                nvidia_support,
-                vec![
-                    ("mixed", "hardwareClassId: \"mixed\"\n".to_owned()),
-                    ("nvidia", file("nvidia", &[assistant(&balanced)])),
-                ],
-                "recommendations/nvidia.yaml: model recommendations for hardware classes \"mixed\" and \"nvidia\" overlap without one nesting in the other".to_owned(),
-            ),
         ] {
             let root = recommendation_fixture(support);
-            write_hardware_class(
-                &root,
-                "mixed",
-                "selector:\n  accelerators: [\"nvidia\", \"apple\"]\n  memoryArchitecture: \"ACCELERATOR_MEMORY_ARCHITECTURE_DEDICATED\"\n",
-            );
             for (file_name, body) in &files {
                 super::test_support::write_recommendations(&root, file_name, body);
             }
@@ -3693,6 +3766,31 @@ useCases:
             assert_eq!(error, format!("Catalog diagnostics: {expected}"), "{case}");
             fs::remove_dir_all(root).expect("Catalog fixture cleanup");
         }
+
+        // Only a layer's class can overlap a master one.
+        let master = recommendation_fixture(nvidia_support);
+        for (file_name, body) in [
+            ("mixed", "hardwareClassId: \"mixed\"\n".to_owned()),
+            ("nvidia", file("nvidia", &[assistant(&balanced)])),
+        ] {
+            super::test_support::write_recommendations(&master, file_name, &body);
+        }
+        let layer = temporary_catalog_root();
+        create_empty_catalog_source(&layer);
+        fs::create_dir_all(layer.join("hardware-classes")).expect("layer hardware classes");
+        write_hardware_class(
+            &layer,
+            "mixed",
+            "selector:\n  accelerators: [\"nvidia\", \"apple\"]\n  memoryArchitecture: \"ACCELERATOR_MEMORY_ARCHITECTURE_DEDICATED\"\n",
+        );
+        assert_eq!(
+            Catalog::load_development_sources(&master, &layer, &ACCEPT_ENGINE_DECLARATIONS)
+                .expect_err("overlapping recommendation classes must reject")
+                .to_string(),
+            "Catalog diagnostics: master catalog recommendations/nvidia.yaml: model recommendations for hardware classes \"mixed\" and \"nvidia\" overlap without one nesting in the other"
+        );
+        fs::remove_dir_all(master).expect("Catalog fixture cleanup");
+        fs::remove_dir_all(layer).expect("Catalog fixture cleanup");
     }
 
     #[test]
@@ -4629,5 +4727,31 @@ profiles:
             dotcore_proto::yaml::to_string(application).expect("Application YAML"),
         )
         .expect("Application fixture");
+    }
+    /// Loads the sizing fixture with `mark` as its class evidence mark and returns the mark's date,
+    /// or the load error.
+    fn load_mark_date(mark: &str) -> Result<Option<String>, String> {
+        let root = temporary_catalog_root().join("mark-date");
+        create_empty_catalog_source(&root);
+        write_sizing_engine(&root);
+        write_sizing_model_with(
+            &root,
+            RECOMMENDED_MODEL_SIZING,
+            &format!("        evidence: {mark}\n{UNPARAMETERIZED_BINDING_SIZING}"),
+            &format!("      values:\n{SIZING_ENGINE_CACHE_DEFAULT}"),
+        );
+        let loaded = Catalog::load_with_policy(
+            &root,
+            OciArtifactPolicy::Development,
+            &ACCEPT_ENGINE_DECLARATIONS,
+        )
+        .map(|catalog| {
+            catalog
+                .sizing_record("fixture-model", "local", "nvidia", "sized")
+                .map(|record| record.date.to_owned())
+        })
+        .map_err(|error| error.to_string());
+        fs::remove_dir_all(root).expect("Catalog fixture cleanup");
+        loaded
     }
 }

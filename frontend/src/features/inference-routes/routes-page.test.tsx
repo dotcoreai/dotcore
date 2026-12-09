@@ -387,6 +387,7 @@ function clients(
       ),
     },
     model: {
+      listCatalogSupport: vi.fn(),
       listModelRecommendations: vi.fn(),
       listModelDeployments: vi.fn(() =>
         Promise.resolve(create(ListModelDeploymentsResponseSchema, { deployments })),

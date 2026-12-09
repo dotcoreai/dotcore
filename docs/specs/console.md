@@ -95,8 +95,7 @@ flowchart LR
   shows with the memory preview.
 - Under Advanced, offer the engine releases the server answers a profile can run on the target,
   only when there is more than one, in the server's order, each by its version and upstream date,
-  marked unsized where the configuration has no sizing of its own on it, starting at the server's
-  pick. Another pick goes with the estimate and the deployment, starts the memory mode and the
+  marked not sized where the server answers so, starting at the server's pick. Another pick goes with the estimate and the deployment, starts the memory mode and the
   engine parameters over from that release, and shows on the review step and the deployment's
   views. The console never works out which release a configuration runs.
 - Place every message by one rule, and never let one shift the layout. Nothing is inserted as a box
@@ -126,10 +125,27 @@ flowchart LR
   setting, read from and updated through the site manager ([sites](sites.md#site-manager)).
 - Explain the impact of actions, confirm destructive ones, and show actionable failures
   ([README](README.md#principles)).
-- Show how well the catalog sizes each model profile, as the server answers it: a badge on weak or
-  carried-over profiles, a per-model roll-up and a Sizing filter with a sized-only preset.
-- Show where each engine release stands on a maintainer page under Models. A per-browser developer
-  preference shows the page and its menu entry; it is off by default.
+- Show how well the catalog sizes each model profile, as the server answers it: a badge on rough
+  and not-sized profiles, a per-model roll-up and a Sizing filter with a sized-only preset.
+- Show the catalog's support to the people who maintain it on a maintainer page under Models, in one
+  vocabulary, the sizing levels not sized, rough and fitted: the sizing work, each profile on a
+  hardware class in work order, grouped as not sized, rough and fitted with their counts, showing
+  not sized and rough until the filter changes, with its engine's version and where and when it was
+  sized on hover and focus; each engine line with its live releases, newest first, each with its
+  role (default, candidate or pinned), how many of the profiles on a hardware class that run it are
+  at each level, and each one's level (with where and when it was sized), filtered by engine, role
+  and the profiles' sizing level, showing not sized and rough until the filter changes; each model
+  as a grid of its profiles against every hardware class, in the class tree's order, each cell the
+  profile's sizing level there, marked where it is recommended, repeated muted on the narrower
+  classes a wider one covers, and blank where the profile doesn't run, with how many of the model's
+  cells are sized; and each declared recommendation list with its entries in order and their levels.
+  The models grid filters by engine and sizing level; the other views by hardware class (related
+  classes included), engine, sizing level and recommended. Every view filters through the console's
+  usual table controls.
+  The hardware class filter shows each class under its wider classes, by the parent the server
+  answers for each; cells name the class alone. The page draws the server's support answer and
+  holds no ranking, roll-up, status or class rule. A per-browser developer preference shows the
+  page and its menu entry; it is off by default.
 
 #### Boundaries
 

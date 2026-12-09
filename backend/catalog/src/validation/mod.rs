@@ -80,6 +80,7 @@ pub(super) fn validate_catalog(
         engines,
         engine_lines,
         hardware_classes,
+        master_hardware_class_ids,
         recommendations,
         applications,
         upstream_model_templates,
@@ -132,6 +133,11 @@ pub(super) fn validate_catalog(
         &hardware_classes,
         "hardware class",
         |value| &value.hardware_class_id,
+        diagnostics,
+    );
+    hardware_class::report_classes_outside_the_hierarchy(
+        &hardware_classes,
+        &master_hardware_class_ids,
         diagnostics,
     );
     let hardware_class_index = validate_declarations(
@@ -228,7 +234,10 @@ pub(super) fn validate_catalog(
         &duplicate_upstream_model_templates,
         diagnostics,
     );
+    let hardware_class_parents =
+        hardware_class::parent_classes(&hardware_class_index, &master_hardware_class_ids);
     ValidatedCatalog {
+        hardware_class_parents,
         models: model_index,
         engines: engine_index,
         engine_lines: engine_line_index,
@@ -254,6 +263,7 @@ pub(super) struct ValidatedCatalog {
     pub(super) engines: BTreeMap<String, EngineRelease>,
     pub(super) engine_lines: BTreeMap<String, EngineLine>,
     pub(super) hardware_classes: BTreeMap<String, HardwareClass>,
+    pub(super) hardware_class_parents: BTreeMap<String, String>,
     pub(super) recommendations: BTreeMap<String, HardwareClassRecommendations>,
     pub(super) applications: BTreeMap<String, Application>,
     pub(super) upstream_model_templates: BTreeMap<String, UpstreamModelTemplate>,
@@ -285,8 +295,8 @@ impl std::fmt::Display for CatalogDiagnostic {
 
 /// Merges each configuration's sizing layers per marked hardware class and binding and compiles
 /// the result against every release the configuration can resolve to, keeping the resolved
-/// release's, and checks that each evidence mark names a release of the configuration's engine
-/// line. Layers of a configuration that failed validation, or of an unknown hardware class, are
+/// release's, and checks that each evidence mark has a calendar date and names a release of the
+/// configuration's engine line. Layers of a configuration that failed validation, or of an unknown hardware class, are
 /// skipped; their problems are already reported.
 fn compile_sizing(
     sources: Vec<(String, sizing::CatalogSizingSource)>,
@@ -328,14 +338,21 @@ fn compile_sizing(
         // A mark's release may be one the catalog no longer holds, so it is checked against the
         // line's names, retired ones included.
         for (context, evidence) in source.marks() {
-            let Some(release_id) = &evidence.engine_release_id else {
-                continue;
-            };
+            if !common::is_calendar_date(&evidence.date) {
+                diagnostics.push(CatalogDiagnostic::new(
+                    &location,
+                    anyhow::anyhow!(
+                        "{context} evidence mark has date {:?}, which must be a calendar date as YYYY-MM-DD",
+                        evidence.date
+                    ),
+                ));
+            }
+            let release_id = &evidence.engine_release_id;
             if release_id.trim().is_empty() {
                 diagnostics.push(CatalogDiagnostic::new(
                     &location,
                     anyhow::anyhow!(
-                        "{context} evidence mark names an empty engine release; name the release the sizing was established at, or leave it out"
+                        "{context} evidence mark names no engine release; name the release the configuration ran when the sizing was established"
                     ),
                 ));
             } else if !engine_line::is_line_name(line, release_id) {

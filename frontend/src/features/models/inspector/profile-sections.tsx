@@ -44,7 +44,7 @@ import {
   defaultCatalogChips,
   profileTableStart,
 } from "@/features/models/profiles/profile-table-seed";
-import { sizingStatusText } from "@/features/models/profiles/sizing-status";
+import { sizingLevelLabel } from "@/features/models/profiles/sizing-status";
 import { useSizedForChipSettings } from "@/features/models/profiles/use-sized-for-chip-settings";
 import type { Model, ModelProfile } from "@/gen/dotcore/catalog/v1/model_pb";
 import type { ConfiguredExecutionTarget } from "@/gen/dotcore/site/v1/service_pb";
@@ -361,18 +361,18 @@ function ProfileMemoryText({ pending, row }: { pending: boolean; row: ProfileRow
 }
 
 /**
- * A profile's sizing status: one value when the classes in view share it, otherwise one line per
- * hardware class naming the class and its status.
+ * A profile's sizing: one value when the classes in view share it, otherwise one line per hardware
+ * class naming the class and its level.
  */
 function ProfileSizingText({ row }: { row: ProfileRow }) {
   const classes = row.sizing?.classes ?? [];
-  const first = classes[0] && sizingStatusText(classes[0].status);
-  if (classes.every(({ status }) => sizingStatusText(status) === first)) return first;
+  const first = classes[0] && sizingLevelLabel(classes[0].level);
+  if (classes.every(({ level }) => sizingLevelLabel(level) === first)) return first;
 
-  return classes.map(({ displayName, hardwareClassId, status }) => (
+  return classes.map(({ displayName, hardwareClassId, level }) => (
     <span className="block" key={hardwareClassId}>
       <span className="font-normal text-muted-foreground">{displayName}</span>{" "}
-      {sizingStatusText(status)}
+      {sizingLevelLabel(level)}
     </span>
   ));
 }

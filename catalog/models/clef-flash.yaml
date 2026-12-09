@@ -82,7 +82,7 @@ configurations:
             ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "nvidia-unified"
-        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-10-19" }
+        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-10-19", date: "2026-11-26" }
         # Accelerator memory is the NVML allocation inside the shared pool; the process's resident
         # host memory comes from the same pool on top of it.
         parameters:
@@ -106,7 +106,7 @@ configurations:
               hostBytesPerContextToken: 137407
               marginBytes: 134217728
       - hardwareClassId: "nvidia-dedicated"
-        evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-10-19" }
+        evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-10-19", date: "2026-11-26" }
         parameters:
           hostOutsideAccelerator: 1
           # Derived, not measured: 400 MiB, since the GB10 base terms read about 384 MiB low
@@ -132,7 +132,7 @@ configurations:
               hostBytesPerContextToken: 137407
               marginBytes: 134217728
       - hardwareClassId: "apple"
-        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-10-19" }
+        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-10-19", date: "2026-11-26" }
         # Apple Silicon is always unified memory, and the process's physical footprint counts its
         # Metal buffers and host memory together.
         parameters:

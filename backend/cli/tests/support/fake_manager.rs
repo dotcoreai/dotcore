@@ -41,12 +41,12 @@ use dotcore_proto::dotcore::{
     model::v1::{
         self as model, CreateModelDeploymentRequest, CreateModelDeploymentResponse,
         EstimateLocalModelResourcesRequest, EstimateLocalModelResourcesResponse,
-        FollowDeploymentLogsRequest, FollowDeploymentLogsResponse, ListModelDeploymentsRequest,
-        ListModelDeploymentsResponse, ListModelProfileCompatibilityRequest,
-        ListModelProfileCompatibilityResponse, ListModelRecommendationsRequest,
-        ListModelRecommendationsResponse, ModelDeployment, ModelDeploymentDesiredState,
-        ModelDeploymentIntent, ModelDeploymentSnapshot, ModelDeploymentState,
-        ModelDeploymentStatus, PauseModelRequest, PauseModelResponse,
+        FollowDeploymentLogsRequest, FollowDeploymentLogsResponse, ListCatalogSupportRequest,
+        ListCatalogSupportResponse, ListModelDeploymentsRequest, ListModelDeploymentsResponse,
+        ListModelProfileCompatibilityRequest, ListModelProfileCompatibilityResponse,
+        ListModelRecommendationsRequest, ListModelRecommendationsResponse, ModelDeployment,
+        ModelDeploymentDesiredState, ModelDeploymentIntent, ModelDeploymentSnapshot,
+        ModelDeploymentState, ModelDeploymentStatus, PauseModelRequest, PauseModelResponse,
         PreviewLocalModelDeploymentRequest, PreviewLocalModelDeploymentResponse,
         ReadDeploymentLogsRequest, ReadDeploymentLogsResponse, RemoveModelDeploymentRequest,
         RemoveModelDeploymentResponse, ResolvedEngineArtifact,
@@ -895,6 +895,13 @@ impl ModelDeploymentService for FakeModels {
         &self,
         _request: Request<ListModelRecommendationsRequest>,
     ) -> Result<Response<ListModelRecommendationsResponse>, Status> {
+        Err(not_faked())
+    }
+
+    async fn list_catalog_support(
+        &self,
+        _request: Request<ListCatalogSupportRequest>,
+    ) -> Result<Response<ListCatalogSupportResponse>, Status> {
         Err(not_faked())
     }
 

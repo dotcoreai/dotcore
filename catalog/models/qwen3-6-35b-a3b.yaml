@@ -204,7 +204,7 @@ configurations:
             ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "nvidia-unified"
-        evidence: { level: ROUGH }
+        evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-11-26" }
         # The prompt cache shares the unified pool with the model.
         parameters:
           promptCacheOnAccelerator: 1
@@ -231,7 +231,7 @@ configurations:
               mtpBaseBytes: 937801728
               marginBytes: 134217728
       - hardwareClassId: "nvidia-dedicated"
-        evidence: { level: ROUGH }
+        evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-11-26" }
         # The prompt cache stays in host memory, outside the GPU's own memory.
         parameters:
           promptCacheOnAccelerator: 0
@@ -258,7 +258,7 @@ configurations:
               mtpBaseBytes: 937801728
               marginBytes: 134217728
       - hardwareClassId: "apple"
-        evidence: { level: ROUGH }
+        evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-11-26" }
         # Apple Silicon is always unified memory.
         parameters:
           promptCacheOnAccelerator: 1
@@ -383,7 +383,7 @@ configurations:
     hardwareSupport:
       # The minimum covers the largest default profile estimate.
       - hardwareClassId: "nvidia"
-        evidence: { level: FITTED }
+        evidence: { level: FITTED, engineReleaseId: "vllm-v0-34-0", date: "2026-11-26" }
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "32700000000"
           minimumSystemMemoryBytes: "64000000000"
@@ -498,7 +498,7 @@ configurations:
             if(${expert-vram-mib} * MiB < ${expertBytes}, ${expertBytes}, 0)
     hardwareSupport:
       - hardwareClassId: "nvidia-gb202"
-        evidence: { level: ROUGH }
+        evidence: { level: ROUGH, engineReleaseId: "strata-0-2-13", date: "2026-11-10" }
         # The device minimum fits the default cap and context; the system minimum is upstream's.
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "24000000000"
@@ -509,7 +509,7 @@ configurations:
         bindingSizing:
           # Measured: residuals within 27 MB. expertBytes: the GGUF's routed expert tensors.
           - bindingId: "q4-xl"
-            evidence: { level: FITTED }
+            evidence: { level: FITTED, engineReleaseId: "strata-0-2-13", date: "2026-11-10" }
             parameters:
               baseAccelBytes: 7934151998
               expertBytes: 20122173440
@@ -582,14 +582,14 @@ configurations:
       # The GPU shares the host memory, so each cap holds every expert: a lower cap would also pin
       # them in host memory, using the same memory twice.
       - hardwareClassId: "nvidia-gb10"
-        evidence: { level: ROUGH }
+        evidence: { level: ROUGH, engineReleaseId: "strata-0-2-13", date: "2026-11-11" }
         # Measured on a GB10 with q4-xl at one request; 2-4 requests read below the estimate.
         parameters:
           workBytesPerToken: 6181
         bindingSizing:
           # Measured: residuals within 0.5 MB.
           - bindingId: "q4-xl"
-            evidence: { level: FITTED }
+            evidence: { level: FITTED, engineReleaseId: "strata-0-2-13", date: "2026-11-11" }
             parameters:
               baseAccelBytes: 6213899606
               expertBytes: 20122173440
@@ -675,7 +675,7 @@ configurations:
             ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "apple"
-        evidence: { level: ROUGH }
+        evidence: { level: ROUGH, engineReleaseId: "omlx-0-8-4", date: "2026-11-26" }
         # The default 4 x 32k context estimates about 37.7 GB, so a 36 GiB Mac doesn't fit.
         hardwareRequirements:
           minimumSystemMemoryBytes: "48000000000"

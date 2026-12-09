@@ -288,21 +288,15 @@ message ResolvedSizing {
   // Whether the accelerator estimate is the whole-pool claim rather than an estimate from sizing.
   bool whole_pool_claim = 6;
 
-  // How well the catalog sizes the configuration's binding on its hardware class for the engine release it runs, at creation; profile compatibility reads it to judge a not-sized profile's fit by its memory minimums alone.
+  // How far the sizing of the configuration's binding on its hardware class is established for the engine release the deployment runs, at creation; profile compatibility reads it to judge a not-sized profile's fit by its memory minimums alone.
   SizingStatus status = 7;
 }
 
-// How well a configuration's binding is sized on one hardware class for the engine release it runs,
-// derived from the catalog's sizing evidence; the sizing itself stays private.
+// How well a configuration's binding is sized on one hardware class, derived from the catalog's
+// sizing evidence; the sizing itself stays private.
 message SizingStatus {
-  // How far the sizing is established; not sized without sizing evidence.
+  // How far the sizing is established; not sized when no sizing applies.
   SizingLevel level = 1;
-
-  // Engine release the sizing was established on; empty when not sized or the evidence names none.
-  string established_on_engine_release_id = 2;
-
-  // Whether the sizing was established on another release, or on one the evidence doesn't name, and is reused on this release unchecked.
-  bool carried_over = 3;
 }
 
 // Retains the exact engine release and artifact selected through a model-local
@@ -493,7 +487,4 @@ enum SizingLevel {
 
   // Sizing measured on its hardware class.
   SIZING_LEVEL_FITTED = 3;
-
-  // Sizing checked on its engine release.
-  SIZING_LEVEL_VALIDATED = 4;
 }

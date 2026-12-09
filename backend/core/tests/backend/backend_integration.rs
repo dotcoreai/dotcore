@@ -49,7 +49,7 @@ use dotcore_proto::dotcore::{
         ModelDeploymentMetadata, ModelDeploymentState, ModelDeploymentStatus,
         ModelRecommendationFit, PauseModelRequest, PreviewLocalModelDeploymentRequest,
         RecommendedModelProfile, RecommendedProfileTarget, RemoveModelDeploymentRequest,
-        ResumeModelRequest, SizingScenario, SizingScenarioUnsupportedReason,
+        ResumeModelRequest, SizingLevel, SizingScenario, SizingScenarioUnsupportedReason,
         UpdateModelDeploymentMetadataRequest, UseCaseModelRecommendations,
         create_model_deployment_request, model_deployment_exposure,
         model_deployment_service_server::ModelDeploymentService as ModelServiceContract,
@@ -1476,11 +1476,16 @@ async fn paused_model_restart_retains_exact_records_and_recovers_after_catalog_r
 }
 
 /// A deployment on a release the operator picked keeps the release and its version across pause, resume and restarts, after the catalog promotes the release and then removes it;
-/// a release the profile can't run is refused before anything is created.
+/// a release the profile can't run is refused before anything is created, and a deployment on a release its sizing doesn't count on says it is not sized.
 #[tokio::test]
 async fn a_release_pick_survives_promotion_and_removal_across_restarts() {
     let root = support::temporary_fast_fixture();
     let catalog = root.join("catalog");
+    fs::write(
+        catalog.join("models/fixture-model.yaml"),
+        support::SIZED_FIXTURE_MODEL,
+    )
+    .expect("sized fixture model");
     let default_release = fs::read_to_string(catalog.join("engines/fixture.yaml"))
         .expect("default engine release fixture");
     let set_line = |line: &str| {
@@ -1554,6 +1559,21 @@ async fn a_release_pick_survives_promotion_and_removal_across_restarts() {
     assert_eq!(
         engine(&loaded),
         ("fixture-engine-candidate".to_owned(), "2".to_owned())
+    );
+    let Some(ModelDeploymentSnapshotSource::Local(snapshot)) = loaded
+        .snapshot
+        .as_ref()
+        .and_then(|snapshot| snapshot.source.as_ref())
+    else {
+        panic!("local snapshot: {loaded:?}");
+    };
+    assert_eq!(
+        snapshot
+            .sizing
+            .as_ref()
+            .and_then(|sizing| sizing.status.as_ref())
+            .map(|status| status.level()),
+        Some(SizingLevel::NotSized)
     );
     wait_for_lifecycle_client(
         &mut client,
@@ -5524,7 +5544,7 @@ async fn profile_compatibility_sizes_a_scenario_against_the_simulated_target_mem
     let model = fs::read_to_string(&model_path).expect("model fixture");
     let support = "    hardwareSupport:\n      - hardwareClassId: \"fixture-nvidia\"\n        hardwareRequirements:\n          minimumSystemMemoryBytes: \"1\"\n";
     let sized = format!(
-        "    sizing:\n      parameters: {{ baseBytes: 20000000000, bytesPerContextToken: 100000, slotStateBytes: 500000000 }}\n      estimates:\n        acceleratorMemory:\n          unit: bytes\n          equation: \"${{baseBytes}} + ${{bytesPerContextToken}} * ${{total-context}} + ${{parallel-requests}} * ${{slotStateBytes}}\"\n        hostMemory:\n          unit: bytes\n          equation: \"${{prompt-cache-memory-mib}} * MiB\"\n{support}        evidence:\n          level: FITTED\n        bindingSizing: [{{ bindingId: \"fixture-artifact\" }}]\n"
+        "    sizing:\n      parameters: {{ baseBytes: 20000000000, bytesPerContextToken: 100000, slotStateBytes: 500000000 }}\n      estimates:\n        acceleratorMemory:\n          unit: bytes\n          equation: \"${{baseBytes}} + ${{bytesPerContextToken}} * ${{total-context}} + ${{parallel-requests}} * ${{slotStateBytes}}\"\n        hostMemory:\n          unit: bytes\n          equation: \"${{prompt-cache-memory-mib}} * MiB\"\n{support}        evidence:\n          level: FITTED\n          engineReleaseId: \"fixture-engine\"\n          date: 2026-11-01\n        bindingSizing: [{{ bindingId: \"fixture-artifact\" }}]\n"
     );
     assert!(model.contains(support), "fixture hardware support");
     fs::write(&model_path, model.replace(support, &sized)).expect("sized model fixture");

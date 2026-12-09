@@ -877,6 +877,8 @@ configurations:
           minimumSystemMemoryBytes: "64000000000"
         evidence:
           level: FITTED
+          engineReleaseId: "fixture-strata"
+          date: 2026-11-01
         bindingSizing:
           - bindingId: "fixture-strata-artifact"
     engineConfiguration:

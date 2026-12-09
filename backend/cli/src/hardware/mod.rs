@@ -51,7 +51,7 @@ impl HardwareCommand {
 }
 
 /// Loads the master catalog folder the way the server does.
-fn load_catalog(catalog_dir: &Path) -> Result<Catalog> {
+pub(crate) fn load_catalog(catalog_dir: &Path) -> Result<Catalog> {
     Catalog::load_with_policy(
         catalog_dir,
         OciArtifactPolicy::Development,

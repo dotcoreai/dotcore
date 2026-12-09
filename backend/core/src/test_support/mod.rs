@@ -55,37 +55,23 @@ pub(crate) fn unsigned_parameter_values<'a>(
     }
 }
 
-/// The transport sizing status of `level`, established on `established_on`, empty when the mark
-/// names no release, and whether it is carried over.
+/// The transport sizing status of `level`.
 pub(crate) fn sizing_status(
     level: dotcore_proto::dotcore::model::v1::SizingLevel,
-    established_on: &str,
-    carried_over: bool,
 ) -> Option<dotcore_proto::dotcore::model::v1::SizingStatus> {
     Some(dotcore_proto::dotcore::model::v1::SizingStatus {
         level: level as i32,
-        established_on_engine_release_id: established_on.to_owned(),
-        carried_over,
     })
 }
 
 /// The transport sizing status of a class or binding no sizing evidence covers.
 pub(crate) fn not_sized() -> Option<dotcore_proto::dotcore::model::v1::SizingStatus> {
-    sizing_status(
-        dotcore_proto::dotcore::model::v1::SizingLevel::NotSized,
-        "",
-        false,
-    )
+    sizing_status(dotcore_proto::dotcore::model::v1::SizingLevel::NotSized)
 }
 
-/// The transport sizing status of a fitted mark that names no release, so carried over: the
-/// fixtures' usual mark.
-pub(crate) fn fitted_carried_over() -> Option<dotcore_proto::dotcore::model::v1::SizingStatus> {
-    sizing_status(
-        dotcore_proto::dotcore::model::v1::SizingLevel::Fitted,
-        "",
-        true,
-    )
+/// The transport sizing status of a fitted mark, the fixtures' usual one.
+pub(crate) fn fitted() -> Option<dotcore_proto::dotcore::model::v1::SizingStatus> {
+    sizing_status(dotcore_proto::dotcore::model::v1::SizingLevel::Fitted)
 }
 
 /// Model runtime binding of a Docker-bound target, which realizes OCI artifacts.

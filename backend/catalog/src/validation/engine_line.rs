@@ -15,7 +15,7 @@ use dotcore_proto::dotcore::catalog::v1::{
     ParameterValues, parameter_definition::ParameterType,
 };
 
-use super::CatalogDiagnostic;
+use super::{CatalogDiagnostic, common::is_calendar_date};
 
 /// The catalog's engine releases and the lines that give each its role, for resolving the releases
 /// a configuration runs.
@@ -151,6 +151,13 @@ pub(super) fn validate_engine_line(
             errors.push(anyhow::anyhow!(
                 "engine line same-sizing entry pairs release {:?} with itself",
                 same.release
+            ));
+        }
+        if !is_calendar_date(&same.date) {
+            errors.push(anyhow::anyhow!(
+                "engine line same-sizing entry for release {:?} has date {:?}, which must be a calendar date as YYYY-MM-DD",
+                same.release,
+                same.date
             ));
         }
     }
@@ -692,6 +699,7 @@ mod tests {
         let entry = |release: &str, r#as: &str, except: &[(&str, &str)]| EngineLineSameSizing {
             release: release.to_owned(),
             r#as: r#as.to_owned(),
+            date: "2026-11-26".to_owned(),
             except: except
                 .iter()
                 .map(|(model_id, configuration_id)| ModelConfigurationReference {
@@ -747,6 +755,20 @@ mod tests {
                 "engine line \"fixture-line\": model \"fixture-model\" configuration \"local\" pins release \"pinned-engine\", which the same-sizing entry for release \"default-engine\" names, so the entry must except it".to_owned()
             ])
         );
+        for date in ["", "2026-02-30"] {
+            assert_eq!(
+                build_with(EngineLineSameSizing {
+                    date: date.to_owned(),
+                    ..entry("default-engine", "past-engine", &[])
+                }),
+                Err(vec![
+                    format!(
+                        "engine-lines/fixture-line.yaml: engine line same-sizing entry for release \"default-engine\" has date {date:?}, which must be a calendar date as YYYY-MM-DD"
+                    ),
+                    MISSING_LINE.to_owned(),
+                ])
+            );
+        }
     }
 
     #[test]
@@ -849,7 +871,7 @@ mod tests {
         let picked = catalog
             .pick_engine_release(&model_id, "balanced", "candidate-engine")
             .expect("the line's candidate");
-        assert!(picked.is_override());
+        assert_ne!(picked, crate::EngineReleasePick::default());
         assert_eq!(
             batch_values(&picked),
             [

@@ -1725,7 +1725,7 @@ describe("ModelDeployDialog engine release", () => {
     );
   });
 
-  it("lists the releases in the server's order by version and date, unsized where it has no sizing of its own, on the server's pick", async () => {
+  it("lists the releases in the server's order by version and date, not sized where the server says so, on the server's pick", async () => {
     const user = setupUser();
     renderDialog({
       engines: candidateEngines,
@@ -1735,7 +1735,10 @@ describe("ModelDeployDialog engine release", () => {
 
     await openAdvancedStep(user, "Model & machine");
     const release = await screen.findByRole("combobox", { name: "Engine release" });
-    expect(optionLabels(release)).toEqual(["b10500 · 2026-11-26 · unsized", "b10156 · 2026-11-13"]);
+    expect(optionLabels(release)).toEqual([
+      "b10500 · 2026-11-26 · not sized",
+      "b10156 · 2026-11-13",
+    ]);
     expect(release).toHaveValue(llamaCppRelease.engineReleaseId);
   });
 
@@ -1789,7 +1792,7 @@ describe("ModelDeployDialog engine release", () => {
     await deployFromAdvanced(user);
     expect(summaryRows().find(([label]) => label === "Engine release")).toEqual([
       "Engine release",
-      "b10500 · unsized",
+      "b10500 · not sized",
     ]);
     await user.click(screen.getByRole("button", { name: "Deploy" }));
 
@@ -1854,19 +1857,19 @@ const candidateRelease = (() => {
 
 const candidateEngines = singleReleaseLines([...runtimeSchemaReleases, candidateRelease]);
 
-// The server's choices for the llama.cpp profiles, newest first: a candidate whose sizing is
-// carried over, then its default, sized.
+// The server's choices for the llama.cpp profiles, newest first: a candidate not sized, then its
+// default, sized.
 const candidateChoices: EngineReleaseChoice[] = [
   {
     engineReleaseId: candidateRelease.engineReleaseId,
+    notSized: true,
     releasedOn: "2026-11-26",
-    unsized: true,
     version: "b10500",
   },
   {
     engineReleaseId: llamaCppRelease.engineReleaseId,
+    notSized: false,
     releasedOn: "2026-11-13",
-    unsized: false,
     version: "b10156",
   },
 ];

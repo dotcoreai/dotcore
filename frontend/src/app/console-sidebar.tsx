@@ -232,6 +232,11 @@ function NavParentMenuItem({
   const { state } = useSidebar();
   const closeMobileNavigation = useCloseMobileNavigation();
   const branchActive = items.some((child) => isBranchActive(pathname, child.path));
+  // The child holding the location, its own pages included: the longest path that contains it.
+  const activePath = items
+    .map(({ path }) => path)
+    .filter((path) => isBranchActive(pathname, path))
+    .sort((left, right) => right.length - left.length)[0];
   const [open, setOpen] = useDerivedOpen(pathname, branchActive);
   // The parent highlights only while its children are hidden: the branch is closed, or the whole
   // sidebar is collapsed to the icon rail, where children never render regardless of `open`. While
@@ -257,11 +262,12 @@ function NavParentMenuItem({
           {items.map((child) => (
             <SidebarMenuSubItem key={child.path}>
               <SidebarMenuSubButton
-                isActive={pathname === child.path}
+                isActive={child.path === activePath}
                 render={
                   <NavLink
                     data-panel-navigation=""
-                    end
+                    // The active child stays current on its own pages; the others only on theirs.
+                    end={child.path !== activePath}
                     onClick={closeMobileNavigation}
                     to={child.path}
                   />

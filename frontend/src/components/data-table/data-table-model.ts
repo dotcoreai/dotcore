@@ -23,33 +23,58 @@ export interface DataTableDefinition<
    * neither expand nor hide children.
    */
   children?: (row: Row) => readonly Unit[];
-  columns: readonly DataTableColumn<Unit, C>[];
+  /**
+   * Texts of a child the search matches, ignoring case. With it, a row the search doesn't match by
+   * its own texts still shows with the children it matches.
+   */
+  childSearchText?: (unit: Unit) => readonly string[];
+  columns: readonly DataTableColumn<Unit, C, Row>[];
   /**
    * Orders children after the sort value, and alone under a name sort, whatever its direction.
    * Children keep their declared order without it.
    */
   compareChildren?: (left: Unit, right: Unit) => number;
+  /**
+   * What a facet counts: the rows each value would show, the default, or the matching children, for
+   * a table whose children are what its filters pick.
+   */
+  facetCounts?: "children" | "rows";
   fields: readonly DataTableField<Unit, F>[];
   rowId: (row: Row) => string;
+  /**
+   * A fixed row order, lowest first: rows keep it under every sort, which then orders only their
+   * children. Rows follow the sort without it.
+   */
+  rowOrder?: (row: Row) => number;
   /** The display name, which the name sort compares ignoring case and accents. */
   rowName: (row: Row) => string;
   /** Texts the search matches, ignoring case. */
   searchText: (row: Row) => readonly string[];
 }
 
-export interface DataTableColumn<Unit, C extends string> extends DataTableViewColumn<C> {
-  sort?: DataTableColumnSort<Unit>;
+export interface DataTableColumn<
+  Unit,
+  C extends string,
+  Row = unknown,
+> extends DataTableViewColumn<C> {
+  sort?: DataTableColumnSort<Unit, Row>;
 }
 
 /**
  * How a column sorts rows. A name sort orders rows by display name, then id. A value sort orders
- * rows by their lowest matching value ascending and their highest descending, missing values last,
- * then by name, and orders each row's children by their own value. A text sort does the same on
- * strings, comparing ignoring case and accents.
+ * rows by their lowest matching value ascending and their highest descending, or by their own value
+ * when it has a row value, missing values last, then by name, and orders each row's children by
+ * their own value. A text sort does the same on strings, comparing ignoring case and accents.
  */
-type DataTableColumnSort<Unit> =
+type DataTableColumnSort<Unit, Row = unknown> =
   | { key?: string; kind: "name" }
-  | { key?: string; kind: "value"; value: (unit: Unit) => number | undefined }
+  | {
+      key?: string;
+      kind: "value";
+      /** The row's own value, for an order that belongs to the row, such as one without children. */
+      row?: (row: Row) => number | undefined;
+      value: (unit: Unit) => number | undefined;
+    }
   | { key?: string; kind: "text"; value: (unit: Unit) => string | undefined };
 
 /**
@@ -80,7 +105,7 @@ export interface DataTableResult<R, F extends string> {
   totalCount: number;
 }
 
-/** One value of a filter chip menu and the number of rows it would show. */
+/** One value of a filter menu and the number of rows, or children, it would show. */
 export interface FacetValue {
   count: number;
   label: string;
@@ -94,10 +119,10 @@ export interface ValueRange {
 
 /**
  * Searches, filters, and orders rows for a view, and counts each filter value. A row shows when one
- * of its units matches every predicate; with no selected filter value, a row without children
- * shows too. Facet counts apply the search and every other predicate: an "any" field drops its own
- * selection, an "all" field keeps its other selected values. A selected value missing from the data
- * stays listed with a zero count, so it can be unselected.
+ * of its searched units matches every predicate; with no selected filter value, a row without
+ * children shows too. Facet counts apply the search and every other predicate: an "any" field
+ * drops its own selection, an "all" field keeps its other selected values. A selected value missing
+ * from the data stays listed with a zero count, so it can be unselected.
  */
 export function buildDataTable<Row, Unit, C extends string, F extends string>(
   definition: DataTableDefinition<Row, Unit, C, F>,
@@ -110,16 +135,23 @@ export function buildDataTable<Row, Unit, C extends string, F extends string>(
   const compareChildren = definition.compareChildren ?? (() => 0);
 
   const shown = rows
-    .filter((row) => matchesSearch(definition, row, view.search))
     .flatMap((row) => {
+      const searched = searchedUnits(definition, row, view.search);
+      if (!searched) return [];
+
       const units = unitsOf(definition, row);
-      const matching = units.filter((unit) => matchesPredicates(definition, unit, view.predicates));
+      const matching = searched.filter((unit) =>
+        matchesPredicates(definition, unit, view.predicates),
+      );
       return matching.length || !filtered ? [{ matching, row, units }] : [];
     })
-    .sort(
-      (left, right) =>
-        compareRows(definition, sort, left, right) || compareNames(definition, left.row, right.row),
-    );
+    .sort((left, right) => {
+      const { rowOrder } = definition;
+      if (rowOrder) return rowOrder(left.row) - rowOrder(right.row);
+      return (
+        compareRows(definition, sort, left, right) || compareNames(definition, left.row, right.row)
+      );
+    });
 
   return {
     facets: facets(definition, rows, view),
@@ -168,11 +200,12 @@ export function formatRange(range: ValueRange, format: (value: number) => string
   return min === max ? min : `${min}–${max}`;
 }
 
-type ResolvedSort<Unit> =
+type ResolvedSort<Row, Unit> =
   | { direction: DataTableSortDirection; kind: "name" }
   | {
       direction: DataTableSortDirection;
       kind: "value";
+      row?: (row: Row) => number | undefined;
       value: (unit: Unit) => number | undefined;
     }
   | {
@@ -191,10 +224,10 @@ interface MatchedRow<Row, Unit> {
 function sortOf<Row, Unit, C extends string, F extends string>(
   definition: DataTableDefinition<Row, Unit, C, F>,
   view: DataTableView<C, F>,
-): ResolvedSort<Unit> {
+): ResolvedSort<Row, Unit> {
   const sort = definition.columns.find(({ id }) => id === view.sort.column)?.sort;
   return sort?.kind === "value" || sort?.kind === "text"
-    ? ({ direction: view.sort.direction, kind: sort.kind, value: sort.value } as ResolvedSort<Unit>)
+    ? { ...sort, direction: view.sort.direction }
     : { direction: sort ? view.sort.direction : "asc", kind: "name" };
 }
 
@@ -206,13 +239,22 @@ function unitsOf<Row, Unit, C extends string, F extends string>(
   return definition.children ? definition.children(row) : [row as unknown as Unit];
 }
 
-function matchesSearch<Row, Unit, C extends string, F extends string>(
+// The units a search keeps: every unit of a row it matches, else the children it matches, or
+// undefined when it keeps none.
+function searchedUnits<Row, Unit, C extends string, F extends string>(
   definition: DataTableDefinition<Row, Unit, C, F>,
   row: Row,
   search: string,
-): boolean {
+): readonly Unit[] | undefined {
   const needle = search.trim().toLowerCase();
-  return !needle || definition.searchText(row).some((text) => text.toLowerCase().includes(needle));
+  const units = unitsOf(definition, row);
+  const matches = (texts: readonly string[]) =>
+    texts.some((text) => text.toLowerCase().includes(needle));
+  if (!needle || matches(definition.searchText(row))) return units;
+
+  const { childSearchText } = definition;
+  const matching = childSearchText ? units.filter((unit) => matches(childSearchText(unit))) : [];
+  return matching.length ? matching : undefined;
 }
 
 function matchesPredicates<Row, Unit, C extends string, F extends string>(
@@ -241,15 +283,19 @@ function facets<Row, Unit, C extends string, F extends string>(
   rows: readonly Row[],
   view: DataTableView<C, F>,
 ): Record<F, FacetValue[]> {
-  const searched = rows.filter((row) => matchesSearch(definition, row, view.search));
-  const count = (field: DataTableField<Unit, F>, value: string): number =>
-    searched.filter((row) =>
-      unitsOf(definition, row).some(
-        (unit) =>
-          field.values(unit).includes(value) &&
-          matchesPredicates(definition, unit, view.predicates, { field: field.id, value }),
-      ),
-    ).length;
+  // Each searched row's units, one list per row.
+  const searched = rows.flatMap((row) => {
+    const units = searchedUnits(definition, row, view.search);
+    return units ? [units] : [];
+  });
+  const count = (field: DataTableField<Unit, F>, value: string): number => {
+    const matches = (unit: Unit) =>
+      field.values(unit).includes(value) &&
+      matchesPredicates(definition, unit, view.predicates, { field: field.id, value });
+    return definition.facetCounts === "children"
+      ? searched.reduce((total, units) => total + units.filter(matches).length, 0)
+      : searched.filter((units) => units.some(matches)).length;
+  };
 
   const fieldFacets = (field: DataTableField<Unit, F>): FacetValue[] => {
     const { domain } = field;
@@ -279,7 +325,7 @@ function facets<Row, Unit, C extends string, F extends string>(
 
 function compareRows<Row, Unit, C extends string, F extends string>(
   definition: DataTableDefinition<Row, Unit, C, F>,
-  sort: ResolvedSort<Unit>,
+  sort: ResolvedSort<Row, Unit>,
   left: MatchedRow<Row, Unit>,
   right: MatchedRow<Row, Unit>,
 ): number {
@@ -300,14 +346,16 @@ function compareRows<Row, Unit, C extends string, F extends string>(
   }
 
   // Ascending orders rows by their lowest matching value and descending by their highest.
-  const summary = ({ matching }: MatchedRow<Row, Unit>) => {
+  const summary = ({ matching, row }: MatchedRow<Row, Unit>) => {
+    if (sort.row) return sort.row(row);
+
     const range = valueRange(matching.map(sort.value));
     return sort.direction === "asc" ? range?.min : range?.max;
   };
   return compareValues(summary(left), summary(right), sort.direction);
 }
 
-function compareUnits<Unit>(sort: ResolvedSort<Unit>, left: Unit, right: Unit): number {
+function compareUnits<Row, Unit>(sort: ResolvedSort<Row, Unit>, left: Unit, right: Unit): number {
   if (sort.kind === "value")
     return compareValues(sort.value(left), sort.value(right), sort.direction);
   if (sort.kind === "text") {

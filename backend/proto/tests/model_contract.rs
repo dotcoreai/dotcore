@@ -399,9 +399,7 @@ fn generated_bindings_preserve_exact_ordered_custom_argument_tokens_in_preview_a
             engine_margin_bytes: None,
             whole_pool_claim: false,
             status: Some(SizingStatus {
-                level: SizingLevel::Validated as i32,
-                established_on_engine_release_id: "vllm-0.10.0".to_owned(),
-                carried_over: true,
+                level: SizingLevel::Fitted as i32,
             }),
         }),
         desired_launch_plan: Some(PortableModelLaunchPlan {
@@ -524,8 +522,6 @@ fn generated_bindings_preserve_minimal_generic_resource_estimates() {
             }),
             sizing_status: Some(SizingStatus {
                 level: SizingLevel::Fitted as i32,
-                established_on_engine_release_id: "vllm-0.11.0".to_owned(),
-                carried_over: false,
             }),
             engine_release_choices: Vec::new(),
             resolved_engine_release_id: String::new(),
@@ -1837,6 +1833,89 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
         ]
     );
     assert_eq!(
+        field_layout(service, "CatalogSupportRow"),
+        [
+            ("model_id", 1, "TYPE_STRING"),
+            ("profile_id", 17, "TYPE_STRING"),
+            ("configuration_id", 2, "TYPE_STRING"),
+            ("binding_id", 18, "TYPE_STRING"),
+            ("hardware_class_id", 3, "TYPE_STRING"),
+            ("related_hardware_class_ids", 4, "TYPE_STRING"),
+            ("engine_line_id", 5, "TYPE_STRING"),
+            ("engine_release_id", 6, "TYPE_STRING"),
+            ("pinned", 7, "TYPE_BOOL"),
+            ("sizing_status", 8, ".dotcore.model.v1.SizingStatus"),
+            ("established_on_engine_release_id", 15, "TYPE_STRING"),
+            ("sizing_date", 16, "TYPE_STRING"),
+            (
+                "recommended_in",
+                12,
+                ".dotcore.model.v1.CatalogRecommendationPosition"
+            ),
+            ("next_step", 13, ".dotcore.model.v1.SizingWorkStep"),
+            ("work_rank", 14, "TYPE_UINT32"),
+        ]
+    );
+    assert_eq!(
+        field_layout(service, "ListCatalogSupportResponse"),
+        [
+            ("rows", 1, ".dotcore.model.v1.CatalogSupportRow"),
+            (
+                "recommendation_lists",
+                2,
+                ".dotcore.model.v1.CatalogRecommendationList"
+            ),
+            (
+                "engine_releases",
+                3,
+                ".dotcore.model.v1.CatalogEngineRelease"
+            ),
+        ]
+    );
+    assert_eq!(
+        field_layout(service, "CatalogEngineRelease"),
+        [
+            ("engine_release_id", 1, "TYPE_STRING"),
+            ("engine_line_id", 2, "TYPE_STRING"),
+            ("role", 3, ".dotcore.model.v1.EngineReleaseRole"),
+            ("engine_version", 4, "TYPE_STRING"),
+            ("released_on", 5, "TYPE_STRING"),
+            ("setups", 6, ".dotcore.model.v1.CatalogReleaseSetup"),
+        ]
+    );
+    assert_eq!(
+        field_layout(service, "CatalogReleaseSetup"),
+        [
+            ("model_id", 1, "TYPE_STRING"),
+            ("profile_id", 9, "TYPE_STRING"),
+            ("configuration_id", 2, "TYPE_STRING"),
+            ("binding_id", 10, "TYPE_STRING"),
+            ("hardware_class_id", 3, "TYPE_STRING"),
+            ("pinned_here", 4, "TYPE_BOOL"),
+            ("sizing_level", 5, ".dotcore.model.v1.SizingLevel"),
+            ("established_on_engine_release_id", 7, "TYPE_STRING"),
+            ("sizing_date", 8, "TYPE_STRING"),
+        ]
+    );
+    assert_eq!(
+        enum_values(service, "EngineReleaseRole"),
+        [
+            ("ENGINE_RELEASE_ROLE_UNSPECIFIED", 0),
+            ("ENGINE_RELEASE_ROLE_DEFAULT", 1),
+            ("ENGINE_RELEASE_ROLE_CANDIDATE", 2),
+            ("ENGINE_RELEASE_ROLE_PINNED", 3),
+        ]
+    );
+    assert_eq!(
+        enum_values(service, "SizingWorkStep"),
+        [
+            ("SIZING_WORK_STEP_UNSPECIFIED", 0),
+            ("SIZING_WORK_STEP_NONE", 1),
+            ("SIZING_WORK_STEP_SIZE", 2),
+            ("SIZING_WORK_STEP_FIT", 4),
+        ]
+    );
+    assert_eq!(
         field_layout(service, "RecommendedProfileTarget"),
         [
             ("target", 1, ".dotcore.deployment.v1.ExactPlacement"),
@@ -2040,11 +2119,7 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
     );
     assert_eq!(
         field_layout(deployment, "SizingStatus"),
-        [
-            ("level", 1, ".dotcore.model.v1.SizingLevel"),
-            ("established_on_engine_release_id", 2, "TYPE_STRING"),
-            ("carried_over", 3, "TYPE_BOOL"),
-        ]
+        [("level", 1, ".dotcore.model.v1.SizingLevel"),]
     );
     assert_eq!(
         enum_values(deployment, "SizingLevel"),
@@ -2053,7 +2128,6 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("SIZING_LEVEL_NOT_SIZED", 1),
             ("SIZING_LEVEL_ROUGH", 2),
             ("SIZING_LEVEL_FITTED", 3),
-            ("SIZING_LEVEL_VALIDATED", 4),
         ]
     );
     assert_eq!(
@@ -2220,6 +2294,11 @@ fn model_descriptors_preserve_existing_status_values_and_define_pause_api() {
                 "ListModelRecommendations",
                 "ListModelRecommendationsRequest",
                 "ListModelRecommendationsResponse",
+            ),
+            (
+                "ListCatalogSupport",
+                "ListCatalogSupportRequest",
+                "ListCatalogSupportResponse",
             ),
             (
                 "UpdateModelDeployment",

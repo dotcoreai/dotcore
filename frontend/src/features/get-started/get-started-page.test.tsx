@@ -1537,6 +1537,7 @@ async function renderPage(site: Site) {
           ),
         );
       }),
+      listCatalogSupport: vi.fn(),
       listModelRecommendations: vi.fn((request: ListModelRecommendationsRequest) =>
         Promise.resolve(
           create(ListModelRecommendationsResponseSchema, {

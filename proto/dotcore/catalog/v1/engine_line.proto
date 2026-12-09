@@ -35,6 +35,9 @@ message EngineLineSameSizing {
 
   // Configurations of the line the pair does not cover.
   repeated ModelConfigurationReference except = 3;
+
+  // Calendar date of the check that justified the pair, as YYYY-MM-DD.
+  string date = 4;
 }
 
 // Names one model-local engine configuration.

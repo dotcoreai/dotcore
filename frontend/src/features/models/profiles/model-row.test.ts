@@ -29,7 +29,7 @@ import {
   speculativeDefaultMethod,
 } from "./model-row";
 import { resolvedReleaseIds } from "./resolved-release-test-support";
-import type { SizingStatusView } from "./sizing-status";
+import type { SizingLevelKey } from "./sizing-status";
 
 const { engines, hardwareClasses, models } = syntheticCatalog();
 
@@ -588,16 +588,9 @@ describe("projectModelRows", () => {
   });
 
   it("reads a profile's sizing from the classes at the location, the weakest standing for it", () => {
-    const carried: SizingStatusView = {
-      carriedOver: true,
-      establishedOnReleaseId: "llama-0",
-      level: "fitted",
-    };
-    const notSized: SizingStatusView = { carriedOver: false, level: "not-sized" };
-    const validated: SizingStatusView = { carriedOver: false, level: "validated" };
-    const statuses = new Map([
-      ["nvidia", carried],
-      ["gb10", notSized],
+    const statuses = new Map<string, SizingLevelKey>([
+      ["nvidia", "rough"],
+      ["gb10", "not-sized"],
     ]);
     const rowsAt = (classIds: string[], read: typeof statuses | undefined = statuses) =>
       projectModelRows({
@@ -615,7 +608,7 @@ describe("projectModelRows", () => {
             modelId === "alpha-7b" && profileId === "fast"
               ? read
               : modelId === "alpha-7b" && profileId === "quality"
-                ? new Map([["nvidia", validated]])
+                ? new Map<string, SizingLevelKey>([["nvidia", "fitted"]])
                 : undefined,
           totalContext: () => undefined,
           totalContextAnswers: () => undefined,
@@ -627,11 +620,11 @@ describe("projectModelRows", () => {
       rowsAt(classIds).profiles.find((profile) => profile.profileId === "fast")!.sizing;
 
     expect(fast(["nvidia"])).toEqual({
-      classes: [{ displayName: "NVIDIA", hardwareClassId: "nvidia", status: carried }],
-      status: carried,
+      classes: [{ displayName: "NVIDIA", hardwareClassId: "nvidia", level: "rough" }],
+      level: "rough",
     });
     // Without a class at the location, every class applies and the weakest stands for the profile.
-    expect(fast([])?.status).toBe(notSized);
+    expect(fast([])?.level).toBe("not-sized");
     expect(fast([])?.classes.map(({ hardwareClassId }) => hardwareClassId)).toEqual([
       "nvidia",
       "gb10",

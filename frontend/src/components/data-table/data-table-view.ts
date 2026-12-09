@@ -43,7 +43,7 @@ export interface DataTableViewField<F extends string> {
  * The values a filter field offers: a closed list, whose unknown URL values are dropped, or open
  * values read from the table data, labeled by an optional function.
  */
-type DataTableValueDomain =
+export type DataTableValueDomain =
   | { kind: "closed"; values: readonly { label: string; value: string }[] }
   | { kind: "open"; label?: (value: string) => string };
 

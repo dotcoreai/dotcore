@@ -113,7 +113,7 @@ export const sizingField: DataTableField<ProfileRow, SizingField> = {
   key: "sizing",
   label: "Sizing",
   match: "any",
-  values: (profile) => (profile.sizing ? [profile.sizing.status.level] : []),
+  values: (profile) => (profile.sizing ? [profile.sizing.level] : []),
 };
 
 /** The icon of the Sizing filter field and its "Sized only" preset, which leaves out not sized. */

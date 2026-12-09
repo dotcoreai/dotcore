@@ -34,6 +34,8 @@ configurations:
           minimumSystemMemoryBytes: "1"
         evidence:
           level: FITTED
+          engineReleaseId: "fixture-engine"
+          date: "2026-11-01"
         bindingSizing: [{ bindingId: "fixture-artifact" }]
     engineConfiguration:
       engineKind: "ENGINE_KIND_LLAMA_CPP"

@@ -3,6 +3,7 @@ syntax = "proto3";
 package dotcore.model.v1;
 
 import "dotcore/capacity/v1/placement_preview.proto";
+import "dotcore/catalog/v1/hardware_class.proto";
 import "dotcore/catalog/v1/model.proto";
 import "dotcore/catalog/v1/oci.proto";
 import "dotcore/catalog/v1/parameter.proto";
@@ -27,6 +28,8 @@ service ModelDeploymentService {
   rpc ListModelProfileCompatibility(ListModelProfileCompatibilityRequest) returns (ListModelProfileCompatibilityResponse);
 
   rpc ListModelRecommendations(ListModelRecommendationsRequest) returns (ListModelRecommendationsResponse);
+
+  rpc ListCatalogSupport(ListCatalogSupportRequest) returns (ListCatalogSupportResponse);
 
   rpc UpdateModelDeployment(UpdateModelDeploymentRequest) returns (UpdateModelDeploymentResponse);
 
@@ -99,7 +102,7 @@ message LocalModelDeploymentConfiguration {
   // Sparse option values overlaid on the selected profile defaults.
   repeated dotcore.catalog.v1.ModelOptionValues option_overrides = 4;
 
-  // How the deployment's memory is sized; unset asks for by context when given a total context, else picks among the modes the target offers: by context when sized, except under an engine release pick its sizing is only carried over to, else full GPU, else by context.
+  // How the deployment's memory is sized; unset asks for by context when given a total context, else picks among the modes the target offers: by context when sized on the engine release it runs, else full GPU, else by context.
   DeploymentMemoryMode memory_mode = 5;
 
   // Engine release to run in place of the one the profile's configuration resolves to, among the releases it can run; empty, or the resolved one, runs the resolved one.
@@ -274,7 +277,7 @@ message HardwareClassResourceEstimate {
   // Why a launch would reject these values; absent when it wouldn't.
   LaunchRejection launch_rejection = 4;
 
-  // How well the catalog sizes the configuration's binding on this class for the engine release it runs.
+  // How well the catalog sizes the configuration's binding on this class; not sized on a picked release it doesn't count as sized on.
   SizingStatus sizing_status = 5;
 
   // Engine releases the configuration can run on this class, newest first, ties by release ID; empty in the profile compatibility read.
@@ -295,7 +298,7 @@ message EngineReleaseChoice {
   // UTC calendar date of the upstream commit the release pins, as YYYY-MM-DD.
   string released_on = 3;
 
-  // How well the catalog sizes the configuration's binding on the class when it runs this release.
+  // How well the catalog sizes the configuration's binding on the class when it runs this release; not sized on a release it doesn't count as sized on.
   SizingStatus sizing_status = 4;
 }
 
@@ -498,6 +501,209 @@ enum ModelRecommendationFit {
 
   // The target stopped reporting; it is judged on the hardware it last reported, and what is free there is unknown.
   MODEL_RECOMMENDATION_FIT_UNREACHABLE = 4;
+}
+
+// Asks how well the catalog supports each model profile on each hardware class, and what it
+// recommends where. A fast, advisory read of the catalog alone; it needs no site state.
+message ListCatalogSupportRequest {}
+
+// The catalog's support rows in sizing work order, its declared recommendation lists, and its live
+// engine releases with the sizing of the setups each lists.
+message ListCatalogSupportResponse {
+  // One row per model profile on each hardware class its configurations support: rows that need sizing work by work rank, then the others by model, profile and hardware class identifier.
+  repeated CatalogSupportRow rows = 1;
+
+  // Declared recommendation lists, by hardware class identifier, then in the class's declared use case order.
+  repeated CatalogRecommendationList recommendation_lists = 2;
+
+  // Default, candidate and pinned releases of every engine line, newest upstream date first, ties by engine line then release identifier.
+  repeated CatalogEngineRelease engine_releases = 3;
+}
+
+// One model profile on one hardware class: the configuration and default binding it runs there, the
+// engine release, how well it is sized, where it is recommended, and the sizing work it needs next.
+message CatalogSupportRow {
+  // Catalog model identifier.
+  string model_id = 1;
+
+  // Model-local profile identifier.
+  string profile_id = 17;
+
+  // Model-local identifier of the profile's configuration that supports the hardware class.
+  string configuration_id = 2;
+
+  // Configuration-local artifact binding identifier: the profile's default binding.
+  string binding_id = 18;
+
+  // Hardware class the configuration supports.
+  string hardware_class_id = 3;
+
+  // Hardware classes equal to, wider than or narrower than this one, itself included, in identifier order.
+  repeated string related_hardware_class_ids = 4;
+
+  // Engine line the configuration runs.
+  string engine_line_id = 5;
+
+  // Engine release the configuration runs: the one it pins, else its line's default.
+  string engine_release_id = 6;
+
+  // Whether the configuration pins its engine release.
+  bool pinned = 7;
+
+  // Sizing status of the binding on the class, on the engine release the configuration runs.
+  SizingStatus sizing_status = 8;
+
+  // Release the configuration ran when the binding's sizing was established; empty when not sized.
+  string established_on_engine_release_id = 15;
+
+  // Date the binding's sizing was established, as YYYY-MM-DD; empty when it isn't sized.
+  string sizing_date = 16;
+
+  // Recommendation list entries that resolve to this row, best position first, ties by hardware class and use case.
+  repeated CatalogRecommendationPosition recommended_in = 12;
+
+  // Sizing work step the binding needs next.
+  SizingWorkStep next_step = 13;
+
+  // Position in the catalog-wide sizing work order, from 1; 0 when the row needs no work.
+  uint32 work_rank = 14;
+}
+
+// Where a support row is recommended: one entry of one declared recommendation list.
+message CatalogRecommendationPosition {
+  // Hardware class that declares the list.
+  string hardware_class_id = 1;
+
+  // Use case the list serves.
+  dotcore.catalog.v1.UseCase use_case = 2;
+
+  // Entry position in the list, from 1 for the best.
+  uint32 position = 3;
+}
+
+// One declared recommendation list: one hardware class and use case, entries best first.
+message CatalogRecommendationList {
+  // Hardware class that declares the list.
+  string hardware_class_id = 1;
+
+  // Use case the list serves.
+  dotcore.catalog.v1.UseCase use_case = 2;
+
+  // Entries in declared order, best first.
+  repeated CatalogRecommendationEntry entries = 3;
+}
+
+// One declared recommendation entry and the support rows it resolves to.
+message CatalogRecommendationEntry {
+  // Catalog model identifier.
+  string model_id = 1;
+
+  // Model-local profile identifier.
+  string profile_id = 2;
+
+  // Context per request in tokens the entry declares; absent when the profile's default applies.
+  optional uint64 context_tokens_per_request = 3;
+
+  // Memory minimums the entry declares on top of its configurations' own; absent when it declares none.
+  dotcore.catalog.v1.HardwareRequirements hardware_requirements = 4;
+
+  // Support rows of the entry's profile it resolves to: each class a configuration of the profile supports related to the list's class, in profile then support declaration order.
+  repeated CatalogRecommendationTarget rows = 5;
+}
+
+// One support row a recommendation entry resolves to, the entry's profile on one class, with the
+// memory minimums its ranking compares there.
+message CatalogRecommendationTarget {
+  // Model-local configuration identifier.
+  string configuration_id = 1;
+
+  // Hardware class the configuration supports.
+  string hardware_class_id = 2;
+
+  // The larger of the entry's and the configuration's minimum on this class, per field; absent when neither declares one.
+  dotcore.catalog.v1.HardwareRequirements compared_requirements = 3;
+}
+
+// One live engine release and the setups that run it: the setups not pinned elsewhere when it is
+// the default, those pinned to it otherwise, so a candidate lists none.
+message CatalogEngineRelease {
+  // Stable engine release identifier.
+  string engine_release_id = 1;
+
+  // Engine line the release belongs to.
+  string engine_line_id = 2;
+
+  // Role the release has in its line.
+  EngineReleaseRole role = 3;
+
+  // Engine release version.
+  string engine_version = 4;
+
+  // UTC calendar date of the upstream commit the release pins, as YYYY-MM-DD.
+  string released_on = 5;
+
+  // Setups that run the release: not sized first, then rough, then fitted; each group in sizing work order.
+  repeated CatalogReleaseSetup setups = 6;
+}
+
+// One model profile on one hardware class that runs a release, with its default binding's sizing there.
+message CatalogReleaseSetup {
+  // Catalog model identifier.
+  string model_id = 1;
+
+  // Model-local profile identifier.
+  string profile_id = 9;
+
+  // Model-local identifier of the profile's configuration that supports the hardware class.
+  string configuration_id = 2;
+
+  // Configuration-local artifact binding identifier: the profile's default binding.
+  string binding_id = 10;
+
+  // Hardware class the configuration supports.
+  string hardware_class_id = 3;
+
+  // Whether the configuration pins this release.
+  bool pinned_here = 4;
+
+  // Sizing level of the binding on the class, on this release.
+  SizingLevel sizing_level = 5;
+
+  // Release the configuration ran when the binding's sizing was established; empty when not sized.
+  string established_on_engine_release_id = 7;
+
+  // Date the binding's sizing was established, as YYYY-MM-DD; empty when it isn't sized.
+  string sizing_date = 8;
+}
+
+// The next sizing work step, in work order: size, then fit.
+enum SizingWorkStep {
+  // No step was supplied.
+  SIZING_WORK_STEP_UNSPECIFIED = 0;
+
+  // Fitted; no work.
+  SIZING_WORK_STEP_NONE = 1;
+
+  // Not sized: write a first sizing.
+  SIZING_WORK_STEP_SIZE = 2;
+
+  // Rough: fit it by measuring on its hardware class.
+  SIZING_WORK_STEP_FIT = 4;
+}
+
+// The role an engine release has in its engine line.
+enum EngineReleaseRole {
+  // No role was supplied.
+  ENGINE_RELEASE_ROLE_UNSPECIFIED = 0;
+
+  // The release every configuration of the line runs unless it pins another.
+  ENGINE_RELEASE_ROLE_DEFAULT = 1;
+
+  // The release under evaluation that no configuration runs by default.
+  ENGINE_RELEASE_ROLE_CANDIDATE = 2;
+
+  // A release kept for the configurations that pin it.
+  ENGINE_RELEASE_ROLE_PINNED = 3;
 }
 
 // Target-level compatibility shared by every profile on one configured model execution target.

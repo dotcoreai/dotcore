@@ -225,7 +225,7 @@ configurations:
             ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "nvidia-unified"
-        evidence: { level: FITTED }
+        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-11-26" }
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "10000000000"
           minimumSystemMemoryBytes: "32000000000"
@@ -259,7 +259,7 @@ configurations:
               accelBytesPerContextTokenQ8: 40735
               marginBytes: 37748736
       - hardwareClassId: "nvidia-dedicated"
-        evidence: { level: ROUGH }
+        evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-11-26" }
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "10000000000"
           minimumSystemMemoryBytes: "32000000000"
@@ -291,7 +291,7 @@ configurations:
               accelBytesPerContextTokenQ8: 40735
               marginBytes: 37748736
       - hardwareClassId: "apple"
-        evidence: { level: ROUGH }
+        evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-11-26" }
         # Apple Silicon is always unified memory.
         parameters:
           promptCacheOnAccelerator: 1
@@ -425,7 +425,7 @@ configurations:
     hardwareSupport:
       # The minimum covers the largest default profile estimate.
       - hardwareClassId: "nvidia"
-        evidence: { level: FITTED, engineReleaseId: "vllm-v0-32-0" }
+        evidence: { level: FITTED, engineReleaseId: "vllm-v0-32-0", date: "2026-11-18" }
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "33300000000"
           minimumSystemMemoryBytes: "64000000000"
@@ -546,7 +546,7 @@ configurations:
       # its own class matches by device model. The sizing is measured on an RTX 5090; the RTX PRO
       # 6000 shares the chip and is expected to size the same, not yet run on a real card.
       - hardwareClassId: "nvidia-gb202"
-        evidence: { level: FITTED, engineReleaseId: "ninfer-a754fcf" }
+        evidence: { level: FITTED, engineReleaseId: "ninfer-a754fcf", date: "2026-11-04" }
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "32000000000"
         bindingSizing:
@@ -671,7 +671,7 @@ configurations:
             ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "apple"
-        evidence: { level: ROUGH }
+        evidence: { level: ROUGH, engineReleaseId: "omlx-0-8-4", date: "2026-11-30" }
         # The default 4 x 32k context estimates about 39.2 GB with the oQ3e weights and 41.1 GB with
         # the 4-bit weights, so a 36 GiB Mac doesn't fit.
         hardwareRequirements:

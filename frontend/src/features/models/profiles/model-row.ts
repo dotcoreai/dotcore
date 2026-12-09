@@ -28,7 +28,7 @@ import type { StatusProjection } from "@/lib/status-projection";
 
 import type { MemoryBasis, MemoryFit, ProfileTotalContext } from "./profile-compatibility";
 import { sizingUnsupportedText } from "./sizing-scenario";
-import { type ClassSizingStatus, type SizingStatusView, weakestSizing } from "./sizing-status";
+import { type ClassSizingLevel, type SizingLevelKey, weakestSizing } from "./sizing-status";
 
 /** Where a profile's accelerator memory value comes from. */
 export type AcceleratorMemoryKind = "estimate" | "minimum" | "system-ram";
@@ -120,11 +120,11 @@ export interface ProfileRow {
   totalContext?: number;
 }
 
-/** A profile's sizing status over the hardware classes in view, as the server answered it. */
+/** A profile's sizing over the hardware classes in view, as the server answered it. */
 interface ProfileSizing {
-  classes: ClassSizingStatus[];
-  /** The least established status among the classes. */
-  status: SizingStatusView;
+  classes: ClassSizingLevel[];
+  /** The least established level among the classes. */
+  level: SizingLevelKey;
 }
 
 /** The largest context per request a profile fits on a target, at a number of parallel requests. */
@@ -233,7 +233,7 @@ export interface ProfileSizingView {
   sizingStatuses: (
     modelId: string,
     profileId: string,
-  ) => ReadonlyMap<string, SizingStatusView> | undefined;
+  ) => ReadonlyMap<string, SizingLevelKey> | undefined;
   /** The total context a profile is shown at, absent when unknown. */
   totalContext: (modelId: string, profileId: string) => number | undefined;
   /** A profile's total context answers for the scenario before any machine, absent when unknown. */
@@ -407,7 +407,7 @@ function projectModelRow(model: Model, input: ModelRowInput): ModelRow {
     runningCount,
     runningStatus: projectCatalogModelStatus(runningCount),
     sizedProfileCount: profiles.some(({ sizing }) => sizing)
-      ? profiles.filter(({ sizing }) => sizing && sizing.status.level !== "not-sized").length
+      ? profiles.filter(({ sizing }) => sizing && sizing.level !== "not-sized").length
       : undefined,
     speculativeMethods: modelSpeculativeOptions(model).map((option) => option.displayName),
     supportsVision:
@@ -561,9 +561,9 @@ function projectProfileRow(
   };
 }
 
-// The statuses of the classes at the location, or of every class without one, weakest among them.
+// The levels of the classes at the location, or of every class without one, weakest among them.
 function profileSizing(
-  statuses: ReadonlyMap<string, SizingStatusView> | undefined,
+  statuses: ReadonlyMap<string, SizingLevelKey> | undefined,
   locationClasses: readonly string[],
   displayName: (hardwareClassId: string) => string,
 ): ProfileSizing | undefined {
@@ -571,13 +571,13 @@ function profileSizing(
     .filter(
       ([hardwareClassId]) => !locationClasses.length || locationClasses.includes(hardwareClassId),
     )
-    .map(([hardwareClassId, status]) => ({
+    .map(([hardwareClassId, level]) => ({
       displayName: displayName(hardwareClassId),
       hardwareClassId,
-      status,
+      level,
     }));
-  const status = weakestSizing(classes.map((entry) => entry.status));
-  return status && { classes, status };
+  const level = weakestSizing(classes.map((entry) => entry.level));
+  return level && { classes, level };
 }
 
 function formatTokens(count: number): string {
