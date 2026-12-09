@@ -1,6 +1,10 @@
-# Immutable provenance for the official public GGUF tiers of Nanbeige4.3 3B (Nanbeige LLM Lab), a looped
+# Immutable provenance for the official public GGUF tiers and BF16 safetensors snapshot of Nanbeige4.3 3B
+# (Nanbeige LLM Lab), a looped
 # dense reasoning model: its 22 physical layers run twice per token with shared weights, and each pass
 # keeps its own KV cache, so the KV cache holds 44 layers. The BF16 GGUF is left out: Q8_0 is near-lossless.
+# vLLM serves the BF16 snapshot through its Transformers backend, which needs the model code shipped in the
+# repository (configuration_nanbeige.py, modeling_nanbeige.py), so that configuration trusts remote code and
+# the snapshot pins those files with the weights. The README and figures are left out.
 # Not sized: hardware support carries memory minimums from the weights only, so the model deploys in full
 # GPU and is never recommended.
 modelId: "nanbeige-4-3-3b"
@@ -40,6 +44,37 @@ artifacts:
       file:
         path: "Nanbeige4.3-3B-Q8_0.gguf"
         provenanceDigest: "ce7e36fe9782fbe45d960d3dcca0fce46026b7cffdc7c209ddb8b10b75aad097"
+  - artifactId: "bf16"
+    weightQuantization: "BF16"
+    source:
+      repository: "Nanbeige/Nanbeige4.3-3B"
+      revision: "e46ac262e4e8baad8ac4c34ea96e49ab4d3a81de"
+      snapshot:
+        files:
+          - path: "added_tokens.json"
+            provenanceDigest: "9e3b127a27647df2c353cc1e5500826f7cdbe8bd15a458e368bba8422e9719cf"
+          - path: "config.json"
+            provenanceDigest: "0c43f9fa11615f888efae623b1dc574aac5d741ae8ebe73e8449e26cf03783b3"
+          - path: "configuration_nanbeige.py"
+            provenanceDigest: "525b87d8d24b971915c0e13d626178a719759b85c2919d3f30ec3f85273d5adb"
+          - path: "generation_config.json"
+            provenanceDigest: "68c690ce23efb6caae30c006ff3c1efd826297ff1df4338c04f7ac6f685d8746"
+          - path: "model-00001-of-00002.safetensors"
+            provenanceDigest: "77c7bb12fccd97c6a8df862029a2433519b4d183222450f8f0627dcd7420fe5f"
+          - path: "model-00002-of-00002.safetensors"
+            provenanceDigest: "eb7d0fdba95d4491c6da9473099b5143964d398a0c68510def3ac0c3027b2405"
+          - path: "model.safetensors.index.json"
+            provenanceDigest: "736e328f9f487891967582308f0f3fa79e9115447dbead79e0d9342ee630486c"
+          - path: "modeling_nanbeige.py"
+            provenanceDigest: "b680e549e76bc2fcda9ac9a17da474745e4615928d32fcffe8bf49d04094ee01"
+          - path: "special_tokens_map.json"
+            provenanceDigest: "b718fce2b7a8940ffeddc1e67f3b092cc0d13ac885c63a021528786f8c4cf6c0"
+          - path: "tokenizer.json"
+            provenanceDigest: "1d858a0fc007f22af6ae18bfa1ae52d30e398aa9cd1ea06e7777176869346a3f"
+          - path: "tokenizer.model"
+            provenanceDigest: "fb41d04798b714520a9b075727b0226538b7330254299062742c50ec8374bc36"
+          - path: "tokenizer_config.json"
+            provenanceDigest: "91f4aec9f1fafb9924659bc3d843130bd3b092418327f31a998156aa07aa44b7"
 configurations:
   - configurationId: "llama-cpp"
     engineLineId: "llama-cpp"
@@ -97,6 +132,60 @@ configurations:
           values:
             - parameterId: "precision"
               string: "f16"
+  - configurationId: "vllm-nvidia-cuda"
+    engineLineId: "vllm"
+    artifactBindings:
+      - bindingId: "bf16"
+        modelArtifactId: "bf16"
+    hardwareSupport:
+      # Weight floors, not estimates: the BF16 weights (8.34 GB) rounded up to the next GB. vLLM loads them
+      # into the GPU's own memory, or the shared pool on unified memory.
+      - hardwareClassId: "nvidia"
+        hardwareRequirements:
+          minimumMemoryBytesPerDevice: "9000000000"
+          minimumSystemMemoryBytes: "9000000000"
+    engineConfiguration:
+      engineKind: "ENGINE_KIND_VLLM"
+      vllm:
+        fixedSettings:
+          reasoningParser: "qwen3"
+          toolCallParser: "qwen3_coder"
+          kvCacheMemoryBytesParameterId: "kv-cache-memory-bytes"
+          maximumBatchedTokensParameterId: "maximum-batched-tokens"
+          maximumCudaGraphCaptureSizeParameterId: "maximum-cudagraph-capture-size"
+          kvOffloadingBackend: "VLLM_KV_OFFLOADING_BACKEND_NATIVE"
+          containerPort: 15000
+          readinessPolicy:
+            mode: "VLLM_READINESS_MODE_MODELS"
+          requiresHostIpc: true
+          trustRemoteCode: true
+          enableLogRequests: true
+          enableAutoToolChoice: true
+          enableChunkedPrefill: true
+          enableAsyncScheduling: true
+          enablePrefixCaching: true
+          enablePromptTokenDetails: true
+        optionRealizations:
+          - optionId: "kv-cache"
+            kvCachePrecision: {}
+    executionCapabilities:
+      supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
+    requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
+    thinking: { toggle: {} }
+    inputCapabilities:
+      supportedModalities: ["MODEL_INPUT_MODALITY_TEXT"]
+    options:
+      - optionId: "kv-cache"
+        parameters:
+          - parameterId: "precision"
+            displayName: "Precision"
+            # The KV dtypes the dotcore vLLM adapter launches.
+            stringEnum: { values: ["bfloat16", "fp8"] }
+        defaultValues:
+          optionId: "kv-cache"
+          values:
+            - parameterId: "precision"
+              string: "bfloat16"
 profiles:
   - profileId: "q4-k-m"
     displayName: "Official Q4_K_M"
@@ -125,6 +214,19 @@ profiles:
       values:
         - parameterId: "prompt-cache-memory-mib"
           unsignedInteger: "2048"
+  - profileId: "bf16-vllm"
+    displayName: "Official BF16"
+    description: "Runs the official BF16 weights through vLLM on NVIDIA GPUs."
+    configurationIds: ["vllm-nvidia-cuda"]
+    defaultModelArtifactBindingId: "bf16"
+    engineParameterDefaults:
+      values:
+        - parameterId: "maximum-batched-tokens"
+          unsignedInteger: "4096"
+        - parameterId: "maximum-cudagraph-capture-size"
+          unsignedInteger: "32"
+        - parameterId: "kv-offloading-size-gib"
+          unsignedInteger: "0"
 license:
   id: Apache-2.0
   termsUrl: https://www.apache.org/licenses/LICENSE-2.0
