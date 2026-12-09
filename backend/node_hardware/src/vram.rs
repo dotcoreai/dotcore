@@ -217,6 +217,7 @@ pub fn sample_process_observing(
         selected_device,
         host_memory,
         SamplingWindow { duration, interval },
+        &SystemSamplingClock,
         cancellation,
         observer,
     )
@@ -259,6 +260,16 @@ trait HostSource {
     fn container_memory_bytes(&self, process_id: u32) -> Result<u64>;
 }
 
+/// Time the sampling loop runs on: how far into the window it is and the pause between samples.
+/// Tests control it so a window always holds the same samples, whatever the machine's speed.
+trait SamplingClock {
+    /// Monotonic time, for the window's elapsed time and each sample's offset.
+    fn now(&self) -> Instant;
+
+    /// Pauses the sampling thread for `delay`.
+    fn sleep(&self, delay: Duration);
+}
+
 /// Workload processes and other processes found on one device.
 #[derive(Debug, Default)]
 struct DeviceAttribution {
@@ -282,6 +293,7 @@ fn sample_process_from(
     selected_device: Option<u32>,
     host_memory: WorkloadHostMemory,
     window: SamplingWindow,
+    clock: &dyn SamplingClock,
     cancellation: &VramCancellation,
     observer: &mut dyn FnMut(&VramSample) -> Result<()>,
 ) -> Result<VramObservation> {
@@ -308,9 +320,10 @@ fn sample_process_from(
         .duration_since(UNIX_EPOCH)
         .context("system clock is before Unix epoch")?
         .as_millis();
-    let started = Instant::now();
+    let started = clock.now();
+    let elapsed = || clock.now().saturating_duration_since(started);
     let mut samples = Vec::new();
-    while started.elapsed() < window.duration {
+    while elapsed() < window.duration {
         if cancellation.is_cancelled() {
             bail!("VRAM observation was cancelled");
         }
@@ -320,7 +333,7 @@ fn sample_process_from(
         let (host_used_bytes, total_memory_use_bytes) =
             host_readings(host, &gpu.memory, host_memory, process_id, used_bytes)?;
         let sample = VramSample {
-            elapsed_millis: started.elapsed().as_millis(),
+            elapsed_millis: elapsed().as_millis(),
             used_bytes,
             unattributed_bytes: unattributed_used_bytes(&attribution, &mut others)?,
             host_used_bytes,
@@ -328,10 +341,10 @@ fn sample_process_from(
         };
         observer(&sample)?;
         samples.push(sample);
-        thread::sleep(
+        clock.sleep(
             window
                 .interval
-                .min(window.duration.saturating_sub(started.elapsed())),
+                .min(window.duration.saturating_sub(elapsed())),
         );
     }
 
@@ -375,7 +388,7 @@ fn sample_process_from(
         process_id,
         process_start_token: root.start_token,
         started_unix_millis,
-        duration_millis: started.elapsed().as_millis(),
+        duration_millis: elapsed().as_millis(),
         interval_millis: window.interval.as_millis(),
         gpu,
         isolated: others.is_empty(),
@@ -708,6 +721,19 @@ impl HostSource for SystemHost {
     }
 }
 
+/// Real time, since sampling polls real devices and processes.
+struct SystemSamplingClock;
+
+impl SamplingClock for SystemSamplingClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn sleep(&self, delay: Duration) {
+        thread::sleep(delay);
+    }
+}
+
 /// Returns the memory a control group holds: its charged memory less its file cache, which the
 /// host reclaims under pressure, keeping shared memory, which the kernel counts as file cache
 /// but can't reclaim. A model file read through the cache otherwise reads as tens of GB held.
@@ -762,7 +788,7 @@ fn accounting_matches_process(start_token: u64, accounting_start_micros: u64) ->
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::VecDeque, sync::Mutex};
+    use std::{cell::Cell, collections::VecDeque, sync::Mutex};
 
     use dotcore_host_process::ProcessEntry;
     use dotcore_host_process::test_support::FakeProcessTable;
@@ -863,6 +889,7 @@ mod tests {
             None,
             WorkloadHostMemory::Container,
             window,
+            &FakeSamplingClock::default(),
             &VramCancellation::default(),
             &mut |_| Ok(()),
         )
@@ -873,6 +900,7 @@ mod tests {
             .iter()
             .map(|sample| {
                 (
+                    sample.elapsed_millis,
                     sample.used_bytes,
                     sample.host_used_bytes,
                     sample.total_memory_use_bytes,
@@ -880,12 +908,14 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(
-            readings[..2],
+            readings,
             [
-                (1_000, Some(20_000), Some(1_500)),
-                (3_000, Some(25_000), Some(3_500)),
+                (0, 1_000, Some(20_000), Some(1_500)),
+                (20, 3_000, Some(25_000), Some(3_500)),
+                (40, 2_000, Some(24_000), Some(2_500)),
             ]
         );
+        assert_eq!(observation.duration_millis, 45);
         assert_eq!(observation.observed_max_bytes, 3_000);
         assert_eq!(observation.host_used_max_bytes, Some(25_000));
         assert_eq!(observation.total_memory_use_max_bytes, Some(3_500));
@@ -1126,6 +1156,7 @@ mod tests {
             None,
             WorkloadHostMemory::Container,
             short_window(),
+            &FakeSamplingClock::default(),
             &VramCancellation::default(),
             &mut restart_child,
         )
@@ -1154,6 +1185,7 @@ mod tests {
             None,
             WorkloadHostMemory::Container,
             short_window(),
+            &FakeSamplingClock::default(),
             &VramCancellation::default(),
             &mut replace_root,
         )
@@ -1216,6 +1248,7 @@ mod tests {
                 duration: Duration::from_millis(1),
                 interval: Duration::from_millis(20),
             },
+            &FakeSamplingClock::default(),
             &cancellation,
             &mut |_| Ok(()),
         )
@@ -1246,6 +1279,7 @@ mod tests {
                 duration: Duration::from_millis(100),
                 interval: Duration::from_millis(20),
             },
+            &FakeSamplingClock::default(),
             &cancellation,
             &mut observer,
         )
@@ -1298,6 +1332,7 @@ mod tests {
                 None,
                 WorkloadHostMemory::Container,
                 window,
+                &FakeSamplingClock::default(),
                 &VramCancellation::default(),
                 &mut |_| Ok(()),
             )
@@ -1333,6 +1368,7 @@ mod tests {
             None,
             host_memory,
             short_window(),
+            &FakeSamplingClock::default(),
             &VramCancellation::default(),
             &mut |_| Ok(()),
         )
@@ -1389,6 +1425,32 @@ mod tests {
                 parent_process_id: if *reads == 1 { 41 } else { 1 },
                 start_token: if *reads == 1 { 800 } else { 950 },
             }))
+        }
+    }
+
+    /// Time that moves only when the sampler sleeps, by exactly the delay, so a window's samples
+    /// fall at known offsets on any machine.
+    struct FakeSamplingClock {
+        origin: Instant,
+        elapsed: Cell<Duration>,
+    }
+
+    impl Default for FakeSamplingClock {
+        fn default() -> Self {
+            Self {
+                origin: Instant::now(),
+                elapsed: Cell::default(),
+            }
+        }
+    }
+
+    impl SamplingClock for FakeSamplingClock {
+        fn now(&self) -> Instant {
+            self.origin + self.elapsed.get()
+        }
+
+        fn sleep(&self, delay: Duration) {
+            self.elapsed.set(self.elapsed.get() + delay);
         }
     }
 
