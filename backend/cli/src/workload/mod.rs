@@ -481,6 +481,7 @@ async fn vram(paths: &RootPathArgs, args: VramArgs) -> Result<()> {
                 tokio::task::spawn_blocking(move || {
                     sample_process(
                         identity.process_id,
+                        identity.workload_host_memory(),
                         duration,
                         interval,
                         &sampling_cancellation,
@@ -1393,6 +1394,7 @@ mod tests {
                 runtime_process_id: "sha256:container".to_owned(),
                 process_id: 4242,
                 launch_inputs: Default::default(),
+                host_used_before_launch_bytes: None,
             },
             VramObservation {
                 process_id: 4242,
@@ -1416,15 +1418,21 @@ mod tests {
                         elapsed_millis: 0,
                         used_bytes: 3_000,
                         unattributed_bytes: 900,
+                        host_used_bytes: None,
+                        total_memory_use_bytes: None,
                     },
                     VramSample {
                         elapsed_millis: 25,
                         used_bytes: 3_500,
                         unattributed_bytes: 1_200,
+                        host_used_bytes: None,
+                        total_memory_use_bytes: None,
                     },
                 ],
                 observed_max_bytes: 3_500,
                 unattributed_max_bytes: 1_200,
+                host_used_max_bytes: None,
+                total_memory_use_max_bytes: None,
                 other_processes: vec![
                     VramOtherProcess {
                         process_id: 98,

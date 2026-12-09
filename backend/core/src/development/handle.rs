@@ -23,7 +23,7 @@ use dotcore_proto::dotcore::{
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
-const HANDLE_FORMAT_VERSION: u32 = 4;
+const HANDLE_FORMAT_VERSION: u32 = 5;
 const MAX_HANDLE_BYTES: u64 = 1024 * 1024;
 const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(10);
 static TEMPORARY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -57,6 +57,10 @@ pub struct DevelopmentOwnershipHandle {
     /// running engine (its started context) need.
     #[serde(default)]
     pub launch_snapshot: Option<ResolvedLocalModelDeploymentSnapshot>,
+    /// The host's used memory read just before the launch, which a unified host's measurements
+    /// grow from; absent when it couldn't be read.
+    #[serde(default)]
+    pub host_used_before_launch_bytes: Option<u64>,
 }
 
 impl DevelopmentOwnershipHandle {
@@ -83,6 +87,7 @@ impl DevelopmentOwnershipHandle {
             dirty_reason: None,
             launch_inputs,
             launch_snapshot,
+            host_used_before_launch_bytes: None,
         }
     }
 
@@ -899,7 +904,7 @@ mod tests {
     }
 
     fn handle() -> DevelopmentOwnershipHandle {
-        DevelopmentOwnershipHandle::prepared(
+        let mut handle = DevelopmentOwnershipHandle::prepared(
             "development-scope".to_owned(),
             "runtime/docker".to_owned(),
             "runner-owner".to_owned(),
@@ -910,7 +915,9 @@ mod tests {
                 ..WorkloadResourceInputs::default()
             },
             None,
-        )
+        );
+        handle.host_used_before_launch_bytes = Some(42_000_000_000);
+        handle
     }
 
     fn test_root(case: &str) -> PathBuf {

@@ -197,9 +197,10 @@ mod tests {
             },
             observation::v1::AcceleratorMemoryArchitecture,
             telemetry::v1::{
-                VllmStartupFacts, WorkloadRealizationKey, WorkloadResourceDevice,
-                WorkloadResourceInputs, WorkloadResourceNode, WorkloadResourceObservation,
-                WorkloadResourceObservationKind, WorkloadResourceRecord, WorkloadResourceSource,
+                AttributedMemoryScope, VllmStartupFacts, WorkloadRealizationKey,
+                WorkloadResourceDevice, WorkloadResourceInputs, WorkloadResourceNode,
+                WorkloadResourceObservation, WorkloadResourceObservationKind,
+                WorkloadResourceRecord, WorkloadResourceSource,
                 workload_resource_observation::EngineFacts,
             },
         },
@@ -398,6 +399,9 @@ mod tests {
                     context_tokens_per_request: Some(43_120),
                     overcommit: None,
                 }),
+                attributed_scope: AttributedMemoryScope::Accelerator.into(),
+                total_memory_use_bytes: None,
+                host_used_increase_bytes: None,
                 engine_facts: Some(EngineFacts::Vllm(VllmStartupFacts {
                     extractor_version: 1,
                     kv_cache_token_capacity: Some(172_480),

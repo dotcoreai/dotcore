@@ -9,6 +9,7 @@ use dotcore_proto::{
             model_option_parameter_value,
         },
         model::v1::{ByContextMemoryMode, DeploymentMemoryMode, FullGpuMemoryMode, StartedContext},
+        observation::v1::AcceleratorMemoryArchitecture,
         telemetry::v1::{
             WorkloadRealizationKey, WorkloadResourceDevice, WorkloadResourceInputs,
             WorkloadResourceNode, WorkloadResourceObservation,
@@ -21,6 +22,7 @@ use super::*;
 
 const BASE: u64 = 1_000_000;
 const PER_TOKEN: u64 = 36_864;
+const HOST_BASE: u64 = 4_000_000;
 
 const NVIDIA_AMD64: &str = "nvidia-amd64";
 const AMD64_BASE: u64 = 1_300_000;
@@ -600,6 +602,211 @@ fn check_reports_residuals_against_the_equation_and_headroom_against_the_estimat
 }
 
 #[test]
+fn unified_records_are_judged_by_their_total_memory_use_against_both_estimates() {
+    let catalog = unified_catalog(HOST_BASE);
+    let accelerator = |context| BASE + PER_TOKEN * context;
+    let records = [
+        on_unified(
+            record(
+                "total",
+                "d0",
+                WorkloadResourceObservationKind::Startup,
+                8_192,
+                accelerator(8_192),
+            ),
+            Some(accelerator(8_192) + HOST_BASE - 400),
+            None,
+        ),
+        on_unified(
+            record(
+                "increase",
+                "d1",
+                WorkloadResourceObservationKind::Startup,
+                16_384,
+                accelerator(16_384),
+            ),
+            Some(accelerator(16_384) + HOST_BASE - 400),
+            Some(accelerator(16_384) + HOST_BASE + 700),
+        ),
+        on_unified(
+            record(
+                "unread",
+                "d2",
+                WorkloadResourceObservationKind::Startup,
+                32_768,
+                accelerator(32_768),
+            ),
+            None,
+            None,
+        ),
+    ];
+
+    let report = check(&catalog, &estimate_request(), &records).expect("check");
+
+    assert_eq!(
+        report
+            .points
+            .iter()
+            .map(|point| (
+                point.record_id.as_str(),
+                point.reading.as_str(),
+                point.host_estimate,
+                point.residual,
+                point.headroom
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("total", "total-memory-use", Some(HOST_BASE), -400, 400),
+            ("increase", "host-used-increase", Some(HOST_BASE), 700, -700),
+        ]
+    );
+    assert_eq!(report.unread_total_memory_use, ["unread"]);
+    assert_eq!(
+        report.failure(),
+        Some("1 record(s) read above the estimate".to_owned())
+    );
+    let total_memory_use = "total-memory-use"
+        .parse::<ObservedQuantity>()
+        .expect("quantity");
+    assert_eq!(
+        records
+            .iter()
+            .map(|record| total_memory_use.value(record))
+            .collect::<Vec<_>>(),
+        [
+            Some(accelerator(8_192) + HOST_BASE - 400),
+            Some(accelerator(16_384) + HOST_BASE + 700),
+            None
+        ]
+    );
+}
+
+/// Two Basalt measurements on a GB10 at 4 x 32,768 and 4 x 262,144, read as recorded. Each is
+/// judged by its larger host reading: the container's total memory use at the smaller context, the host's
+/// used memory over its baseline at the larger.
+#[test]
+fn recorded_gb10_records_are_judged_by_their_larger_host_reading() {
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/sizing-fit-unified");
+    let read = crate::telemetry::WorkloadResourceRecords::read(&[fixture])
+        .expect("unified fixture records");
+    assert_eq!(read.malformed.len(), 0);
+    // The fixture catalog stands in for the record's own configuration; the readings stay as
+    // recorded.
+    let records = read
+        .records
+        .into_iter()
+        .map(|mut record| {
+            let inputs = record.inputs.as_mut().expect("inputs");
+            let total = inputs
+                .engine_parameter_values
+                .as_ref()
+                .expect("values")
+                .values
+                .iter()
+                .find(|value| value.parameter_id == "total-context")
+                .cloned()
+                .expect("total context");
+            *inputs = record_inputs_of(record_template(), total);
+            record
+        })
+        .collect::<Vec<_>>();
+
+    let report = check(&unified_catalog(HOST_BASE), &estimate_request(), &records).expect("check");
+
+    let accelerator = |context: u64| BASE + PER_TOKEN * context;
+    assert_eq!(
+        report
+            .points
+            .iter()
+            .map(|point| (
+                point.total_context,
+                point.reading.as_str(),
+                point.observed,
+                point.headroom
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (
+                Some(131_072),
+                "total-memory-use",
+                36_596_281_344,
+                (accelerator(131_072) + HOST_BASE) as i64 - 36_596_281_344
+            ),
+            (
+                Some(1_048_576),
+                "host-used-increase",
+                55_066_095_616,
+                (accelerator(1_048_576) + HOST_BASE) as i64 - 55_066_095_616
+            ),
+        ]
+    );
+    assert_eq!(report.unread_total_memory_use, Vec::<String>::new());
+}
+
+#[test]
+fn a_lowered_host_constant_fails_the_unified_check() {
+    let total = BASE + PER_TOKEN * 8_192 + HOST_BASE;
+    let records = [on_unified(
+        record(
+            "total",
+            "d0",
+            WorkloadResourceObservationKind::Startup,
+            8_192,
+            BASE + PER_TOKEN * 8_192,
+        ),
+        Some(total),
+        None,
+    )];
+
+    let stored = check(&unified_catalog(HOST_BASE), &estimate_request(), &records).expect("check");
+    let lowered = check(
+        &unified_catalog(HOST_BASE - 1),
+        &estimate_request(),
+        &records,
+    )
+    .expect("check");
+
+    assert_eq!(stored.failure(), None);
+    assert_eq!(
+        lowered
+            .under_predictions
+            .iter()
+            .map(|point| (point.record_id.as_str(), point.headroom))
+            .collect::<Vec<_>>(),
+        [("total", -1)]
+    );
+    assert_eq!(
+        lowered.failure(),
+        Some("1 record(s) read above the estimate".to_owned())
+    );
+}
+
+#[test]
+fn a_check_that_judges_no_record_fails() {
+    let catalog = unified_catalog(HOST_BASE);
+    let records = [on_unified(
+        record(
+            "unread",
+            "d0",
+            WorkloadResourceObservationKind::Startup,
+            8_192,
+            BASE + PER_TOKEN * 8_192,
+        ),
+        None,
+        None,
+    )];
+
+    let report = check(&catalog, &estimate_request(), &records).expect("check");
+
+    assert_eq!(report.points, Vec::new());
+    assert_eq!(
+        report.failure(),
+        Some("1 unified record(s) have no total memory use reading".to_owned())
+    );
+}
+
+#[test]
 fn recorded_gb10_sweep_reproduces_its_constants_and_checks_clean() {
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/sizing-fit");
     let catalog = Catalog::load_with_policy(
@@ -639,7 +846,45 @@ fn recorded_gb10_sweep_reproduces_its_constants_and_checks_clean() {
         };
 
         let report = fit(&catalog, &request, &records.records).expect("fit");
-        let check = check(&catalog, &request, &records.records).expect("check");
+        // The sweep predates total memory use readings, so its unified records can't be judged as they
+        // are; read with a total memory use equal to their accelerator memory, as the fixture's catalog
+        // declares no host estimate, they check as the accelerator estimate alone.
+        let unread = check(&catalog, &request, &records.records).expect("check unread");
+        let with_draw = records
+            .records
+            .iter()
+            .cloned()
+            .map(|mut record| {
+                let observation = record.observation.as_mut().expect("observation");
+                observation.total_memory_use_bytes = Some(observation.attributed_memory_bytes);
+                record
+            })
+            .collect::<Vec<_>>();
+        let check = check(&catalog, &request, &with_draw).expect("check");
+        assert!(
+            check
+                .points
+                .iter()
+                .all(|point| point.reading == "total-memory-use" && point.host_estimate == Some(0)),
+            "{binding_id}"
+        );
+        assert_eq!(check.failure(), None, "{binding_id}");
+        assert_eq!(
+            (
+                unread.points.len(),
+                unread.unread_total_memory_use.len(),
+                unread.failure()
+            ),
+            (
+                0,
+                check.points.len(),
+                Some(format!(
+                    "{} unified record(s) have no total memory use reading",
+                    check.points.len()
+                ))
+            ),
+            "{binding_id}"
+        );
         // The same sweep launched in full GPU, each engine reporting the total it started with.
         let full_gpu_records = records
             .records
@@ -1646,6 +1891,44 @@ fn parses_series_arguments() {
     ));
 }
 
+/// The linear fixture with a host estimate of `host_base` bytes beside its accelerator estimate.
+fn unified_catalog(host_base: u64) -> Catalog {
+    let root = temporary_catalog_root();
+    create_empty_catalog_source(&root);
+    write_sizing_engine(&root);
+    write_sizing_model_with(
+        &root,
+        r#"    sizing:
+      bindingParameters: ["base", "perToken", "hostBase"]
+      estimates:
+        acceleratorMemory:
+          unit: bytes
+          equation: "${base} + ${perToken} * ${total-context}"
+        hostMemory:
+          unit: bytes
+          equation: "${hostBase}"
+"#,
+        &format!(
+            r#"        evidence: {{ level: FITTED, engineReleaseId: "fixture-engine", date: 2026-11-01 }}
+        bindingSizing:
+          - bindingId: "sized"
+            parameters: {{ base: {BASE}, perToken: {PER_TOKEN}, hostBase: {host_base} }}
+          - bindingId: "second"
+            parameters: {{ base: 1, perToken: 1, hostBase: 1 }}
+"#
+        ),
+        &format!("      values:\n{SIZING_ENGINE_CACHE_DEFAULT}"),
+    );
+    let catalog = Catalog::load_with_policy(
+        &root,
+        dotcore_catalog::OciArtifactPolicy::Development,
+        crate::model::engine::declaration_validator(),
+    )
+    .expect("unified fixture catalog");
+    std::fs::remove_dir_all(root).expect("remove fixture catalog");
+    catalog
+}
+
 fn catalog(equation: &str, available_when: Option<&str>) -> Catalog {
     let root = temporary_catalog_root();
     create_empty_catalog_source(&root);
@@ -1856,6 +2139,44 @@ fn record(
         ..WorkloadResourceRecord::default()
     }
 }
+/// A fixture record whose inputs a recorded record takes.
+fn record_template() -> WorkloadResourceRecord {
+    record(
+        "template",
+        "d0",
+        WorkloadResourceObservationKind::Measurement,
+        0,
+        0,
+    )
+}
+
+/// The template's inputs at the given total context value.
+fn record_inputs_of(
+    template: WorkloadResourceRecord,
+    total: ParameterValue,
+) -> WorkloadResourceInputs {
+    let mut inputs = template.inputs.expect("inputs");
+    inputs.engine_parameter_values = Some(ParameterValues {
+        values: vec![total],
+    });
+    inputs
+}
+
+/// The record as a launch on a unified device with the given total memory use readings.
+fn on_unified(
+    mut record: WorkloadResourceRecord,
+    total_memory_use: Option<u64>,
+    host_used_increase: Option<u64>,
+) -> WorkloadResourceRecord {
+    for device in &mut record.node.as_mut().expect("node").devices {
+        device.memory_architecture = AcceleratorMemoryArchitecture::Unified.into();
+    }
+    let observation = record.observation.as_mut().expect("observation");
+    observation.total_memory_use_bytes = total_memory_use;
+    observation.host_used_increase_bytes = host_used_increase;
+    record
+}
+
 /// The record as a by-context launch that names its mode.
 fn by_context(mut record: WorkloadResourceRecord) -> WorkloadResourceRecord {
     record.inputs.as_mut().expect("inputs").memory_mode = Some(DeploymentMemoryMode {

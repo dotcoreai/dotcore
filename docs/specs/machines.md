@@ -152,6 +152,11 @@ Memory a target draws from.
 
 - One pool per dedicated GPU, and one host pool per node, shared by unified GPUs and host-memory
   estimates. A target draws from its own GPUs' pools and its node's host pool.
+- A workload's **total memory use** is all the memory it takes from a unified host pool: its
+  accelerator allocations and its processes' own memory. The hosting node reads it from the memory
+  attributed to the workload, adding its runtime backend's memory use
+  ([runtime](runtime.md#runtime-backends)) where attribution covers accelerator allocations only,
+  as on NVIDIA unified GPUs; it is unavailable when a reading it needs is missing.
 
 ### Occupancy
 
@@ -164,13 +169,15 @@ What is in use in a pool.
 - A deployment resolved as claimed while running keeps counting the larger of its estimate and its
   measured use for its whole life. Full GPU deployments do, and so do engine paths that keep growing
   after ready.
-- On unified memory that estimate is the accelerator and host estimates together, since measured
-  use there is the whole process. Where measured use covers only accelerator memory, as on a GB10,
-  this counts host use twice; whole-pool claims carry no host estimate.
+- On unified memory that estimate is the accelerator and host estimates together, sized to cover
+  the workload's total memory use ([catalog](catalog.md#sizing)). Where measured use covers only
+  accelerator memory, as on a GB10, this counts host use twice; whole-pool claims carry no host
+  estimate.
 - A **whole-pool claim** is all the memory the target's pools can give the deployment, with one
   definition on both memory architectures: the memory free there, after what runs and what other
   deployments claim, less the headroom fit keeps. That is the smallest dedicated GPU's room on each
-  GPU it uses, or the host memory less the host reserve on unified memory. A dedicated GPU whose use
+  GPU it uses, or the host memory less the host pool's headroom on unified memory, where it covers
+  the workload's total memory use, its processes included. A dedicated GPU whose use
   isn't freshly read counts its total as free. Another workload's claim of unknown size is left out
   and named. A not-sized deployment by context claims it until it's measured. It makes fit read
   "nothing else fits here" and blocks nothing.
@@ -214,7 +221,8 @@ The description a node reports instead of its real hardware.
   the estimate, the parameter has no fit.
 - Judge fit per pool against free memory (total less occupancy) less a headroom per pool, or against
   the total on request. The host pool's headroom is larger, because unified GPU memory competes with
-  the operating system and can't be paged out.
+  the operating system and can't be paged out. It keeps room for the operating system only: on
+  unified memory a workload's own processes count in its resolved host estimate.
 - Find the largest fitting total context and context per request the same way for each caller,
   whether it sizes a profile's defaults or a configuration's values as given.
 - Round the largest fits of total context and context per request down to a multiple of 1Ki

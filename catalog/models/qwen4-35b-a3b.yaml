@@ -796,9 +796,11 @@ configurations:
               string: "int8"
   # Basalt's arm64 build holds sm_121 kernels only, so it runs the GB10 class.
   - configurationId: "basalt-nvidia-gb10"
-    # The GPU's expert cache already sits in host memory, so no host expert budget is offered;
-    # Basalt sizes its own RAM copy of experts, which the sizing counts.
-    excludedEngineParameterIds: ["expert-host-memory-mib"]
+    # The GPU's expert cache already sits in host memory, so no expert budget is offered: a host
+    # copy would hold the experts twice, and Basalt also copies the experts a smaller cache leaves
+    # out. The cache holds every expert, and Basalt sizes its own RAM copy of borrowed experts,
+    # which the sizing counts.
+    excludedEngineParameterIds: ["expert-host-memory-mib", "expert-vram-mib"]
     engineLineId: "basalt"
     artifactBindings:
       - bindingId: "basalt-nvfp4"
@@ -808,7 +810,7 @@ configurations:
     # and 7 at 4 x 32,768 and MTP 3 at 4 x 131,072; DFlash 2 at both; and at 4 x 32,768 vision, a
     # conversation cache, and an 8 GiB expert budget.
     sizing:
-      bindingParameters: ["baseAccelBytes", "expertBytes", "expertVramMib", "marginBytes"]
+      bindingParameters: ["baseAccelBytes", "expertBytes", "marginBytes"]
       parameters:
         # Each slot holds its whole context from the start: KV bytes per token at each precision,
         # and each slot's recurrent state and buffers.
@@ -834,16 +836,13 @@ configurations:
         # 32,768, 12.00 GiB from 65,536); the estimate stays linear in the total context, so it
         # counts the largest.
         promptExpertBytes: 12890000000
-      derivedParameters:
-        # A fixed budget keeps memory independent of what is free at start.
-        expert-vram-mib: "${expertVramMib}"
       estimates:
-        # Whole expert slots up to the budget, then every slot's full context.
+        # Every expert slot, then every slot's full context.
         acceleratorMemory:
           unit: bytes
           equation: >-
             ${baseAccelBytes}
-            + if(${expert-vram-mib} * MiB < ${expertBytes}, ${expert-vram-mib} * MiB, ${expertBytes})
+            + ${expertBytes}
             + if(${options.kv-cache.precision} == "fp16", 0, 1) * ${kvInt8BytesPerToken} * ${total-context}
             + if(${options.kv-cache.precision} == "fp16", 1, 0) * ${kvFp16BytesPerToken} * ${total-context}
             + ${slotStateBytes} * ${parallel-requests}
@@ -853,14 +852,12 @@ configurations:
             + if(${options.vision.enabled}, 1, 0) * ${visionBytes}
           allowance: >-
             ${marginBytes}
-        # Host memory beside the GPU's own: the RAM copy of borrowed experts, and with a budget
-        # below every expert, the experts the GPU doesn't hold, counted whole as an upper bound.
-        # The conversation cache counts at its setting.
+        # Host memory beside the GPU's own: the RAM copy of borrowed experts. The conversation
+        # cache counts at its setting.
         hostMemory:
           unit: bytes
           equation: >-
             ${promptExpertBytes}
-            + if(${expert-vram-mib} * MiB < ${expertBytes}, ${expertBytes}, 0)
             + ${conversation-cache-mib} * MiB
             + ${checkpointBytes} * if(13 + 2 * ${parallel-requests} < 64, 13 + 2 * ${parallel-requests}, 64)
             + if(${options.vision.enabled}, 1, 0) * ${visionHostBytes}
@@ -870,14 +867,13 @@ configurations:
         # 32,768 tokens, int8 KV, 3 MTP draft tokens.
         hardwareRequirements:
           minimumSystemMemoryBytes: "37840000000"
-        # expertBytes: 10,240 expert slots of 1,769,728 bytes; the default budget holds them all.
+        # expertBytes: 10,240 expert slots of 1,769,728 bytes.
         bindingSizing:
           - bindingId: "basalt-nvfp4"
             evidence: { level: FITTED, engineReleaseId: "basalt-84cc024", date: "2026-12-06" }
             parameters:
               baseAccelBytes: 2703837259
               expertBytes: 18122014720
-              expertVramMib: 17283
               marginBytes: 67108864
     engineConfiguration:
       engineKind: "ENGINE_KIND_BASALT"
@@ -886,7 +882,8 @@ configurations:
           packPath: "Qwen4-35B-A3B-NVFP4.basalt"
           # The same pack's slots as on the RTX 5090 class.
           expertSlotBytes: "1769728"
-          expertVramMibParameterId: "expert-vram-mib"
+          # 40 layers of 256 routed experts.
+          expertSlotCount: "10240"
         optionRealizations:
           - optionId: "vision"
             vision: { enabledParameterId: "enabled" }

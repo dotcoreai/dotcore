@@ -3,22 +3,26 @@
 //! its own parameters or the shared context parameters, and a model whose configuration carries
 //! caller-supplied sizing, and an engine declaration validator that accepts every declaration.
 //! It also checks that a loaded catalog's sizing is linear in the total context and that no memory
-//! parameter's declared estimate shrinks as its value grows.
+//! parameter's declared estimate shrinks as its value grows, alone or, on unified memory, with the
+//! other memory estimate.
 
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
 use dotcore_domain::test_support::{canonical_temp_dir, unique_suffix};
-use dotcore_proto::dotcore::catalog::v1::{
-    Application, EngineParameterSchema, EngineRelease, HardwareClass, HardwareSupport, MemoryPool,
-    Model, ModelEngineConfiguration, ModelOptionParameterValue, ModelOptionValues, ModelProfile,
-    ParameterValue, Selector, UpstreamModelTemplate, UpstreamWireProtocol,
-    model_option_parameter_definition, model_option_parameter_value, parameter_definition,
-    parameter_value,
+use dotcore_proto::dotcore::{
+    catalog::v1::{
+        Application, EngineParameterSchema, EngineRelease, HardwareClass, HardwareSupport,
+        MemoryPool, Model, ModelEngineConfiguration, ModelOptionParameterValue, ModelOptionValues,
+        ModelProfile, ParameterValue, Selector, UpstreamModelTemplate, UpstreamWireProtocol,
+        model_option_parameter_definition, model_option_parameter_value, parameter_definition,
+        parameter_value,
+    },
+    observation::v1::AcceleratorMemoryArchitecture,
 };
 
 use crate::{
     ACCELERATOR_MEMORY_RESOURCE, Catalog, CatalogModelId, EngineDeclarationValidator,
-    HOST_MEMORY_RESOURCE,
+    HOST_MEMORY_RESOURCE, SizingKey,
     context_behavior::ContextBehavior,
     options,
     shared_parameters::{
@@ -223,6 +227,158 @@ fn moved_values(schema: &EngineParameterSchema) -> Vec<(&str, u64)> {
 /// available at, or sizing can't evaluate, is left out of the comparison.
 pub fn memory_estimates_decreasing(catalog: &Catalog) -> Vec<String> {
     let mut problems = Vec::new();
+    for sweep in memory_sweeps(catalog, &mut problems) {
+        let points = sweep.points.iter().filter_map(|(value, estimates)| {
+            let bytes = estimates.as_ref().ok()?.get(sweep.resource)?;
+            Some((*value, *bytes))
+        });
+        problems.extend(decreases(&sweep.label, sweep.resource, points));
+    }
+    problems
+}
+
+/// What the summed never-shrink check evaluated on the hardware classes that can be unified, and
+/// what it found.
+#[derive(Debug, Default)]
+pub struct UnifiedMemoryReport {
+    /// Each memory parameter sweep evaluated, with the number of values summed.
+    pub evaluated: Vec<String>,
+
+    /// Each value left out of a sweep, with the reason.
+    pub skipped: Vec<String>,
+    pub problems: Vec<String>,
+}
+
+/// Describes every memory parameter whose accelerator and host estimates together shrink as its
+/// value grows, on each hardware class that can be unified, where one pool holds both. Values are
+/// sampled as the never-shrink check does. A host estimate that isn't available counts as zero,
+/// its memory being in the accelerator estimate; a value the accelerator estimate isn't available
+/// at, or sizing can't evaluate, is reported as skipped.
+pub fn unified_memory_estimates_decreasing(catalog: &Catalog) -> UnifiedMemoryReport {
+    let mut report = UnifiedMemoryReport::default();
+    let unified = unified_class_ids(catalog);
+    for sweep in memory_sweeps(catalog, &mut report.problems) {
+        if !unified.contains(&sweep.hardware_class_id.as_str()) {
+            continue;
+        }
+        let mut summed = Vec::new();
+        for (value, estimates) in &sweep.points {
+            let estimates = match estimates {
+                Ok(estimates) => estimates,
+                Err(reason) => {
+                    report
+                        .skipped
+                        .push(format!("{} at {value}: {reason}", sweep.label));
+                    continue;
+                }
+            };
+            let Some(accelerator) = estimates.get(ACCELERATOR_MEMORY_RESOURCE) else {
+                report.skipped.push(format!(
+                    "{} at {value}: no accelerator estimate is available",
+                    sweep.label
+                ));
+                continue;
+            };
+            let host = estimates.get(HOST_MEMORY_RESOURCE).copied().unwrap_or(0);
+            summed.push((*value, accelerator.saturating_add(host)));
+        }
+        report
+            .evaluated
+            .push(format!("{} at {} values", sweep.label, summed.len()));
+        report
+            .problems
+            .extend(decreases(&sweep.label, "summed", summed));
+    }
+    report
+}
+
+/// Names each model configuration on an NVIDIA hardware class that can be unified whose sizing
+/// gives no host estimate at any swept value. Those are outside the unified convention, where a
+/// live host estimate holds the memory a workload takes beside its accelerator allocations, its
+/// engine processes included. Apple classes are left out: their measured memory is the whole
+/// process tree, so the accelerator estimate already covers it.
+pub fn unified_sizing_without_host_estimate(catalog: &Catalog) -> Vec<String> {
+    let unified = unified_class_ids(catalog);
+    let nvidia = |class_id: &str| {
+        catalog
+            .hardware_classes
+            .get(class_id)
+            .and_then(|class| class.selector.as_ref())
+            .is_some_and(|selector| {
+                selector
+                    .accelerators
+                    .iter()
+                    .any(|vendor| vendor == "nvidia")
+            })
+    };
+    let mut live = catalog
+        .sizing
+        .keys()
+        .filter(|key| {
+            unified.contains(&key.hardware_class_id.as_str()) && nvidia(&key.hardware_class_id)
+        })
+        .map(|key| (entry_label(key), false))
+        .collect::<BTreeMap<_, _>>();
+    // Sweeps that don't resolve are reported by the never-shrink checks.
+    for sweep in memory_sweeps(catalog, &mut Vec::new()) {
+        let host = sweep.points.iter().any(|(_, estimates)| {
+            estimates
+                .as_ref()
+                .is_ok_and(|estimates| estimates.contains_key(HOST_MEMORY_RESOURCE))
+        });
+        if host && let Some(live) = live.get_mut(&sweep.entry) {
+            *live = true;
+        }
+    }
+    live.into_iter()
+        .filter(|(_, live)| !live)
+        .map(|(entry, _)| entry)
+        .collect()
+}
+
+/// The hardware classes whose selector can match a GPU with unified memory: every class that
+/// doesn't require dedicated memory.
+fn unified_class_ids(catalog: &Catalog) -> Vec<&str> {
+    catalog
+        .hardware_classes
+        .values()
+        .filter(|class| {
+            class.selector.as_ref().is_some_and(|selector| {
+                !selector.accelerators.is_empty()
+                    && selector.memory_architecture
+                        != AcceleratorMemoryArchitecture::Dedicated as i32
+            })
+        })
+        .map(|class| class.hardware_class_id.as_str())
+        .collect()
+}
+
+/// Names a model configuration on one hardware class.
+fn entry_label(key: &SizingKey) -> String {
+    format!(
+        "model {:?} configuration {:?} hardware class {:?}",
+        key.model_id, key.configuration_id, key.hardware_class_id
+    )
+}
+
+/// One memory parameter swept over its sampled values for one profile and option choice of a
+/// sized binding, with every estimate sizing gives at each value or the reason it gives none.
+struct MemorySweep {
+    label: String,
+    entry: String,
+    hardware_class_id: String,
+    resource: &'static str,
+    points: Vec<(u64, SweepEstimates)>,
+}
+
+/// Every estimate sizing gives at one swept value, by resource, or the reason it gives none.
+type SweepEstimates = Result<BTreeMap<String, u64>, String>;
+
+/// Sweeps every memory parameter of every sized binding at its minimum and at growing powers of
+/// two above it, up to its maximum, from each profile's defaults and for every option combination
+/// the profile accepts. A profile whose options or defaults don't resolve is a problem.
+fn memory_sweeps(catalog: &Catalog, problems: &mut Vec<String>) -> Vec<MemorySweep> {
+    let mut sweeps = Vec::new();
     for (key, sizing) in &catalog.sizing {
         let Some(model) = catalog.models.get(&key.model_id) else {
             continue;
@@ -290,7 +446,7 @@ pub fn memory_estimates_decreasing(catalog: &Catalog) -> Vec<String> {
                         problems.push(format!("{label} profile defaults don't resolve"));
                         continue;
                     };
-                    let estimate_at = |value: u64| {
+                    let estimates_at = |value: u64| {
                         let mut values = defaults.clone();
                         values
                             .values
@@ -299,36 +455,56 @@ pub fn memory_estimates_decreasing(catalog: &Catalog) -> Vec<String> {
                         let derived =
                             derived_context_values(schema, &values, maximum_context, &behavior);
                         values.values.extend(derived);
-                        let derived = sizing.derive(&values, &options).ok()?;
+                        let derived = sizing
+                            .derive(&values, &options)
+                            .map_err(|error| format!("derived values fail: {error:#}"))?;
                         values.values.extend(
                             derived
                                 .iter()
                                 .map(|(parameter_id, value)| unsigned_value(parameter_id, *value)),
                         );
-                        sizing
+                        let estimates = sizing
                             .evaluate(&values, &options)
-                            .ok()?
+                            .map_err(|error| format!("sizing fails: {error:#}"))?;
+                        Ok(estimates
                             .into_iter()
-                            .find(|estimate| estimate.resource == resource)
-                            .map(|estimate| estimate.value)
+                            .map(|estimate| (estimate.resource, estimate.value))
+                            .collect())
                     };
-                    let mut previous: Option<(u64, u64)> = None;
-                    for value in &samples {
-                        let Some(bytes) = estimate_at(*value) else {
-                            continue;
-                        };
-                        if let Some((previous_value, previous_bytes)) = previous
-                            && bytes < previous_bytes
-                        {
-                            problems.push(format!(
-                                "{label} {resource:?} shrinks from {previous_bytes} at {previous_value} to {bytes} at {value}"
-                            ));
-                        }
-                        previous = Some((*value, bytes));
-                    }
+                    sweeps.push(MemorySweep {
+                        label,
+                        entry: entry_label(key),
+                        hardware_class_id: key.hardware_class_id.clone(),
+                        resource,
+                        points: samples
+                            .iter()
+                            .map(|value| (*value, estimates_at(*value)))
+                            .collect(),
+                    });
                 }
             }
         }
+    }
+    sweeps
+}
+
+/// Describes each step of a sweep where the bytes drop as the value grows.
+fn decreases(
+    label: &str,
+    resource: &str,
+    points: impl IntoIterator<Item = (u64, u64)>,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut previous: Option<(u64, u64)> = None;
+    for (value, bytes) in points {
+        if let Some((previous_value, previous_bytes)) = previous
+            && bytes < previous_bytes
+        {
+            problems.push(format!(
+                "{label} {resource:?} shrinks from {previous_bytes} at {previous_value} to {bytes} at {value}"
+            ));
+        }
+        previous = Some((value, bytes));
     }
     problems
 }

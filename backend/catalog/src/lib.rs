@@ -691,6 +691,25 @@ impl Catalog {
         sizing.evaluate(engine_parameter_values, option_values)
     }
 
+    /// Whether a sized binding declares an estimate of `resource` on a hardware class.
+    pub fn declares_sizing_estimate(
+        &self,
+        model_id: &str,
+        configuration_id: &str,
+        hardware_class_id: &str,
+        binding_id: &str,
+        resource: &str,
+    ) -> bool {
+        self.sizing
+            .get(&SizingKey {
+                model_id: model_id.to_owned(),
+                configuration_id: configuration_id.to_owned(),
+                hardware_class_id: hardware_class_id.to_owned(),
+                binding_id: binding_id.to_owned(),
+            })
+            .is_some_and(|sizing| sizing.declares_estimate(resource))
+    }
+
     /// Builds a linear fit model for one binding's sizing on one hardware class, for fitting
     /// constants from telemetry or checking the stored ones against it. An inline equation may
     /// also use the binding's declared parameters and the extra symbols.

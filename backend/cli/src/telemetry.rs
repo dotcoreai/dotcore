@@ -34,6 +34,9 @@ enum TelemetryAction {
     Fit(FitArgs),
 
     /// Check a model binding's sizing constants against recorded workload resources
+    ///
+    /// Fails when a record reads above the estimate, a unified memory record has no total memory use
+    /// reading, or no record is checked.
     Check(CheckArgs),
 }
 
@@ -82,7 +85,7 @@ struct SelectionArgs {
     /// Catalog estimate of the binding.
     #[arg(long, default_value = "acceleratorMemory")]
     estimate: String,
-    /// Value to predict: attributed-bytes, vllm.<fact>, or engine.<parameter>.
+    /// Value to predict: attributed-bytes, total-memory-use, vllm.<fact>, or engine.<parameter>.
     #[arg(long, default_value = "attributed-bytes")]
     observed: String,
     /// Series of the binding to read: `none`, `all`, or comma-separated auxiliary artifact ids.
@@ -115,7 +118,7 @@ fn fit_command(paths: &RootPathArgs, args: FitArgs) -> Result<()> {
     let request = request(&args.selection, equation, args.parameters)?;
     let (catalog, records) = read_inputs(paths, &args.selection)?;
     let report = fit(&catalog, &request, &records.records).context("fit sizing constants")?;
-    print_envelope("fit", &records, json!(report));
+    print_envelope("fit", "success", &records, json!(report));
     Ok(())
 }
 
@@ -125,8 +128,17 @@ fn check_command(paths: &RootPathArgs, args: CheckArgs) -> Result<()> {
     let (catalog, records) = read_inputs(paths, &args.selection)?;
     let report =
         check(&catalog, &request, &records.records).context("check stored sizing constants")?;
-    print_envelope("check", &records, json!(report));
-    Ok(())
+    let failure = report.failure();
+    let result = if failure.is_some() {
+        "failure"
+    } else {
+        "success"
+    };
+    print_envelope("check", result, &records, json!(report));
+    match failure {
+        Some(failure) => bail!("the stored sizing constants fail the records: {failure}"),
+        None => Ok(()),
+    }
 }
 
 fn request(
@@ -189,8 +201,13 @@ fn read_inputs(
     Ok((catalog, records))
 }
 
-/// Prints the success envelope, with the report under the operation's name.
-fn print_envelope(operation: &str, records: &WorkloadResourceRecords, report: serde_json::Value) {
+/// Prints the envelope with its result, the report under the operation's name.
+fn print_envelope(
+    operation: &str,
+    result: &str,
+    records: &WorkloadResourceRecords,
+    report: serde_json::Value,
+) {
     let mut payload = json!({
         "record_count": records.records.len(),
         "malformed_line_count": records.malformed.len(),
@@ -201,7 +218,7 @@ fn print_envelope(operation: &str, records: &WorkloadResourceRecords, report: se
         json!({
             "format_version": FORMAT_VERSION,
             "operation": operation,
-            "result": "success",
+            "result": result,
             "payload": payload,
         })
     );

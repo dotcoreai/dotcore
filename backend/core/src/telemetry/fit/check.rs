@@ -3,17 +3,28 @@
 //! Each record's residual is measured against the estimate's equation, the measured footprint, and
 //! its headroom against the whole estimate, equation plus allowance. Keeping them apart stops an
 //! unused allowance budget, such as an empty prompt cache, from reading as slack in the model.
+//!
+//! On unified memory one pool holds the accelerator and host estimates, so a record from a unified
+//! device checking the accelerator estimate is judged by its total memory use against both estimates
+//! together. A unified record without a total memory use reading can't be judged, and is reported apart
+//! from the skipped records.
 
 use std::collections::BTreeMap;
 
-use dotcore_catalog::{Catalog, SizingFitEquation};
-use dotcore_proto::dotcore::telemetry::v1::WorkloadResourceRecord;
+use dotcore_catalog::{
+    ACCELERATOR_MEMORY_RESOURCE, Catalog, HOST_MEMORY_RESOURCE, SizingFitEquation, SizingFitModel,
+};
+use dotcore_proto::dotcore::{
+    catalog::v1::ModelEngineConfiguration, observation::v1::AcceleratorMemoryArchitecture,
+    telemetry::v1::WorkloadResourceRecord,
+};
 use serde::Serialize;
 
 use super::{
     CustomArgumentRecord, DefaultedOptions, FitEquation, FitError, FitRequest, ObservedQuantity,
-    ResidualSummary, SeriesReport, SkippedRecord, admit, defaulted_options, fact_values,
-    groups::ContextRange, point_identity, record_inputs, select, signed_difference, total_context,
+    ResidualSummary, SeriesReport, SkippedRecord, TotalMemoryUseReading, admit, defaulted_options,
+    fact_values, fit_target, groups::ContextRange, point_identity, record_inputs, select,
+    signed_difference, total_context, total_memory_use,
 };
 
 /// Stored constants compared with every matching record.
@@ -25,6 +36,9 @@ pub struct CheckReport {
 
     /// Points the whole estimate under-predicts, largest shortfall first.
     pub under_predictions: Vec<CheckPointReport>,
+
+    /// Records from a unified device with no total memory use reading, which can't be judged.
+    pub unread_total_memory_use: Vec<String>,
     pub skipped: Vec<SkippedRecord>,
     pub series: SeriesReport,
     pub defaulted_options: Vec<DefaultedOptions>,
@@ -43,11 +57,39 @@ pub struct CheckPointReport {
     pub kind: &'static str,
     pub choices: BTreeMap<String, String>,
     pub total_context: Option<u64>,
+
+    /// The record value read: the requested quantity, or on unified memory the total memory use reading.
+    pub reading: String,
     pub observed: u64,
     pub equation: u64,
     pub allowance: u64,
+
+    /// On unified memory, the host estimate, equation plus allowance, counted with the
+    /// accelerator estimate; zero where the host estimate is unavailable.
+    pub host_estimate: Option<u64>,
     pub residual: i64,
     pub headroom: i64,
+}
+
+impl CheckReport {
+    /// Why the stored constants fail the records, or none when every record is judged and covered.
+    pub fn failure(&self) -> Option<String> {
+        if !self.under_predictions.is_empty() {
+            return Some(format!(
+                "{} record(s) read above the estimate",
+                self.under_predictions.len()
+            ));
+        }
+        if !self.unread_total_memory_use.is_empty() {
+            return Some(format!(
+                "{} unified record(s) have no total memory use reading",
+                self.unread_total_memory_use.len()
+            ));
+        }
+        self.points
+            .is_empty()
+            .then(|| "no record was checked".to_owned())
+    }
 }
 
 /// Residuals and the smallest headroom of the records sharing one set of option choices.
@@ -82,14 +124,48 @@ pub fn check(
     )?;
     let model = &selection.target.model;
     let configuration = &selection.target.configuration;
+    let summed = resource == ACCELERATOR_MEMORY_RESOURCE
+        && request.observed == ObservedQuantity::AttributedBytes;
+    let host = if summed
+        && catalog.declares_sizing_estimate(
+            &request.model_id,
+            &request.configuration_id,
+            &request.hardware_class_id,
+            &request.binding_id,
+            HOST_MEMORY_RESOURCE,
+        ) {
+        Some(
+            fit_target(
+                catalog,
+                request,
+                SizingFitEquation::Stored(HOST_MEMORY_RESOURCE),
+                &[],
+            )?
+            .model,
+        )
+    } else {
+        None
+    };
 
     let mut points = Vec::new();
+    let mut unread_total_memory_use = Vec::new();
     let mut skipped = selection.other_releases.clone();
     for record in selection.matching.iter().copied() {
-        match admit(record, selection.grows_after_ready)
-            .and_then(|()| check_point(model, configuration, &request.observed, record))
-        {
-            Ok(point) => points.push(point),
+        let judged = if summed && unified(record) {
+            total_memory_use(record).map(|reading| Judged::Summed {
+                reading,
+                host: host.as_ref(),
+            })
+        } else {
+            Some(Judged::Alone(&request.observed))
+        };
+        let checked = admit(record, selection.grows_after_ready).and_then(|()| match judged {
+            Some(judged) => check_point(model, configuration, judged, record).map(Some),
+            None => Ok(None),
+        });
+        match checked {
+            Ok(Some(point)) => points.push(point),
+            Ok(None) => unread_total_memory_use.push(record.record_id.clone()),
             Err(reason) => skipped.push(SkippedRecord {
                 record_id: record.record_id.clone(),
                 reason,
@@ -131,22 +207,33 @@ pub fn check(
         points,
         groups,
         under_predictions,
+        unread_total_memory_use,
         skipped,
         series: selection.series,
         custom_argument_records: selection.custom_argument_records,
     })
 }
 
+/// What one record is judged on.
+#[derive(Clone, Copy)]
+enum Judged<'a> {
+    /// The requested quantity against the checked estimate.
+    Alone(&'a ObservedQuantity),
+
+    /// A total memory use reading against the checked estimate and the host estimate together.
+    Summed {
+        reading: TotalMemoryUseReading,
+        host: Option<&'a SizingFitModel>,
+    },
+}
+
 fn check_point(
-    model: &dotcore_catalog::SizingFitModel,
-    configuration: &dotcore_proto::dotcore::catalog::v1::ModelEngineConfiguration,
-    observed: &ObservedQuantity,
+    model: &SizingFitModel,
+    configuration: &ModelEngineConfiguration,
+    judged: Judged<'_>,
     record: &WorkloadResourceRecord,
 ) -> Result<CheckPointReport, String> {
     let describe = |error| format!("{:#}", anyhow::Error::new(error));
-    let value = observed
-        .value(record)
-        .ok_or_else(|| format!("record has no {}", observed.name()))?;
     let (engine_values, option_values) = record_inputs(configuration, record);
     let facts = fact_values(record);
     if model
@@ -162,6 +249,36 @@ fn check_point(
     let allowance = model
         .allowance(&engine_values, &option_values, &facts)
         .map_err(describe)?;
+    let (reading, value, host_estimate) = match judged {
+        Judged::Alone(observed) => (
+            observed.name(),
+            observed
+                .value(record)
+                .ok_or_else(|| format!("record has no {}", observed.name()))?,
+            None,
+        ),
+        Judged::Summed { reading, host } => {
+            let host_estimate = match host {
+                Some(host)
+                    if host
+                        .point(&engine_values, &option_values, &facts)
+                        .map_err(describe)?
+                        .is_some() =>
+                {
+                    host.predict(&BTreeMap::new(), &engine_values, &option_values, &facts)
+                        .map_err(describe)?
+                        .saturating_add(
+                            host.allowance(&engine_values, &option_values, &facts)
+                                .map_err(describe)?,
+                        )
+                }
+                // An unavailable host estimate counts its memory in the accelerator estimate.
+                _ => 0,
+            };
+            (reading.name.to_owned(), reading.bytes, Some(host_estimate))
+        }
+    };
+    let host_bytes = host_estimate.unwrap_or(0);
     let identity = point_identity(record);
     Ok(CheckPointReport {
         record_id: record.record_id.clone(),
@@ -172,11 +289,27 @@ fn check_point(
         kind: identity.kind,
         choices: model.group(&option_values).map_err(describe)?,
         total_context: total_context(record),
+        reading,
         observed: value,
         equation,
         allowance,
-        residual: signed_difference(value, equation),
-        headroom: signed_difference(equation.saturating_add(allowance), value),
+        host_estimate,
+        residual: signed_difference(value, equation.saturating_add(host_bytes)),
+        headroom: signed_difference(
+            equation
+                .saturating_add(allowance)
+                .saturating_add(host_bytes),
+            value,
+        ),
+    })
+}
+
+/// Whether a record's workload ran on a unified device.
+fn unified(record: &WorkloadResourceRecord) -> bool {
+    record.node.as_ref().is_some_and(|node| {
+        node.devices.iter().any(|device| {
+            device.memory_architecture == AcceleratorMemoryArchitecture::Unified as i32
+        })
     })
 }
 

@@ -100,7 +100,7 @@ pub(crate) fn validate_engine_release(engine: &EngineRelease) -> Vec<anyhow::Err
 
 /// Accepts supported hardware classes that select only NVIDIA accelerators. Selectors match
 /// single-device targets only, so Basalt runs on exactly one NVIDIA accelerator. A configuration
-/// keeping expert host memory runs on dedicated memory only.
+/// with an expert memory budget runs on dedicated memory only.
 pub(crate) fn validate_hardware_support(
     configuration: &ModelEngineConfiguration,
     hardware_classes: &[&HardwareClass],
@@ -115,27 +115,29 @@ pub(crate) fn validate_hardware_support(
         })
         .collect::<Vec<_>>();
 
-    // On unified memory the expert cache already holds the experts in host memory, so a host copy
-    // would hold them twice.
-    if configured_fixed_settings(configuration)
-        .is_some_and(|fixed| !fixed.expert_host_memory_mib_parameter_id.is_empty())
-    {
-        errors.extend(
-            hardware_classes
-                .iter()
-                .filter(|class| {
-                    class.selector.as_ref().is_some_and(|selector| {
-                        selector.memory_architecture == AcceleratorMemoryArchitecture::Unified as i32
-                    })
-                })
-                .map(|class| {
-                    anyhow::anyhow!(
-                        "configuration {:?} hardware class {:?} shares host memory with the accelerator, which takes no expert host memory; exclude that parameter",
-                        configuration.configuration_id,
-                        class.hardware_class_id
-                    )
-                }),
-        );
+    // On unified memory the expert cache already holds the experts in host memory: a host copy
+    // would hold them twice, and Basalt also copies the experts a smaller cache leaves out.
+    let unified = hardware_classes.iter().filter(|class| {
+        class.selector.as_ref().is_some_and(|selector| {
+            selector.memory_architecture == AcceleratorMemoryArchitecture::Unified as i32
+        })
+    });
+    if let Some(fixed) = configured_fixed_settings(configuration) {
+        for (parameter_id, budget) in [
+            (&fixed.expert_vram_mib_parameter_id, "accelerator"),
+            (&fixed.expert_host_memory_mib_parameter_id, "host"),
+        ] {
+            if parameter_id.is_empty() {
+                continue;
+            }
+            errors.extend(unified.clone().map(|class| {
+                anyhow::anyhow!(
+                    "configuration {:?} hardware class {:?} shares host memory with the accelerator, which takes no expert {budget} memory budget; exclude that parameter",
+                    configuration.configuration_id,
+                    class.hardware_class_id
+                )
+            }));
+        }
     }
     errors
 }
@@ -203,7 +205,8 @@ fn validate_payload(
 /// effect. The total context reaches it through the context per request and parallel requests by
 /// context and as the pool Basalt sizes itself in full GPU, the host cache the release's context
 /// behavior names is the conversation cache, and the fixed settings name the expert memory
-/// parameters: distinct, declared and Basalt's own.
+/// parameters: distinct, declared and Basalt's own. A configuration caching every expert names the
+/// pack's slot count instead of either.
 fn validate_parameters(
     configuration: &ModelEngineConfiguration,
     engine: &EngineRelease,
@@ -234,9 +237,22 @@ fn validate_parameters(
     );
     let expert_vram = fixed.expert_vram_mib_parameter_id.as_str();
     let expert_host = fixed.expert_host_memory_mib_parameter_id.as_str();
-    let mut references = vec![expert_vram];
-    references.extend((!expert_host.is_empty()).then_some(expert_host));
-    if expert_vram == expert_host
+    // Without an accelerator budget the cache holds every expert, which the pack's slot count
+    // sizes, and none is left for a host budget.
+    if expert_vram.is_empty() != (fixed.expert_slot_count > 0)
+        || (expert_vram.is_empty() && !expert_host.is_empty())
+    {
+        errors.push(anyhow::anyhow!(
+            "configuration {:?} must name an accelerator expert memory parameter, or instead the \
+             pack's expert slot count and no host expert memory parameter",
+            configuration.configuration_id
+        ));
+    }
+    let references = [expert_vram, expert_host]
+        .into_iter()
+        .filter(|reference| !reference.is_empty())
+        .collect::<Vec<_>>();
+    if (!expert_vram.is_empty() && expert_vram == expert_host)
         || references.iter().any(|reference| {
             !declared.contains(reference)
                 || is_shared_parameter(reference)
@@ -656,6 +672,7 @@ mod tests {
     fn rejects_expert_memory_references_that_are_missing_shared_or_the_same() {
         let reference_problem = "configuration \"basalt-nvidia\" has an invalid Basalt expert memory parameter reference";
         let keeps_problem = "configuration \"basalt-nvidia\" must keep exactly the context and parallel request Basalt parameters, the conversation-cache-mib host cache when its context behavior names it, and the expert memory parameters its fixed settings name";
+        let slot_count_problem = "configuration \"basalt-nvidia\" must name an accelerator expert memory parameter, or instead the pack's expert slot count and no host expert memory parameter";
         for (vram, host, expected) in [
             (
                 "missing",
@@ -665,7 +682,7 @@ mod tests {
             (
                 "",
                 EXPERT_HOST_MEMORY_MIB_PARAMETER_ID,
-                &[reference_problem, keeps_problem][..],
+                &[slot_count_problem, keeps_problem][..],
             ),
             (
                 TOTAL_CONTEXT_PARAMETER_ID,
@@ -724,6 +741,48 @@ mod tests {
     }
 
     #[test]
+    fn a_configuration_caching_every_expert_names_the_slot_count_instead_of_a_budget() {
+        let slot_count_problem = "configuration \"basalt-nvidia\" must name an accelerator expert memory parameter, or instead the pack's expert slot count and no host expert memory parameter";
+        for (vram, slot_count, expected) in [
+            ("", 10_240, &[][..]),
+            ("", 0, &[slot_count_problem][..]),
+            (
+                EXPERT_VRAM_MIB_PARAMETER_ID,
+                10_240,
+                &[slot_count_problem][..],
+            ),
+        ] {
+            let mut configuration = configuration();
+            let fixed = fixed_settings(&mut configuration);
+            fixed.expert_vram_mib_parameter_id = vram.to_owned();
+            fixed.expert_host_memory_mib_parameter_id.clear();
+            fixed.expert_slot_count = slot_count;
+            // The release keeps only the expert parameters the configuration names.
+            let mut release = release();
+            release
+                .parameter_schema
+                .as_mut()
+                .expect("schema")
+                .parameters
+                .retain(|definition| {
+                    definition.parameter_id != EXPERT_HOST_MEMORY_MIB_PARAMETER_ID
+                        && (definition.parameter_id != EXPERT_VRAM_MIB_PARAMETER_ID
+                            || !vram.is_empty())
+                });
+
+            assert_eq!(
+                messages(validate_model_configuration(
+                    &model(),
+                    &configuration,
+                    &release
+                )),
+                expected,
+                "{vram:?}, {slot_count}"
+            );
+        }
+    }
+
+    #[test]
     fn fixed_settings_need_an_expert_slot_size() {
         let mut configuration = configuration();
         fixed_settings(&mut configuration).expert_slot_bytes = 0;
@@ -741,7 +800,7 @@ mod tests {
     }
 
     #[test]
-    fn only_dedicated_memory_takes_expert_host_memory() {
+    fn only_dedicated_memory_takes_an_expert_budget() {
         let nvidia = vendor_hardware_class("nvidia");
         let mut unified = vendor_hardware_class("nvidia");
         unified.hardware_class_id = "nvidia-unified".to_owned();
@@ -757,14 +816,16 @@ mod tests {
                 &[&nvidia, &unified]
             )),
             [
-                "configuration \"basalt-nvidia\" hardware class \"nvidia-unified\" shares host memory with the accelerator, which takes no expert host memory; exclude that parameter"
+                "configuration \"basalt-nvidia\" hardware class \"nvidia-unified\" shares host memory with the accelerator, which takes no expert accelerator memory budget; exclude that parameter",
+                "configuration \"basalt-nvidia\" hardware class \"nvidia-unified\" shares host memory with the accelerator, which takes no expert host memory budget; exclude that parameter",
             ]
         );
 
         let mut without = configuration();
-        fixed_settings(&mut without)
-            .expert_host_memory_mib_parameter_id
-            .clear();
+        let fixed = fixed_settings(&mut without);
+        fixed.expert_vram_mib_parameter_id.clear();
+        fixed.expert_host_memory_mib_parameter_id.clear();
+        fixed.expert_slot_count = 10_240;
         assert!(validate_hardware_support(&without, &[&nvidia, &unified]).is_empty());
     }
 

@@ -59,9 +59,12 @@ message BasaltFixedModelSettings {
   // Bytes one expert cache slot takes for this pack: the largest expert, padded as Basalt lays out its slots.
   uint64 expert_slot_bytes = 2;
 
-  // Generic engine parameter containing the accelerator memory for the expert cache in MiB, held as whole slots.
+  // Generic engine parameter containing the accelerator memory for the expert cache in MiB, held as whole slots; empty when the cache holds every expert.
   string expert_vram_mib_parameter_id = 3;
 
   // Generic engine parameter containing the host memory for the experts beyond the expert cache in MiB; empty when the configuration excludes it.
   string expert_host_memory_mib_parameter_id = 4;
+
+  // Expert slots the pack holds, one per routed expert of every layer; set exactly when no accelerator expert budget is named, so the cache holds them all.
+  uint64 expert_slot_count = 5;
 }

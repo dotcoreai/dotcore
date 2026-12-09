@@ -194,7 +194,8 @@ pub(crate) fn validate_snapshot(
 }
 
 /// The expert cache a by-context launch asks Basalt for: the whole slots its accelerator budget
-/// holds. None in full GPU, where Basalt sizes its cache itself.
+/// holds, or every slot of the pack without a budget. None in full GPU, where Basalt sizes its
+/// cache itself.
 pub(super) fn expert_cache(
     snapshot: &ResolvedLocalModelDeploymentSnapshot,
 ) -> Result<Option<ExpertCache>, BasaltPlanError> {
@@ -206,8 +207,17 @@ pub(super) fn expert_cache(
         .as_ref()
         .ok_or(BasaltPlanError::NoFixedSettings)?;
     let parameter_id = &fixed.expert_vram_mib_parameter_id;
-    let budget_mib = positive_parameter(snapshot, parameter_id)?;
     let slot_bytes = fixed.expert_slot_bytes;
+    if parameter_id.is_empty() {
+        if fixed.expert_slot_count == 0 {
+            return Err(BasaltPlanError::InvalidResolvedState);
+        }
+        return Ok(Some(ExpertCache {
+            slots: fixed.expert_slot_count,
+            slot_bytes,
+        }));
+    }
+    let budget_mib = positive_parameter(snapshot, parameter_id)?;
     let slots = budget_mib.saturating_mul(BYTES_PER_MIB) / slot_bytes.max(1);
     if slots == 0 {
         return Err(BasaltPlanError::ExpertBudgetBelowOneSlot {
@@ -784,6 +794,45 @@ mod tests {
         assert_eq!(
             argv[argv.len() - 3..],
             ["--expert-cache", "10240", "--vram-elastic"]
+        );
+    }
+
+    #[test]
+    fn a_configuration_without_an_expert_budget_caches_every_slot_of_the_pack() {
+        let mut local = by_context(32_768, 4, 1, None);
+        let Some(State::Basalt(state)) = local
+            .resolved_engine_state
+            .as_mut()
+            .and_then(|state| state.state.as_mut())
+        else {
+            panic!("Basalt state");
+        };
+        let fixed = state.fixed_settings.as_mut().expect("fixed settings");
+        fixed.expert_vram_mib_parameter_id.clear();
+        fixed.expert_host_memory_mib_parameter_id.clear();
+        fixed.expert_slot_count = 10_240;
+        local
+            .engine_parameter_values
+            .as_mut()
+            .expect("values")
+            .values
+            .retain(|value| value.parameter_id != EXPERT_VRAM_MIB_PARAMETER_ID);
+
+        let plan = translate(&local).expect("plan");
+
+        let argv = argv(&plan);
+        assert_eq!(
+            argv[argv.len() - 3..],
+            ["--expert-cache", "10240", "--vram-elastic"]
+        );
+        local.desired_launch_plan = Some(plan);
+        validate_snapshot(&local).expect("canonical by-context plan");
+        assert_eq!(
+            expert_cache(&local).expect("expert cache"),
+            Some(ExpertCache {
+                slots: 10_240,
+                slot_bytes: EXPERT_SLOT_BYTES,
+            })
         );
     }
 

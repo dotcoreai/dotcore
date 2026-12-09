@@ -34,7 +34,7 @@ use dotcore_domain::{
     names_every_cdi_device, real_time,
     timing::{NativeTiming, Timing},
 };
-use dotcore_node_hardware::hardware::SystemHardwareSnapshotCollector;
+use dotcore_node_hardware::{hardware::SystemHardwareSnapshotCollector, vram::WorkloadHostMemory};
 use dotcore_proto::dotcore::{
     catalog::v1::{
         ModelConfigurationOption, ParameterDefinition, ParameterValues,
@@ -495,18 +495,19 @@ impl DirectWorkloadFacade {
         if namespace_evidence != 0 || !existing.is_empty() {
             return Err(DirectWorkloadLaunchError::NamespaceNotEmpty);
         }
-        let mut handle = OwnershipHandleFile::create(
-            &request.handle_path,
-            DevelopmentOwnershipHandle::prepared(
-                self.namespace.runtime_scope.clone(),
-                self.runtime.backend_id().0,
-                launch.correlation.owner_id.clone(),
-                launch.correlation.reconcile_generation,
-                launch.exact_intent_fingerprint(),
-                launch_inputs,
-                Some(handle::started_context_snapshot(&resolved.snapshot)),
-            ),
-        )?;
+        let mut prepared = DevelopmentOwnershipHandle::prepared(
+            self.namespace.runtime_scope.clone(),
+            self.runtime.backend_id().0,
+            launch.correlation.owner_id.clone(),
+            launch.correlation.reconcile_generation,
+            launch.exact_intent_fingerprint(),
+            launch_inputs,
+            Some(handle::started_context_snapshot(&resolved.snapshot)),
+        );
+        // A measurement without the baseline still records the workload's own readings.
+        prepared.host_used_before_launch_bytes =
+            dotcore_node_hardware::vram::host_used_bytes().ok();
+        let mut handle = OwnershipHandleFile::create(&request.handle_path, prepared)?;
         progress.mark_ownership_established();
         transition(
             &mut handle,
@@ -1431,6 +1432,19 @@ pub struct DevelopmentWorkloadProcessIdentity {
     pub runtime_process_id: String,
     pub process_id: u32,
     pub launch_inputs: WorkloadResourceInputs,
+    /// The host's used memory read just before the launch, when it was read.
+    pub host_used_before_launch_bytes: Option<u64>,
+}
+
+impl DevelopmentWorkloadProcessIdentity {
+    /// Where the workload's own host memory is read: its container's, under Docker.
+    pub fn workload_host_memory(&self) -> WorkloadHostMemory {
+        if self.runtime_backend_id == DOCKER_RUNTIME_BACKEND_ID {
+            WorkloadHostMemory::Container
+        } else {
+            WorkloadHostMemory::Unread
+        }
+    }
 }
 
 /// Exact caller-selected inputs for one private development launch.
@@ -1809,6 +1823,7 @@ fn live_process_identity(
         runtime_process_id: process.runtime_process_id,
         process_id,
         launch_inputs: handle.launch_inputs.clone(),
+        host_used_before_launch_bytes: handle.host_used_before_launch_bytes,
     })
 }
 
