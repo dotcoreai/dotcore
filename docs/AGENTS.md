@@ -2,7 +2,7 @@
 
 `docs/` holds three kinds of documents, each for a different reader:
 
-- `install.md`, `usage.md`, `engines.md` and `apps.md`: guides for people who run Dotcore.
+- `install.md`, `usage.md`, `engines.md`, `scheduling.md` and `apps.md`: guides for people who run Dotcore.
 - `development/`: guides for people who change Dotcore.
 - `specs/`: the product and architecture specs. [`specs/AGENTS.md`](specs/AGENTS.md) owns their
   rules.
@@ -16,4 +16,6 @@
   link to it.
 - `README.md` here only points to the documents above, with a few words each. Add a line when a
   document is added.
-- A guide that leads into another ends with a horizontal rule and `Next: [Title](file.md).`
+- The user guides form one reading path, in the order `README.md` here lists them. Each guide but
+  the last ends with a horizontal rule and `Next: [Title](file.md).` to the one after it. A new
+  guide takes its place in that list, the root `README.md` list and the path.

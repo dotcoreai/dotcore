@@ -4,16 +4,13 @@ This guide gets Dotcore running on your first machine. It takes a few minutes, p
 
 ## Requirements
 
-Dotcore needs Nix and Docker. Here's what to have ready:
+|        | Linux (x86_64, arm64)                                                                                                                                        | macOS (Apple Silicon)                                                                                                                                                                    |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Nix    | [Nix](https://nixos.org/download/), which builds Dotcore, its engines and apps. The installer offers to install it                                           | Same                                                                                                                                                                                     |
+| Docker | [Docker Engine](https://docs.docker.com/engine/install/)                                                                                                     | [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-install/), only for apps. In its Settings > Advanced, allow the default Docker socket                                  |
+| GPU    | NVIDIA, with the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)                     | The Mac's GPU, used directly                                                                                                                                                             |
 
-- [Nix](https://nixos.org/download/). It builds Dotcore, its engines and its apps. The installer offers to install Nix if it's missing.
-- Linux (x86_64 or arm64):
-  - [Docker Engine](https://docs.docker.com/engine/install/).
-  - For NVIDIA GPUs, the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).
-- macOS on Apple Silicon:
-  - Models run on the Mac's GPU directly.
-  - [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-install/) is optional and only needed for apps. In its Settings > Advanced, allow the default Docker socket. Installed it later? [Re-scan the machine](usage.md#re-scan-a-machines-targets).
-- OrbStack and Colima aren't supported yet.
+OrbStack and Colima aren't supported yet. Installed Docker later? [Re-scan the machine](usage.md#re-scan-a-machine).
 
 ## Install
 

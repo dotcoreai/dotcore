@@ -23,11 +23,13 @@ Use the `add-app` skill to add an app or engine image.
 ## Folder docs
 
 What a user reads about an app or engine lives in its section of [`docs/apps.md`](../docs/apps.md)
-or [`docs/engines.md`](../docs/engines.md), so users never leave `docs/`. Keep that section in step
-in the same change that adds, removes or changes the image in a way users notice, and add its table
-row when adding one. Write it as bullets, the steps to use it first (how to open it, how it reaches
-the site's models, its login), then what a user can trip on (where data lives, hardware, known
-limits). No image sources, catalog paths, build or update detail.
+or [`docs/engines.md`](../docs/engines.md), so users never leave `docs/`. The section says what is
+true now, not what changed: when a change makes a bullet false, rewrite or delete it in the same
+change, and add one only for something a user needs to know (root [`AGENTS.md`](../AGENTS.md),
+"Documentation"). A new app or engine adds its section and table row. Write it as bullets, the
+steps to use it first (how to open it, how it reaches the site's models, its login), then what a
+user can trip on (where data lives, hardware, known limits). No image sources, catalog paths, build
+or update detail.
 
 Every image folder has a short `README.md` for someone browsing the repository, and an `AGENTS.md`
 for whoever maintains the image:
