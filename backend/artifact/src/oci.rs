@@ -13,7 +13,11 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use bollard::{Docker, errors::Error as BollardError, query_parameters::CreateImageOptionsBuilder};
+use bollard::{
+    Docker,
+    errors::Error as BollardError,
+    query_parameters::{CreateImageOptionsBuilder, InspectImageOptions},
+};
 use dotcore_domain::{
     docker::DOCKER_OPERATION_TIMEOUT,
     oci::{
@@ -502,7 +506,7 @@ impl OciClient for DockerOciClient {
         Box::pin(async move {
             match bounded(
                 "Docker image inspection",
-                docker.inspect_image(&request.reference),
+                docker.inspect_image(&request.reference, None::<InspectImageOptions>),
             )
             .await?
             {
@@ -536,7 +540,12 @@ impl OciClient for DockerOciClient {
     fn resolve_local_image_id(&self, reference: String) -> OciFuture<Option<String>> {
         let docker = self.docker.clone();
         Box::pin(async move {
-            match bounded("Docker image inspection", docker.inspect_image(&reference)).await? {
+            match bounded(
+                "Docker image inspection",
+                docker.inspect_image(&reference, None::<InspectImageOptions>),
+            )
+            .await?
+            {
                 Ok(image) => Ok(image.id),
                 Err(BollardError::DockerResponseServerError {
                     status_code: 404, ..
@@ -549,7 +558,12 @@ impl OciClient for DockerOciClient {
     fn inspect_docker_image(&self, reference: String) -> OciFuture<Option<DockerImageFacts>> {
         let docker = self.docker.clone();
         Box::pin(async move {
-            match bounded("Docker image inspection", docker.inspect_image(&reference)).await? {
+            match bounded(
+                "Docker image inspection",
+                docker.inspect_image(&reference, None::<InspectImageOptions>),
+            )
+            .await?
+            {
                 Ok(image) => Ok(Some(DockerImageFacts {
                     image_id: image.id,
                     platform: OciPlatform {

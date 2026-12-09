@@ -12,8 +12,8 @@ use bollard::{
     Docker,
     models::{ContainerCreateBody, HostConfig, Mount, MountType},
     query_parameters::{
-        CreateContainerOptionsBuilder, CreateImageOptionsBuilder, RemoveContainerOptionsBuilder,
-        WaitContainerOptionsBuilder,
+        CreateContainerOptionsBuilder, CreateImageOptionsBuilder, InspectImageOptions,
+        RemoveContainerOptionsBuilder, WaitContainerOptionsBuilder,
     },
 };
 use dotcore_domain::{docker::DOCKER_OPERATION_TIMEOUT, real_time};
@@ -122,7 +122,7 @@ async fn remove_on_host(folder: PathBuf) -> io::Result<()> {
 async fn provision_cleanup_image(docker: &Docker) -> anyhow::Result<()> {
     match bounded(
         "pinned site cleanup image inspection",
-        docker.inspect_image(SITE_DATA_CLEANUP_IMAGE),
+        docker.inspect_image(SITE_DATA_CLEANUP_IMAGE, None::<InspectImageOptions>),
     )
     .await
     {
@@ -156,7 +156,7 @@ async fn provision_cleanup_image(docker: &Docker) -> anyhow::Result<()> {
         })??;
     bounded(
         "pinned site cleanup image confirmation",
-        docker.inspect_image(SITE_DATA_CLEANUP_IMAGE),
+        docker.inspect_image(SITE_DATA_CLEANUP_IMAGE, None::<InspectImageOptions>),
     )
     .await
     .map(|_| ())

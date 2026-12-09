@@ -34,6 +34,8 @@ use tokio::{
 };
 
 static DOCKER_HOST_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+// The Docker client pins the API version the fake reports and prefixes every later request with it.
+const FAKE_DOCKER_INFO_PATH: &str = "/v1.48/info";
 const SYSTEM_INFO_JSON: &str = r#"{"OperatingSystem":"NixOS 26.05 (Yarara)","OSType":"linux","Architecture":"amd64","ServerVersion":"fake","Plugins":{"Log":["json-file","local"]}}"#;
 
 #[tokio::test]
@@ -147,7 +149,7 @@ async fn joined_node_folders_are_accepted_by_backend_preparation_for_all_combina
         "Docker-backed combinations must negotiate the fake Docker API"
     );
     assert!(
-        requests.iter().any(|path| path == "/info"),
+        requests.iter().any(|path| path == FAKE_DOCKER_INFO_PATH),
         "Docker-backed combinations must observe the fake daemon platform"
     );
     let system_info: serde_json::Value =
@@ -340,7 +342,7 @@ impl FakeDockerDaemon {
                             request_log.lock().expect("Docker request log").push(path.clone());
                             let body = if path.contains("/version") {
                                 r#"{"ApiVersion":"1.48","Version":"fake"}"#
-                            } else if path == "/info" {
+                            } else if path == FAKE_DOCKER_INFO_PATH {
                                 SYSTEM_INFO_JSON
                             } else {
                                 "[]"

@@ -27,7 +27,9 @@ use anyhow::{Context as _, anyhow};
 use bollard::{
     Docker,
     models::SystemInfo,
-    query_parameters::{ListContainersOptionsBuilder, RemoveContainerOptionsBuilder},
+    query_parameters::{
+        InspectImageOptions, ListContainersOptionsBuilder, RemoveContainerOptionsBuilder,
+    },
 };
 use dotcore::{composition::DEV_SOURCE_FLAKE_ENV, testing::host_reserve_bytes};
 use dotcore_catalog::{Catalog, CatalogModelId, OciArtifactPolicy};
@@ -596,7 +598,10 @@ impl EnginePin {
     /// Returns whether the local Docker daemon already holds the loader's image.
     pub async fn image_present(&self) -> anyhow::Result<bool> {
         let docker = Docker::connect_with_local_defaults().context("connect Docker")?;
-        match docker.inspect_image(&self.launch_reference).await {
+        match docker
+            .inspect_image(&self.launch_reference, None::<InspectImageOptions>)
+            .await
+        {
             Ok(_) => Ok(true),
             Err(bollard::errors::Error::DockerResponseServerError {
                 status_code: 404, ..
