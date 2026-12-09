@@ -573,14 +573,16 @@ describe("Maintainer page", () => {
     expect(
       screen.getByRole("button", { name: "Sizing filter: Not sized, Rough" }),
     ).toBeInTheDocument();
-    // Counts stay those of every profile; releases with no matching profile drop.
+    // Counts stay those of every profile; releases with no matching profile drop, but the
+    // candidate no profile runs stays.
     expect(firstColumn(table)).toEqual([
       "llama.cpp1 not sized · 1 rough · 2 fitted",
+      "b3Candidate2026-12-04No profiles",
       "b2Default2026-11-261 not sized · 0 rough · 2 fitted",
       "Gamma 4B · default",
       "b1Pinned2026-11-130 not sized · 1 rough · 0 fitted",
     ]);
-    expect(screen.getByText("2 of 4 engine releases")).toBeVisible();
+    expect(screen.getByText("3 of 4 engine releases")).toBeVisible();
 
     await user.click(screen.getByRole("button", { name: "Remove Sizing filter" }));
 
@@ -590,7 +592,7 @@ describe("Maintainer page", () => {
     await user.click(screen.getByRole("button", { name: "Reset" }));
 
     expect(router.state.location.search).toBe("");
-    expect(screen.getByText("2 of 4 engine releases")).toBeVisible();
+    expect(screen.getByText("3 of 4 engine releases")).toBeVisible();
   });
 
   it("groups releases under their engine line, newest first, open on each default release", async () => {
@@ -749,6 +751,7 @@ describe("Maintainer page", () => {
     // Line and release counts stay those of every profile.
     expect(cells(table).slice(1)).toEqual([
       ["llama.cpp1 not sized · 1 rough · 2 fitted"],
+      ["b3Candidate2026-12-04No profiles", "", ""],
       ["b2Default2026-11-261 not sized · 0 rough · 2 fitted", "", ""],
       ["Beta 30B · Fast", "NVIDIA · dedicated memory", "Fitted"],
       ["Beta 30B · Long", "NVIDIA · dedicated memory", "Fitted"],
@@ -756,7 +759,7 @@ describe("Maintainer page", () => {
       ["0.1Default2026-11-200 not sized · 0 rough · 1 fitted", "", ""],
       ["Beta 30B · Fast", "NVIDIA", "Fitted"],
     ]);
-    expect(screen.getByText("2 of 4 engine releases")).toBeVisible();
+    expect(screen.getByText("3 of 4 engine releases")).toBeVisible();
   });
 
   it("reads the filters and sort of the Engines view from the URL", async () => {
@@ -772,11 +775,43 @@ describe("Maintainer page", () => {
     ).toBeInTheDocument();
     expect(firstColumn(table)).toEqual([
       "llama.cpp1 not sized · 1 rough · 2 fitted",
+      "b3Candidate2026-12-04No profiles",
       "b2Default2026-11-261 not sized · 0 rough · 2 fitted",
       "Gamma 4B · default",
       "Beta 30B · Long",
       "Beta 30B · Fast",
     ]);
+  });
+
+  it("shows the candidate no profile runs in the default view, and filters it by its role and engine", async () => {
+    const user = setupUser();
+    const { router } = renderMaintainer("/models/maintainer/engines");
+    const table = await screen.findByRole("table", { name: "Engine releases" });
+
+    expect(firstColumn(table)).toContain("b3Candidate2026-12-04No profiles");
+
+    await addFilter(user, "Role");
+    expect(
+      await screen.findByRole("menuitemcheckbox", { name: /^Candidate\s*1 engine release$/ }),
+    ).toBeVisible();
+
+    await user.click(screen.getByRole("menuitemcheckbox", { name: /^Candidate/ }));
+    await user.keyboard("{Escape}");
+
+    expect(router.state.location.search).toBe(
+      "?f=sizing%2Crole&sizing=not-sized&sizing=rough&role=candidate",
+    );
+    expect(firstColumn(table)).toEqual([
+      "llama.cpp1 not sized · 1 rough · 2 fitted",
+      "b3Candidate2026-12-04No profiles",
+    ]);
+
+    await addFilter(user, "Engine");
+    await user.click(await screen.findByRole("menuitemcheckbox", { name: /^vLLM/ }));
+    await user.keyboard("{Escape}");
+
+    expect(within(table).queryByText("b3")).toBeNull();
+    expect(screen.getByText("0 of 4 engine releases")).toBeVisible();
   });
 
   it("loads a link naming a filter the Engines view no longer has, filtering nothing", async () => {

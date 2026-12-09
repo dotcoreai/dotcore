@@ -84,6 +84,55 @@ describe("matching", () => {
   });
 });
 
+describe("a row without children in a table whose field reads rows", () => {
+  // The genre field reads each album's own genre: polka for the childless album, rock for others.
+  const table: typeof albumTable = {
+    ...albumTable,
+    fields: albumTable.fields.map((field) =>
+      field.id === "genre"
+        ? { ...field, rowValues: (album) => [album.tracks.length ? "rock" : "polka"] }
+        : field,
+    ),
+  };
+  const build = (search: string) => buildDataTable(table, albums, albumCodec.parse(search));
+  const order = (search: string) => build(search).rows.map(({ row }) => row.id);
+
+  it("matches on the field's row values, and a non-matching value hides it", () => {
+    expect(build("?genre=polka").rows).toEqual([
+      { children: [], expandable: false, hiddenChildCount: 0, row: albums[2] },
+    ]);
+    expect(order("?genre=jazz")).toEqual(["kind-of-blue"]);
+  });
+
+  it("stays shown under a field that reads only children", () => {
+    expect(order("?mood=calm")).toEqual(["abbey", "empty", "kind-of-blue", "paranoid"]);
+    expect(order("?mood=calm&genre=jazz")).toEqual(["kind-of-blue"]);
+  });
+
+  it("is counted on the field's row values only, and lists them in an open domain", () => {
+    const { facets } = build("?mood=calm");
+
+    expect(facets.genre.map(({ count, value }) => [value, count])).toEqual([
+      ["jazz", 1],
+      ["metal", 0],
+      ["polka", 1],
+      ["pop", 0],
+      ["rock", 2],
+    ]);
+    expect(build("?genre=polka").facets.mood.map(({ count, value }) => [value, count])).toEqual([
+      ["calm", 0],
+      ["loud", 0],
+      ["sad", 0],
+    ]);
+  });
+
+  it("leaves rows with children matching and counted through their children", () => {
+    // Every album with tracks reads rock, yet only those with a rock track match it.
+    expect(order("?genre=rock")).toEqual(["abbey", "paranoid"]);
+    expect(build("?genre=rock").facets.genre.find(({ value }) => value === "rock")?.count).toBe(2);
+  });
+});
+
 describe("facet counts", () => {
   it("drops an any field's own selection and applies every other predicate", () => {
     const { facets } = build("?genre=rock");

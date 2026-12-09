@@ -96,8 +96,9 @@ export const sizingWorkDefinition: DataTableDefinition<
 /**
  * The Engines view: each live engine release, newest upstream date first, opening on the setups
  * that run it, weakest sizing first. Releases keep their order under every sort; facets count
- * releases, and a release shows when one of its setups matches. Like the Sizing view, its default
- * view keeps the not sized and rough setups.
+ * releases, and a release shows when one of its setups matches. A release with no setups, such as
+ * a new candidate, matches on its engine and role, whatever the sizing filter. Like the Sizing view,
+ * its default view keeps the not sized and rough setups.
  */
 export const enginesDefinition: DataTableDefinition<
   EngineReleaseSupport,
@@ -301,7 +302,7 @@ export function modelsFields(
 /** The Engines view's filter fields, listing the catalog's engine lines. */
 export function enginesFields(
   support: Pick<CatalogSupport, "engineLines">,
-): DataTableField<ReleaseSetup, EnginesField>[] {
+): DataTableField<ReleaseSetup, EnginesField, EngineReleaseSupport>[] {
   return enginesFieldsWith(support.engineLines);
 }
 
@@ -353,10 +354,10 @@ function profileFields(
 }
 
 // The Engines view's fields. The engine and role read the setup's release, so a release matches as
-// a whole; the sizing reads the setup's own level.
+// a whole, and read a release with no setups too; the sizing reads only the setup's own level.
 function enginesFieldsWith(
   engines?: readonly FilterValue[],
-): DataTableField<ReleaseSetup, EnginesField>[] {
+): DataTableField<ReleaseSetup, EnginesField, EngineReleaseSupport>[] {
   return [
     {
       domain: engines ? { kind: "closed", values: engines } : { kind: "open" },
@@ -364,6 +365,7 @@ function enginesFieldsWith(
       key: "engine",
       label: "Engine",
       match: "any",
+      rowValues: (release) => [release.engineLineId],
       values: (setup) => [setup.release.engineLineId],
     },
     {
@@ -379,6 +381,7 @@ function enginesFieldsWith(
       key: "role",
       label: "Role",
       match: "any",
+      rowValues: (release) => [release.role],
       values: (setup) => [setup.release.role],
     },
     {

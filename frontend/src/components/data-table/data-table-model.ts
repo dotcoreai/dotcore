@@ -10,7 +10,8 @@ import type {
 /**
  * A data table: rows, their optional children, the columns that show and sort them, and the fields
  * that filter them. Filters, sort values, and facet counts read the matching unit: each child of a
- * table with children, or the row itself in a table without.
+ * table with children, or the row itself in a table without. In a table with children, a row without
+ * any matches on the fields that read rows.
  */
 export interface DataTableDefinition<
   Row,
@@ -39,7 +40,7 @@ export interface DataTableDefinition<
    * a table whose children are what its filters pick.
    */
   facetCounts?: "children" | "rows";
-  fields: readonly DataTableField<Unit, F>[];
+  fields: readonly DataTableField<Unit, F, Row>[];
   rowId: (row: Row) => string;
   /**
    * A fixed row order, lowest first: rows keep it under every sort, which then orders only their
@@ -81,8 +82,17 @@ type DataTableColumnSort<Unit, Row = unknown> =
  * A filter field. Values of an "any" field are alternatives; values of an "all" field must all hold
  * on the same matching unit.
  */
-export interface DataTableField<Unit, F extends string> extends DataTableViewField<F> {
+export interface DataTableField<
+  Unit,
+  F extends string,
+  Row = unknown,
+> extends DataTableViewField<F> {
   match: "all" | "any";
+  /**
+   * A row's own values, which a row without children matches and is counted on. A field without it
+   * reads only children, and its filter doesn't apply to such a row.
+   */
+  rowValues?: (row: Row) => readonly string[];
   values: (unit: Unit) => readonly string[];
 }
 
@@ -120,7 +130,8 @@ export interface ValueRange {
 /**
  * Searches, filters, and orders rows for a view, and counts each filter value. A row shows when one
  * of its searched units matches every predicate; with no selected filter value, a row without
- * children shows too. Facet counts apply the search and every other predicate: an "any" field
+ * children shows too. In a table with a field that reads rows, a row without children also shows
+ * when its own values match every predicate on such a field. Facet counts apply the search and every other predicate: an "any" field
  * drops its own selection, an "all" field keeps its other selected values. A selected value missing
  * from the data stays listed with a zero count, so it can be unselected.
  */
@@ -141,9 +152,14 @@ export function buildDataTable<Row, Unit, C extends string, F extends string>(
 
       const units = unitsOf(definition, row);
       const matching = searched.filter((unit) =>
-        matchesPredicates(definition, unit, view.predicates),
+        matchesPredicates(definition, unitReader(unit), view.predicates),
       );
-      return matching.length || !filtered ? [{ matching, row, units }] : [];
+      const own = ownReader(definition, row, units);
+      const shows =
+        matching.length > 0 ||
+        !filtered ||
+        (own !== undefined && matchesPredicates(definition, own, view.predicates));
+      return shows ? [{ matching, row, units }] : [];
     })
     .sort((left, right) => {
       const { rowOrder } = definition;
@@ -185,12 +201,7 @@ export function matchesField<Unit, F extends string>(
   unit: Unit,
   values: readonly string[],
 ): boolean {
-  if (!values.length) return true;
-
-  const carried = field.values(unit);
-  return field.match === "all"
-    ? values.every((value) => carried.includes(value))
-    : values.some((value) => carried.includes(value));
+  return matchesValues(field.match, field.values(unit), values);
 }
 
 /** Formats a range as "min–max", or one value when both ends read the same. */
@@ -213,6 +224,11 @@ type ResolvedSort<Row, Unit> =
       kind: "text";
       value: (unit: Unit) => string | undefined;
     };
+
+// A matching unit's values for a field, or undefined when the field doesn't apply to it.
+type ValuesReader<Row, Unit, F extends string> = (
+  field: DataTableField<Unit, F, Row>,
+) => readonly string[] | undefined;
 
 interface MatchedRow<Row, Unit> {
   matching: readonly Unit[];
@@ -257,15 +273,46 @@ function searchedUnits<Row, Unit, C extends string, F extends string>(
   return matching.length ? matching : undefined;
 }
 
+function unitReader<Row, Unit, F extends string>(unit: Unit): ValuesReader<Row, Unit, F> {
+  return (field) => field.values(unit);
+}
+
+// The reader of a row matching on its own values: a row without children in a table with children
+// and a field that reads rows. Undefined for every other row, which matches only through its units.
+function ownReader<Row, Unit, C extends string, F extends string>(
+  definition: DataTableDefinition<Row, Unit, C, F>,
+  row: Row,
+  units: readonly Unit[],
+): ValuesReader<Row, Unit, F> | undefined {
+  const readsRows = definition.fields.some(({ rowValues }) => rowValues);
+  if (!definition.children || units.length || !readsRows) return undefined;
+  return (field) => field.rowValues?.(row);
+}
+
+// The readers a row matches through: each of its searched units, or its own values when it has a
+// reader.
+function readersOf<Row, Unit, C extends string, F extends string>(
+  definition: DataTableDefinition<Row, Unit, C, F>,
+  row: Row,
+  searched: readonly Unit[],
+): ValuesReader<Row, Unit, F>[] {
+  const own = ownReader(definition, row, unitsOf(definition, row));
+  return own ? [own] : searched.map((unit) => unitReader(unit));
+}
+
+// A predicate on a field that doesn't apply to the matching unit holds.
 function matchesPredicates<Row, Unit, C extends string, F extends string>(
   definition: DataTableDefinition<Row, Unit, C, F>,
-  unit: Unit,
+  read: ValuesReader<Row, Unit, F>,
   predicates: readonly DataTablePredicate<F>[],
   skip?: { field: F; value: string },
 ): boolean {
   return predicates.every((predicate) => {
     const field = definition.fields.find(({ id }) => id === predicate.field);
     if (!field) return true;
+
+    const carried = read(field);
+    if (!carried) return true;
 
     const values =
       skip?.field === predicate.field
@@ -274,8 +321,22 @@ function matchesPredicates<Row, Unit, C extends string, F extends string>(
           ? predicate.values.filter((value) => value !== skip.value)
           : []
         : predicate.values;
-    return matchesField(field, unit, values);
+    return matchesValues(field.match, carried, values);
   });
+}
+
+// Whether carried values hold any of the selected values, or every one for an "all" field. No
+// selected value matches everything.
+function matchesValues(
+  match: "all" | "any",
+  carried: readonly string[],
+  values: readonly string[],
+): boolean {
+  if (!values.length) return true;
+
+  return match === "all"
+    ? values.every((value) => carried.includes(value))
+    : values.some((value) => carried.includes(value));
 }
 
 function facets<Row, Unit, C extends string, F extends string>(
@@ -283,21 +344,21 @@ function facets<Row, Unit, C extends string, F extends string>(
   rows: readonly Row[],
   view: DataTableView<C, F>,
 ): Record<F, FacetValue[]> {
-  // Each searched row's units, one list per row.
+  // Each searched row's readers, one list per row.
   const searched = rows.flatMap((row) => {
     const units = searchedUnits(definition, row, view.search);
-    return units ? [units] : [];
+    return units ? [readersOf(definition, row, units)] : [];
   });
-  const count = (field: DataTableField<Unit, F>, value: string): number => {
-    const matches = (unit: Unit) =>
-      field.values(unit).includes(value) &&
-      matchesPredicates(definition, unit, view.predicates, { field: field.id, value });
+  const count = (field: DataTableField<Unit, F, Row>, value: string): number => {
+    const matches = (read: ValuesReader<Row, Unit, F>) =>
+      Boolean(read(field)?.includes(value)) &&
+      matchesPredicates(definition, read, view.predicates, { field: field.id, value });
     return definition.facetCounts === "children"
-      ? searched.reduce((total, units) => total + units.filter(matches).length, 0)
-      : searched.filter((units) => units.some(matches)).length;
+      ? searched.reduce((total, readers) => total + readers.filter(matches).length, 0)
+      : searched.filter((readers) => readers.some(matches)).length;
   };
 
-  const fieldFacets = (field: DataTableField<Unit, F>): FacetValue[] => {
+  const fieldFacets = (field: DataTableField<Unit, F, Row>): FacetValue[] => {
     const { domain } = field;
     if (domain.kind === "closed") {
       return domain.values.map(({ label, value }) => ({
@@ -308,7 +369,9 @@ function facets<Row, Unit, C extends string, F extends string>(
     }
 
     const present = unique(
-      rows.flatMap((row) => unitsOf(definition, row).flatMap((unit) => field.values(unit))),
+      rows.flatMap((row) =>
+        readersOf(definition, row, unitsOf(definition, row)).flatMap((read) => read(field) ?? []),
+      ),
     ).sort((left, right) => left.localeCompare(right));
     const selected = view.predicates.find((predicate) => predicate.field === field.id)?.values;
     return unique([...present, ...(selected ?? [])]).map((value) => ({

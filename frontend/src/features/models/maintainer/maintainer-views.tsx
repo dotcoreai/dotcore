@@ -138,7 +138,7 @@ type ViewUi<Row, Unit, C extends string, F extends string> = Pick<
   /** Which rows with children start open: all of them, or those the function picks. */
   defaultExpanded?: DataTableProps<Row, Unit, C, F, Result<Row, Unit, F>>["defaultExpanded"];
   /** The filter fields over the support answer. */
-  fields: (support: CatalogSupport) => DataTableField<Unit, F>[];
+  fields: (support: CatalogSupport) => DataTableField<Unit, F, Row>[];
   /** How each filter field looks, over the support answer. */
   fieldUi: (support: CatalogSupport) => Record<F, DataTableFieldUi>;
 };
