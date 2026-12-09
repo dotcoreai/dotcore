@@ -11,9 +11,9 @@
 # - vLLM: Qwen's own FP8 (39.7 GB on the GPU, too large for 32 GB cards) and local-inference-lab's
 #   NVFP4 (23.4 GiB on the GPU), a new community ModelOpt build made for vLLM's qwen4 image. vLLM
 #   keeps the n-gram table in host memory. Left out: RadixArk's NVFP4, validated only on SGLang.
-# - Basalt: the engine's official NVFP4 pack (46.2 GB), which holds the vision tower and both
-#   drafters. The pack revision is pinned because upstream announced a replacement pack; moving to it
-#   is a later artifact bump.
+# - Basalt: the engine's official pack (34.4 GB): calibrated NVFP4 experts with int8 dense
+#   projections and output head, holding the vision tower and both drafters. It needs Basalt 0.7.0
+#   or later.
 # - MLX: left out until the oMLX launcher can run the tokenizer's remote code.
 # The vision projector is Unsloth's F16 file.
 modelId: "qwen4-35b-a3b"
@@ -230,17 +230,17 @@ artifacts:
             provenanceDigest: "905ca410d792e6ac350c8b3047f49ea51ab5e9a2e83f054226a68cf458112d15"
           - path: "video_preprocessor_config.json"
             provenanceDigest: "c84e9c5e79d3d05b7cdd19362a03d9b41cc1cc1af4c41b7ddabe399c1628a85a"
-  # Basalt's official pack: NVFP4 weights with the vision tower and the MTP and DFlash 2 drafters
-  # inside. The revision is pinned because upstream announced a replacement pack.
+  # Basalt's official pack, one 34,384,266,513-byte file: NVFP4 experts and int8 dense weights with
+  # the vision tower and the MTP and DFlash 2 drafters inside.
   - artifactId: "basalt-nvfp4"
     weightQuantization: "NVFP4"
     source:
       repository: "jesdga/Qwen4-35B-A3B-Basalt"
-      revision: "5ce31031dfdbb3f7d3a1c04604162d2ec108caa8"
+      revision: "9d50f2fabe6d78389e9ad26c013ac9d2bb45edd0"
       snapshot:
         files:
           - path: "Qwen4-35B-A3B-NVFP4.basalt"
-            provenanceDigest: "40f7b2c0449eef1bc0d4002776a88d307df57a3ed9e11b0bddf198e9a153dee9"
+            provenanceDigest: "09bc931b1a7b8e2544fcc2b9d8c567f72e778fd4b4cbad0d7c21f7a74e3d07c0"
 auxiliaryArtifacts:
   - auxiliaryArtifactId: "vision-projector"
     source:
@@ -634,28 +634,34 @@ configurations:
     artifactBindings:
       - bindingId: "basalt-nvfp4"
         modelArtifactId: "basalt-nvfp4"
-    # Fitted on an RTX 5090 by context, each start's peak under load from every parallel request:
-    # int8 KV at 4 x 32,768, 4 x 131,072, 1 x 262,144 and 8 x 16,384; fp16 KV at 4 x 32,768 and
-    # 4 x 131,072; MTP 3 at 4 x 131,072; and at 4 x 32,768, MTP 3 and 7, DFlash 2, vision, a
-    # conversation cache, and a 12 GiB expert budget. Full GPU starts grow their pool after Ready,
-    # so none is fitted.
+    # Fitted on an RTX 5090 by context, each start's peak under load from every parallel request,
+    # with the card's other memory held so only about 400 MiB stayed free, as at the largest fit.
+    # The terms were measured on Basalt 0.7.1: int8 KV at 4 x 32,768, 4 x 131,072, 1 x 262,144 and
+    # 8 x 16,384; fp16 KV at 4 x 32,768 and 4 x 131,072; MTP 3 at 4 x 131,072; DFlash 2 at
+    # 4 x 32,768 and 4 x 131,072; and at 4 x 32,768, MTP 3 and 7, vision with a 4000 x 4000 image, a
+    # conversation cache, and a 12 GiB expert budget. Basalt 0.7.2 peaked 0.28 to 0.48 GB lower at
+    # MTP 3 4 x 32,768 and MTP 0 4 x 131,072 and 1 x 262,144, and DFlash 2 1.5 GB lower, so the base
+    # and the DFlash 2 term moved by that; the other terms are 0.7.1's. A prompt read takes about
+    # 2.7 GiB of buffers and scratch of its own only from memory that is free; short of it, it
+    # borrows expert cache slots (reads of 114K and 228K tokens added nothing), so it is not
+    # counted. Full GPU starts grow their pool after Ready, so none is fitted.
     sizing:
       bindingParameters: ["baseAccelBytes", "expertBytes", "expertVramMib", "expertHostMib", "marginBytes"]
       parameters:
         # Each slot holds its whole context from the start: KV bytes per token at each precision,
         # and each slot's recurrent state and buffers.
-        kvInt8BytesPerToken: 11908
-        kvFp16BytesPerToken: 21777
-        slotStateBytes: 73573146
+        kvInt8BytesPerToken: 11264
+        kvFp16BytesPerToken: 21744
+        slotStateBytes: 91214242
         # The MTP draft head, its buffers per draft token, and what it holds per context token.
-        mtpBytes: 722134651
-        mtpBytesPerDraftToken: 14680064
-        mtpBytesPerContextToken: 499
-        # The DFlash 2 draft head (1051 MiB logged) and its buffers.
-        dflashBytes: 1227842293
+        mtpBytes: 218827755
+        mtpBytesPerDraftToken: 13762560
+        mtpBytesPerContextToken: 818
+        # The DFlash 2 draft head and its buffers.
+        dflashBytes: 650559288
         # Images borrow expert cache slots while they are read, so vision adds little on the GPU.
-        visionBytes: 59728629
-        # One recurrent-state checkpoint (63.1 MiB logged). The pool pins 13 plus 2 per parallel
+        visionBytes: 235402637
+        # One recurrent-state checkpoint (63.1 MiB logged). The pool pins 13 plus 3 per parallel
         # request, up to 64 in its 4 GiB.
         checkpointBytes: 66200000
         # The image encoder's weights, pinned in host memory (864 MiB logged), and the encoder's
@@ -688,23 +694,24 @@ configurations:
           equation: >-
             if(${expert-host-memory-mib} * MiB < ${expertBytes}, ${expert-host-memory-mib} * MiB, ${expertBytes})
             + ${conversation-cache-mib} * MiB
-            + ${checkpointBytes} * if(13 + 2 * ${parallel-requests} < 64, 13 + 2 * ${parallel-requests}, 64)
+            + ${checkpointBytes} * if(13 + 3 * ${parallel-requests} < 64, 13 + 3 * ${parallel-requests}, 64)
             + if(${options.vision.enabled}, 1, 0) * ${visionHostBytes}
     hardwareSupport:
       - hardwareClassId: "nvidia-gb202"
         # The default estimate: 4 parallel requests of 32,768 tokens, int8 KV, 3 MTP draft tokens.
-        # The system minimum adds the engine's own host memory: about 13 GiB in use at the defaults.
+        # The system minimum adds the engine's own host memory: about 11 GB in use under load at
+        # the defaults.
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "23990000000"
+          minimumMemoryBytesPerDevice: "24230000000"
           minimumSystemMemoryBytes: "16000000000"
         # expertBytes: 10,240 expert slots of 1,769,728 bytes; the default budget holds them all.
-        # The host budget holds the prompt path's borrowed slots at the defaults (6.72 GiB logged).
-        # The margin covers the largest under-prediction, 28,146,291 B.
+        # The host budget holds the prompt path's borrowed slots at the defaults (5.23 GiB logged).
+        # The margin covers the largest under-prediction, 103,282,061 B.
         bindingSizing:
           - bindingId: "basalt-nvfp4"
-            evidence: { level: FITTED, engineReleaseId: "basalt-84cc024", date: "2026-12-06" }
+            evidence: { level: FITTED, engineReleaseId: "basalt-0-7-2", date: "2026-12-09" }
             parameters:
-              baseAccelBytes: 3042435699
+              baseAccelBytes: 3762608064
               expertBytes: 18122014720
               expertVramMib: 17283
               expertHostMib: 8192
@@ -805,27 +812,33 @@ configurations:
     artifactBindings:
       - bindingId: "basalt-nvfp4"
         modelArtifactId: "basalt-nvfp4"
-    # Fitted on a GB10 by context, each start's peak under load from every parallel request: int8 KV
-    # at 4 x 8,192 to 4 x 262,144 and 1 x 131,072; fp16 KV at 4 x 32,768 and 4 x 131,072; MTP 1, 3
-    # and 7 at 4 x 32,768 and MTP 3 at 4 x 131,072; DFlash 2 at both; and at 4 x 32,768 vision, a
-    # conversation cache, and an 8 GiB expert budget.
+    # Fitted on a GB10 by context, each start's peak under load from every parallel request, GPU and
+    # host memory together. The GPU terms were measured on Basalt 0.7.1: int8 KV at 4 x 8,192 to
+    # 4 x 262,144 and 1 x 131,072; fp16 KV at 4 x 32,768 and 4 x 131,072; MTP 1, 3 and 7 at
+    # 4 x 32,768 and MTP 3 at 4 x 131,072; DFlash 2 at both; and vision and a conversation cache at
+    # 4 x 32,768. Basalt 0.7.2, caching every expert, peaked 1.3 to 1.9 GB of GPU memory under them at
+    # MTP 3 4 x 32,768, 4 x 131,072 and 4 x 262,144, and DFlash 2 held 0.8 GB less, so only the
+    # DFlash 2 term moved; the host terms were fitted on those 0.7.2 starts.
     sizing:
       bindingParameters: ["baseAccelBytes", "expertBytes", "marginBytes"]
       parameters:
         # Each slot holds its whole context from the start: KV bytes per token at each precision,
         # and each slot's recurrent state and buffers.
-        kvInt8BytesPerToken: 11916
-        kvFp16BytesPerToken: 21840
-        slotStateBytes: 69580000
+        kvInt8BytesPerToken: 11920
+        kvFp16BytesPerToken: 21828
+        slotStateBytes: 103000000
         # The MTP draft head, its buffers per draft token, and its KV per context token.
-        mtpBytes: 703200000
-        mtpBytesPerDraftToken: 17310000
-        mtpBytesPerContextToken: 511
+        mtpBytes: 471000000
+        mtpBytesPerDraftToken: 8000000
+        mtpBytesPerContextToken: 501
         # The DFlash 2 draft head and its buffers.
-        dflashBytes: 961500000
+        dflashBytes: 600000000
         # Images borrow expert cache slots while they are read, so vision adds little on the GPU.
-        visionBytes: 69500000
-        # One recurrent-state checkpoint (63.1 MiB logged). The pool pins 13 plus 2 per parallel
+        visionBytes: 74000000
+        # A prompt read's working memory, which unified memory always has room for: up to 4.3 GB at
+        # 1 x 1,048,576.
+        promptReadBytes: 4510000000
+        # One recurrent-state checkpoint (63.1 MiB logged). The pool pins 13 plus 3 per parallel
         # request, up to 64 in its 4 GiB.
         checkpointBytes: 66200000
         # The image encoder pinned in host memory and its working memory: host memory used went up
@@ -835,7 +848,10 @@ configurations:
         # with the context per request up to 12 GiB (2.55 GiB logged at 8,192 tokens, 6.72 GiB at
         # 32,768, 12.00 GiB from 65,536); the estimate stays linear in the total context, so it
         # counts the largest.
-        promptExpertBytes: 12890000000
+        promptExpertBytes: 12884901888
+        # The engine's own host memory beyond the terms here: host memory used rose 0.46 GB past
+        # them at 4 x 262,144.
+        engineProcessBytes: 500000000
       estimates:
         # Every expert slot, then every slot's full context.
         acceleratorMemory:
@@ -850,29 +866,31 @@ configurations:
             + ${mtpBytesPerDraftToken} * ${options.mtp.token-count}
             + if(${options.dflash.enabled}, 1, 0) * ${dflashBytes}
             + if(${options.vision.enabled}, 1, 0) * ${visionBytes}
+            + ${promptReadBytes}
           allowance: >-
             ${marginBytes}
-        # Host memory beside the GPU's own: the RAM copy of borrowed experts. The conversation
-        # cache counts at its setting.
+        # Host memory beside the GPU's own: the engine process and the RAM copy of borrowed
+        # experts. The conversation cache counts at its setting.
         hostMemory:
           unit: bytes
           equation: >-
-            ${promptExpertBytes}
+            ${engineProcessBytes}
+            + ${promptExpertBytes}
             + ${conversation-cache-mib} * MiB
-            + ${checkpointBytes} * if(13 + 2 * ${parallel-requests} < 64, 13 + 2 * ${parallel-requests}, 64)
+            + ${checkpointBytes} * if(13 + 3 * ${parallel-requests} < 64, 13 + 3 * ${parallel-requests}, 64)
             + if(${options.vision.enabled}, 1, 0) * ${visionHostBytes}
     hardwareSupport:
       - hardwareClassId: "nvidia-gb10"
         # The default estimate, accelerator and host memory together: 4 parallel requests of
         # 32,768 tokens, int8 KV, 3 MTP draft tokens.
         hardwareRequirements:
-          minimumSystemMemoryBytes: "37840000000"
+          minimumSystemMemoryBytes: "43320000000"
         # expertBytes: 10,240 expert slots of 1,769,728 bytes.
         bindingSizing:
           - bindingId: "basalt-nvfp4"
-            evidence: { level: FITTED, engineReleaseId: "basalt-84cc024", date: "2026-12-06" }
+            evidence: { level: FITTED, engineReleaseId: "basalt-0-7-2", date: "2026-12-09" }
             parameters:
-              baseAccelBytes: 2703837259
+              baseAccelBytes: 3045000000
               expertBytes: 18122014720
               marginBytes: 67108864
     engineConfiguration:
