@@ -50,7 +50,7 @@ export type ParameterViewType =
     };
 
 /** The shape a text parameter value must have; plain text when absent. */
-export type ParameterTextFormat = "email";
+type ParameterTextFormat = "email";
 
 /** The sizing estimate a memory parameter feeds: the accelerator or the host memory estimate. */
 export type ParameterMemoryPool = "accelerator" | "host";
@@ -210,14 +210,14 @@ export function lengthBounds(type: {
  * Why a text or secret value is refused regardless of its length bounds: it contains a control
  * character. Undefined when it is accepted.
  */
-export function textValueError(label: string, input: string): string | undefined {
+function textValueError(label: string, input: string): string | undefined {
   return hasForbiddenTextCharacters(input)
     ? `${label} can't contain control characters.`
     : undefined;
 }
 
 /** Whether a text or secret value holds a control character, which no parameter accepts. */
-export function hasForbiddenTextCharacters(input: string): boolean {
+function hasForbiddenTextCharacters(input: string): boolean {
   return controlCharacters.test(input);
 }
 

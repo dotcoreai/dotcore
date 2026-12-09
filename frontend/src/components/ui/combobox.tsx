@@ -33,7 +33,7 @@ export type ComboboxOption = {
 };
 
 /** Why an option can't be picked: a two or three word tag and the full sentence. */
-export type ComboboxOptionReason = { tag: string; text: string };
+type ComboboxOptionReason = { tag: string; text: string };
 
 type ComboboxSharedProps = {
   label: string;
@@ -82,7 +82,7 @@ type MultipleComboboxProps = ComboboxSharedProps & {
   onValueChange: (value: string[]) => void;
 };
 
-export type ComboboxProps = SingleComboboxProps | MultipleComboboxProps;
+type ComboboxProps = SingleComboboxProps | MultipleComboboxProps;
 
 function Combobox(props: ComboboxProps) {
   return props.multiple ? <MultipleCombobox {...props} /> : <SingleCombobox {...props} />;

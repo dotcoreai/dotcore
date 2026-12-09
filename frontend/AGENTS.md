@@ -63,6 +63,9 @@ frontend/src/
   frontend work.
 - Run `just frontend::format` or `just frontend::lint-fix` only when their changes will be
   reviewed.
+- The gate fails on unused files, dependencies, exports and exported types (`just frontend::knip`,
+  configured in [`knip.json`](knip.json)). Fix a finding by deleting the code or dropping its
+  `export`; move a helper only tests use to `src/test/`. Never silence a finding with an ignore.
 - The stack runs the frontend in `dev` mode (Vite with hot reload) or `nix` mode (the Nix-built
   frontend, copied to `.direnv/dotcore-frontend-nix` at each start: restart the frontend process to
   serve a new build). `DOTCORE_FRONTEND_RUN_MODE` picks it.

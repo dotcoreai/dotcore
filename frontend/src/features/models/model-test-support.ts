@@ -5,7 +5,6 @@ import { ModelSchema } from "@/gen/dotcore/catalog/v1/model_pb";
 import { ParameterVisibility } from "@/gen/dotcore/catalog/v1/parameter_pb";
 import { EngineKind } from "@/gen/dotcore/engine/v1/engine_pb";
 import { ResolvedLocalModelDeploymentSnapshotSchema } from "@/gen/dotcore/model/v1/deployment_pb";
-import { ScalarResourceEstimateSchema } from "@/gen/dotcore/model/v1/service_pb";
 
 export const model = create(ModelSchema, {
   modelId: "model-1",
@@ -279,11 +278,3 @@ export const snapshot = create(ResolvedLocalModelDeploymentSnapshotSchema, {
     ],
   },
 });
-
-export function resourceEstimate(value: bigint, unit = "bytes", resource = "acceleratorMemory") {
-  return create(ScalarResourceEstimateSchema, {
-    resource,
-    value,
-    unit,
-  });
-}

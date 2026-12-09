@@ -43,7 +43,7 @@ export const goldenFingerprintPattern = {
 };
 
 /** A join state the fake manager reports. */
-export function joinState(init: MessageInitShape<typeof JoinStateSchema>): JoinState {
+function joinState(init: MessageInitShape<typeof JoinStateSchema>): JoinState {
   return create(JoinStateSchema, init);
 }
 

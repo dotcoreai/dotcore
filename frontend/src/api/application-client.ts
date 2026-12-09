@@ -30,7 +30,7 @@ import {
 import { CatalogService } from "@/gen/dotcore/catalog/v1/service_pb";
 import { SiteService } from "@/gen/dotcore/site/v1/service_pb";
 
-export type ApplicationCatalogClient = Pick<Client<typeof CatalogService>, "listApplications">;
+type ApplicationCatalogClient = Pick<Client<typeof CatalogService>, "listApplications">;
 type GeneratedApplicationDeploymentServiceClient = Pick<
   Client<typeof ApplicationDeploymentService>,
   | "listApplicationDeployments"
@@ -41,9 +41,9 @@ type GeneratedApplicationDeploymentServiceClient = Pick<
   | "pauseDeployment"
   | "resumeDeployment"
 >;
-export type ApplicationDeploymentLogClient = DeploymentLogOperations;
+type ApplicationDeploymentLogClient = DeploymentLogOperations;
 
-export type ApplicationDeploymentServiceClient = GeneratedApplicationDeploymentServiceClient & {
+type ApplicationDeploymentServiceClient = GeneratedApplicationDeploymentServiceClient & {
   updateApplicationDeploymentMetadata: (
     deploymentId: string,
     update: DeploymentMetadataUpdate,
@@ -134,14 +134,14 @@ export function createApplicationClient(baseUrl = applicationServerUrl): Applica
   };
 }
 
-export class ApplicationResponseProtocolError extends Error {
+class ApplicationResponseProtocolError extends Error {
   constructor(action: "Create" | "Update metadata" | "Pause" | "Resume", message: string) {
     super(`${action} response protocol error: ${message}`);
     this.name = "ApplicationResponseProtocolError";
   }
 }
 
-export function validateCreateApplicationResponse(
+function validateCreateApplicationResponse(
   requestedName: string | undefined,
   response: Awaited<
     ReturnType<Client<typeof ApplicationDeploymentService>["createApplicationDeployment"]>
@@ -166,7 +166,7 @@ export function validateCreateApplicationResponse(
   return response;
 }
 
-export function validateUpdateApplicationDeploymentMetadataResponse(
+function validateUpdateApplicationDeploymentMetadataResponse(
   applicationDeploymentId: string,
   requestedMetadata: DeploymentMetadata,
   response: Awaited<
@@ -192,7 +192,7 @@ export function validateUpdateApplicationDeploymentMetadataResponse(
   return { displayName: deployment.applicationDeploymentName };
 }
 
-export function validatePauseDeploymentResponse(
+function validatePauseDeploymentResponse(
   applicationDeploymentId: string,
   response: Awaited<ReturnType<Client<typeof ApplicationDeploymentService>["pauseDeployment"]>>,
 ): typeof response {
@@ -209,7 +209,7 @@ export function validatePauseDeploymentResponse(
   );
 }
 
-export function validateResumeDeploymentResponse(
+function validateResumeDeploymentResponse(
   applicationDeploymentId: string,
   response: Awaited<ReturnType<Client<typeof ApplicationDeploymentService>["resumeDeployment"]>>,
 ): typeof response {

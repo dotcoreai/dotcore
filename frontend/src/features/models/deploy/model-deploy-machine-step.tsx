@@ -112,7 +112,7 @@ export interface ModelDeployMachineStepProps {
 }
 
 /** The engine releases the profile can run on the machine, and the one the launch runs. */
-export interface EngineReleaseFieldProps {
+interface EngineReleaseFieldProps {
   choices: readonly EngineReleaseChoice[];
   disabled: boolean;
   onChange: (engineReleaseId: string) => void;

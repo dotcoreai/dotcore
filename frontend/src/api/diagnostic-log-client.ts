@@ -25,7 +25,7 @@ import {
 } from "@/gen/dotcore/diagnostic/v1/service_pb";
 
 /** Opaque per-machine positions; a machine without one has no older page to read. */
-export interface DiagnosticLogPosition {
+interface DiagnosticLogPosition {
   machines: ReadonlyMap<string, Uint8Array>;
 }
 

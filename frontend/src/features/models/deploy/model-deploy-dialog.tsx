@@ -335,7 +335,7 @@ export interface ModelDeployDialogProps extends ModelDeployFormOptions {
 }
 
 /** The dialog's title and the last step's action, idle and while the opener works on it. */
-export interface ModelDeployLabels {
+interface ModelDeployLabels {
   pending: string;
   submit: string;
   title: string;

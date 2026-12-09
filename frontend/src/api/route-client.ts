@@ -4,7 +4,7 @@ import { createConsoleTransport } from "@/api/console-transport";
 import { resolveManagementOrigin } from "@/api/management-origin";
 import { RouteService } from "@/gen/dotcore/inference/v1/routes_pb";
 
-export type RouteServiceClient = Pick<
+type RouteServiceClient = Pick<
   Client<typeof RouteService>,
   "listRoutes" | "getRoute" | "createRoute" | "replaceRoute" | "deleteRoute"
 >;

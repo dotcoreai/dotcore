@@ -78,7 +78,7 @@ export interface DataTableUiDefinition<
   panelId?: string;
 }
 
-export interface DataTableColumnUi<T extends ResultRows> {
+interface DataTableColumnUi<T extends ResultRows> {
   cell: (row: RowOf<T>, table: T) => ReactNode;
   childCell?: (child: ChildOf<T>, table: T) => ReactNode;
   /** Shows the column only once the table is at least this wide, so narrow tables keep what matters. */
@@ -86,9 +86,9 @@ export interface DataTableColumnUi<T extends ResultRows> {
 }
 
 /** Table widths at which a column appears; each maps to a fixed class so Tailwind sees it. */
-export type DataTableShowFrom = keyof typeof showFromClasses;
+type DataTableShowFrom = keyof typeof showFromClasses;
 
-export interface DataTableChildUi<T extends ResultRows> {
+interface DataTableChildUi<T extends ResultRows> {
   id: (child: ChildOf<T>) => string;
   name: (child: ChildOf<T>) => string;
   /** What a child is, for the expand control and the row's accessible texts. */
@@ -120,7 +120,7 @@ export interface DataTableNoun {
 }
 
 /** The row, or one of its children, whose panel is open. */
-export interface DataTableSelection {
+interface DataTableSelection {
   childId?: string;
   rowId: string;
 }
@@ -130,7 +130,7 @@ export interface DataTableSelection {
  * Arrow keys move the selection between enabled rows. A disabled row stays listed, but its radio
  * can't be focused or selected.
  */
-export interface DataTableRowSelection<R> {
+interface DataTableRowSelection<R> {
   disabled?: (row: R) => boolean;
   /** Receives the selected row's radio, or the first enabled radio without one, for focusing. */
   inputRef?: Ref<HTMLInputElement>;

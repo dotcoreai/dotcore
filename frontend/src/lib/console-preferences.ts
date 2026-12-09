@@ -195,7 +195,7 @@ export function subscribeToMemoryView(
 }
 
 /** Reports whether both bounds are whole milliseconds with 0 <= min <= max <= MAX_LATENCY_MS. */
-export function isValidDeveloperSettings(settings: DeveloperSettings): boolean {
+function isValidDeveloperSettings(settings: DeveloperSettings): boolean {
   const { latencyMinMs: min, latencyMaxMs: max } = settings;
 
   return (

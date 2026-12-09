@@ -32,6 +32,6 @@ export function machineSelectionLocation(
 }
 
 /** The panel entry of `machineId`'s sidebar. */
-export function machineEntry(machineId: string): PanelEntry {
+function machineEntry(machineId: string): PanelEntry {
   return { page: "machines", resourceId: machineId, screen: "machine" };
 }

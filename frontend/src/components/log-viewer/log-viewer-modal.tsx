@@ -21,7 +21,7 @@ import { useLogViewer } from "./use-log-viewer";
 const latestThreshold = 16;
 const olderThreshold = 48;
 
-export interface LogViewerCopy {
+interface LogViewerCopy {
   ariaLabel: string;
   continuityWarning: string;
   /** Footer text once the followed subject is gone and the stream has closed for good. */

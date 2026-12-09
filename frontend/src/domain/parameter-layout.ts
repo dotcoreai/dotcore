@@ -14,7 +14,7 @@ export interface ParameterLayoutField {
  * A group's members shown in one step. A switched group carries its switch, which titles the box,
  * and lists its other members only while the switch is on.
  */
-export interface ParameterLayoutGroup {
+interface ParameterLayoutGroup {
   group: ParameterGroupView;
   kind: "group";
   members: readonly ParameterLayoutField[];
@@ -78,7 +78,7 @@ export function enabledParameters<T extends ParameterView>(
  * The boolean parameter that enables `parameter`: its own enabler, else its switched group's switch
  * for every member but the switch itself. Undefined when nothing does.
  */
-export function parameterEnabler(
+function parameterEnabler(
   parameter: ParameterView,
   groups: readonly ParameterGroupView[],
 ): string | undefined {

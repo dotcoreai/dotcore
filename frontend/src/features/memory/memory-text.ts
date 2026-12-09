@@ -242,7 +242,7 @@ export function focusMissingReason(kind: MemoryKind, unmeasured?: UnmeasuredUsag
   return kind === "ram" ? "host memory isn't estimated or measured" : "not measured here";
 }
 
-export function reasonText(usage: UnmeasuredUsage): string {
+function reasonText(usage: UnmeasuredUsage): string {
   switch (usage.reason) {
     case "noEstimate":
       return "no catalog sizing";

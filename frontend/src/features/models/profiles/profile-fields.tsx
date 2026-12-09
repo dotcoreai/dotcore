@@ -36,7 +36,7 @@ export type ProfileMetricColumnId = "intelligence" | "memory" | "maximumContext"
 export type LaunchProfileColumnId = "weights" | "fitsPerRequest";
 
 /** A capability filter value. */
-export type ProfileCapability = "image";
+type ProfileCapability = "image";
 
 /**
  * A line under a profile's name, such as why it can't run on a machine. Its tone colors it: a
@@ -235,6 +235,6 @@ export function compareProfiles(left: ProfileRow, right: ProfileRow): number {
 }
 
 /** The capability filter values that hold for a profile. */
-export function profileCapabilities(profile: ProfileRow): ProfileCapability[] {
+function profileCapabilities(profile: ProfileRow): ProfileCapability[] {
   return profile.imageInput ? ["image"] : [];
 }

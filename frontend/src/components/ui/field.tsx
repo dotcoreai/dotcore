@@ -225,4 +225,3 @@ function FieldHelp({
 }
 
 export { Field, FieldHelp, FieldLabelRow };
-export type { FieldControlProps, FieldProps };

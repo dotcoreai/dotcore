@@ -4,7 +4,7 @@ import { createPollTimer } from "@/lib/poll-timer";
 import { timing } from "@/lib/timing";
 
 /** Error codes a request would hit again on every reopen, so the loop stops instead of retrying. */
-export const DEFAULT_TERMINAL_CODES: readonly Code[] = [Code.InvalidArgument, Code.NotFound];
+const DEFAULT_TERMINAL_CODES: readonly Code[] = [Code.InvalidArgument, Code.NotFound];
 
 /** What a stream owner supplies to keep one server stream open. */
 export interface StreamLoopOptions<Message> {

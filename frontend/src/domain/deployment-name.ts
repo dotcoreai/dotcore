@@ -1,6 +1,6 @@
 import { fieldError, type FieldMessage } from "@/lib/field-message";
 
-export const DEPLOYMENT_NAME_MAX_LENGTH = 128;
+const DEPLOYMENT_NAME_MAX_LENGTH = 128;
 
 export function normalizeDeploymentName(value: string): string {
   return value.trim();

@@ -34,7 +34,7 @@ export interface UncountedMachine {
 }
 
 /** One machine's part of a combined reading. */
-export interface ResourcePart {
+interface ResourcePart {
   /** The part's weight and capacity: logical CPUs, reporting GPUs, or storage bytes. */
   capacity: number;
   machineId: string;

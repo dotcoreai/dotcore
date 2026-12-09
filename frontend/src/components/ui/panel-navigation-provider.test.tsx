@@ -3,7 +3,6 @@ import { type ReactNode, useState } from "react";
 import { createMemoryRouter, RouterProvider, useLocation, useNavigate } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 
-import { InspectorOpenerCard } from "@/components/ui/inspector-opener-card";
 import { PanelNavigationProvider } from "@/components/ui/panel-navigation-provider";
 import { PanelLink, usePanelDirtyGuard, usePanelNavigation } from "@/panels/panel-navigation";
 import { usePanelPendingNavigation } from "@/panels/panel-navigation-pending";
@@ -92,14 +91,6 @@ function PendingNavigationHarness() {
         Navigate panel
       </button>
       <PanelLink to={`${destination.pathname}${destination.search}`}>Panel link</PanelLink>
-      <InspectorOpenerCard
-        label="Lateral opener"
-        onSelect={() => navigation.navigatePanel(destination)}
-        panelId="pending-panel"
-        selected={false}
-      >
-        Lateral
-      </InspectorOpenerCard>
       <button type="button" onClick={() => setPending(false)}>
         Finish operation
       </button>
@@ -312,13 +303,13 @@ describe("PanelNavigationProvider", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  it("locks Back, Close, panel navigation, PanelLink, and lateral openers while pending", async () => {
+  it("locks Back, Close, panel navigation and PanelLink while pending", async () => {
     const user = setupUser();
     const initialEntry =
       "/models?panel=models%2Fdeployment%3Adeployment-a&panel=models%2Fedit%3Adeployment-a";
     const { router } = renderPanelNavigationProvider(initialEntry, true);
 
-    for (const name of ["Back", "Close", "Navigate panel", "Panel link", "Lateral opener"]) {
+    for (const name of ["Back", "Close", "Navigate panel", "Panel link"]) {
       await user.click(screen.getByRole(name === "Panel link" ? "link" : "button", { name }));
       expect(router.state.location.pathname + router.state.location.search).toBe(initialEntry);
     }

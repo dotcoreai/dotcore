@@ -42,4 +42,3 @@ function CopyableValue({
 }
 
 export { CopyableValue };
-export type { CopyableValueProps };

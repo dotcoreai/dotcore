@@ -26,7 +26,7 @@ export type SeriesColor = ChartColor | { resource: string };
  * How a series is drawn: a line through its points, one bar per step, or one bar per step stacked
  * on the stacked bars before it in the chart's series order.
  */
-export type SeriesMark = "bars" | "line" | "stackedBars";
+type SeriesMark = "bars" | "line" | "stackedBars";
 
 /** One line or set of bars on a time-series chart, one value per grid step; `null` is absent. */
 export interface ChartSeries {

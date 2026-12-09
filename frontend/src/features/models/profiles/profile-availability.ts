@@ -237,7 +237,7 @@ export function catalogSizingView(
  * machines there that run it, as the launch shows it. The value is shown only; filters judge the
  * read's memory fit.
  */
-export function profileTotalContext(
+function profileTotalContext(
   compatibility: ProfileCompatibility | undefined,
   modelId: string,
   profileId: string,

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { contrastRatio, oklabDistance } from "./color-contrast";
+import { contrastRatio, oklabDistance } from "@/test/color-contrast";
+
 import { assignResourceColors, getResourceColor } from "./resource-color";
 
 const PALETTE_SIZE = 24;

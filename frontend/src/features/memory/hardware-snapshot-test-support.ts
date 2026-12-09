@@ -28,7 +28,7 @@ export function snapshotMachine(machineId: string, displayName: string) {
 }
 
 /** A hardware snapshot naming its host, with fixed host facts. */
-export function hostSnapshot(hostName: string) {
+function hostSnapshot(hostName: string) {
   return create(HardwareSnapshotSchema, {
     host: create(HostObservationSchema, {
       result: {

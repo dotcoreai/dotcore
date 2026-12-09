@@ -16,7 +16,7 @@ import { ExecutionTargetSchema } from "@/gen/dotcore/site/v1/site_pb";
 import { PushStream } from "@/test/push-stream";
 
 /** How long a fake re-scan's invitation stays open from the moment it starts. */
-export const rescanLifetimeMs = 15 * 60 * 1_000;
+const rescanLifetimeMs = 15 * 60 * 1_000;
 
 /** A declared execution target, as a re-scan proposal carries it. */
 export function target(init: MessageInitShape<typeof ExecutionTargetSchema>) {
@@ -105,7 +105,7 @@ const FINAL_STATES = new Set<RescanState["state"]["case"]>([
 ]);
 
 /** A re-scan state the fake manager reports. */
-export function state(init: MessageInitShape<typeof RescanStateSchema>): RescanState {
+function state(init: MessageInitShape<typeof RescanStateSchema>): RescanState {
   return create(RescanStateSchema, init);
 }
 

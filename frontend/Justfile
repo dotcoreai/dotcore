@@ -128,6 +128,10 @@ lint: ensure-bootstrap
 lint-fix: ensure-bootstrap
   npm run lint:fix
 
+# Fail on unused files, dependencies, exports and types, including code only tests use.
+knip: ensure-bootstrap
+  npm run knip
+
 # Format frontend files.
 format: ensure-bootstrap
   npm run format
@@ -136,16 +140,17 @@ format: ensure-bootstrap
 format-check: ensure-bootstrap
   npm run format:check
 
-# Run all frontend validation operations (format-check, lint, test, build, nix-eval-check).
+# Run all frontend validation operations (format-check, lint, knip, test, build, nix-eval-check).
 check: ci-check
 
 # Run the frontend validations CI runs, without changing files.
 ci-check: ci-lint ci-test
 
-# Run the frontend's static checks CI runs, without changing files: formatting, lint, build and the Nix evaluation.
+# Run the frontend's static checks CI runs, without changing files: formatting, lint, unused code, build and the Nix evaluation.
 ci-lint:
   just format-check
   just lint
+  just knip
   just build
   just nix-eval-check
 

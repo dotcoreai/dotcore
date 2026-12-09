@@ -5,7 +5,7 @@ import { expect } from "vitest";
 import type { ModelDeployStep } from "./model-deploy-launch";
 
 /** The step the deploy dialog shows, from its "Step n of m — Name" line. */
-export function currentStep(): string | undefined {
+function currentStep(): string | undefined {
   return /^Step \d+ of \d+ — (.+)$/.exec(
     screen.getByText(/^Step \d+ of \d+ — /).textContent ?? "",
   )?.[1];

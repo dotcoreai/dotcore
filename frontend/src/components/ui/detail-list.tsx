@@ -59,4 +59,3 @@ function Detail({ label, message, title, value }: DetailProps) {
 }
 
 export { Detail, DetailList };
-export type { DetailListProps, DetailProps };

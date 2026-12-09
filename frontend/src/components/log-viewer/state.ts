@@ -2,7 +2,7 @@ import type { LogEntry, LogHistoryResult, LogSource } from "@/api/log-types";
 
 export const MAX_DISPLAYED_LOG_ROWS = 10_000;
 
-export interface DisplayLogEntry extends LogEntry {
+interface DisplayLogEntry extends LogEntry {
   id: string;
   occurrence: bigint;
 }
@@ -173,7 +173,7 @@ export function logViewerReducer<Position>(
   }
 }
 
-export function normalizeLogText(value: string): string {
+function normalizeLogText(value: string): string {
   // Terminal control sequences can move the cursor or alter presentation; preserve readable text.
   // eslint-disable-next-line no-control-regex
   const withoutEscapeSequences = value.replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, "");

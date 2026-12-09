@@ -9,7 +9,7 @@ export interface DeploymentOverlay<Deployment> {
   fence: OverlayFence<Deployment>;
 }
 
-export type OverlayFence<Deployment> =
+type OverlayFence<Deployment> =
   | {
       kind: "lifecycle";
       /** Whether the deployment was not listed yet when accepted, so its absence is not a delete. */
