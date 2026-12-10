@@ -83,8 +83,8 @@ fn validate_runtime_constraints(
         .resolved_engine_state
         .as_ref()
         .is_some_and(|state| {
-            model.engine.kind == EngineKind::Ninfer as i32
-                && state.engine_kind == EngineKind::Ninfer as i32
+            EngineKind::try_from(model.engine.kind) == Ok(EngineKind::Ninfer)
+                && state.engine_kind() == EngineKind::Ninfer
                 && state.semantics_version == super::realization::SEMANTICS_VERSION
                 && matches!(state.state.as_ref(), Some(State::Ninfer(_)))
         });

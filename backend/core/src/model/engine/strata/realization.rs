@@ -81,9 +81,9 @@ pub(crate) fn realize_model(
                 if enabled {
                     vision_file = Some(vision.auxiliary_artifact_id.clone());
                 } else {
-                    input_capabilities
-                        .supported_modalities
-                        .retain(|value| *value != ModelInputModality::Image as i32);
+                    input_capabilities.supported_modalities.retain(|value| {
+                        ModelInputModality::try_from(*value) != Ok(ModelInputModality::Image)
+                    });
                     input_capabilities.image_input_capacity = None;
                 }
             }

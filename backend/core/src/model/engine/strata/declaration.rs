@@ -67,7 +67,7 @@ const INKLING_TOKENIZER_FILES: [&str; 2] = ["tokenizer.json", "chat_template.jin
 /// checks the shared parameters' fixed shape, and each release declares Strata's own bounds.
 pub(crate) fn validate_engine_release(engine: &EngineRelease) -> Vec<anyhow::Error> {
     let mut errors = Vec::new();
-    if engine.engine_kind != EngineKind::Strata as i32 {
+    if engine.engine_kind() != EngineKind::Strata {
         errors.push(anyhow::anyhow!(
             "Strata engine release has a mismatched engine kind"
         ));
@@ -141,7 +141,7 @@ pub(crate) fn validate_hardware_support(
                 .iter()
                 .filter(|class| {
                     class.selector.as_ref().is_some_and(|selector| {
-                        selector.memory_architecture == AcceleratorMemoryArchitecture::Unified as i32
+                        selector.memory_architecture() == AcceleratorMemoryArchitecture::Unified
                     })
                 })
                 .map(|class| {
@@ -162,11 +162,11 @@ pub(crate) fn validate_model_configuration(
     engine: &EngineRelease,
 ) -> Vec<anyhow::Error> {
     let mut errors = Vec::new();
-    if engine.engine_kind != EngineKind::Strata as i32
+    if engine.engine_kind() != EngineKind::Strata
         || configuration
             .engine_configuration
             .as_ref()
-            .is_none_or(|wrapper| wrapper.engine_kind != EngineKind::Strata as i32)
+            .is_none_or(|wrapper| wrapper.engine_kind() != EngineKind::Strata)
     {
         errors.push(anyhow::anyhow!(
             "Strata configuration has a mismatched engine wrapper or release kind"
@@ -504,7 +504,7 @@ fn validate_inputs_and_options(
                         Some(Realization::Dflash(dflash)),
                     ) => {
                         speculative_count += 1;
-                        kind.method == SpeculativeDecodingMethod::Dflash as i32
+                        kind.method() == SpeculativeDecodingMethod::Dflash
                             && boolean_parameter(option, SPECULATIVE_ENABLED_PARAMETER_ID)
                             && option_files.insert(dflash.auxiliary_artifact_id.as_str())
                             && valid_option_file(

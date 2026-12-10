@@ -52,7 +52,7 @@ const DATA_MOUNT_PATH: &str = "/data";
 /// parameters' fixed shape, and each release declares Basalt's own bounds.
 pub(crate) fn validate_engine_release(engine: &EngineRelease) -> Vec<anyhow::Error> {
     let mut errors = Vec::new();
-    if engine.engine_kind != EngineKind::Basalt as i32 {
+    if engine.engine_kind() != EngineKind::Basalt {
         errors.push(anyhow::anyhow!(
             "Basalt engine release has a mismatched engine kind"
         ));
@@ -119,7 +119,7 @@ pub(crate) fn validate_hardware_support(
     // would hold them twice, and Basalt also copies the experts a smaller cache leaves out.
     let unified = hardware_classes.iter().filter(|class| {
         class.selector.as_ref().is_some_and(|selector| {
-            selector.memory_architecture == AcceleratorMemoryArchitecture::Unified as i32
+            selector.memory_architecture() == AcceleratorMemoryArchitecture::Unified
         })
     });
     if let Some(fixed) = configured_fixed_settings(configuration) {
@@ -148,11 +148,11 @@ pub(crate) fn validate_model_configuration(
     engine: &EngineRelease,
 ) -> Vec<anyhow::Error> {
     let mut errors = Vec::new();
-    if engine.engine_kind != EngineKind::Basalt as i32
+    if engine.engine_kind() != EngineKind::Basalt
         || configuration
             .engine_configuration
             .as_ref()
-            .is_none_or(|wrapper| wrapper.engine_kind != EngineKind::Basalt as i32)
+            .is_none_or(|wrapper| wrapper.engine_kind() != EngineKind::Basalt)
     {
         errors.push(anyhow::anyhow!(
             "Basalt configuration has a mismatched engine wrapper or release kind"
@@ -376,7 +376,7 @@ fn validate_inputs_and_options(
                     (
                         Some(ModelOptionKind::SpeculativeDecoding(kind)),
                         Some(Realization::Drafting(_)),
-                    ) if kind.method == SpeculativeDecodingMethod::Mtp as i32 => {
+                    ) if kind.method() == SpeculativeDecodingMethod::Mtp => {
                         mtp_count += 1;
                         token_count_maximum(option)
                             .is_some_and(|maximum| maximum <= MAXIMUM_MTP_DRAFT_TOKENS)
@@ -384,7 +384,7 @@ fn validate_inputs_and_options(
                     (
                         Some(ModelOptionKind::SpeculativeDecoding(kind)),
                         Some(Realization::Drafting(_)),
-                    ) if kind.method == SpeculativeDecodingMethod::Dflash as i32 => {
+                    ) if kind.method() == SpeculativeDecodingMethod::Dflash => {
                         dflash_count += 1;
                         boolean_parameter(option, SPECULATIVE_ENABLED_PARAMETER_ID)
                     }

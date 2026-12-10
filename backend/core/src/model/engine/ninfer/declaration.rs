@@ -82,7 +82,7 @@ pub(crate) fn validate_parameter_values(values: &ParameterValues) -> Result<(), 
 /// ninfer's own bounds.
 pub(crate) fn validate_engine_release(engine: &EngineRelease) -> Vec<anyhow::Error> {
     let mut errors = Vec::new();
-    if engine.engine_kind != EngineKind::Ninfer as i32 {
+    if engine.engine_kind() != EngineKind::Ninfer {
         errors.push(anyhow::anyhow!(
             "ninfer engine release has a mismatched engine kind"
         ));
@@ -142,11 +142,11 @@ pub(crate) fn validate_model_configuration(
     engine: &EngineRelease,
 ) -> Vec<anyhow::Error> {
     let mut errors = Vec::new();
-    if engine.engine_kind != EngineKind::Ninfer as i32
+    if engine.engine_kind() != EngineKind::Ninfer
         || configuration
             .engine_configuration
             .as_ref()
-            .is_none_or(|wrapper| wrapper.engine_kind != EngineKind::Ninfer as i32)
+            .is_none_or(|wrapper| wrapper.engine_kind() != EngineKind::Ninfer)
     {
         errors.push(anyhow::anyhow!(
             "ninfer configuration has a mismatched engine wrapper or release kind"
@@ -409,7 +409,7 @@ fn valid_realization(
         }
         (Some(ModelOptionKind::SpeculativeDecoding(kind)), Some(Realization::Mtp(_))) => {
             *mtp_count += 1;
-            kind.method == SpeculativeDecodingMethod::Mtp as i32
+            kind.method() == SpeculativeDecodingMethod::Mtp
                 && parameter_has_type(option, SPECULATIVE_TOKEN_COUNT_PARAMETER_ID, |kind| {
                     matches!(kind, ModelOptionParameterType::UnsignedInteger(_))
                 })

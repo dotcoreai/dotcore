@@ -94,8 +94,8 @@ fn validate_runtime_constraints<'a>(
         .resolved_engine_state
         .as_ref()
         .filter(|state| {
-            model.engine.kind == EngineKind::Basalt as i32
-                && state.engine_kind == EngineKind::Basalt as i32
+            EngineKind::try_from(model.engine.kind) == Ok(EngineKind::Basalt)
+                && state.engine_kind() == EngineKind::Basalt
                 && state.semantics_version == super::realization::SEMANTICS_VERSION
         })
         .and_then(|state| match state.state.as_ref() {

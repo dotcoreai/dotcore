@@ -17,19 +17,6 @@ use crate::source_scan::{
 /// Today's comparisons as (file under `core/src`, how many it holds). Each count is lowered and
 /// then its entry removed as the files named above it convert; never add one or raise a count.
 const ALLOWED: &[(&str, usize)] = &[
-    // removed when the comparisons convert: engines basalt, strata and ninfer
-    ("model/engine/basalt/declaration.rs", 6),
-    ("model/engine/basalt/plan.rs", 1),
-    ("model/engine/basalt/realization.rs", 1),
-    ("model/engine/basalt/workload.rs", 2),
-    ("model/engine/ninfer/declaration.rs", 4),
-    ("model/engine/ninfer/plan.rs", 1),
-    ("model/engine/ninfer/realization.rs", 1),
-    ("model/engine/ninfer/workload.rs", 2),
-    ("model/engine/strata/declaration.rs", 5),
-    ("model/engine/strata/plan.rs", 1),
-    ("model/engine/strata/realization.rs", 1),
-    ("model/engine/strata/workload.rs", 2),
     // removed when the comparisons convert: engines vllm, llama_cpp and omlx, and the shared engine files
     ("model/engine/definition.rs", 1),
     ("model/engine/instruction_roles.rs", 2),

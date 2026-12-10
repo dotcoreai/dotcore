@@ -103,8 +103,8 @@ fn validate_runtime_constraints(
         .resolved_engine_state
         .as_ref()
         .is_some_and(|state| {
-            model.engine.kind == EngineKind::Strata as i32
-                && state.engine_kind == EngineKind::Strata as i32
+            EngineKind::try_from(model.engine.kind) == Ok(EngineKind::Strata)
+                && state.engine_kind() == EngineKind::Strata
                 && state.semantics_version == super::realization::SEMANTICS_VERSION
                 && matches!(state.state.as_ref(), Some(State::Strata(_)))
         });
