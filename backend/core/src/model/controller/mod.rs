@@ -50,10 +50,10 @@ use crate::{
 };
 
 pub(in crate::model) mod accelerator_memory;
-mod construction;
-mod launch;
+pub(in crate::model) mod construction;
+pub(in crate::model) mod launch;
 mod launch_pins;
-mod logs;
+pub(in crate::model) mod logs;
 pub(crate) mod metrics;
 mod node_targets;
 mod node_view;
@@ -66,7 +66,7 @@ pub(in crate::model) mod reconciliation;
 mod remote_status;
 mod resource_telemetry;
 pub(crate) mod serving_targets;
-mod state;
+pub(in crate::model) mod state;
 mod teardown;
 mod upstream;
 
@@ -75,14 +75,14 @@ pub(crate) mod test_support;
 
 use anyhow::anyhow;
 
-pub(crate) use crate::model::realizer::ModelRealizer;
+pub(crate) use crate::model::realizer::{ModelRealizer, NodeModelLogs};
 pub(crate) use accelerator_memory::AcceleratorAttribution;
 pub(crate) use construction::{
     ArtifactDependencies, ModelControllerDependencies, NodeModelRealizerDependencies,
 };
 pub(crate) use launch_pins::NodePinnedModelInput;
+pub(crate) use logs::MODEL_LOG_SOURCE_NAME;
 pub use logs::ModelDeploymentLogController;
-pub(crate) use logs::{MODEL_LOG_SOURCE_NAME, NodeModelLogs};
 pub(crate) use node_targets::NodeTargetProjectorTask;
 #[cfg(test)]
 pub(crate) use node_view::deployment_status;

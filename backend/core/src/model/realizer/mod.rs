@@ -14,6 +14,10 @@ use crate::{
     serving_state::{LocalServingTargetsPublisher, LocalServingTargetsSource},
 };
 
+mod node_logs;
+
+pub(crate) use node_logs::NodeModelLogs;
+
 /// Node-local model realizer: drives its node's runtime workloads to match the installed view.
 pub(crate) struct ModelRealizer<D, S, R> {
     // TODO: make this field private once model/controller/ is gone

@@ -866,7 +866,7 @@ pub(super) fn desired_state(
     }
 }
 
-pub(super) fn is_absent(desired: &ModelDeploymentDeclaration) -> bool {
+pub(in crate::model) fn is_absent(desired: &ModelDeploymentDeclaration) -> bool {
     matches!(
         desired_state(desired),
         Ok(ModelDeploymentDesiredState::Teardown)

@@ -20,7 +20,7 @@ use super::{
 };
 use crate::model::engine::{EngineIntegrationRegistry, resolved_launch::ResolvedModelLaunch};
 
-pub(super) fn workload_launch(
+pub(in crate::model) fn workload_launch(
     desired: &ModelDeploymentDeclaration,
     site_target: &SiteExecutionTarget,
     artifacts: &PreparedModelArtifacts,
@@ -46,13 +46,13 @@ pub(super) fn workload_launch(
     ))
 }
 
-pub(super) fn resolved_launch(
+pub(in crate::model) fn resolved_launch(
     desired: &ModelDeploymentDeclaration,
 ) -> Result<ResolvedModelLaunch, ModelLifecycleError> {
     ResolvedModelLaunch::from_declaration(desired).map_err(catalog_configuration)
 }
 
-pub(super) fn selected_target<'a>(
+pub(in crate::model) fn selected_target<'a>(
     site: &'a dotcore_proto::dotcore::site::v1::Site,
     desired: &ModelDeploymentDeclaration,
 ) -> Result<&'a SiteExecutionTarget, ModelLifecycleError> {

@@ -88,7 +88,7 @@ pub(super) fn test_target_capability_source() -> Arc<dyn TargetCapabilitySource>
     Arc::new(StaticTargetCapabilitySource::new(inventory))
 }
 
-pub(super) fn ready_oci_preparer() -> Arc<dyn dotcore_artifact::OciImagePreparer> {
+pub(in crate::model) fn ready_oci_preparer() -> Arc<dyn dotcore_artifact::OciImagePreparer> {
     Arc::new(ReadyOciPreparer)
 }
 
@@ -343,8 +343,8 @@ impl RuntimeBackend for CountingRuntime {
 }
 
 #[derive(Clone)]
-pub(super) struct TestDesired {
-    pub(super) state: Arc<Mutex<Site>>,
+pub(in crate::model) struct TestDesired {
+    pub(in crate::model) state: Arc<Mutex<Site>>,
     failure: Arc<Mutex<Option<TestFailure>>>,
     pub(super) calls: Arc<Mutex<Vec<&'static str>>>,
     listener: Arc<Notify>,
@@ -410,7 +410,7 @@ impl ModelRealizationInput for ProjectedTestInput {
 }
 
 #[derive(Clone)]
-pub(super) struct TestCurrent {
+pub(in crate::model) struct TestCurrent {
     pub(super) state: InMemoryCurrentState,
     failure: Arc<Mutex<Option<TestFailure>>>,
     pub(super) calls: Arc<Mutex<Vec<&'static str>>>,
@@ -480,7 +480,7 @@ impl TestFailure {
 }
 
 impl TestDesired {
-    pub(super) fn new(calls: Arc<Mutex<Vec<&'static str>>>) -> Self {
+    pub(in crate::model) fn new(calls: Arc<Mutex<Vec<&'static str>>>) -> Self {
         Self {
             state: Arc::new(Mutex::new(Site {
                 site_id: "site-one".to_owned(),
@@ -510,7 +510,7 @@ impl TestDesired {
         *self.unload_hook.lock().expect("unload hook") = Some(Box::new(hook));
     }
 
-    pub(super) fn persist_present(&self, model_id: &str) {
+    pub(in crate::model) fn persist_present(&self, model_id: &str) {
         self.state
             .lock()
             .expect("desired state")
@@ -849,7 +849,7 @@ impl DesiredDeploymentRepository for TestDesired {
 }
 
 impl TestCurrent {
-    pub(super) fn new(calls: Arc<Mutex<Vec<&'static str>>>) -> Self {
+    pub(in crate::model) fn new(calls: Arc<Mutex<Vec<&'static str>>>) -> Self {
         Self {
             state: InMemoryCurrentState::new("site-one").expect("current state"),
             failure: Arc::new(Mutex::new(None)),
@@ -953,7 +953,7 @@ impl CurrentStateRepository for TestCurrent {
     }
 }
 
-pub(super) fn test_site() -> Site {
+pub(in crate::model) fn test_site() -> Site {
     Site {
         site_id: "site-one".to_owned(),
         deployment_identity_allocator: Some(
@@ -994,7 +994,7 @@ pub(super) fn test_placement() -> ExactPlacement {
     }
 }
 
-pub(super) fn test_desired_deployment(
+pub(in crate::model) fn test_desired_deployment(
     model_id: &str,
     desired_state: ModelDeploymentDesiredState,
 ) -> ModelDeploymentDeclaration {
@@ -1069,7 +1069,7 @@ pub(super) fn test_strata_desired_deployment(model_id: &str) -> ModelDeploymentD
 
 /// Returns a present deployment of the in-code Strata fixture whose engine declares a secret API
 /// key, retained as `api_key`.
-pub(super) fn test_strata_desired_deployment_with_api_key(
+pub(in crate::model) fn test_strata_desired_deployment_with_api_key(
     model_id: &str,
     api_key: &str,
 ) -> ModelDeploymentDeclaration {
@@ -1083,7 +1083,7 @@ pub(super) fn test_strata_desired_deployment_with_api_key(
     }
 }
 
-pub(super) fn valid_upstream_desired_deployment() -> ModelDeploymentDeclaration {
+pub(in crate::model) fn valid_upstream_desired_deployment() -> ModelDeploymentDeclaration {
     ModelDeploymentDeclaration {
         model_deployment_id: "upstream-deployment".to_owned(),
         snapshot: Some(ModelDeploymentSnapshot {
@@ -1170,7 +1170,7 @@ pub(super) fn test_runtime_target() -> RuntimeTargetMap {
     builder.build().expect("Runtime map")
 }
 
-pub(super) fn test_simulated_runtime_target() -> RuntimeTargetMap {
+pub(in crate::model) fn test_simulated_runtime_target() -> RuntimeTargetMap {
     let mut builder = RuntimeTargetMapBuilder::new();
     builder
         .insert(
