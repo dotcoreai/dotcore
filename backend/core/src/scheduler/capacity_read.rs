@@ -13,9 +13,9 @@ use dotcore_proto::dotcore::deployment::v1::MemoryFit;
 use dotcore_site::node::target_inventory::CapabilityObservation;
 use tracing::debug;
 
-use super::{NodeMemoryReadError, NodeReadings};
 use crate::{
     capacity::{
+        NodeMemoryReadError, NodeReadings,
         workloads::SiteWorkloadSource,
         {DrawnPools, NodeSnapshot, WorkloadKey},
     },

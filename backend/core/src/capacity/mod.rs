@@ -8,8 +8,11 @@
 //! view draws for it. Every answer is advice: nothing here reserves, admits, or places a workload,
 //! and unknown or stale facts give an unknown answer rather than a guess.
 
+mod conversion;
 mod evaluation;
+mod management;
 mod node;
+mod node_memory;
 mod snapshot;
 pub(crate) mod workloads;
 
@@ -20,6 +23,7 @@ use dotcore_site::node::target_inventory::{
     CapabilityObservation, DeviceMemoryFacts, NodeMemoryFacts, NodeMemoryReading,
 };
 
+pub(crate) use conversion::memory_pool;
 use evaluation::device_share;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use evaluation::host_reserve_bytes;
@@ -29,7 +33,9 @@ pub(crate) use evaluation::{
     below_device_minimum, combined_minimums, demand, fit, largest_fitting_value,
     largest_total_context, preview, starting_context, steps_within, whole_pool_claim,
 };
+pub(crate) use management::CapacityService;
 pub(crate) use node::NodeCapacity;
+pub(crate) use node_memory::{NodeMemoryRead, NodeMemoryReadError, NodeReadings};
 #[cfg(test)]
 pub(crate) use snapshot::PoolIdentity;
 pub(crate) use snapshot::{DrawnPools, NodeSnapshot};

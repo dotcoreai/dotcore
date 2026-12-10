@@ -34,7 +34,6 @@ pub(crate) mod hardware;
 pub(crate) mod management_logs;
 pub(crate) mod metric_stream;
 pub(crate) mod metrics;
-pub(crate) mod node_memory;
 pub(crate) mod resource_watch;
 pub(crate) mod route_manager;
 pub(crate) mod router;

@@ -47,7 +47,7 @@ pub(crate) fn placement_preview(
 
 fn pool_preview(pool: PoolPreview) -> MemoryPoolPreview {
     MemoryPoolPreview {
-        pool: Some(crate::node_memory::memory_pool(pool.pool)),
+        pool: Some(crate::capacity::memory_pool(pool.pool)),
         fit_line_bytes: pool.fit_line_bytes,
         free_memory_fit: pool.free_memory_fit as i32,
         over_by_bytes: pool.over_by_bytes,

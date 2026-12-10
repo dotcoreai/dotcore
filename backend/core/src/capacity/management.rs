@@ -10,7 +10,7 @@ use dotcore_proto::dotcore::capacity::v1::{
 use tonic::{Request, Response, Status};
 use tracing::warn;
 
-use super::NodeMemoryRead;
+use super::node_memory::NodeMemoryRead;
 
 /// Public management `CapacityService` answering the node memory read.
 #[derive(Clone)]

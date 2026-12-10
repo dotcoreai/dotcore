@@ -36,7 +36,6 @@ const TOP_LEVEL_ROWS: &[&[&str]] = &[
     &["model", "application"],
     &["router", "scheduler"],
     &[
-        "node_memory",
         "diagnostic",
         "metric_stream",
         "machine_recommendation",
@@ -44,13 +43,6 @@ const TOP_LEVEL_ROWS: &[&[&str]] = &[
     ],
     &["resource_watch", "server"],
     &["composition", "development", "testing"],
-];
-
-/// Today's upward imports as (importing file under `core/src`, imported module). Each entry goes
-/// away once the move named above it lands; never add one.
-const TOP_LEVEL_ALLOWED: &[(&str, &str)] = &[
-    // removed when node memory moves under capacity
-    ("model/placement_preview.rs", "node_memory"),
 ];
 
 /// Rows inside `model`, one module per row, lowest first.
@@ -72,9 +64,9 @@ const MODEL_ROWS: &[&[&str]] = &[
     &["service"],
 ];
 
-/// Today's upward imports between `model` modules, in the same form as `TOP_LEVEL_ALLOWED`. Each
-/// entry goes away once the move named above it lands, or is kept for the reason it names; never
-/// add one.
+/// Today's upward imports between `model` modules, as (importing file under `core/src`, imported
+/// module). Each entry goes away once the move named above it lands, or is kept for the reason it
+/// names; never add one.
 const MODEL_ALLOWED: &[(&str, &str)] = &[
     // kept while engines stay in this crate: the declaration tests resolve through
     // `model::resolution`
@@ -92,9 +84,9 @@ fn top_level_modules_import_only_lower_rows() {
     let src = source_root();
     check_rows(
         "TOP_LEVEL_ROWS",
-        "TOP_LEVEL_ALLOWED",
+        "no allow list",
         TOP_LEVEL_ROWS,
-        TOP_LEVEL_ALLOWED,
+        &[],
         &declared_modules(&src.join("lib.rs")),
         &module_imports(&src, 0, &roots(&src)),
     );

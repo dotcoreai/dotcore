@@ -8,6 +8,7 @@
 //! nor the controller reads rules.
 
 mod capacity;
+mod capacity_read;
 mod decision;
 mod idle;
 mod lifecycle;
@@ -19,6 +20,7 @@ mod swap;
 pub(crate) mod test_support;
 
 pub(crate) use capacity::{CapacityReadError, CapacitySnapshot, SchedulerCapacity};
+pub(crate) use capacity_read::SchedulerCapacityRead;
 pub(crate) use decision::SchedulerTask;
 pub(crate) use lifecycle::ControllerLifecycle;
 pub(crate) use service::{ModelScheduler, SchedulingRuleService};

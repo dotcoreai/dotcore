@@ -17,8 +17,9 @@ use futures_util::future::BoxFuture;
 
 use super::hub::{ResourceRead, ResourceReadError, ResourceReads};
 use crate::{
-    application::ApplicationLifecycleController, model::controller::ModelLifecycleController,
-    node_memory::NodeMemoryRead, route_manager::RouteManager, scheduler::ModelScheduler,
+    application::ApplicationLifecycleController, capacity::NodeMemoryRead,
+    model::controller::ModelLifecycleController, route_manager::RouteManager,
+    scheduler::ModelScheduler,
 };
 
 /// The reads of every resource kind from their owners: the site inventory and console settings,

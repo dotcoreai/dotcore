@@ -9,7 +9,7 @@ backend/
 │   ├── src/composition/    composition root: process configuration and wiring
 │   ├── src/model/          inference controller, memory parameter largest fit
 │   ├── src/application/    application controller
-│   ├── src/capacity/       capacity component: memory pools, occupancy, demand, fit, largest fit, starting value, placement preview, node pools, and the site workload source
+│   ├── src/capacity/       capacity component: memory pools, occupancy, demand, fit, largest fit, starting value, placement preview, node pools, the site workload source, the node memory read and its management service
 │   ├── src/hardware/       owner-neutral hardware selection and attribution
 │   ├── src/serving_state/  serving targets, deployment request activity, wake signals
 │   ├── src/route_manager/  inference routes
@@ -21,7 +21,6 @@ backend/
 │   ├── src/{diagnostic/,deployment_logs/}, management_logs.rs, logging.rs   logs
 │   ├── src/{metrics.rs,metric_stream.rs}   observability transport: management metrics API and node metric bucket streams
 │   ├── src/resource_watch/ management resource watches: owner reads published per manager tick
-│   ├── src/node_memory/    node memory read: every node's pools with every lane's deployments, and its management service
 │   ├── src/telemetry/      workload resource records
 │   ├── src/sizing_fit/     sizing equation fit and check from recorded workload resource use
 │   ├── src/development/    direct development workload launch

@@ -124,7 +124,7 @@ struct ManagerBackendServices {
     metrics_service: crate::metrics::MetricsService,
 
     /// The capacity component's node memory read.
-    capacity_service: crate::node_memory::CapacityService,
+    capacity_service: crate::capacity::CapacityService,
 
     /// Publisher of owner reads to open resource watches, parked while nobody watches.
     resource_watch: crate::resource_watch::ResourceWatchHub,
@@ -413,11 +413,11 @@ where
             }),
         );
         model_controller.set_site_workloads(Arc::clone(&site_workloads));
-        let scheduler_capacity = Arc::new(crate::node_memory::SchedulerCapacityRead::new(
+        let scheduler_capacity = Arc::new(crate::scheduler::SchedulerCapacityRead::new(
             Arc::new(manager_node_registry.clone()),
             Arc::clone(&site_workloads),
         ));
-        let node_memory = Arc::new(crate::node_memory::NodeMemoryRead::new(
+        let node_memory = Arc::new(crate::capacity::NodeMemoryRead::new(
             Arc::new(manager_node_registry.clone()),
             site_workloads,
         ));
@@ -537,7 +537,7 @@ where
             site_service,
             diagnostic_service,
             metrics_service: crate::metrics::MetricsService::new(metric_store),
-            capacity_service: crate::node_memory::CapacityService::new(node_memory),
+            capacity_service: crate::capacity::CapacityService::new(node_memory),
             resource_watch,
             metric_buckets,
             node_control_streams,
