@@ -83,6 +83,8 @@ const MODEL_ALLOWED: &[(&str, &str)] = &[
     ("model/engine/vllm/declaration.rs", "resolution"),
     // kept until the owner's collaborators move out of `model/controller/`
     ("model/owner/mod.rs", "controller"),
+    // kept until the owner's collaborators move out of `model/controller/`
+    ("model/owner/operations.rs", "controller"),
     // kept until the realizer's collaborators move out of `model/controller/`
     ("model/realizer/launch.rs", "controller"),
     // kept until the realizer's collaborators move out of `model/controller/`

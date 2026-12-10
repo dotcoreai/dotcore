@@ -412,7 +412,7 @@ impl ModelRealizationInput for ProjectedTestInput {
 
 #[derive(Clone)]
 pub(in crate::model) struct TestCurrent {
-    pub(super) state: InMemoryCurrentState,
+    pub(in crate::model) state: InMemoryCurrentState,
     failure: Arc<Mutex<Option<TestFailure>>>,
     pub(super) calls: Arc<Mutex<Vec<&'static str>>>,
     writes: Arc<Mutex<Vec<CurrentModelDeployment>>>,
@@ -507,7 +507,7 @@ impl TestDesired {
     }
 
     /// Runs `hook` inside the next desired unload, before the unload applies.
-    pub(super) fn before_next_unload(&self, hook: impl FnOnce() + Send + 'static) {
+    pub(in crate::model) fn before_next_unload(&self, hook: impl FnOnce() + Send + 'static) {
         *self.unload_hook.lock().expect("unload hook") = Some(Box::new(hook));
     }
 
@@ -1120,7 +1120,7 @@ pub(in crate::model) fn valid_upstream_desired_deployment() -> ModelDeploymentDe
     }
 }
 
-pub(super) fn upstream_desired_deployment() -> ModelDeploymentDeclaration {
+pub(in crate::model) fn upstream_desired_deployment() -> ModelDeploymentDeclaration {
     let mut deployment = valid_upstream_desired_deployment();
     deployment.model_deployment_id = "deployment".to_owned();
     deployment

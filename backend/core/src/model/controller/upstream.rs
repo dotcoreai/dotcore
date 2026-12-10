@@ -133,7 +133,7 @@ where
 
     /// Cancels an in-flight probe so its result is never recorded for a replaced or withdrawn
     /// declaration.
-    pub(super) async fn cancel_health(&self, deployment_id: &str) {
+    pub(in crate::model) async fn cancel_health(&self, deployment_id: &str) {
         if let Some(entry) = self.upstream_health.lock().await.get(deployment_id) {
             entry.cancellation.cancel();
         }
@@ -141,7 +141,7 @@ where
 
     /// Sends one owner preflight request through the same verification client as health probes;
     /// dropping the reconciler cancels it.
-    pub(super) async fn verify(
+    pub(in crate::model) async fn verify(
         &self,
         request: VerificationRequest,
     ) -> Result<VerificationObservation, VerificationTransportError> {

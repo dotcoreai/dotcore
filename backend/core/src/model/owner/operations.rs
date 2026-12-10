@@ -19,23 +19,22 @@ use dotcore_site::{
 };
 use tracing::{Instrument, Span, debug_span, error, field, info, info_span, warn};
 
-use super::state::{
+use crate::model::controller::state::{
     current_error, desired_error, loading_state, partial_current_error, pausing_state,
     resuming_state, start_requested_state, unloading_state, validate_id,
 };
-use super::{
-    CurrentStateRepository, DesiredDeploymentRepository, ManagerInferenceControllerInner,
-    ModelLifecycleError,
-};
-use super::{
+use crate::model::controller::{DesiredDeploymentRepository, ModelLifecycleError};
+use crate::model::controller::{
     ModelLifecycleController,
     state::{desired_state, is_absent},
 };
+use crate::model::owner::ManagerInferenceControllerInner;
+use crate::model::state::CurrentStateRepository;
 use dotcore_domain::deployment::ModelDeploymentId;
 
-impl<D, S> ModelLifecycleController for super::InferenceController<D, S>
+impl<D, S> ModelLifecycleController for crate::model::controller::InferenceController<D, S>
 where
-    D: super::DesiredDeploymentRepository + 'static,
+    D: crate::model::controller::DesiredDeploymentRepository + 'static,
     S: CurrentStateRepository + 'static,
 {
     fn list_deployments(
@@ -43,7 +42,7 @@ where
     ) -> impl std::future::Future<
         Output = Result<
             dotcore_proto::dotcore::model::v1::ListModelDeploymentsResponse,
-            super::ModelLifecycleError,
+            crate::model::controller::ModelLifecycleError,
         >,
     > + Send {
         let inner = self.inner.clone();
@@ -72,7 +71,7 @@ where
     ) -> impl std::future::Future<
         Output = Result<
             dotcore_proto::dotcore::model::v1::ResolvedLocalModelDeploymentSnapshot,
-            super::ModelLifecycleError,
+            crate::model::controller::ModelLifecycleError,
         >,
     > + Send {
         let inner = self.inner.clone();
@@ -102,7 +101,7 @@ where
     ) -> impl std::future::Future<
         Output = Result<
             dotcore_proto::dotcore::model::v1::EstimateLocalModelResourcesResponse,
-            super::ModelLifecycleError,
+            crate::model::controller::ModelLifecycleError,
         >,
     > + Send {
         let inner = self.inner.clone();
@@ -138,7 +137,7 @@ where
     ) -> impl std::future::Future<
         Output = Result<
             dotcore_proto::dotcore::model::v1::ListModelProfileCompatibilityResponse,
-            super::ModelLifecycleError,
+            crate::model::controller::ModelLifecycleError,
         >,
     > + Send {
         let inner = self.inner.clone();
@@ -172,7 +171,7 @@ where
     ) -> impl std::future::Future<
         Output = Result<
             dotcore_proto::dotcore::model::v1::ListModelRecommendationsResponse,
-            super::ModelLifecycleError,
+            crate::model::controller::ModelLifecycleError,
         >,
     > + Send {
         let inner = self.inner.clone();
@@ -198,7 +197,7 @@ where
     ) -> impl std::future::Future<
         Output = Result<
             dotcore_proto::dotcore::model::v1::ListCatalogSupportResponse,
-            super::ModelLifecycleError,
+            crate::model::controller::ModelLifecycleError,
         >,
     > + Send {
         let inner = self.inner.clone();
@@ -227,12 +226,12 @@ where
         profile_id: String,
         placement: dotcore_proto::dotcore::deployment::v1::ExactPlacement,
         configuration: dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration,
-        exposure: super::ModelDeploymentExposureIntent,
+        exposure: crate::model::domain::ModelDeploymentExposureIntent,
         name: Option<String>,
     ) -> impl std::future::Future<
         Output = Result<
             dotcore_proto::dotcore::model::v1::ModelDeployment,
-            super::ModelLifecycleError,
+            crate::model::controller::ModelLifecycleError,
         >,
     > + Send {
         let inner = self.inner.clone();
@@ -269,10 +268,11 @@ where
     fn load_upstream_model(
         &self,
         request: CreateUpstreamModelDeploymentRequest,
-        exposure: super::ModelDeploymentExposureIntent,
+        exposure: crate::model::domain::ModelDeploymentExposureIntent,
         name: Option<String>,
-    ) -> impl std::future::Future<Output = Result<ModelDeployment, super::ModelLifecycleError>> + Send
-    {
+    ) -> impl std::future::Future<
+        Output = Result<ModelDeployment, crate::model::controller::ModelLifecycleError>,
+    > + Send {
         let inner = self.inner.clone();
         let template_id = request.upstream_model_template_id.clone();
         let (exposure_kind, route_name) = exposure_fields(&exposure);
@@ -304,8 +304,9 @@ where
         &self,
         deployment_id: ModelDeploymentId,
         patch: dotcore_domain::deployment::metadata::DeploymentMetadataPatch,
-    ) -> impl std::future::Future<Output = Result<ModelDeployment, super::ModelLifecycleError>> + Send
-    {
+    ) -> impl std::future::Future<
+        Output = Result<ModelDeployment, crate::model::controller::ModelLifecycleError>,
+    > + Send {
         let inner = self.inner.clone();
         let deployment_id = deployment_id.0;
         let span = info_span!(
@@ -331,8 +332,9 @@ where
         &self,
         deployment_id: ModelDeploymentId,
         replacement: UpstreamModelDesiredConfiguration,
-    ) -> impl std::future::Future<Output = Result<ModelDeployment, super::ModelLifecycleError>> + Send
-    {
+    ) -> impl std::future::Future<
+        Output = Result<ModelDeployment, crate::model::controller::ModelLifecycleError>,
+    > + Send {
         let inner = self.inner.clone();
         let deployment_id = deployment_id.0;
         let span = info_span!(
@@ -362,7 +364,7 @@ where
     ) -> impl std::future::Future<
         Output = Result<
             dotcore_proto::dotcore::model::v1::ModelDeployment,
-            super::ModelLifecycleError,
+            crate::model::controller::ModelLifecycleError,
         >,
     > + Send {
         let inner = self.inner.clone();
@@ -389,8 +391,9 @@ where
     fn pause_model(
         &self,
         deployment_id: ModelDeploymentId,
-    ) -> impl std::future::Future<Output = Result<ModelDeployment, super::ModelLifecycleError>> + Send
-    {
+    ) -> impl std::future::Future<
+        Output = Result<ModelDeployment, crate::model::controller::ModelLifecycleError>,
+    > + Send {
         let inner = self.inner.clone();
         let deployment_id = deployment_id.0;
         let span = info_span!(
@@ -415,8 +418,9 @@ where
     fn resume_model(
         &self,
         deployment_id: ModelDeploymentId,
-    ) -> impl std::future::Future<Output = Result<ModelDeployment, super::ModelLifecycleError>> + Send
-    {
+    ) -> impl std::future::Future<
+        Output = Result<ModelDeployment, crate::model::controller::ModelLifecycleError>,
+    > + Send {
         let inner = self.inner.clone();
         let deployment_id = deployment_id.0;
         let span = info_span!(
@@ -439,7 +443,7 @@ where
     }
 
     fn start_observer(&self) {
-        super::InferenceController::start_observer(self);
+        crate::model::controller::InferenceController::start_observer(self);
     }
 }
 
@@ -447,7 +451,7 @@ async fn execute_list_deployments<D, S>(
     inner: &ManagerInferenceControllerInner<D, S>,
 ) -> Result<dotcore_proto::dotcore::model::v1::ListModelDeploymentsResponse, ModelLifecycleError>
 where
-    D: super::DesiredDeploymentRepository,
+    D: crate::model::controller::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     let _operation = inner.operation.lock().await;
@@ -462,7 +466,7 @@ async fn execute_preview<D, S>(
     ModelLifecycleError,
 >
 where
-    D: super::DesiredDeploymentRepository,
+    D: crate::model::controller::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     let inventory = inner
@@ -490,7 +494,7 @@ async fn execute_estimate<D, S>(
     ModelLifecycleError,
 >
 where
-    D: super::DesiredDeploymentRepository,
+    D: crate::model::controller::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     // Like the compatibility read, an estimate reads observations and deployments without the
@@ -529,7 +533,7 @@ fn site_workloads<D, S>(
     inventory: &TargetCapabilityInventory,
 ) -> Result<crate::capacity::NodeWorkloads, ModelLifecycleError>
 where
-    D: super::DesiredDeploymentRepository,
+    D: crate::model::controller::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     let source = inner
@@ -576,7 +580,7 @@ async fn execute_profile_compatibility<D, S>(
     ModelLifecycleError,
 >
 where
-    D: super::DesiredDeploymentRepository,
+    D: crate::model::controller::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     // Reads observations directly, without the operation lock or a retained inventory write, so
@@ -608,7 +612,7 @@ async fn execute_model_recommendations<D, S>(
     can_start_now: bool,
 ) -> Result<dotcore_proto::dotcore::model::v1::ListModelRecommendationsResponse, ModelLifecycleError>
 where
-    D: super::DesiredDeploymentRepository,
+    D: crate::model::controller::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     // Reads observations and deployments as the compatibility read does, without the operation
@@ -637,11 +641,11 @@ async fn execute_load<D, S>(
     profile_id: &str,
     placement: &dotcore_proto::dotcore::deployment::v1::ExactPlacement,
     configuration: &dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration,
-    exposure: &super::ModelDeploymentExposureIntent,
+    exposure: &crate::model::domain::ModelDeploymentExposureIntent,
     name: Option<&str>,
 ) -> Result<dotcore_proto::dotcore::model::v1::ModelDeployment, ModelLifecycleError>
 where
-    D: super::DesiredDeploymentRepository,
+    D: crate::model::controller::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     validate_id(model_id)?;
@@ -677,11 +681,11 @@ where
 async fn execute_load_upstream<D, S>(
     inner: &ManagerInferenceControllerInner<D, S>,
     request: &CreateUpstreamModelDeploymentRequest,
-    exposure: &super::ModelDeploymentExposureIntent,
+    exposure: &crate::model::domain::ModelDeploymentExposureIntent,
     name: Option<&str>,
 ) -> Result<ModelDeployment, ModelLifecycleError>
 where
-    D: super::DesiredDeploymentRepository,
+    D: crate::model::controller::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     validate_id(&request.upstream_model_template_id)?;
@@ -708,7 +712,7 @@ async fn execute_update_metadata<D, S>(
     patch: &dotcore_domain::deployment::metadata::DeploymentMetadataPatch,
 ) -> Result<ModelDeployment, ModelLifecycleError>
 where
-    D: super::DesiredDeploymentRepository,
+    D: crate::model::controller::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     validate_id(deployment_id)?;
@@ -737,13 +741,13 @@ async fn execute_update_upstream<D, S>(
     replacement: &UpstreamModelDesiredConfiguration,
 ) -> Result<ModelDeployment, ModelLifecycleError>
 where
-    D: super::DesiredDeploymentRepository,
+    D: crate::model::controller::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     validate_id(deployment_id)?;
     let _operation = inner.operation.lock().await;
     let existing = find_desired(inner, deployment_id)?;
-    if !super::is_upstream_deployment(&existing) {
+    if !crate::model::controller::is_upstream_deployment(&existing) {
         return Err(ModelLifecycleError::FailedPrecondition);
     }
     let mut candidate = replacement.clone();
@@ -793,7 +797,7 @@ async fn preflight_upstream_candidate<D, S>(
     configuration: &UpstreamModelDesiredConfiguration,
 ) -> Result<(), ModelLifecycleError>
 where
-    D: super::DesiredDeploymentRepository,
+    D: crate::model::controller::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     let endpoint = configuration.endpoint.as_ref().ok_or_else(|| {
@@ -958,7 +962,7 @@ async fn execute_unload<D, S>(
     deployment_id: &str,
 ) -> Result<ModelDeployment, ModelLifecycleError>
 where
-    D: super::DesiredDeploymentRepository,
+    D: crate::model::controller::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     validate_id(deployment_id)?;
@@ -973,7 +977,8 @@ where
         let state = record_unload_intent(inner, deployment_id)?;
         return inner.project_deployment(&desired, state);
     }
-    let upstream = super::is_upstream_deployment(&find_desired(inner, deployment_id)?);
+    let upstream =
+        crate::model::controller::is_upstream_deployment(&find_desired(inner, deployment_id)?);
     let desired = match inner.desired.unload_model(deployment_id) {
         Ok(desired) => desired,
         Err(error) => {
@@ -1001,7 +1006,7 @@ async fn execute_pause<D, S>(
     deployment_id: &str,
 ) -> Result<ModelDeployment, ModelLifecycleError>
 where
-    D: super::DesiredDeploymentRepository,
+    D: crate::model::controller::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     validate_id(deployment_id)?;
@@ -1041,7 +1046,7 @@ async fn execute_resume<D, S>(
     deployment_id: &str,
 ) -> Result<ModelDeployment, ModelLifecycleError>
 where
-    D: super::DesiredDeploymentRepository,
+    D: crate::model::controller::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     validate_id(deployment_id)?;
@@ -1096,7 +1101,7 @@ fn find_desired<D, S>(
     deployment_id: &str,
 ) -> Result<ModelDeploymentDeclaration, ModelLifecycleError>
 where
-    D: super::DesiredDeploymentRepository,
+    D: crate::model::controller::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     inner
@@ -1113,7 +1118,7 @@ fn project_existing<D, S>(
     desired: &ModelDeploymentDeclaration,
 ) -> Result<ModelDeployment, ModelLifecycleError>
 where
-    D: super::DesiredDeploymentRepository,
+    D: crate::model::controller::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     let state = inner
@@ -1135,7 +1140,7 @@ fn resume_current_record_requires_repair<D, S>(
     desired: &ModelDeploymentDeclaration,
 ) -> Result<bool, ModelLifecycleError>
 where
-    D: super::DesiredDeploymentRepository,
+    D: crate::model::controller::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     let lifecycle = inner
@@ -1158,7 +1163,7 @@ fn record_existing_pause_intent<D, S>(
     desired: &ModelDeploymentDeclaration,
 ) -> Result<ModelDeployment, ModelLifecycleError>
 where
-    D: super::DesiredDeploymentRepository,
+    D: crate::model::controller::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     accept_pause_intent(inner, desired, false)?;
@@ -1172,7 +1177,7 @@ fn accept_pause_intent<D, S>(
     force_current_record: bool,
 ) -> Result<(), ModelLifecycleError>
 where
-    D: super::DesiredDeploymentRepository,
+    D: crate::model::controller::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     inner
@@ -1192,7 +1197,7 @@ fn pause_current_record_required<D, S>(
     desired: &ModelDeploymentDeclaration,
 ) -> Result<bool, ModelLifecycleError>
 where
-    D: super::DesiredDeploymentRepository,
+    D: crate::model::controller::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     let existing = inner
@@ -1220,7 +1225,7 @@ fn pause_state<D, S>(
     desired: &ModelDeploymentDeclaration,
 ) -> Result<dotcore_proto::dotcore::model::v1::ModelDeploymentState, ModelLifecycleError>
 where
-    D: super::DesiredDeploymentRepository,
+    D: crate::model::controller::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     inner
@@ -1238,10 +1243,14 @@ where
         })
 }
 
-fn exposure_fields(exposure: &super::ModelDeploymentExposureIntent) -> (&'static str, &str) {
+fn exposure_fields(
+    exposure: &crate::model::domain::ModelDeploymentExposureIntent,
+) -> (&'static str, &str) {
     match exposure {
-        super::ModelDeploymentExposureIntent::Direct { route_name } => ("direct", route_name),
-        super::ModelDeploymentExposureIntent::Hidden => ("hidden", ""),
+        crate::model::domain::ModelDeploymentExposureIntent::Direct { route_name } => {
+            ("direct", route_name)
+        }
+        crate::model::domain::ModelDeploymentExposureIntent::Hidden => ("hidden", ""),
     }
 }
 
@@ -1275,7 +1284,7 @@ fn record_upstream_operation_result<T>(span: &Span, result: &Result<T, ModelLife
         response_body_size = response_body.as_ref().map_or(0, |body| body.len()),
         response_body_excerpt = %response_body
             .as_deref()
-            .map(super::response_excerpt)
+            .map(crate::model::controller::response_excerpt)
             .unwrap_or_default(),
         source = ?source,
         "upstream model preflight failed"
@@ -1290,10 +1299,10 @@ fn record_operation_result<T>(span: &Span, result: &Result<T, ModelLifecycleErro
         Err(error) => {
             let cause = diagnostic_chain(error);
             match error.category() {
-                super::ModelLifecycleErrorCategory::InvalidArgument
-                | super::ModelLifecycleErrorCategory::NotFound
-                | super::ModelLifecycleErrorCategory::AlreadyExists
-                | super::ModelLifecycleErrorCategory::FailedPrecondition => {
+                crate::model::controller::ModelLifecycleErrorCategory::InvalidArgument
+                | crate::model::controller::ModelLifecycleErrorCategory::NotFound
+                | crate::model::controller::ModelLifecycleErrorCategory::AlreadyExists
+                | crate::model::controller::ModelLifecycleErrorCategory::FailedPrecondition => {
                     span.record("outcome", "rejected");
                     span.record("error_kind", "request");
                     warn!(
@@ -1303,7 +1312,7 @@ fn record_operation_result<T>(span: &Span, result: &Result<T, ModelLifecycleErro
                         "model request rejected"
                     );
                 }
-                super::ModelLifecycleErrorCategory::Configuration => {
+                crate::model::controller::ModelLifecycleErrorCategory::Configuration => {
                     span.record("outcome", "failed");
                     span.record("error_kind", "configuration");
                     error!(
@@ -1313,7 +1322,7 @@ fn record_operation_result<T>(span: &Span, result: &Result<T, ModelLifecycleErro
                         "model configuration failed"
                     );
                 }
-                super::ModelLifecycleErrorCategory::OutcomeUncertain => {
+                crate::model::controller::ModelLifecycleErrorCategory::OutcomeUncertain => {
                     span.record("outcome", "uncertain");
                     span.record("error_kind", "outcome_uncertain");
                     error!(
@@ -1337,7 +1346,7 @@ where
     S: CurrentStateRepository,
 {
     // An upstream deployment has no local start, so it reports no start steps.
-    let requested = if super::is_upstream_deployment(desired) {
+    let requested = if crate::model::controller::is_upstream_deployment(desired) {
         loading_state()
     } else {
         start_requested_state()
@@ -1487,8 +1496,8 @@ mod tests {
 
     use dotcore_domain::deployment::ModelDeploymentId;
 
-    use super::super::state::pausing_state;
-    use super::super::{
+    use crate::model::controller::state::pausing_state;
+    use crate::model::controller::{
         InferenceController, ModelLifecycleController, ModelLifecycleError, ModelRealizationInput,
     };
     use crate::model::{

@@ -26,6 +26,8 @@ use crate::{
     serving_state::{ServingTargetsPublisher, ServingTargetsSource},
 };
 
+mod operations;
+
 /// Manager-owned lifecycle authority over model deployment declarations.
 ///
 /// It accepts lifecycle mutations into the authoritative site, records each accepted intent in

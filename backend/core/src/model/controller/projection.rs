@@ -132,7 +132,7 @@ where
     S: CurrentStateRepository,
 {
     /// Projects one deployment with the given state, as a lifecycle operation answers it.
-    pub(super) fn project_deployment(
+    pub(in crate::model) fn project_deployment(
         &self,
         desired: &ModelDeploymentDeclaration,
         state: ModelDeploymentState,
@@ -152,7 +152,7 @@ where
         Ok(deployment)
     }
 
-    pub(super) fn public_projection(
+    pub(in crate::model) fn public_projection(
         &self,
     ) -> Result<ListModelDeploymentsResponse, ModelLifecycleError> {
         let desired = self.desired.declaration_snapshot().map_err(desired_error)?;

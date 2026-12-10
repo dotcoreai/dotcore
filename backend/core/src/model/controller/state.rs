@@ -332,7 +332,7 @@ pub(in crate::model) fn loading_state() -> ModelDeploymentState {
 }
 
 /// Fresh Loading state of a local deployment whose start was just requested, on its first step.
-pub(super) fn start_requested_state() -> ModelDeploymentState {
+pub(in crate::model) fn start_requested_state() -> ModelDeploymentState {
     let mut state = loading_state();
     advance_start_step(&mut state, ModelDeploymentStep::CheckingArtifacts);
     state
@@ -946,7 +946,7 @@ fn advance_start_step(state: &mut ModelDeploymentState, step: ModelDeploymentSte
     });
 }
 
-pub(super) fn validate_id(value: &str) -> Result<(), ModelLifecycleError> {
+pub(in crate::model) fn validate_id(value: &str) -> Result<(), ModelLifecycleError> {
     if !valid_id(value) {
         Err(ModelLifecycleError::InvalidArgument)
     } else {
@@ -972,7 +972,7 @@ pub(in crate::model) fn current_error(error: CurrentStateError) -> ModelLifecycl
     ModelLifecycleError::from_current_state(error)
 }
 
-pub(super) fn partial_current_error(
+pub(in crate::model) fn partial_current_error(
     operation: &str,
     error: CurrentStateError,
 ) -> ModelLifecycleError {

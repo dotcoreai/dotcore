@@ -37,7 +37,6 @@ use crate::serving_state::ServingTargetsSource;
 pub(in crate::model) mod construction;
 pub(in crate::model) mod logs;
 pub(in crate::model) mod node_targets;
-mod operations;
 pub(in crate::model) mod projection;
 mod remote_status;
 pub(crate) mod serving_targets;
