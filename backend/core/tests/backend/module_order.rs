@@ -40,8 +40,6 @@ const TOP_LEVEL_ROWS: &[&[&str]] = &[
 /// Today's upward imports as (importing file under `core/src`, imported module). Each entry is
 /// removed by the increment named above it; never add one.
 const TOP_LEVEL_ALLOWED: &[(&str, &str)] = &[
-    // removed by 02.22
-    ("model/controller/reconciliation/crash.rs", "diagnostic"),
     // removed by 02.31
     ("model/placement_preview.rs", "node_memory"),
     // removed by 02.23

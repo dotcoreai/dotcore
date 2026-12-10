@@ -38,7 +38,8 @@ pub(crate) const DEFAULT_LOG_PAGE_SIZE: u32 = 100;
 const MAX_CONCURRENT_MANAGEMENT_LOG_REQUESTS: usize = 8;
 pub(crate) const MAX_LOG_ENTRY_CONTENT_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_LOG_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
-const REDACTION_MARKER: &[u8] = b"[REDACTED]";
+pub(crate) const REDACTION: &str = "[REDACTED]";
+const REDACTION_MARKER: &[u8] = REDACTION.as_bytes();
 const MAX_LOG_DIAGNOSTIC_BYTES: usize = 4 * 1024;
 const MAX_LOG_DIAGNOSTIC_SOURCES: usize = 8;
 
@@ -216,6 +217,35 @@ impl fmt::Debug for ProtectedLogValues {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "ProtectedLogValues({} redacted)", self.0.len())
     }
+}
+
+/// Redacts absolute filesystem paths without treating URL-style `//` prefixes as paths.
+pub(crate) fn redact_filesystem_paths(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut output = String::with_capacity(value.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let starts_path = bytes[index] == b'/'
+            && bytes.get(index + 1).is_some_and(|next| *next != b'/')
+            && (index == 0
+                || !matches!(bytes[index - 1], b':' | b'/' | b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'));
+        if starts_path {
+            let end = bytes[index..]
+                .iter()
+                .position(|byte| {
+                    byte.is_ascii_whitespace()
+                        || matches!(*byte, b'"' | b'\\' | b',' | b')' | b']' | b'}')
+                })
+                .map_or(bytes.len(), |length| index + length);
+            output.push_str(REDACTION);
+            index = end;
+        } else {
+            let character = value[index..].chars().next().expect("valid UTF-8");
+            output.push(character);
+            index += character.len_utf8();
+        }
+    }
+    output
 }
 
 /// Stands in for the value of a sensitive launch flag in recorded custom arguments.

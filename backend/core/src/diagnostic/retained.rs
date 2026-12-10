@@ -36,6 +36,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::MAX_RESPONSE_BYTES;
+use crate::management_logs::redact_filesystem_paths;
 
 const LOG_DIRECTORY: &str = "logs";
 const MAX_EVENT_BYTES: usize = 64 * 1024;
@@ -45,7 +46,6 @@ const MAX_FIELDS: usize = 32;
 const MAX_FIELD_KEY_BYTES: usize = 128;
 const MAX_FIELD_VALUE_BYTES: usize = 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
-const REDACTION: &str = "[REDACTED]";
 
 /// Retained backend logs of one node, under its Site or node folder root.
 #[derive(Clone)]
@@ -753,35 +753,6 @@ fn value_to_string(value: &Value) -> String {
         .unwrap_or_else(|| value.to_string())
 }
 
-/// Redacts absolute filesystem paths without treating URL-style `//` prefixes as paths.
-pub(crate) fn redact_filesystem_paths(value: &str) -> String {
-    let bytes = value.as_bytes();
-    let mut output = String::with_capacity(value.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        let starts_path = bytes[index] == b'/'
-            && bytes.get(index + 1).is_some_and(|next| *next != b'/')
-            && (index == 0
-                || !matches!(bytes[index - 1], b':' | b'/' | b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'));
-        if starts_path {
-            let end = bytes[index..]
-                .iter()
-                .position(|byte| {
-                    byte.is_ascii_whitespace()
-                        || matches!(*byte, b'"' | b'\\' | b',' | b')' | b']' | b'}')
-                })
-                .map_or(bytes.len(), |length| index + length);
-            output.push_str(REDACTION);
-            index = end;
-        } else {
-            let character = value[index..].chars().next().expect("valid UTF-8");
-            output.push(character);
-            index += character.len_utf8();
-        }
-    }
-    output
-}
-
 /// Truncates on a UTF-8 boundary and records truncation in the containing event.
 fn bounded(mut value: String, limit: usize, truncated: &mut bool) -> String {
     if value.len() > limit {
@@ -850,9 +821,11 @@ mod tests {
     use prost::Message;
     use tokio_util::sync::CancellationToken;
 
+    use crate::management_logs::REDACTION;
+
     use super::{
         CancellableDiagnosticStream, DiagnosticHistoryState, DiagnosticSourceState, Frame,
-        MAX_EVENT_BYTES, MAX_FIELDS, MAX_HISTORY_SOURCE_BYTES, READ_CHUNK_BYTES, REDACTION, follow,
+        MAX_EVENT_BYTES, MAX_FIELDS, MAX_HISTORY_SOURCE_BYTES, READ_CHUNK_BYTES, follow,
         read_history,
     };
 

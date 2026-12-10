@@ -35,8 +35,9 @@ use super::{
     protected_startup_values,
 };
 use crate::{
-    diagnostic::redact_filesystem_paths,
-    management_logs::{ProtectedLogValues, failure_output_lines, newest_failure_output},
+    management_logs::{
+        ProtectedLogValues, failure_output_lines, newest_failure_output, redact_filesystem_paths,
+    },
     model::engine::startup_refusal::StartupRefusal,
 };
 

@@ -12,7 +12,6 @@ mod retained;
 mod site;
 
 pub(crate) use node::{NodeDiagnosticReader, NodeDiagnosticService};
-pub(crate) use retained::redact_filesystem_paths;
 pub(crate) use site::{NodeDiagnostics, SiteDiagnosticService};
 
 /// Largest encoded history page a node or the manager returns.
