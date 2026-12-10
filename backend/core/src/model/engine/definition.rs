@@ -275,7 +275,7 @@ pub(crate) fn definition(kind: i32) -> Option<&'static dyn EngineDefinition> {
     ENGINES
         .iter()
         .copied()
-        .find(|engine| engine.kind() as i32 == kind)
+        .find(|engine| EngineKind::try_from(kind) == Ok(engine.kind()))
 }
 
 /// Returns the range an unsigned engine parameter of the schema accepts, or none when the schema

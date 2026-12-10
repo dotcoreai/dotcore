@@ -24,7 +24,7 @@ use dotcore_proto::dotcore::{
         parameter_definition::ParameterType,
     },
     engine::{
-        v1::engine_model_configuration::Configuration,
+        v1::{EngineKind, engine_model_configuration::Configuration},
         vllm::v1::{
             VllmKvCacheDataType, VllmKvOffloadingBackend, VllmModelConfiguration,
             VllmReadinessMode, vllm_option_realization::Realization,
@@ -44,7 +44,7 @@ use super::plan::KV_CACHE_PRECISIONS;
 /// shared parameters' fixed shape, and each release declares vLLM's own bounds.
 pub(crate) fn validate_engine_release(engine: &EngineRelease) -> Vec<anyhow::Error> {
     let mut errors = Vec::new();
-    if engine.engine_kind != dotcore_proto::dotcore::engine::v1::EngineKind::Vllm as i32 {
+    if engine.engine_kind() != EngineKind::Vllm {
         errors.push(anyhow::anyhow!(
             "vLLM engine release has a mismatched engine kind"
         ));
@@ -96,13 +96,11 @@ pub(crate) fn validate_model_configuration(
     engine: &EngineRelease,
 ) -> Vec<anyhow::Error> {
     let mut errors = Vec::new();
-    if engine.engine_kind != dotcore_proto::dotcore::engine::v1::EngineKind::Vllm as i32
+    if engine.engine_kind() != EngineKind::Vllm
         || configuration
             .engine_configuration
             .as_ref()
-            .is_none_or(|wrapper| {
-                wrapper.engine_kind != dotcore_proto::dotcore::engine::v1::EngineKind::Vllm as i32
-            })
+            .is_none_or(|wrapper| wrapper.engine_kind() != EngineKind::Vllm)
     {
         errors.push(anyhow::anyhow!(
             "vLLM configuration has a mismatched engine wrapper or release kind"
@@ -383,7 +381,7 @@ fn valid_realization(
         }
         (Some(ModelOptionKind::SpeculativeDecoding(kind)), Some(Realization::Dspark(dspark))) => {
             counts.speculative += 1;
-            kind.method == SpeculativeDecodingMethod::Dspark as i32
+            kind.method() == SpeculativeDecodingMethod::Dspark
                 && dspark.speculative_token_count >= 1
                 && parameter_has_type(option, SPECULATIVE_ENABLED_PARAMETER_ID, |kind| {
                     matches!(kind, ModelOptionParameterType::Boolean(_))
@@ -397,7 +395,7 @@ fn valid_realization(
         }
         (Some(ModelOptionKind::SpeculativeDecoding(kind)), Some(Realization::Mtp(mtp))) => {
             counts.speculative += 1;
-            kind.method == SpeculativeDecodingMethod::Mtp as i32
+            kind.method() == SpeculativeDecodingMethod::Mtp
                 && valid_mtp_draft(
                     model,
                     configuration,

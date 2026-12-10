@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 
 use dotcore_artifact::{ModelArtifactSource, PreparedModelArtifacts};
 use dotcore_domain::{ExecutionPlatform, WorkloadArtifactKind};
+use dotcore_proto::dotcore::engine::v1::EngineKind;
 use dotcore_proto::dotcore::model::v1::{
     PortableModelLaunchPlan, portable_model_launch_argument_token::Value as ArgumentValue,
 };
@@ -112,15 +113,13 @@ fn validate_runtime_constraints(
     model: &ResolvedModelLaunch,
     target: &ExecutionTarget,
 ) -> Result<(), LlamaCppWorkloadError> {
-    if model.engine.kind
-        != dotcore_proto::dotcore::engine::v1::EngineKind::LlamaCpp as i32
+    if EngineKind::try_from(model.engine.kind) != Ok(EngineKind::LlamaCpp)
         || model
             .snapshot
             .resolved_engine_state
             .as_ref()
             .is_none_or(|state| {
-                state.engine_kind
-                    != dotcore_proto::dotcore::engine::v1::EngineKind::LlamaCpp as i32
+                state.engine_kind() != EngineKind::LlamaCpp
                     || state.semantics_version != super::realization::SEMANTICS_VERSION
                     || !matches!(
                         state.state.as_ref(),

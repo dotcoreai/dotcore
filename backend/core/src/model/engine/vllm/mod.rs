@@ -186,7 +186,7 @@ impl EngineDefinition for Vllm {
 
 /// Returns the readiness policy mode retained in a current-semantics vLLM engine state.
 fn readiness_mode(state: &ResolvedEngineModelState) -> Option<i32> {
-    if state.engine_kind != EngineKind::Vllm as i32
+    if state.engine_kind() != EngineKind::Vllm
         || state.semantics_version != realization::SEMANTICS_VERSION
     {
         return None;

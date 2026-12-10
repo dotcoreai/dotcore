@@ -17,20 +17,6 @@ use crate::source_scan::{
 /// Today's comparisons as (file under `core/src`, how many it holds). Each count is lowered and
 /// then its entry removed as the files named above it convert; never add one or raise a count.
 const ALLOWED: &[(&str, usize)] = &[
-    // removed when the comparisons convert: engines vllm, llama_cpp and omlx, and the shared engine files
-    ("model/engine/definition.rs", 1),
-    ("model/engine/instruction_roles.rs", 2),
-    ("model/engine/llama_cpp/declaration.rs", 2),
-    ("model/engine/llama_cpp/plan.rs", 2),
-    ("model/engine/llama_cpp/workload.rs", 2),
-    ("model/engine/omlx/declaration.rs", 4),
-    ("model/engine/omlx/plan.rs", 1),
-    ("model/engine/omlx/workload.rs", 2),
-    ("model/engine/vllm/declaration.rs", 5),
-    ("model/engine/vllm/mod.rs", 1),
-    ("model/engine/vllm/plan.rs", 1),
-    ("model/engine/vllm/realization.rs", 1),
-    ("model/engine/vllm/workload.rs", 2),
     // removed when the comparisons convert: application
     ("application/controller/crash.rs", 2),
     ("application/controller/launch.rs", 1),

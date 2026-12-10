@@ -43,7 +43,7 @@ const PROMPT_CACHE_UNIT: &str = "MiB";
 /// fixed shape, and each release declares oMLX's own bounds.
 pub(crate) fn validate_engine_release(engine: &EngineRelease) -> Vec<anyhow::Error> {
     let mut errors = Vec::new();
-    if engine.engine_kind != EngineKind::Omlx as i32 {
+    if engine.engine_kind() != EngineKind::Omlx {
         errors.push(anyhow::anyhow!(
             "oMLX engine release has a mismatched engine kind"
         ));
@@ -111,11 +111,11 @@ pub(crate) fn validate_model_configuration(
     engine: &EngineRelease,
 ) -> Vec<anyhow::Error> {
     let mut errors = Vec::new();
-    if engine.engine_kind != EngineKind::Omlx as i32
+    if engine.engine_kind() != EngineKind::Omlx
         || configuration
             .engine_configuration
             .as_ref()
-            .is_none_or(|wrapper| wrapper.engine_kind != EngineKind::Omlx as i32)
+            .is_none_or(|wrapper| wrapper.engine_kind() != EngineKind::Omlx)
     {
         errors.push(anyhow::anyhow!(
             "oMLX configuration has a mismatched engine wrapper or release kind"
@@ -206,7 +206,7 @@ fn is_host_memory_mib(definition: &ParameterDefinition) -> bool {
     matches!(
         definition.parameter_type.as_ref(),
         Some(ParameterType::UnsignedInteger(range))
-            if range.unit == PROMPT_CACHE_UNIT && range.memory_pool == Some(MemoryPool::Host as i32)
+            if range.unit == PROMPT_CACHE_UNIT && range.memory_pool() == MemoryPool::Host
     )
 }
 

@@ -255,7 +255,7 @@ fn resolved_state(
         .resolved_engine_state
         .as_ref()
         .filter(|state| {
-            state.engine_kind == EngineKind::LlamaCpp as i32
+            state.engine_kind() == EngineKind::LlamaCpp
                 && state.semantics_version == super::realization::SEMANTICS_VERSION
         })
         .and_then(|state| state.state.as_ref())
@@ -308,7 +308,7 @@ fn validate_resolved_consistency(
                     .ok_or(LlamaCppPlanError::InvalidResolvedState)?;
                 (count > 0)
                     == fixed.speculative.as_ref().is_some_and(|settings| {
-                        settings.method == LlamaCppSpeculativeMethod::Mtp as i32
+                        settings.method() == LlamaCppSpeculativeMethod::Mtp
                             && settings.draft == mtp.draft
                             && settings.draft_maximum == count
                     })

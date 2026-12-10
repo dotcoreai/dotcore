@@ -49,8 +49,7 @@ pub(super) fn fold(messages: Vec<ChatMessage>) -> Result<Vec<ChatMessage>, Inval
 }
 
 fn is_instruction(message: &ChatMessage) -> bool {
-    message.role == ChatMessageRole::System as i32
-        || message.role == ChatMessageRole::Developer as i32
+    message.role() == ChatMessageRole::System || message.role() == ChatMessageRole::Developer
 }
 
 /// Returns an instruction message's text, its parts joined in order; an image cannot be merged.

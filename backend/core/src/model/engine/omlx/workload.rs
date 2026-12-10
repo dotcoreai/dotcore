@@ -74,12 +74,12 @@ fn validate_runtime_constraints(
         .resolved_engine_state
         .as_ref()
         .is_some_and(|state| {
-            state.engine_kind == EngineKind::Omlx as i32
+            state.engine_kind() == EngineKind::Omlx
                 && state.semantics_version == super::realization::SEMANTICS_VERSION
                 && matches!(state.state, Some(State::Omlx(_)))
         });
     let platform = &model.engine.platform;
-    if model.engine.kind != EngineKind::Omlx as i32
+    if EngineKind::try_from(model.engine.kind) != Ok(EngineKind::Omlx)
         || !state_matches
         || (
             platform.operating_system.as_str(),

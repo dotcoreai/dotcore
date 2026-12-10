@@ -457,7 +457,7 @@ fn valid_realization(
                 }
                 None => false,
             };
-            kind.method == SpeculativeDecodingMethod::Mtp as i32 && valid_draft
+            kind.method() == SpeculativeDecodingMethod::Mtp && valid_draft
         }
         _ => false,
     }
@@ -540,7 +540,7 @@ fn valid_image_capacity(capacity: Option<&LlamaCppImageInputCapacity>) -> bool {
             && capacity.maximum_height > 0
             && capacity.maximum_pixels > 0
             && capacity.fixed_visual_tokens > 0
-            && capacity.fixed_detail == LlamaCppImageDetail::Auto as i32
+            && capacity.fixed_detail() == LlamaCppImageDetail::Auto
             && !capacity.supported_media_types.is_empty()
             && capacity.supported_media_types.iter().all(|value| {
                 matches!(
