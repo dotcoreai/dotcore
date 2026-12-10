@@ -22,7 +22,8 @@ backend/
 │   ├── src/{metrics.rs,metric_stream.rs}   observability transport: management metrics API and node metric bucket streams
 │   ├── src/resource_watch/ management resource watches: owner reads published per manager tick
 │   ├── src/node_memory/    node memory read: every node's pools with every lane's deployments, and its management service
-│   ├── src/telemetry/      workload resource records and sizing fit
+│   ├── src/telemetry/      workload resource records
+│   ├── src/sizing_fit/     sizing equation fit and check from recorded workload resource use
 │   ├── src/development/    direct development workload launch
 │   └── {src/testing.rs,tests/}   integration test binaries and their test-only entry points (see Tests)
 ├── site/              site state authority (dotcore-site): repository, site store and node store, desired views and fencing, nodes, membership, initial site, reset

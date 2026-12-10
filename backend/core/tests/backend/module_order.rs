@@ -39,6 +39,7 @@ const TOP_LEVEL_ROWS: &[&[&str]] = &[
         "diagnostic",
         "metric_stream",
         "machine_recommendation",
+        "sizing_fit",
     ],
     &["resource_watch", "server"],
     &["composition", "development", "testing"],
@@ -49,8 +50,6 @@ const TOP_LEVEL_ROWS: &[&[&str]] = &[
 const TOP_LEVEL_ALLOWED: &[(&str, &str)] = &[
     // removed when node memory moves under capacity
     ("model/placement_preview.rs", "node_memory"),
-    // removed when sizing fit moves out of telemetry
-    ("telemetry/fit/mod.rs", "model"),
 ];
 
 /// Rows inside `model`, one module per row, lowest first.

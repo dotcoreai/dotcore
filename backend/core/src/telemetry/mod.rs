@@ -24,7 +24,6 @@ use dotcore_proto::{
 use time::OffsetDateTime;
 use tracing::{debug, warn};
 
-pub mod fit;
 mod reader;
 
 pub use reader::{MalformedTelemetryLine, TelemetryReadError, WorkloadResourceRecords};

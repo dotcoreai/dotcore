@@ -21,6 +21,7 @@ pub mod logging;
 pub mod machine_recommendation;
 pub mod model;
 pub mod server;
+pub mod sizing_fit;
 pub mod telemetry;
 
 #[cfg(feature = "test-support")]

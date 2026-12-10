@@ -75,8 +75,8 @@ const ALLOWED: &[(&str, usize)] = &[
     ("router/adapters/peer.rs", 1),
     ("router/openai/responses.rs", 2),
     ("scheduler/repository.rs", 1),
-    ("telemetry/fit/check.rs", 1),
-    ("telemetry/fit/mod.rs", 1),
+    ("sizing_fit/check.rs", 1),
+    ("sizing_fit/mod.rs", 1),
 ];
 
 #[test]
