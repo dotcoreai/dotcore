@@ -1,5 +1,6 @@
-//! Source contract that the top-level modules of `core` keep their declared order: a module's
-//! production code imports only modules in strictly lower rows. Test code is exempt.
+//! Source contract that the top-level modules of `core`, and the modules inside `model`, keep
+//! their declared order: a module's production code imports only modules in strictly lower rows.
+//! Test code is exempt.
 
 use std::{
     collections::BTreeSet,
@@ -76,64 +77,86 @@ const TOP_LEVEL_ALLOWED: &[(&str, &str)] = &[
     ("router/openai/chat.rs", "scheduler"),
 ];
 
+/// Rows inside `model`, one module per row, lowest first. Mirrors the `model` order in
+/// `backend/AGENTS.md`.
+const MODEL_ROWS: &[&[&str]] = &[
+    &["domain"],
+    &["state"],
+    &["upstream"],
+    &["resolved"],
+    &["engine_pin"],
+    &["engine"],
+    &["selection"],
+    &["memory_mode"],
+    &["resolution"],
+    &["memory_parameter_fit"],
+    &["sizing_scenario"],
+    &["advisory"],
+    &["placement_preview"],
+    &["compatibility"],
+    &["recommendation"],
+    &["repository"],
+    &["controller"],
+    &["service"],
+];
+
+/// Today's upward imports between `model` modules, in the same form as `TOP_LEVEL_ALLOWED`. Each
+/// entry is removed by the increment named above it; never add one.
+const MODEL_ALLOWED: &[(&str, &str)] = &[
+    // removed by 02.24 (B1)
+    ("model/resolved.rs", "engine"),
+    // removed by 02.24 (B1)
+    ("model/resolved.rs", "engine_pin"),
+    // removed by 02.23 (B2)
+    ("model/resolved.rs", "memory_mode"),
+    // removed by 02.23 (B2)
+    ("model/engine/basalt/plan.rs", "memory_mode"),
+    // removed by 02.23 (B2)
+    ("model/engine/llama_cpp/plan.rs", "memory_mode"),
+    // removed by 02.23 (B2)
+    ("model/engine/llama_cpp/readiness.rs", "memory_mode"),
+    // removed by 02.23 (B2)
+    ("model/engine/ninfer/plan.rs", "memory_mode"),
+    // removed by 02.23 (B2)
+    ("model/engine/strata/plan.rs", "memory_mode"),
+    // removed by 02.23 (B2)
+    ("model/engine/vllm/plan.rs", "memory_mode"),
+    // removed by 02.04c (B3)
+    ("model/memory_mode.rs", "resolution"),
+    // removed by 02.04d (B4)
+    ("model/repository.rs", "controller"),
+    // removed by 02.25 (B5)
+    ("model/controller/remote_status.rs", "service"),
+    // removed by 02.25 (B5)
+    ("model/compatibility.rs", "service"),
+    // removed by 02.25 (B5)
+    ("model/placement_preview.rs", "service"),
+];
+
 #[test]
 fn top_level_modules_import_only_lower_rows() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-
-    let mut declared = declared_modules(&src);
-    declared.sort();
-    let unplaced: Vec<&String> = declared
-        .iter()
-        .filter(|module| top_level_row(module).is_none())
-        .collect();
-    assert!(
-        unplaced.is_empty(),
-        "modules missing from TOP_LEVEL_ROWS (place each in a row, and in the order in \
-         backend/AGENTS.md): {unplaced:?}"
+    let src = source_root();
+    check_rows(
+        "TOP_LEVEL_ROWS",
+        "TOP_LEVEL_ALLOWED",
+        TOP_LEVEL_ROWS,
+        TOP_LEVEL_ALLOWED,
+        &declared_modules(&src.join("lib.rs")),
+        &module_imports(&src, 0),
     );
+}
 
-    let mut found = BTreeSet::new();
-    for file in production_files(&src) {
-        let relative = file.strip_prefix(&src).expect("file under src");
-        let relative = relative.to_string_lossy().replace('\\', "/");
-        let importer = relative
-            .split(['/', '.'])
-            .next()
-            .expect("file name")
-            .to_string();
-        let source = fs::read_to_string(&file).expect("module source");
-        for path in crate_imports(&relative, &source) {
-            found.insert((relative.clone(), importer.clone(), path[0].clone()));
-        }
-    }
-
-    let mut problems = Vec::new();
-    let mut reported = BTreeSet::new();
-    for (file, importer, imported) in &found {
-        let (Some(from), Some(to)) = (top_level_row(importer), top_level_row(imported)) else {
-            continue;
-        };
-        if to < from || importer == imported {
-            continue;
-        }
-        reported.insert((file.as_str(), imported.as_str()));
-        if !TOP_LEVEL_ALLOWED.contains(&(file.as_str(), imported.as_str())) {
-            problems.push(format!(
-                "{file}: `{importer}` (row {from}) imports `{imported}` (row {to}); a module \
-                 imports only strictly lower rows"
-            ));
-        }
-    }
-    for (file, module) in TOP_LEVEL_ALLOWED {
-        if !reported.contains(&(*file, *module)) {
-            problems.push(format!(
-                "stale allow entry: {file} no longer imports `{module}` against the order; \
-                 remove it from TOP_LEVEL_ALLOWED"
-            ));
-        }
-    }
-
-    assert_eq!(problems, Vec::<String>::new());
+#[test]
+fn model_modules_import_only_lower_rows() {
+    let src = source_root();
+    check_rows(
+        "MODEL_ROWS",
+        "MODEL_ALLOWED",
+        MODEL_ROWS,
+        MODEL_ALLOWED,
+        &declared_modules(&src.join("model/mod.rs")),
+        &module_imports(&src, 1),
+    );
 }
 
 #[test]
@@ -141,10 +164,12 @@ fn production_imports_skip_test_code_and_cover_every_path_form() {
     let source = r#"
 use crate::{alpha, beta::inner, gamma::{self, deep::Item}};
 use crate::delta as renamed;
+use super::sibling::{Thing, other::Deep};
 use std::fmt;
 
 fn body() -> crate::epsilon::Kind {
     let _ = crate::zeta::call();
+    let _ = super::super::upper::call();
     tracing::info!(value = crate::eta::VALUE, "message");
     unimplemented!()
 }
@@ -169,7 +194,8 @@ mod nested {
 }
 "#;
 
-    let paths: Vec<String> = crate_imports("sample.rs", source)
+    let module = ["model", "controller", "leaf"].map(str::to_string);
+    let paths: Vec<String> = crate_imports("sample.rs", &module, source)
         .iter()
         .map(|path| path.join("::"))
         .collect();
@@ -182,8 +208,11 @@ mod nested {
             "gamma",
             "gamma::deep::Item",
             "delta",
+            "model::controller::sibling::Thing",
+            "model::controller::sibling::other::Deep",
             "epsilon::Kind",
             "zeta::call",
+            "model::upper::call",
             "eta::VALUE",
             "theta::Out",
             "iota::Item",
@@ -191,15 +220,126 @@ mod nested {
     );
 }
 
-/// Row of a top-level module, lowest first.
-fn top_level_row(module: &str) -> Option<usize> {
-    TOP_LEVEL_ROWS.iter().position(|row| row.contains(&module))
+/// One production import: the file, the module that owns it and the module it imports, all at
+/// the level being checked.
+struct Import {
+    file: String,
+    importer: String,
+    imported: String,
 }
 
-/// Names of the modules `lib.rs` declares outside test builds.
-fn declared_modules(src: &Path) -> Vec<String> {
-    let source = fs::read_to_string(src.join("lib.rs")).expect("lib.rs source");
-    let file = syn::parse_file(&source).expect("lib.rs parses");
+/// Fails on modules missing from `rows`, imports that are not into a strictly lower row and are
+/// not in `allowed`, and `allowed` entries that no import needs.
+fn check_rows(
+    rows_name: &str,
+    allowed_name: &str,
+    rows: &[&[&str]],
+    allowed: &[(&str, &str)],
+    declared: &[String],
+    imports: &[Import],
+) {
+    let row_of = |module: &str| rows.iter().position(|row| row.contains(&module));
+
+    let unplaced: Vec<&String> = declared
+        .iter()
+        .filter(|module| row_of(module).is_none())
+        .collect();
+    assert!(
+        unplaced.is_empty(),
+        "modules missing from {rows_name} (place each in a row, and in the order in \
+         backend/AGENTS.md): {unplaced:?}"
+    );
+
+    let mut problems = Vec::new();
+    let mut reported = BTreeSet::new();
+    for Import {
+        file,
+        importer,
+        imported,
+    } in imports
+    {
+        let (Some(from), Some(to)) = (row_of(importer), row_of(imported)) else {
+            continue;
+        };
+        if to < from || importer == imported {
+            continue;
+        }
+        reported.insert((file.as_str(), imported.as_str()));
+        if !allowed.contains(&(file.as_str(), imported.as_str())) {
+            problems.push(format!(
+                "{file}: `{importer}` (row {from}) imports `{imported}` (row {to}); a module \
+                 imports only strictly lower rows"
+            ));
+        }
+    }
+    for (file, module) in allowed {
+        if !reported.contains(&(*file, *module)) {
+            problems.push(format!(
+                "stale allow entry: {file} no longer imports `{module}` against the order; \
+                 remove it from {allowed_name}"
+            ));
+        }
+    }
+
+    assert_eq!(problems, Vec::<String>::new());
+}
+
+fn source_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
+}
+
+/// Production imports at module `depth` (0 for top-level modules, 1 for the modules inside
+/// `model`): each file's owning module at that depth and the module it imports at that depth.
+fn module_imports(src: &Path, depth: usize) -> Vec<Import> {
+    let mut found = BTreeSet::new();
+    for file in production_files(src) {
+        let relative = file.strip_prefix(src).expect("file under src");
+        let relative = relative.to_string_lossy().replace('\\', "/");
+        let module = module_path(&relative);
+        if module.len() <= depth || (depth == 1 && module[0] != "model") {
+            continue;
+        }
+        let source = fs::read_to_string(&file).expect("module source");
+        for path in crate_imports(&relative, &module, &source) {
+            let imported = match depth {
+                0 => path.first(),
+                _ => path
+                    .first()
+                    .filter(|first| *first == "model")
+                    .and(path.get(1)),
+            };
+            if let Some(imported) = imported {
+                found.insert((relative.clone(), module[depth].clone(), imported.clone()));
+            }
+        }
+    }
+    found
+        .into_iter()
+        .map(|(file, importer, imported)| Import {
+            file,
+            importer,
+            imported,
+        })
+        .collect()
+}
+
+/// Module path of a file under `src`, such as `model/engine/mod.rs` -> `["model", "engine"]`.
+fn module_path(relative: &str) -> Vec<String> {
+    let mut module: Vec<String> = relative
+        .trim_end_matches(".rs")
+        .split('/')
+        .map(str::to_string)
+        .collect();
+    if module.last().is_some_and(|last| last == "mod") {
+        module.pop();
+    }
+    module
+}
+
+/// Names of the modules the file at `path` declares outside test builds.
+fn declared_modules(path: &Path) -> Vec<String> {
+    let source = fs::read_to_string(path).expect("module source");
+    let file = syn::parse_file(&source).expect("module file parses");
     file.items
         .iter()
         .filter_map(|item| match item {
@@ -240,17 +380,21 @@ fn production_files(directory: &Path) -> Vec<PathBuf> {
 }
 
 /// Paths after `crate::` that `source` references outside `#[cfg(test)]` code, in `use`
-/// statements, inline paths and macro arguments. Each path is its segments, so a second-level
-/// check can read `path[1]`.
-fn crate_imports(label: &str, source: &str) -> Vec<Vec<String>> {
+/// statements, inline paths and macro arguments. `module` is the path of the file's module, used
+/// to resolve `super::` paths to crate paths. Each path is its segments, so a second-level check
+/// can read `path[1]`.
+fn crate_imports(label: &str, module: &[String], source: &str) -> Vec<Vec<String>> {
     let file = syn::parse_file(source).unwrap_or_else(|error| panic!("{label} parses: {error}"));
-    let mut collector = CrateImports::default();
+    let mut collector = CrateImports {
+        module: module.to_vec(),
+        paths: Vec::new(),
+    };
     collector.visit_file(&file);
     collector.paths
 }
 
-#[derive(Default)]
 struct CrateImports {
+    module: Vec<String>,
     paths: Vec<Vec<String>>,
 }
 
@@ -278,8 +422,20 @@ impl CrateImports {
     fn record_leaf(&mut self, prefix: &[String], leaf: Option<String>) {
         let mut path: Vec<String> = prefix.to_vec();
         path.extend(leaf.filter(|leaf| leaf != "self"));
-        if path.first().is_some_and(|first| first == "crate") && path.len() > 1 {
-            self.paths.push(path[1..].to_vec());
+        self.record_path(&path);
+    }
+
+    /// Records a `crate::` path, or a `super::` path resolved against the file's module.
+    fn record_path(&mut self, segments: &[String]) {
+        let supers = segments.iter().take_while(|s| *s == "super").count();
+        if segments.first().is_some_and(|first| first == "crate") && segments.len() > 1 {
+            self.paths.push(segments[1..].to_vec());
+        } else if supers > 0 && supers <= self.module.len() {
+            let mut path = self.module[..self.module.len() - supers].to_vec();
+            path.extend_from_slice(&segments[supers..]);
+            if !path.is_empty() {
+                self.paths.push(path);
+            }
         }
     }
 }
@@ -309,9 +465,7 @@ impl<'ast> Visit<'ast> for CrateImports {
 
     fn visit_path(&mut self, path: &'ast syn::Path) {
         let segments: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
-        if segments.first().is_some_and(|first| first == "crate") && segments.len() > 1 {
-            self.paths.push(segments[1..].to_vec());
-        }
+        self.record_path(&segments);
         visit::visit_path(self, path);
     }
 
