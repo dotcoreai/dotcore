@@ -51,18 +51,17 @@ use crate::model::controller::{
     ModelLifecycleError,
     construction::site_with_deployments,
     serving_targets::{ReadyServingTarget, serving_targets},
-    state::{
-        RegisteredObservationStatus, apply_observation, checking_model_artifacts_state,
-        configuration, current_error, desired_error, downloading_state, failed_state,
-        generation_state, is_absent, observation_identity, paused_state, pausing_state,
-        previously_realized, realization_prepared_state, realization_startup_admitted_state,
-        reconciled_generation, register_observation_status, resolve_observation_status,
-        resume_matches_generation, resume_matches_lifecycle, resume_phase, resume_start_state,
-        resume_start_uncertain_state, resuming_state, runtime_startup_progress_state,
-        unavailable_state, verification_progress_state,
-    },
 };
 use crate::model::current_state::CurrentStateRepository;
+use crate::model::deployment_state::{
+    RegisteredObservationStatus, apply_observation, checking_model_artifacts_state, configuration,
+    current_error, desired_error, downloading_state, failed_state, generation_state, is_absent,
+    observation_identity, paused_state, pausing_state, previously_realized,
+    realization_prepared_state, realization_startup_admitted_state, reconciled_generation,
+    register_observation_status, resolve_observation_status, resume_matches_generation,
+    resume_matches_lifecycle, resume_phase, resume_start_state, resume_start_uncertain_state,
+    resuming_state, runtime_startup_progress_state, unavailable_state, verification_progress_state,
+};
 use crate::model::realizer::launch::{resolved_launch, selected_target, workload_launch};
 use crate::model::realizer::preparation::{PreparationEntry, PreparationLease, PreparationTicket};
 use crate::{
@@ -692,7 +691,7 @@ where
     ) -> Result<(), ModelLifecycleError> {
         for deployment in deployments {
             let entry = self.preparations.entry(&deployment.model_deployment_id);
-            match crate::model::controller::state::desired_state(deployment)? {
+            match crate::model::deployment_state::desired_state(deployment)? {
                 dotcore_proto::dotcore::model::v1::ModelDeploymentDesiredState::Present => {
                     entry.reopen();
                 }
@@ -719,7 +718,7 @@ where
         if is_absent(desired)
             || desired.lifecycle_recovery_required
             || matches!(
-                crate::model::controller::state::desired_state(desired)?,
+                crate::model::deployment_state::desired_state(desired)?,
                 dotcore_proto::dotcore::model::v1::ModelDeploymentDesiredState::Paused
             )
         {
@@ -735,7 +734,7 @@ where
             .is_some_and(|record| {
                 // Progress from another generation is rebound by the reconcile pass first, and a
                 // paused record gets its resume activation there before preparation may replace it.
-                crate::model::controller::state::record_for_declared_generation(&record, desired)
+                crate::model::deployment_state::record_for_declared_generation(&record, desired)
                     .is_some()
                     || record.state.is_some_and(|state| {
                         matches!(
@@ -778,7 +777,7 @@ where
             .find(|candidate| candidate.model_deployment_id == deployment_id);
         if current.as_ref() != Some(desired)
             || current.as_ref().is_none_or(|candidate| {
-                !crate::model::controller::state::desired_state(candidate).is_ok_and(|state| {
+                !crate::model::deployment_state::desired_state(candidate).is_ok_and(|state| {
                     state == dotcore_proto::dotcore::model::v1::ModelDeploymentDesiredState::Present
                 })
             })
@@ -926,10 +925,9 @@ where
                     &ticket,
                     Some(operation),
                     |previous| {
-                        let next =
-                            crate::model::controller::state::artifact_preparation_stage_state(
-                                previous, stage,
-                            );
+                        let next = crate::model::deployment_state::artifact_preparation_stage_state(
+                            previous, stage,
+                        );
                         changed = next.is_some();
                         next
                     },
@@ -1043,7 +1041,7 @@ where
                 let next = if quiet_revalidation {
                     None
                 } else {
-                    crate::model::controller::state::acquiring_engine_image_state(previous)
+                    crate::model::deployment_state::acquiring_engine_image_state(previous)
                 };
                 announced = next.is_some();
                 next
@@ -1067,7 +1065,7 @@ where
                         commit.deployment_id,
                         commit.ticket,
                         Some(commit.operation),
-                        crate::model::controller::state::preparation_completed_state,
+                        crate::model::deployment_state::preparation_completed_state,
                     )
                     .await?
                     && self
@@ -1126,7 +1124,7 @@ where
                     _ => None,
                 };
                 let diagnostics =
-                    crate::model::controller::state::engine_image_acquisition_diagnostics(
+                    crate::model::deployment_state::engine_image_acquisition_diagnostics(
                         output_tail,
                     );
                 self.update_preparation_state_fenced(
@@ -1134,7 +1132,7 @@ where
                     commit.ticket,
                     commit.operation,
                     |previous| {
-                        crate::model::controller::state::engine_image_acquisition_failed_state(
+                        crate::model::deployment_state::engine_image_acquisition_failed_state(
                             previous,
                             diagnostics,
                         )
@@ -1218,7 +1216,7 @@ where
             && ticket.entry.accepts(ticket)
             && current.as_ref() == Some(&ticket.declaration)
             && current.as_ref().is_some_and(|candidate| {
-                crate::model::controller::state::desired_state(candidate).is_ok_and(|state| {
+                crate::model::deployment_state::desired_state(candidate).is_ok_and(|state| {
                     state == dotcore_proto::dotcore::model::v1::ModelDeploymentDesiredState::Present
                 })
             }))
@@ -1392,7 +1390,7 @@ where
                 continue;
             }
             if matches!(
-                crate::model::controller::state::desired_state(desired)?,
+                crate::model::deployment_state::desired_state(desired)?,
                 dotcore_proto::dotcore::model::v1::ModelDeploymentDesiredState::Paused
             ) {
                 self.serving_targets_publisher
@@ -1427,7 +1425,7 @@ where
                 pending = true;
                 continue;
             };
-            if let Some(rebound) = crate::model::controller::state::record_for_declared_generation(
+            if let Some(rebound) = crate::model::deployment_state::record_for_declared_generation(
                 current_record,
                 desired,
             ) {
@@ -1455,7 +1453,7 @@ where
                 ModelDeploymentStatus::try_from(state.status) == Ok(ModelDeploymentStatus::Failed)
             });
             let resumes_failed = failed
-                && crate::model::controller::state::resumes_after_unobserved_pause(
+                && crate::model::deployment_state::resumes_after_unobserved_pause(
                     current_record,
                     desired,
                 );
@@ -1847,7 +1845,7 @@ where
             let mut retained_target = None;
             if is_absent(desired)
                 || matches!(
-                    crate::model::controller::state::desired_state(desired)?,
+                    crate::model::deployment_state::desired_state(desired)?,
                     dotcore_proto::dotcore::model::v1::ModelDeploymentDesiredState::Paused
                 )
                 || !current.contains_key(&desired.model_deployment_id)
@@ -1972,7 +1970,7 @@ where
             .find(|candidate| candidate.model_deployment_id == desired.model_deployment_id);
         let can_publish = current.as_ref() == Some(desired)
             && current.as_ref().is_some_and(|candidate| {
-                crate::model::controller::state::desired_state(candidate).is_ok_and(|state| {
+                crate::model::deployment_state::desired_state(candidate).is_ok_and(|state| {
                     state == dotcore_proto::dotcore::model::v1::ModelDeploymentDesiredState::Present
                 })
             });

@@ -61,8 +61,9 @@ use tokio::sync::Notify;
 
 use super::{
     DesiredDeploymentRepository, ModelLifecycleError, ModelRealizationInput,
-    ModelRealizationResults, state::loading_state,
+    ModelRealizationResults,
 };
+use crate::model::deployment_state::loading_state;
 use crate::model::realizer::launch::{resolved_launch, selected_target, workload_launch};
 use crate::{
     dispatch::model::{RuntimeTargetMap, RuntimeTargetMapBuilder},
@@ -1053,7 +1054,9 @@ pub(in crate::model) fn test_desired_deployment(
 }
 
 /// Returns a present deployment of the in-code ninfer fixture serving `model_id`.
-pub(super) fn test_ninfer_desired_deployment(model_id: &str) -> ModelDeploymentDeclaration {
+pub(in crate::model) fn test_ninfer_desired_deployment(
+    model_id: &str,
+) -> ModelDeploymentDeclaration {
     ModelDeploymentDeclaration {
         snapshot: Some(crate::model::engine::test_support::ninfer::local_model_snapshot(model_id)),
         ..test_desired_deployment(model_id, ModelDeploymentDesiredState::Present)
@@ -1061,7 +1064,9 @@ pub(super) fn test_ninfer_desired_deployment(model_id: &str) -> ModelDeploymentD
 }
 
 /// Returns a present deployment of the in-code Strata fixture serving `model_id`.
-pub(super) fn test_strata_desired_deployment(model_id: &str) -> ModelDeploymentDeclaration {
+pub(in crate::model) fn test_strata_desired_deployment(
+    model_id: &str,
+) -> ModelDeploymentDeclaration {
     ModelDeploymentDeclaration {
         snapshot: Some(crate::model::engine::test_support::strata::local_model_snapshot(model_id)),
         ..test_desired_deployment(model_id, ModelDeploymentDesiredState::Present)
@@ -1777,8 +1782,10 @@ impl AcquisitionControllerHarness {
             state.status_message = lifecycle.as_str_name().to_ascii_lowercase();
             state.progress = None;
             if lifecycle == ModelDeploymentStatus::Failed {
-                state =
-                    super::state::engine_image_acquisition_failed_state(Some(&state), Vec::new());
+                state = crate::model::deployment_state::engine_image_acquisition_failed_state(
+                    Some(&state),
+                    Vec::new(),
+                );
             }
             current
                 .upsert(

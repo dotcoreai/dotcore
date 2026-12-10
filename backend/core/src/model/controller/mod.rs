@@ -28,15 +28,14 @@ use dotcore_site::{
 use tokio::sync::Notify;
 
 use crate::model::{
-    ModelTeardownApplicationRouteBlocker, current_state::CurrentStateRepository,
-    domain::ModelDeploymentExposureIntent, realizer::ModelRealizerInner,
-    repository::ModelDeclarationRepositoryError, sizing_scenario::SizingScenario,
+    ModelTeardownApplicationRouteBlocker, domain::ModelDeploymentExposureIntent,
+    realizer::ModelRealizerInner, repository::ModelDeclarationRepositoryError,
+    sizing_scenario::SizingScenario,
 };
 use crate::serving_state::ServingTargetsSource;
 
 pub(in crate::model) mod construction;
 pub(crate) mod serving_targets;
-pub(in crate::model) mod state;
 
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -402,7 +401,7 @@ impl DesiredDeploymentRepository for crate::model::repository::ModelDeclarationR
                         .collect(),
                 )
             })
-            .map_err(state::desired_error)?
+            .map_err(crate::model::deployment_state::desired_error)?
     }
 
     fn load_model(

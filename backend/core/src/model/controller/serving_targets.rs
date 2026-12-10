@@ -14,10 +14,8 @@ use dotcore_runtime::ObservedWorkload;
 use prost::Message;
 use sha2::{Digest, Sha256};
 
-use super::{
-    ModelLifecycleError,
-    state::{catalog_configuration, configuration},
-};
+use super::ModelLifecycleError;
+use crate::model::deployment_state::{catalog_configuration, configuration};
 use dotcore_domain::deployment::declaration::declared_request_kinds;
 
 use crate::{

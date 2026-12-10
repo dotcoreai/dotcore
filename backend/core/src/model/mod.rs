@@ -12,6 +12,7 @@ mod advisory;
 pub(crate) mod compatibility;
 pub(crate) mod controller;
 pub(crate) mod current_state;
+pub(crate) mod deployment_state;
 pub(crate) mod domain;
 pub mod engine;
 mod memory_parameter_fit;

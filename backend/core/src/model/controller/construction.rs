@@ -29,10 +29,10 @@ use dotcore_site::{
 use tokio::sync::Mutex as AsyncMutex;
 use tracing::warn;
 
-use super::state::{current_error, desired_state, state_from_observation, unloading_state};
-use super::{
-    InferenceController, ModelLifecycleError, ModelRealizerInner,
-    state::{configuration, configuration_with_source, is_absent, observation_identity},
+use super::{InferenceController, ModelLifecycleError, ModelRealizerInner};
+use crate::model::deployment_state::{
+    configuration, configuration_with_source, current_error, desired_state, is_absent,
+    observation_identity, state_from_observation, unloading_state,
 };
 use crate::model::realizer::ownership::{validate_desired, validate_observations};
 use crate::model::realizer::reconciliation::paused_initial_state;
@@ -101,7 +101,7 @@ where
     ) -> Result<Self, ModelLifecycleError> {
         let declared_site_id = desired
             .declaration_snapshot()
-            .map_err(super::state::desired_error)?
+            .map_err(crate::model::deployment_state::desired_error)?
             .site_id;
         if state.snapshot().map_err(current_error)?.site_id != declared_site_id {
             return Err(configuration(
@@ -295,7 +295,7 @@ pub(in crate::model) fn missing_current_records(
                 Ok(ModelDeploymentLifecycleTransition::Create)
                     if !desired_deployment.lifecycle_recovery_required =>
                 {
-                    super::state::first_realization_pending_state()
+                    crate::model::deployment_state::first_realization_pending_state()
                 }
                 Ok(ModelDeploymentLifecycleTransition::Resume) => {
                     warn!(
@@ -305,9 +305,9 @@ pub(in crate::model) fn missing_current_records(
                         error_kind = "resume_recovery_required",
                         "Resume has no retained or observed operational state; the deployment requires recovery",
                     );
-                    super::state::resume_recovery_required_state()
+                    crate::model::deployment_state::resume_recovery_required_state()
                 }
-                _ => super::state::loading_state(),
+                _ => crate::model::deployment_state::loading_state(),
             }
         };
         missing.push(CurrentModelDeployment {
@@ -334,7 +334,8 @@ where
         artifact_cache_path: PathBuf,
     ) -> Result<Self, ModelLifecycleError> {
         let input = node.input;
-        let site = site_with_deployments(&input, &runtimes).map_err(super::state::desired_error)?;
+        let site = site_with_deployments(&input, &runtimes)
+            .map_err(crate::model::deployment_state::desired_error)?;
         let results = super::DurableModelRealizationResults::new(
             state.clone(),
             node.preparation_logs.clone(),
@@ -409,7 +410,8 @@ where
         artifact_cache_path: PathBuf,
         composition: ModelControllerDependencies,
     ) -> Result<Self, ModelLifecycleError> {
-        let site = site_with_deployments(&input, &runtimes).map_err(super::state::desired_error)?;
+        let site = site_with_deployments(&input, &runtimes)
+            .map_err(crate::model::deployment_state::desired_error)?;
         let results = input.clone();
         // Test realizers keep their preparation logs beside their artifact cache.
         let preparation_logs =
@@ -949,7 +951,7 @@ mod tests {
                     reconciled_lifecycle_generation: Some(1),
                     record_revision: 0,
                     recovery_barrier: None,
-                    state: Some(super::super::state::unloading_state(None)),
+                    state: Some(crate::model::deployment_state::unloading_state(None)),
                 },
                 None,
             )

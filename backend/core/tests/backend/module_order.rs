@@ -62,6 +62,7 @@ const MODEL_ROWS: &[&[&str]] = &[
     &["compatibility"],
     &["recommendation"],
     &["repository"],
+    &["deployment_state"],
     &["realizer"],
     &["owner"],
     &["controller"],
@@ -81,6 +82,8 @@ const MODEL_ALLOWED: &[(&str, &str)] = &[
     ("model/engine/strata/declaration.rs", "resolution"),
     // kept while engines stay in this crate
     ("model/engine/vllm/declaration.rs", "resolution"),
+    // kept until the shared traits and errors leave `model/controller/`
+    ("model/deployment_state.rs", "controller"),
     // kept until the owner's collaborators move out of `model/controller/`
     ("model/owner/logs.rs", "controller"),
     // kept until the owner's collaborators move out of `model/controller/`

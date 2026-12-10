@@ -27,11 +27,9 @@ use dotcore_site::{
 use crate::hardware::attribution::{node_status_unavailable, not_applicable};
 use crate::inference::memory_mode::MemoryMode;
 use crate::inference::unsigned_parameter_value;
-use crate::model::controller::{
-    ModelLifecycleError,
-    state::{configuration, current_error, desired_error, desired_state},
-};
+use crate::model::controller::ModelLifecycleError;
 use crate::model::current_state::CurrentStateRepository;
+use crate::model::deployment_state::{configuration, current_error, desired_error, desired_state};
 use crate::model::realizer::accelerator_memory::deployment_scope;
 use crate::model::{
     current_state::retain_start_steps,
@@ -211,7 +209,7 @@ fn project_snapshot(
                     match recorded {
                         Some(state) if trusted => state,
                         recorded => {
-                            let mut state = crate::model::controller::state::unavailable_state(
+                            let mut state = crate::model::deployment_state::unavailable_state(
                                 recorded.as_ref(),
                             );
                             if let DeploymentStatusEvidence::ViewRejected(code) = node.evidence {
@@ -417,7 +415,7 @@ fn sanitize_state(
                     | ModelDeploymentStatus::Unavailable)
             ) =>
         {
-            crate::model::controller::state::pausing_state(Some(&state))
+            crate::model::deployment_state::pausing_state(Some(&state))
         }
         dotcore_proto::dotcore::model::v1::ModelDeploymentDesiredState::Teardown
             if !matches!(
@@ -425,7 +423,7 @@ fn sanitize_state(
                 Ok(ModelDeploymentStatus::Unloading | ModelDeploymentStatus::Failed)
             ) =>
         {
-            crate::model::controller::state::unloading_state(Some(&state))
+            crate::model::deployment_state::unloading_state(Some(&state))
         }
         _ => state,
     };
@@ -580,7 +578,7 @@ mod tests {
         ]);
         // The node last reported before the pause and the resume were accepted.
         let coordinator = node_coordinator(Some(&[("steady", 1), ("pausing", 1), ("resuming", 2)]));
-        let resuming = crate::model::controller::state::resuming_state(3);
+        let resuming = crate::model::deployment_state::resuming_state(3);
         let records = vec![
             node_record("steady", ModelDeploymentStatus::Ready, Some(1)),
             node_record("pausing", ModelDeploymentStatus::Pausing, None),
@@ -962,7 +960,7 @@ mod tests {
         record.reconciled_lifecycle_generation = reconciled_lifecycle_generation;
         let state = record.state.as_mut().expect("state");
         state.status = status as i32;
-        state.status_message = crate::model::controller::state::status_message(status).to_owned();
+        state.status_message = crate::model::deployment_state::status_message(status).to_owned();
         record
     }
 

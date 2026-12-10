@@ -21,10 +21,8 @@ use dotcore_site::view::fencing::{LifecycleOperationAttempt, LifecycleOperationT
 use tracing::{Instrument, Span, error, field, info_span};
 
 use super::{ModelRealizerInner, ownership::validate_teardown_observation};
-use crate::model::controller::{
-    ModelLifecycleError,
-    state::{current_error, observation_identity, unloading_state},
-};
+use crate::model::controller::ModelLifecycleError;
+use crate::model::deployment_state::{current_error, observation_identity, unloading_state};
 use crate::{
     dispatch::model::{RuntimeTargetMap, TargetObservation},
     model::current_state::{CurrentStateError, CurrentStateRepository},
@@ -443,7 +441,7 @@ fn ensure_unloading_state<S: CurrentStateRepository>(
         .model_deployments
         .into_iter()
         .find(|record| record.model_deployment_id == desired.model_deployment_id);
-    if crate::model::controller::state::reconciled_generation(existing.as_ref(), desired)
+    if crate::model::deployment_state::reconciled_generation(existing.as_ref(), desired)
         && existing
             .as_ref()
             .and_then(|record| record.state.as_ref())

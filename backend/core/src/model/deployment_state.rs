@@ -12,7 +12,7 @@ use dotcore_proto::google::protobuf::Timestamp;
 use dotcore_runtime::{ObservedWorkload, WorkloadObservation};
 use dotcore_site::repository::SiteRepositoryError;
 
-use super::ModelLifecycleError;
+use crate::model::controller::ModelLifecycleError;
 use crate::{
     inference::{EngineBinding, EngineReadiness},
     model::{
@@ -108,7 +108,9 @@ pub(super) async fn status_from_observation(
 /// Records the failed state `failed` builds from a deployment's retained state after its engine
 /// crashed. Returns whether it recorded it, which it does not when no state is retained or the
 /// deployment already failed.
-pub(in crate::model) fn apply_crash_failure<S: super::CurrentStateRepository>(
+pub(in crate::model) fn apply_crash_failure<
+    S: crate::model::current_state::CurrentStateRepository,
+>(
     state: &S,
     desired: &ModelDeploymentDeclaration,
     failed: impl FnOnce(&ModelDeploymentState) -> ModelDeploymentState,
@@ -139,7 +141,9 @@ pub(in crate::model) fn apply_crash_failure<S: super::CurrentStateRepository>(
     Ok(true)
 }
 
-pub(in crate::model) fn apply_observation<S: super::CurrentStateRepository>(
+pub(in crate::model) fn apply_observation<
+    S: crate::model::current_state::CurrentStateRepository,
+>(
     state: &S,
     desired: &ModelDeploymentDeclaration,
     observation: &WorkloadObservation,
@@ -1010,7 +1014,6 @@ mod tests {
     use dotcore_runtime::{ExecutionTarget, LoopbackEndpoint, WorkloadObservation};
     use dotcore_site::{persistence::SiteStorageError, repository::SiteRepositoryError};
 
-    use super::super::ModelLifecycleError;
     use super::{
         StartupRefusal, acquiring_engine_image_state, apply_observation,
         artifact_preparation_stage_state, checking_model_artifacts_state,
@@ -1024,16 +1027,14 @@ mod tests {
         start_requested_state, state_from_observation, status_from_observation, unavailable_state,
         unloading_state, verification_progress_state,
     };
+    use crate::model::controller::ModelLifecycleError;
     use crate::model::{
-        controller::{
-            CurrentStateRepository as _,
-            test_support::{
-                TestCurrent, current_deployment, expected_identity, expected_start_steps,
-                test_desired_deployment, test_engine_integrations, test_ninfer_desired_deployment,
-                test_site, test_strata_desired_deployment,
-            },
+        controller::test_support::{
+            TestCurrent, current_deployment, expected_identity, expected_start_steps,
+            test_desired_deployment, test_engine_integrations, test_ninfer_desired_deployment,
+            test_site, test_strata_desired_deployment,
         },
-        current_state::CurrentStateError,
+        current_state::{CurrentStateError, CurrentStateRepository as _},
         repository::ModelDeclarationRepositoryError,
     };
 

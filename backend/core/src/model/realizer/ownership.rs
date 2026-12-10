@@ -15,10 +15,8 @@ use dotcore_proto::dotcore::{model::v1::ModelDeploymentDeclaration, site::v1::Si
 use dotcore_runtime::{MAX_WORKLOAD_ID_BYTES, ObservedWorkload, WorkloadId, WorkloadObservation};
 
 use crate::dispatch::model::{RuntimeTargetMap, TargetObservation};
-use crate::model::controller::{
-    ModelLifecycleError,
-    state::{configuration, desired_state, observation_identity},
-};
+use crate::model::controller::ModelLifecycleError;
+use crate::model::deployment_state::{configuration, desired_state, observation_identity};
 use crate::model::realizer::launch::{
     execution_target, resolved_launch, selected_target, workload_launch,
 };

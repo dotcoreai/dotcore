@@ -44,8 +44,9 @@ use dotcore_site::{
 };
 use tracing::{debug, info, warn};
 
+use crate::model::deployment_state::status_message;
 use crate::model::{
-    controller::{ModelLifecycleError, state::status_message},
+    controller::ModelLifecycleError,
     current_state::CurrentStateRepository,
     current_state::{CurrentStateError, retain_start_steps},
     engine::engine_pin::{validate_local_declaration, with_node_pins},
@@ -976,7 +977,7 @@ mod tests {
 
     #[test]
     fn node_hosted_failure_projects_the_manager_local_code_message_and_diagnostics() {
-        use crate::model::controller::state::{
+        use crate::model::deployment_state::{
             engine_image_acquisition_failed_state, engine_startup_failed_state, failed_state,
             loading_state, resume_recovery_required_state,
         };
@@ -1024,7 +1025,7 @@ mod tests {
 
     #[test]
     fn node_hosted_progress_steps_project_like_manager_local_records() {
-        use crate::model::controller::state::{
+        use crate::model::deployment_state::{
             acquiring_engine_image_state, artifact_preparation_stage_state,
             checking_model_artifacts_state, deployment_status_state, downloading_state,
             paused_state, pausing_state, realization_prepared_state, resuming_state,

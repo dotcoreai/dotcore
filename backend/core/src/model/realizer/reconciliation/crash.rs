@@ -28,17 +28,14 @@ use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
 use super::{super::ModelRealizerInner, protected_startup_values};
+use crate::model::deployment_state::{
+    apply_crash_failure, engine_startup_failed_state, failed_state,
+};
 use crate::{
     management_logs::{
         ProtectedLogValues, failure_output_lines, newest_failure_output, redact_filesystem_paths,
     },
-    model::{
-        controller::{
-            ModelLifecycleError,
-            state::{apply_crash_failure, engine_startup_failed_state, failed_state},
-        },
-        engine::startup_refusal::StartupRefusal,
-    },
+    model::{controller::ModelLifecycleError, engine::startup_refusal::StartupRefusal},
 };
 
 /// Failure code of a deployment whose engine stopped too often after it was ready.
@@ -406,7 +403,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::model::controller::state::loading_state;
+    use crate::model::deployment_state::loading_state;
 
     const WINDOW: Duration = Duration::from_secs(600);
 

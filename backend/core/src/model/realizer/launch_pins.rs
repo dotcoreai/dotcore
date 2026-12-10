@@ -49,10 +49,8 @@ use tokio_util::sync::CancellationToken;
 use tracing::{Instrument as _, info, info_span, warn};
 
 use super::ModelRealizerInner;
-use crate::model::controller::{
-    ModelLifecycleError, ModelRealizationInput,
-    state::{current_error, desired_error, failed_state},
-};
+use crate::model::controller::{ModelLifecycleError, ModelRealizationInput};
+use crate::model::deployment_state::{current_error, desired_error, failed_state};
 use crate::model::realizer::reconciliation::PassWakeup;
 use crate::model::{
     current_state::{CurrentStateError, CurrentStateRepository},

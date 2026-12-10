@@ -2421,7 +2421,7 @@ async fn paused_binding_is_retired_only_after_exact_stopped_observation() {
 #[tokio::test]
 async fn old_format_paused_record_is_stamped_with_the_reconciled_generation() {
     let mut retained = current_deployment("deployment");
-    retained.state = Some(crate::model::controller::state::paused_state(None));
+    retained.state = Some(crate::model::deployment_state::paused_state(None));
 
     let (reconciled, record, calls) = paused_reconciliation_from(
         vec![vec![WorkloadObservation::stopped(paused_identity())]],
@@ -2454,8 +2454,8 @@ async fn start_in_flight_from_a_newer_generation_fails_without_retry_when_older_
     ] {
         let mut retained = current_deployment("deployment");
         retained.reconciled_lifecycle_generation = Some(5);
-        retained.state = Some(crate::model::controller::state::resume_start_state(
-            &crate::model::controller::state::resuming_state(5),
+        retained.state = Some(crate::model::deployment_state::resume_start_state(
+            &crate::model::deployment_state::resuming_state(5),
             dotcore_proto::dotcore::model::v1::ModelDeploymentActivationPhase::StartInFlight,
             5,
         ));
@@ -2497,8 +2497,8 @@ async fn start_in_flight_from_an_older_generation_resumes_under_a_newer_resume()
     ] {
         let mut retained = current_deployment("deployment");
         retained.reconciled_lifecycle_generation = Some(3);
-        retained.state = Some(crate::model::controller::state::resume_start_state(
-            &crate::model::controller::state::resuming_state(3),
+        retained.state = Some(crate::model::deployment_state::resume_start_state(
+            &crate::model::deployment_state::resuming_state(3),
             dotcore_proto::dotcore::model::v1::ModelDeploymentActivationPhase::StartInFlight,
             identity.correlation.reconcile_generation,
         ));
@@ -2611,7 +2611,7 @@ fn present_declaration(
 }
 
 fn failed_state(code: &str) -> dotcore_proto::dotcore::model::v1::ModelDeploymentState {
-    let mut state = crate::model::controller::state::loading_state();
+    let mut state = crate::model::deployment_state::loading_state();
     state.status = ModelDeploymentStatus::Failed as i32;
     state.status_message = "failed".to_owned();
     state.failure = Some(dotcore_proto::dotcore::model::v1::ModelDeploymentFailure {
@@ -2796,7 +2796,7 @@ async fn loading_stopped_workload_records_startup_failure_without_restart() {
         .push(deployment);
     let current = TestCurrent::new(calls.clone());
     let mut starting = current_deployment("deployment");
-    starting.state = Some(crate::model::controller::state::realization_prepared_state(
+    starting.state = Some(crate::model::deployment_state::realization_prepared_state(
         None,
     ));
     current.upsert(starting, None).expect("current state");
@@ -3320,7 +3320,7 @@ async fn a_secret_engine_value_reaches_no_log_failure_text_telemetry_or_command(
         .push(deployment.clone());
     let current = TestCurrent::new(calls.clone());
     let mut starting = current_deployment("deployment");
-    starting.state = Some(crate::model::controller::state::realization_prepared_state(
+    starting.state = Some(crate::model::deployment_state::realization_prepared_state(
         None,
     ));
     current.upsert(starting, None).expect("current state");
@@ -3434,7 +3434,7 @@ async fn a_secret_engine_value_reaches_no_log_failure_text_telemetry_or_command(
     ]));
     let current = TestCurrent::new(calls.clone());
     let mut prepared = current_deployment("deployment");
-    prepared.state = Some(crate::model::controller::state::realization_prepared_state(
+    prepared.state = Some(crate::model::deployment_state::realization_prepared_state(
         None,
     ));
     current.upsert(prepared, None).expect("current state");
@@ -3616,7 +3616,7 @@ async fn simulated_download_precedes_runtime_creation_clears_progress_and_skips_
     let _site = test_site();
     let current = TestCurrent::new(calls);
     let mut pending = current_deployment("deployment");
-    pending.state = Some(crate::model::controller::state::first_realization_pending_state());
+    pending.state = Some(crate::model::deployment_state::first_realization_pending_state());
     current
         .upsert(pending, None)
         .expect("durable first-realization intent");
@@ -3722,7 +3722,7 @@ async fn simulated_start_without_a_download_passes_the_download_and_engine_steps
     desired.persist_present("fixture-model");
     let current = TestCurrent::new(calls);
     let mut pending = current_deployment("deployment");
-    pending.state = Some(crate::model::controller::state::first_realization_pending_state());
+    pending.state = Some(crate::model::deployment_state::first_realization_pending_state());
     current
         .upsert(pending, None)
         .expect("durable first-realization intent");
@@ -3805,7 +3805,7 @@ async fn teardown_deletes_the_deployment_storage_that_pause_keeps_and_leaves_sha
     desired.persist(deployment);
     let current = TestCurrent::new(calls);
     let mut pending = current_deployment("deployment");
-    pending.state = Some(crate::model::controller::state::first_realization_pending_state());
+    pending.state = Some(crate::model::deployment_state::first_realization_pending_state());
     current
         .upsert(pending, None)
         .expect("durable first-realization intent");
@@ -3919,7 +3919,7 @@ async fn teardown_after_a_relaunch_that_failed_before_its_workload_deletes_only_
     // A relaunch removed the earlier workload and failed before creating the next one, so the
     // deployment's storage remains with no workload holding it.
     let mut failed = current_deployment("deployment");
-    failed.state = Some(crate::model::controller::state::first_realization_pending_state());
+    failed.state = Some(crate::model::deployment_state::first_realization_pending_state());
     let current = TestCurrent::new(calls);
     current
         .upsert(failed, None)
@@ -4069,7 +4069,7 @@ async fn pausing_simulated_download_cancels_late_progress_and_resume_does_not_re
     let current = TestCurrent::new(calls);
     let runtime_support = SimulatedRuntimeTestSupport::with_stop_failures(0);
     let mut pending = current_deployment("deployment");
-    pending.state = Some(crate::model::controller::state::first_realization_pending_state());
+    pending.state = Some(crate::model::deployment_state::first_realization_pending_state());
     current
         .upsert(pending, None)
         .expect("durable first-realization intent");
@@ -4405,8 +4405,8 @@ async fn download_progress_clears_restart_state_and_finishes_before_engine_acqui
                 reconciled_lifecycle_generation: None,
                 record_revision: 0,
                 recovery_barrier: None,
-                state: Some(crate::model::controller::state::downloading_state(
-                    Some(&crate::model::controller::state::loading_state()),
+                state: Some(crate::model::deployment_state::downloading_state(
+                    Some(&crate::model::deployment_state::loading_state()),
                     ModelArtifactProgress {
                         completed: 3,
                         total: Some(body.len() as u64),
@@ -4523,7 +4523,7 @@ async fn retained_docker_workload_restarts_after_pause_and_resume() {
         .upsert(
             dotcore_proto::dotcore::model::v1::CurrentModelDeployment {
                 reconciled_lifecycle_generation: Some(resumed.lifecycle_generation),
-                state: Some(crate::model::controller::state::resuming_state(
+                state: Some(crate::model::deployment_state::resuming_state(
                     resumed.lifecycle_generation,
                 )),
                 ..paused_record.clone()
@@ -4536,7 +4536,7 @@ async fn retained_docker_workload_restarts_after_pause_and_resume() {
         .expect("resume snapshot")
         .model_deployments[0]
         .clone();
-    let stage = crate::model::controller::state::artifact_preparation_stage_state(
+    let stage = crate::model::deployment_state::artifact_preparation_stage_state(
         record.state.as_ref(),
         dotcore_artifact::ModelArtifactStage::Verify,
     )
@@ -5155,7 +5155,7 @@ async fn retained_docker_workload_resume_recovers_from_unconfirmed_start() {
         .upsert(
             dotcore_proto::dotcore::model::v1::CurrentModelDeployment {
                 reconciled_lifecycle_generation: Some(resumed.lifecycle_generation),
-                state: Some(crate::model::controller::state::resuming_state(
+                state: Some(crate::model::deployment_state::resuming_state(
                     resumed.lifecycle_generation,
                 )),
                 ..paused_record.clone()
@@ -5168,7 +5168,7 @@ async fn retained_docker_workload_resume_recovers_from_unconfirmed_start() {
         .expect("resume snapshot")
         .model_deployments[0]
         .clone();
-    let stage = crate::model::controller::state::artifact_preparation_stage_state(
+    let stage = crate::model::deployment_state::artifact_preparation_stage_state(
         record.state.as_ref(),
         dotcore_artifact::ModelArtifactStage::Verify,
     )
@@ -5277,8 +5277,8 @@ async fn retained_docker_workload_resume_recovers_from_unconfirmed_start() {
     current
             .upsert(
                 dotcore_proto::dotcore::model::v1::CurrentModelDeployment {
-                    state: Some(crate::model::controller::state::resume_start_state(
-                        &crate::model::controller::state::resuming_state(
+                    state: Some(crate::model::deployment_state::resume_start_state(
+                        &crate::model::deployment_state::resuming_state(
                             resumed.lifecycle_generation,
                         ),
                         dotcore_proto::dotcore::model::v1::ModelDeploymentActivationPhase::StartInFlight,
@@ -5323,8 +5323,8 @@ async fn retained_docker_workload_resume_recovers_from_unconfirmed_start() {
     current
             .upsert(
                 dotcore_proto::dotcore::model::v1::CurrentModelDeployment {
-                    state: Some(crate::model::controller::state::resume_start_state(
-                        &crate::model::controller::state::resuming_state(
+                    state: Some(crate::model::deployment_state::resume_start_state(
+                        &crate::model::deployment_state::resuming_state(
                             resumed.lifecycle_generation,
                         ),
                         dotcore_proto::dotcore::model::v1::ModelDeploymentActivationPhase::StartInFlight,
@@ -5364,7 +5364,7 @@ async fn retained_docker_workload_resume_recovers_from_unconfirmed_start() {
     current
         .upsert(
             dotcore_proto::dotcore::model::v1::CurrentModelDeployment {
-                state: Some(crate::model::controller::state::paused_state(
+                state: Some(crate::model::deployment_state::paused_state(
                     record.state.as_ref(),
                 )),
                 ..record.clone()

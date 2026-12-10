@@ -19,16 +19,14 @@ use dotcore_site::{
 };
 use tracing::{Instrument, Span, debug_span, error, field, info, info_span, warn};
 
-use crate::model::controller::state::{
+use crate::model::controller::ModelLifecycleController;
+use crate::model::controller::{DesiredDeploymentRepository, ModelLifecycleError};
+use crate::model::current_state::CurrentStateRepository;
+use crate::model::deployment_state::{
     current_error, desired_error, loading_state, partial_current_error, pausing_state,
     resuming_state, start_requested_state, unloading_state, validate_id,
 };
-use crate::model::controller::{DesiredDeploymentRepository, ModelLifecycleError};
-use crate::model::controller::{
-    ModelLifecycleController,
-    state::{desired_state, is_absent},
-};
-use crate::model::current_state::CurrentStateRepository;
+use crate::model::deployment_state::{desired_state, is_absent};
 use crate::model::owner::ModelOwner;
 use dotcore_domain::deployment::ModelDeploymentId;
 
@@ -1496,10 +1494,10 @@ mod tests {
 
     use dotcore_domain::deployment::ModelDeploymentId;
 
-    use crate::model::controller::state::pausing_state;
     use crate::model::controller::{
         InferenceController, ModelLifecycleController, ModelLifecycleError, ModelRealizationInput,
     };
+    use crate::model::deployment_state::pausing_state;
     use crate::model::{
         controller::test_support::{
             TestCurrent, TestDesired, TestFailure, assert_result, current_deployment,
