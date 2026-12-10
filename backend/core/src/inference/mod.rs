@@ -28,10 +28,11 @@ pub(crate) use binding::{
 };
 pub use cancellation::InferenceCancellationReason;
 pub(crate) use cancellation::{InferenceCancellation, inference_cancellation};
+#[cfg(test)]
+pub(crate) use invocation::InferenceAttemptDisposition;
 pub(crate) use invocation::{
     ChatResponse, DecisionResponse, EngineInvoker, EngineTransportFactory, InferenceAttempt,
-    InferenceAttemptDisposition, InferenceError, InferenceFuture, InferencePassthroughResponse,
-    InferenceResponse,
+    InferenceError, InferenceFuture, InferencePassthroughResponse, InferenceResponse,
 };
 pub(crate) use readiness::{
     EngineProbeError, EngineReadiness, EngineReadinessProbe, ReportedContext,

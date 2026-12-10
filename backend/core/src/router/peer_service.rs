@@ -11,10 +11,10 @@
 use std::pin::Pin;
 
 use dotcore_proto::dotcore::inference::private::v1::{
-    ExactServingTarget, ExactTargetAdmitted, ExactTargetFailure, ExactTargetFailureDisposition,
-    ExactTargetFailureKind, ExactTargetRejected, ExactTargetRejectionReason,
-    InvokeExactTargetRequest, InvokeExactTargetResponse, PassthroughHeader, PassthroughResponse,
-    RequestErrorCategory, invoke_exact_target_request,
+    ExactServingTarget, ExactTargetAdmitted, ExactTargetFailure, ExactTargetFailureKind,
+    ExactTargetRejected, ExactTargetRejectionReason, InvokeExactTargetRequest,
+    InvokeExactTargetResponse, PassthroughHeader, PassthroughResponse, RequestErrorCategory,
+    invoke_exact_target_request,
     invoke_exact_target_response::Frame,
     peer_inference_service_server::{
         PeerInferenceService as PeerInferenceServiceContract, PeerInferenceServiceServer,
@@ -31,9 +31,9 @@ use tracing::{debug, warn};
 use super::cancellation::{RequestCancellation, RequestCancellationReason};
 use crate::{
     inference::{
-        ChatResponse, DecisionResponse, InferenceAttemptDisposition, InferenceError,
-        InferenceRequest, InferenceResponse, InvalidRequest, InvalidRequestCategory,
-        PEER_INFERENCE_MESSAGE_LIMIT_BYTES, request_controls,
+        ChatResponse, DecisionResponse, InferenceError, InferenceRequest, InferenceResponse,
+        InvalidRequest, InvalidRequestCategory, PEER_INFERENCE_MESSAGE_LIMIT_BYTES,
+        request_controls,
     },
     serving_state::{LocalServingTarget, LocalServingTargetsSource, ServingTargetsLease},
 };
@@ -318,14 +318,7 @@ impl AdmittedAttempt {
                             break "manager_disconnected";
                         }
                     }
-                    Some(Err(error)) => {
-                        break failed(
-                            &frames,
-                            InferenceAttemptDisposition::StartedOrAmbiguous,
-                            &error,
-                        )
-                        .await;
-                    }
+                    Some(Err(error)) => break failed(&frames, &error).await,
                     None => break "stream_completed",
                 }
             },
@@ -336,7 +329,7 @@ impl AdmittedAttempt {
                     "completed"
                 }
             },
-            Err(error) => failed(&frames, error.disposition(), &error).await,
+            Err(error) => failed(&frames, &error).await,
         };
         debug!(
             event_kind = "peer_inference_attempt",
@@ -380,17 +373,11 @@ async fn cancelled(
     frames: &mpsc::Sender<Result<InvokeExactTargetResponse, Status>>,
     reason: RequestCancellationReason,
 ) -> &'static str {
-    failed(
-        frames,
-        InferenceAttemptDisposition::StartedOrAmbiguous,
-        &InferenceError::Cancelled(reason),
-    )
-    .await
+    failed(frames, &InferenceError::Cancelled(reason)).await
 }
 
 async fn failed(
     frames: &mpsc::Sender<Result<InvokeExactTargetResponse, Status>>,
-    disposition: InferenceAttemptDisposition,
     error: &InferenceError,
 ) -> &'static str {
     let kind = match error {
@@ -404,9 +391,8 @@ async fn failed(
             ExactTargetFailureKind::RouteRevoked
         }
         InferenceError::UnsupportedRequestKind => ExactTargetFailureKind::UnsupportedRequestKind,
-        InferenceError::Provider(_) | InferenceError::Unavailable(_) => {
-            ExactTargetFailureKind::Provider
-        }
+        InferenceError::Unavailable(_) => ExactTargetFailureKind::Unavailable,
+        InferenceError::Provider(_) => ExactTargetFailureKind::Provider,
         InferenceError::UnsupportedCapability => ExactTargetFailureKind::UnsupportedCapability,
         InferenceError::InvalidRequest(_) => ExactTargetFailureKind::InvalidRequest,
     };
@@ -414,21 +400,11 @@ async fn failed(
         InferenceError::InvalidRequest(invalid) => Some(*invalid),
         _ => None,
     };
-    let disposition = match disposition {
-        _ if invalid.is_some() => ExactTargetFailureDisposition::NonRetryable,
-        InferenceAttemptDisposition::SafeToFallback => {
-            ExactTargetFailureDisposition::SafeToFallback
-        }
-        InferenceAttemptDisposition::StartedOrAmbiguous => {
-            ExactTargetFailureDisposition::StartedOrAmbiguous
-        }
-        InferenceAttemptDisposition::NonRetryable => ExactTargetFailureDisposition::NonRetryable,
-    };
     if !matches!(error, InferenceError::Cancelled(_)) {
         warn!(
             event_kind = "peer_inference_attempt",
             outcome = "failed",
-            disposition = disposition.as_str_name(),
+            disposition = ?error.disposition(),
             kind = kind.as_str_name(),
             failure_stage = error.stage(),
             "Exact-target inference attempt failed"
@@ -437,7 +413,6 @@ async fn failed(
     let _ = send(
         frames,
         Frame::Failure(ExactTargetFailure {
-            disposition: disposition as i32,
             kind: kind as i32,
             safe_param: invalid.and_then(|invalid| invalid.param).map(str::to_owned),
             request_error_category: invalid
@@ -654,17 +629,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn engine_failure_before_output_keeps_its_safe_to_fallback_disposition() {
+    async fn engine_failure_before_output_is_reported_as_unavailable() {
         let fixture = Fixture::serving(Script::RefuseConnection);
 
         assert_eq!(
             fixture.frames(fixture.request()).await,
             [
                 Frame::Admitted(ExactTargetAdmitted {}),
-                failure(
-                    ExactTargetFailureDisposition::SafeToFallback,
-                    ExactTargetFailureKind::Provider
-                ),
+                failure(ExactTargetFailureKind::Unavailable),
             ]
         );
         assert_eq!(fixture.invoker.invoked_models().len(), 1);
@@ -696,10 +668,7 @@ mod tests {
                 .into_iter()
                 .map(|event| Frame::StreamEvent(ChatStreamEvent { event: Some(event) })),
         );
-        expected.push(failure(
-            ExactTargetFailureDisposition::StartedOrAmbiguous,
-            ExactTargetFailureKind::Provider,
-        ));
+        expected.push(failure(ExactTargetFailureKind::Provider));
         assert_eq!(fixture.frames(fixture.request()).await, expected);
     }
 
@@ -763,10 +732,7 @@ mod tests {
 
         assert_eq!(
             next_frame(&mut stream).await,
-            Some(failure(
-                ExactTargetFailureDisposition::StartedOrAmbiguous,
-                ExactTargetFailureKind::RouteRevoked
-            ))
+            Some(failure(ExactTargetFailureKind::RouteRevoked))
         );
         assert_eq!(next_frame(&mut stream).await, None);
         assert_eq!(
@@ -835,7 +801,6 @@ mod tests {
             [
                 Frame::Admitted(ExactTargetAdmitted {}),
                 Frame::Failure(ExactTargetFailure {
-                    disposition: ExactTargetFailureDisposition::NonRetryable as i32,
                     kind: ExactTargetFailureKind::InvalidRequest as i32,
                     safe_param: Some("top_k".to_owned()),
                     request_error_category: Some(RequestErrorCategory::InvalidField as i32),
@@ -883,9 +848,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn decision_failures_before_engine_work_keep_their_safe_to_fallback_disposition() {
+    async fn decision_failures_before_engine_work_keep_their_fallback_kinds() {
         for (script, kind) in [
-            (Script::RefuseConnection, ExactTargetFailureKind::Provider),
+            (
+                Script::RefuseConnection,
+                ExactTargetFailureKind::Unavailable,
+            ),
             (
                 Script::UnsupportedRequestKind,
                 ExactTargetFailureKind::UnsupportedRequestKind,
@@ -895,10 +863,7 @@ mod tests {
 
             assert_eq!(
                 fixture.frames(fixture.decision()).await,
-                [
-                    Frame::Admitted(ExactTargetAdmitted {}),
-                    failure(ExactTargetFailureDisposition::SafeToFallback, kind),
-                ]
+                [Frame::Admitted(ExactTargetAdmitted {}), failure(kind),]
             );
         }
     }
@@ -932,9 +897,8 @@ mod tests {
         })
     }
 
-    fn failure(disposition: ExactTargetFailureDisposition, kind: ExactTargetFailureKind) -> Frame {
+    fn failure(kind: ExactTargetFailureKind) -> Frame {
         Frame::Failure(ExactTargetFailure {
-            disposition: disposition as i32,
             kind: kind as i32,
             ..Default::default()
         })

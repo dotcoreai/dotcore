@@ -10,8 +10,8 @@ use dotcore_proto::{
     FILE_DESCRIPTOR_SET,
     dotcore::inference::{
         private::v1::{
-            ExactTargetFailure, ExactTargetFailureDisposition, ExactTargetFailureKind,
-            ExactTargetRejected, ExactTargetRejectionReason, RequestErrorCategory,
+            ExactTargetFailure, ExactTargetFailureKind, ExactTargetRejected,
+            ExactTargetRejectionReason, RequestErrorCategory,
         },
         v1::{
             ChatCompletionChoice, ChatCompletionResult, ChatFinishReason, ChatGenerationControls,
@@ -337,21 +337,9 @@ fn peer_contract_keeps_request_error_numbers_and_presence() {
     assert_eq!(
         fields(&message("dotcore.inference.private.v1.ExactTargetFailure")),
         [
-            ("disposition", 1, Type::Enum, false),
             ("kind", 2, Type::Enum, false),
             ("safe_param", 3, Type::String, true),
             ("request_error_category", 4, Type::Enum, true),
-        ]
-    );
-    assert_eq!(
-        values(&enumeration(
-            "dotcore.inference.private.v1.ExactTargetFailureDisposition"
-        )),
-        [
-            ("EXACT_TARGET_FAILURE_DISPOSITION_UNSPECIFIED", 0),
-            ("EXACT_TARGET_FAILURE_DISPOSITION_SAFE_TO_FALLBACK", 1),
-            ("EXACT_TARGET_FAILURE_DISPOSITION_STARTED_OR_AMBIGUOUS", 2),
-            ("EXACT_TARGET_FAILURE_DISPOSITION_NON_RETRYABLE", 3),
         ]
     );
     assert_eq!(
@@ -360,7 +348,7 @@ fn peer_contract_keeps_request_error_numbers_and_presence() {
         ))
         .last()
         .copied(),
-        Some(("EXACT_TARGET_FAILURE_KIND_UNSUPPORTED_REQUEST_KIND", 7))
+        Some(("EXACT_TARGET_FAILURE_KIND_UNAVAILABLE", 8))
     );
     assert_eq!(
         values(&enumeration(
@@ -421,7 +409,6 @@ fn generated_bindings_preserve_peer_request_error_details() {
         request_error_category: Some(RequestErrorCategory::InvalidField as i32),
     };
     let failure = ExactTargetFailure {
-        disposition: ExactTargetFailureDisposition::NonRetryable as i32,
         kind: ExactTargetFailureKind::InvalidRequest as i32,
         safe_param: None,
         request_error_category: Some(RequestErrorCategory::RequestLimit as i32),

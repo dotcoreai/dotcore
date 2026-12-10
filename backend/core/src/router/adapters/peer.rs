@@ -15,10 +15,9 @@ use std::{error::Error as _, sync::Arc};
 use dotcore_proto::dotcore::catalog::v1::InferenceRequestKind;
 use dotcore_proto::dotcore::inference::{
     private::v1::{
-        ExactServingTarget, ExactTargetFailure, ExactTargetFailureDisposition,
-        ExactTargetFailureKind, ExactTargetRejected, ExactTargetRejectionReason,
-        InvokeExactTargetRequest, InvokeExactTargetResponse, PassthroughResponse,
-        invoke_exact_target_request, invoke_exact_target_response::Frame,
+        ExactServingTarget, ExactTargetFailure, ExactTargetFailureKind, ExactTargetRejected,
+        ExactTargetRejectionReason, InvokeExactTargetRequest, InvokeExactTargetResponse,
+        PassthroughResponse, invoke_exact_target_request, invoke_exact_target_response::Frame,
         peer_inference_service_client::PeerInferenceServiceClient,
     },
     v1::ChatStreamEvent,
@@ -30,8 +29,8 @@ use tracing::warn;
 
 use crate::{
     inference::{
-        ChatResponse, DecisionResponse, InferenceAttempt, InferenceAttemptDisposition,
-        InferenceError, InferencePassthroughResponse, InferenceRequest, InferenceResponse,
+        ChatResponse, DecisionResponse, InferenceAttempt, InferenceError,
+        InferencePassthroughResponse, InferenceRequest, InferenceResponse,
         PEER_INFERENCE_MESSAGE_LIMIT_BYTES,
     },
     router::{
@@ -198,8 +197,8 @@ async fn invoke_remote(
             Err(error) => Err(error),
         },
         Ok(Some(Frame::Failure(failure))) => {
-            // No output was forwarded yet, so the worker's own disposition is honored.
-            Err(attempt_failure_error(&failure))
+            // No output was forwarded yet, so the failure's kind decides whether to fall back.
+            Err(failure_error(&failure))
         }
         Ok(Some(Frame::Admitted(_) | Frame::Rejected(_))) => {
             Err(protocol_violation("worker repeated its admission outcome"))
@@ -400,40 +399,13 @@ fn passthrough(
     })
 }
 
-/// Honors the worker's disposition, except that a request error never falls back.
-fn failure_disposition(failure: &ExactTargetFailure) -> InferenceAttemptDisposition {
-    if is_request_error(failure) {
-        return InferenceAttemptDisposition::NonRetryable;
-    }
-    match ExactTargetFailureDisposition::try_from(failure.disposition) {
-        Ok(ExactTargetFailureDisposition::SafeToFallback) => {
-            InferenceAttemptDisposition::SafeToFallback
-        }
-        Ok(ExactTargetFailureDisposition::NonRetryable) => {
-            InferenceAttemptDisposition::NonRetryable
-        }
-        _ => InferenceAttemptDisposition::StartedOrAmbiguous,
-    }
-}
-
-/// The error of a worker failure before any output: a provider failure the worker reports as
-/// safe to fall back from was unavailable before dispatch.
-fn attempt_failure_error(failure: &ExactTargetFailure) -> InferenceError {
-    match failure_error(failure) {
-        InferenceError::Provider(source)
-            if failure_disposition(failure) == InferenceAttemptDisposition::SafeToFallback =>
-        {
-            InferenceError::Unavailable(source)
-        }
-        error => error,
-    }
-}
-
 fn is_request_error(failure: &ExactTargetFailure) -> bool {
     failure.kind() == ExactTargetFailureKind::InvalidRequest
         || failure.request_error_category.is_some()
 }
 
+/// Decodes a worker failure into the one error its kind names; a request error never falls back,
+/// whatever kind the worker sent with it.
 fn failure_error(failure: &ExactTargetFailure) -> InferenceError {
     if is_request_error(failure) {
         return InferenceError::InvalidRequest(peer_invalid_request(
@@ -454,6 +426,9 @@ fn failure_error(failure: &ExactTargetFailure) -> InferenceError {
         }
         Ok(ExactTargetFailureKind::UnsupportedRequestKind) => {
             InferenceError::UnsupportedRequestKind
+        }
+        Ok(ExactTargetFailureKind::Unavailable) => {
+            InferenceError::Unavailable(anyhow::anyhow!("worker engine attempt failed"))
         }
         Ok(
             ExactTargetFailureKind::Provider
@@ -501,7 +476,7 @@ mod tests {
     use dotcore_domain::deployment::ModelDeploymentId;
 
     use crate::{
-        inference::{InvalidRequest, test_support},
+        inference::{InferenceAttemptDisposition, InvalidRequest, test_support},
         router::{
             openai::{self, OpenAiRequest},
             peer_service::test_support::{
@@ -658,34 +633,101 @@ mod tests {
         assert_eq!(peer.worker.invoker.requests().len(), 1);
     }
 
+    #[test]
+    fn each_failure_kind_decodes_to_one_error_and_only_work_free_kinds_fall_back() {
+        let cases = [
+            (ExactTargetFailureKind::Unavailable, "unavailable", true),
+            (
+                ExactTargetFailureKind::UnsupportedRequestKind,
+                "unsupported_request_kind",
+                true,
+            ),
+            (ExactTargetFailureKind::Provider, "provider", false),
+            (ExactTargetFailureKind::Unspecified, "provider", false),
+            (
+                ExactTargetFailureKind::UnsupportedCapability,
+                "unsupported_capability",
+                false,
+            ),
+            (
+                ExactTargetFailureKind::ClientDisconnected,
+                "client_disconnected",
+                false,
+            ),
+            (
+                ExactTargetFailureKind::RequestTimedOut,
+                "request_timed_out",
+                false,
+            ),
+            (ExactTargetFailureKind::RouteRevoked, "route_revoked", false),
+            (
+                ExactTargetFailureKind::InvalidRequest,
+                "invalid_request",
+                false,
+            ),
+        ];
+
+        for (kind, expected, allows_fallback) in cases {
+            let error = failure_error(&ExactTargetFailure {
+                kind: kind as i32,
+                ..Default::default()
+            });
+
+            let decoded = match error {
+                InferenceError::Unavailable(_) => "unavailable",
+                InferenceError::UnsupportedRequestKind => "unsupported_request_kind",
+                InferenceError::Provider(_) => "provider",
+                InferenceError::UnsupportedCapability => "unsupported_capability",
+                InferenceError::Cancelled(RequestCancellationReason::ClientDisconnected) => {
+                    "client_disconnected"
+                }
+                InferenceError::Cancelled(RequestCancellationReason::RequestTimedOut) => {
+                    "request_timed_out"
+                }
+                InferenceError::Cancelled(RequestCancellationReason::RouteRevoked) => {
+                    "route_revoked"
+                }
+                InferenceError::InvalidRequest(_) => "invalid_request",
+            };
+            assert_eq!(decoded, expected, "{kind:?}");
+            assert_eq!(error.allows_fallback(), allows_fallback, "{kind:?}");
+        }
+        let unknown = failure_error(&ExactTargetFailure {
+            kind: 99,
+            ..Default::default()
+        });
+        assert!(matches!(unknown, InferenceError::Provider(_)));
+        assert!(!unknown.allows_fallback());
+    }
+
     #[tokio::test]
-    async fn request_errors_override_claimed_fallback_and_unknown_refusals_fail_closed() {
-        let claimed_fallback = ExactTargetFailure {
-            disposition: ExactTargetFailureDisposition::SafeToFallback as i32,
+    async fn request_errors_override_a_fallback_kind_and_unknown_refusals_fail_closed() {
+        let unknown_category = ExactTargetFailure {
             kind: ExactTargetFailureKind::InvalidRequest as i32,
             safe_param: Some("sk-private-key".to_owned()),
             request_error_category: Some(99),
         };
+        let error = failure_error(&unknown_category);
         assert_eq!(
-            failure_disposition(&claimed_fallback),
+            error.disposition(),
             InferenceAttemptDisposition::NonRetryable
         );
         assert!(matches!(
-            failure_error(&claimed_fallback),
+            error,
             InferenceError::InvalidRequest(error) if error == InvalidRequest::invalid_field(None)
         ));
-        let categorized_provider = ExactTargetFailure {
-            disposition: ExactTargetFailureDisposition::SafeToFallback as i32,
-            kind: ExactTargetFailureKind::Provider as i32,
+        let categorized_unavailable = ExactTargetFailure {
+            kind: ExactTargetFailureKind::Unavailable as i32,
             safe_param: Some("n".to_owned()),
             request_error_category: Some(RequestErrorCategory::UnsupportedFeature as i32),
         };
+        let error = failure_error(&categorized_unavailable);
         assert_eq!(
-            failure_disposition(&categorized_provider),
+            error.disposition(),
             InferenceAttemptDisposition::NonRetryable
         );
         assert!(matches!(
-            failure_error(&categorized_provider),
+            error,
             InferenceError::InvalidRequest(error) if error == InvalidRequest::unsupported_feature(Some("n"))
         ));
 
