@@ -62,6 +62,7 @@ const MODEL_ROWS: &[&[&str]] = &[
     &["compatibility"],
     &["recommendation"],
     &["repository"],
+    &["realizer"],
     &["controller"],
     &["service"],
 ];
@@ -79,6 +80,8 @@ const MODEL_ALLOWED: &[(&str, &str)] = &[
     ("model/engine/strata/declaration.rs", "resolution"),
     // kept while engines stay in this crate
     ("model/engine/vllm/declaration.rs", "resolution"),
+    // kept until the realizer's collaborators move out of `model/controller/`
+    ("model/realizer/mod.rs", "controller"),
 ];
 
 #[test]

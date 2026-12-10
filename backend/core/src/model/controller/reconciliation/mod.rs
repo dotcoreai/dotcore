@@ -72,7 +72,7 @@ use crate::{
 
 mod crash;
 
-pub(super) use crash::CrashTracker;
+pub(in crate::model) use crash::CrashTracker;
 
 impl<D, S, R> InferenceControllerInner<D, S, R>
 where

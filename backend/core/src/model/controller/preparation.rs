@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use super::{ModelLifecycleError, state::desired_state};
 
 #[derive(Clone)]
-pub(super) struct PreparationCoordinator {
+pub(in crate::model) struct PreparationCoordinator {
     entries: Arc<Mutex<BTreeMap<String, Arc<PreparationEntry>>>>,
     next_incarnation: Arc<AtomicU64>,
 }

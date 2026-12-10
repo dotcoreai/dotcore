@@ -50,7 +50,7 @@ const OUTPUT_READ_TIMEOUT: Duration = Duration::from_secs(2);
 /// Tracks the current lifecycle generation of each deployment a realizer reconciles: whether this
 /// node process ran its engine, whether the deployment was ready, and its crashes after ready.
 /// Tracking lives in memory, so a node restart begins afresh.
-pub(in crate::model::controller) struct CrashTracker {
+pub(in crate::model) struct CrashTracker {
     crash_window: Duration,
     starts: Mutex<BTreeMap<String, Start>>,
 }
