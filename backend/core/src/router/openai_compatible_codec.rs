@@ -17,8 +17,8 @@ use dotcore_proto::google::protobuf::NullValue;
 use serde_json::{Map, Value, value::RawValue};
 
 use crate::{
-    inference::InvalidRequest,
-    router::{peer_service::PEER_INFERENCE_MESSAGE_LIMIT_BYTES, request_controls},
+    inference::{InvalidRequest, request_controls},
+    router::peer_service::PEER_INFERENCE_MESSAGE_LIMIT_BYTES,
 };
 
 /// Encodes a validated Chat request body for a selected endpoint that serves the model under

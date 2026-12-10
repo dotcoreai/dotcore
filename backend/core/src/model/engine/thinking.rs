@@ -16,12 +16,9 @@ use dotcore_proto::dotcore::{
 use serde_json::{Value, value::RawValue};
 
 use super::definition::EngineDefinition;
-use crate::{
-    inference::{
-        DecisionResponse, EngineInvoker, InferenceAttempt, InferenceAttemptDisposition,
-        InferenceCancellation, InferenceError, InferenceFuture, InvalidRequest,
-    },
-    router::request_controls,
+use crate::inference::{
+    DecisionResponse, EngineInvoker, InferenceAttempt, InferenceAttemptDisposition,
+    InferenceCancellation, InferenceError, InferenceFuture, InvalidRequest, request_controls,
 };
 
 /// OpenAI's effort level names, weakest to strongest, which every effort-aware engine knows.

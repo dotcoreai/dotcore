@@ -47,8 +47,6 @@ const TOP_LEVEL_ALLOWED: &[(&str, &str)] = &[
     ("model/engine/openai_compatible_transport.rs", "router"),
     // removed by 02.09
     ("model/engine/system_one_transport.rs", "router"),
-    // removed by 02.05
-    ("model/engine/thinking.rs", "router"),
     // removed by 02.23
     ("inference/simulated.rs", "model"),
     // removed by 02.18

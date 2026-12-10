@@ -571,7 +571,7 @@ impl InferenceRouter {
 /// does before any target sees it.
 pub(crate) fn validate_request(request: &InferenceRequest) -> Result<(), InvalidRequest> {
     match request {
-        InferenceRequest::Chat(request) => super::request_controls::validate(request),
+        InferenceRequest::Chat(request) => crate::inference::request_controls::validate(request),
         InferenceRequest::Decision(request) => super::decision_validation::validate(request),
     }
 }

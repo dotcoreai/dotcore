@@ -18,11 +18,13 @@ use serde_json::{Map, Value, json};
 
 use super::ToolNamespaces;
 use crate::{
-    inference::{InvalidRequest, InvalidRequestCategory},
+    inference::{
+        InvalidRequest, InvalidRequestCategory,
+        request_controls::{self, RequestExtensions},
+    },
     router::{
         images::{self, ImageValidationError},
         openai_compatible_codec::{ReasoningAliasError, reasoning_alias},
-        request_controls::{self, RequestExtensions},
     },
     scheduler::WakeEnd,
 };

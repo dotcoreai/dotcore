@@ -11,7 +11,6 @@ pub(crate) mod metrics;
 pub(crate) mod openai;
 pub(crate) mod openai_compatible_codec;
 pub(crate) mod peer_service;
-pub(crate) mod request_controls;
 pub(crate) mod selection;
 pub(crate) mod systemone;
 

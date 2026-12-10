@@ -20,8 +20,8 @@ use super::{
     tool_namespaces::{self, NamespacedTool},
 };
 use crate::{
-    inference::InvalidRequest,
-    router::{images, request_controls},
+    inference::{InvalidRequest, request_controls},
+    router::images,
 };
 
 /// Decodes the supported stateless text and client-function Responses profile.

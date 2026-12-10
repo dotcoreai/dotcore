@@ -31,10 +31,11 @@ use tracing::{debug, warn};
 use super::{
     adapters::{AdapterAttempt, AdapterAttemptDisposition, AdapterError, AdapterResponse},
     cancellation::{RequestCancellation, RequestCancellationReason},
-    request_controls,
 };
 use crate::{
-    inference::{InferenceError, InferenceRequest, InvalidRequest, InvalidRequestCategory},
+    inference::{
+        InferenceError, InferenceRequest, InvalidRequest, InvalidRequestCategory, request_controls,
+    },
     model::controller::serving_targets::{
         LocalServingTarget, LocalServingTargetsSource, ServingTargetsLease,
     },
