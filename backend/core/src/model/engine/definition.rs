@@ -15,7 +15,7 @@ use dotcore_proto::dotcore::{
     catalog::v1::{
         EngineParameterSchema, EngineRelease, HardwareClass, InferenceRequestKind, Model,
         ModelArtifactBinding, ModelEngineConfiguration, ModelOptionValues, ParameterValues,
-        ThinkingEffort, UnsignedIntegerParameterSchema, parameter_definition, parameter_value,
+        ThinkingEffort, UnsignedIntegerParameterSchema, parameter_definition,
     },
     engine::v1::{EngineKind, ResolvedEngineModelState},
     model::v1::{PortableModelLaunchPlan, ResolvedLocalModelDeploymentSnapshot},
@@ -276,21 +276,6 @@ pub(crate) fn definition(kind: i32) -> Option<&'static dyn EngineDefinition> {
         .iter()
         .copied()
         .find(|engine| engine.kind() as i32 == kind)
-}
-
-/// Returns the unsigned value of one engine parameter, or none when it is absent or not unsigned.
-pub(crate) fn unsigned_parameter_value(
-    values: &ParameterValues,
-    parameter_id: &str,
-) -> Option<u64> {
-    values
-        .values
-        .iter()
-        .find(|value| value.parameter_id == parameter_id)
-        .and_then(|value| match value.value {
-            Some(parameter_value::Value::UnsignedInteger(value)) => Some(value),
-            _ => None,
-        })
 }
 
 /// Returns the range an unsigned engine parameter of the schema accepts, or none when the schema

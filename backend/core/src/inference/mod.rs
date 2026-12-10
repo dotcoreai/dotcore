@@ -20,7 +20,9 @@ use std::{
     sync::{Arc, OnceLock, RwLock},
 };
 
-use dotcore_proto::dotcore::catalog::v1::{InferenceRequestKind, ThinkingDeclaration};
+use dotcore_proto::dotcore::catalog::v1::{
+    InferenceRequestKind, ParameterValues, ThinkingDeclaration, parameter_value,
+};
 use dotcore_proto::dotcore::engine::v1::ResolvedEngineModelState;
 use dotcore_proto::dotcore::inference::v1::{
     ChatCompletionResult, ChatRequest, ChatStreamEvent, DecisionRequest, DecisionResult,
@@ -459,6 +461,21 @@ pub(crate) enum StartedContextReadError {
     /// The report is missing or unreadable; the deployment serves without a started context.
     #[error("engine started context is unavailable")]
     Unavailable(#[source] anyhow::Error),
+}
+
+/// Returns the unsigned value of one engine parameter, or none when it is absent or not unsigned.
+pub(crate) fn unsigned_parameter_value(
+    values: &ParameterValues,
+    parameter_id: &str,
+) -> Option<u64> {
+    values
+        .values
+        .iter()
+        .find(|value| value.parameter_id == parameter_id)
+        .and_then(|value| match value.value {
+            Some(parameter_value::Value::UnsignedInteger(value)) => Some(value),
+            _ => None,
+        })
 }
 
 /// Produces engine-health evidence without publishing product state.

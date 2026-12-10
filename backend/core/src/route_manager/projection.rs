@@ -186,7 +186,7 @@ fn declared_context_per_request(declaration: &ModelDeploymentDeclaration) -> Opt
     else {
         return None;
     };
-    crate::model::engine::unsigned_parameter_value(
+    crate::inference::unsigned_parameter_value(
         local.engine_parameter_values.as_ref()?,
         CONTEXT_PER_REQUEST_PARAMETER_ID,
     )

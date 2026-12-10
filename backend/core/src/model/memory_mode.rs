@@ -25,9 +25,9 @@ use dotcore_proto::dotcore::{
 
 use crate::{
     hardware::capacity::WholePoolClaim,
-    model::{
-        engine::unsigned_parameter_value,
-        resolution::{LocalModelSelection, ModelLaunchResolutionError, ResolvedLocalModelValues},
+    inference::unsigned_parameter_value,
+    model::resolution::{
+        LocalModelSelection, ModelLaunchResolutionError, ResolvedLocalModelValues,
     },
 };
 

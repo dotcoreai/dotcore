@@ -36,9 +36,9 @@ use dotcore_proto::dotcore::{
 };
 
 use super::MAXIMUM_MTP_TOKEN_COUNT;
+use crate::inference::unsigned_parameter_value;
 use crate::model::engine::{
     declaration::{classes_outside_vendors, kv_cache_precision_option_ids},
-    definition::unsigned_parameter_value,
     release_host_cache_parameter_id,
 };
 

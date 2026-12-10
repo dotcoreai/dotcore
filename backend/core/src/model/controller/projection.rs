@@ -29,11 +29,9 @@ use super::{
     accelerator_memory::node_hosted_projection,
     state::{configuration, current_error, desired_error, desired_state},
 };
+use crate::inference::unsigned_parameter_value;
 use crate::model::{
-    engine::{
-        started_context::{overcommit_message, started_overcommit},
-        unsigned_parameter_value,
-    },
+    engine::started_context::{overcommit_message, started_overcommit},
     memory_mode::MemoryMode,
     state::retain_start_steps,
 };

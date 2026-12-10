@@ -47,8 +47,9 @@ use crate::{
         },
         selection::SelectedTargetCapabilities,
     },
+    inference::unsigned_parameter_value,
     model::{
-        engine::{EngineContext, unsigned_parameter_range, unsigned_parameter_value},
+        engine::{EngineContext, unsigned_parameter_range},
         memory_mode::MemoryMode,
         resolution::{
             HardwareClassResolution, ModelLaunchResolutionError, ResolvedLocalModelValues,

@@ -40,12 +40,13 @@ use dotcore_runtime::{ExecutionTarget, LoopbackEndpoint, WorkloadSpec};
 
 use super::{
     EngineSettings,
-    definition::{CustomArgumentConflict, EngineDefinition, unsigned_parameter_value},
+    definition::{CustomArgumentConflict, EngineDefinition},
     realization::ResolvedEngineSelection,
     started_context::StartupOutput,
     thinking,
 };
 use crate::{
+    inference::unsigned_parameter_value,
     inference::{
         EngineReadinessProbe, EngineTransportFactory, InferenceFuture, ReportedContext,
         StartedContextReadError,
