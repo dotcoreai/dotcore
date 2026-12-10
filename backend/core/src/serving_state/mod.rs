@@ -1,8 +1,10 @@
-//! The serving targets that model deployments publish and the router and route manager read.
+//! The serving state of model deployments: which are ready to serve, how busy each is, and which
+//! a request can wake.
 //!
-//! This is the seam between the controllers that make deployments ready and the modules that
-//! route requests to them: views of ready targets, their publisher and source, the leases that
-//! revoke in-flight requests, and the declared input support of a deployment.
+//! This is the seam between the components that make deployments ready or put them to sleep and
+//! the ones that route requests to them. Ready deployments publish serving targets, the router
+//! records each request's activity on the deployment serving it, and a request for a sleeping
+//! deployment signals a wake and follows it until the deployment is ready.
 
 pub(crate) mod activity;
 mod targets;

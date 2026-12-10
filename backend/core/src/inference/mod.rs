@@ -1,8 +1,9 @@
-//! Private engine-neutral contracts shared by model-engine integrations and request routing.
+//! Engine-neutral inference contracts shared by the model engines and request routing.
 //!
-//! The module owns process-local binding identity, readiness probing, one-attempt
-//! invocation, cancellation, and canonical attempt outcomes. It has no dependency
-//! on runtime implementations, engine implementations, controller policy, or router policy.
+//! It holds what both sides of an inference request agree on: the adapter types that bind a
+//! deployment and invoke it once, the chat and decision wire codecs, and the validation of
+//! request controls. It sits below the engines and the router, so both use it without depending
+//! on each other.
 
 pub(crate) mod adapter;
 pub(crate) mod decision;

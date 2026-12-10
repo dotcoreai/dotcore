@@ -12,12 +12,12 @@ backend/
 │   ├── src/application/    application controller
 │   ├── src/hardware/       owner-neutral hardware selection, attribution and the site workload source
 │   │   └── capacity/       capacity component: memory pools, occupancy, demand, fit, largest fit, starting value, placement preview, node pools
-│   ├── src/serving_state/  serving targets: ready deployments the router and route manager read
+│   ├── src/serving_state/  serving targets, deployment request activity, wake signals
 │   ├── src/route_manager/  inference routes
 │   ├── src/scheduler/      model scheduler: scheduling rules, automatic pauses and wakes
 │   ├── src/router/         inference request handling
 │   ├── src/dispatch/       controller runtime actions under site lifecycle fencing
-│   ├── src/inference/      engine-neutral inference contracts
+│   ├── src/inference/      engine-neutral inference contracts: adapter types, wire codecs, request controls
 │   ├── src/server/         listeners and transport assembly
 │   ├── src/{diagnostic/,deployment_logs/}, management_logs.rs, logging.rs   logs
 │   ├── src/{metrics.rs,metric_stream.rs}   observability transport: management metrics API and node metric bucket streams
@@ -59,7 +59,7 @@ backend/
 - The running server's in-memory site is the declarative authority (`docs/specs/sites.md`). Owner-scoped mutations update only their section, write `site.yaml` and notify controllers to reconcile from memory; a write failure is an error but never rolls back the in-memory mutation. Membership is the exception: it is persist-or-reject, accepted in memory only once written, because a join hands the node its identity. Never add a hidden desired-state store.
 - Retained `state.pb` holds observed and historical model and application state in owner sections, never desired declarations or deployment configuration. Owner repositories are scoped access to the shared `site.yaml` and `state.pb`, not separate files.
 - Lower crates never import higher ones (layers under Code map). Library crates stay invocation-neutral: docs and errors never name `dotc` commands or flags, and state remedies in domain terms ("reset the site"); the CLI adds command hints by matching typed errors or transport reason codes.
-- `core` module order, lowest first. A module imports only lower rows, never its own row, so a row never needs a mutual import; test code is exempt. The module order test (`core/tests/backend/module_order.rs`) enforces it with an allow list of today's violations: shrink it, never add to it.
+- `core` module order, lowest first. A module imports only lower rows, never its own row, so a row never needs a mutual import. Test code is exempt, except under `inference/` and `model/engine/`, which must stay movable into their own crates; a file of a `#[cfg(test)]` module is test code. The module order test (`core/tests/backend/module_order.rs`) enforces it with an allow list of today's violations: shrink it, never add to it.
   - Top level: `logging`, `metrics`, `secret_generator`, `management_logs`, `workload_storage` and `workload_metrics`; then `inference`; then `hardware`, `dispatch`, `deployment_logs` and `telemetry`; then `serving_state`; then `route_manager`; then `model` and `application`; then `router` and `scheduler`; then `node_memory`, `diagnostic`, `metric_stream` and `machine_recommendation`; then `resource_watch` and `server`; then `composition`, `development` and `testing`.
   - Inside `model`, one module per row: `domain`, `state`, `upstream`, `resolved`, `engine_pin`, `engine`, `selection`, `memory_mode`, `resolution`, `memory_parameter_fit`, `sizing_scenario`, `advisory`, `placement_preview`, `compatibility`, `recommendation`, `repository`, `controller`, `service`.
   - A move or rename that changes a row updates this list in the same change.
