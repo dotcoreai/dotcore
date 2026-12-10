@@ -42,7 +42,7 @@ use crate::application::{
     binding::{configuration_binding_enabled, enabled_parameters, secret_binding_enabled},
     secret_form::bcrypt_hash,
 };
-use crate::storage::{deployment_storage, workload_storage};
+use crate::workload_storage::{deployment_storage, workload_storage};
 
 pub(super) fn workload_group_launch(
     desired: &ApplicationDeploymentDeclaration,

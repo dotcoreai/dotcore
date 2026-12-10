@@ -40,7 +40,7 @@ pub(crate) mod router;
 pub(crate) mod scheduler;
 mod secret_generator;
 pub(crate) mod serving_state;
-pub(crate) mod storage;
+pub(crate) mod workload_storage;
 
 pub use secret_generator::{RandomSecretGenerator, SecretGenerator};
 

@@ -90,7 +90,7 @@ pub(super) enum TeardownError {
     #[error("Runtime teardown could not name the deployment's storage: {source}")]
     StorageBindings {
         #[source]
-        source: crate::storage::StorageBindingError,
+        source: crate::workload_storage::StorageBindingError,
     },
 }
 
@@ -413,7 +413,7 @@ async fn remove_deployment_storage(
     let Some(placement) = desired.placement.as_ref() else {
         return Ok(());
     };
-    let storage = crate::storage::deployment_storage_keys(
+    let storage = crate::workload_storage::deployment_storage_keys(
         crate::model::resolved::engine_storage_bindings(local),
         &desired.model_deployment_id,
     )

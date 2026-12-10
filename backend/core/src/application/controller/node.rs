@@ -3592,7 +3592,7 @@ mod tests {
     fn deployment_data(deployment_id: &str) -> WorkloadStorageKey {
         WorkloadStorageKey {
             kind: WorkloadStorageKind::Data,
-            namespace: crate::storage::DEPLOYMENT_NAMESPACE.to_owned(),
+            namespace: crate::workload_storage::DEPLOYMENT_NAMESPACE.to_owned(),
             key: deployment_id.to_owned(),
         }
     }

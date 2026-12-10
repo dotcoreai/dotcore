@@ -485,7 +485,7 @@ async fn manager_node_application_teardown_completes_through_cleanup_evidence_an
     assert!(
         !runtime.storage_exists(&dotcore_runtime::WorkloadStorageKey {
             kind: dotcore_runtime::WorkloadStorageKind::Data,
-            namespace: crate::storage::DEPLOYMENT_NAMESPACE.to_owned(),
+            namespace: crate::workload_storage::DEPLOYMENT_NAMESPACE.to_owned(),
             key: deployment_id.clone(),
         })
     );

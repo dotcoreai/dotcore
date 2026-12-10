@@ -33,7 +33,7 @@ use crate::{
         NativeInferenceProvider, ReportedContext, StartedContextReadError,
     },
     model::resolved::ResolvedModelLaunch,
-    storage::{StorageBindingError, engine_placement, workload_storage},
+    workload_storage::{StorageBindingError, engine_placement, workload_storage},
 };
 
 /// Engine-specific transport factories keyed without cross-engine fallback.

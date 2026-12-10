@@ -76,7 +76,7 @@ use crate::model::{
     },
     resolved::ResolvedModelLaunch,
 };
-use crate::storage::deployment_storage_keys;
+use crate::workload_storage::deployment_storage_keys;
 pub use handle::{DevelopmentOwnershipHandle, DevelopmentOwnershipState, OwnershipHandleError};
 use handle::{OwnershipHandleFile, ScopeLock};
 pub use telemetry::measurement_record;
