@@ -309,6 +309,8 @@ in the same change that adds, removes or renames a folder it lists.
   observed state. An **upstream model deployment** points at a configured upstream endpoint
   instead of a local workload.
 - **inference route**: the `model` name callers use; its members are model deployments.
+- **serving target**: a model deployment instance the router may send requests to, published once
+  its readiness evidence is fresh. Not an **execution target**, which is where workloads run.
 - **inference request kind**: chat or decision. A **decision request** answers typed questions with
   per-option probabilities from one model pass, not generated text.
 - **scheduling rule**: an operator's policy that pauses and wakes the model deployments it targets

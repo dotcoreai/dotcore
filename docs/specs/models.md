@@ -40,7 +40,7 @@ flowchart TB
   IC -->|"snapshot in node view"| NODE["Hosting node: node-local reconciliation"]
   NODE -->|"status, readiness, attributed memory"| IC
   NODE -->|"resource telemetry from the hosting node"| OBS["Observability"]
-  IC -->|"eligible targets"| RTR["Route manager and inference router"]
+  IC -->|"serving targets"| RTR["Route manager and inference router"]
   IC -->|"upstream verification"| UP["Upstream endpoint"]
 ```
 
@@ -51,7 +51,7 @@ flowchart TB
   ([machines](machines.md)).
 - The hosting node runs a deployment and reports its status, readiness and attributed memory
   ([sites](sites.md), [runtime](runtime.md)).
-- The controller publishes serving eligibility to the route manager and eligible targets to the
+- The controller publishes serving eligibility to the route manager and serving targets to the
   inference router ([inference](inference.md)).
 
 ### Resolving a deployment
@@ -364,7 +364,7 @@ never redefine it.
 - Run the compatibility read, resource estimates and recommendations.
 - Project each deployment's GPU memory, as attributed by the hosting node, from that node's current
   status at read time.
-- Publish serving eligibility and capabilities to the route manager, and eligible targets to the
+- Publish serving eligibility and capabilities to the route manager, and serving targets to the
   inference router.
 
 #### Boundaries
@@ -380,7 +380,7 @@ never redefine it.
 - Receive: engine adapters from the engine integration registry, for engine-specific validation,
   realization and local engine transport ([runtime](runtime.md#engine-integration-registry)).
 - Receive: typed status, readiness and attributed memory from hosting nodes.
-- Provide: eligible targets with deployment identity and capabilities to the route manager and the
+- Provide: serving targets with deployment identity and capabilities to the route manager and the
   router ([inference](inference.md)).
 - Provide: derived values and estimates to clients, never catalog sizing declarations.
 
