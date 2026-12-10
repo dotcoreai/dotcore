@@ -8,6 +8,7 @@ pub(crate) mod decision;
 pub(crate) mod openai_compatible_codec;
 pub(crate) mod request_controls;
 pub mod simulated;
+pub(crate) mod systemone;
 use std::{
     collections::HashMap,
     fmt,

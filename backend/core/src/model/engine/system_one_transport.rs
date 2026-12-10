@@ -14,11 +14,10 @@ use super::loopback_http::{
     upstream_transport,
 };
 use crate::{
-    inference::{DecisionResponse, InferenceAttempt, InferenceCancellation},
+    inference::{DecisionResponse, InferenceAttempt, InferenceCancellation, systemone},
     router::{
         adapters::{AdapterError, AdapterTransportError as TransportError, UpstreamResponse},
         cancellation::RequestCancellation,
-        systemone,
     },
 };
 

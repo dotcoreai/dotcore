@@ -56,15 +56,15 @@ pub(crate) fn decode(
         }
         ("POST", "/v1/systemone") => {
             let request =
-                crate::router::systemone::decode_request(body).map_err(|error| match error {
-                    crate::router::systemone::RequestDecodeError::InvalidBody => error_response(
+                crate::inference::systemone::decode_request(body).map_err(|error| match error {
+                    crate::inference::systemone::RequestDecodeError::InvalidBody => error_response(
                         400,
                         "invalid_request_error",
                         "Request body must be a valid JSON object.",
                         None,
                         None,
                     ),
-                    crate::router::systemone::RequestDecodeError::Invalid(error) => {
+                    crate::inference::systemone::RequestDecodeError::Invalid(error) => {
                         request_error(error)
                     }
                 })?;

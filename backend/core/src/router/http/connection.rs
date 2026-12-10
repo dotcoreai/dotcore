@@ -661,7 +661,7 @@ fn decision_response(
 ) -> DecisionEncoding {
     match (route, request) {
         (OpenAiRoute::Decision(DecisionRoute::SystemOne), InferenceRequest::Decision(request)) => {
-            crate::router::systemone::encode_result(request, result, admitted_route_name)
+            crate::inference::systemone::encode_result(request, result, admitted_route_name)
                 .map(|body| crate::router::openai::OpenAiResponse {
                     status: 200,
                     content_type: "application/json".to_owned(),

@@ -11,7 +11,6 @@ pub(crate) mod metrics;
 pub(crate) mod openai;
 pub(crate) mod peer_service;
 pub(crate) mod selection;
-pub(crate) mod systemone;
 
 pub(crate) use selection::InferenceRouter;
 
