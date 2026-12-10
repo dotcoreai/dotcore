@@ -20,11 +20,11 @@ use super::{
 use crate::{
     inference::{InferenceRequest, InvalidRequest, ResolvedModelImageInputCapacity},
     route_manager::{CompiledRouteSnapshot, RouteManager},
-    scheduler::{WakeSignals, WakeableDeployments},
-    serving_state::activity::{ActivityClaim, ActivityTracker},
     serving_state::{
         NodeServingTarget, ServingTarget, ServingTargetsLease, ServingTargetsSource,
         UpstreamServingTarget,
+        activity::{ActivityClaim, ActivityTracker},
+        wake::{WakeSignals, WakeableDeployments},
     },
 };
 
@@ -1652,7 +1652,7 @@ mod tests {
 
     #[test]
     fn discovery_lists_a_route_with_a_wakeable_member_only_when_it_declares_chat() {
-        let (signals, _inbox) = crate::scheduler::wake_channel(
+        let (signals, _inbox) = crate::serving_state::wake::wake_channel(
             Arc::new(dotcore_domain::clock::VirtualClock::starting_at(
                 std::time::UNIX_EPOCH,
             )),

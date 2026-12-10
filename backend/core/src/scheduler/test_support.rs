@@ -39,12 +39,14 @@ use super::{
     ModelScheduler, SchedulerCapacity,
     capacity::fake::FakeCapacity,
     lifecycle::{DeploymentLifecycle, DeploymentState, LifecycleError},
-    wake::{WakeEnd, WakeHandle, WakeInbox, WakeSignals, wake_channel},
 };
 use crate::{
     model::controller::ModelLifecycleError,
     serving_state::{
-        ServingTarget, ServingTargetsPublisher, activity::ActivityTracker, upstream_target_for_test,
+        ServingTarget, ServingTargetsPublisher,
+        activity::ActivityTracker,
+        upstream_target_for_test,
+        wake::{WakeEnd, WakeHandle, WakeInbox, WakeSignals, wake_channel},
     },
 };
 

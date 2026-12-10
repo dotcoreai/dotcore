@@ -49,18 +49,8 @@ const TOP_LEVEL_ALLOWED: &[(&str, &str)] = &[
     ("route_manager/service.rs", "application"),
     // removed by 02.19
     ("route_manager/projection.rs", "model"),
-    // removed by 02.15
-    ("route_manager/projection.rs", "scheduler"),
-    // removed by 02.15
-    ("router/hold.rs", "scheduler"),
-    // removed by 02.15
-    ("router/http/connection.rs", "scheduler"),
-    // removed by 02.15
-    ("router/selection.rs", "scheduler"),
     // removed by 02.27
     ("telemetry/fit/mod.rs", "model"),
-    // removed by 02.15
-    ("router/openai/chat.rs", "scheduler"),
 ];
 
 /// Rows inside `model`, one module per row, lowest first. Mirrors the `model` order in

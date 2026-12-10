@@ -38,11 +38,11 @@ use super::{
     lifecycle::{DeploymentLifecycle, DeploymentState},
     policy::SchedulingPolicy,
     repository::{SchedulingRuleError, SchedulingRuleRepository},
-    wake::{WakeBoard, WakeInbox, WakeReceivers},
 };
 use crate::serving_state::{
     ServingTargetsSource,
     activity::{ActivityTracker, CloseOwner},
+    wake::{WakeBoard, WakeInbox, WakeReceivers},
 };
 
 /// The model scheduler: owner of scheduling rules and of every automatic pause and wake

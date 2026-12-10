@@ -19,12 +19,12 @@ use tracing::{debug, info, warn};
 use super::plan::{GroupMember, MemberRole, Recency, WakePlan, plan};
 use crate::{
     scheduler::{
-        CapacitySnapshot, SchedulerCapacity,
-        lifecycle::DeploymentState,
-        policy::SchedulingPolicy,
+        CapacitySnapshot, SchedulerCapacity, lifecycle::DeploymentState, policy::SchedulingPolicy,
+    },
+    serving_state::{
+        activity::{ActivityTracker, CloseOwner},
         wake::{WakeBoard, WakeEnd},
     },
-    serving_state::activity::{ActivityTracker, CloseOwner},
 };
 
 /// The swap running on each node and the wakes waiting there, in arrival order.
@@ -1395,7 +1395,7 @@ mod tests {
     }
 
     async fn until_wakeable(
-        wakeable: &mut crate::scheduler::WakeableDeployments,
+        wakeable: &mut crate::serving_state::wake::WakeableDeployments,
         expected: &[&str],
     ) {
         let reached = tokio::time::timeout(

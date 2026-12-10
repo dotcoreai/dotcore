@@ -172,7 +172,7 @@ async fn serve_route(
                 write_openai_response(writer, crate::router::openai::not_ready_after_hold(end))
                     .await;
             meter.finish(match end {
-                crate::scheduler::WakeEnd::WaitLimit => RequestOutcome::TimedOutWaiting,
+                crate::serving_state::wake::WakeEnd::WaitLimit => RequestOutcome::TimedOutWaiting,
                 _ => RequestOutcome::Rejected,
             });
             return watchers.finish_write(result);

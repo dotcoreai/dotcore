@@ -17,10 +17,8 @@ mod service;
 mod swap;
 #[cfg(test)]
 pub(crate) mod test_support;
-mod wake;
 
 pub(crate) use capacity::{CapacityReadError, CapacitySnapshot, SchedulerCapacity};
 pub(crate) use decision::SchedulerTask;
 pub(crate) use lifecycle::ControllerLifecycle;
 pub(crate) use service::{ModelScheduler, SchedulingRuleService};
-pub(crate) use wake::{WakeEnd, WakeInbox, WakeSignals, WakeableDeployments, wake_channel};

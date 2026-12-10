@@ -6,6 +6,7 @@
 
 pub(crate) mod activity;
 mod targets;
+pub(crate) mod wake;
 
 pub(crate) use targets::{
     LocalServingTarget, LocalServingTargetsPublisher, LocalServingTargetsSource, NodeDispatch,

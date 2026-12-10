@@ -66,11 +66,11 @@ use crate::{
         RouteAvailabilityTargetsSource, RouteDeclarationRepository, RouteManager, RouteService,
     },
     router::InferenceRouter,
-    scheduler::{
-        ControllerLifecycle, ModelScheduler, SchedulerTask, SchedulingRuleService, WakeInbox,
-        wake_channel,
+    scheduler::{ControllerLifecycle, ModelScheduler, SchedulerTask, SchedulingRuleService},
+    serving_state::{
+        activity::ActivityTracker,
+        wake::{WakeInbox, wake_channel},
     },
-    serving_state::activity::ActivityTracker,
 };
 use backend::ObserverStarters;
 pub use backend::{Backend, BackendTestSupport};

@@ -24,7 +24,7 @@ use crate::{
         request_controls::{self, RequestExtensions},
     },
     router::images::{self, ImageValidationError},
-    scheduler::WakeEnd,
+    serving_state::wake::WakeEnd,
 };
 
 /// Decoded public route request. It remains inside the public inference API boundary.

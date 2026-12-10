@@ -18,7 +18,7 @@ use super::{
     selection::{InferenceRouter, InferenceTargetLease, RouterWakes, TargetSelectionError},
 };
 use crate::{
-    inference::InferenceRequest, route_manager::CompiledRouteSnapshot, scheduler::WakeEnd,
+    inference::InferenceRequest, route_manager::CompiledRouteSnapshot, serving_state::wake::WakeEnd,
 };
 
 /// How a request's admission ended, after any hold.
@@ -276,8 +276,11 @@ mod tests {
             metrics::{REQUEST_WAIT, RouterMetrics},
             selection::test_support::{RoutingFixture, group, request},
         },
-        scheduler::{WakeInbox, WakeSignals, wake_channel},
-        serving_state::{activity::CloseOwner, node_target_for_test},
+        serving_state::{
+            activity::CloseOwner,
+            node_target_for_test,
+            wake::{WakeInbox, WakeSignals, wake_channel},
+        },
     };
 
     #[tokio::test]

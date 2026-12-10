@@ -16,12 +16,9 @@ use dotcore_proto::dotcore::{
     model::v1::{ModelDeploymentDeclaration, model_deployment_snapshot::Source},
 };
 
-use crate::{
-    scheduler::WakeableDeployments,
-    serving_state::{
-        ServingTarget, ServingTargetEligibility, ServingTargetsSource, declared_image_support,
-        declared_request_kinds, declared_text_support,
-    },
+use crate::serving_state::{
+    ServingTarget, ServingTargetEligibility, ServingTargetsSource, declared_image_support,
+    declared_request_kinds, declared_text_support, wake::WakeableDeployments,
 };
 
 /// One complete immutable set of compiled desired route declarations, with the request kinds,

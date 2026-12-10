@@ -271,8 +271,8 @@ impl WakeEnd {
 
 /// The scheduler's end of the wake channel.
 pub(crate) struct WakeInbox {
-    pub(super) receivers: WakeReceivers,
-    pub(super) board: Arc<WakeBoard>,
+    pub(crate) receivers: WakeReceivers,
+    pub(crate) board: Arc<WakeBoard>,
 }
 
 impl WakeInbox {
@@ -310,14 +310,14 @@ impl WakeInbox {
 }
 
 /// The wake signals of held requests and background ones, received apart.
-pub(super) struct WakeReceivers {
-    pub(super) held: mpsc::Receiver<WakeSignal>,
-    pub(super) background: mpsc::Receiver<WakeSignal>,
+pub(crate) struct WakeReceivers {
+    pub(crate) held: mpsc::Receiver<WakeSignal>,
+    pub(crate) background: mpsc::Receiver<WakeSignal>,
 }
 
 impl WakeReceivers {
     /// Receivers no signal ever reaches.
-    pub(super) fn closed() -> Self {
+    pub(crate) fn closed() -> Self {
         Self {
             held: mpsc::channel(1).1,
             background: mpsc::channel(1).1,
@@ -326,19 +326,19 @@ impl WakeReceivers {
 }
 
 /// One wake signal from the router.
-pub(super) struct WakeSignal {
+pub(crate) struct WakeSignal {
     /// Route members that could serve the request, in fallback order.
-    pub(super) candidates: Vec<String>,
+    pub(crate) candidates: Vec<String>,
 
     /// Where the scheduler answers a held request; none for a background wake.
-    pub(super) reply: Option<oneshot::Sender<WakeAnswer>>,
+    pub(crate) reply: Option<oneshot::Sender<WakeAnswer>>,
 
     /// When the held request's wait limit passes, or a background wake's would.
-    pub(super) deadline: Instant,
+    pub(crate) deadline: Instant,
 }
 
 /// The scheduler's answer to one held request's wake signal.
-pub(super) enum WakeAnswer {
+pub(crate) enum WakeAnswer {
     /// The named deployment wakes; its outcome ends the wait.
     Waking {
         deployment_id: String,
@@ -351,7 +351,7 @@ pub(super) enum WakeAnswer {
 /// What is waking and how many requests wait, shared by the router's handles, the scheduler's
 /// decision task and its reads, with the deployments a wake could bring back.
 #[derive(Default)]
-pub(super) struct WakeBoard {
+pub(crate) struct WakeBoard {
     state: Mutex<BoardState>,
 
     /// The deployments a wake signal may pick, as the decision task last published them.
@@ -363,7 +363,7 @@ pub(super) struct WakeBoard {
 
 impl WakeBoard {
     /// Publishes the deployments a wake signal may pick, telling readers only when they changed.
-    pub(super) fn publish_wakeable(&self, deployment_ids: BTreeSet<String>) {
+    pub(crate) fn publish_wakeable(&self, deployment_ids: BTreeSet<String>) {
         self.wakeable.send_if_modified(|current| {
             if **current == deployment_ids {
                 return false;
@@ -375,7 +375,7 @@ impl WakeBoard {
 
     /// Starts a wake of `deployment_id` and returns its outcome; a wake already in progress
     /// keeps its outcome.
-    pub(super) fn begin(&self, deployment_id: &str) -> watch::Receiver<Option<WakeEnd>> {
+    pub(crate) fn begin(&self, deployment_id: &str) -> watch::Receiver<Option<WakeEnd>> {
         let mut state = self.state();
         let outcomes = state.wakes.entry(deployment_id.to_owned()).or_default();
         if outcomes.is_empty() {
@@ -386,7 +386,7 @@ impl WakeBoard {
 
     /// Starts a wake of `deployment_id` whose requests already watch `outcome`, such as a wake
     /// that waited for its turn; a wake already in progress ends both alike.
-    pub(super) fn adopt(&self, deployment_id: &str, outcome: watch::Sender<Option<WakeEnd>>) {
+    pub(crate) fn adopt(&self, deployment_id: &str, outcome: watch::Sender<Option<WakeEnd>>) {
         self.state()
             .wakes
             .entry(deployment_id.to_owned())
@@ -395,7 +395,7 @@ impl WakeBoard {
     }
 
     /// Ends the wake of `deployment_id`, telling every request waiting on it.
-    pub(super) fn end(&self, deployment_id: &str, end: WakeEnd) {
+    pub(crate) fn end(&self, deployment_id: &str, end: WakeEnd) {
         let outcomes = self.state().wakes.remove(deployment_id);
         for outcome in outcomes.into_iter().flatten() {
             outcome.send_replace(Some(end));
@@ -403,17 +403,17 @@ impl WakeBoard {
     }
 
     /// Whether `deployment_id` is waking.
-    pub(super) fn is_waking(&self, deployment_id: &str) -> bool {
+    pub(crate) fn is_waking(&self, deployment_id: &str) -> bool {
         self.state().wakes.contains_key(deployment_id)
     }
 
     /// The deployments waking now.
-    pub(super) fn waking(&self) -> Vec<String> {
+    pub(crate) fn waking(&self) -> Vec<String> {
         self.state().wakes.keys().cloned().collect()
     }
 
     /// How many requests wait for `deployment_id`.
-    pub(super) fn waiting(&self, deployment_id: &str) -> usize {
+    pub(crate) fn waiting(&self, deployment_id: &str) -> usize {
         self.state()
             .waiting
             .get(deployment_id)
@@ -423,7 +423,7 @@ impl WakeBoard {
 
     /// Completes once the last request waiting for some deployment went away since the previous
     /// call, such as the requests a wake held once the router admitted them.
-    pub(super) async fn unwaited(&self) {
+    pub(crate) async fn unwaited(&self) {
         self.unwaited.notified().await;
     }
 

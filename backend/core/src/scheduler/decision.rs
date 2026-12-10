@@ -29,9 +29,11 @@ use super::{
     policy::SchedulingPolicy,
     service::SchedulerShared,
     swap::{SwapAction, SwapContext, SwapQueues},
+};
+use crate::serving_state::{
+    activity::{CloseOwner, DeploymentActivity},
     wake::{WakeAnswer, WakeEnd, WakeReceivers, WakeSignal},
 };
-use crate::serving_state::activity::{CloseOwner, DeploymentActivity};
 
 /// Running decision task of one scheduler; dropping it stops the task.
 pub(crate) struct SchedulerTask {
@@ -1439,7 +1441,7 @@ mod tests {
 
     /// Waits until the published wakeable deployments are exactly `expected`, and returns them.
     async fn until_wakeable(
-        wakeable: &mut crate::scheduler::WakeableDeployments,
+        wakeable: &mut crate::serving_state::wake::WakeableDeployments,
         expected: &[&str],
     ) -> Vec<String> {
         let reached = tokio::time::timeout(
