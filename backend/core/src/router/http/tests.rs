@@ -30,7 +30,6 @@ use super::{
 };
 use crate::{
     inference::adapter::{AdapterAttempt, AdapterError, AdapterResponse},
-    model::controller::serving_targets::ServingTargetsRevocationReason,
     router::{
         activity::{ActivityTracker, CloseOwner, CloseRefusal, DeploymentActivity},
         cancellation::{RequestCancellation, RequestCancellationReason},
@@ -44,6 +43,7 @@ use crate::{
         peer_service::test_support::{DEPLOYMENT, Script, WORKER_NODE_ID},
         selection::TargetSelectionError,
     },
+    serving_state::ServingTargetsRevocationReason,
 };
 
 #[test]
@@ -1836,13 +1836,13 @@ impl MeteredRouter {
         };
 
         use crate::{
-            model::controller::serving_targets::{
-                NodeDispatch, NodeServingTarget, NodeTransport, ServingTarget,
-                ServingTargetsPublisher, upstream_target_for_test_with_dispatch,
-            },
             router::{
                 adapters::peer::PeerInferenceClient,
                 peer_service::test_support::{Fixture, GENERATION},
+            },
+            serving_state::{
+                NodeDispatch, NodeServingTarget, NodeTransport, ServingTarget,
+                ServingTargetsPublisher, upstream_target_for_test_with_dispatch,
             },
         };
 

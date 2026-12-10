@@ -41,8 +41,8 @@ use super::{
     wake::{WakeBoard, WakeInbox, WakeReceivers},
 };
 use crate::{
-    model::controller::serving_targets::ServingTargetsSource,
     router::activity::{ActivityTracker, CloseOwner},
+    serving_state::ServingTargetsSource,
 };
 
 /// The model scheduler: owner of scheduling rules and of every automatic pause and wake

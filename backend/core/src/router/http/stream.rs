@@ -356,8 +356,8 @@ mod tests {
             adapter::{AdapterError, AdapterTransportError},
             openai_compatible_codec::StreamErrorFrame,
         },
-        model::controller::serving_targets::ServingTargetsRevocationReason,
         router::cancellation::{RequestCancellation, RequestCancellationReason},
+        serving_state::ServingTargetsRevocationReason,
     };
 
     #[tokio::test]

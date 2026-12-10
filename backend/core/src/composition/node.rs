@@ -115,7 +115,7 @@ pub(super) struct NodeTransports {
 /// Composed SiteNode, prepared but not yet started.
 pub(super) struct NodeServices {
     view: AcceptedNodeViewAuthority,
-    serving_targets: crate::model::controller::serving_targets::LocalServingTargetsSource,
+    serving_targets: crate::serving_state::LocalServingTargetsSource,
     log_owners: crate::deployment_logs::DeploymentLogOwners,
     diagnostics: crate::diagnostic::NodeDiagnosticReader,
     observation: NodeObservation,
@@ -377,7 +377,7 @@ pub(super) async fn compose_node(
     // Created once at startup so status reporting reads the same view the lazily built realizer
     // publishes, before and across realizer construction.
     let (serving_targets, serving_targets_source) =
-        crate::model::controller::serving_targets::LocalServingTargetsPublisher::new();
+        crate::serving_state::LocalServingTargetsPublisher::new();
     let model_lifecycle = NodeModelLifecycle::new();
     let model_slot = Arc::clone(&model_lifecycle.realizer);
     let model_state = state.clone();

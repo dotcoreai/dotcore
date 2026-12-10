@@ -40,6 +40,10 @@ use dotcore_site::{
 };
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 
+use crate::serving_state::{
+    LocalServingTargetsPublisher, LocalServingTargetsSource, ServingTargetsPublisher,
+    ServingTargetsSource,
+};
 use crate::{
     dispatch::model::RuntimeTargetMap,
     hardware::workloads::SiteWorkloadSource,
@@ -89,10 +93,6 @@ pub(crate) use node_view::deployment_status;
 pub(crate) use node_view::{NodeModelStatus, NodeViewModelInput};
 pub(crate) use projection::DeploymentProjection;
 pub(crate) use realization::DurableModelRealizationResults;
-use serving_targets::{
-    LocalServingTargetsPublisher, LocalServingTargetsSource, ServingTargetsPublisher,
-    ServingTargetsSource,
-};
 
 /// Read-only, typed model-owner input consumed by a node-local reconciler.
 ///

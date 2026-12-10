@@ -42,12 +42,9 @@ use dotcore_site::{
 use tokio::sync::Notify;
 use tracing::warn;
 
-use super::{
-    AcceleratorAttribution, ModelRealizationInput,
-    metrics::HostedAcceleratorMemory,
-    serving_targets::{LocalServingTarget, LocalServingTargetsSource},
-};
+use super::{AcceleratorAttribution, ModelRealizationInput, metrics::HostedAcceleratorMemory};
 use crate::model::state::{CurrentStateRepository, CurrentStateSnapshot};
+use crate::serving_state::{LocalServingTarget, LocalServingTargetsSource};
 
 /// Model realization input backed by the installed view's model section.
 #[derive(Clone)]

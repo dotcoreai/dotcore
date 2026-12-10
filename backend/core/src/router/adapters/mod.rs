@@ -18,7 +18,7 @@ use crate::{
             UpstreamResponse, failure_stage,
         },
     },
-    model::controller::serving_targets::LocalServingTarget,
+    serving_state::LocalServingTarget,
 };
 
 /// Runs the adapter selected by the private route target; node-hosted targets go through the
@@ -302,12 +302,12 @@ mod tests {
     use super::*;
     use crate::{
         inference::{InvalidRequest, adapter::AdapterTransportError, test_support},
-        model::controller::serving_targets::{LocalServingTarget, ServingTargetsRevocationReason},
         router::{
             cancellation::RequestCancellationReason,
             openai::{self, OpenAiRequest},
             selection::SelectedInferenceTarget,
         },
+        serving_state::{LocalServingTarget, ServingTargetsRevocationReason},
     };
 
     #[tokio::test]
@@ -1573,13 +1573,12 @@ mod tests {
     }
 
     fn upstream_target(port: u16, supports_image: bool) -> SelectedInferenceTarget {
-        let mut target =
-            crate::model::controller::serving_targets::upstream_target_for_test_with_dispatch(
-                "upstream-fixture",
-                &format!("http://127.0.0.1:{port}/v1"),
-                "private-model",
-                "test-secret",
-            );
+        let mut target = crate::serving_state::upstream_target_for_test_with_dispatch(
+            "upstream-fixture",
+            &format!("http://127.0.0.1:{port}/v1"),
+            "private-model",
+            "test-secret",
+        );
         target.supports_image = supports_image;
         SelectedInferenceTarget::Upstream(target)
     }

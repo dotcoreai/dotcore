@@ -36,11 +36,11 @@ use crate::{
             UpstreamResponse,
         },
     },
-    model::controller::serving_targets::{NodeServingTarget, NodeTransport},
     router::{
         cancellation::{RequestCancellation, RequestCancellationReason},
         peer_service::{ExactTargetAdmission, peer_invalid_request},
     },
+    serving_state::{NodeServingTarget, NodeTransport},
 };
 
 /// Stream events buffered toward the public response writer before the worker waits for it.
@@ -495,9 +495,6 @@ mod tests {
 
     use crate::{
         inference::{InvalidRequest, test_support},
-        model::controller::serving_targets::{
-            NodeDispatch, NodeTransport, ServingTargetsRevocationReason,
-        },
         router::{
             openai::{self, OpenAiRequest},
             peer_service::test_support::{
@@ -505,6 +502,7 @@ mod tests {
                 decision_request, decision_result,
             },
         },
+        serving_state::{NodeDispatch, NodeTransport, ServingTargetsRevocationReason},
         test_support::private_tls::TestAuthority,
     };
 

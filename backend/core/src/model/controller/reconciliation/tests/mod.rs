@@ -1548,7 +1548,7 @@ async fn reconciliation_from(
         )
         .expect("Runtime adapter");
     let (serving_targets_publisher, serving_targets_source) =
-        crate::model::controller::serving_targets::ServingTargetsPublisher::new();
+        crate::serving_state::ServingTargetsPublisher::new();
     let inner = InferenceControllerInner {
         workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
         preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
@@ -1659,7 +1659,7 @@ async fn reconciliation_stops_and_removes_a_valid_owned_orphan() {
         )
         .expect("Runtime adapter");
     let (serving_targets_publisher, serving_targets_source) =
-        crate::model::controller::serving_targets::ServingTargetsPublisher::new();
+        crate::serving_state::ServingTargetsPublisher::new();
     let desired = TestDesired::new(calls.clone());
     let inner = InferenceControllerInner {
         workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
@@ -1769,8 +1769,7 @@ async fn node_pass_never_treats_changed_or_newly_declared_workloads_as_orphans()
                         crate::model::controller::test_support::test_engine_integrations(),
                     accelerator_attribution: None,
                 },
-                serving_targets:
-                    crate::model::controller::serving_targets::ServingTargetsPublisher::new().0,
+                serving_targets: crate::serving_state::ServingTargetsPublisher::new().0,
                 shutdown: tokio_util::sync::CancellationToken::new(),
                 workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
                 timing: Timing::test().model,
@@ -1845,7 +1844,7 @@ async fn paused_stopped_workload_projects_paused_without_runtime_mutation() {
         )
         .expect("Runtime adapter");
     let (serving_targets_publisher, serving_targets_source) =
-        crate::model::controller::serving_targets::ServingTargetsPublisher::new();
+        crate::serving_state::ServingTargetsPublisher::new();
     let inner = InferenceControllerInner {
         workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
         preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
@@ -2820,7 +2819,7 @@ async fn loading_stopped_workload_records_startup_failure_without_restart() {
         )
         .expect("Runtime adapter");
     let (serving_targets_publisher, serving_targets_source) =
-        crate::model::controller::serving_targets::ServingTargetsPublisher::new();
+        crate::serving_state::ServingTargetsPublisher::new();
     let inner = InferenceControllerInner {
         workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
         preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
@@ -3511,7 +3510,7 @@ fn sweep_controller(
     artifacts: ArtifactManager,
 ) -> super::super::test_support::TestRealizer {
     let (serving_targets_publisher, serving_targets_source) =
-        crate::model::controller::serving_targets::ServingTargetsPublisher::new();
+        crate::serving_state::ServingTargetsPublisher::new();
     let inner = InferenceControllerInner {
         workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
         preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
@@ -4552,7 +4551,7 @@ async fn retained_docker_workload_restarts_after_pause_and_resume() {
         )
         .expect("persist preparation stage");
     let (serving_targets_publisher, serving_targets_source) =
-        crate::model::controller::serving_targets::ServingTargetsPublisher::new();
+        crate::serving_state::ServingTargetsPublisher::new();
     let reconstructed = manager_test_controller(
         desired.clone(),
         super::super::ModelRealizer {
@@ -4779,7 +4778,7 @@ async fn paused_retained_docker_deployment() -> PausedRetainedDockerDeployment {
     ready.state.as_mut().expect("current state").status = ModelDeploymentStatus::Ready as i32;
     current.upsert(ready, None).expect("current deployment");
     let (serving_targets_publisher, serving_targets_source) =
-        crate::model::controller::serving_targets::ServingTargetsPublisher::new();
+        crate::serving_state::ServingTargetsPublisher::new();
     let controller = manager_test_controller(
         desired.clone(),
         super::super::ModelRealizer {
@@ -4958,7 +4957,7 @@ async fn omitted_docker_workload_recreation_rebinds_healthy_replacement() {
         .upsert(ready_state, None)
         .expect("current deployment");
     let (serving_targets_publisher, serving_targets_source) =
-        crate::model::controller::serving_targets::ServingTargetsPublisher::new();
+        crate::serving_state::ServingTargetsPublisher::new();
     let engine_integrations = crate::model::controller::test_support::test_engine_integrations();
     engine_integrations
         .bind_workload(
@@ -5088,7 +5087,7 @@ async fn retained_docker_workload_resume_recovers_from_unconfirmed_start() {
     ready.state.as_mut().expect("current state").status = ModelDeploymentStatus::Ready as i32;
     current.upsert(ready, None).expect("current deployment");
     let (serving_targets_publisher, serving_targets_source) =
-        crate::model::controller::serving_targets::ServingTargetsPublisher::new();
+        crate::serving_state::ServingTargetsPublisher::new();
     let controller = manager_test_controller(
         desired.clone(),
         super::super::ModelRealizer {
@@ -5184,7 +5183,7 @@ async fn retained_docker_workload_resume_recovers_from_unconfirmed_start() {
         )
         .expect("persist preparation stage");
     let (serving_targets_publisher, serving_targets_source) =
-        crate::model::controller::serving_targets::ServingTargetsPublisher::new();
+        crate::serving_state::ServingTargetsPublisher::new();
     let reconstructed = manager_test_controller(
         desired.clone(),
         super::super::ModelRealizer {
@@ -5554,7 +5553,7 @@ async fn repaired_docker_artifact_recreates_a_stopped_workload_before_ready() {
         .upsert(current_deployment("deployment"), None)
         .expect("current deployment");
     let (serving_targets_publisher, serving_targets_source) =
-        crate::model::controller::serving_targets::ServingTargetsPublisher::new();
+        crate::serving_state::ServingTargetsPublisher::new();
     let engine_integrations = crate::model::controller::test_support::test_engine_integrations();
     let stale_service = dotcore_runtime::WorkloadServiceBinding::loopback(
         "stopped-workload",
@@ -5714,7 +5713,7 @@ async fn preparation_failure_cancels_and_drains_other_deployments_before_returni
         )
         .expect("Runtime adapter");
     let (serving_targets_publisher, serving_targets_source) =
-        crate::model::controller::serving_targets::ServingTargetsPublisher::new();
+        crate::serving_state::ServingTargetsPublisher::new();
     let controller = manager_test_controller(
         desired.clone(),
         super::super::ModelRealizer {
@@ -5868,7 +5867,7 @@ async fn pause_intent_cancels_a_permanently_stalled_artifact_repair() {
         .upsert(current_deployment("deployment"), None)
         .expect("current deployment");
     let (serving_targets_publisher, serving_targets_source) =
-        crate::model::controller::serving_targets::ServingTargetsPublisher::new();
+        crate::serving_state::ServingTargetsPublisher::new();
     let controller = manager_test_controller(
         desired.clone(),
         super::super::ModelRealizer {
@@ -6018,7 +6017,7 @@ async fn pause_intent_is_not_undone_by_stale_final_publication_and_other_deploym
         .upsert(second_current, None)
         .expect("second current state");
     let (serving_targets_publisher, serving_targets_source) =
-        crate::model::controller::serving_targets::ServingTargetsPublisher::new();
+        crate::serving_state::ServingTargetsPublisher::new();
     let controller = manager_test_controller(
         desired.clone(),
         super::super::ModelRealizer {

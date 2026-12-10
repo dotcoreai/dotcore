@@ -36,9 +36,7 @@ use crate::{
         adapter::{AdapterAttempt, AdapterAttemptDisposition, AdapterError, AdapterResponse},
         request_controls,
     },
-    model::controller::serving_targets::{
-        LocalServingTarget, LocalServingTargetsSource, ServingTargetsLease,
-    },
+    serving_state::{LocalServingTarget, LocalServingTargetsSource, ServingTargetsLease},
 };
 
 /// Ordered frames of one exact-target attempt as sent to the manager.
@@ -984,8 +982,8 @@ pub(crate) mod test_support {
             InferenceAttemptDisposition, InferenceCancellation, InferenceError, InferenceFuture,
             InferencePassthroughResponse, InferenceResponse,
         },
-        model::controller::serving_targets::LocalServingTargetsPublisher,
         server::private::PrivateServiceAssembly,
+        serving_state::LocalServingTargetsPublisher,
     };
 
     pub(crate) const SITE_ID: &str = "site-one";

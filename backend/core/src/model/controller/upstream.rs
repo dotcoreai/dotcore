@@ -30,7 +30,7 @@ use tracing::{Instrument, debug, error, field, info};
 
 use super::{
     DesiredDeploymentRepository, ModelLifecycleError, is_upstream_deployment,
-    serving_targets::{ServingTarget, ServingTargetsPublisher, upstream_serving_targets},
+    serving_targets::upstream_serving_targets,
     state::{
         current_error, deployment_status_state, desired_error, is_absent, loading_state,
         reconciled_generation,
@@ -43,6 +43,7 @@ use crate::model::{
         VerificationObservation, VerificationRequest, VerificationTransportError,
     },
 };
+use crate::serving_state::{ServingTarget, ServingTargetsPublisher};
 
 /// Manager-side reconciler for upstream model deployments.
 ///
@@ -628,10 +629,7 @@ mod tests {
         controller::{
             DesiredDeploymentRepository, InferenceController, ModelLifecycleController,
             ModelRealizationInput,
-            serving_targets::{
-                ServingTarget, ServingTargetsPublisher, ServingTargetsRevocationReason,
-                upstream_serving_targets,
-            },
+            serving_targets::upstream_serving_targets,
             test_support::{
                 TestCurrent, TestDesired, current_deployment, test_desired_deployment,
                 upstream_desired_deployment, valid_upstream_desired_deployment,
@@ -642,6 +640,9 @@ mod tests {
             HealthDependencies, ScriptedVerificationHttp, StableHealthJitter,
             VerificationObservation, VerificationTransportError,
         },
+    };
+    use crate::serving_state::{
+        ServingTarget, ServingTargetsPublisher, ServingTargetsRevocationReason,
     };
 
     #[tokio::test]

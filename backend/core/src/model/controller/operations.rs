@@ -1492,17 +1492,15 @@ mod tests {
         InferenceController, ModelLifecycleController, ModelLifecycleError, ModelRealizationInput,
     };
     use crate::model::{
-        controller::{
-            serving_targets::{ServingTarget, node_target_for_test},
-            test_support::{
-                TestCurrent, TestDesired, TestFailure, assert_result, current_deployment,
-                test_placement, upstream_desired_deployment,
-            },
+        controller::test_support::{
+            TestCurrent, TestDesired, TestFailure, assert_result, current_deployment,
+            test_placement, upstream_desired_deployment,
         },
         domain::ModelDeploymentExposureIntent,
         state::CurrentStateRepository,
         upstream::{ScriptedVerificationHttp, VerificationObservation, VerificationTransportError},
     };
+    use crate::serving_state::{ServingTarget, node_target_for_test};
 
     #[test]
     fn an_estimate_counts_every_lane_from_the_site_workloads_once_they_are_installed() {

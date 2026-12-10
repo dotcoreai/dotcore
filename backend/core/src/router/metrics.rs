@@ -833,7 +833,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::model::controller::serving_targets::node_target_for_test;
+    use crate::serving_state::node_target_for_test;
 
     #[test]
     fn router_metrics_are_valid_declarations() {

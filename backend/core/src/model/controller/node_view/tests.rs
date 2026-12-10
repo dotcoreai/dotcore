@@ -57,9 +57,9 @@ use crate::model::controller::{
         DEPLOYMENT_ACCELERATOR_MEMORY_USED, DEPLOYMENT_MEMORY_SOURCE, deployment_memory_records,
         deployment_metric_descriptors,
     },
-    serving_targets::{LocalServingTargetsPublisher, local_target_for_test},
     test_support::expected_start_steps,
 };
+use crate::serving_state::{LocalServingTargetsPublisher, local_target_for_test};
 
 #[test]
 fn status_reports_reconciling_until_the_record_reflects_the_assigned_generation() {

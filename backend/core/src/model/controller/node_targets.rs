@@ -33,10 +33,10 @@ use dotcore_site::{
 use tokio::time::Instant;
 use tracing::{Instrument, info, info_span, warn};
 
-use super::serving_targets::{
+use crate::model::resolved::ResolvedModelLaunch;
+use crate::serving_state::{
     NodeDispatch, NodeServingTarget, NodeTransport, ServingTargetsPublisher, declared_request_kinds,
 };
-use crate::model::resolved::ResolvedModelLaunch;
 
 /// The inference controller's single projector of node evidence into node serving targets.
 #[derive(Clone)]
@@ -381,10 +381,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        model::controller::serving_targets::{
-            ServingTarget, ServingTargetsRevocationReason, ServingTargetsSource,
-        },
         route_manager::{CompiledRouteSnapshot, RouteAvailabilityTargetsSource},
+        serving_state::{ServingTarget, ServingTargetsRevocationReason, ServingTargetsSource},
     };
 
     #[test]
@@ -699,11 +697,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_silent_node_and_an_unreadable_site_keep_the_upstream_target_and_lease() {
         let manager = Manager::new(vec![declaration("model-one", "worker-one", 1)]);
-        let upstream = ServingTarget::Upstream(
-            crate::model::controller::serving_targets::upstream_target_for_test(
-                "upstream-deployment",
-            ),
-        );
+        let upstream = ServingTarget::Upstream(crate::serving_state::upstream_target_for_test(
+            "upstream-deployment",
+        ));
         manager
             .publisher
             .upsert_deployment(upstream.deployment_id(), vec![upstream.clone()]);

@@ -1915,7 +1915,7 @@ where
     async fn retain_ready_serving_target(
         &self,
         desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
-        target: Option<Vec<super::serving_targets::LocalServingTarget>>,
+        target: Option<Vec<crate::serving_state::LocalServingTarget>>,
         operation: Option<&LifecycleOperationToken>,
     ) -> Result<(), ModelLifecycleError> {
         self.update_serving_target(desired, target, operation, ServingTargetUpdate::Retain)
@@ -1926,7 +1926,7 @@ where
     async fn publish_ready_serving_target(
         &self,
         desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
-        target: Option<Vec<super::serving_targets::LocalServingTarget>>,
+        target: Option<Vec<crate::serving_state::LocalServingTarget>>,
         operation: Option<&LifecycleOperationToken>,
     ) -> Result<bool, ModelLifecycleError> {
         self.update_serving_target(desired, target, operation, ServingTargetUpdate::Upsert)
@@ -1936,7 +1936,7 @@ where
     async fn update_serving_target(
         &self,
         desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
-        target: Option<Vec<super::serving_targets::LocalServingTarget>>,
+        target: Option<Vec<crate::serving_state::LocalServingTarget>>,
         operation: Option<&LifecycleOperationToken>,
         update: ServingTargetUpdate,
     ) -> Result<bool, ModelLifecycleError> {

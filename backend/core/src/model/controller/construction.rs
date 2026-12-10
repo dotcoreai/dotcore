@@ -36,9 +36,9 @@ use super::{
 };
 use super::{
     reconciliation::paused_initial_state,
-    serving_targets::{LocalServingTargetsPublisher, ServingTargetsPublisher},
     state::{current_error, desired_state, state_from_observation, unloading_state},
 };
+use crate::serving_state::{LocalServingTargetsPublisher, ServingTargetsPublisher};
 use crate::{
     dispatch::model::{RuntimeTargetMap, TargetObservation},
     model::state::CurrentStateRepository,
@@ -1022,8 +1022,7 @@ mod tests {
                     crate::model::controller::test_support::test_engine_integrations(),
                 accelerator_attribution: None,
             },
-            serving_targets:
-                crate::model::controller::serving_targets::ServingTargetsPublisher::new().0,
+            serving_targets: crate::serving_state::ServingTargetsPublisher::new().0,
             shutdown: tokio_util::sync::CancellationToken::new(),
             workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
             timing: Timing::test().model,

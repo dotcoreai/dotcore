@@ -17,11 +17,11 @@ use dotcore_proto::dotcore::{
 };
 
 use crate::{
-    model::controller::serving_targets::{
+    scheduler::WakeableDeployments,
+    serving_state::{
         ServingTarget, ServingTargetEligibility, ServingTargetsSource, declared_image_support,
         declared_request_kinds, declared_text_support,
     },
-    scheduler::WakeableDeployments,
 };
 
 /// One complete immutable set of compiled desired route declarations, with the request kinds,
@@ -383,7 +383,7 @@ mod tests {
     use dotcore_runtime::LoopbackEndpoint;
 
     use super::*;
-    use crate::model::controller::serving_targets::ServingTargetEligibility;
+    use crate::serving_state::ServingTargetEligibility;
 
     #[test]
     fn route_policy_uses_identical_ready_data_from_generic_targets_with_opaque_dispatch() {

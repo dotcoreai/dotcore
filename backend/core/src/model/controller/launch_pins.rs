@@ -759,12 +759,12 @@ mod tests {
     use dotcore_runtime_backends::simulated::InMemoryRuntimeBackend;
 
     use super::*;
+    use crate::serving_state::ServingTargetsPublisher;
     use crate::{
         dispatch::model::{RuntimeTargetMap, RuntimeTargetMapBuilder},
         model::controller::{
             ArtifactDependencies, ModelControllerDependencies, ModelRealizer,
             NodeModelRealizerDependencies,
-            serving_targets::ServingTargetsPublisher,
             test_support::{
                 ProjectedTestInput, test_desired_deployment, test_engine_integrations, test_site,
                 test_target_capability_source,

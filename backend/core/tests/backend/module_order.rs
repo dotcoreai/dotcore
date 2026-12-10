@@ -23,6 +23,7 @@ const TOP_LEVEL_ROWS: &[&[&str]] = &[
     ],
     &["inference"],
     &["hardware", "dispatch", "deployment_logs", "telemetry"],
+    &["serving_state"],
     &["route_manager"],
     &["model", "application"],
     &["router", "scheduler"],
@@ -46,7 +47,7 @@ const TOP_LEVEL_ALLOWED: &[(&str, &str)] = &[
     ("inference/simulated.rs", "model"),
     // removed by 02.18
     ("route_manager/service.rs", "application"),
-    // removed by 02.19 and 02.13
+    // removed by 02.19
     ("route_manager/projection.rs", "model"),
     // removed by 02.15
     ("route_manager/projection.rs", "scheduler"),

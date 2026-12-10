@@ -161,7 +161,7 @@ pub(super) fn assemble(
 /// the deployments that view assigns, and the node's retained backend diagnostics.
 pub(super) fn worker_private_services(
     view: AcceptedNodeViewAuthority,
-    serving_targets: crate::model::controller::serving_targets::LocalServingTargetsSource,
+    serving_targets: crate::serving_state::LocalServingTargetsSource,
     log_owners: crate::deployment_logs::DeploymentLogOwners,
     diagnostics: crate::diagnostic::NodeDiagnosticReader,
 ) -> crate::server::private::PrivateServiceAssembly {

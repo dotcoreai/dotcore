@@ -14,9 +14,8 @@ use crate::inference::adapter::{
     AdapterError, AdapterResponse, AdapterTransportError, UpstreamResponse,
 };
 use crate::{
-    inference::openai_compatible_codec as codec,
-    model::controller::serving_targets::UpstreamServingTarget,
-    router::cancellation::RequestCancellation,
+    inference::openai_compatible_codec as codec, router::cancellation::RequestCancellation,
+    serving_state::UpstreamServingTarget,
 };
 
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
@@ -367,7 +366,7 @@ mod tests {
         };
 
         let body = request_body(
-            &crate::model::controller::serving_targets::upstream_target_for_test("upstream"),
+            &crate::serving_state::upstream_target_for_test("upstream"),
             &request,
         )
         .expect("upstream body");

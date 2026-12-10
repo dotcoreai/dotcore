@@ -252,9 +252,7 @@ impl<C: ModelLifecycleController> ModelDeploymentService<C> {
 )]
 impl<C: ServingTargetsSourceProvider> ModelDeploymentService<C> {
     /// Returns the controller-published private source for the inference router.
-    pub(crate) fn serving_targets(
-        &self,
-    ) -> super::controller::serving_targets::ServingTargetsSource {
+    pub(crate) fn serving_targets(&self) -> crate::serving_state::ServingTargetsSource {
         self.controller.serving_targets()
     }
 }

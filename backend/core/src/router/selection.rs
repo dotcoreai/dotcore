@@ -20,12 +20,12 @@ use super::{
 };
 use crate::{
     inference::{InferenceRequest, InvalidRequest, ResolvedModelImageInputCapacity},
-    model::controller::serving_targets::{
+    route_manager::{CompiledRouteSnapshot, RouteManager},
+    scheduler::{WakeSignals, WakeableDeployments},
+    serving_state::{
         NodeServingTarget, ServingTarget, ServingTargetsLease, ServingTargetsSource,
         UpstreamServingTarget,
     },
-    route_manager::{CompiledRouteSnapshot, RouteManager},
-    scheduler::{WakeSignals, WakeableDeployments},
 };
 
 type RouteCounterKey = (String, u64, usize);
@@ -867,11 +867,11 @@ mod tests {
         *,
     };
     use crate::{
-        model::controller::serving_targets::{
+        router::activity::CloseOwner,
+        serving_state::{
             NodeDispatch, ServingTarget, ServingTargetsPublisher, node_target_for_test,
             upstream_target_for_test,
         },
-        router::activity::CloseOwner,
         test_support::private_tls::TestAuthority,
     };
 
@@ -1030,7 +1030,7 @@ mod tests {
             None,
             BTreeSet::from([InferenceRequestKind::Chat]),
             NodeDispatch {
-                transport: crate::model::controller::serving_targets::NodeTransport::Remote {
+                transport: crate::serving_state::NodeTransport::Remote {
                     address: unreachable.into(),
                 },
                 ..node_target_for_test("peer", &"b".repeat(64))
@@ -1291,7 +1291,7 @@ mod tests {
                 None,
                 decision_kinds(),
                 NodeDispatch {
-                    transport: crate::model::controller::serving_targets::NodeTransport::InProcess,
+                    transport: crate::serving_state::NodeTransport::InProcess,
                     manager_session: Fixture::manager_session(),
                     node_incarnation: Fixture::node_incarnation(),
                     binding_token: node.binding_token.clone(),
@@ -1794,9 +1794,9 @@ pub(super) mod test_support {
     use super::InferenceRouter;
     use crate::{
         inference::InferenceRequest,
-        model::controller::serving_targets::ServingTargetsPublisher,
         route_manager::{RouteAvailabilityTargetsSource, RouteDeclarationRepository, RouteManager},
         router::activity::ActivityTracker,
+        serving_state::ServingTargetsPublisher,
     };
 
     /// A router over a site's model deployments and routes; no target is ready until the test

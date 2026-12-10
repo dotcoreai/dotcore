@@ -17,7 +17,7 @@ use std::{
 use dotcore_domain::clock::Clock;
 use tokio::{sync::Notify, time::Instant};
 
-use crate::model::controller::serving_targets::ServingTargetsSource;
+use crate::serving_state::ServingTargetsSource;
 
 /// Shared per-deployment request activity and closes; clones share the same state.
 ///
@@ -294,9 +294,7 @@ mod tests {
     use futures_util::FutureExt;
 
     use super::*;
-    use crate::model::controller::serving_targets::{
-        ServingTarget, ServingTargetsPublisher, upstream_target_for_test,
-    };
+    use crate::serving_state::{ServingTarget, ServingTargetsPublisher, upstream_target_for_test};
 
     #[test]
     fn readiness_starts_when_a_serving_target_appears_and_ends_when_it_disappears() {

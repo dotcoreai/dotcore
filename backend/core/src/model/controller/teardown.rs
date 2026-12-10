@@ -1180,8 +1180,7 @@ mod tests {
                         crate::model::controller::test_support::test_engine_integrations(),
                     accelerator_attribution: None,
                 },
-                serving_targets:
-                    crate::model::controller::serving_targets::ServingTargetsPublisher::new().0,
+                serving_targets: crate::serving_state::ServingTargetsPublisher::new().0,
                 shutdown: tokio_util::sync::CancellationToken::new(),
                 preparation_logs: PreparationLogs::on_system_clock(directory),
                 workload_lifecycle: workload_lifecycle.clone(),
@@ -1425,7 +1424,7 @@ mod tests {
         _calls: Arc<Mutex<Vec<&'static str>>>,
     ) -> InferenceControllerInner<TestDesired, TestCurrent, TestDesired> {
         let (serving_targets_publisher, serving_targets_source) =
-            crate::model::controller::serving_targets::ServingTargetsPublisher::new();
+            crate::serving_state::ServingTargetsPublisher::new();
         InferenceControllerInner {
             workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
             preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(

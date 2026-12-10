@@ -272,13 +272,13 @@ mod tests {
 
     use super::*;
     use crate::{
-        model::controller::serving_targets::node_target_for_test,
         router::{
             activity::CloseOwner,
             metrics::{REQUEST_WAIT, RouterMetrics},
             selection::test_support::{RoutingFixture, group, request},
         },
         scheduler::{WakeInbox, WakeSignals, wake_channel},
+        serving_state::node_target_for_test,
     };
 
     #[tokio::test]
