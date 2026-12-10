@@ -46,7 +46,7 @@ use crate::{
         accelerator_presence,
         attribution::{
             AttributionScope, AttributionSource, PROCESS_MEMORY_PENDING, attribution_scope,
-            node_status_unavailable, not_applicable, project_identities, unavailable,
+            not_applicable, project_identities, unavailable,
         },
     },
     telemetry::TelemetrySink,
@@ -508,24 +508,6 @@ impl TrackedRealization {
     }
 }
 
-/// Owner projection of a node-hosted deployment's memory: the observation its hosting node
-/// reported with current status, else a stable unavailable reason without a refresh state, so a
-/// deployment whose node status is missing or stale never reads as a pending refresh.
-pub(super) fn node_hosted_projection(
-    desired: &ModelDeploymentDeclaration,
-    state: &ModelDeploymentState,
-    target: Option<&ExecutionTarget>,
-    reported: Option<AcceleratorMemoryObservation>,
-) -> AcceleratorMemoryObservation {
-    if let Some(reported) = reported {
-        return reported;
-    }
-    match deployment_scope(desired, state, target) {
-        Some(_) => node_status_unavailable(),
-        None => not_applicable(),
-    }
-}
-
 /// Projects from the runtime-reported memory when the target's runtime attributes it, falling back
 /// to process-identity attribution when the runtime reports none. `recorded_after` names the
 /// identities recorded after `collection` began reading hardware.
@@ -611,7 +593,7 @@ fn project(
 /// Returns where memory attribution applies to the deployment by the shared scope rule, or None
 /// when it does not: no target, an upstream deployment, or one that is paused, unloading, or
 /// failed, besides the targets the shared rule excludes.
-fn deployment_scope(
+pub(in crate::model) fn deployment_scope(
     desired: &ModelDeploymentDeclaration,
     state: &ModelDeploymentState,
     target: Option<&ExecutionTarget>,
@@ -1136,60 +1118,6 @@ pub(super) mod tests {
         let restarted = WorkloadObservation::Running(workload("node-a", "workload-a", 41, 900));
         attribution.observe("deployment-a", None, &restarted);
         assert_eq!(project(&attribution.collection()), pending);
-    }
-
-    #[test]
-    fn node_hosted_projection_uses_the_reported_observation_else_a_stable_unavailable_code() {
-        let reported = AcceleratorMemoryObservation {
-            observed_at: Some(timestamp(10)),
-            refresh: None,
-            result: node_a_usage(&[("GPU-a", 10)]),
-        };
-        assert_eq!(
-            node_hosted_projection(
-                &desired(),
-                &state(),
-                Some(&target()),
-                Some(reported.clone())
-            ),
-            reported
-        );
-
-        let expected = AcceleratorMemoryObservation {
-            observed_at: None,
-            refresh: None,
-            result: Some(accelerator_memory_observation::Result::Unavailable(
-                AcceleratorMemoryUnavailable {
-                    code: "NODE_STATUS_UNAVAILABLE".to_owned(),
-                    message:
-                        "The hosting node has not reported current status for this deployment."
-                            .to_owned(),
-                },
-            )),
-        };
-        for status in [
-            ModelDeploymentStatus::Ready,
-            ModelDeploymentStatus::Loading,
-            ModelDeploymentStatus::Unavailable,
-        ] {
-            let state = ModelDeploymentState {
-                status: status as i32,
-                ..Default::default()
-            };
-            assert_eq!(
-                node_hosted_projection(&desired(), &state, Some(&target()), None),
-                expected,
-                "{status:?}"
-            );
-        }
-        let paused = ModelDeploymentState {
-            status: ModelDeploymentStatus::Paused as i32,
-            ..Default::default()
-        };
-        assert_eq!(
-            node_hosted_projection(&desired(), &paused, Some(&target()), None),
-            not_applicable()
-        );
     }
 
     #[test]

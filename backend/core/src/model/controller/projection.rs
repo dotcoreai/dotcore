@@ -26,9 +26,10 @@ use dotcore_site::{
 
 use super::{
     CurrentStateRepository, ModelLifecycleError,
-    accelerator_memory::node_hosted_projection,
+    accelerator_memory::deployment_scope,
     state::{configuration, current_error, desired_error, desired_state},
 };
+use crate::hardware::attribution::{node_status_unavailable, not_applicable};
 use crate::inference::memory_mode::MemoryMode;
 use crate::inference::unsigned_parameter_value;
 use crate::model::{
@@ -245,6 +246,24 @@ fn accelerator_memory(
         target,
         node.and_then(|node| node.accelerator_memory.clone()),
     ))
+}
+
+/// Owner projection of a node-hosted deployment's memory: the observation its hosting node
+/// reported with current status, else a stable unavailable reason without a refresh state, so a
+/// deployment whose node status is missing or stale never reads as a pending refresh.
+fn node_hosted_projection(
+    desired: &ModelDeploymentDeclaration,
+    state: &ModelDeploymentState,
+    target: Option<&ExecutionTarget>,
+    reported: Option<AcceleratorMemoryObservation>,
+) -> AcceleratorMemoryObservation {
+    if let Some(reported) = reported {
+        return reported;
+    }
+    match deployment_scope(desired, state, target) {
+        Some(_) => node_status_unavailable(),
+        None => not_applicable(),
+    }
 }
 
 /// Projects the context the hosting node reports its engine started with, whether it is
@@ -1058,6 +1077,68 @@ mod tests {
     }
 
     /// Memory every status of `node_coordinator` reports: usage on the node's device.
+    #[test]
+    fn node_hosted_projection_uses_the_reported_observation_else_a_stable_unavailable_code() {
+        use dotcore_proto::dotcore::{
+            deployment::v1::{AcceleratorMemoryUnavailable, accelerator_memory_observation},
+            model::v1::ModelDeploymentState,
+        };
+
+        use super::{node_hosted_projection, not_applicable};
+        use crate::model::controller::accelerator_memory::tests::{desired, target};
+
+        let ready = ModelDeploymentState {
+            status: ModelDeploymentStatus::Ready as i32,
+            ..Default::default()
+        };
+        let reported = reported_memory();
+        assert_eq!(
+            node_hosted_projection(
+                &desired(),
+                &ready,
+                Some(&target()),
+                Some(reported.clone())
+            ),
+            reported
+        );
+
+        let expected = AcceleratorMemoryObservation {
+            observed_at: None,
+            refresh: None,
+            result: Some(accelerator_memory_observation::Result::Unavailable(
+                AcceleratorMemoryUnavailable {
+                    code: "NODE_STATUS_UNAVAILABLE".to_owned(),
+                    message:
+                        "The hosting node has not reported current status for this deployment."
+                            .to_owned(),
+                },
+            )),
+        };
+        for status in [
+            ModelDeploymentStatus::Ready,
+            ModelDeploymentStatus::Loading,
+            ModelDeploymentStatus::Unavailable,
+        ] {
+            let state = ModelDeploymentState {
+                status: status as i32,
+                ..Default::default()
+            };
+            assert_eq!(
+                node_hosted_projection(&desired(), &state, Some(&target()), None),
+                expected,
+                "{status:?}"
+            );
+        }
+        let paused = ModelDeploymentState {
+            status: ModelDeploymentStatus::Paused as i32,
+            ..Default::default()
+        };
+        assert_eq!(
+            node_hosted_projection(&desired(), &paused, Some(&target()), None),
+            not_applicable()
+        );
+    }
+
     fn reported_memory() -> AcceleratorMemoryObservation {
         use dotcore_proto::dotcore::deployment::v1::{
             AcceleratorMemoryDeviceUsage, AcceleratorMemoryUsageSet, accelerator_memory_observation,
