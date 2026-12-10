@@ -1177,10 +1177,7 @@ mod tests {
                 cancellation,
             )
             .await;
-        let crate::inference::InferenceAttempt::Response(
-            crate::inference::InferenceResponse::Complete(completion),
-        ) = attempt
-        else {
+        let Ok(crate::inference::ChatResponse::Complete(completion)) = attempt else {
             panic!("ninfer chat completion");
         };
         assert_eq!(completion.model_id, "route-name");
@@ -1243,10 +1240,7 @@ mod tests {
                 cancellation,
             )
             .await;
-        let crate::inference::InferenceAttempt::Response(
-            crate::inference::InferenceResponse::Complete(completion),
-        ) = attempt
-        else {
+        let Ok(crate::inference::ChatResponse::Complete(completion)) = attempt else {
             panic!("Strata chat completion");
         };
         assert_eq!(completion.model_id, "route-name");

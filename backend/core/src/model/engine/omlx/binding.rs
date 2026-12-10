@@ -49,7 +49,7 @@ mod tests {
 
     use super::*;
     use crate::inference::{
-        InferenceAttempt, InferenceError, InferenceResponse, inference_cancellation, test_support,
+        ChatResponse, InferenceAttempt, InferenceError, inference_cancellation, test_support,
     };
 
     /// oMLX 0.8.4's answer to a prompt above the context per request (`server.py`,
@@ -78,7 +78,7 @@ mod tests {
     async fn an_oversized_prompt_fails_as_a_context_length_invalid_request() {
         let attempt = invoke_answering(400, OVERSIZED_PROMPT).await;
 
-        let InferenceAttempt::Failed { error, .. } = attempt else {
+        let Err(error) = attempt else {
             panic!("classified refusal");
         };
         assert!(
@@ -91,7 +91,7 @@ mod tests {
     async fn a_memory_guard_refusal_passes_through_unclassified() {
         let attempt = invoke_answering(400, MEMORY_GUARD_REFUSAL).await;
 
-        let InferenceAttempt::Response(InferenceResponse::Passthrough(response)) = attempt else {
+        let Ok(ChatResponse::Passthrough(response)) = attempt else {
             panic!("passthrough response");
         };
         assert_eq!(response.status, 400);
@@ -100,7 +100,7 @@ mod tests {
 
     /// Sends one chat request through an oMLX binding to a loopback engine answering `status`
     /// with the JSON `body`.
-    async fn invoke_answering(status: u16, body: &str) -> InferenceAttempt {
+    async fn invoke_answering(status: u16, body: &str) -> InferenceAttempt<ChatResponse> {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("engine listener");
         let port = listener.local_addr().expect("engine address").port();
         let response = format!(

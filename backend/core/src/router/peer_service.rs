@@ -31,10 +31,9 @@ use tracing::{debug, warn};
 use super::cancellation::{RequestCancellation, RequestCancellationReason};
 use crate::{
     inference::{
-        InferenceAttemptDisposition, InferenceError, InferenceRequest, InvalidRequest,
-        InvalidRequestCategory, PEER_INFERENCE_MESSAGE_LIMIT_BYTES,
-        adapter::{AdapterAttempt, AdapterResponse},
-        request_controls,
+        ChatResponse, DecisionResponse, InferenceAttemptDisposition, InferenceError,
+        InferenceRequest, InferenceResponse, InvalidRequest, InvalidRequestCategory,
+        PEER_INFERENCE_MESSAGE_LIMIT_BYTES, request_controls,
     },
     serving_state::{LocalServingTarget, LocalServingTargetsSource, ServingTargetsLease},
 };
@@ -299,7 +298,7 @@ impl AdmittedAttempt {
             }
         };
         let outcome = match attempt {
-            AdapterAttempt::Response(AdapterResponse::Stream(mut events)) => loop {
+            Ok(InferenceResponse::Chat(ChatResponse::Stream(mut events))) => loop {
                 let event = tokio::select! {
                     biased;
                     reason = cancellation.cancelled() => {
@@ -330,16 +329,14 @@ impl AdmittedAttempt {
                     None => break "stream_completed",
                 }
             },
-            AdapterAttempt::Response(response) => match cancellation.reason() {
+            Ok(response) => match cancellation.reason() {
                 Some(reason) => cancelled(&frames, reason).await,
                 None => {
                     let _ = send(&frames, response_frame(response)).await;
                     "completed"
                 }
             },
-            AdapterAttempt::Failed { disposition, error } => {
-                failed(&frames, disposition, &error).await
-            }
+            Err(error) => failed(&frames, error.disposition(), &error).await,
         };
         debug!(
             event_kind = "peer_inference_attempt",
@@ -355,20 +352,27 @@ fn serves(local: &LocalServingTarget, target: &ExactServingTarget) -> bool {
         && local.binding_token() == target.binding_token
 }
 
-fn response_frame(response: AdapterResponse) -> Frame {
+fn response_frame(response: InferenceResponse) -> Frame {
     match response {
-        AdapterResponse::Complete(result) => Frame::Completion(result),
-        AdapterResponse::Decision(result) => Frame::DecisionResult(result),
-        AdapterResponse::Upstream(response) => Frame::Passthrough(PassthroughResponse {
-            status: u32::from(response.status),
-            headers: response
-                .headers
-                .into_iter()
-                .map(|(name, value)| PassthroughHeader { name, value })
-                .collect(),
-            body: response.body,
-        }),
-        AdapterResponse::Stream(_) => unreachable!("streams are forwarded event by event"),
+        InferenceResponse::Chat(ChatResponse::Complete(result)) => Frame::Completion(result),
+        InferenceResponse::Decision(DecisionResponse::Complete(result)) => {
+            Frame::DecisionResult(result)
+        }
+        InferenceResponse::Chat(ChatResponse::Passthrough(response))
+        | InferenceResponse::Decision(DecisionResponse::Passthrough(response)) => {
+            Frame::Passthrough(PassthroughResponse {
+                status: u32::from(response.status),
+                headers: response
+                    .headers
+                    .into_iter()
+                    .map(|(name, value)| PassthroughHeader { name, value })
+                    .collect(),
+                body: response.body,
+            })
+        }
+        InferenceResponse::Chat(ChatResponse::Stream(_)) => {
+            unreachable!("streams are forwarded event by event")
+        }
     }
 }
 
@@ -972,10 +976,9 @@ pub(crate) mod test_support {
     use super::*;
     use crate::{
         inference::{
-            DecisionResponse, EngineBinding, EngineBindingIdentity, EngineInvoker,
+            ChatResponse, DecisionResponse, EngineBinding, EngineBindingIdentity, EngineInvoker,
             EngineProbeError, EngineReadiness, EngineReadinessProbe, InferenceAttempt,
-            InferenceAttemptDisposition, InferenceCancellation, InferenceError, InferenceFuture,
-            InferencePassthroughResponse, InferenceResponse,
+            InferenceCancellation, InferenceError, InferenceFuture, InferencePassthroughResponse,
         },
         server::private::PrivateServiceAssembly,
         serving_state::LocalServingTargetsPublisher,
@@ -1232,33 +1235,22 @@ pub(crate) mod test_support {
             mut cancellation: InferenceCancellation,
         ) -> InferenceAttempt<R> {
             match script {
-                Script::RefuseConnection => InferenceAttempt::failed(
-                    InferenceAttemptDisposition::SafeToFallback,
-                    InferenceError::Provider(anyhow::anyhow!("connection refused")),
-                ),
+                Script::RefuseConnection => Err(InferenceError::Unavailable(anyhow::anyhow!(
+                    "connection refused"
+                ))),
                 Script::RefuseWhenReleased(release) => {
                     release.notified().await;
-                    InferenceAttempt::failed(
-                        InferenceAttemptDisposition::SafeToFallback,
-                        InferenceError::Provider(anyhow::anyhow!("connection refused")),
-                    )
+                    Err(InferenceError::Unavailable(anyhow::anyhow!(
+                        "connection refused"
+                    )))
                 }
-                Script::UnsupportedRequestKind => InferenceAttempt::unsupported_request_kind(),
-                Script::CancelledBy(reason) => InferenceAttempt::failed(
-                    InferenceAttemptDisposition::StartedOrAmbiguous,
-                    InferenceError::Cancelled(*reason),
-                ),
-                Script::InvalidRequest(invalid) => InferenceAttempt::failed(
-                    InferenceAttemptDisposition::NonRetryable,
-                    InferenceError::InvalidRequest(*invalid),
-                ),
+                Script::UnsupportedRequestKind => Err(InferenceError::UnsupportedRequestKind),
+                Script::CancelledBy(reason) => Err(InferenceError::Cancelled(*reason)),
+                Script::InvalidRequest(invalid) => Err(InferenceError::InvalidRequest(*invalid)),
                 Script::AwaitCancellation => {
                     let reason = cancellation.cancelled().await;
                     self.cancelled.send_replace(Some(reason));
-                    InferenceAttempt::failed(
-                        InferenceAttemptDisposition::StartedOrAmbiguous,
-                        InferenceError::Cancelled(reason),
-                    )
+                    Err(InferenceError::Cancelled(reason))
                 }
                 Script::Complete
                 | Script::Passthrough
@@ -1287,27 +1279,21 @@ pub(crate) mod test_support {
             &'a self,
             request: ChatRequest,
             mut cancellation: InferenceCancellation,
-        ) -> InferenceFuture<'a, InferenceAttempt> {
+        ) -> InferenceFuture<'a, InferenceAttempt<ChatResponse>> {
             self.record(InferenceRequest::Chat(request));
             Box::pin(async move {
                 match &self.script {
-                    Script::Complete => {
-                        InferenceAttempt::Response(InferenceResponse::Complete(completion()))
+                    Script::Complete => Ok(ChatResponse::Complete(completion())),
+                    Script::Passthrough => Ok(ChatResponse::Passthrough(passthrough())),
+                    Script::Stream(events) => {
+                        Ok(ChatResponse::Stream(scripted_stream(events, None)))
                     }
-                    Script::Passthrough => {
-                        InferenceAttempt::Response(InferenceResponse::Passthrough(passthrough()))
-                    }
-                    Script::Stream(events) => InferenceAttempt::Response(
-                        InferenceResponse::Stream(scripted_stream(events, None)),
-                    ),
-                    Script::StreamThenFail(events) => {
-                        InferenceAttempt::Response(InferenceResponse::Stream(scripted_stream(
-                            events,
-                            Some(InferenceError::Provider(anyhow::anyhow!(
-                                "engine stream broke"
-                            ))),
-                        )))
-                    }
+                    Script::StreamThenFail(events) => Ok(ChatResponse::Stream(scripted_stream(
+                        events,
+                        Some(InferenceError::Provider(anyhow::anyhow!(
+                            "engine stream broke"
+                        ))),
+                    ))),
                     Script::StreamThenAwaitCancellation(events) => {
                         let (sender, receiver) = mpsc::channel(events.len() + 1);
                         for event in events {
@@ -1323,7 +1309,7 @@ pub(crate) mod test_support {
                             cancelled.send_replace(Some(reason));
                             drop(sender);
                         });
-                        InferenceAttempt::Response(InferenceResponse::Stream(receiver))
+                        Ok(ChatResponse::Stream(receiver))
                     }
                     script => self.failure(script, cancellation).await,
                 }
@@ -1338,12 +1324,8 @@ pub(crate) mod test_support {
             self.record(InferenceRequest::Decision(request));
             Box::pin(async move {
                 match &self.script {
-                    Script::Complete => {
-                        InferenceAttempt::Response(DecisionResponse::Complete(decision_result()))
-                    }
-                    Script::Passthrough => {
-                        InferenceAttempt::Response(DecisionResponse::Passthrough(passthrough()))
-                    }
+                    Script::Complete => Ok(DecisionResponse::Complete(decision_result())),
+                    Script::Passthrough => Ok(DecisionResponse::Passthrough(passthrough())),
                     script => self.failure(script, cancellation).await,
                 }
             })

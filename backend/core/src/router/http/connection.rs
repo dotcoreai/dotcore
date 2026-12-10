@@ -20,7 +20,10 @@ use super::{
     watchers::RequestWatchers,
 };
 use crate::{
-    inference::InferenceRequest,
+    inference::{
+        ChatResponse, DecisionResponse, InferenceAttempt, InferenceError, InferenceRequest,
+        InferenceResponse,
+    },
     router::{hold::Admission, metrics::RequestOutcome},
 };
 
@@ -219,18 +222,13 @@ async fn serve_route(
         .await;
         // A decision answer is encoded once, for both its attempt outcome and its response.
         let decision = match &attempt {
-            crate::inference::adapter::AdapterAttempt::Response(
-                crate::inference::adapter::AdapterResponse::Decision(result),
-            ) => Some(decision_response(
-                route,
-                &request,
-                result,
-                &admitted_route_name,
-            )),
+            Ok(InferenceResponse::Decision(DecisionResponse::Complete(result))) => Some(
+                decision_response(route, &request, result, &admitted_route_name),
+            ),
             _ => None,
         };
         end_answered_attempt(&mut meter, route, decision.as_ref(), &attempt);
-        if attempt.allows_fallback() {
+        if attempt.as_ref().is_err_and(InferenceError::allows_fallback) {
             match span.in_scope(|| {
                 router.admit_fallback(
                     route_snapshot,
@@ -256,8 +254,8 @@ async fn serve_route(
                 }
             }
         }
-        match attempt.into_result() {
-            Ok(crate::inference::adapter::AdapterResponse::Complete(result)) => {
+        match attempt {
+            Ok(InferenceResponse::Chat(ChatResponse::Complete(result))) => {
                 let OpenAiRoute::Chat(chat_route) = route else {
                     log_unexpected_result(
                         span,
@@ -291,7 +289,7 @@ async fn serve_route(
                     None,
                 );
             }
-            Ok(crate::inference::adapter::AdapterResponse::Stream(events)) => {
+            Ok(InferenceResponse::Chat(ChatResponse::Stream(events))) => {
                 let OpenAiRoute::Chat(chat_route) = route else {
                     log_unexpected_result(
                         span,
@@ -340,7 +338,7 @@ async fn serve_route(
                 meter.finish(record_stream(span, &result));
                 return watchers.finish_write(result.map(|_| ()));
             }
-            Ok(crate::inference::adapter::AdapterResponse::Decision(_)) => {
+            Ok(InferenceResponse::Decision(DecisionResponse::Complete(_))) => {
                 let response = match decision.unwrap_or(Err("unexpected_result")) {
                     Ok(response) => response,
                     Err(failure_stage) => {
@@ -363,7 +361,10 @@ async fn serve_route(
                     None,
                 );
             }
-            Ok(crate::inference::adapter::AdapterResponse::Upstream(response)) => {
+            Ok(
+                InferenceResponse::Chat(ChatResponse::Passthrough(response))
+                | InferenceResponse::Decision(DecisionResponse::Passthrough(response)),
+            ) => {
                 break (
                     cancellation_response(target_cancellation.reason()).unwrap_or_else(|| {
                         crate::router::openai::upstream(
@@ -377,7 +378,7 @@ async fn serve_route(
                 );
             }
             // A node attempt reports its own cancellation, which the local state may not hold.
-            Err(crate::inference::InferenceError::Cancelled(reason)) => {
+            Err(InferenceError::Cancelled(reason)) => {
                 break (
                     cancellation_answer(reason),
                     target_cancellation,
@@ -385,9 +386,9 @@ async fn serve_route(
                 );
             }
             Err(
-                error @ (crate::inference::InferenceError::Provider(_)
-                | crate::inference::InferenceError::Unavailable(_)
-                | crate::inference::InferenceError::UnsupportedRequestKind),
+                error @ (InferenceError::Provider(_)
+                | InferenceError::Unavailable(_)
+                | InferenceError::UnsupportedRequestKind),
             ) => {
                 break (
                     super::stream::engine_failure_response(error.stage()),
@@ -395,14 +396,14 @@ async fn serve_route(
                     None,
                 );
             }
-            Err(crate::inference::InferenceError::UnsupportedCapability) => {
+            Err(InferenceError::UnsupportedCapability) => {
                 break (
                     crate::router::openai::image_unsupported_capability(),
                     target_cancellation,
                     None,
                 );
             }
-            Err(crate::inference::InferenceError::InvalidRequest(error)) => {
+            Err(InferenceError::InvalidRequest(error)) => {
                 // Responses clients only recognize a context refusal from a streamed failure.
                 let streamed_responses = matches!(
                     route,
@@ -440,20 +441,18 @@ fn end_answered_attempt(
     meter: &mut crate::router::metrics::RequestMeter,
     route: OpenAiRoute<'_>,
     decision: Option<&DecisionEncoding>,
-    attempt: &crate::inference::adapter::AdapterAttempt,
+    attempt: &InferenceAttempt,
 ) {
-    use crate::inference::adapter::{AdapterAttempt, AdapterResponse};
-
     let Some((outcome, stage)) = answered_attempt_end(route, decision, attempt) else {
         return;
     };
     match attempt {
-        AdapterAttempt::Response(AdapterResponse::Complete(result)) => {
+        Ok(InferenceResponse::Chat(ChatResponse::Complete(result))) => {
             if let Some(usage) = &result.usage {
                 meter.observe_usage(usage);
             }
         }
-        AdapterAttempt::Response(AdapterResponse::Decision(result)) => {
+        Ok(InferenceResponse::Decision(DecisionResponse::Complete(result))) => {
             if let Some(usage) = &result.usage {
                 meter.observe_decision_usage(usage);
             }
@@ -470,45 +469,37 @@ fn end_answered_attempt(
 pub(super) fn answered_attempt_end(
     route: OpenAiRoute<'_>,
     decision: Option<&DecisionEncoding>,
-    attempt: &crate::inference::adapter::AdapterAttempt,
+    attempt: &InferenceAttempt,
 ) -> Option<(RequestOutcome, Option<&'static str>)> {
-    use crate::inference::{
-        InferenceError,
-        adapter::{AdapterAttempt, AdapterResponse},
-    };
-
     Some(match attempt {
-        AdapterAttempt::Response(AdapterResponse::Stream(_) | AdapterResponse::Complete(_))
-            if matches!(route, OpenAiRoute::Decision(_)) =>
-        {
+        Ok(
+            InferenceResponse::Chat(ChatResponse::Stream(_))
+            | InferenceResponse::Chat(ChatResponse::Complete(_)),
+        ) if matches!(route, OpenAiRoute::Decision(_)) => {
             (RequestOutcome::Failed, Some("unexpected_result"))
         }
-        AdapterAttempt::Response(AdapterResponse::Stream(_)) => return None,
-        AdapterAttempt::Response(AdapterResponse::Complete(result))
+        Ok(InferenceResponse::Chat(ChatResponse::Stream(_))) => return None,
+        Ok(InferenceResponse::Chat(ChatResponse::Complete(result)))
             if matches!(route, OpenAiRoute::Chat(ChatRoute::Responses(_)))
                 && result.choices.len() > 1 =>
         {
             (RequestOutcome::Failed, Some("unexpected_choice"))
         }
-        AdapterAttempt::Response(AdapterResponse::Complete(_)) => (RequestOutcome::Success, None),
-        AdapterAttempt::Response(AdapterResponse::Decision(_)) => match decision {
+        Ok(InferenceResponse::Chat(ChatResponse::Complete(_))) => (RequestOutcome::Success, None),
+        Ok(InferenceResponse::Decision(DecisionResponse::Complete(_))) => match decision {
             Some(Ok(_)) => (RequestOutcome::Success, None),
             Some(Err(stage)) => (RequestOutcome::Failed, Some(stage)),
             None => (RequestOutcome::Failed, Some("unexpected_result")),
         },
-        AdapterAttempt::Response(AdapterResponse::Upstream(_)) => {
-            (RequestOutcome::Failed, Some("upstream_status"))
-        }
-        AdapterAttempt::Failed {
-            error: InferenceError::Cancelled(_),
-            ..
-        } => (RequestOutcome::Cancelled, None),
-        AdapterAttempt::Failed {
-            error:
-                error @ (InferenceError::InvalidRequest(_) | InferenceError::UnsupportedCapability),
-            ..
-        } => (RequestOutcome::Rejected, Some(error.stage())),
-        AdapterAttempt::Failed { error, .. } => (RequestOutcome::Failed, Some(error.stage())),
+        Ok(
+            InferenceResponse::Chat(ChatResponse::Passthrough(_))
+            | InferenceResponse::Decision(DecisionResponse::Passthrough(_)),
+        ) => (RequestOutcome::Failed, Some("upstream_status")),
+        Err(InferenceError::Cancelled(_)) => (RequestOutcome::Cancelled, None),
+        Err(
+            error @ (InferenceError::InvalidRequest(_) | InferenceError::UnsupportedCapability),
+        ) => (RequestOutcome::Rejected, Some(error.stage())),
+        Err(error) => (RequestOutcome::Failed, Some(error.stage())),
     })
 }
 
@@ -611,10 +602,7 @@ impl ChatRoute<'_> {
         self,
         writer: &mut tokio::net::tcp::OwnedWriteHalf,
         events: tokio::sync::mpsc::Receiver<
-            Result<
-                dotcore_proto::dotcore::inference::v1::ChatStreamEvent,
-                crate::inference::InferenceError,
-            >,
+            Result<dotcore_proto::dotcore::inference::v1::ChatStreamEvent, InferenceError>,
         >,
         cancellation: crate::router::cancellation::RequestCancellation,
         admitted_route_name: String,

@@ -30,10 +30,7 @@ use super::{
 };
 use crate::serving_state::deployment_id_for_test;
 use crate::{
-    inference::{
-        InferenceError,
-        adapter::{AdapterAttempt, AdapterResponse},
-    },
+    inference::{ChatResponse, InferenceError, InferenceResponse},
     router::{
         cancellation::{RequestCancellation, RequestCancellationReason},
         metrics::RequestOutcome,
@@ -1531,10 +1528,12 @@ async fn a_decision_on_a_route_serving_only_chat_is_invalid_and_never_dispatched
 #[test]
 fn a_responses_answer_with_several_choices_fails_its_attempt_as_its_stream_would() {
     let answer = |choices: usize| {
-        AdapterAttempt::Response(AdapterResponse::Complete(ChatCompletionResult {
-            choices: vec![ChatCompletionChoice::default(); choices],
-            ..Default::default()
-        }))
+        Ok(InferenceResponse::Chat(ChatResponse::Complete(
+            ChatCompletionResult {
+                choices: vec![ChatCompletionChoice::default(); choices],
+                ..Default::default()
+            },
+        )))
     };
     let namespaces = crate::router::openai::ToolNamespaces::default();
     let responses = OpenAiRoute::Chat(ChatRoute::Responses(&namespaces));

@@ -1078,8 +1078,12 @@ mod tests {
         )
         .await;
 
-        assert!(attempt.allows_fallback());
-        let Err(error) = attempt.into_result() else {
+        assert!(
+            attempt
+                .as_ref()
+                .is_err_and(crate::inference::InferenceError::allows_fallback)
+        );
+        let Err(error) = attempt else {
             panic!("an unreachable worker must be refused");
         };
         assert!(matches!(
@@ -1367,7 +1371,11 @@ mod tests {
                 first_deployment,
                 crate::router::peer_service::test_support::DEPLOYMENT
             );
-            assert!(attempt.allows_fallback());
+            assert!(
+                attempt
+                    .as_ref()
+                    .is_err_and(crate::inference::InferenceError::allows_fallback)
+            );
             assert_eq!(
                 node.invoker.invoked_requests(),
                 std::slice::from_ref(&request)

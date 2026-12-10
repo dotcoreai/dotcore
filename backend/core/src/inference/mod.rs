@@ -29,9 +29,9 @@ pub(crate) use binding::{
 pub use cancellation::InferenceCancellationReason;
 pub(crate) use cancellation::{InferenceCancellation, inference_cancellation};
 pub(crate) use invocation::{
-    DecisionResponse, EngineInvoker, EngineTransportFactory, InferenceAttempt,
-    InferenceAttemptDisposition, InferenceError, InferenceEventStream, InferenceFuture,
-    InferencePassthroughResponse, InferenceResponse,
+    ChatResponse, DecisionResponse, EngineInvoker, EngineTransportFactory, InferenceAttempt,
+    InferenceAttemptDisposition, InferenceError, InferenceFuture, InferencePassthroughResponse,
+    InferenceResponse,
 };
 pub(crate) use readiness::{
     EngineProbeError, EngineReadiness, EngineReadinessProbe, ReportedContext,

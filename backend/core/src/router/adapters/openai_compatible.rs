@@ -11,8 +11,7 @@ use futures_util::StreamExt;
 use tokio::sync::mpsc;
 
 use crate::inference::{
-    InferenceError, InferencePassthroughResponse,
-    adapter::{AdapterResponse, AdapterTransportError},
+    ChatResponse, InferenceError, InferencePassthroughResponse, adapter::AdapterTransportError,
 };
 use crate::{
     inference::openai_compatible_codec as codec, router::cancellation::RequestCancellation,
@@ -27,7 +26,7 @@ pub(crate) async fn invoke(
     target: UpstreamServingTarget,
     request: ChatRequest,
     mut cancellation: RequestCancellation,
-) -> Result<AdapterResponse, InferenceError> {
+) -> Result<ChatResponse, InferenceError> {
     validate_capabilities(&target, &request)?;
     let body = request_body(&target, &request)?;
     let url = chat_completions_url(target.dispatch().base_url.clone())?;
@@ -55,7 +54,7 @@ pub(crate) async fn invoke(
     let status = response.status().as_u16();
     let headers = response_headers(response.headers());
     if !(200..300).contains(&status) {
-        return Ok(AdapterResponse::Upstream(InferencePassthroughResponse {
+        return Ok(ChatResponse::Passthrough(InferencePassthroughResponse {
             status,
             headers,
             body: read_body(response, &mut cancellation).await?,
@@ -69,7 +68,7 @@ pub(crate) async fn invoke(
         .map_err(|error| InferenceError::from(AdapterTransportError::CompletionDecode(error)))
         .map(|mut completion| {
             completion.model_id = request.model_id;
-            AdapterResponse::Complete(completion)
+            ChatResponse::Complete(completion)
         })
 }
 
@@ -142,7 +141,7 @@ async fn stream(
     response: reqwest::Response,
     request: ChatRequest,
     mut cancellation: RequestCancellation,
-) -> Result<AdapterResponse, InferenceError> {
+) -> Result<ChatResponse, InferenceError> {
     let (sender, receiver) = mpsc::channel(8);
     tokio::spawn(async move {
         let result = forward_stream(response, request, &mut cancellation, &sender).await;
@@ -150,7 +149,7 @@ async fn stream(
             let _ = sender.send(Err(error)).await;
         }
     });
-    Ok(AdapterResponse::Stream(receiver))
+    Ok(ChatResponse::Stream(receiver))
 }
 
 async fn forward_stream(

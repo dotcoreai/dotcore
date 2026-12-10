@@ -47,7 +47,7 @@ use super::{
 };
 use crate::{
     application::repository::CurrentApplicationRepository as _,
-    inference::adapter::{AdapterAttempt, AdapterResponse},
+    inference::{ChatResponse, InferenceAttempt, InferenceResponse},
     router::selection::SelectedInferenceTarget,
     serving_state::NodeTransport,
 };
@@ -104,7 +104,7 @@ async fn manager_node_inference_and_logs_go_in_process_without_a_private_listene
     let attempt = harness.complete_chat("manager-route").await;
     assert!(matches!(
         attempt,
-        AdapterAttempt::Response(AdapterResponse::Complete(_))
+        Ok(InferenceResponse::Chat(ChatResponse::Complete(_)))
     ));
 
     let history = ModelServiceContract::read_deployment_logs(
@@ -240,7 +240,7 @@ async fn a_manager_restart_finds_running_manager_node_workloads_without_relaunch
 
     assert!(matches!(
         attempt,
-        AdapterAttempt::Response(AdapterResponse::Complete(_))
+        Ok(InferenceResponse::Chat(ChatResponse::Complete(_)))
     ));
     let after = runtime.call_counts();
     assert_eq!(
@@ -841,7 +841,7 @@ impl LocalNodeHarness {
 
     /// Sends one non-streaming chat through the manager's router to `route`, which must select
     /// the manager node's target for in-process dispatch.
-    async fn complete_chat(&self, route: &str) -> AdapterAttempt {
+    async fn complete_chat(&self, route: &str) -> InferenceAttempt {
         let body =
             format!(r#"{{"model":"{route}","messages":[{{"role":"user","content":"Hello"}}]}}"#);
         let crate::router::openai::OpenAiRequest::Chat(request) =

@@ -35,10 +35,10 @@ use dotcore_proto::{
 use tokio::sync::{Notify, mpsc};
 
 use super::{
-    DecisionResponse, EngineBinding, EngineBindingError, EngineBindingIdentity, EngineInvoker,
-    EngineProbeError, EngineReadiness, EngineReadinessProbe, InferenceAttempt,
-    InferenceAttemptDisposition, InferenceCancellation, InferenceError, InferenceFuture,
-    InferenceResponse, NativeInferenceProvider, ReportedContext, StartedContextReadError, decision,
+    ChatResponse, DecisionResponse, EngineBinding, EngineBindingError, EngineBindingIdentity,
+    EngineInvoker, EngineProbeError, EngineReadiness, EngineReadinessProbe, InferenceAttempt,
+    InferenceCancellation, InferenceError, InferenceFuture, NativeInferenceProvider,
+    ReportedContext, StartedContextReadError, decision,
 };
 use crate::inference::memory_mode::MemoryMode;
 
@@ -276,13 +276,10 @@ impl EngineInvoker for SimulatedInvoker {
         &'a self,
         request: ChatRequest,
         mut cancellation: InferenceCancellation,
-    ) -> InferenceFuture<'a, InferenceAttempt> {
+    ) -> InferenceFuture<'a, InferenceAttempt<ChatResponse>> {
         Box::pin(async move {
             if let Some(reason) = cancellation.reason() {
-                return InferenceAttempt::failed(
-                    InferenceAttemptDisposition::StartedOrAmbiguous,
-                    InferenceError::Cancelled(reason),
-                );
+                return Err(InferenceError::Cancelled(reason));
             }
             if let Some(test_support) = &self.test_support {
                 test_support.record(&request);
@@ -298,24 +295,19 @@ impl EngineInvoker for SimulatedInvoker {
                 tokio::select! {
                     _ = test_support.hold_after_admission() => {}
                     reason = cancellation.cancelled() => {
-                        return InferenceAttempt::failed(
-                            InferenceAttemptDisposition::StartedOrAmbiguous,
-                            InferenceError::Cancelled(reason),
-                        );
+                        return Err(InferenceError::Cancelled(reason));
                     }
                 }
             }
             let (choice, events, usage) = response(&request.model_id, &request);
             if !stream {
-                return InferenceAttempt::Response(InferenceResponse::Complete(
-                    ChatCompletionResult {
-                        completion_id: "chatcmpl_simulated".to_owned(),
-                        model_id: request.model_id,
-                        created_at_unix_seconds: 0,
-                        choices: vec![choice],
-                        usage: Some(usage),
-                    },
-                ));
+                return Ok(ChatResponse::Complete(ChatCompletionResult {
+                    completion_id: "chatcmpl_simulated".to_owned(),
+                    model_id: request.model_id,
+                    created_at_unix_seconds: 0,
+                    choices: vec![choice],
+                    usage: Some(usage),
+                }));
             }
 
             let token_interval = self.timing.token_interval;
@@ -359,7 +351,7 @@ impl EngineInvoker for SimulatedInvoker {
                     }
                 }
             });
-            InferenceAttempt::Response(InferenceResponse::Stream(receiver))
+            Ok(ChatResponse::Stream(receiver))
         })
     }
 
@@ -370,23 +362,17 @@ impl EngineInvoker for SimulatedInvoker {
     ) -> InferenceFuture<'a, InferenceAttempt<DecisionResponse>> {
         Box::pin(async move {
             if let Some(reason) = cancellation.reason() {
-                return InferenceAttempt::failed(
-                    InferenceAttemptDisposition::StartedOrAmbiguous,
-                    InferenceError::Cancelled(reason),
-                );
+                return Err(InferenceError::Cancelled(reason));
             }
             if let Some(test_support) = &self.test_support {
                 tokio::select! {
                     _ = test_support.hold_after_admission() => {}
                     reason = cancellation.cancelled() => {
-                        return InferenceAttempt::failed(
-                            InferenceAttemptDisposition::StartedOrAmbiguous,
-                            InferenceError::Cancelled(reason),
-                        );
+                        return Err(InferenceError::Cancelled(reason));
                     }
                 }
             }
-            InferenceAttempt::Response(DecisionResponse::Complete(simulated_decision(&request)))
+            Ok(DecisionResponse::Complete(simulated_decision(&request)))
         })
     }
 }
@@ -685,8 +671,7 @@ mod tests {
 
     use super::*;
     use crate::inference::{
-        InferenceCancellationReason, InferenceResponse, NativeInferenceProvider,
-        inference_cancellation,
+        ChatResponse, InferenceCancellationReason, NativeInferenceProvider, inference_cancellation,
     };
 
     #[tokio::test]
@@ -718,7 +703,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let crate::inference::InferenceAttempt::Response(InferenceResponse::Complete(response)) =
+        let Ok(ChatResponse::Complete(response)) =
             binding.invoker().invoke(request, cancellation).await
         else {
             panic!("native provider must return a complete response")
@@ -741,11 +726,10 @@ mod tests {
 
         let mut results = Vec::new();
         for _ in 0..2 {
-            let crate::inference::InferenceAttempt::Response(DecisionResponse::Complete(result)) =
-                binding
-                    .invoker()
-                    .invoke_decision(decision_request(), inference_cancellation().1)
-                    .await
+            let Ok(DecisionResponse::Complete(result)) = binding
+                .invoker()
+                .invoke_decision(decision_request(), inference_cancellation().1)
+                .await
             else {
                 panic!("native provider must answer the decision")
             };
@@ -800,7 +784,7 @@ mod tests {
             stream: Some(true),
             ..Default::default()
         };
-        let crate::inference::InferenceAttempt::Response(InferenceResponse::Stream(mut stream)) =
+        let Ok(ChatResponse::Stream(mut stream)) =
             binding.invoker().invoke(request, cancellation).await
         else {
             panic!("native provider must return a stream")
@@ -839,12 +823,9 @@ mod tests {
 
         assert!(matches!(
             attempt.await.expect("native attempt"),
-            crate::inference::InferenceAttempt::Failed {
-                error: crate::inference::InferenceError::Cancelled(
-                    InferenceCancellationReason::RouteRevoked
-                ),
-                ..
-            }
+            Err(crate::inference::InferenceError::Cancelled(
+                InferenceCancellationReason::RouteRevoked
+            ))
         ));
     }
 
@@ -864,7 +845,7 @@ mod tests {
             stream: Some(true),
             ..Default::default()
         };
-        let crate::inference::InferenceAttempt::Response(InferenceResponse::Stream(mut stream)) =
+        let Ok(ChatResponse::Stream(mut stream)) =
             binding.invoker().invoke(request, cancellation).await
         else {
             panic!("a blocked stream still returns its stream")
@@ -913,7 +894,7 @@ mod tests {
             include_stream_usage: Some(false),
             ..Default::default()
         };
-        let crate::inference::InferenceAttempt::Response(InferenceResponse::Stream(mut stream)) =
+        let Ok(ChatResponse::Stream(mut stream)) =
             binding.invoker().invoke(request, cancellation).await
         else {
             panic!("native provider must return a stream")
@@ -955,7 +936,7 @@ mod tests {
             stream: Some(true),
             ..Default::default()
         };
-        let crate::inference::InferenceAttempt::Response(InferenceResponse::Stream(mut stream)) =
+        let Ok(ChatResponse::Stream(mut stream)) =
             binding.invoker().invoke(request, cancellation).await
         else {
             panic!("native provider must return a stream")

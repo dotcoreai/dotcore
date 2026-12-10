@@ -10,7 +10,7 @@ use dotcore_proto::dotcore::inference::v1::DecisionRequest;
 use tracing::debug;
 
 use super::loopback_http::{
-    self as http, RejectionClassifier, inference_attempt, read_http_response, upstream_transport,
+    self as http, RejectionClassifier, read_http_response, upstream_transport,
 };
 use crate::inference::{
     DecisionResponse, InferenceAttempt, InferenceCancellation, InferenceError,
@@ -29,9 +29,7 @@ pub(super) async fn attempt(
     classify: Option<RejectionClassifier>,
     cancellation: InferenceCancellation,
 ) -> InferenceAttempt<DecisionResponse> {
-    inference_attempt(
-        invoke_system_one(port, served_model_id, &request, classify, cancellation).await,
-    )
+    invoke_system_one(port, served_model_id, &request, classify, cancellation).await
 }
 
 #[tracing::instrument(
@@ -94,7 +92,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::inference::{InferenceAttemptDisposition, InferenceError, inference_cancellation};
+    use crate::inference::{InferenceError, inference_cancellation};
 
     #[tokio::test]
     async fn a_decision_posts_system_one_and_returns_the_engine_answers() {
@@ -113,7 +111,7 @@ mod tests {
             systemone::encode_request(&request(vec![text("state")]), "served")
                 .expect("encoded request")
         );
-        let InferenceAttempt::Response(DecisionResponse::Complete(result)) = attempt else {
+        let Ok(DecisionResponse::Complete(result)) = attempt else {
             panic!("the engine answers must be returned");
         };
         assert_eq!(result.answers.len(), 4);
@@ -141,8 +139,7 @@ mod tests {
 
             let (attempt, _, _) = invoke_fake(response).await;
 
-            let InferenceAttempt::Response(DecisionResponse::Passthrough(passthrough)) = attempt
-            else {
+            let Ok(DecisionResponse::Passthrough(passthrough)) = attempt else {
                 panic!("a {status} response must pass through");
             };
             assert_eq!(passthrough.status, status);
@@ -171,10 +168,7 @@ mod tests {
 
         assert!(matches!(
             attempt,
-            InferenceAttempt::Failed {
-                disposition: InferenceAttemptDisposition::NonRetryable,
-                error: InferenceError::InvalidRequest(error),
-            } if error == crate::inference::InvalidRequest::unsupported_feature(Some("state"))
+            Err(InferenceError::InvalidRequest(error)) if error == crate::inference::InvalidRequest::unsupported_feature(Some("state"))
         ));
     }
 
@@ -192,11 +186,7 @@ mod tests {
         )
         .await;
 
-        let InferenceAttempt::Failed {
-            disposition: InferenceAttemptDisposition::SafeToFallback,
-            error: InferenceError::Unavailable(source),
-        } = attempt
-        else {
+        let Err(InferenceError::Unavailable(source)) = attempt else {
             panic!("a refused connection must be safe to fall back from");
         };
         let Some(TransportError::Connect(error)) = source.downcast_ref() else {
@@ -212,13 +202,7 @@ mod tests {
 
         let (attempt, _, _) = invoke_fake(response).await;
 
-        assert!(matches!(
-            attempt,
-            InferenceAttempt::Failed {
-                disposition: InferenceAttemptDisposition::StartedOrAmbiguous,
-                error: InferenceError::Provider(_),
-            }
-        ));
+        assert!(matches!(attempt, Err(InferenceError::Provider(_))));
     }
 
     const RESPONSE: &str = concat!(

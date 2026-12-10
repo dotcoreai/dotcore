@@ -30,9 +30,9 @@ use tracing::warn;
 
 use crate::{
     inference::{
-        InferenceAttemptDisposition, InferenceError, InferencePassthroughResponse,
-        InferenceRequest, PEER_INFERENCE_MESSAGE_LIMIT_BYTES,
-        adapter::{AdapterAttempt, AdapterResponse},
+        ChatResponse, DecisionResponse, InferenceAttempt, InferenceAttemptDisposition,
+        InferenceError, InferencePassthroughResponse, InferenceRequest, InferenceResponse,
+        PEER_INFERENCE_MESSAGE_LIMIT_BYTES,
     },
     router::{
         cancellation::{RequestCancellation, RequestCancellationReason},
@@ -73,7 +73,7 @@ pub(crate) async fn invoke(
     target: NodeServingTarget,
     request: InferenceRequest,
     cancellation: RequestCancellation,
-) -> AdapterAttempt {
+) -> InferenceAttempt {
     match target.dispatch().transport.clone() {
         NodeTransport::InProcess => {
             invoke_in_process(&client.local, &target, request, cancellation).await
@@ -93,7 +93,7 @@ async fn invoke_in_process(
     target: &NodeServingTarget,
     request: InferenceRequest,
     mut cancellation: RequestCancellation,
-) -> AdapterAttempt {
+) -> InferenceAttempt {
     let (local, lease) = match admission.admit(&exact_target(target)) {
         Ok(admitted) => admitted,
         Err(reason) => {
@@ -126,7 +126,7 @@ async fn invoke_remote(
     target: NodeServingTarget,
     request: InferenceRequest,
     mut cancellation: RequestCancellation,
-) -> AdapterAttempt {
+) -> InferenceAttempt {
     let channel = match channels.channel(
         &target.site_node_id,
         WorkerChannelPurpose::Inference,
@@ -167,9 +167,9 @@ async fn invoke_remote(
     match next_frame(&mut frames, &mut cancellation).await {
         Ok(Some(Frame::Admitted(_))) => {}
         Ok(Some(Frame::Rejected(rejected))) => return rejected_attempt(&target, rejected),
-        Ok(Some(_)) => return started(protocol_violation("worker sent output before admission")),
-        Ok(None) => return started(protocol_violation("worker ended the call before admission")),
-        Err(error) => return started(error),
+        Ok(Some(_)) => return Err(protocol_violation("worker sent output before admission")),
+        Ok(None) => return Err(protocol_violation("worker ended the call before admission")),
+        Err(error) => return Err(error),
     }
 
     // Exactly one outcome follows admission; a stream carries its remaining events after it. A
@@ -177,34 +177,37 @@ async fn invoke_remote(
     let chat = kind == InferenceRequestKind::Chat;
     match next_frame(&mut frames, &mut cancellation).await {
         Ok(Some(Frame::Completion(result))) if chat => {
-            AdapterAttempt::Response(AdapterResponse::Complete(result))
+            Ok(InferenceResponse::Chat(ChatResponse::Complete(result)))
         }
-        Ok(Some(Frame::StreamEvent(event))) if chat => AdapterAttempt::Response(
-            AdapterResponse::Stream(forward_stream(event, frames, cancellation)),
+        Ok(Some(Frame::StreamEvent(event))) if chat => Ok(InferenceResponse::Chat(
+            ChatResponse::Stream(forward_stream(event, frames, cancellation)),
+        )),
+        Ok(Some(Frame::DecisionResult(result))) if !chat => Ok(InferenceResponse::Decision(
+            DecisionResponse::Complete(result),
+        )),
+        Ok(Some(Frame::Completion(_) | Frame::StreamEvent(_) | Frame::DecisionResult(_))) => Err(
+            protocol_violation("worker answered with a result of another request kind"),
         ),
-        Ok(Some(Frame::DecisionResult(result))) if !chat => {
-            AdapterAttempt::Response(AdapterResponse::Decision(result))
-        }
-        Ok(Some(Frame::Completion(_) | Frame::StreamEvent(_) | Frame::DecisionResult(_))) => {
-            started(protocol_violation(
-                "worker answered with a result of another request kind",
-            ))
-        }
         Ok(Some(Frame::Passthrough(response))) => match passthrough(response) {
-            Ok(response) => AdapterAttempt::Response(AdapterResponse::Upstream(response)),
-            Err(error) => started(error),
+            Ok(response) if chat => {
+                Ok(InferenceResponse::Chat(ChatResponse::Passthrough(response)))
+            }
+            Ok(response) => Ok(InferenceResponse::Decision(DecisionResponse::Passthrough(
+                response,
+            ))),
+            Err(error) => Err(error),
         },
         Ok(Some(Frame::Failure(failure))) => {
             // No output was forwarded yet, so the worker's own disposition is honored.
-            AdapterAttempt::failed(failure_disposition(&failure), failure_error(&failure))
+            Err(attempt_failure_error(&failure))
         }
         Ok(Some(Frame::Admitted(_) | Frame::Rejected(_))) => {
-            started(protocol_violation("worker repeated its admission outcome"))
+            Err(protocol_violation("worker repeated its admission outcome"))
         }
-        Ok(None) => started(protocol_violation(
+        Ok(None) => Err(protocol_violation(
             "worker ended the call without an outcome",
         )),
-        Err(error) => started(error),
+        Err(error) => Err(error),
     }
 }
 
@@ -281,7 +284,7 @@ fn exact_target(target: &NodeServingTarget) -> ExactServingTarget {
 ///
 /// Only a failed connection or TLS handshake, or a refusal the worker issues before any
 /// handler runs, proves that no engine work started; any other loss may follow admission.
-fn call_failed(target: &NodeServingTarget, status: Status) -> AdapterAttempt {
+fn call_failed(target: &NodeServingTarget, status: Status) -> InferenceAttempt {
     let reason = match status.code() {
         Code::Unauthenticated => Some("unauthenticated"),
         Code::PermissionDenied => Some("permission_denied"),
@@ -303,7 +306,7 @@ fn call_failed(target: &NodeServingTarget, status: Status) -> AdapterAttempt {
                 code = ?status.code(),
                 "Worker exact-target call failed before any frame",
             );
-            started(InferenceError::Provider(
+            Err(InferenceError::Provider(
                 anyhow::Error::new(status).context("worker exact-target call failed"),
             ))
         }
@@ -323,7 +326,7 @@ fn connection_failed(status: &Status) -> bool {
 
 /// Classifies a worker refusal: availability reasons may fall back, an invalid request never
 /// does, and an unknown reason fails closed.
-fn rejected_attempt(target: &NodeServingTarget, rejected: ExactTargetRejected) -> AdapterAttempt {
+fn rejected_attempt(target: &NodeServingTarget, rejected: ExactTargetRejected) -> InferenceAttempt {
     let reason = ExactTargetRejectionReason::try_from(rejected.reason)
         .unwrap_or(ExactTargetRejectionReason::Unspecified);
     match reason {
@@ -348,10 +351,7 @@ fn rejected_attempt(target: &NodeServingTarget, rejected: ExactTargetRejected) -
                 param = invalid.param.unwrap_or("unspecified"),
                 "Worker refused an invalid exact-target request",
             );
-            AdapterAttempt::failed(
-                InferenceAttemptDisposition::NonRetryable,
-                InferenceError::InvalidRequest(invalid),
-            )
+            Err(InferenceError::InvalidRequest(invalid))
         }
         ExactTargetRejectionReason::Unspecified => {
             warn!(
@@ -361,7 +361,7 @@ fn rejected_attempt(target: &NodeServingTarget, rejected: ExactTargetRejected) -
                 reason = reason.as_str_name(),
                 "Worker refused the exact target for an unknown reason",
             );
-            started(protocol_violation(
+            Err(protocol_violation(
                 "worker rejected the exact target for an unknown reason",
             ))
         }
@@ -373,7 +373,7 @@ fn refused(
     target: &NodeServingTarget,
     reason: &'static str,
     error: anyhow::Error,
-) -> AdapterAttempt {
+) -> InferenceAttempt {
     warn!(
         event_kind = "peer_inference_refused",
         deployment_id = %target.deployment_id.0,
@@ -381,10 +381,7 @@ fn refused(
         reason,
         "Worker exact-target inference refused before dispatch",
     );
-    AdapterAttempt::failed(
-        InferenceAttemptDisposition::SafeToFallback,
-        InferenceError::Unavailable(error),
-    )
+    Err(InferenceError::Unavailable(error))
 }
 
 fn passthrough(
@@ -416,6 +413,19 @@ fn failure_disposition(failure: &ExactTargetFailure) -> InferenceAttemptDisposit
             InferenceAttemptDisposition::NonRetryable
         }
         _ => InferenceAttemptDisposition::StartedOrAmbiguous,
+    }
+}
+
+/// The error of a worker failure before any output: a provider failure the worker reports as
+/// safe to fall back from was unavailable before dispatch.
+fn attempt_failure_error(failure: &ExactTargetFailure) -> InferenceError {
+    match failure_error(failure) {
+        InferenceError::Provider(source)
+            if failure_disposition(failure) == InferenceAttemptDisposition::SafeToFallback =>
+        {
+            InferenceError::Unavailable(source)
+        }
+        error => error,
     }
 }
 
@@ -454,12 +464,8 @@ fn failure_error(failure: &ExactTargetFailure) -> InferenceError {
     }
 }
 
-fn cancelled(reason: RequestCancellationReason) -> AdapterAttempt {
-    started(InferenceError::Cancelled(reason))
-}
-
-fn started(error: InferenceError) -> AdapterAttempt {
-    AdapterAttempt::failed(InferenceAttemptDisposition::StartedOrAmbiguous, error)
+fn cancelled(reason: RequestCancellationReason) -> InferenceAttempt {
+    Err(InferenceError::Cancelled(reason))
 }
 
 fn protocol_violation(message: &str) -> InferenceError {
@@ -516,7 +522,7 @@ mod tests {
 
         let attempt = peer.invoke(request.clone(), uncancelled()).await;
 
-        let AdapterAttempt::Response(AdapterResponse::Complete(result)) = attempt else {
+        let Ok(InferenceResponse::Chat(ChatResponse::Complete(result))) = attempt else {
             panic!("the worker completion must be returned");
         };
         assert_eq!(result, completion());
@@ -553,7 +559,7 @@ mod tests {
 
         let attempt = peer.invoke(stream_request(), uncancelled()).await;
 
-        let AdapterAttempt::Response(AdapterResponse::Stream(stream)) = attempt else {
+        let Ok(InferenceResponse::Chat(ChatResponse::Stream(stream))) = attempt else {
             panic!("the worker stream must be returned");
         };
         assert_eq!(
@@ -575,7 +581,7 @@ mod tests {
 
         let attempt = peer.invoke(canonical_request(), uncancelled()).await;
 
-        let AdapterAttempt::Response(AdapterResponse::Upstream(response)) = attempt else {
+        let Ok(InferenceResponse::Chat(ChatResponse::Passthrough(response))) = attempt else {
             panic!("the worker passthrough must be returned");
         };
         assert_eq!(
@@ -606,7 +612,7 @@ mod tests {
 
         assert!(matches!(
             attempt,
-            AdapterAttempt::Response(AdapterResponse::Complete(_))
+            Ok(InferenceResponse::Chat(ChatResponse::Complete(_)))
         ));
         let received = peer.worker.invoker.requests();
         assert_eq!(received, [request]);
@@ -627,13 +633,10 @@ mod tests {
 
         let attempt = peer.invoke(request, uncancelled()).await;
 
-        assert!(!attempt.allows_fallback());
+        assert!(!attempt.as_ref().is_err_and(InferenceError::allows_fallback));
         assert!(matches!(
             attempt,
-            AdapterAttempt::Failed {
-                disposition: InferenceAttemptDisposition::NonRetryable,
-                error: InferenceError::InvalidRequest(error),
-            } if error == InvalidRequest::invalid_field(Some("model"))
+            Err(InferenceError::InvalidRequest(error)) if error == InvalidRequest::invalid_field(Some("model"))
         ));
         assert!(peer.worker.invoker.requests().is_empty());
     }
@@ -647,13 +650,10 @@ mod tests {
 
         let attempt = peer.invoke(canonical_request(), uncancelled()).await;
 
-        assert!(!attempt.allows_fallback());
+        assert!(!attempt.as_ref().is_err_and(InferenceError::allows_fallback));
         assert!(matches!(
             attempt,
-            AdapterAttempt::Failed {
-                disposition: InferenceAttemptDisposition::NonRetryable,
-                error: InferenceError::InvalidRequest(error),
-            } if error == InvalidRequest::invalid_field(Some("top_k"))
+            Err(InferenceError::InvalidRequest(error)) if error == InvalidRequest::invalid_field(Some("top_k"))
         ));
         assert_eq!(peer.worker.invoker.requests().len(), 1);
     }
@@ -699,7 +699,7 @@ mod tests {
                 },
             );
             assert!(
-                !attempt.allows_fallback(),
+                !attempt.as_ref().is_err_and(InferenceError::allows_fallback),
                 "reason {reason} must fail closed"
             );
         }
@@ -711,7 +711,7 @@ mod tests {
                     ..Default::default()
                 },
             )
-            .allows_fallback()
+            .is_err_and(|error| error.allows_fallback())
         );
     }
 
@@ -738,7 +738,7 @@ mod tests {
 
         assert!(matches!(
             attempt,
-            AdapterAttempt::Response(AdapterResponse::Complete(_))
+            Ok(InferenceResponse::Chat(ChatResponse::Complete(_)))
         ));
         assert_eq!(node.invoker.requests(), [canonical_request()]);
     }
@@ -902,7 +902,7 @@ mod tests {
             )
             .await;
 
-        let AdapterAttempt::Response(AdapterResponse::Decision(result)) = attempt else {
+        let Ok(InferenceResponse::Decision(DecisionResponse::Complete(result))) = attempt else {
             panic!("the worker decision result must be returned");
         };
         assert_eq!(result, decision_result());
@@ -918,7 +918,7 @@ mod tests {
         let unsupported = PeerFixture::start(Script::UnsupportedRequestKind).await;
         let decision = || InferenceRequest::Decision(decision_request());
 
-        let AdapterAttempt::Response(AdapterResponse::Upstream(response)) =
+        let Ok(InferenceResponse::Decision(DecisionResponse::Passthrough(response))) =
             passthrough.invoke_request(decision(), uncancelled()).await
         else {
             panic!("the worker passthrough must be returned");
@@ -928,8 +928,8 @@ mod tests {
             (400, b"{\"error\":\"bad\"}".to_vec())
         );
         let attempt = unsupported.invoke_request(decision(), uncancelled()).await;
-        assert!(attempt.allows_fallback());
-        let Err(error) = attempt.into_result() else {
+        assert!(attempt.as_ref().is_err_and(InferenceError::allows_fallback));
+        let Err(error) = attempt else {
             panic!("an unserved request kind must be refused");
         };
         // The worker's refusal reads like a local one.
@@ -948,8 +948,8 @@ mod tests {
             )
             .await;
 
-        assert!(!attempt.allows_fallback());
-        let Err(InferenceError::InvalidRequest(remote)) = attempt.into_result() else {
+        assert!(!attempt.as_ref().is_err_and(InferenceError::allows_fallback));
+        let Err(InferenceError::InvalidRequest(remote)) = attempt else {
             panic!("the worker's context length rejection must be an invalid request");
         };
         assert_eq!(remote, InvalidRequest::context_length());
@@ -980,8 +980,8 @@ mod tests {
 
         let attempt = peer.invoke(stream_request(), uncancelled()).await;
 
-        assert!(!attempt.allows_fallback());
-        let AdapterAttempt::Response(AdapterResponse::Stream(stream)) = attempt else {
+        assert!(!attempt.as_ref().is_err_and(InferenceError::allows_fallback));
+        let Ok(InferenceResponse::Chat(ChatResponse::Stream(stream))) = attempt else {
             panic!("output commits the stream");
         };
         let items = collect(stream).await;
@@ -1030,13 +1030,12 @@ mod tests {
             .await
             .expect("adapter returns promptly")
             .expect("adapter task");
-        assert!(!attempt.allows_fallback());
+        assert!(!attempt.as_ref().is_err_and(InferenceError::allows_fallback));
         assert!(matches!(
             attempt,
-            AdapterAttempt::Failed {
-                error: InferenceError::Cancelled(RequestCancellationReason::ClientDisconnected),
-                ..
-            }
+            Err(InferenceError::Cancelled(
+                RequestCancellationReason::ClientDisconnected
+            ))
         ));
         assert_eq!(
             peer.worker.invoker.cancellation().await,
@@ -1055,7 +1054,7 @@ mod tests {
             PeerFixture::start(Script::StreamThenAwaitCancellation(vec![started.clone()])).await;
         let (cancellation, _client, route) = cancellation_with_senders();
         let attempt = peer.invoke(stream_request(), cancellation).await;
-        let AdapterAttempt::Response(AdapterResponse::Stream(mut stream)) = attempt else {
+        let Ok(InferenceResponse::Chat(ChatResponse::Stream(mut stream))) = attempt else {
             panic!("the worker stream must be returned");
         };
         assert_eq!(
@@ -1097,7 +1096,7 @@ mod tests {
             let attempt = peer.invoke(canonical_request(), uncancelled()).await;
             assert!(matches!(
                 attempt,
-                AdapterAttempt::Response(AdapterResponse::Complete(_))
+                Ok(InferenceResponse::Chat(ChatResponse::Complete(_)))
             ));
         }
         let second = CountingProxy::start(peer.worker_address).await;
@@ -1110,7 +1109,7 @@ mod tests {
 
         assert!(matches!(
             attempt,
-            AdapterAttempt::Response(AdapterResponse::Complete(_))
+            Ok(InferenceResponse::Chat(ChatResponse::Complete(_)))
         ));
         assert_eq!(
             (first.connections(), second.connections()),
@@ -1147,7 +1146,7 @@ mod tests {
 
         assert!(matches!(
             attempt,
-            AdapterAttempt::Response(AdapterResponse::Complete(_))
+            Ok(InferenceResponse::Chat(ChatResponse::Complete(_)))
         ));
     }
 
@@ -1273,7 +1272,7 @@ mod tests {
             &self,
             request: ChatRequest,
             cancellation: RequestCancellation,
-        ) -> AdapterAttempt {
+        ) -> InferenceAttempt {
             self.invoke_request(InferenceRequest::Chat(request), cancellation)
                 .await
         }
@@ -1282,7 +1281,7 @@ mod tests {
             &self,
             request: InferenceRequest,
             cancellation: RequestCancellation,
-        ) -> AdapterAttempt {
+        ) -> InferenceAttempt {
             timeout(
                 Duration::from_secs(10),
                 invoke(&self.client, self.target.clone(), request, cancellation),
@@ -1327,9 +1326,12 @@ mod tests {
     }
 
     /// Asserts a safe-to-fall-back pre-dispatch refusal and returns its safe message.
-    fn assert_refused_before_dispatch(attempt: AdapterAttempt, message: &str) -> String {
-        assert!(attempt.allows_fallback(), "refusal must allow fallback");
-        let Err(error) = attempt.into_result() else {
+    fn assert_refused_before_dispatch(attempt: InferenceAttempt, message: &str) -> String {
+        assert!(
+            attempt.as_ref().is_err_and(InferenceError::allows_fallback),
+            "refusal must allow fallback"
+        );
+        let Err(error) = attempt else {
             panic!("the attempt must be refused");
         };
         let InferenceError::Unavailable(source) = &error else {

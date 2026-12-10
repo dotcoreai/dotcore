@@ -16,10 +16,9 @@ use dotcore_proto::dotcore::model::v1::{ResolvedLocalModelDeploymentSnapshot, St
 use tokio::sync::watch;
 
 use super::{
-    DecisionResponse, EngineInvoker, EngineProbeError, EngineReadiness, EngineReadinessProbe,
-    InferenceAttempt, InferenceAttemptDisposition, InferenceCancellation,
-    InferenceCancellationReason, InferenceError, InferenceFuture, ReportedContext,
-    StartedContextReadError,
+    ChatResponse, DecisionResponse, EngineInvoker, EngineProbeError, EngineReadiness,
+    EngineReadinessProbe, InferenceAttempt, InferenceCancellation, InferenceCancellationReason,
+    InferenceError, InferenceFuture, ReportedContext, StartedContextReadError,
 };
 
 /// Exact process-local identity for one bound engine service.
@@ -283,12 +282,11 @@ impl EngineInvoker for RevocableInvoker {
         &'a self,
         request: ChatRequest,
         cancellation: InferenceCancellation,
-    ) -> InferenceFuture<'a, InferenceAttempt> {
+    ) -> InferenceFuture<'a, InferenceAttempt<ChatResponse>> {
         if self.revocation.borrow().is_some() {
-            return Box::pin(std::future::ready(InferenceAttempt::failed(
-                InferenceAttemptDisposition::StartedOrAmbiguous,
-                InferenceError::Cancelled(InferenceCancellationReason::RouteRevoked),
-            )));
+            return Box::pin(std::future::ready(Err(InferenceError::Cancelled(
+                InferenceCancellationReason::RouteRevoked,
+            ))));
         }
         self.inner.invoke(
             request,
@@ -302,10 +300,9 @@ impl EngineInvoker for RevocableInvoker {
         cancellation: InferenceCancellation,
     ) -> InferenceFuture<'a, InferenceAttempt<DecisionResponse>> {
         if self.revocation.borrow().is_some() {
-            return Box::pin(std::future::ready(InferenceAttempt::failed(
-                InferenceAttemptDisposition::StartedOrAmbiguous,
-                InferenceError::Cancelled(InferenceCancellationReason::RouteRevoked),
-            )));
+            return Box::pin(std::future::ready(Err(InferenceError::Cancelled(
+                InferenceCancellationReason::RouteRevoked,
+            ))));
         }
         self.inner.invoke_decision(
             request,
@@ -405,7 +402,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::inference::{InferenceResponse, inference_cancellation};
+    use crate::inference::{ChatResponse, inference_cancellation};
 
     struct ReadyProbe;
 
@@ -427,13 +424,13 @@ mod tests {
             &'a self,
             request: ChatRequest,
             _: InferenceCancellation,
-        ) -> InferenceFuture<'a, InferenceAttempt> {
-            Box::pin(std::future::ready(InferenceAttempt::Response(
-                InferenceResponse::Complete(ChatCompletionResult {
+        ) -> InferenceFuture<'a, InferenceAttempt<ChatResponse>> {
+            Box::pin(std::future::ready(Ok(ChatResponse::Complete(
+                ChatCompletionResult {
                     completion_id: format!("completion-{}", request.model_id),
                     ..Default::default()
-                }),
-            )))
+                },
+            ))))
         }
 
         fn invoke_decision<'a>(
@@ -441,9 +438,9 @@ mod tests {
             _: DecisionRequest,
             _: InferenceCancellation,
         ) -> InferenceFuture<'a, InferenceAttempt<DecisionResponse>> {
-            Box::pin(std::future::ready(InferenceAttempt::Response(
-                DecisionResponse::Complete(DecisionResult::default()),
-            )))
+            Box::pin(std::future::ready(Ok(DecisionResponse::Complete(
+                DecisionResult::default(),
+            ))))
         }
     }
 
@@ -594,7 +591,7 @@ mod tests {
                 served_model_id: "model-a".to_owned(),
             }
         );
-        let InferenceAttempt::Response(InferenceResponse::Complete(result)) = binding
+        let Ok(ChatResponse::Complete(result)) = binding
             .invoker()
             .invoke(
                 ChatRequest {
@@ -640,20 +637,18 @@ mod tests {
                 .invoker()
                 .invoke(ChatRequest::default(), cancellation.clone())
                 .await,
-            InferenceAttempt::Failed {
-                error: InferenceError::Cancelled(InferenceCancellationReason::RouteRevoked),
-                ..
-            }
+            Err(InferenceError::Cancelled(
+                InferenceCancellationReason::RouteRevoked
+            ))
         ));
         assert!(matches!(
             first
                 .invoker()
                 .invoke_decision(DecisionRequest::default(), cancellation)
                 .await,
-            InferenceAttempt::Failed {
-                error: InferenceError::Cancelled(InferenceCancellationReason::RouteRevoked),
-                ..
-            }
+            Err(InferenceError::Cancelled(
+                InferenceCancellationReason::RouteRevoked
+            ))
         ));
         assert!(resolver.retire_inactive(&identity));
     }
@@ -698,7 +693,7 @@ mod tests {
                 .invoker()
                 .invoke(ChatRequest::default(), cancellation)
                 .await,
-            InferenceAttempt::Response(InferenceResponse::Complete(_))
+            Ok(ChatResponse::Complete(_))
         ));
     }
 

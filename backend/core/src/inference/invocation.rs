@@ -28,7 +28,7 @@ pub(crate) trait EngineInvoker: Send + Sync {
         &'a self,
         request: ChatRequest,
         cancellation: InferenceCancellation,
-    ) -> InferenceFuture<'a, InferenceAttempt>;
+    ) -> InferenceFuture<'a, InferenceAttempt<ChatResponse>>;
 
     /// Answers one decision request. An engine that does not serve decisions fails with
     /// [`InferenceError::UnsupportedRequestKind`] before any work, which is safe to fall back
@@ -46,30 +46,9 @@ pub(crate) trait EngineTransportFactory: Send + Sync {
     fn bind_loopback(&self, port: u16, served_model_id: String) -> Arc<dyn EngineInvoker>;
 }
 
-/// One engine attempt, retaining whether router fallback remains safe; `R` is the response type
-/// of the attempted request kind.
-pub(crate) enum InferenceAttempt<R = InferenceResponse> {
-    Response(R),
-
-    Failed {
-        disposition: InferenceAttemptDisposition,
-        error: InferenceError,
-    },
-}
-
-impl<R> InferenceAttempt<R> {
-    pub(crate) fn failed(disposition: InferenceAttemptDisposition, error: InferenceError) -> Self {
-        Self::Failed { disposition, error }
-    }
-
-    /// Refuses a request kind the engine does not serve, before any engine work.
-    pub(crate) fn unsupported_request_kind() -> Self {
-        Self::failed(
-            InferenceAttemptDisposition::SafeToFallback,
-            InferenceError::UnsupportedRequestKind,
-        )
-    }
-}
+/// One engine or adapter attempt: the response of the attempted request kind, or the failure
+/// that ended it. Whether the router may try another target follows from the failure alone.
+pub(crate) type InferenceAttempt<R = InferenceResponse> = Result<R, InferenceError>;
 
 /// Whether an unsuccessful attempt may advance to another fallback target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,8 +61,16 @@ pub(crate) enum InferenceAttemptDisposition {
     NonRetryable,
 }
 
-/// Canonical result of one local or upstream inference attempt.
+/// Canonical result of one attempt of any request kind, mirroring the request it answers.
 pub(crate) enum InferenceResponse {
+    Chat(ChatResponse),
+
+    Decision(DecisionResponse),
+}
+
+/// Canonical result of one chat attempt: a completion, a stream of events, or the provider's
+/// unsuccessful response.
+pub(crate) enum ChatResponse {
     Complete(ChatCompletionResult),
 
     Stream(InferenceEventStream),
@@ -138,6 +125,11 @@ impl InferenceError {
         Self::Provider(anyhow::anyhow!(message.to_owned()))
     }
 
+    /// Whether the router may still try another target after this failure.
+    pub(crate) fn allows_fallback(&self) -> bool {
+        self.disposition() == InferenceAttemptDisposition::SafeToFallback
+    }
+
     /// Whether the router may try another target after this failure.
     pub(crate) fn disposition(&self) -> InferenceAttemptDisposition {
         match self {
@@ -181,5 +173,49 @@ impl InferenceError {
             }
         }
         "upstream"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_failures_before_any_work_allow_fallback_and_invalid_requests_never_retry() {
+        let cases = [
+            (
+                InferenceError::Unavailable(anyhow::anyhow!("refused")),
+                InferenceAttemptDisposition::SafeToFallback,
+            ),
+            (
+                InferenceError::UnsupportedRequestKind,
+                InferenceAttemptDisposition::SafeToFallback,
+            ),
+            (
+                InferenceError::Provider(anyhow::anyhow!("failed")),
+                InferenceAttemptDisposition::StartedOrAmbiguous,
+            ),
+            (
+                InferenceError::Cancelled(InferenceCancellationReason::RouteRevoked),
+                InferenceAttemptDisposition::StartedOrAmbiguous,
+            ),
+            (
+                InferenceError::UnsupportedCapability,
+                InferenceAttemptDisposition::StartedOrAmbiguous,
+            ),
+            (
+                InferenceError::InvalidRequest(InvalidRequest::invalid_field(Some("top_k"))),
+                InferenceAttemptDisposition::NonRetryable,
+            ),
+        ];
+
+        for (error, disposition) in cases {
+            assert_eq!(error.disposition(), disposition, "{error}");
+            assert_eq!(
+                error.allows_fallback(),
+                disposition == InferenceAttemptDisposition::SafeToFallback,
+                "{error}"
+            );
+        }
     }
 }

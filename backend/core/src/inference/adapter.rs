@@ -1,24 +1,10 @@
 //! Engine adapter wire types shared by the router's adapters and the engine transports.
 //!
-//! The types describe one attempt to serve a request on an engine and how it fails. The router
-//! and the engine transports both build on them, so neither depends on the other.
+//! The transport error describes how an exchange with an engine or upstream provider failed and
+//! names a safe diagnostic stage for it. The router and the engine transports both build on it,
+//! so neither depends on the other.
 
-use dotcore_proto::dotcore::inference::v1::{ChatCompletionResult, DecisionResult};
-
-use super::{
-    InferenceAttemptDisposition, InferenceError, InferenceEventStream, InferencePassthroughResponse,
-};
-
-/// Result from one private serving adapter before public OpenAI API encoding.
-pub(crate) enum AdapterResponse {
-    Complete(ChatCompletionResult),
-
-    Stream(InferenceEventStream),
-
-    Decision(DecisionResult),
-
-    Upstream(InferencePassthroughResponse),
-}
+use super::InferenceError;
 
 /// Shared OpenAI-compatible adapter transport and wire-protocol failure.
 #[derive(Debug, thiserror::Error)]
@@ -98,67 +84,5 @@ impl AdapterTransportError {
 impl From<AdapterTransportError> for InferenceError {
     fn from(error: AdapterTransportError) -> Self {
         Self::Provider(anyhow::Error::new(error))
-    }
-}
-
-/// One adapter attempt, retaining whether its failure can safely advance fallback.
-pub(crate) enum AdapterAttempt {
-    Response(AdapterResponse),
-
-    Failed {
-        disposition: InferenceAttemptDisposition,
-        error: InferenceError,
-    },
-}
-
-impl AdapterAttempt {
-    pub(crate) fn from_result(result: Result<AdapterResponse, InferenceError>) -> Self {
-        match result {
-            Ok(response) => Self::Response(response),
-            Err(error) => Self::Failed {
-                disposition: error.disposition(),
-                error,
-            },
-        }
-    }
-
-    /// Records a failure under its disposition; a safe-to-fall-back provider failure is reported
-    /// as the target being unavailable before dispatch. An invalid request is never retryable,
-    /// whatever disposition its source claimed.
-    pub(crate) fn failed(disposition: InferenceAttemptDisposition, error: InferenceError) -> Self {
-        let disposition = match error {
-            InferenceError::InvalidRequest(_) => InferenceAttemptDisposition::NonRetryable,
-            _ => disposition,
-        };
-        let error = match disposition {
-            InferenceAttemptDisposition::SafeToFallback => pre_dispatch_error(error),
-            InferenceAttemptDisposition::StartedOrAmbiguous
-            | InferenceAttemptDisposition::NonRetryable => error,
-        };
-        Self::Failed { disposition, error }
-    }
-
-    pub(crate) fn allows_fallback(&self) -> bool {
-        matches!(
-            self,
-            Self::Failed {
-                disposition: InferenceAttemptDisposition::SafeToFallback,
-                ..
-            }
-        )
-    }
-
-    pub(crate) fn into_result(self) -> Result<AdapterResponse, InferenceError> {
-        match self {
-            Self::Response(response) => Ok(response),
-            Self::Failed { error, .. } => Err(error),
-        }
-    }
-}
-
-fn pre_dispatch_error(error: InferenceError) -> InferenceError {
-    match error {
-        InferenceError::Provider(error) => InferenceError::Unavailable(error),
-        error => error,
     }
 }

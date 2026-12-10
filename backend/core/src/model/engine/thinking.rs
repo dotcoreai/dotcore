@@ -17,8 +17,8 @@ use serde_json::{Value, value::RawValue};
 
 use super::definition::EngineDefinition;
 use crate::inference::{
-    DecisionResponse, EngineInvoker, InferenceAttempt, InferenceAttemptDisposition,
-    InferenceCancellation, InferenceError, InferenceFuture, InvalidRequest, request_controls,
+    ChatResponse, DecisionResponse, EngineInvoker, InferenceAttempt, InferenceCancellation,
+    InferenceError, InferenceFuture, InvalidRequest, request_controls,
 };
 
 /// OpenAI's effort level names, weakest to strongest, which every effort-aware engine knows.
@@ -68,12 +68,11 @@ impl EngineInvoker for ThinkingInvoker {
         &'a self,
         mut request: ChatRequest,
         cancellation: InferenceCancellation,
-    ) -> InferenceFuture<'a, InferenceAttempt> {
+    ) -> InferenceFuture<'a, InferenceAttempt<ChatResponse>> {
         if let Err(invalid) = apply(&mut request, &self.declaration, self.engine) {
-            return Box::pin(std::future::ready(InferenceAttempt::failed(
-                InferenceAttemptDisposition::NonRetryable,
-                InferenceError::InvalidRequest(invalid),
-            )));
+            return Box::pin(std::future::ready(Err(InferenceError::InvalidRequest(
+                invalid,
+            ))));
         }
         self.inner.invoke(request, cancellation)
     }
@@ -291,7 +290,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        inference::{InferenceResponse, InvalidRequestCategory},
+        inference::{ChatResponse, InvalidRequestCategory},
         model::engine::definition::definition,
     };
 
@@ -568,14 +567,16 @@ mod tests {
             .invoke(chat(Some("turbo"), None), cancellation)
             .await;
 
-        let InferenceAttempt::Failed {
-            disposition,
-            error: InferenceError::InvalidRequest(invalid),
-        } = attempt
-        else {
+        let Err(error) = attempt else {
             panic!("invalid request expected");
         };
-        assert_eq!(disposition, InferenceAttemptDisposition::NonRetryable);
+        assert_eq!(
+            error.disposition(),
+            crate::inference::InferenceAttemptDisposition::NonRetryable
+        );
+        let InferenceError::InvalidRequest(invalid) = error else {
+            panic!("invalid request expected");
+        };
         assert_eq!(invalid.category, InvalidRequestCategory::InvalidField);
         assert_eq!(invalid.param, Some("reasoning_effort"));
     }
@@ -672,10 +673,7 @@ mod tests {
         let attempt = invoker.invoke(request, cancellation).await;
 
         assert!(
-            matches!(
-                attempt,
-                InferenceAttempt::Response(InferenceResponse::Complete(_))
-            ),
+            matches!(attempt, Ok(ChatResponse::Complete(_))),
             "{kind:?} completion"
         );
         serde_json::from_slice(&engine.await.expect("engine task")).expect("JSON request body")

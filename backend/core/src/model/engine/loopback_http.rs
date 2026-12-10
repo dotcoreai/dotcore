@@ -21,8 +21,9 @@ use tokio::{
 
 use super::{openai_compatible_transport, system_one_transport};
 use crate::inference::{
-    DecisionResponse, EngineInvoker, InferenceAttempt, InferenceCancellation, InferenceError,
-    InferenceFuture, InvalidRequest, adapter::AdapterTransportError as TransportError,
+    ChatResponse, DecisionResponse, EngineInvoker, InferenceAttempt, InferenceCancellation,
+    InferenceError, InferenceFuture, InvalidRequest,
+    adapter::AdapterTransportError as TransportError,
 };
 
 /// Endpoint-bound engine invoker for one local engine service.
@@ -65,11 +66,11 @@ impl EngineInvoker for LoopbackInvoker {
         &'a self,
         request: ChatRequest,
         cancellation: InferenceCancellation,
-    ) -> InferenceFuture<'a, InferenceAttempt> {
+    ) -> InferenceFuture<'a, InferenceAttempt<ChatResponse>> {
         if !self.serves(InferenceRequestKind::Chat) {
-            return Box::pin(std::future::ready(
-                InferenceAttempt::unsupported_request_kind(),
-            ));
+            return Box::pin(std::future::ready(Err(
+                InferenceError::UnsupportedRequestKind,
+            )));
         }
         Box::pin(openai_compatible_transport::attempt(
             self.port,
@@ -86,9 +87,9 @@ impl EngineInvoker for LoopbackInvoker {
         cancellation: InferenceCancellation,
     ) -> InferenceFuture<'a, InferenceAttempt<DecisionResponse>> {
         if !self.serves(InferenceRequestKind::Decision) {
-            return Box::pin(std::future::ready(
-                InferenceAttempt::unsupported_request_kind(),
-            ));
+            return Box::pin(std::future::ready(Err(
+                InferenceError::UnsupportedRequestKind,
+            )));
         }
         Box::pin(system_one_transport::attempt(
             self.port,
@@ -141,15 +142,6 @@ pub(crate) fn matches_format(message: &str, format: &str) -> bool {
         remaining = rest;
     }
     remaining.is_empty()
-}
-
-/// Converts one transport result into the engine-neutral attempt a binding returns, keeping
-/// whether its failure may fall back.
-pub(super) fn inference_attempt<R>(result: Result<R, InferenceError>) -> InferenceAttempt<R> {
-    match result {
-        Ok(response) => InferenceAttempt::Response(response),
-        Err(error) => InferenceAttempt::failed(error.disposition(), error),
-    }
 }
 
 /// Connects to the engine on `port` and sends one JSON `body` to `path`, accepting `accept`.
