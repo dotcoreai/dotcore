@@ -23,7 +23,7 @@ use dotcore_proto::dotcore::{
 };
 
 use crate::{
-    hardware::capacity::WholePoolClaim,
+    capacity::WholePoolClaim,
     inference::{memory_mode::MemoryMode, unsigned_parameter_value},
     model::resolution::{
         LocalModelSelection, ModelLaunchResolutionError, ResolvedLocalModelValues,

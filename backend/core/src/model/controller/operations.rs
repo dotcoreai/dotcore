@@ -527,7 +527,7 @@ where
 fn site_workloads<D, S>(
     inner: &ManagerInferenceControllerInner<D, S>,
     inventory: &TargetCapabilityInventory,
-) -> Result<crate::hardware::capacity::NodeWorkloads, ModelLifecycleError>
+) -> Result<crate::capacity::NodeWorkloads, ModelLifecycleError>
 where
     D: super::DesiredDeploymentRepository,
     S: CurrentStateRepository,
@@ -547,10 +547,10 @@ where
 /// `deployments`, with the memory of other lanes left as other use. Either way the verdicts are
 /// the same; the source only names more of the measured use.
 fn estimate_workloads(
-    site_workloads: Option<&dyn crate::hardware::workloads::SiteWorkloadSource>,
+    site_workloads: Option<&dyn crate::capacity::workloads::SiteWorkloadSource>,
     inventory: &TargetCapabilityInventory,
     deployments: impl FnOnce() -> Result<Vec<ModelDeployment>, ModelLifecycleError>,
-) -> Result<crate::hardware::capacity::NodeWorkloads, ModelLifecycleError> {
+) -> Result<crate::capacity::NodeWorkloads, ModelLifecycleError> {
     if let Some(source) = site_workloads {
         match source.node_workloads(Some(inventory)) {
             Ok(workloads) => return Ok(workloads),
@@ -1509,8 +1509,8 @@ mod tests {
         use dotcore_domain::MemoryArchitecture;
         use dotcore_site::node::target_inventory::TargetCapabilityInventory;
 
-        use crate::hardware::{
-            capacity::{Estimate, NodeWorkloads, Workload, WorkloadKey, WorkloadPhase},
+        use crate::capacity::{
+            Estimate, NodeWorkloads, Workload, WorkloadKey, WorkloadPhase,
             workloads::{SiteWorkloadSource, SiteWorkloadsError},
         };
 

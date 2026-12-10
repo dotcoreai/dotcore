@@ -11,6 +11,7 @@
 mod evaluation;
 mod node;
 mod snapshot;
+pub(crate) mod workloads;
 
 use std::collections::BTreeMap;
 
@@ -866,3 +867,35 @@ fn occupy(pools: &mut [Pool], workloads: &[Workload]) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod vocabulary {
+    #[test]
+    fn capacity_sources_have_no_controller_vocabulary() {
+        for (name, source) in [
+            ("mod.rs", include_str!("mod.rs")),
+            ("evaluation.rs", include_str!("evaluation.rs")),
+            ("node.rs", include_str!("node.rs")),
+            ("snapshot.rs", include_str!("snapshot.rs")),
+            ("workloads.rs", include_str!("workloads.rs")),
+        ] {
+            let production = source
+                .split("#[cfg(test)]")
+                .next()
+                .expect("production source");
+            for forbidden in [
+                ["crate::", "model"].concat(),
+                ["crate::", "application"].concat(),
+                ["model::", "v1"].concat(),
+                ["application::", "v1"].concat(),
+                ["Model", "Deployment"].concat(),
+                ["Application", "Deployment"].concat(),
+            ] {
+                assert!(
+                    !production.contains(&forbidden),
+                    "{name} contains {forbidden}"
+                );
+            }
+        }
+    }
+}

@@ -35,11 +35,9 @@ use dotcore_site::node::target_inventory::TargetCapabilityInventory;
 use tracing::{debug, warn};
 
 use crate::{
-    hardware::{
-        capacity::{StartingContext, WorkloadPhase},
-        selection::{
-            HardwareClassSelectionError, SelectedTargetCapabilities, select_hardware_class,
-        },
+    capacity::{StartingContext, WorkloadPhase},
+    hardware::selection::{
+        HardwareClassSelectionError, SelectedTargetCapabilities, select_hardware_class,
     },
     model::{
         compatibility::{

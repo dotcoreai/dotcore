@@ -27,7 +27,7 @@ pub use crate::{composition::NodeLiveness, inference::simulated::SimulatedInfere
 /// Bytes a host pool of `total` bytes keeps free for the operating system and a starting
 /// workload's processes, so hardware tests load what the product would.
 pub fn host_reserve_bytes(total: u64) -> u64 {
-    crate::hardware::capacity::host_reserve_bytes(total)
+    crate::capacity::host_reserve_bytes(total)
 }
 
 /// Evaluates every profile of `models` on `targets` through the profile compatibility read, with

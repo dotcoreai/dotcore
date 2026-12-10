@@ -24,7 +24,7 @@ use dotcore_site::node::{
 };
 use tracing::{debug, info, warn};
 
-use crate::hardware::workloads::{SiteWorkloadSource, SiteWorkloadsError};
+use crate::capacity::workloads::{SiteWorkloadSource, SiteWorkloadsError};
 pub(crate) use conversion::memory_pool;
 use conversion::node_memory;
 pub(crate) use scheduler_capacity::SchedulerCapacityRead;
@@ -171,8 +171,8 @@ mod tests {
     use prost::Message;
 
     use super::{NodeMemoryRead, NodeReadings};
-    use crate::hardware::{
-        capacity::NodeWorkloads,
+    use crate::capacity::{
+        NodeWorkloads,
         workloads::{SiteWorkloadSource, SiteWorkloadsError, join_lanes},
     };
 

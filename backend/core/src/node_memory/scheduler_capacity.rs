@@ -15,9 +15,9 @@ use tracing::debug;
 
 use super::{NodeMemoryReadError, NodeReadings};
 use crate::{
-    hardware::{
-        capacity::{DrawnPools, NodeSnapshot, WorkloadKey},
+    capacity::{
         workloads::SiteWorkloadSource,
+        {DrawnPools, NodeSnapshot, WorkloadKey},
     },
     scheduler::{CapacityReadError, CapacitySnapshot, SchedulerCapacity},
 };
@@ -134,12 +134,12 @@ mod tests {
 
     use super::SchedulerCapacityRead;
     use crate::{
-        hardware::{
-            capacity::{
+        capacity::{
+            workloads::{SiteWorkloadSource, SiteWorkloadsError},
+            {
                 DrawnPools, Estimate, NodeWorkloads, PoolIdentity, Workload, WorkloadKey,
                 WorkloadPhase,
             },
-            workloads::{SiteWorkloadSource, SiteWorkloadsError},
         },
         scheduler::SchedulerCapacity,
     };

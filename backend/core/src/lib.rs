@@ -27,6 +27,7 @@ pub mod telemetry;
 #[cfg(feature = "test-support")]
 pub mod testing;
 
+pub(crate) mod capacity;
 pub(crate) mod deployment_logs;
 pub(crate) mod diagnostic;
 pub(crate) mod hardware;

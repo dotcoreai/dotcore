@@ -8,7 +8,7 @@
 
 use dotcore_proto::dotcore::deployment::v1::MemoryFit;
 
-use crate::hardware::capacity::DrawnPools;
+use crate::capacity::DrawnPools;
 
 /// Takes snapshots of the memory of the nodes model deployments run on.
 pub(crate) trait SchedulerCapacity: Send + Sync {
@@ -61,7 +61,7 @@ pub(super) mod fake {
     use dotcore_proto::dotcore::deployment::v1::MemoryFit;
 
     use super::{CapacityReadError, CapacitySnapshot, SchedulerCapacity};
-    use crate::hardware::capacity::{DrawnPools, PoolIdentity};
+    use crate::capacity::{DrawnPools, PoolIdentity};
 
     /// Memory capacity as a test declares it: each pool's free bytes and each deployment's node,
     /// pools and estimate. A deployment fits when every pool it draws from has room for its

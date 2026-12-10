@@ -406,7 +406,7 @@ where
         application_service
             .observer_controller()
             .set_remote_status_source(coordinator.clone());
-        let site_workloads: Arc<dyn crate::hardware::workloads::SiteWorkloadSource> = Arc::new(
+        let site_workloads: Arc<dyn crate::capacity::workloads::SiteWorkloadSource> = Arc::new(
             controllers::ControllerWorkloads::new(model_controller.deployment_projection(), {
                 let applications = application_service.observer_controller();
                 move || Ok(applications.public_projection()?.deployments)

@@ -41,12 +41,10 @@ use dotcore_site::node::target_inventory::TargetCapabilityInventory;
 
 use crate::{
     SecretGenerator,
-    hardware::{
-        capacity::{Estimate, whole_pool_claim},
-        selection::{
-            HardwareClassSelectionError, SelectedTargetCapabilities,
-            TargetCapabilitySelectionError, select_hardware_class, select_target_capabilities,
-        },
+    capacity::{Estimate, whole_pool_claim},
+    hardware::selection::{
+        HardwareClassSelectionError, SelectedTargetCapabilities, TargetCapabilitySelectionError,
+        select_hardware_class, select_target_capabilities,
     },
     inference::memory_mode::MemoryMode,
     model::{
@@ -3866,7 +3864,7 @@ mod tests {
     #[test]
     fn a_full_gpu_launch_beside_a_claim_of_unknown_size_is_refused_naming_it_while_its_preview_resolves()
      {
-        use crate::hardware::capacity::{Estimate, Workload, WorkloadKey, WorkloadPhase};
+        use crate::capacity::{Estimate, Workload, WorkloadKey, WorkloadPhase};
 
         let catalog = unsized_catalog(false);
         let model_id = CatalogModelId("fixture-model".to_owned());

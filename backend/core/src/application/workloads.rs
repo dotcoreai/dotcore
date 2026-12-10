@@ -14,7 +14,7 @@ use dotcore_proto::dotcore::{
 };
 use dotcore_site::node::target_inventory::{CapabilityObservation, TargetCapabilityInventory};
 
-use crate::hardware::capacity::{Estimate, NodeWorkloads, Workload, WorkloadKey, WorkloadPhase};
+use crate::capacity::{Estimate, NodeWorkloads, Workload, WorkloadKey, WorkloadPhase};
 
 /// Returns the application deployments of each node as workloads holding its memory, in
 /// deployment order, each with its target's devices and memory architecture from `inventory`;

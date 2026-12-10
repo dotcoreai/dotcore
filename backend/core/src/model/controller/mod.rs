@@ -45,8 +45,8 @@ use crate::serving_state::{
     ServingTargetsSource,
 };
 use crate::{
+    capacity::workloads::SiteWorkloadSource,
     dispatch::model::RuntimeTargetMap,
-    hardware::workloads::SiteWorkloadSource,
     model::{
         ModelTeardownApplicationRouteBlocker, domain::ModelDeploymentExposureIntent,
         repository::ModelDeclarationRepositoryError, sizing_scenario::SizingScenario,
@@ -173,7 +173,7 @@ pub(crate) trait DesiredDeploymentRepository: ModelRealizationInput {
         configuration: &dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration,
         exposure: &ModelDeploymentExposureIntent,
         name: Option<&str>,
-        workloads: &crate::hardware::capacity::NodeWorkloads,
+        workloads: &crate::capacity::NodeWorkloads,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError>;
 
     /// Resolves a local deployment beside what `workloads` hold of each node's memory, without
@@ -181,7 +181,7 @@ pub(crate) trait DesiredDeploymentRepository: ModelRealizationInput {
     fn preview_local_model(
         &self,
         _request: &CreateLocalModelDeploymentRequest,
-        _workloads: &crate::hardware::capacity::NodeWorkloads,
+        _workloads: &crate::capacity::NodeWorkloads,
     ) -> Result<ResolvedLocalModelDeploymentSnapshot, ModelDeclarationRepositoryError> {
         Err(ModelDeclarationRepositoryError::InvalidState(
             "local deployment preview is unavailable",
@@ -206,7 +206,7 @@ pub(crate) trait DesiredDeploymentRepository: ModelRealizationInput {
         _target: Option<&dotcore_proto::dotcore::deployment::v1::ExactPlacement>,
         _scenario: Option<&SizingScenario>,
         _inventory: Option<&TargetCapabilityInventory>,
-        _workloads: &crate::hardware::capacity::NodeWorkloads,
+        _workloads: &crate::capacity::NodeWorkloads,
     ) -> Result<ListModelProfileCompatibilityResponse, ModelDeclarationRepositoryError> {
         Err(ModelDeclarationRepositoryError::InvalidState(
             "model profile compatibility is unavailable",
@@ -450,7 +450,7 @@ impl DesiredDeploymentRepository for crate::model::repository::ModelDeclarationR
         configuration: &dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration,
         exposure: &ModelDeploymentExposureIntent,
         name: Option<&str>,
-        workloads: &crate::hardware::capacity::NodeWorkloads,
+        workloads: &crate::capacity::NodeWorkloads,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
         self.load_model(
             model_id,
@@ -466,7 +466,7 @@ impl DesiredDeploymentRepository for crate::model::repository::ModelDeclarationR
     fn preview_local_model(
         &self,
         request: &CreateLocalModelDeploymentRequest,
-        workloads: &crate::hardware::capacity::NodeWorkloads,
+        workloads: &crate::capacity::NodeWorkloads,
     ) -> Result<ResolvedLocalModelDeploymentSnapshot, ModelDeclarationRepositoryError> {
         let configuration =
             request
@@ -505,7 +505,7 @@ impl DesiredDeploymentRepository for crate::model::repository::ModelDeclarationR
         target: Option<&dotcore_proto::dotcore::deployment::v1::ExactPlacement>,
         scenario: Option<&SizingScenario>,
         inventory: Option<&TargetCapabilityInventory>,
-        workloads: &crate::hardware::capacity::NodeWorkloads,
+        workloads: &crate::capacity::NodeWorkloads,
     ) -> Result<ListModelProfileCompatibilityResponse, ModelDeclarationRepositoryError> {
         self.profile_compatibility(model_id, target, scenario, inventory, workloads)
     }

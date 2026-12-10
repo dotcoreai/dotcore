@@ -677,7 +677,7 @@ impl DesiredDeploymentRepository for TestDesired {
         _configuration: &dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration,
         _exposure: &super::ModelDeploymentExposureIntent,
         _name: Option<&str>,
-        _workloads: &crate::hardware::capacity::NodeWorkloads,
+        _workloads: &crate::capacity::NodeWorkloads,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
         let failure = self.operation("desired load")?;
         let mut deployment =
@@ -1483,7 +1483,7 @@ impl AcquisitionControllerHarness {
                 &crate::test_support::local_model_configuration(),
                 &super::ModelDeploymentExposureIntent::Hidden,
                 None,
-                &crate::hardware::capacity::NodeWorkloads::new(),
+                &crate::capacity::NodeWorkloads::new(),
             )
             .expect("present intent");
         self.desired.listener().notify_one();

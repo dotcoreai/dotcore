@@ -31,10 +31,10 @@ use dotcore_site::node::target_inventory::TargetCapabilityInventory;
 use tracing::{debug, warn};
 
 use crate::{
-    hardware::attribution::PROCESS_MEMORY_PENDING,
-    hardware::capacity::{
+    capacity::{
         Estimate, NodeWorkloads, StartingTotalContext, Workload, WorkloadKey, WorkloadPhase,
     },
+    hardware::attribution::PROCESS_MEMORY_PENDING,
     hardware::selection::{
         HardwareClassSelectionError, SelectedTargetCapabilities, TargetCapabilitySelectionError,
         select_last_observed_target_capabilities, select_target_capabilities,
@@ -732,7 +732,7 @@ mod tests {
     fn local_deployments_hold_their_node_memory_by_phase_and_claim_it_until_ready() {
         use dotcore_proto::dotcore::model::v1::{ModelDeploymentStatus, model_deployment_snapshot};
 
-        use crate::hardware::capacity::{Estimate, Workload, WorkloadKey, WorkloadPhase};
+        use crate::capacity::{Estimate, Workload, WorkloadKey, WorkloadPhase};
 
         let (target, inventory) =
             crate::test_support::execution_target_capabilities(ExecutionPlatform::linux_amd64());
@@ -841,14 +841,8 @@ mod tests {
                 .map(|workload| (workload.key.clone(), workload.claim_while_running))
                 .collect::<Vec<_>>(),
             [
-                (
-                    crate::hardware::capacity::WorkloadKey::inference("growing"),
-                    true
-                ),
-                (
-                    crate::hardware::capacity::WorkloadKey::inference("holding"),
-                    false
-                ),
+                (crate::capacity::WorkloadKey::inference("growing"), true),
+                (crate::capacity::WorkloadKey::inference("holding"), false),
             ]
         );
     }
@@ -862,9 +856,9 @@ mod tests {
             CapabilityObservation, DeviceMemoryFacts, HostMemoryFacts, NodeMemoryFacts,
         };
 
-        use crate::hardware::{
-            attribution::unavailable,
+        use crate::{
             capacity::{NodeHardware, Segment, SegmentSource, TargetCapacity, WorkloadKey},
+            hardware::attribution::unavailable,
         };
 
         const RESERVED: u64 = 512 * 1024 * 1024;

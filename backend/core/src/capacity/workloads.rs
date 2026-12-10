@@ -8,7 +8,7 @@
 
 use dotcore_site::node::target_inventory::TargetCapabilityInventory;
 
-use super::capacity::NodeWorkloads;
+use super::NodeWorkloads;
 
 /// Answers the workloads of every site node across lanes.
 pub(crate) trait SiteWorkloadSource: Send + Sync {

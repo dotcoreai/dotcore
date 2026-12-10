@@ -737,7 +737,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        hardware::capacity::{DrawnPools, PoolIdentity},
+        capacity::{DrawnPools, PoolIdentity},
         scheduler::{
             ModelScheduler,
             test_support::{

@@ -6850,7 +6850,7 @@ async fn an_input_change_wakes_a_settled_observer_without_waiting_for_the_safety
             &crate::test_support::local_model_configuration(),
             &ModelDeploymentExposureIntent::Hidden,
             None,
-            &crate::hardware::capacity::NodeWorkloads::new(),
+            &crate::capacity::NodeWorkloads::new(),
         )
         .expect("Load");
     desired.listener().notify_one();

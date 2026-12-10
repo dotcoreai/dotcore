@@ -7,7 +7,7 @@ use dotcore_proto::dotcore::capacity::v1::{
 };
 use dotcore_site::node::target_inventory::{CapabilityObservation, NodeMemoryObservation};
 
-use crate::hardware::capacity::{
+use crate::capacity::{
     NodeCapacity, PoolKind, PoolView, Segment, SegmentSource, Workload, WorkloadKey, WorkloadLane,
 };
 

@@ -11,10 +11,8 @@ use std::time::SystemTime;
 use dotcore_proto::dotcore::capacity::v1::{MemoryPoolPreview, PlacementPreview};
 
 use crate::{
-    hardware::{
-        capacity::{PoolPreview, demand, preview},
-        selection::SelectedTargetCapabilities,
-    },
+    capacity::{PoolPreview, demand, preview},
+    hardware::selection::SelectedTargetCapabilities,
     model::resolution::ResolvedLocalModelValues,
 };
 

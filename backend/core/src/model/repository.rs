@@ -189,7 +189,7 @@ impl ModelDeclarationRepository {
         configuration: &LocalModelDeploymentConfiguration,
         exposure: &ModelDeploymentExposureIntent,
         name: Option<&str>,
-        workloads: &crate::hardware::capacity::NodeWorkloads,
+        workloads: &crate::capacity::NodeWorkloads,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
         let deployment_id = self.site.reserve_deployment_id(&[model_id])?;
         let snapshot = self.site.model_snapshot()?;
@@ -228,7 +228,7 @@ impl ModelDeclarationRepository {
         profile_id: &str,
         placement: &ExactPlacement,
         configuration: &LocalModelDeploymentConfiguration,
-        workloads: &crate::hardware::capacity::NodeWorkloads,
+        workloads: &crate::capacity::NodeWorkloads,
     ) -> Result<
         dotcore_proto::dotcore::model::v1::ResolvedLocalModelDeploymentSnapshot,
         ModelDeclarationRepositoryError,
@@ -268,7 +268,7 @@ impl ModelDeclarationRepository {
         target: Option<&ExactPlacement>,
         scenario: Option<&SizingScenario>,
         inventory: Option<&TargetCapabilityInventory>,
-        workloads: &crate::hardware::capacity::NodeWorkloads,
+        workloads: &crate::capacity::NodeWorkloads,
     ) -> Result<ListModelProfileCompatibilityResponse, ModelDeclarationRepositoryError> {
         let site = self.site.model_snapshot()?;
         let models = self
@@ -653,7 +653,7 @@ impl ModelDeclarationRepository {
         profile_id: &str,
         placement: &ExactPlacement,
         configuration: &LocalModelDeploymentConfiguration,
-        workloads: &crate::hardware::capacity::NodeWorkloads,
+        workloads: &crate::capacity::NodeWorkloads,
         purpose: ResolutionPurpose,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
         let catalog_model_id = CatalogModelId(model_id.to_owned());
@@ -740,7 +740,7 @@ enum ResolutionPurpose {
 pub(crate) struct EstimateTarget<'a> {
     pub(crate) placement: &'a ExactPlacement,
     pub(crate) inventory: &'a TargetCapabilityInventory,
-    pub(crate) workloads: &'a crate::hardware::capacity::NodeWorkloads,
+    pub(crate) workloads: &'a crate::capacity::NodeWorkloads,
 }
 
 /// Estimates a configuration, `completed` with its profile defaults from the operator's
@@ -759,7 +759,7 @@ pub(crate) fn estimate_on_execution_target(
     completed: &LocalModelDeploymentConfiguration,
     execution_target: &dotcore_proto::dotcore::site::v1::ExecutionTarget,
     inventory: &TargetCapabilityInventory,
-    workloads: &crate::hardware::capacity::NodeWorkloads,
+    workloads: &crate::capacity::NodeWorkloads,
 ) -> Result<EstimateLocalModelResourcesResponse, ModelDeclarationRepositoryError> {
     let estimates_apply = completed.custom_argument_tokens.is_empty();
     let mut selected =
@@ -1473,7 +1473,7 @@ mod tests {
                     &LocalModelDeploymentConfiguration::default(),
                     &ModelDeploymentExposureIntent::Hidden,
                     None,
-                    &crate::hardware::capacity::NodeWorkloads::new(),
+                    &crate::capacity::NodeWorkloads::new(),
                 )
                 .expect("deployment");
             (generator.calls(), local_snapshot(&deployment))
@@ -1532,7 +1532,7 @@ mod tests {
                 "strata-q4",
                 &placement,
                 &typed,
-                &crate::hardware::capacity::NodeWorkloads::new(),
+                &crate::capacity::NodeWorkloads::new(),
             )
             .expect("preview without a secret value");
         assert_eq!(
@@ -1551,7 +1551,7 @@ mod tests {
                         configuration,
                         &ModelDeploymentExposureIntent::Hidden,
                         None,
-                        &crate::hardware::capacity::NodeWorkloads::new(),
+                        &crate::capacity::NodeWorkloads::new(),
                     )
                 };
                 (
@@ -1648,7 +1648,7 @@ mod tests {
                     },
                     &ModelDeploymentExposureIntent::Hidden,
                     None,
-                    &crate::hardware::capacity::NodeWorkloads::new(),
+                    &crate::capacity::NodeWorkloads::new(),
                 )
                 .expect_err("invalid typed secret")
                 .to_string();
@@ -1691,7 +1691,7 @@ mod tests {
                 &LocalModelDeploymentConfiguration::default(),
                 &ModelDeploymentExposureIntent::Hidden,
                 None,
-                &crate::hardware::capacity::NodeWorkloads::new(),
+                &crate::capacity::NodeWorkloads::new(),
             )
             .expect("deployment");
 
@@ -1743,7 +1743,7 @@ mod tests {
                 "fixture-profile",
                 &placement,
                 &configuration,
-                &crate::hardware::capacity::NodeWorkloads::new(),
+                &crate::capacity::NodeWorkloads::new(),
             )
             .expect("unpinned preview");
         let created = repository
@@ -1754,7 +1754,7 @@ mod tests {
                 &configuration,
                 &ModelDeploymentExposureIntent::Hidden,
                 None,
-                &crate::hardware::capacity::NodeWorkloads::new(),
+                &crate::capacity::NodeWorkloads::new(),
             )
             .expect("accepted unpinned deployment on the manager's node");
 
@@ -1823,7 +1823,7 @@ mod tests {
                 "fixture-profile",
                 &placement,
                 &configuration,
-                &crate::hardware::capacity::NodeWorkloads::new(),
+                &crate::capacity::NodeWorkloads::new(),
             )
             .expect("unpinned preview");
         let created = repository
@@ -1834,7 +1834,7 @@ mod tests {
                 &configuration,
                 &ModelDeploymentExposureIntent::Hidden,
                 None,
-                &crate::hardware::capacity::NodeWorkloads::new(),
+                &crate::capacity::NodeWorkloads::new(),
             )
             .expect("accepted unpinned deployment on the worker node");
 
@@ -1929,7 +1929,7 @@ mod tests {
                     execution_target_id: "fixture-target".to_owned(),
                 },
                 &configuration,
-                &crate::hardware::capacity::NodeWorkloads::new(),
+                &crate::capacity::NodeWorkloads::new(),
             )
             .expect("resolved preview");
 
@@ -2020,7 +2020,7 @@ mod tests {
                 &configuration,
                 &ModelDeploymentExposureIntent::Hidden,
                 Some("Preview parity"),
-                &crate::hardware::capacity::NodeWorkloads::new(),
+                &crate::capacity::NodeWorkloads::new(),
             )
             .expect("created deployment");
         assert_eq!(created.model_deployment_id, "fixture-model-e9dcf");
@@ -2109,7 +2109,7 @@ mod tests {
                 "fixture-profile",
                 &placement,
                 &configuration,
-                &crate::hardware::capacity::NodeWorkloads::new(),
+                &crate::capacity::NodeWorkloads::new(),
             );
             let Some(device_count) = device_count else {
                 preview.expect("one-device preview");
@@ -2123,7 +2123,7 @@ mod tests {
                     &configuration,
                     &ModelDeploymentExposureIntent::Hidden,
                     None,
-                    &crate::hardware::capacity::NodeWorkloads::new(),
+                    &crate::capacity::NodeWorkloads::new(),
                 )
                 .expect_err("mismatched creation");
 
@@ -2340,7 +2340,7 @@ mod tests {
                 &configuration,
                 &ModelDeploymentExposureIntent::Hidden,
                 Some("Remote fixture"),
-                &crate::hardware::capacity::NodeWorkloads::new(),
+                &crate::capacity::NodeWorkloads::new(),
             )
             .expect("remote node admission");
 
@@ -2371,7 +2371,7 @@ mod tests {
                 &other_configuration,
                 &ModelDeploymentExposureIntent::Hidden,
                 Some("Other node fixture"),
-                &crate::hardware::capacity::NodeWorkloads::new(),
+                &crate::capacity::NodeWorkloads::new(),
             )
             .expect("other-node admission");
         let upstream_secret = "unrelated-upstream-api-secret";
@@ -2475,7 +2475,7 @@ mod tests {
                 },
                 &ModelDeploymentExposureIntent::Hidden,
                 None,
-                &crate::hardware::capacity::NodeWorkloads::new(),
+                &crate::capacity::NodeWorkloads::new(),
             )
             .expect("accepted node deployment");
         initial
@@ -2861,7 +2861,7 @@ mod tests {
                 &crate::test_support::local_model_configuration(),
                 &ModelDeploymentExposureIntent::Hidden,
                 None,
-                &crate::hardware::capacity::NodeWorkloads::new()
+                &crate::capacity::NodeWorkloads::new()
             ),
             Err(ModelDeclarationRepositoryError::ModelNotFound(_))
         ));
@@ -4507,7 +4507,7 @@ mod tests {
                 "fixture-profile",
                 &placement,
                 &omitted,
-                &crate::hardware::capacity::NodeWorkloads::new(),
+                &crate::capacity::NodeWorkloads::new(),
             )
             .expect("preview with profile defaults");
         let explicit = repository
@@ -4519,7 +4519,7 @@ mod tests {
                     engine_parameter_values: Some(profile_default_values()),
                     ..crate::test_support::local_model_configuration()
                 },
-                &crate::hardware::capacity::NodeWorkloads::new(),
+                &crate::capacity::NodeWorkloads::new(),
             )
             .expect("preview with the explicit profile defaults");
         let created = repository
@@ -4530,7 +4530,7 @@ mod tests {
                 &omitted,
                 &ModelDeploymentExposureIntent::Hidden,
                 None,
-                &crate::hardware::capacity::NodeWorkloads::new(),
+                &crate::capacity::NodeWorkloads::new(),
             )
             .expect("create with profile defaults");
         let created_snapshot = |deployment: &ModelDeploymentDeclaration| match deployment
@@ -4600,7 +4600,7 @@ mod tests {
                     "fixture-profile",
                     &placement,
                     &omitted,
-                    &crate::hardware::capacity::NodeWorkloads::new()
+                    &crate::capacity::NodeWorkloads::new()
                 )
                 .expect("preview with edited defaults")
                 .engine_parameter_values,

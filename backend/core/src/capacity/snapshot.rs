@@ -151,7 +151,7 @@ mod tests {
     use dotcore_site::node::target_inventory::{CapabilityObservation, NodeMemoryObservation};
 
     use super::{DrawnPools, NodeSnapshot, PoolIdentity};
-    use crate::hardware::capacity::{Estimate, Workload, WorkloadKey, WorkloadPhase};
+    use crate::capacity::{Estimate, Workload, WorkloadKey, WorkloadPhase};
 
     const GIB: u64 = 1024 * 1024 * 1024;
 

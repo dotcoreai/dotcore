@@ -87,7 +87,7 @@ mod tests {
     };
 
     use super::{NodeCapacity, NodePool};
-    use crate::hardware::capacity::{
+    use crate::capacity::{
         Estimate, NodeHardware, PoolDevice, PoolKind, PoolView, Segment, SegmentSource,
         TargetCapacity, Workload, WorkloadKey, WorkloadPhase, preview,
     };

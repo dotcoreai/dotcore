@@ -9,8 +9,8 @@ backend/
 │   ├── src/composition/    composition root: process configuration and wiring
 │   ├── src/model/          inference controller, memory parameter largest fit
 │   ├── src/application/    application controller
-│   ├── src/hardware/       owner-neutral hardware selection, attribution and the site workload source
-│   │   └── capacity/       capacity component: memory pools, occupancy, demand, fit, largest fit, starting value, placement preview, node pools
+│   ├── src/capacity/       capacity component: memory pools, occupancy, demand, fit, largest fit, starting value, placement preview, node pools, and the site workload source
+│   ├── src/hardware/       owner-neutral hardware selection and attribution
 │   ├── src/serving_state/  serving targets, deployment request activity, wake signals
 │   ├── src/route_manager/  inference routes
 │   ├── src/scheduler/      model scheduler: scheduling rules, automatic pauses and wakes

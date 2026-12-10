@@ -16,8 +16,8 @@ use dotcore_site::node::{
 
 use crate::{
     application::ApplicationLifecycleError,
-    hardware::{
-        capacity::NodeWorkloads,
+    capacity::{
+        NodeWorkloads,
         workloads::{SiteWorkloadSource, SiteWorkloadsError, join_lanes},
     },
     inference::simulated::{SimulatedInferenceTestSupport, SimulatedNativeProvider},

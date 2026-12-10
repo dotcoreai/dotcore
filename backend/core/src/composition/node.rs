@@ -1422,7 +1422,7 @@ mod tests {
                 .capacity
                 .accelerator_pools()
                 .next()
-                .and_then(crate::hardware::capacity::Pool::free_bytes),
+                .and_then(crate::capacity::Pool::free_bytes),
             Some((32_607 - 497) * 1024 * 1024)
         );
     }

@@ -16,7 +16,7 @@ use dotcore_site::node::target_inventory::{
     CapabilityObservation, NodeMemoryFacts, TargetCapabilityInventory,
 };
 
-use crate::hardware::capacity::{NodeHardware, TargetCapacity};
+use crate::capacity::{NodeHardware, TargetCapacity};
 
 /// Fresh capability values observed for one exact configured execution target.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -386,7 +386,7 @@ pub(crate) mod tests {
         TargetCapabilitySelectionError, select_hardware_class,
         select_last_observed_target_capabilities, select_target_capabilities,
     };
-    use crate::hardware::capacity::TargetCapacity;
+    use crate::capacity::TargetCapacity;
 
     const OCI: &[WorkloadArtifactKind] = &[WorkloadArtifactKind::Oci];
     const NIX: &[WorkloadArtifactKind] = &[WorkloadArtifactKind::Nix];
