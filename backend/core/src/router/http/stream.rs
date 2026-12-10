@@ -233,7 +233,7 @@ fn responses_failure_frame(error: &crate::router::adapters::AdapterError) -> Vec
 /// The error frame an engine sent in place of a stream chunk, when that is what failed the stream.
 fn engine_stream_error(
     error: &crate::router::adapters::AdapterError,
-) -> Option<&crate::router::openai_compatible_codec::StreamErrorFrame> {
+) -> Option<&crate::inference::openai_compatible_codec::StreamErrorFrame> {
     let crate::router::adapters::AdapterError::Upstream(source) = error else {
         return None;
     };
@@ -350,11 +350,11 @@ mod tests {
 
     use super::*;
     use crate::{
+        inference::openai_compatible_codec::StreamErrorFrame,
         model::controller::serving_targets::ServingTargetsRevocationReason,
         router::{
             adapters::{AdapterError, AdapterTransportError},
             cancellation::{RequestCancellation, RequestCancellationReason},
-            openai_compatible_codec::StreamErrorFrame,
         },
     };
 

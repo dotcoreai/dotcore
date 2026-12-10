@@ -262,7 +262,7 @@ impl<'a> StreamEncoder<'a> {
         &mut self,
         event: ChatStreamEvent,
     ) -> Result<Vec<Vec<u8>>, UnexpectedChoice> {
-        if crate::router::openai_compatible_codec::stream_event_choice_index(&event)
+        if crate::inference::openai_compatible_codec::stream_event_choice_index(&event)
             .is_some_and(|index| index != 0)
         {
             return Err(UnexpectedChoice);
@@ -1257,7 +1257,7 @@ mod tests {
         let mut sync_request = request.clone();
         sync_request.stream = Some(false);
         sync_request.include_stream_usage = None;
-        let encoded_body = crate::router::openai_compatible_codec::encode_request(&sync_request)
+        let encoded_body = crate::inference::openai_compatible_codec::encode_request(&sync_request)
             .expect("OpenAI-compatible request JSON");
         let OpenAiRequest::Chat(roundtrip_request) =
             crate::router::openai::decode("POST", "/v1/chat/completions", &encoded_body)
@@ -1267,7 +1267,7 @@ mod tests {
         };
         assert_eq!(roundtrip_request, sync_request);
 
-        let stream_events = crate::router::openai_compatible_codec::decode_sse(
+        let stream_events = crate::inference::openai_compatible_codec::decode_sse(
             &test_fixtures::fragmented_stream_body(),
         )
         .expect("fragmented Chat stream");

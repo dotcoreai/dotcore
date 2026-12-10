@@ -12,8 +12,9 @@ use tokio::sync::mpsc;
 
 use super::{AdapterError, AdapterResponse, AdapterTransportError, UpstreamResponse};
 use crate::{
+    inference::openai_compatible_codec as codec,
     model::controller::serving_targets::UpstreamServingTarget,
-    router::{cancellation::RequestCancellation, openai_compatible_codec as codec},
+    router::cancellation::RequestCancellation,
 };
 
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;

@@ -23,14 +23,16 @@ use super::loopback_http::{
     read_remaining_body, transfer_encoding, upstream_transport,
 };
 use crate::{
-    inference::{InferenceAttempt, InferenceCancellation, InferenceResponse},
+    inference::{
+        InferenceAttempt, InferenceCancellation, InferenceResponse,
+        openai_compatible_codec as codec,
+    },
     router::{
         adapters::{
             AdapterError, AdapterResponse, AdapterTransportError as TransportError,
             UpstreamResponse,
         },
         cancellation::RequestCancellation,
-        openai_compatible_codec as codec,
     },
 };
 

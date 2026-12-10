@@ -9,7 +9,6 @@ pub(crate) mod http;
 pub(crate) mod images;
 pub(crate) mod metrics;
 pub(crate) mod openai;
-pub(crate) mod openai_compatible_codec;
 pub(crate) mod peer_service;
 pub(crate) mod selection;
 pub(crate) mod systemone;

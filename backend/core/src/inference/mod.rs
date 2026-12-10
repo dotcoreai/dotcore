@@ -5,6 +5,7 @@
 //! on runtime implementations, engine implementations, controller policy, or router policy.
 
 pub(crate) mod decision;
+pub(crate) mod openai_compatible_codec;
 pub(crate) mod request_controls;
 pub mod simulated;
 use std::{

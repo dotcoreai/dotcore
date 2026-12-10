@@ -9,12 +9,12 @@ use dotcore_proto::dotcore::inference::v1::{
 use tokio::sync::mpsc;
 use tracing::{Instrument, Span, debug_span, error, field, warn};
 
-#[cfg(test)]
-use super::openai_compatible_codec;
 use super::{
     cancellation::{RequestCancellation, RequestCancellationReason},
     selection::SelectedInferenceTarget,
 };
+#[cfg(test)]
+use crate::inference::openai_compatible_codec;
 use crate::{
     inference::{
         DecisionResponse, InferenceAttempt, InferenceAttemptDisposition, InferenceError,
@@ -272,22 +272,22 @@ fn adapter_error(error: InferenceError) -> AdapterError {
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum AdapterTransportError {
     #[error(transparent)]
-    Codec(#[from] crate::router::openai_compatible_codec::CodecError),
+    Codec(#[from] crate::inference::openai_compatible_codec::CodecError),
 
     #[error("adapter transport completion decoding error: {0}")]
-    CompletionDecode(#[source] crate::router::openai_compatible_codec::CodecError),
+    CompletionDecode(#[source] crate::inference::openai_compatible_codec::CodecError),
 
     #[error("adapter transport SSE decoding error: {0}")]
-    StreamDecode(#[source] crate::router::openai_compatible_codec::CodecError),
+    StreamDecode(#[source] crate::inference::openai_compatible_codec::CodecError),
 
     #[error("adapter transport decision decoding error: {0}")]
     DecisionDecode(#[source] anyhow::Error),
 
     #[error("adapter transport stream terminal policy error: {0}")]
-    StreamPolicy(#[source] crate::router::openai_compatible_codec::CodecError),
+    StreamPolicy(#[source] crate::inference::openai_compatible_codec::CodecError),
 
     #[error("adapter transport stream ended with an engine error")]
-    EngineStreamError(#[source] crate::router::openai_compatible_codec::StreamErrorFrame),
+    EngineStreamError(#[source] crate::inference::openai_compatible_codec::StreamErrorFrame),
 
     #[error("adapter transport limit exceeded: {0}")]
     Limit(&'static str),
@@ -368,7 +368,7 @@ pub(crate) fn failure_stage(error: &AdapterError) -> &'static str {
                 "transport"
             };
         }
-        if cause.is::<crate::router::openai_compatible_codec::CodecError>() {
+        if cause.is::<crate::inference::openai_compatible_codec::CodecError>() {
             return "response_decoding";
         }
         if cause.is::<std::io::Error>() {
@@ -611,7 +611,7 @@ mod tests {
             .expect("request object")
             .insert("stream".to_owned(), Value::Bool(true));
         let stream_request = decode_chat_request(&stream_request_value);
-        let expected_events = crate::router::openai_compatible_codec::decode_sse(
+        let expected_events = crate::inference::openai_compatible_codec::decode_sse(
             &test_fixtures::fragmented_stream_body(),
         )
         .expect("fragmented SSE");

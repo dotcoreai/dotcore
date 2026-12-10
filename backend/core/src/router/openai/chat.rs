@@ -20,12 +20,10 @@ use super::ToolNamespaces;
 use crate::{
     inference::{
         InvalidRequest, InvalidRequestCategory,
+        openai_compatible_codec::{ReasoningAliasError, reasoning_alias},
         request_controls::{self, RequestExtensions},
     },
-    router::{
-        images::{self, ImageValidationError},
-        openai_compatible_codec::{ReasoningAliasError, reasoning_alias},
-    },
+    router::images::{self, ImageValidationError},
     scheduler::WakeEnd,
 };
 
@@ -1178,7 +1176,7 @@ mod tests {
 
         let completion_body =
             serde_json::to_vec(&test_fixtures::completion()).expect("fixture JSON");
-        let result = crate::router::openai_compatible_codec::decode_completion(&completion_body)
+        let result = crate::inference::openai_compatible_codec::decode_completion(&completion_body)
             .expect("completion fixture");
         assert_eq!(
             serde_json::from_slice::<Value>(&completion(result, "fixture-route").body)
@@ -1186,7 +1184,7 @@ mod tests {
             test_fixtures::completion()
         );
 
-        let events = crate::router::openai_compatible_codec::decode_sse(
+        let events = crate::inference::openai_compatible_codec::decode_sse(
             &test_fixtures::fragmented_stream_body(),
         )
         .expect("fragmented Chat stream");
@@ -1197,7 +1195,7 @@ mod tests {
                 .ends_with("data: [DONE]\n\n")
         );
         assert_eq!(
-            crate::router::openai_compatible_codec::decode_sse(&encoded.body)
+            crate::inference::openai_compatible_codec::decode_sse(&encoded.body)
                 .expect("Chat SSE roundtrip"),
             events
         );
@@ -1359,7 +1357,7 @@ mod tests {
             json!({"id":"chatcmpl_1","model":"model","created":1,"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":2}}),
         ] {
             assert!(
-                crate::router::openai_compatible_codec::decode_completion(
+                crate::inference::openai_compatible_codec::decode_completion(
                     &serde_json::to_vec(&completion).expect("JSON")
                 )
                 .is_err(),
@@ -1387,7 +1385,7 @@ mod tests {
                 "choices":[choice]
             });
             assert!(
-                crate::router::openai_compatible_codec::decode_completion(
+                crate::inference::openai_compatible_codec::decode_completion(
                     &serde_json::to_vec(&completion).expect("JSON")
                 )
                 .is_err(),
