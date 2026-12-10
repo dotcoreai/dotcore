@@ -128,9 +128,7 @@ impl LaunchPlan {
             .services
             .iter()
             .flat_map(|service| &service.dependencies)
-            .filter(|dependency| {
-                dependency.condition == ApplicationDependencyCondition::Ready as i32
-            })
+            .filter(|dependency| dependency.condition() == ApplicationDependencyCondition::Ready)
             .map(|dependency| dependency.service_name.as_str())
             .collect::<BTreeSet<_>>();
         let units = declaration

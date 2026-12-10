@@ -238,7 +238,7 @@ impl NodeApplicationLogs {
             assignment,
         )
         .is_ok()
-            && declaration.desired_state != ApplicationDeploymentDesiredState::Teardown as i32;
+            && declaration.desired_state() != ApplicationDeploymentDesiredState::Teardown;
         let realization = match realizable {
             true => self
                 .records

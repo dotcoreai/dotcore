@@ -523,7 +523,7 @@ fn with_reported_pins(
     status: &ApplicationDeploymentStatus,
     node_id: &str,
 ) -> Option<ApplicationDeploymentDeclaration> {
-    if declared.desired_state == ApplicationDeploymentDesiredState::Teardown as i32 {
+    if declared.desired_state() == ApplicationDeploymentDesiredState::Teardown {
         return None;
     }
     let reported = dotcore_domain::deployment::launch_pin::record_reported_pins(

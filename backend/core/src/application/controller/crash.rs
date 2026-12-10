@@ -52,7 +52,7 @@ impl ApplicationRealizer {
         existing: Option<&CurrentApplicationDeployment>,
     ) -> CrashDecision {
         let recorded_ready = recorded_state_of_generation(desired, existing)
-            .is_some_and(|state| state.lifecycle_state == ApplicationLifecycleState::Ready as i32);
+            .is_some_and(|state| state.lifecycle_state() == ApplicationLifecycleState::Ready);
         let decision = self.startup.decide_stop(
             &desired.application_deployment_id,
             desired.lifecycle_generation,
@@ -162,7 +162,7 @@ pub(super) fn failed_state_of_generation<'a>(
     existing: Option<&'a CurrentApplicationDeployment>,
 ) -> Option<&'a ApplicationDeploymentState> {
     recorded_state_of_generation(desired, existing)
-        .filter(|state| state.lifecycle_state == ApplicationLifecycleState::Failed as i32)
+        .filter(|state| state.lifecycle_state() == ApplicationLifecycleState::Failed)
 }
 
 /// The state the node recorded for the deployment's current lifecycle generation, if any.

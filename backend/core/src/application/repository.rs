@@ -324,7 +324,7 @@ impl ApplicationDeclarationRepository for SiteRepository {
                 .iter_mut()
                 .find(|deployment| deployment.application_deployment_id == deployment_id)
                 .ok_or(ApplicationRepositoryError::NotFound)?;
-            if deployment.desired_state == ApplicationDeploymentDesiredState::Teardown as i32 {
+            if deployment.desired_state() == ApplicationDeploymentDesiredState::Teardown {
                 return Err(ApplicationRepositoryError::InvalidTransition);
             }
             deployment.application_deployment_name = patch.display_name().to_owned();
@@ -764,7 +764,8 @@ fn validate_storage_attachments(
     } in &deployment.storage_attachments
     {
         let key = (service_name.as_str(), binding_name.as_str());
-        let allowed_placement = *placement != StoragePlacement::Unspecified as i32
+        let allowed_placement = StoragePlacement::try_from(*placement)
+            != Ok(StoragePlacement::Unspecified)
             && allowed
                 .get(&key)
                 .is_some_and(|placements| placements.contains(placement));

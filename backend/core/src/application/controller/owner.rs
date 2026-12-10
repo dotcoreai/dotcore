@@ -190,8 +190,7 @@ where
                 // Finalization removes the current record only after the declaration is durably
                 // gone, so a teardown declaration without a record has already finished.
                 if record.is_none()
-                    && deployment.desired_state
-                        == ApplicationDeploymentDesiredState::Teardown as i32
+                    && deployment.desired_state() == ApplicationDeploymentDesiredState::Teardown
                 {
                     return None;
                 }

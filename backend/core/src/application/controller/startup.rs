@@ -92,7 +92,7 @@ impl StartupTracker {
         let mut starts = self.lock();
         let start = current_start(&mut starts, deployment_id, lifecycle_generation);
 
-        if state.lifecycle_state == ApplicationLifecycleState::Ready as i32 {
+        if state.lifecycle_state() == ApplicationLifecycleState::Ready {
             start.ready = true;
             return state;
         }

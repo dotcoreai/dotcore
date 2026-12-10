@@ -588,8 +588,7 @@ impl NodeApplicationStatusOwner for NodeApplicationStatus {
                     .iter()
                     .filter_map(|assignment| assignment.declaration.as_ref())
                     .filter(|declaration| {
-                        declaration.desired_state
-                            == ApplicationDeploymentDesiredState::Teardown as i32
+                        declaration.desired_state() == ApplicationDeploymentDesiredState::Teardown
                     })
                     .map(|declaration| {
                         (

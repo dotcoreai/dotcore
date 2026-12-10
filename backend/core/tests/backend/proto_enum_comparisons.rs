@@ -17,16 +17,6 @@ use crate::source_scan::{
 /// Today's comparisons as (file under `core/src`, how many it holds). Each count is lowered and
 /// then its entry removed as the files named above it convert; never add one or raise a count.
 const ALLOWED: &[(&str, usize)] = &[
-    // removed when the comparisons convert: application
-    ("application/controller/crash.rs", 2),
-    ("application/controller/launch.rs", 1),
-    ("application/controller/logs.rs", 1),
-    ("application/controller/node.rs", 1),
-    ("application/controller/owner.rs", 1),
-    ("application/controller/reconciliation.rs", 1),
-    ("application/controller/remote_status.rs", 1),
-    ("application/controller/startup.rs", 1),
-    ("application/repository.rs", 2),
     // removed when the comparisons convert: the rest
     ("deployment_logs/client.rs", 2),
     ("diagnostic/site.rs", 2),

@@ -631,7 +631,7 @@ impl ApplicationRealizer {
         );
         let teardown_complete = desired_state(deployment)?
             == ApplicationDeploymentDesiredState::Teardown
-            && next.lifecycle_state == ApplicationLifecycleState::Stopped as i32;
+            && next.lifecycle_state() == ApplicationLifecycleState::Stopped;
         match settled_state(previous, next.clone())
             .or_else(|| generation_changed.then(|| previous.cloned()).flatten())
         {
