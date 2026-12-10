@@ -1059,6 +1059,7 @@ dependencies = [
  "humantime",
  "image",
  "libc",
+ "proc-macro2",
  "prost",
  "rcgen",
  "reqwest",

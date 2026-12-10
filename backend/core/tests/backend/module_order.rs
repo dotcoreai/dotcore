@@ -3,13 +3,14 @@
 //! Test code is exempt, except under `inference/` and `model/engine/`, which must stay movable
 //! into their own crates and so keep the order in their tests too.
 
-use std::{
-    collections::BTreeSet,
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeSet, fs, path::Path};
 
 use syn::visit::{self, Visit};
+
+use crate::source_scan::{
+    is_test_file, is_test_impl_item, is_test_item, is_test_only, relative_path, source_files,
+    source_root,
+};
 
 /// Top-level module rows, lowest first. Mirrors the `core` module order in `backend/AGENTS.md`.
 const TOP_LEVEL_ROWS: &[&[&str]] = &[
@@ -273,17 +274,12 @@ fn check_rows(
     assert_eq!(problems, Vec::<String>::new());
 }
 
-fn source_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
-}
-
 /// Production imports at module `depth` (0 for top-level modules, 1 for the modules inside
 /// `model`): each file's owning module at that depth and the module it imports at that depth.
 fn module_imports(src: &Path, depth: usize) -> Vec<Import> {
     let mut found = BTreeSet::new();
     for file in source_files(src) {
-        let relative = file.strip_prefix(src).expect("file under src");
-        let relative = relative.to_string_lossy().replace('\\', "/");
+        let relative = relative_path(src, &file);
         let strict = is_strict_test_scope(&relative);
         if !strict && is_test_file(&relative) {
             continue;
@@ -342,36 +338,6 @@ fn declared_modules(path: &Path) -> Vec<String> {
             _ => None,
         })
         .collect()
-}
-
-/// Every source file under `src` except `lib.rs`, test files included.
-fn source_files(directory: &Path) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    for entry in fs::read_dir(directory).expect("source directory entries") {
-        let path = entry.expect("source entry").path();
-        let name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .expect("utf-8 file name")
-            .to_string();
-        if path.is_dir() {
-            found.extend(source_files(&path));
-        } else if name.ends_with(".rs") && name != "lib.rs" {
-            found.push(path);
-        }
-    }
-    found.sort();
-    found
-}
-
-/// Whether the file is test support: a `tests` or `test_support` folder or file, or `testing.rs`.
-fn is_test_file(relative: &str) -> bool {
-    let mut parts: Vec<&str> = relative.split('/').collect();
-    let file = parts.pop().unwrap_or_default();
-    parts
-        .iter()
-        .any(|part| matches!(*part, "tests" | "test_support"))
-        || matches!(file, "tests.rs" | "test_support.rs" | "testing.rs")
 }
 
 /// Whether the file's test code is checked too: the engine folders.
@@ -449,19 +415,13 @@ impl CrateImports {
 
 impl<'ast> Visit<'ast> for CrateImports {
     fn visit_item(&mut self, item: &'ast syn::Item) {
-        if self.include_tests || !is_test_only(item_attrs(item)) {
+        if self.include_tests || !is_test_item(item) {
             visit::visit_item(self, item);
         }
     }
 
     fn visit_impl_item(&mut self, item: &'ast syn::ImplItem) {
-        let attrs = match item {
-            syn::ImplItem::Fn(item) => &item.attrs,
-            syn::ImplItem::Const(item) => &item.attrs,
-            syn::ImplItem::Type(item) => &item.attrs,
-            _ => &[][..],
-        };
-        if self.include_tests || !is_test_only(attrs) {
+        if self.include_tests || !is_test_impl_item(item) {
             visit::visit_impl_item(self, item);
         }
     }
@@ -500,32 +460,4 @@ impl<'ast> Visit<'ast> for CrateImports {
         }
         visit::visit_macro(self, mac);
     }
-}
-
-fn item_attrs(item: &syn::Item) -> &[syn::Attribute] {
-    match item {
-        syn::Item::Const(item) => &item.attrs,
-        syn::Item::Enum(item) => &item.attrs,
-        syn::Item::Fn(item) => &item.attrs,
-        syn::Item::Impl(item) => &item.attrs,
-        syn::Item::Macro(item) => &item.attrs,
-        syn::Item::Mod(item) => &item.attrs,
-        syn::Item::Static(item) => &item.attrs,
-        syn::Item::Struct(item) => &item.attrs,
-        syn::Item::Trait(item) => &item.attrs,
-        syn::Item::Type(item) => &item.attrs,
-        syn::Item::Use(item) => &item.attrs,
-        _ => &[],
-    }
-}
-
-/// Whether the attributes carry a plain `#[cfg(test)]`.
-fn is_test_only(attrs: &[syn::Attribute]) -> bool {
-    attrs.iter().any(|attr| {
-        attr.path().is_ident("cfg")
-            && attr
-                .meta
-                .require_list()
-                .is_ok_and(|list| list.tokens.to_string() == "test")
-    })
 }
