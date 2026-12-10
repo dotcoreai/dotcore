@@ -110,12 +110,6 @@ const MODEL_ALLOWED: &[(&str, &str)] = &[
     ("model/engine/vllm/declaration.rs", "resolution"),
     // removed by 02.04c (B3)
     ("model/memory_mode.rs", "resolution"),
-    // removed by 02.25 (B5)
-    ("model/controller/remote_status.rs", "service"),
-    // removed by 02.25 (B5)
-    ("model/compatibility.rs", "service"),
-    // removed by 02.25 (B5)
-    ("model/placement_preview.rs", "service"),
 ];
 
 #[test]

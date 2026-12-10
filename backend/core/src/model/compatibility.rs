@@ -430,7 +430,7 @@ fn target_compatibility(checked: &CheckedTarget<'_>) -> TargetCompatibility {
         reason,
         observed_at: checked
             .observed_at
-            .map(crate::model::service::timestamp_from),
+            .map(dotcore_proto::timestamp::timestamp_from),
     }
 }
 
@@ -1817,7 +1817,7 @@ mod tests {
             target: Some(placement(target)),
             status: status as i32,
             reason,
-            observed_at: Some(crate::model::service::timestamp_from(observed_at)),
+            observed_at: Some(dotcore_proto::timestamp::timestamp_from(observed_at)),
         }
     }
 

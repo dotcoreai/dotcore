@@ -43,7 +43,7 @@ pub(super) fn node_memory(
         state: state as i32,
         observed_at: observation
             .observed_at
-            .map(crate::model::service::timestamp_from),
+            .map(dotcore_proto::timestamp::timestamp_from),
         pools: NodeCapacity::for_node(&observation.reading, workloads)
             .pools
             .into_iter()

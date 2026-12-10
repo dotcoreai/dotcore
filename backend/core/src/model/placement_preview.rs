@@ -43,7 +43,7 @@ pub(crate) fn placement_preview(
     PlacementPreview {
         pools: preview.pools.into_iter().map(pool_preview).collect(),
         free_memory_fit: preview.free_memory_fit as i32,
-        observed_at: observed_at.map(crate::model::service::timestamp_from),
+        observed_at: observed_at.map(dotcore_proto::timestamp::timestamp_from),
     }
 }
 

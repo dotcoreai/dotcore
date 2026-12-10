@@ -30,6 +30,7 @@ use dotcore_proto::dotcore::{
     },
     site::private::v1::{ControllerStatusReceipt, controller_status_receipt},
 };
+use dotcore_proto::timestamp::timestamp_from;
 use dotcore_site::{
     node::target_inventory::timestamp_to_system_time,
     repository::{DeploymentTeardownTransaction, SiteRepository, SiteRepositoryError},
@@ -48,7 +49,6 @@ use super::{
 };
 use crate::model::{
     engine_pin::{validate_local_declaration, with_node_pins},
-    service::timestamp_from,
     state::{CurrentStateError, retain_start_steps},
 };
 
