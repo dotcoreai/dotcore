@@ -5,6 +5,10 @@
 //! the ones that route requests to them. Ready deployments publish serving targets, the router
 //! records each request's activity on the deployment serving it, and a request for a sleeping
 //! deployment signals a wake and follows it until the deployment is ready.
+//!
+//! Only state that the model controller, the route manager, the router and the scheduler share
+//! about which deployments can serve, how busy they are and which can be woken belongs here;
+//! anything one of them alone reads stays with it.
 
 pub(crate) mod activity;
 mod targets;

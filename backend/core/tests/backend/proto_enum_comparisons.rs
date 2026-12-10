@@ -1,6 +1,10 @@
 //! Source contract that production code in `core` reads proto enum fields through their typed
 //! getters, never by comparing the integer with `== X as i32`, `!= X as i32` or an equality
 //! assertion on `X as i32`. Test code is exempt.
+//!
+//! The scan has limits. A macro body is read only when it parses as a comma-separated expression
+//! list, so `select!` arms and most logging macros are not scanned. Array comparisons such as
+//! `== [X as i32]` are not matched.
 
 use std::fs;
 

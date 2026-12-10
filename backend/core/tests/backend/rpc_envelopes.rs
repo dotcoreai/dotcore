@@ -7,6 +7,10 @@
 //! signature or body count once, however many times it repeats there; outside functions, the
 //! enclosing item (struct, const, trait) counts the same way. Imports don't count, since the
 //! code they serve does; a name an import renames an envelope to counts as that envelope.
+//!
+//! The scan has limits. The envelope list is read from one-line `rpc` declarations only, and a
+//! macro body is read only when it parses as a comma-separated expression list, so `select!` arms
+//! and most logging macros are not scanned.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
