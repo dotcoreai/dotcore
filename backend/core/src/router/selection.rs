@@ -856,7 +856,7 @@ fn request_requires_image(request: &InferenceRequest) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use dotcore_domain::timing::Timing;
+    use dotcore_domain::{deployment::ModelDeploymentId, timing::Timing};
     use dotcore_proto::dotcore::inference::v1::{
         ChatContentPart, ChatImageContent, ChatImageMediaType, ChatMessage, ChatMessageRole,
         ChatRequest, DecisionRequest, FallbackGroup, chat_content_part,
@@ -868,12 +868,9 @@ mod tests {
         *,
     };
     use crate::{
-        model::{
-            controller::serving_targets::{
-                NodeDispatch, ServingTarget, ServingTargetsPublisher, node_target_for_test,
-                upstream_target_for_test,
-            },
-            domain::ModelDeploymentId,
+        model::controller::serving_targets::{
+            NodeDispatch, ServingTarget, ServingTargetsPublisher, node_target_for_test,
+            upstream_target_for_test,
         },
         router::activity::CloseOwner,
         test_support::private_tls::TestAuthority,

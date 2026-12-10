@@ -281,7 +281,10 @@ fn target_context(target: &SelectedInferenceTarget) -> (&'static str, &str) {
 #[cfg(test)]
 mod tests {
     use dotcore_catalog::CatalogModelId;
-    use dotcore_domain::test_support::tracing::{Record, capture_records, capture_records_async};
+    use dotcore_domain::{
+        deployment::ModelDeploymentId,
+        test_support::tracing::{Record, capture_records, capture_records_async},
+    };
     use dotcore_proto::dotcore::inference::v1::{
         ChatCompletionResult, ChatContentPart, ChatImageContent, ChatImageMediaType, ChatMessage,
         ChatMessageRole, ChatRequest, ChatStreamEvent, chat_content_part, chat_message,
@@ -299,10 +302,7 @@ mod tests {
     use super::*;
     use crate::{
         inference::{InvalidRequest, adapter::AdapterTransportError, test_support},
-        model::{
-            controller::serving_targets::{LocalServingTarget, ServingTargetsRevocationReason},
-            domain::ModelDeploymentId,
-        },
+        model::controller::serving_targets::{LocalServingTarget, ServingTargetsRevocationReason},
         router::{
             cancellation::RequestCancellationReason,
             openai::{self, OpenAiRequest},

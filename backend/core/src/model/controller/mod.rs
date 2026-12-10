@@ -17,7 +17,10 @@ use std::{
 
 use dotcore_artifact::ArtifactManager;
 use dotcore_catalog::CatalogModelId;
-use dotcore_domain::{clock::Clock, diagnostic::truncate_utf8_with_ellipsis, timing::ModelTiming};
+use dotcore_domain::{
+    clock::Clock, deployment::ModelDeploymentId, diagnostic::truncate_utf8_with_ellipsis,
+    timing::ModelTiming,
+};
 use dotcore_proto::dotcore::model::v1::{
     CreateLocalModelDeploymentRequest, CreateUpstreamModelDeploymentRequest,
     EstimateLocalModelResourcesResponse, ListCatalogSupportResponse, ListModelDeploymentsResponse,
@@ -41,10 +44,8 @@ use crate::{
     dispatch::model::RuntimeTargetMap,
     hardware::workloads::SiteWorkloadSource,
     model::{
-        ModelTeardownApplicationRouteBlocker,
-        domain::{ModelDeploymentExposureIntent, ModelDeploymentId},
-        repository::ModelDeclarationRepositoryError,
-        sizing_scenario::SizingScenario,
+        ModelTeardownApplicationRouteBlocker, domain::ModelDeploymentExposureIntent,
+        repository::ModelDeclarationRepositoryError, sizing_scenario::SizingScenario,
         state::CurrentStateRepository,
     },
 };

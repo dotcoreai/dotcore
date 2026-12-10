@@ -31,7 +31,7 @@ use super::{
     ModelLifecycleController,
     state::{desired_state, is_absent},
 };
-use crate::model::domain::ModelDeploymentId;
+use dotcore_domain::deployment::ModelDeploymentId;
 
 impl<D, S> ModelLifecycleController for super::InferenceController<D, S>
 where
@@ -329,7 +329,7 @@ where
 
     fn update_upstream_model(
         &self,
-        deployment_id: crate::model::domain::ModelDeploymentId,
+        deployment_id: ModelDeploymentId,
         replacement: UpstreamModelDesiredConfiguration,
     ) -> impl std::future::Future<Output = Result<ModelDeployment, super::ModelLifecycleError>> + Send
     {
@@ -358,7 +358,7 @@ where
 
     fn unload_model(
         &self,
-        deployment_id: crate::model::domain::ModelDeploymentId,
+        deployment_id: ModelDeploymentId,
     ) -> impl std::future::Future<
         Output = Result<
             dotcore_proto::dotcore::model::v1::ModelDeployment,
@@ -388,7 +388,7 @@ where
 
     fn pause_model(
         &self,
-        deployment_id: crate::model::domain::ModelDeploymentId,
+        deployment_id: ModelDeploymentId,
     ) -> impl std::future::Future<Output = Result<ModelDeployment, super::ModelLifecycleError>> + Send
     {
         let inner = self.inner.clone();
@@ -414,7 +414,7 @@ where
 
     fn resume_model(
         &self,
-        deployment_id: crate::model::domain::ModelDeploymentId,
+        deployment_id: ModelDeploymentId,
     ) -> impl std::future::Future<Output = Result<ModelDeployment, super::ModelLifecycleError>> + Send
     {
         let inner = self.inner.clone();
@@ -1485,6 +1485,8 @@ mod tests {
         ScalarResourceEstimate, UpstreamModelDesiredConfiguration,
     };
 
+    use dotcore_domain::deployment::ModelDeploymentId;
+
     use super::super::state::pausing_state;
     use super::super::{
         InferenceController, ModelLifecycleController, ModelLifecycleError, ModelRealizationInput,
@@ -1498,7 +1500,6 @@ mod tests {
             },
         },
         domain::ModelDeploymentExposureIntent,
-        domain::ModelDeploymentId,
         state::CurrentStateRepository,
         upstream::{ScriptedVerificationHttp, VerificationObservation, VerificationTransportError},
     };

@@ -955,6 +955,7 @@ pub(crate) mod test_support {
     };
 
     use dotcore_catalog::CatalogModelId;
+    use dotcore_domain::deployment::ModelDeploymentId;
     use dotcore_proto::dotcore::{
         catalog::v1::InferenceRequestKind,
         deployment::v1::ExactPlacement,
@@ -983,9 +984,7 @@ pub(crate) mod test_support {
             InferenceAttemptDisposition, InferenceCancellation, InferenceError, InferenceFuture,
             InferencePassthroughResponse, InferenceResponse,
         },
-        model::{
-            controller::serving_targets::LocalServingTargetsPublisher, domain::ModelDeploymentId,
-        },
+        model::controller::serving_targets::LocalServingTargetsPublisher,
         server::private::PrivateServiceAssembly,
     };
 

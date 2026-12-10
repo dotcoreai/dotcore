@@ -371,6 +371,7 @@ fn modalities(supports_text: bool, supports_image: bool) -> Vec<i32> {
 
 #[cfg(test)]
 mod tests {
+    use dotcore_domain::deployment::ModelDeploymentId;
     use dotcore_proto::dotcore::{
         catalog::v1::parameter_value,
         inference::v1::{FallbackGroup, FallbackGroupSelection, InferenceRoute},
@@ -382,9 +383,7 @@ mod tests {
     use dotcore_runtime::LoopbackEndpoint;
 
     use super::*;
-    use crate::model::{
-        controller::serving_targets::ServingTargetEligibility, domain::ModelDeploymentId,
-    };
+    use crate::model::controller::serving_targets::ServingTargetEligibility;
 
     #[test]
     fn route_policy_uses_identical_ready_data_from_generic_targets_with_opaque_dispatch() {

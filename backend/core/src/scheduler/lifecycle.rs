@@ -7,13 +7,13 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
+use dotcore_domain::deployment::ModelDeploymentId;
 use dotcore_proto::dotcore::model::v1::{ModelDeploymentDesiredState, ModelDeploymentStatus};
 use futures_util::future::BoxFuture;
 use tracing::warn;
 
-use crate::model::{
-    controller::{DeploymentProjection, ModelLifecycleController, ModelLifecycleError},
-    domain::ModelDeploymentId,
+use crate::model::controller::{
+    DeploymentProjection, ModelLifecycleController, ModelLifecycleError,
 };
 
 /// Pause, resume and state reads of model deployments, as the model scheduler needs them.

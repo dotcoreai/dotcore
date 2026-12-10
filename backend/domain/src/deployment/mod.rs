@@ -18,6 +18,10 @@ pub const MAX_FAILURE_DIAGNOSTICS: usize = 8;
 /// Total bytes of one deployment failure's diagnostics, room for a workload's output tail.
 pub const MAX_FAILURE_DIAGNOSTIC_BYTES: usize = 6 * 1024;
 
+/// Identifies one controller-owned model deployment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelDeploymentId(pub String);
+
 /// Controller that owns a deployment's declarations, lifecycle generations, and teardown.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeploymentOwner {

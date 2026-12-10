@@ -1830,17 +1830,15 @@ impl MeteredRouter {
     }
 
     async fn start_scripted(script: Script, release_refusal: Arc<tokio::sync::Notify>) -> Self {
+        use dotcore_domain::deployment::ModelDeploymentId;
         use dotcore_proto::dotcore::inference::v1::{
             CreateRouteRequest, FallbackGroup, FallbackGroupSelection,
         };
 
         use crate::{
-            model::{
-                controller::serving_targets::{
-                    NodeDispatch, NodeServingTarget, NodeTransport, ServingTarget,
-                    ServingTargetsPublisher, upstream_target_for_test_with_dispatch,
-                },
-                domain::ModelDeploymentId,
+            model::controller::serving_targets::{
+                NodeDispatch, NodeServingTarget, NodeTransport, ServingTarget,
+                ServingTargetsPublisher, upstream_target_for_test_with_dispatch,
             },
             router::{
                 adapters::peer::PeerInferenceClient,

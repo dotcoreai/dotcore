@@ -15,6 +15,7 @@ use std::{
 
 use dotcore_domain::{
     clock::Clock,
+    deployment::ModelDeploymentId,
     diagnostic::diagnostic_chain,
     timing::{ModelTiming, ReconcileCadence, ReconcileOutcome, ReconcileSchedule},
 };
@@ -36,7 +37,6 @@ use super::{
     },
 };
 use crate::model::{
-    domain::ModelDeploymentId,
     state::{CurrentStateError, CurrentStateRepository},
     upstream::{
         HealthDependencies, HealthJitter, HealthSchedule, ProbeClassification, VerificationHttp,
@@ -614,7 +614,7 @@ async fn run_observer<D, S>(
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use dotcore_domain::{clock::SystemClock, timing::Timing};
+    use dotcore_domain::{clock::SystemClock, deployment::ModelDeploymentId, timing::Timing};
     use dotcore_proto::dotcore::model::v1::{
         ModelDeploymentDesiredState, ModelDeploymentSnapshot, ModelDeploymentStatus,
         UpstreamModelDesiredConfiguration,
@@ -637,7 +637,6 @@ mod tests {
                 upstream_desired_deployment, valid_upstream_desired_deployment,
             },
         },
-        domain::ModelDeploymentId,
         state::CurrentStateRepository,
         upstream::{
             HealthDependencies, ScriptedVerificationHttp, StableHealthJitter,

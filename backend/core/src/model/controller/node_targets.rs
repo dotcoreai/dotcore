@@ -13,6 +13,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use dotcore_domain::deployment::ModelDeploymentId;
 use dotcore_proto::dotcore::{
     model::{
         private::v1::{
@@ -35,7 +36,7 @@ use tracing::{Instrument, info, info_span, warn};
 use super::serving_targets::{
     NodeDispatch, NodeServingTarget, NodeTransport, ServingTargetsPublisher, declared_request_kinds,
 };
-use crate::model::{domain::ModelDeploymentId, resolved::ResolvedModelLaunch};
+use crate::model::resolved::ResolvedModelLaunch;
 
 /// The inference controller's single projector of node evidence into node serving targets.
 #[derive(Clone)]

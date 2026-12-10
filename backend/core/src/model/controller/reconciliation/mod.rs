@@ -20,7 +20,10 @@ use dotcore_artifact::{
 };
 use dotcore_domain::{
     clock::Clock,
-    deployment::crash::{CrashDecision, CrashFailure},
+    deployment::{
+        ModelDeploymentId,
+        crash::{CrashDecision, CrashFailure},
+    },
     diagnostic::diagnostic_chain,
     timing::{ModelTiming, ReconcileCadence, ReconcileOutcome},
 };
@@ -62,8 +65,8 @@ use crate::{
     deployment_logs::PreparationOwner,
     dispatch::model::{RuntimeTargetError, RuntimeTargetMap, TargetObservation},
     model::{
-        domain::ModelDeploymentId, engine::started_context::StartedContextRead,
-        resolved::ResolvedModelLaunch, selection::RetainedTargetCapabilityError,
+        engine::started_context::StartedContextRead, resolved::ResolvedModelLaunch,
+        selection::RetainedTargetCapabilityError,
     },
 };
 

@@ -22,9 +22,12 @@ use std::{
 
 use dotcore_artifact::NixPinError;
 use dotcore_catalog::CatalogError;
-use dotcore_domain::deployment::launch_pin::{
-    LaunchPinError, LaunchPinResolver, PinSource, SyntheticLaunchPins, UnpinnedSelection,
-    pin_launch_identities,
+use dotcore_domain::deployment::{
+    ModelDeploymentId,
+    launch_pin::{
+        LaunchPinError, LaunchPinResolver, PinSource, SyntheticLaunchPins, UnpinnedSelection,
+        pin_launch_identities,
+    },
 };
 use dotcore_proto::dotcore::{
     catalog::v1::OciPlatform,
@@ -51,7 +54,6 @@ use super::{
     state::{current_error, desired_error, failed_state},
 };
 use crate::model::{
-    domain::ModelDeploymentId,
     engine_pin::{ENGINE_SELECTION_KEY, unpinned_engine_selection, with_node_pins},
     resolved::ResolvedModelLaunch,
     state::{CurrentStateError, CurrentStateRepository},

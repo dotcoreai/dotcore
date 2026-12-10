@@ -491,13 +491,12 @@ mod tests {
     };
 
     use super::*;
+    use dotcore_domain::deployment::ModelDeploymentId;
+
     use crate::{
         inference::{InvalidRequest, test_support},
-        model::{
-            controller::serving_targets::{
-                NodeDispatch, NodeTransport, ServingTargetsRevocationReason,
-            },
-            domain::ModelDeploymentId,
+        model::controller::serving_targets::{
+            NodeDispatch, NodeTransport, ServingTargetsRevocationReason,
         },
         router::{
             openai::{self, OpenAiRequest},

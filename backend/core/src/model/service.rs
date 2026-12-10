@@ -13,6 +13,7 @@ use std::{
 };
 
 use dotcore_catalog::CatalogModelId;
+use dotcore_domain::deployment::ModelDeploymentId;
 use dotcore_domain::deployment::metadata::{DeploymentMetadataPatch, DeploymentMetadataPatchError};
 use dotcore_domain::diagnostic::truncate_utf8_with_ellipsis;
 use dotcore_domain::inference_route::is_valid_route_name;
@@ -44,7 +45,7 @@ use super::{
         MODEL_LOG_SOURCE_NAME, ModelDeploymentLogController, ModelLifecycleController,
         ModelLifecycleError, ModelLifecycleErrorCategory, ServingTargetsSourceProvider,
     },
-    domain::{ModelDeploymentExposureIntent, ModelDeploymentId},
+    domain::ModelDeploymentExposureIntent,
     sizing_scenario::{InvalidSizingScenario, SizingScenario},
 };
 

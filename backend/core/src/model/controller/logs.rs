@@ -19,6 +19,7 @@ use std::{
 };
 
 use dotcore_artifact::ArtifactManager;
+use dotcore_domain::deployment::ModelDeploymentId;
 use dotcore_proto::dotcore::deployment::private::v1::DeploymentOwnerKind;
 use dotcore_runtime::{
     RuntimeBackendError, RuntimeLogQuery, RuntimeLogSource, RuntimeLogSourceHistory,
@@ -32,6 +33,7 @@ use super::{
     launch::{resolved_launch, selected_target, workload_launch},
     state::is_absent,
 };
+use crate::model::state::CurrentStateRepository;
 use crate::{
     deployment_logs::{
         DeploymentLogOwner, DeploymentLogOwnerFuture, NodeDeploymentLogs, NodeLogRequest,
@@ -44,7 +46,6 @@ use crate::{
         ProtectedLogValues,
     },
 };
-use crate::{model::domain::ModelDeploymentId, model::state::CurrentStateRepository};
 
 pub(crate) const MODEL_LOG_SOURCE_NAME: &str = "model";
 pub(crate) const MODEL_LOG_SOURCE_LABEL: &str = "Model";

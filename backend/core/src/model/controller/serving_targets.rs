@@ -13,6 +13,7 @@ use std::{
 };
 
 use dotcore_catalog::CatalogModelId;
+use dotcore_domain::deployment::ModelDeploymentId;
 #[cfg(test)]
 use dotcore_proto::dotcore::engine::v1::EngineKind;
 use dotcore_proto::dotcore::{
@@ -42,10 +43,7 @@ use super::{
 };
 use crate::{
     inference::{EngineBinding, EngineBindingIdentity},
-    model::{
-        domain::ModelDeploymentId,
-        resolved::{ResolvedModelImageInputCapacity, ResolvedModelLaunch},
-    },
+    model::resolved::{ResolvedModelImageInputCapacity, ResolvedModelLaunch},
 };
 
 const HTTP_ENDPOINT_NAME: &str = "http";
