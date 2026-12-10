@@ -639,7 +639,7 @@ fn choice_from_value(
     let message = message_from_value(upstream_required(object, "message", "choice")?)?;
     let finish_reason = finish_from_value(upstream_required(object, "finish_reason", "choice")?)?;
     let has_tool_calls = !message.tool_calls.is_empty();
-    if has_tool_calls && message.role != ChatMessageRole::Assistant as i32 {
+    if has_tool_calls && message.role() != ChatMessageRole::Assistant {
         return Err(invalid_response!(
             "OpenAI-compatible completion has tool calls on a non-assistant message",
         ));

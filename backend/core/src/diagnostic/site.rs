@@ -573,8 +573,7 @@ fn merge_metadata(
                 position,
             });
         }
-        older |=
-            dropped || history.history_state == DiagnosticHistoryState::OlderOutputMayRemain as i32;
+        older |= dropped || history.history_state() == DiagnosticHistoryState::OlderOutputMayRemain;
         truncated |= history.response_truncated;
         states.push(MachineDiagnosticState {
             machine_id: id,
@@ -640,7 +639,8 @@ async fn follow_machine(
             ),
             Some(Frame::SourceState(source_state)) => (
                 state_with(&machine.id, &machine.display_name, source_state),
-                source_state == DiagnosticSourceState::Unavailable as i32,
+                DiagnosticSourceState::try_from(source_state)
+                    == Ok(DiagnosticSourceState::Unavailable),
             ),
             Some(Frame::Rejected(_)) | None => {
                 record_unavailable(&machine.id, "follow", "call_ended");

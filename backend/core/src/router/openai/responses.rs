@@ -507,7 +507,7 @@ fn decode_input(value: &Value) -> Result<Vec<ChatMessage>, OpenAiResponse> {
                         merge_function_call_history(&mut messages, message, reasoning.take());
                     }
                     InputItem::Message(mut message) => {
-                        if message.role == ChatMessageRole::Assistant as i32 {
+                        if message.role() == ChatMessageRole::Assistant {
                             message.reasoning = reasoning.take();
                         } else {
                             reasoning = None;
@@ -545,7 +545,7 @@ fn merge_function_call_history(
 ) {
     if reasoning.is_none()
         && let Some(previous) = messages.last_mut()
-        && previous.role == ChatMessageRole::Assistant as i32
+        && previous.role() == ChatMessageRole::Assistant
         && matches!(
             previous.content,
             Some(chat_message::Content::NullContent(_))

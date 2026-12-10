@@ -307,9 +307,9 @@ fn check_point(
 /// Whether a record's workload ran on a unified device.
 fn unified(record: &WorkloadResourceRecord) -> bool {
     record.node.as_ref().is_some_and(|node| {
-        node.devices.iter().any(|device| {
-            device.memory_architecture == AcceleratorMemoryArchitecture::Unified as i32
-        })
+        node.devices
+            .iter()
+            .any(|device| device.memory_architecture() == AcceleratorMemoryArchitecture::Unified)
     })
 }
 

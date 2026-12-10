@@ -770,11 +770,11 @@ fn desired_present(site: &Site, owner_kind: DeploymentOwnerKind, deployment_id: 
     match owner_kind {
         DeploymentOwnerKind::Model => site.model_deployments.iter().any(|deployment| {
             deployment.model_deployment_id == deployment_id
-                && deployment.desired_state == ModelDeploymentDesiredState::Present as i32
+                && deployment.desired_state() == ModelDeploymentDesiredState::Present
         }),
         DeploymentOwnerKind::Application => site.application_deployments.iter().any(|deployment| {
             deployment.application_deployment_id == deployment_id
-                && deployment.desired_state == ApplicationDeploymentDesiredState::Present as i32
+                && deployment.desired_state() == ApplicationDeploymentDesiredState::Present
         }),
         DeploymentOwnerKind::Unspecified => false,
     }

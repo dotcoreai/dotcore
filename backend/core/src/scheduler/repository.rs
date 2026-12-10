@@ -207,7 +207,7 @@ fn validate_rule(
                 deployment_id.clone(),
             ));
         }
-        if deployment.desired_state == ModelDeploymentDesiredState::Teardown as i32 {
+        if deployment.desired_state() == ModelDeploymentDesiredState::Teardown {
             return Err(SchedulingRuleError::TearingDown(deployment_id.clone()));
         }
         if let Some((other, kind)) = transaction.rules.iter().find_map(|other| {

@@ -418,7 +418,7 @@ fn failure_disposition(failure: &ExactTargetFailure) -> AdapterAttemptDispositio
 }
 
 fn is_request_error(failure: &ExactTargetFailure) -> bool {
-    failure.kind == ExactTargetFailureKind::InvalidRequest as i32
+    failure.kind() == ExactTargetFailureKind::InvalidRequest
         || failure.request_error_category.is_some()
 }
 

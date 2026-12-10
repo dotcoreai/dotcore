@@ -2,7 +2,7 @@
 //! getters, never by comparing the integer with `== X as i32`, `!= X as i32` or an equality
 //! assertion on `X as i32`. Test code is exempt.
 
-use std::{collections::BTreeMap, fs};
+use std::fs;
 
 use syn::{
     spanned::Spanned,
@@ -10,52 +10,33 @@ use syn::{
 };
 
 use crate::source_scan::{
-    allow_list_problems, is_test_file, is_test_impl_item, is_test_item, macro_expressions,
-    relative_path, source_files, source_root, test_gated_modules,
+    is_test_file, is_test_impl_item, is_test_item, macro_expressions, relative_path, source_files,
+    source_root, test_gated_modules,
 };
-
-/// Today's comparisons as (file under `core/src`, how many it holds). Each count is lowered and
-/// then its entry removed as the files named above it convert; never add one or raise a count.
-const ALLOWED: &[(&str, usize)] = &[
-    // removed when the comparisons convert: the rest
-    ("deployment_logs/client.rs", 2),
-    ("diagnostic/site.rs", 2),
-    ("inference/openai_compatible_codec.rs", 1),
-    ("route_manager/repository.rs", 1),
-    ("router/adapters/peer.rs", 1),
-    ("router/openai/responses.rs", 2),
-    ("scheduler/repository.rs", 1),
-    ("sizing_fit/check.rs", 1),
-    ("sizing_fit/mod.rs", 1),
-];
 
 #[test]
 fn production_code_never_compares_proto_enums_as_integers() {
     let src = source_root();
     let gated = test_gated_modules(&src);
-    let mut found: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut found = Vec::new();
     for file in source_files(&src) {
         let relative = relative_path(&src, &file);
         if is_test_file(&relative, &gated) {
             continue;
         }
         let source = fs::read_to_string(&file).expect("module source");
-        let lines = enum_comparison_lines(&relative, &source);
-        if !lines.is_empty() {
-            let locations = lines.iter().map(|line| format!("{relative}:{line}"));
-            found.insert(relative.clone(), locations.collect());
+        for line in enum_comparison_lines(&relative, &source) {
+            found.push(format!("{relative}:{line}"));
         }
     }
 
-    let problems = allow_list_problems(&found, ALLOWED);
     assert!(
-        problems.is_empty(),
+        found.is_empty(),
         "proto enum fields compared as integers (`== X as i32`). Read the field through its \
          typed getter (`state.status() == Status::Failed`), or `Status::try_from(state.status)` \
          where an unknown value must be an error or the comparison is against the default \
-         variant; `X as i32` only sets a field. A stale entry is lowered or removed from \
-         ALLOWED.\n{}",
-        problems.join("\n")
+         variant; `X as i32` only sets a field.\n{}",
+        found.join("\n")
     );
 }
 

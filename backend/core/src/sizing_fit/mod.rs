@@ -169,7 +169,7 @@ struct TotalMemoryUseReading {
 /// memory the others see, or none without a reading.
 fn total_memory_use(record: &WorkloadResourceRecord) -> Option<TotalMemoryUseReading> {
     let observation = record.observation.as_ref()?;
-    let whole_tree = observation.attributed_scope == AttributedMemoryScope::ProcessTree as i32;
+    let whole_tree = observation.attributed_scope() == AttributedMemoryScope::ProcessTree;
     [
         observation
             .host_used_increase_bytes
