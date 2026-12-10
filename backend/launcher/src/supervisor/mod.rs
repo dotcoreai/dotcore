@@ -134,33 +134,8 @@ impl Supervisor {
 
     /// Classifies every workload under the state root.
     pub async fn scan(&self) -> Result<Vec<ScannedWorkload>> {
-        self.blocking(|supervisor| {
-            let entries = fs::read_dir(&supervisor.root).map_err(|source| SupervisorError::Io {
-                context: "list workload state root",
-                source,
-            })?;
-            let mut ids = BTreeSet::new();
-            for entry in entries {
-                let entry = entry.map_err(|source| SupervisorError::Io {
-                    context: "list workload state root",
-                    source,
-                })?;
-                let name = entry.file_name().to_string_lossy().into_owned();
-                let id = name.strip_prefix(STAGING_PREFIX).unwrap_or(&name);
-                if valid_id(id) {
-                    ids.insert(id.to_owned());
-                }
-            }
-            ids.into_iter()
-                .map(|id| {
-                    Ok(ScannedWorkload {
-                        state: supervisor.classify(&id)?,
-                        id,
-                    })
-                })
-                .collect()
-        })
-        .await
+        self.blocking(|supervisor| supervisor.classify_listed(supervisor.list_ids()?))
+            .await
     }
 
     /// Classifies one workload.
@@ -363,6 +338,41 @@ impl Supervisor {
             }
             _ => WorkloadState::Running { payload },
         })
+    }
+
+    /// Lists the ids of the workload and staging directories under the state root.
+    fn list_ids(&self) -> Result<BTreeSet<String>> {
+        let entries = fs::read_dir(&self.root).map_err(|source| SupervisorError::Io {
+            context: "list workload state root",
+            source,
+        })?;
+        let mut ids = BTreeSet::new();
+        for entry in entries {
+            let entry = entry.map_err(|source| SupervisorError::Io {
+                context: "list workload state root",
+                source,
+            })?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let id = name.strip_prefix(STAGING_PREFIX).unwrap_or(&name);
+            if valid_id(id) {
+                ids.insert(id.to_owned());
+            }
+        }
+        Ok(ids)
+    }
+
+    /// Classifies listed workloads, leaving out those removed since they were listed.
+    fn classify_listed(&self, ids: BTreeSet<String>) -> Result<Vec<ScannedWorkload>> {
+        let mut scanned = Vec::with_capacity(ids.len());
+        for id in ids {
+            // A concurrent removal or failed create may delete a directory after the listing.
+            match self.classify(&id) {
+                Ok(state) => scanned.push(ScannedWorkload { id, state }),
+                Err(SupervisorError::NotFound { .. }) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(scanned)
     }
 
     /// Writes the launch payload and an empty working directory into a fresh staging directory,
@@ -793,6 +803,21 @@ mod tests {
             Err(SupervisorError::Io { context: "read workload directory age", source })
                 if source.kind() == io::ErrorKind::NotADirectory
         ));
+    }
+
+    #[test]
+    fn a_workload_removed_after_being_listed_is_left_out_of_the_scan() {
+        let (_root, supervisor) = supervisor();
+        supervisor.stage("w1", b"{}").unwrap();
+        supervisor.stage("w2", b"{}").unwrap();
+        let listed = supervisor.list_ids().unwrap();
+        supervisor.remove_dirs("w1").unwrap();
+
+        let scanned = supervisor.classify_listed(listed).unwrap();
+
+        assert_eq!(scanned.len(), 1);
+        assert_eq!(scanned[0].id, "w2");
+        assert!(matches!(scanned[0].state, WorkloadState::Creating));
     }
 
     #[tokio::test]
