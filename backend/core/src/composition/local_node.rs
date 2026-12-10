@@ -47,11 +47,9 @@ use super::{
 };
 use crate::{
     application::repository::CurrentApplicationRepository as _,
+    inference::adapter::AdapterResponse,
     model::controller::serving_targets::NodeTransport,
-    router::{
-        adapters::{AdapterAttempt, AdapterResponse},
-        selection::SelectedInferenceTarget,
-    },
+    router::{adapters::AdapterAttempt, selection::SelectedInferenceTarget},
 };
 
 #[tokio::test]

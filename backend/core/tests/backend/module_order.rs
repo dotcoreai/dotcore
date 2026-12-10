@@ -41,12 +41,6 @@ const TOP_LEVEL_ALLOWED: &[(&str, &str)] = &[
     ("model/controller/reconciliation/crash.rs", "diagnostic"),
     // removed by 02.31
     ("model/placement_preview.rs", "node_memory"),
-    // removed by 02.09
-    ("model/engine/loopback_http.rs", "router"),
-    // removed by 02.09
-    ("model/engine/openai_compatible_transport.rs", "router"),
-    // removed by 02.09
-    ("model/engine/system_one_transport.rs", "router"),
     // removed by 02.23
     ("inference/simulated.rs", "model"),
     // removed by 02.18

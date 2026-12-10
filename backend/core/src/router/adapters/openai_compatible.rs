@@ -10,7 +10,9 @@ use dotcore_proto::dotcore::inference::v1::{
 use futures_util::StreamExt;
 use tokio::sync::mpsc;
 
-use super::{AdapterError, AdapterResponse, AdapterTransportError, UpstreamResponse};
+use crate::inference::adapter::{
+    AdapterError, AdapterResponse, AdapterTransportError, UpstreamResponse,
+};
 use crate::{
     inference::openai_compatible_codec as codec,
     model::controller::serving_targets::UpstreamServingTarget,

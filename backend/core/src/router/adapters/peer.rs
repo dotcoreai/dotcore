@@ -28,11 +28,12 @@ use tokio::sync::{mpsc, watch};
 use tonic::{Code, Status, Streaming};
 use tracing::warn;
 
-use super::{
-    AdapterAttempt, AdapterAttemptDisposition, AdapterError, AdapterResponse, UpstreamResponse,
-};
+use super::AdapterAttempt;
 use crate::{
-    inference::{InferenceError, InferenceRequest, PEER_INFERENCE_MESSAGE_LIMIT_BYTES},
+    inference::{
+        InferenceError, InferenceRequest, PEER_INFERENCE_MESSAGE_LIMIT_BYTES,
+        adapter::{AdapterAttemptDisposition, AdapterError, AdapterResponse, UpstreamResponse},
+    },
     model::controller::serving_targets::{NodeServingTarget, NodeTransport},
     router::{
         cancellation::{RequestCancellation, RequestCancellationReason},

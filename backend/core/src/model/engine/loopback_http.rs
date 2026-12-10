@@ -20,18 +20,13 @@ use tokio::{
 };
 
 use super::{openai_compatible_transport, system_one_transport};
-use crate::{
-    inference::{
-        DecisionResponse, EngineInvoker, InferenceAttempt, InferenceAttemptDisposition,
-        InferenceCancellation, InferenceError, InferenceFuture, InferencePassthroughResponse,
-        InvalidRequest,
-    },
-    router::{
-        adapters::{
-            AdapterAttemptDisposition, AdapterError, AdapterTransportError as TransportError,
-            UpstreamResponse, failure_disposition,
-        },
-        cancellation::RequestCancellation,
+use crate::inference::{
+    DecisionResponse, EngineInvoker, InferenceAttempt, InferenceAttemptDisposition,
+    InferenceCancellation, InferenceError, InferenceFuture, InferencePassthroughResponse,
+    InvalidRequest,
+    adapter::{
+        AdapterAttemptDisposition, AdapterError, AdapterTransportError as TransportError,
+        UpstreamResponse, failure_disposition,
     },
 };
 
@@ -204,7 +199,7 @@ pub(super) async fn post(
     path: &str,
     accept: &str,
     body: &[u8],
-    cancellation: &mut RequestCancellation,
+    cancellation: &mut InferenceCancellation,
 ) -> Result<TcpStream, AdapterError> {
     let mut stream = tokio::select! {
         biased;
@@ -240,7 +235,7 @@ pub(super) fn invalid_response(message: &'static str) -> AdapterError {
 
 pub(super) async fn read_http_response(
     stream: &mut TcpStream,
-    cancellation: &mut RequestCancellation,
+    cancellation: &mut InferenceCancellation,
 ) -> Result<(u16, Vec<(String, String)>, Vec<u8>), AdapterError> {
     const MAX_UPSTREAM_RESPONSE_BYTES: usize = 1024 * 1024;
     let (status, headers, mut body) = read_http_head(stream, cancellation).await?;
@@ -259,7 +254,7 @@ pub(super) async fn read_http_response(
 
 pub(super) async fn read_remaining_body(
     stream: &mut TcpStream,
-    cancellation: &mut RequestCancellation,
+    cancellation: &mut InferenceCancellation,
     body: &mut Vec<u8>,
 ) -> Result<(), AdapterError> {
     const MAX_UPSTREAM_RESPONSE_BYTES: usize = 1024 * 1024;
@@ -303,7 +298,7 @@ pub(super) fn transfer_encoding(headers: &[(String, String)]) -> Result<Option<(
 
 pub(super) async fn read_chunked_body(
     stream: &mut TcpStream,
-    cancellation: &mut RequestCancellation,
+    cancellation: &mut InferenceCancellation,
     encoded: Vec<u8>,
 ) -> Result<Vec<u8>, AdapterError> {
     let mut decoder = ChunkedBodyDecoder::new();
@@ -435,7 +430,7 @@ fn chunked_trailer_end(encoded: &[u8], body_start: usize) -> Option<usize> {
 
 pub(super) async fn read_http_head(
     stream: &mut TcpStream,
-    cancellation: &mut RequestCancellation,
+    cancellation: &mut InferenceCancellation,
 ) -> Result<(u16, Vec<(String, String)>, Vec<u8>), AdapterError> {
     const MAX_UPSTREAM_HEADER_BYTES: usize = 64 * 1024;
     let mut response = Vec::new();

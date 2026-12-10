@@ -13,12 +13,10 @@ use super::loopback_http::{
     self as http, RejectionClassifier, inference_attempt, passthrough, read_http_response,
     upstream_transport,
 };
-use crate::{
-    inference::{DecisionResponse, InferenceAttempt, InferenceCancellation, systemone},
-    router::{
-        adapters::{AdapterError, AdapterTransportError as TransportError, UpstreamResponse},
-        cancellation::RequestCancellation,
-    },
+use crate::inference::{
+    DecisionResponse, InferenceAttempt, InferenceCancellation,
+    adapter::{AdapterError, AdapterTransportError as TransportError, UpstreamResponse},
+    systemone,
 };
 
 /// Engine path serving System One decisions.
@@ -48,7 +46,7 @@ async fn invoke_system_one(
     served_model_id: &str,
     request: &DecisionRequest,
     classify: Option<RejectionClassifier>,
-    mut cancellation: RequestCancellation,
+    mut cancellation: InferenceCancellation,
 ) -> Result<DecisionResponse, AdapterError> {
     let body = systemone::encode_request(request, served_model_id)
         .map_err(AdapterError::InvalidRequest)?;

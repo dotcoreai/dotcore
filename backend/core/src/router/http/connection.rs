@@ -220,7 +220,7 @@ async fn serve_route(
         // A decision answer is encoded once, for both its attempt outcome and its response.
         let decision = match &attempt {
             crate::router::adapters::AdapterAttempt::Response(
-                crate::router::adapters::AdapterResponse::Decision(result),
+                crate::inference::adapter::AdapterResponse::Decision(result),
             ) => Some(decision_response(
                 route,
                 &request,
@@ -257,7 +257,7 @@ async fn serve_route(
             }
         }
         match attempt.into_result() {
-            Ok(crate::router::adapters::AdapterResponse::Complete(result)) => {
+            Ok(crate::inference::adapter::AdapterResponse::Complete(result)) => {
                 let OpenAiRoute::Chat(chat_route) = route else {
                     log_unexpected_result(
                         span,
@@ -291,7 +291,7 @@ async fn serve_route(
                     None,
                 );
             }
-            Ok(crate::router::adapters::AdapterResponse::Stream(events)) => {
+            Ok(crate::inference::adapter::AdapterResponse::Stream(events)) => {
                 let OpenAiRoute::Chat(chat_route) = route else {
                     log_unexpected_result(
                         span,
@@ -340,7 +340,7 @@ async fn serve_route(
                 meter.finish(record_stream(span, &result));
                 return watchers.finish_write(result.map(|_| ()));
             }
-            Ok(crate::router::adapters::AdapterResponse::Decision(_)) => {
+            Ok(crate::inference::adapter::AdapterResponse::Decision(_)) => {
                 let response = match decision.unwrap_or(Err("unexpected_result")) {
                     Ok(response) => response,
                     Err(failure_stage) => {
@@ -363,7 +363,7 @@ async fn serve_route(
                     None,
                 );
             }
-            Ok(crate::router::adapters::AdapterResponse::Upstream(response)) => {
+            Ok(crate::inference::adapter::AdapterResponse::Upstream(response)) => {
                 break (
                     cancellation_response(target_cancellation.reason()).unwrap_or_else(|| {
                         crate::router::openai::upstream(
@@ -377,7 +377,7 @@ async fn serve_route(
                 );
             }
             // A node attempt reports its own cancellation, which the local state may not hold.
-            Err(crate::router::adapters::AdapterError::Cancelled(reason)) => {
+            Err(crate::inference::adapter::AdapterError::Cancelled(reason)) => {
                 break (
                     cancellation_answer(reason),
                     target_cancellation,
@@ -385,8 +385,8 @@ async fn serve_route(
                 );
             }
             Err(
-                error @ (crate::router::adapters::AdapterError::Upstream(_)
-                | crate::router::adapters::AdapterError::PreDispatchUnavailable(_)),
+                error @ (crate::inference::adapter::AdapterError::Upstream(_)
+                | crate::inference::adapter::AdapterError::PreDispatchUnavailable(_)),
             ) => {
                 break (
                     super::stream::engine_failure_response(crate::router::adapters::failure_stage(
@@ -396,14 +396,14 @@ async fn serve_route(
                     None,
                 );
             }
-            Err(crate::router::adapters::AdapterError::UnsupportedCapability) => {
+            Err(crate::inference::adapter::AdapterError::UnsupportedCapability) => {
                 break (
                     crate::router::openai::image_unsupported_capability(),
                     target_cancellation,
                     None,
                 );
             }
-            Err(crate::router::adapters::AdapterError::InvalidRequest(error)) => {
+            Err(crate::inference::adapter::AdapterError::InvalidRequest(error)) => {
                 // Responses clients only recognize a context refusal from a streamed failure.
                 let streamed_responses = matches!(
                     route,
@@ -443,7 +443,7 @@ fn end_answered_attempt(
     decision: Option<&DecisionEncoding>,
     attempt: &crate::router::adapters::AdapterAttempt,
 ) {
-    use crate::router::adapters::{AdapterAttempt, AdapterResponse};
+    use crate::{inference::adapter::AdapterResponse, router::adapters::AdapterAttempt};
 
     let Some((outcome, stage)) = answered_attempt_end(route, decision, attempt) else {
         return;
@@ -473,7 +473,10 @@ pub(super) fn answered_attempt_end(
     decision: Option<&DecisionEncoding>,
     attempt: &crate::router::adapters::AdapterAttempt,
 ) -> Option<(RequestOutcome, Option<&'static str>)> {
-    use crate::router::adapters::{AdapterAttempt, AdapterError, AdapterResponse, failure_stage};
+    use crate::{
+        inference::adapter::{AdapterError, AdapterResponse},
+        router::adapters::{AdapterAttempt, failure_stage},
+    };
 
     Some(match attempt {
         AdapterAttempt::Response(AdapterResponse::Stream(_) | AdapterResponse::Complete(_))
@@ -612,7 +615,7 @@ impl ChatRoute<'_> {
         events: tokio::sync::mpsc::Receiver<
             Result<
                 dotcore_proto::dotcore::inference::v1::ChatStreamEvent,
-                crate::router::adapters::AdapterError,
+                crate::inference::adapter::AdapterError,
             >,
         >,
         cancellation: crate::router::cancellation::RequestCancellation,

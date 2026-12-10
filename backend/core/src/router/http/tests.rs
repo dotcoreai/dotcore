@@ -29,10 +29,11 @@ use super::{
     stream::{StreamWriteOutcome, write_openai_stream, write_responses_stream},
 };
 use crate::{
+    inference::adapter::{AdapterError, AdapterResponse},
     model::controller::serving_targets::ServingTargetsRevocationReason,
     router::{
         activity::{ActivityTracker, CloseOwner, CloseRefusal, DeploymentActivity},
-        adapters::{AdapterAttempt, AdapterError, AdapterResponse},
+        adapters::AdapterAttempt,
         cancellation::{RequestCancellation, RequestCancellationReason},
         metrics::RequestOutcome,
         metrics::{

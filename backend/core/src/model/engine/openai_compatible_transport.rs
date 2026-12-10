@@ -22,18 +22,12 @@ use super::loopback_http::{
     invalid_response, passthrough, read_chunked_body, read_http_head, read_http_response,
     read_remaining_body, transfer_encoding, upstream_transport,
 };
-use crate::{
-    inference::{
-        InferenceAttempt, InferenceCancellation, InferenceResponse,
-        openai_compatible_codec as codec,
+use crate::inference::{
+    InferenceAttempt, InferenceCancellation, InferenceResponse,
+    adapter::{
+        AdapterError, AdapterResponse, AdapterTransportError as TransportError, UpstreamResponse,
     },
-    router::{
-        adapters::{
-            AdapterError, AdapterResponse, AdapterTransportError as TransportError,
-            UpstreamResponse,
-        },
-        cancellation::RequestCancellation,
-    },
+    openai_compatible_codec as codec,
 };
 
 /// Makes one chat attempt on the engine listening on `port`, which serves the model as
@@ -58,7 +52,7 @@ async fn invoke_loopback(
     served_model_id: &str,
     mut request: ChatRequest,
     classify: Option<RejectionClassifier>,
-    mut cancellation: RequestCancellation,
+    mut cancellation: InferenceCancellation,
 ) -> Result<AdapterResponse, AdapterError> {
     request.messages = instruction_roles::fold(std::mem::take(&mut request.messages))
         .map_err(AdapterError::InvalidRequest)?;
@@ -144,7 +138,7 @@ const TEST_SERVED_MODEL_ID: &str = "served-model";
 async fn invoke(
     port: u16,
     request: ChatRequest,
-    cancellation: RequestCancellation,
+    cancellation: InferenceCancellation,
 ) -> Result<AdapterResponse, AdapterError> {
     invoke_loopback(port, TEST_SERVED_MODEL_ID, request, None, cancellation).await
 }
@@ -153,7 +147,7 @@ async fn read_stream(
     mut stream: TcpStream,
     request: ChatRequest,
     classify: Option<RejectionClassifier>,
-    mut cancellation: RequestCancellation,
+    mut cancellation: InferenceCancellation,
 ) -> Result<AdapterResponse, AdapterError> {
     let (status, headers, pending) = read_http_head(&mut stream, &mut cancellation).await?;
     if !(200..300).contains(&status) {
@@ -222,7 +216,7 @@ async fn forward_stream(
     stream: &mut TcpStream,
     request: &ChatRequest,
     classify: Option<RejectionClassifier>,
-    cancellation: &mut RequestCancellation,
+    cancellation: &mut InferenceCancellation,
     mut pending: Vec<u8>,
     mut chunked: Option<ChunkedBodyDecoder>,
     sender: &mpsc::Sender<Result<ChatStreamEvent, AdapterError>>,
@@ -378,26 +372,29 @@ mod tests {
     use tokio::{io::AsyncWriteExt, sync::watch};
 
     use super::*;
-    use crate::inference::{InferenceAttemptDisposition, InferenceError, InvalidRequest};
+    use crate::inference::{
+        InferenceAttemptDisposition, InferenceError, InvalidRequest,
+        adapter::AdapterAttemptDisposition,
+    };
     use crate::test_support::http::read_request;
     use crate::{
         model::controller::serving_targets::ServingTargetsRevocationReason,
         router::{
-            adapters::{AdapterAttempt, AdapterAttemptDisposition, failure_stage},
+            adapters::{AdapterAttempt, failure_stage},
             cancellation::RequestCancellationReason,
             openai::OpenAiRequest,
         },
     };
 
     fn uncancelled() -> (
-        RequestCancellation,
+        InferenceCancellation,
         watch::Sender<Option<RequestCancellationReason>>,
         watch::Sender<Option<ServingTargetsRevocationReason>>,
     ) {
         let (client, client_receiver) = watch::channel(None);
         let (route, route_receiver) = watch::channel(None);
         (
-            RequestCancellation::new(client_receiver, route_receiver),
+            InferenceCancellation::new(client_receiver, route_receiver),
             client,
             route,
         )

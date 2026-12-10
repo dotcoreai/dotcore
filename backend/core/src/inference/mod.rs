@@ -4,6 +4,7 @@
 //! invocation, cancellation, and canonical attempt outcomes. It has no dependency
 //! on runtime implementations, engine implementations, controller policy, or router policy.
 
+pub(crate) mod adapter;
 pub(crate) mod decision;
 pub(crate) mod openai_compatible_codec;
 pub(crate) mod request_controls;

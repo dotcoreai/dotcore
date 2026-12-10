@@ -47,7 +47,7 @@ pub(super) async fn write_openai_stream(
         };
         let event = match event {
             Ok(event) => event,
-            Err(crate::router::adapters::AdapterError::Cancelled(reason)) => {
+            Err(crate::inference::adapter::AdapterError::Cancelled(reason)) => {
                 return Ok(StreamWriteOutcome::Cancelled(reason));
             }
             Err(error) => {
@@ -109,7 +109,7 @@ pub(super) async fn write_responses_stream(
                 )
                 .await;
             }
-            Err(crate::router::adapters::AdapterError::Cancelled(reason)) => {
+            Err(crate::inference::adapter::AdapterError::Cancelled(reason)) => {
                 return Ok(StreamWriteOutcome::Cancelled(reason));
             }
             Err(error) => {
@@ -140,7 +140,7 @@ pub(super) async fn write_responses_stream(
 }
 
 type EventReceiver =
-    tokio::sync::mpsc::Receiver<Result<ChatStreamEvent, crate::router::adapters::AdapterError>>;
+    tokio::sync::mpsc::Receiver<Result<ChatStreamEvent, crate::inference::adapter::AdapterError>>;
 
 /// A terminal stream failure: its public answer before commit and its SSE frame after commit.
 struct StreamFailure {
@@ -151,16 +151,16 @@ struct StreamFailure {
 }
 
 impl StreamFailure {
-    fn from_error(error: &crate::router::adapters::AdapterError, frame: Vec<u8>) -> Self {
+    fn from_error(error: &crate::inference::adapter::AdapterError, frame: Vec<u8>) -> Self {
         let failure_stage = crate::router::adapters::failure_stage(error);
         match error {
-            crate::router::adapters::AdapterError::InvalidRequest(invalid) => Self {
+            crate::inference::adapter::AdapterError::InvalidRequest(invalid) => Self {
                 error_kind: "invalid_request",
                 failure_stage,
                 response: crate::router::openai::request_error(*invalid),
                 frame,
             },
-            crate::router::adapters::AdapterError::UnsupportedCapability => Self {
+            crate::inference::adapter::AdapterError::UnsupportedCapability => Self {
                 error_kind: "unsupported_capability",
                 failure_stage,
                 response: crate::router::openai::image_unsupported_capability(),
@@ -184,9 +184,9 @@ impl StreamFailure {
 
     /// A Responses stream failure, which answers a context refusal as a stream carrying the
     /// failure even before the stream starts.
-    fn responses(error: &crate::router::adapters::AdapterError, frame: Vec<u8>) -> Self {
+    fn responses(error: &crate::inference::adapter::AdapterError, frame: Vec<u8>) -> Self {
         match error {
-            crate::router::adapters::AdapterError::InvalidRequest(invalid)
+            crate::inference::adapter::AdapterError::InvalidRequest(invalid)
                 if invalid.category == crate::inference::InvalidRequestCategory::ContextLength =>
             {
                 Self {
@@ -212,7 +212,7 @@ impl StreamFailure {
 
 /// The terminal Chat SSE frame for a stream failure, carrying the engine's message when its
 /// error frame has one.
-fn chat_failure_frame(error: &crate::router::adapters::AdapterError) -> Vec<u8> {
+fn chat_failure_frame(error: &crate::inference::adapter::AdapterError) -> Vec<u8> {
     match engine_stream_error(error) {
         Some(engine) => {
             crate::router::openai::engine_stream_error_frame(engine.status, &engine.body)
@@ -223,7 +223,7 @@ fn chat_failure_frame(error: &crate::router::adapters::AdapterError) -> Vec<u8> 
 
 /// The terminal Responses SSE frame for a stream failure, carrying the engine's message when its
 /// error frame has one.
-fn responses_failure_frame(error: &crate::router::adapters::AdapterError) -> Vec<u8> {
+fn responses_failure_frame(error: &crate::inference::adapter::AdapterError) -> Vec<u8> {
     match engine_stream_error(error) {
         Some(engine) => crate::router::openai::responses::engine_stream_error_frame(&engine.body),
         None => crate::router::openai::responses::stream_error_frame(),
@@ -232,14 +232,16 @@ fn responses_failure_frame(error: &crate::router::adapters::AdapterError) -> Vec
 
 /// The error frame an engine sent in place of a stream chunk, when that is what failed the stream.
 fn engine_stream_error(
-    error: &crate::router::adapters::AdapterError,
+    error: &crate::inference::adapter::AdapterError,
 ) -> Option<&crate::inference::openai_compatible_codec::StreamErrorFrame> {
-    let crate::router::adapters::AdapterError::Upstream(source) = error else {
+    let crate::inference::adapter::AdapterError::Upstream(source) = error else {
         return None;
     };
     source.chain().find_map(|cause| {
-        match cause.downcast_ref::<crate::router::adapters::AdapterTransportError>()? {
-            crate::router::adapters::AdapterTransportError::EngineStreamError(frame) => Some(frame),
+        match cause.downcast_ref::<crate::inference::adapter::AdapterTransportError>()? {
+            crate::inference::adapter::AdapterTransportError::EngineStreamError(frame) => {
+                Some(frame)
+            }
             _ => None,
         }
     })
@@ -350,12 +352,12 @@ mod tests {
 
     use super::*;
     use crate::{
-        inference::openai_compatible_codec::StreamErrorFrame,
-        model::controller::serving_targets::ServingTargetsRevocationReason,
-        router::{
-            adapters::{AdapterError, AdapterTransportError},
-            cancellation::{RequestCancellation, RequestCancellationReason},
+        inference::{
+            adapter::{AdapterError, AdapterTransportError},
+            openai_compatible_codec::StreamErrorFrame,
         },
+        model::controller::serving_targets::ServingTargetsRevocationReason,
+        router::cancellation::{RequestCancellation, RequestCancellationReason},
     };
 
     #[tokio::test]

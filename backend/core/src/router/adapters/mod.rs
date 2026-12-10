@@ -3,47 +3,23 @@
 pub(crate) mod openai_compatible;
 pub(crate) mod peer;
 
-use dotcore_proto::dotcore::inference::v1::{
-    ChatCompletionResult, ChatStreamEvent, DecisionResult,
-};
 use tokio::sync::mpsc;
 use tracing::{Instrument, Span, debug_span, error, field, warn};
 
-use super::{
-    cancellation::{RequestCancellation, RequestCancellationReason},
-    selection::SelectedInferenceTarget,
-};
+use super::{cancellation::RequestCancellation, selection::SelectedInferenceTarget};
 #[cfg(test)]
 use crate::inference::openai_compatible_codec;
 use crate::{
     inference::{
         DecisionResponse, InferenceAttempt, InferenceAttemptDisposition, InferenceError,
-        InferencePassthroughResponse, InferenceRequest, InferenceResponse, InvalidRequest,
+        InferencePassthroughResponse, InferenceRequest, InferenceResponse,
+        adapter::{
+            AdapterAttemptDisposition, AdapterError, AdapterResponse, AdapterTransportError,
+            UpstreamResponse, failure_disposition,
+        },
     },
     model::controller::serving_targets::LocalServingTarget,
 };
-
-/// Result from one private serving adapter before public OpenAI API encoding.
-pub(crate) enum AdapterResponse {
-    Complete(ChatCompletionResult),
-
-    Stream(mpsc::Receiver<Result<ChatStreamEvent, AdapterError>>),
-
-    Decision(DecisionResult),
-
-    Upstream(UpstreamResponse),
-}
-
-/// Whether an unsuccessful adapter attempt may advance to the next fallback group.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AdapterAttemptDisposition {
-    SafeToFallback,
-
-    StartedOrAmbiguous,
-
-    /// The request itself is invalid, so no target may be tried; no engine work is implied.
-    NonRetryable,
-}
 
 /// One adapter attempt, retaining whether its failure can safely advance fallback.
 pub(crate) enum AdapterAttempt {
@@ -268,81 +244,6 @@ fn adapter_error(error: InferenceError) -> AdapterError {
     }
 }
 
-/// Shared OpenAI-compatible adapter transport and wire-protocol failure.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum AdapterTransportError {
-    #[error(transparent)]
-    Codec(#[from] crate::inference::openai_compatible_codec::CodecError),
-
-    #[error("adapter transport completion decoding error: {0}")]
-    CompletionDecode(#[source] crate::inference::openai_compatible_codec::CodecError),
-
-    #[error("adapter transport SSE decoding error: {0}")]
-    StreamDecode(#[source] crate::inference::openai_compatible_codec::CodecError),
-
-    #[error("adapter transport decision decoding error: {0}")]
-    DecisionDecode(#[source] anyhow::Error),
-
-    #[error("adapter transport stream terminal policy error: {0}")]
-    StreamPolicy(#[source] crate::inference::openai_compatible_codec::CodecError),
-
-    #[error("adapter transport stream ended with an engine error")]
-    EngineStreamError(#[source] crate::inference::openai_compatible_codec::StreamErrorFrame),
-
-    #[error("adapter transport limit exceeded: {0}")]
-    Limit(&'static str),
-
-    #[error("adapter transport connection error: {0}")]
-    Connect(#[source] std::io::Error),
-
-    #[error("adapter transport I/O error: {0}")]
-    Io(#[from] std::io::Error),
-
-    #[error("adapter transport JSON error: {0}")]
-    Json(#[from] serde_json::Error),
-
-    #[error("adapter transport UTF-8 error: {0}")]
-    Utf8(#[from] std::str::Utf8Error),
-
-    #[error("adapter transport integer parse error: {0}")]
-    Integer(#[from] std::num::ParseIntError),
-
-    #[error("adapter transport header-name error: {0}")]
-    HeaderName(#[from] http::header::InvalidHeaderName),
-
-    #[error("adapter transport header-value error: {0}")]
-    HeaderValue(#[from] http::header::InvalidHeaderValue),
-
-    #[error("adapter transport header text error: {0}")]
-    HeaderText(#[from] http::header::ToStrError),
-
-    #[error("invalid adapter transport response: {0}")]
-    InvalidResponse(#[source] anyhow::Error),
-}
-
-impl AdapterTransportError {
-    /// Safe diagnostic stage of this failure, such as `connect` or `sse_decoding`.
-    fn stage(&self) -> &'static str {
-        match self {
-            Self::Codec(_) | Self::Json(_) => "response_decoding",
-            Self::CompletionDecode(_) => "completion_decoding",
-            Self::StreamDecode(_) => "sse_decoding",
-            Self::DecisionDecode(_) => "decision_decoding",
-            Self::StreamPolicy(_) => "terminal_policy",
-            Self::EngineStreamError(_) => "engine_error",
-            Self::Limit(_) => "limit",
-            Self::Connect(_) => "connect",
-            Self::Io(_) => "transport_io",
-            Self::Utf8(_)
-            | Self::Integer(_)
-            | Self::HeaderName(_)
-            | Self::HeaderValue(_)
-            | Self::HeaderText(_)
-            | Self::InvalidResponse(_) => "http_framing",
-        }
-    }
-}
-
 /// Classifies an adapter failure into a safe diagnostic stage without rendering its sources.
 pub(crate) fn failure_stage(error: &AdapterError) -> &'static str {
     let source = match error {
@@ -377,48 +278,6 @@ pub(crate) fn failure_stage(error: &AdapterError) -> &'static str {
     }
     "upstream"
 }
-/// A typed adapter failure that keeps cancellation separate from upstream faults.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum AdapterError {
-    #[error("inference adapter request cancelled: {0}")]
-    Cancelled(RequestCancellationReason),
-
-    #[error("inference adapter upstream failed: {0}")]
-    Upstream(#[source] anyhow::Error),
-
-    #[error("inference adapter target was unavailable before dispatch: {0}")]
-    PreDispatchUnavailable(#[source] anyhow::Error),
-
-    #[error("inference adapter request exceeds the selected target capabilities")]
-    UnsupportedCapability,
-
-    #[error("inference adapter request is invalid: {0}")]
-    InvalidRequest(InvalidRequest),
-}
-
-impl From<AdapterTransportError> for AdapterError {
-    fn from(error: AdapterTransportError) -> Self {
-        Self::Upstream(anyhow::Error::new(error))
-    }
-}
-
-/// Unchanged unsuccessful llama.cpp response evidence for public pass-through.
-pub(crate) struct UpstreamResponse {
-    pub(crate) status: u16,
-    pub(crate) headers: Vec<(String, String)>,
-    pub(crate) body: Vec<u8>,
-}
-
-pub(crate) fn failure_disposition(error: &AdapterError) -> AdapterAttemptDisposition {
-    match error {
-        AdapterError::PreDispatchUnavailable(_) => AdapterAttemptDisposition::SafeToFallback,
-        AdapterError::Cancelled(_)
-        | AdapterError::Upstream(_)
-        | AdapterError::UnsupportedCapability => AdapterAttemptDisposition::StartedOrAmbiguous,
-        AdapterError::InvalidRequest(_) => AdapterAttemptDisposition::NonRetryable,
-    }
-}
-
 fn record_adapter_attempt(span: &Span, attempt: &AdapterAttempt) {
     match attempt {
         AdapterAttempt::Response(AdapterResponse::Complete(_)) => {
@@ -514,19 +373,15 @@ fn target_context(target: &SelectedInferenceTarget) -> (&'static str, &str) {
         }
     }
 }
-impl AdapterError {
-    pub(crate) fn upstream(message: &str) -> Self {
-        Self::Upstream(anyhow::anyhow!(message.to_owned()))
-    }
-}
 
 #[cfg(test)]
 mod tests {
     use dotcore_catalog::CatalogModelId;
     use dotcore_domain::test_support::tracing::{Record, capture_records, capture_records_async};
     use dotcore_proto::dotcore::inference::v1::{
-        ChatContentPart, ChatImageContent, ChatImageMediaType, ChatMessage, ChatMessageRole,
-        ChatRequest, chat_content_part, chat_message, chat_stream_event::Event,
+        ChatCompletionResult, ChatContentPart, ChatImageContent, ChatImageMediaType, ChatMessage,
+        ChatMessageRole, ChatRequest, ChatStreamEvent, chat_content_part, chat_message,
+        chat_stream_event::Event,
     };
     use dotcore_runtime::LoopbackEndpoint;
     use serde_json::Value;
@@ -539,6 +394,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        inference::InvalidRequest,
         model::{
             controller::serving_targets::{LocalServingTarget, ServingTargetsRevocationReason},
             domain::ModelDeploymentId,

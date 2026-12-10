@@ -29,13 +29,15 @@ use tonic::{Request, Response, Status};
 use tracing::{debug, warn};
 
 use super::{
-    adapters::{AdapterAttempt, AdapterAttemptDisposition, AdapterError, AdapterResponse},
+    adapters::AdapterAttempt,
     cancellation::{RequestCancellation, RequestCancellationReason},
 };
 use crate::{
     inference::{
         InferenceError, InferenceRequest, InvalidRequest, InvalidRequestCategory,
-        PEER_INFERENCE_MESSAGE_LIMIT_BYTES, request_controls,
+        PEER_INFERENCE_MESSAGE_LIMIT_BYTES,
+        adapter::{AdapterAttemptDisposition, AdapterError, AdapterResponse},
+        request_controls,
     },
     model::controller::serving_targets::{
         LocalServingTarget, LocalServingTargetsSource, ServingTargetsLease,
