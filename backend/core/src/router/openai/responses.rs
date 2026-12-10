@@ -1237,12 +1237,12 @@ mod tests {
     };
 
     use super::*;
-    use crate::router::{openai::OpenAiRequest, test_fixtures};
+    use crate::{inference::test_support, router::openai::OpenAiRequest};
 
     #[test]
     fn shared_responses_fixture_preserves_chat_translation_and_typed_sse() {
         let (request, _) =
-            decode_request(&test_fixtures::responses_request_bytes()).expect("Responses request");
+            decode_request(&test_support::responses_request_bytes()).expect("Responses request");
         assert_eq!(request.model_id, "fixture-route");
         assert_eq!(request.messages.len(), 5);
         assert_eq!(request.tools[0].name, "read_file");
@@ -1268,7 +1268,7 @@ mod tests {
         assert_eq!(roundtrip_request, sync_request);
 
         let stream_events = crate::inference::openai_compatible_codec::decode_sse(
-            &test_fixtures::fragmented_stream_body(),
+            &test_support::fragmented_stream_body(),
         )
         .expect("fragmented Chat stream");
         let response_stream = stream(stream_events);
@@ -1739,7 +1739,7 @@ mod tests {
         let OpenAiRequest::Responses(request, namespaces) = crate::router::openai::decode(
             "POST",
             "/v1/responses",
-            &test_fixtures::codex_responses_request_bytes(),
+            &test_support::codex_responses_request_bytes(),
         )
         .expect("Codex Responses request") else {
             panic!("fixture must decode as Responses")

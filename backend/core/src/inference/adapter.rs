@@ -5,7 +5,7 @@ use dotcore_proto::dotcore::inference::v1::{
 };
 use tokio::sync::mpsc;
 
-use super::{InferenceCancellationReason, InvalidRequest};
+use super::{InferenceCancellationReason, InferenceError, InvalidRequest};
 
 /// Result from one private serving adapter before public OpenAI API encoding.
 pub(crate) enum AdapterResponse {
@@ -150,4 +150,101 @@ impl AdapterTransportError {
             | Self::InvalidResponse(_) => "http_framing",
         }
     }
+}
+
+/// One adapter attempt, retaining whether its failure can safely advance fallback.
+pub(crate) enum AdapterAttempt {
+    Response(AdapterResponse),
+
+    Failed {
+        disposition: AdapterAttemptDisposition,
+        error: AdapterError,
+    },
+}
+
+impl AdapterAttempt {
+    pub(crate) fn from_result(result: Result<AdapterResponse, AdapterError>) -> Self {
+        match result {
+            Ok(response) => Self::Response(response),
+            Err(error) => Self::Failed {
+                disposition: failure_disposition(&error),
+                error,
+            },
+        }
+    }
+
+    /// Records a failure under its disposition; a safe-to-fall-back provider failure is reported
+    /// as the target being unavailable before dispatch. An invalid request is never retryable,
+    /// whatever disposition its source claimed.
+    pub(crate) fn failed(disposition: AdapterAttemptDisposition, error: AdapterError) -> Self {
+        let disposition = match error {
+            AdapterError::InvalidRequest(_) => AdapterAttemptDisposition::NonRetryable,
+            _ => disposition,
+        };
+        let error = match disposition {
+            AdapterAttemptDisposition::SafeToFallback => pre_dispatch_error(error),
+            AdapterAttemptDisposition::StartedOrAmbiguous
+            | AdapterAttemptDisposition::NonRetryable => error,
+        };
+        Self::Failed { disposition, error }
+    }
+
+    pub(crate) fn allows_fallback(&self) -> bool {
+        matches!(
+            self,
+            Self::Failed {
+                disposition: AdapterAttemptDisposition::SafeToFallback,
+                ..
+            }
+        )
+    }
+
+    pub(crate) fn into_result(self) -> Result<AdapterResponse, AdapterError> {
+        match self {
+            Self::Response(response) => Ok(response),
+            Self::Failed { error, .. } => Err(error),
+        }
+    }
+}
+
+fn pre_dispatch_error(error: AdapterError) -> AdapterError {
+    match error {
+        AdapterError::Upstream(error) => AdapterError::PreDispatchUnavailable(error),
+        error => error,
+    }
+}
+
+/// Classifies an adapter failure into a safe diagnostic stage without rendering its sources.
+pub(crate) fn failure_stage(error: &AdapterError) -> &'static str {
+    let source = match error {
+        AdapterError::Upstream(source) | AdapterError::PreDispatchUnavailable(source) => source,
+        AdapterError::Cancelled(_) => return "cancelled",
+        AdapterError::UnsupportedCapability => return "unsupported_capability",
+        AdapterError::InvalidRequest(_) => return "invalid_request",
+    };
+    for cause in source.chain() {
+        if let Some(error) = cause.downcast_ref::<AdapterTransportError>() {
+            return error.stage();
+        }
+        if let Some(InferenceError::UnsupportedRequestKind) = cause.downcast_ref::<InferenceError>()
+        {
+            return "unsupported_request_kind";
+        }
+        if let Some(error) = cause.downcast_ref::<reqwest::Error>() {
+            return if error.is_connect() {
+                "connect"
+            } else if error.is_timeout() {
+                "timeout"
+            } else {
+                "transport"
+            };
+        }
+        if cause.is::<super::openai_compatible_codec::CodecError>() {
+            return "response_decoding";
+        }
+        if cause.is::<std::io::Error>() {
+            return "transport_io";
+        }
+    }
+    "upstream"
 }

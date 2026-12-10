@@ -29,11 +29,10 @@ use super::{
     stream::{StreamWriteOutcome, write_openai_stream, write_responses_stream},
 };
 use crate::{
-    inference::adapter::{AdapterError, AdapterResponse},
+    inference::adapter::{AdapterAttempt, AdapterError, AdapterResponse},
     model::controller::serving_targets::ServingTargetsRevocationReason,
     router::{
         activity::{ActivityTracker, CloseOwner, CloseRefusal, DeploymentActivity},
-        adapters::AdapterAttempt,
         cancellation::{RequestCancellation, RequestCancellationReason},
         metrics::RequestOutcome,
         metrics::{
@@ -2219,7 +2218,7 @@ impl UpstreamCall {
     }
 
     async fn complete(&mut self) {
-        let body = crate::router::test_fixtures::completion().to_string();
+        let body = crate::inference::test_support::completion().to_string();
         self.write(&format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()

@@ -14,67 +14,12 @@ use crate::{
         DecisionResponse, InferenceAttempt, InferenceAttemptDisposition, InferenceError,
         InferencePassthroughResponse, InferenceRequest, InferenceResponse,
         adapter::{
-            AdapterAttemptDisposition, AdapterError, AdapterResponse, AdapterTransportError,
-            UpstreamResponse, failure_disposition,
+            AdapterAttempt, AdapterAttemptDisposition, AdapterError, AdapterResponse,
+            UpstreamResponse, failure_stage,
         },
     },
     model::controller::serving_targets::LocalServingTarget,
 };
-
-/// One adapter attempt, retaining whether its failure can safely advance fallback.
-pub(crate) enum AdapterAttempt {
-    Response(AdapterResponse),
-
-    Failed {
-        disposition: AdapterAttemptDisposition,
-        error: AdapterError,
-    },
-}
-
-impl AdapterAttempt {
-    pub(crate) fn from_result(result: Result<AdapterResponse, AdapterError>) -> Self {
-        match result {
-            Ok(response) => Self::Response(response),
-            Err(error) => Self::Failed {
-                disposition: failure_disposition(&error),
-                error,
-            },
-        }
-    }
-
-    /// Records a failure under its disposition; a safe-to-fall-back provider failure is reported
-    /// as the target being unavailable before dispatch. An invalid request is never retryable,
-    /// whatever disposition its source claimed.
-    pub(crate) fn failed(disposition: AdapterAttemptDisposition, error: AdapterError) -> Self {
-        let disposition = match error {
-            AdapterError::InvalidRequest(_) => AdapterAttemptDisposition::NonRetryable,
-            _ => disposition,
-        };
-        let error = match disposition {
-            AdapterAttemptDisposition::SafeToFallback => pre_dispatch_error(error),
-            AdapterAttemptDisposition::StartedOrAmbiguous
-            | AdapterAttemptDisposition::NonRetryable => error,
-        };
-        Self::Failed { disposition, error }
-    }
-
-    pub(crate) fn allows_fallback(&self) -> bool {
-        matches!(
-            self,
-            Self::Failed {
-                disposition: AdapterAttemptDisposition::SafeToFallback,
-                ..
-            }
-        )
-    }
-
-    pub(crate) fn into_result(self) -> Result<AdapterResponse, AdapterError> {
-        match self {
-            Self::Response(response) => Ok(response),
-            Self::Failed { error, .. } => Err(error),
-        }
-    }
-}
 
 /// Runs the adapter selected by the private route target; node-hosted targets go through the
 /// manager's peer client, in process for the manager's own node and over the private listener
@@ -183,13 +128,6 @@ fn adapter_attempt<R>(
     }
 }
 
-fn pre_dispatch_error(error: AdapterError) -> AdapterError {
-    match error {
-        AdapterError::Upstream(error) => AdapterError::PreDispatchUnavailable(error),
-        error => error,
-    }
-}
-
 fn adapter_response(response: InferenceResponse) -> AdapterResponse {
     match response {
         InferenceResponse::Complete(response) => AdapterResponse::Complete(response),
@@ -244,40 +182,6 @@ fn adapter_error(error: InferenceError) -> AdapterError {
     }
 }
 
-/// Classifies an adapter failure into a safe diagnostic stage without rendering its sources.
-pub(crate) fn failure_stage(error: &AdapterError) -> &'static str {
-    let source = match error {
-        AdapterError::Upstream(source) | AdapterError::PreDispatchUnavailable(source) => source,
-        AdapterError::Cancelled(_) => return "cancelled",
-        AdapterError::UnsupportedCapability => return "unsupported_capability",
-        AdapterError::InvalidRequest(_) => return "invalid_request",
-    };
-    for cause in source.chain() {
-        if let Some(error) = cause.downcast_ref::<AdapterTransportError>() {
-            return error.stage();
-        }
-        if let Some(InferenceError::UnsupportedRequestKind) = cause.downcast_ref::<InferenceError>()
-        {
-            return "unsupported_request_kind";
-        }
-        if let Some(error) = cause.downcast_ref::<reqwest::Error>() {
-            return if error.is_connect() {
-                "connect"
-            } else if error.is_timeout() {
-                "timeout"
-            } else {
-                "transport"
-            };
-        }
-        if cause.is::<crate::inference::openai_compatible_codec::CodecError>() {
-            return "response_decoding";
-        }
-        if cause.is::<std::io::Error>() {
-            return "transport_io";
-        }
-    }
-    "upstream"
-}
 fn record_adapter_attempt(span: &Span, attempt: &AdapterAttempt) {
     match attempt {
         AdapterAttempt::Response(AdapterResponse::Complete(_)) => {
@@ -394,7 +298,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        inference::InvalidRequest,
+        inference::{InvalidRequest, adapter::AdapterTransportError, test_support},
         model::{
             controller::serving_targets::{LocalServingTarget, ServingTargetsRevocationReason},
             domain::ModelDeploymentId,
@@ -403,15 +307,14 @@ mod tests {
             cancellation::RequestCancellationReason,
             openai::{self, OpenAiRequest},
             selection::SelectedInferenceTarget,
-            test_fixtures,
         },
     };
 
     #[tokio::test]
     async fn local_adapter_accepts_binding_revision_independent_of_reconcile_generation() {
         let (response, _) = invoke_docker(
-            decode_chat_request(&test_fixtures::chat_request()),
-            json_bytes(&test_fixtures::completion()),
+            decode_chat_request(&test_support::chat_request()),
+            json_bytes(&test_support::completion()),
             "application/json",
         )
         .await;
@@ -432,7 +335,7 @@ mod tests {
 
         let attempt = invoke_local_binding(
             target,
-            InferenceRequest::Chat(decode_chat_request(&test_fixtures::chat_request())),
+            InferenceRequest::Chat(decode_chat_request(&test_support::chat_request())),
             uncancelled(),
         )
         .await;
@@ -448,32 +351,32 @@ mod tests {
 
     #[tokio::test]
     async fn shared_chat_fixture_preserves_adapter_dispatch_fidelity() {
-        let request = decode_chat_request(&test_fixtures::chat_request());
+        let request = decode_chat_request(&test_support::chat_request());
         let (response, llama_request_body) = invoke_docker(
             request.clone(),
-            json_bytes(&test_fixtures::completion()),
+            json_bytes(&test_support::completion()),
             "application/json",
         )
         .await;
         assert!(matches!(response, AdapterResponse::Complete(_)));
         assert_eq!(
             serde_json::from_slice::<Value>(&llama_request_body).expect("llama request JSON"),
-            oracle_for_model(&test_fixtures::llama_request_oracle(), "fixture-model")
+            oracle_for_model(&test_support::llama_request_oracle(), "fixture-model")
         );
 
-        let mut stream_request_value = test_fixtures::chat_request();
+        let mut stream_request_value = test_support::chat_request();
         stream_request_value
             .as_object_mut()
             .expect("request object")
             .insert("stream".to_owned(), Value::Bool(true));
         let stream_request = decode_chat_request(&stream_request_value);
         let expected_events = crate::inference::openai_compatible_codec::decode_sse(
-            &test_fixtures::fragmented_stream_body(),
+            &test_support::fragmented_stream_body(),
         )
         .expect("fragmented SSE");
         let (response, _) = invoke_docker(
             stream_request.clone(),
-            test_fixtures::fragmented_stream_body(),
+            test_support::fragmented_stream_body(),
             "text/event-stream",
         )
         .await;
@@ -497,7 +400,7 @@ mod tests {
             request_sender
                 .send(request)
                 .expect("captured request receiver");
-            let mut completion = test_fixtures::completion();
+            let mut completion = test_support::completion();
             completion
                 .as_object_mut()
                 .expect("completion object")
@@ -508,7 +411,7 @@ mod tests {
             let body = json_bytes(&completion);
             write_http_response(&mut stream, 200, "application/json", &body).await;
         });
-        let request = decode_chat_request(&test_fixtures::chat_request());
+        let request = decode_chat_request(&test_support::chat_request());
         let response = invoke(upstream_target(port, false), request, uncancelled(), None)
             .await
             .into_result()
@@ -525,8 +428,7 @@ mod tests {
         );
         // Upstream providers are always asked not to store the request, even when the public
         // request omitted `store`.
-        let mut expected =
-            oracle_for_model(&test_fixtures::llama_request_oracle(), "private-model");
+        let mut expected = oracle_for_model(&test_support::llama_request_oracle(), "private-model");
         expected
             .as_object_mut()
             .expect("OpenAI-compatible request")
@@ -555,11 +457,11 @@ mod tests {
                 .await
                 .expect("upstream headers");
             stream
-                .write_all(&test_fixtures::fragmented_stream_body())
+                .write_all(&test_support::fragmented_stream_body())
                 .await
                 .expect("upstream stream");
         });
-        let mut request = decode_chat_request(&test_fixtures::chat_request());
+        let mut request = decode_chat_request(&test_support::chat_request());
         request.stream = Some(true);
         let response = invoke(upstream_target(port, false), request, uncancelled(), None)
             .await
@@ -614,7 +516,7 @@ mod tests {
                 &mut stream,
                 200,
                 "application/json",
-                &json_bytes(&test_fixtures::completion()),
+                &json_bytes(&test_support::completion()),
             )
             .await;
         });
@@ -725,7 +627,7 @@ mod tests {
                 .await
                 .expect("upstream headers");
             stream
-                .write_all(&test_fixtures::fragmented_stream_body())
+                .write_all(&test_support::fragmented_stream_body())
                 .await
                 .expect("valid upstream stream");
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -1115,7 +1017,7 @@ mod tests {
         let (port, upstream) = serve_upstream_once(
             200,
             "application/json",
-            json_bytes(&test_fixtures::completion()),
+            json_bytes(&test_support::completion()),
         )
         .await;
         let OpenAiRequest::Chat(request) = openai::decode(

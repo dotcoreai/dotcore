@@ -373,23 +373,16 @@ mod tests {
 
     use super::*;
     use crate::inference::{
-        InferenceAttemptDisposition, InferenceError, InvalidRequest,
-        adapter::AdapterAttemptDisposition,
+        InferenceAttemptDisposition, InferenceCancellationReason, InferenceError, InvalidRequest,
+        adapter::{AdapterAttempt, AdapterAttemptDisposition, failure_stage},
+        test_support,
     };
     use crate::test_support::http::read_request;
-    use crate::{
-        model::controller::serving_targets::ServingTargetsRevocationReason,
-        router::{
-            adapters::{AdapterAttempt, failure_stage},
-            cancellation::RequestCancellationReason,
-            openai::OpenAiRequest,
-        },
-    };
 
     fn uncancelled() -> (
         InferenceCancellation,
-        watch::Sender<Option<RequestCancellationReason>>,
-        watch::Sender<Option<ServingTargetsRevocationReason>>,
+        watch::Sender<Option<InferenceCancellationReason>>,
+        watch::Sender<Option<InferenceCancellationReason>>,
     ) {
         let (client, client_receiver) = watch::channel(None);
         let (route, route_receiver) = watch::channel(None);
@@ -524,15 +517,8 @@ mod tests {
 
     #[tokio::test]
     async fn ninfer_controls_reach_the_local_engine_and_its_null_usage_stream_decodes() {
-        let OpenAiRequest::Chat(mut request) = crate::router::openai::decode(
-            "POST",
-            "/v1/chat/completions",
-            crate::router::test_fixtures::PI_CHAT_REQUEST.as_bytes(),
-        )
-        .expect("Pi request") else {
-            panic!("Pi fixture must decode as Chat")
-        };
-        let controls = crate::router::test_fixtures::PI_CHAT_EXTENSIONS;
+        let mut request = test_support::decoded_pi_chat_request();
+        let controls = test_support::PI_CHAT_EXTENSIONS;
         request.request_extensions_json = Some(format!(
             r#"{},"z_above_u64":184467440737095516160}}"#,
             &controls[..controls.len() - 1]
@@ -540,7 +526,7 @@ mod tests {
         let response: &'static [u8] = Box::leak(
             format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{}",
-                crate::router::test_fixtures::NINFER_TEXT_STREAM
+                test_support::NINFER_TEXT_STREAM
             )
             .into_bytes()
             .into_boxed_slice(),
@@ -733,13 +719,13 @@ mod tests {
         let (cancellation, client, _route) = uncancelled();
         let invoke = tokio::spawn(invoke(port, request(false), cancellation));
         connected.wait().await;
-        client.send_replace(Some(RequestCancellationReason::RequestTimedOut));
+        client.send_replace(Some(InferenceCancellationReason::RequestTimedOut));
         let attempt = AdapterAttempt::from_result(invoke.await.expect("adapter task"));
 
         assert!(matches!(
             &attempt,
             AdapterAttempt::Failed {
-                error: AdapterError::Cancelled(RequestCancellationReason::RequestTimedOut),
+                error: AdapterError::Cancelled(InferenceCancellationReason::RequestTimedOut),
                 ..
             }
         ));
@@ -1019,30 +1005,31 @@ mod tests {
                 invoke(9, request(false), cancellation).await
             }
         });
-        route.send_replace(Some(ServingTargetsRevocationReason::RouteRevoked));
+        route.send_replace(Some(InferenceCancellationReason::RouteRevoked));
         start.wait().await;
 
         assert!(matches!(
             invoke.await.expect("adapter task"),
             Err(AdapterError::Cancelled(
-                RequestCancellationReason::RouteRevoked
+                InferenceCancellationReason::RouteRevoked
             ))
         ));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn client_cancellation_stops_a_pending_non_stream_response() {
-        assert_pending_non_stream_cancellation(RequestCancellationReason::ClientDisconnected).await;
+        assert_pending_non_stream_cancellation(InferenceCancellationReason::ClientDisconnected)
+            .await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn request_timeout_stops_a_pending_non_stream_response() {
-        assert_pending_non_stream_cancellation(RequestCancellationReason::RequestTimedOut).await;
+        assert_pending_non_stream_cancellation(InferenceCancellationReason::RequestTimedOut).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn route_revocation_stops_a_pending_non_stream_response() {
-        assert_pending_non_stream_cancellation(RequestCancellationReason::RouteRevoked).await;
+        assert_pending_non_stream_cancellation(InferenceCancellationReason::RouteRevoked).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1081,7 +1068,7 @@ mod tests {
             started.event,
             Some(Event::Started(started)) if started.model_id == "requested-model"
         ));
-        route.send_replace(Some(ServingTargetsRevocationReason::RouteRevoked));
+        route.send_replace(Some(InferenceCancellationReason::RouteRevoked));
 
         let cancelled = tokio::time::timeout(std::time::Duration::from_secs(1), async {
             loop {
@@ -1094,13 +1081,13 @@ mod tests {
         .expect("stream cancellation");
         assert!(matches!(
             cancelled,
-            AdapterError::Cancelled(RequestCancellationReason::RouteRevoked)
+            AdapterError::Cancelled(InferenceCancellationReason::RouteRevoked)
         ));
         release.wait().await;
         upstream.await.expect("upstream task");
     }
 
-    async fn assert_pending_non_stream_cancellation(reason: RequestCancellationReason) {
+    async fn assert_pending_non_stream_cancellation(reason: InferenceCancellationReason) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("upstream listener");
@@ -1120,14 +1107,14 @@ mod tests {
         let invoke = tokio::spawn(invoke(port, request(false), cancellation));
         connected.wait().await;
         match reason {
-            RequestCancellationReason::ClientDisconnected => {
+            InferenceCancellationReason::ClientDisconnected => {
                 client.send_replace(Some(reason));
             }
-            RequestCancellationReason::RequestTimedOut => {
+            InferenceCancellationReason::RequestTimedOut => {
                 client.send_replace(Some(reason));
             }
-            RequestCancellationReason::RouteRevoked => {
-                route.send_replace(Some(ServingTargetsRevocationReason::RouteRevoked));
+            InferenceCancellationReason::RouteRevoked => {
+                route.send_replace(Some(InferenceCancellationReason::RouteRevoked));
             }
         }
         assert!(matches!(

@@ -13,6 +13,3 @@ pub(crate) mod peer_service;
 pub(crate) mod selection;
 
 pub(crate) use selection::InferenceRouter;
-
-#[cfg(test)]
-pub(crate) mod test_fixtures;

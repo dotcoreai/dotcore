@@ -1118,36 +1118,14 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::router::{openai::OpenAiRequest, test_fixtures};
+    use crate::inference::test_support;
 
     #[test]
     fn shared_chat_fixture_preserves_openai_compatible_codec_fidelity() {
-        let request_body =
-            serde_json::to_vec(&test_fixtures::chat_request()).expect("fixture JSON");
-        let OpenAiRequest::Chat(request) =
-            crate::router::openai::decode("POST", "/v1/chat/completions", &request_body)
-                .expect("Chat request")
-        else {
-            panic!("fixture must decode as Chat")
-        };
-        assert_eq!(encoded(&request), test_fixtures::llama_request_oracle());
-        let encoded_body = encode_request(&request).expect("OpenAI-compatible request JSON");
-        let OpenAiRequest::Chat(roundtrip_request) =
-            crate::router::openai::decode("POST", "/v1/chat/completions", &encoded_body)
-                .expect("encoded request is an OpenAI API Chat request")
-        else {
-            panic!("encoded request must decode as Chat")
-        };
-        // A non-streamed body never carries stream options, so the client's intent is not echoed.
-        assert_eq!(
-            roundtrip_request,
-            ChatRequest {
-                include_stream_usage: None,
-                ..request
-            }
-        );
+        let request = test_support::decoded_chat_request();
+        assert_eq!(encoded(&request), test_support::llama_request_oracle());
 
-        let events = decode_sse(&test_fixtures::fragmented_stream_body()).expect("fragmented SSE");
+        let events = decode_sse(&test_support::fragmented_stream_body()).expect("fragmented SSE");
         assert_eq!(
             event_kinds(&events),
             [
@@ -1189,7 +1167,7 @@ mod tests {
         )));
 
         let error =
-            decode_sse(test_fixtures::invalid_sse().as_bytes()).expect_err("invalid SSE event");
+            decode_sse(test_support::invalid_sse().as_bytes()).expect_err("invalid SSE event");
         assert!(matches!(error, CodecError::Json(_)));
         assert!(decode_sse(b"data: []\n\n").is_err());
         assert!(decode_sse(&[0xff]).is_err());
@@ -1424,14 +1402,7 @@ mod tests {
 
     #[test]
     fn pi_controls_reach_the_engine_body_unchanged_under_the_selected_model() {
-        let OpenAiRequest::Chat(request) = crate::router::openai::decode(
-            "POST",
-            "/v1/chat/completions",
-            test_fixtures::PI_CHAT_REQUEST.as_bytes(),
-        )
-        .expect("Pi request") else {
-            panic!("Pi fixture must decode as Chat")
-        };
+        let request = test_support::decoded_pi_chat_request();
 
         let body = encode_request_for_model(&request, "served-model").expect("valid request");
 
@@ -1497,7 +1468,7 @@ mod tests {
     fn controls_merge_into_the_engine_body_as_their_original_text() {
         let request = ChatRequest {
             model_id: "route".to_owned(),
-            request_extensions_json: Some(test_fixtures::EXACT_NUMBER_EXTENSIONS.to_owned()),
+            request_extensions_json: Some(test_support::EXACT_NUMBER_EXTENSIONS.to_owned()),
             ..Default::default()
         };
 
@@ -1611,7 +1582,7 @@ mod tests {
     #[test]
     fn ninfer_text_stream_with_null_usage_placeholders_decodes() {
         let events =
-            decode_sse(test_fixtures::NINFER_TEXT_STREAM.as_bytes()).expect("ninfer-shaped stream");
+            decode_sse(test_support::NINFER_TEXT_STREAM.as_bytes()).expect("ninfer-shaped stream");
 
         assert_eq!(
             events,
@@ -1666,7 +1637,7 @@ mod tests {
             })
         };
 
-        let events = decode_sse(test_fixtures::REASONING_TOOL_STREAM.as_bytes())
+        let events = decode_sse(test_support::REASONING_TOOL_STREAM.as_bytes())
             .expect("reasoning tool stream");
 
         assert_eq!(

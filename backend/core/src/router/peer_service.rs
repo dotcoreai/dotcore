@@ -28,15 +28,12 @@ use tokio::sync::{mpsc, watch};
 use tonic::{Request, Response, Status};
 use tracing::{debug, warn};
 
-use super::{
-    adapters::AdapterAttempt,
-    cancellation::{RequestCancellation, RequestCancellationReason},
-};
+use super::cancellation::{RequestCancellation, RequestCancellationReason};
 use crate::{
     inference::{
         InferenceError, InferenceRequest, InvalidRequest, InvalidRequestCategory,
         PEER_INFERENCE_MESSAGE_LIMIT_BYTES,
-        adapter::{AdapterAttemptDisposition, AdapterError, AdapterResponse},
+        adapter::{AdapterAttempt, AdapterAttemptDisposition, AdapterError, AdapterResponse},
         request_controls,
     },
     model::controller::serving_targets::{
@@ -436,7 +433,7 @@ async fn failed(
             outcome = "failed",
             disposition = disposition.as_str_name(),
             kind = kind.as_str_name(),
-            failure_stage = super::adapters::failure_stage(error),
+            failure_stage = crate::inference::adapter::failure_stage(error),
             "Exact-target inference attempt failed"
         );
     }

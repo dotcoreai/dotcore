@@ -219,7 +219,7 @@ async fn serve_route(
         .await;
         // A decision answer is encoded once, for both its attempt outcome and its response.
         let decision = match &attempt {
-            crate::router::adapters::AdapterAttempt::Response(
+            crate::inference::adapter::AdapterAttempt::Response(
                 crate::inference::adapter::AdapterResponse::Decision(result),
             ) => Some(decision_response(
                 route,
@@ -389,9 +389,9 @@ async fn serve_route(
                 | crate::inference::adapter::AdapterError::PreDispatchUnavailable(_)),
             ) => {
                 break (
-                    super::stream::engine_failure_response(crate::router::adapters::failure_stage(
-                        &error,
-                    )),
+                    super::stream::engine_failure_response(
+                        crate::inference::adapter::failure_stage(&error),
+                    ),
                     target_cancellation,
                     None,
                 );
@@ -441,9 +441,9 @@ fn end_answered_attempt(
     meter: &mut crate::router::metrics::RequestMeter,
     route: OpenAiRoute<'_>,
     decision: Option<&DecisionEncoding>,
-    attempt: &crate::router::adapters::AdapterAttempt,
+    attempt: &crate::inference::adapter::AdapterAttempt,
 ) {
-    use crate::{inference::adapter::AdapterResponse, router::adapters::AdapterAttempt};
+    use crate::inference::adapter::{AdapterAttempt, AdapterResponse};
 
     let Some((outcome, stage)) = answered_attempt_end(route, decision, attempt) else {
         return;
@@ -471,12 +471,9 @@ fn end_answered_attempt(
 pub(super) fn answered_attempt_end(
     route: OpenAiRoute<'_>,
     decision: Option<&DecisionEncoding>,
-    attempt: &crate::router::adapters::AdapterAttempt,
+    attempt: &crate::inference::adapter::AdapterAttempt,
 ) -> Option<(RequestOutcome, Option<&'static str>)> {
-    use crate::{
-        inference::adapter::{AdapterError, AdapterResponse},
-        router::adapters::{AdapterAttempt, failure_stage},
-    };
+    use crate::inference::adapter::{AdapterAttempt, AdapterError, AdapterResponse, failure_stage};
 
     Some(match attempt {
         AdapterAttempt::Response(AdapterResponse::Stream(_) | AdapterResponse::Complete(_))

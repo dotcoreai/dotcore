@@ -28,11 +28,13 @@ use tokio::sync::{mpsc, watch};
 use tonic::{Code, Status, Streaming};
 use tracing::warn;
 
-use super::AdapterAttempt;
 use crate::{
     inference::{
         InferenceError, InferenceRequest, PEER_INFERENCE_MESSAGE_LIMIT_BYTES,
-        adapter::{AdapterAttemptDisposition, AdapterError, AdapterResponse, UpstreamResponse},
+        adapter::{
+            AdapterAttempt, AdapterAttemptDisposition, AdapterError, AdapterResponse,
+            UpstreamResponse,
+        },
     },
     model::controller::serving_targets::{NodeServingTarget, NodeTransport},
     router::{
@@ -490,7 +492,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        inference::InvalidRequest,
+        inference::{InvalidRequest, test_support},
         model::{
             controller::serving_targets::{
                 NodeDispatch, NodeTransport, ServingTargetsRevocationReason,
@@ -503,7 +505,6 @@ mod tests {
                 DEPLOYMENT, Fixture, GENERATION, SITE_ID, Script, WORKER_NODE_ID, completion,
                 decision_request, decision_result,
             },
-            test_fixtures,
         },
         test_support::private_tls::TestAuthority,
     };
@@ -595,13 +596,13 @@ mod tests {
         let OpenAiRequest::Chat(mut request) = openai::decode(
             "POST",
             "/v1/chat/completions",
-            test_fixtures::PI_CHAT_REQUEST.as_bytes(),
+            test_support::PI_CHAT_REQUEST.as_bytes(),
         )
         .expect("Pi request") else {
             panic!("Pi fixture must decode as Chat");
         };
         request.stream = Some(false);
-        request.request_extensions_json = Some(test_fixtures::EXACT_NUMBER_EXTENSIONS.to_owned());
+        request.request_extensions_json = Some(test_support::EXACT_NUMBER_EXTENSIONS.to_owned());
 
         let attempt = peer.invoke(request.clone(), uncancelled()).await;
 
@@ -613,7 +614,7 @@ mod tests {
         assert_eq!(received, [request]);
         assert_eq!(
             received[0].request_extensions_json.as_deref(),
-            Some(test_fixtures::EXACT_NUMBER_EXTENSIONS)
+            Some(test_support::EXACT_NUMBER_EXTENSIONS)
         );
         assert_eq!(received[0].store, Some(false));
     }
@@ -1345,7 +1346,7 @@ mod tests {
 
     /// The shared Chat fixture with an image part, as the manager admitted it.
     fn canonical_request() -> ChatRequest {
-        let body = serde_json::to_vec(&test_fixtures::chat_request()).expect("fixture JSON");
+        let body = serde_json::to_vec(&test_support::chat_request()).expect("fixture JSON");
         let OpenAiRequest::Chat(mut request) =
             openai::decode("POST", "/v1/chat/completions", &body).expect("Chat request")
         else {

@@ -1,6 +1,7 @@
 //! Source contract that the top-level modules of `core`, and the modules inside `model`, keep
 //! their declared order: a module's production code imports only modules in strictly lower rows.
-//! Test code is exempt.
+//! Test code is exempt, except under `inference/` and `model/engine/`, which must stay movable
+//! into their own crates and so keep the order in their tests too.
 
 use std::{
     collections::BTreeSet,
@@ -93,7 +94,8 @@ const MODEL_ROWS: &[&[&str]] = &[
 ];
 
 /// Today's upward imports between `model` modules, in the same form as `TOP_LEVEL_ALLOWED`. Each
-/// entry is removed by the increment named above it; never add one.
+/// entry is removed by the increment named above it, or kept for the reason it names; never add
+/// one.
 const MODEL_ALLOWED: &[(&str, &str)] = &[
     // removed by 02.24 (B1)
     ("model/resolved.rs", "engine"),
@@ -113,6 +115,21 @@ const MODEL_ALLOWED: &[(&str, &str)] = &[
     ("model/engine/strata/plan.rs", "memory_mode"),
     // removed by 02.23 (B2)
     ("model/engine/vllm/plan.rs", "memory_mode"),
+    // removed by 02.23 (B2): the declaration tests import `MemoryMode`
+    ("model/engine/basalt/declaration.rs", "memory_mode"),
+    // removed by 02.23 (B2)
+    ("model/engine/strata/declaration.rs", "memory_mode"),
+    // removed by 02.23 (B2)
+    ("model/engine/vllm/declaration.rs", "memory_mode"),
+    // kept unless the crate split gate (06.01) picks a crate: the declaration tests resolve
+    // through `model::resolution`
+    ("model/engine/basalt/declaration.rs", "resolution"),
+    // kept unless the crate split gate (06.01) picks a crate
+    ("model/engine/ninfer/declaration.rs", "resolution"),
+    // kept unless the crate split gate (06.01) picks a crate
+    ("model/engine/strata/declaration.rs", "resolution"),
+    // kept unless the crate split gate (06.01) picks a crate
+    ("model/engine/vllm/declaration.rs", "resolution"),
     // removed by 02.04c (B3)
     ("model/memory_mode.rs", "resolution"),
     // removed by 02.25 (B5)
@@ -185,7 +202,7 @@ mod nested {
 "#;
 
     let module = ["model", "controller", "leaf"].map(str::to_string);
-    let paths: Vec<String> = crate_imports("sample.rs", &module, source)
+    let paths: Vec<String> = crate_imports("sample.rs", &module, source, false)
         .iter()
         .map(|path| path.join("::"))
         .collect();
@@ -207,6 +224,16 @@ mod nested {
             "theta::Out",
             "iota::Item",
         ]
+    );
+
+    let with_tests: Vec<String> = crate_imports("sample.rs", &module, source, true)
+        .iter()
+        .map(|path| path.join("::"))
+        .filter(|path| path.starts_with("hidden"))
+        .collect();
+    assert_eq!(
+        with_tests,
+        vec!["hidden_method::Out", "hidden_use::Item", "hidden_mod::Item"]
     );
 }
 
@@ -282,15 +309,19 @@ fn source_root() -> PathBuf {
 /// `model`): each file's owning module at that depth and the module it imports at that depth.
 fn module_imports(src: &Path, depth: usize) -> Vec<Import> {
     let mut found = BTreeSet::new();
-    for file in production_files(src) {
+    for file in source_files(src) {
         let relative = file.strip_prefix(src).expect("file under src");
         let relative = relative.to_string_lossy().replace('\\', "/");
+        let strict = is_strict_test_scope(&relative);
+        if !strict && is_test_file(&relative) {
+            continue;
+        }
         let module = module_path(&relative);
         if module.len() <= depth || (depth == 1 && module[0] != "model") {
             continue;
         }
         let source = fs::read_to_string(&file).expect("module source");
-        for path in crate_imports(&relative, &module, &source) {
+        for path in crate_imports(&relative, &module, &source, strict) {
             let imported = match depth {
                 0 => path.first(),
                 _ => path
@@ -341,9 +372,8 @@ fn declared_modules(path: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Every production source file under `src` except `lib.rs`: test files, `test_support` and
-/// `tests` folders and `testing.rs` are left out.
-fn production_files(directory: &Path) -> Vec<PathBuf> {
+/// Every source file under `src` except `lib.rs`, test files included.
+fn source_files(directory: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for entry in fs::read_dir(directory).expect("source directory entries") {
         let path = entry.expect("source entry").path();
@@ -353,15 +383,8 @@ fn production_files(directory: &Path) -> Vec<PathBuf> {
             .expect("utf-8 file name")
             .to_string();
         if path.is_dir() {
-            if !matches!(name.as_str(), "tests" | "test_support") {
-                found.extend(production_files(&path));
-            }
-        } else if name.ends_with(".rs")
-            && !matches!(
-                name.as_str(),
-                "lib.rs" | "tests.rs" | "test_support.rs" | "testing.rs"
-            )
-        {
+            found.extend(source_files(&path));
+        } else if name.ends_with(".rs") && name != "lib.rs" {
             found.push(path);
         }
     }
@@ -369,14 +392,35 @@ fn production_files(directory: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// Paths after `crate::` that `source` references outside `#[cfg(test)]` code, in `use`
-/// statements, inline paths and macro arguments. `module` is the path of the file's module, used
-/// to resolve `super::` paths to crate paths. Each path is its segments, so a second-level check
+/// Whether the file is test support: a `tests` or `test_support` folder or file, or `testing.rs`.
+fn is_test_file(relative: &str) -> bool {
+    let mut parts: Vec<&str> = relative.split('/').collect();
+    let file = parts.pop().unwrap_or_default();
+    parts
+        .iter()
+        .any(|part| matches!(*part, "tests" | "test_support"))
+        || matches!(file, "tests.rs" | "test_support.rs" | "testing.rs")
+}
+
+/// Whether the file's test code is checked too: the engine folders.
+fn is_strict_test_scope(relative: &str) -> bool {
+    relative.starts_with("inference/") || relative.starts_with("model/engine/")
+}
+
+/// Paths after `crate::` that `source` references, in `use` statements, inline paths and macro
+/// arguments, skipping `#[cfg(test)]` code unless `include_tests`. `module` is the path of the
+/// file's module, used to resolve `super::` paths to crate paths. Each path is its segments, so a second-level check
 /// can read `path[1]`.
-fn crate_imports(label: &str, module: &[String], source: &str) -> Vec<Vec<String>> {
+fn crate_imports(
+    label: &str,
+    module: &[String],
+    source: &str,
+    include_tests: bool,
+) -> Vec<Vec<String>> {
     let file = syn::parse_file(source).unwrap_or_else(|error| panic!("{label} parses: {error}"));
     let mut collector = CrateImports {
         module: module.to_vec(),
+        include_tests,
         paths: Vec::new(),
     };
     collector.visit_file(&file);
@@ -385,6 +429,7 @@ fn crate_imports(label: &str, module: &[String], source: &str) -> Vec<Vec<String
 
 struct CrateImports {
     module: Vec<String>,
+    include_tests: bool,
     paths: Vec<Vec<String>>,
 }
 
@@ -432,7 +477,7 @@ impl CrateImports {
 
 impl<'ast> Visit<'ast> for CrateImports {
     fn visit_item(&mut self, item: &'ast syn::Item) {
-        if !is_test_only(item_attrs(item)) {
+        if self.include_tests || !is_test_only(item_attrs(item)) {
             visit::visit_item(self, item);
         }
     }
@@ -444,7 +489,7 @@ impl<'ast> Visit<'ast> for CrateImports {
             syn::ImplItem::Type(item) => &item.attrs,
             _ => &[][..],
         };
-        if !is_test_only(attrs) {
+        if self.include_tests || !is_test_only(attrs) {
             visit::visit_impl_item(self, item);
         }
     }

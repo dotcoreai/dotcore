@@ -1,9 +1,15 @@
 //! Shared independently authored Chat wire fixtures for codec and adapter tests.
 
+use dotcore_proto::dotcore::inference::v1::{
+    ChatGenerationControls, ChatMessage, ChatMessageRole, ChatRequest, ChatToolChoice,
+    FunctionToolCall, FunctionToolDefinition, FunctionToolResult, StopSequences, chat_message,
+    chat_tool_choice,
+};
+use dotcore_proto::google::protobuf::NullValue;
 use serde_json::{Value, json};
 
 /// Version marker for the shared Chat fixture set.
-pub(super) const CHAT_FIXTURE_VERSION: &str = "chat-v1";
+pub(crate) const CHAT_FIXTURE_VERSION: &str = "chat-v1";
 
 /// Independently authored OpenAI Chat request wire JSON.
 pub(crate) fn chat_request() -> Value {
@@ -78,7 +84,7 @@ pub(crate) fn chat_request() -> Value {
 }
 
 /// Independently authored OpenAI Responses request wire JSON.
-pub(super) fn responses_request_bytes() -> Vec<u8> {
+pub(crate) fn responses_request_bytes() -> Vec<u8> {
     serde_json::to_vec(&json!({
         "model": "fixture-route",
         "store": false,
@@ -109,7 +115,7 @@ pub(super) fn responses_request_bytes() -> Vec<u8> {
 /// A Codex Responses request after an MCP tool call and a final answer, each preceded by
 /// reasoning Codex replays. Trimmed from a real Codex 0.167 request: shorter texts, IDs and tool
 /// lists, with an echo MCP server.
-pub(super) fn codex_responses_request_bytes() -> Vec<u8> {
+pub(crate) fn codex_responses_request_bytes() -> Vec<u8> {
     serde_json::to_vec(&json!({
         "model": "route",
         "stream": true,
@@ -238,7 +244,7 @@ pub(crate) fn llama_request_oracle() -> Value {
 }
 
 /// Independently authored expected completion output wire JSON oracle.
-pub(super) fn completion() -> Value {
+pub(crate) fn completion() -> Value {
     json!({
         "id": "chatcmpl_fixture",
         "object": "chat.completion",
@@ -273,7 +279,7 @@ pub(super) fn completion() -> Value {
 }
 
 /// Independently authored expected stream wire JSON frames, ending with `[DONE]`.
-pub(super) fn stream_frames() -> Value {
+pub(crate) fn stream_frames() -> Value {
     json!([
         {
             "id": "chatcmpl_stream_fixture",
@@ -425,7 +431,7 @@ pub(super) fn stream_frames() -> Value {
 }
 
 /// Expected SSE fragmentation sizes for the shared stream frames.
-pub(super) fn stream_fragment_sizes() -> Vec<usize> {
+pub(crate) fn stream_fragment_sizes() -> Vec<usize> {
     vec![
         17, 3, 41, 2, 97, 11, 5, 113, 7, 31, 19, 53, 29, 89, 13, 43, 23, 71, 37, 61,
     ]
@@ -502,3 +508,147 @@ pub(crate) const REASONING_TOOL_STREAM: &str = concat!(
     "data: {\"id\":\"chatcmpl-2\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"engine-model\",\"choices\":[],\"usage\":{\"prompt_tokens\":30,\"completion_tokens\":12,\"total_tokens\":42,\"prompt_tokens_details\":{\"cached_tokens\":16},\"completion_tokens_details\":{\"reasoning_tokens\":5}}}\n\n",
     "data: [DONE]\n\n",
 );
+
+/// The Chat request `chat_request` decodes to at the public API, so engine tests need no decoder.
+pub(crate) fn decoded_chat_request() -> ChatRequest {
+    ChatRequest {
+        model_id: "fixture-route".to_owned(),
+        messages: vec![
+            ChatMessage {
+                role: ChatMessageRole::System as i32,
+                content: Some(chat_message::Content::TextContent(
+                    "You are a file assistant.".to_owned(),
+                )),
+                ..Default::default()
+            },
+            ChatMessage {
+                role: ChatMessageRole::User as i32,
+                ..Default::default()
+            },
+            ChatMessage {
+                role: ChatMessageRole::Assistant as i32,
+                tool_calls: vec![FunctionToolCall {
+                    tool_call_id: "call_read_0".to_owned(),
+                    function_name: "read_file".to_owned(),
+                    arguments_json: r#"{"path":"README.md"}"#.to_owned(),
+                }],
+                name: Some("assistant".to_owned()),
+                content: Some(chat_message::Content::NullContent(
+                    NullValue::NullValue as i32,
+                )),
+                ..Default::default()
+            },
+            ChatMessage {
+                role: ChatMessageRole::Tool as i32,
+                content: Some(chat_message::Content::ToolResult(FunctionToolResult {
+                    tool_call_id: "call_read_0".to_owned(),
+                    content: "README contents".to_owned(),
+                })),
+                ..Default::default()
+            },
+        ],
+        tools: vec![FunctionToolDefinition {
+            name: "read_file".to_owned(),
+            description: Some("Read a UTF-8 file.".to_owned()),
+            parameters_json_schema: r#"{"additionalProperties":false,"properties":{"path":{"type":"string"}},"required":["path"],"type":"object"}"#.to_owned(),
+            strict: Some(false),
+        }],
+        tool_choice: Some(ChatToolChoice {
+            selection: Some(chat_tool_choice::Selection::FunctionName(
+                "read_file".to_owned(),
+            )),
+        }),
+        parallel_tool_calls: Some(false),
+        generation_controls: Some(ChatGenerationControls {
+            temperature: Some(0.25),
+            top_p: Some(0.75),
+            max_tokens: Some(64),
+            max_completion_tokens: Some(32),
+            stop_sequences: Some(StopSequences {
+                values: vec!["\nObservation:".to_owned(), "\nFinal:".to_owned()],
+            }),
+            ..Default::default()
+        }),
+        stream: Some(false),
+        include_stream_usage: Some(true),
+        ..Default::default()
+    }
+}
+
+/// The Chat request `PI_CHAT_REQUEST` decodes to at the public API.
+pub(crate) fn decoded_pi_chat_request() -> ChatRequest {
+    ChatRequest {
+        model_id: "qwen3-8-27b".to_owned(),
+        messages: vec![
+            ChatMessage {
+                role: ChatMessageRole::Developer as i32,
+                content: Some(chat_message::Content::TextContent("You are Pi.".to_owned())),
+                ..Default::default()
+            },
+            ChatMessage {
+                role: ChatMessageRole::User as i32,
+                content: Some(chat_message::Content::TextContent(
+                    "Read the README.".to_owned(),
+                )),
+                ..Default::default()
+            },
+            ChatMessage {
+                role: ChatMessageRole::Assistant as i32,
+                tool_calls: vec![FunctionToolCall {
+                    tool_call_id: "call_1".to_owned(),
+                    function_name: "read".to_owned(),
+                    arguments_json: r#"{"path":"README.md"}"#.to_owned(),
+                }],
+                reasoning: Some("The file is needed.".to_owned()),
+                content: Some(chat_message::Content::NullContent(
+                    NullValue::NullValue as i32,
+                )),
+                ..Default::default()
+            },
+            ChatMessage {
+                role: ChatMessageRole::Tool as i32,
+                content: Some(chat_message::Content::ToolResult(FunctionToolResult {
+                    tool_call_id: "call_1".to_owned(),
+                    content: "# Readme".to_owned(),
+                })),
+                ..Default::default()
+            },
+        ],
+        tools: vec![FunctionToolDefinition {
+            name: "read".to_owned(),
+            description: Some("Read a file.".to_owned()),
+            parameters_json_schema:
+                r#"{"properties":{"path":{"type":"string"}},"required":["path"],"type":"object"}"#
+                    .to_owned(),
+            strict: Some(false),
+        }],
+        generation_controls: Some(ChatGenerationControls {
+            temperature: Some(1.0),
+            top_p: Some(0.95),
+            max_completion_tokens: Some(32000),
+            reasoning_effort: Some("none".to_owned()),
+            presence_penalty: Some(0.0),
+            frequency_penalty: Some(0.0),
+            ..Default::default()
+        }),
+        stream: Some(true),
+        include_stream_usage: Some(true),
+        request_extensions_json: Some(PI_CHAT_EXTENSIONS.to_owned()),
+        store: Some(false),
+        ..Default::default()
+    }
+}
+
+/// The Chat request a single user message `hi` for route `route` decodes to at the public API.
+pub(crate) fn decoded_minimal_chat_request() -> ChatRequest {
+    ChatRequest {
+        model_id: "route".to_owned(),
+        messages: vec![ChatMessage {
+            role: ChatMessageRole::User as i32,
+            content: Some(chat_message::Content::TextContent("hi".to_owned())),
+            ..Default::default()
+        }],
+        generation_controls: Some(ChatGenerationControls::default()),
+        ..Default::default()
+    }
+}

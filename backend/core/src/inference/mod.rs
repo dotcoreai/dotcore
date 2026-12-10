@@ -10,6 +10,8 @@ pub(crate) mod openai_compatible_codec;
 pub(crate) mod request_controls;
 pub mod simulated;
 pub(crate) mod systemone;
+#[cfg(test)]
+pub(crate) mod test_support;
 use std::{
     collections::HashMap,
     fmt,

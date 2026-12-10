@@ -47,12 +47,9 @@ fn classify_chat_rejection(status: u16, body: &[u8]) -> Option<InvalidRequest> {
 mod tests {
     use std::io::Write as _;
 
-    use serde_json::{Value, json};
-
     use super::*;
-    use crate::{
-        inference::{InferenceAttempt, InferenceError, InferenceResponse, inference_cancellation},
-        router::openai::{self, OpenAiRequest},
+    use crate::inference::{
+        InferenceAttempt, InferenceError, InferenceResponse, inference_cancellation, test_support,
     };
 
     /// oMLX 0.8.4's answer to a prompt above the context per request (`server.py`,
@@ -99,15 +96,6 @@ mod tests {
         };
         assert_eq!(response.status, 400);
         assert_eq!(response.body, MEMORY_GUARD_REFUSAL.as_bytes());
-
-        // The router projects the passed-through refusal into its safe envelope, keeping the
-        // client error status and the engine's message.
-        let public = openai::upstream(response.status, Vec::new(), response.body);
-        assert_eq!(public.status, 400);
-        assert_eq!(
-            serde_json::from_slice::<Value>(&public.body).expect("error JSON"),
-            json!({"error":{"message":"oMLX prefill memory guard rejected this prompt: Prefill would require ~9.1 GB peak but the prefill limit is 8.6 GB","type":"upstream_error","param":null,"code":null}})
-        );
     }
 
     /// Sends one chat request through an oMLX binding to a loopback engine answering `status`
@@ -132,14 +120,7 @@ mod tests {
             }
             stream.write_all(response.as_bytes()).expect("response");
         });
-        let OpenAiRequest::Chat(request) = openai::decode(
-            "POST",
-            "/v1/chat/completions",
-            br#"{"model":"route","messages":[{"role":"user","content":"hi"}]}"#,
-        )
-        .expect("chat request") else {
-            panic!("chat request");
-        };
+        let request = test_support::decoded_minimal_chat_request();
 
         let (_signal, cancellation) = inference_cancellation();
         let attempt = OmlxTransportFactory

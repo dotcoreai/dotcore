@@ -152,7 +152,7 @@ struct StreamFailure {
 
 impl StreamFailure {
     fn from_error(error: &crate::inference::adapter::AdapterError, frame: Vec<u8>) -> Self {
-        let failure_stage = crate::router::adapters::failure_stage(error);
+        let failure_stage = crate::inference::adapter::failure_stage(error);
         match error {
             crate::inference::adapter::AdapterError::InvalidRequest(invalid) => Self {
                 error_kind: "invalid_request",
@@ -191,7 +191,7 @@ impl StreamFailure {
             {
                 Self {
                     error_kind: "invalid_request",
-                    failure_stage: crate::router::adapters::failure_stage(error),
+                    failure_stage: crate::inference::adapter::failure_stage(error),
                     response: crate::router::openai::responses::context_length_stream_response(),
                     frame: crate::router::openai::responses::context_length_stream_frame(),
                 }
