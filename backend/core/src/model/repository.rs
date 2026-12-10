@@ -4189,7 +4189,7 @@ mod tests {
         let by_context = |named| {
             let mut configuration = release_configuration(named);
             configuration.memory_mode =
-                Some(crate::model::memory_mode::MemoryMode::ByContext.to_proto());
+                Some(crate::inference::memory_mode::MemoryMode::ByContext.to_proto());
             target
                 .estimate_profile("fixture-profile", &configuration)
                 .hardware_class_estimates

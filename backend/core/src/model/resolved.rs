@@ -34,7 +34,7 @@ use dotcore_proto::dotcore::{
     telemetry::v1::WorkloadResourceInputs,
 };
 
-use crate::{inference::ResolvedModelImageInputCapacity, model::memory_mode::MemoryMode};
+use crate::inference::{ResolvedModelImageInputCapacity, memory_mode::MemoryMode};
 
 /// Fully resolved immutable values required to materialize one runtime launch.
 #[derive(Clone, Debug, PartialEq)]
@@ -1454,7 +1454,7 @@ mod tests {
     fn telemetry_records_the_memory_mode_the_launch_resolved() {
         let snapshot = local_model_snapshot("fixture-model");
         let mut launch = ResolvedModelLaunch::from_snapshot(&snapshot).expect("retained snapshot");
-        let full_gpu = crate::model::memory_mode::MemoryMode::FullGpu.to_proto();
+        let full_gpu = crate::inference::memory_mode::MemoryMode::FullGpu.to_proto();
         launch.snapshot.memory_mode = Some(full_gpu);
 
         assert_eq!(launch.telemetry_inputs().memory_mode, Some(full_gpu));

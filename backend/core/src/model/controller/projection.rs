@@ -29,10 +29,10 @@ use super::{
     accelerator_memory::node_hosted_projection,
     state::{configuration, current_error, desired_error, desired_state},
 };
+use crate::inference::memory_mode::MemoryMode;
 use crate::inference::unsigned_parameter_value;
 use crate::model::{
     engine::started_context::{overcommit_message, started_overcommit},
-    memory_mode::MemoryMode,
     state::retain_start_steps,
 };
 
@@ -824,7 +824,8 @@ mod tests {
         let snapshot = node_snapshot(vec![
             with_snapshot("by-context", |_| {}),
             with_snapshot("full-gpu", |local| {
-                local.memory_mode = Some(crate::model::memory_mode::MemoryMode::FullGpu.to_proto());
+                local.memory_mode =
+                    Some(crate::inference::memory_mode::MemoryMode::FullGpu.to_proto());
             }),
             with_snapshot("holds-its-total", |local| {
                 set_unsigned(local, "total-context", 16_384);

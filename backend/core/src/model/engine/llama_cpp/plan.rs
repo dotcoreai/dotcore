@@ -33,10 +33,8 @@ use dotcore_proto::{
     google::protobuf::Empty,
 };
 
-use crate::model::{
-    engine::speculative_draft::{self, SpeculativeDraft},
-    memory_mode::MemoryMode,
-};
+use crate::inference::memory_mode::MemoryMode;
+use crate::model::engine::speculative_draft::{self, SpeculativeDraft};
 
 /// Version of the symbolic plan; plans retained in an older format must be recreated.
 pub(super) const PLAN_FORMAT_VERSION: u32 = 4;
@@ -699,7 +697,7 @@ pub(crate) enum LlamaCppPlanError {
     #[error("llama.cpp custom argument {:?} conflicts with resolved settings", crate::model::engine::custom_argument_flag(.0))]
     ConflictingCustomArgument(String),
     #[error(transparent)]
-    MemoryMode(#[from] crate::model::memory_mode::NoMemoryMode),
+    MemoryMode(#[from] crate::inference::memory_mode::NoMemoryMode),
 }
 
 #[cfg(test)]

@@ -46,12 +46,16 @@ use crate::{
             TargetCapabilitySelectionError, select_hardware_class, select_target_capabilities,
         },
     },
+    inference::memory_mode::MemoryMode,
     model::{
         engine::{
             CustomArgumentConflict, EngineContext, EngineIntegrationError,
             EngineIntegrationRegistry, engine_artifact_kinds,
         },
-        memory_mode::{AvailableModes, MemoryMode, ResolvedMemory, TargetMemory, resolve_memory},
+        memory_mode::{
+            AvailableModes, ResolvedMemory, TargetMemory, check_available, check_complete,
+            check_supplied, resolve_memory, resolve_mode,
+        },
         resolved::ResolvedHardwareRequirementsValue,
         selection::{
             EngineArtifactSelectionError, MatchedEngineTarget, SelectedEngineArtifact,
@@ -1028,16 +1032,15 @@ pub(crate) fn evaluate_values(
         has_sizing_record,
         engine_parameter_values,
     );
-    let memory_mode = MemoryMode::resolve(
+    let memory_mode = resolve_mode(
         configuration.memory_mode.as_ref(),
         available,
         sizing_status != SizingStatus::NotSized,
         engine_parameter_values,
     );
-    memory_mode
-        .check_supplied(&schema, engine_parameter_values)
+    check_supplied(memory_mode, &schema, engine_parameter_values)
         .map_err(ModelLaunchResolutionError::InvalidParameterValues)?;
-    memory_mode.check_available(available)?;
+    check_available(memory_mode, available)?;
 
     // The derived context values count as derived, and sizing may read them. Where the engine
     // sizes itself, sizing derives nothing.
@@ -1083,9 +1086,7 @@ pub(crate) fn evaluate_values(
     complete_values
         .values
         .extend(derived_engine_parameter_values.values.iter().cloned());
-    memory_mode
-        .check_complete(&schema, &complete_values)
-        .map_err(sizing_unavailable)?;
+    check_complete(memory_mode, &schema, &complete_values).map_err(sizing_unavailable)?;
     let mut parameter_errors = Vec::new();
     // Only creation completes secrets, after sizing, so previews and placement never need one.
     validate_parameter_values(
@@ -1690,8 +1691,9 @@ mod tests {
         estimate_local_values_per_class, resolve_local_launch, resolve_local_values_on_target,
         select_engine_artifact, validate_target_accelerator_devices,
     };
+    use crate::inference::memory_mode::MemoryMode;
+    use crate::model::engine::declaration_validator;
     use crate::model::selection::EngineArtifactSelectionError;
-    use crate::model::{engine::declaration_validator, memory_mode::MemoryMode};
     use crate::test_support::TAG_ONLY_ENGINE_REFERENCE;
 
     #[test]

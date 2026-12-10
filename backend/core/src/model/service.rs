@@ -1524,12 +1524,14 @@ mod tests {
 
     #[test]
     fn a_by_context_launch_without_sizing_tells_the_operator_to_deploy_in_full_gpu() {
-        let refusal = crate::model::memory_mode::MemoryMode::ByContext
-            .check_available(crate::model::memory_mode::AvailableModes {
+        let refusal = crate::model::memory_mode::check_available(
+            crate::inference::memory_mode::MemoryMode::ByContext,
+            crate::model::memory_mode::AvailableModes {
                 by_context: false,
                 full_gpu: true,
-            })
-            .expect_err("by context without sizing");
+            },
+        )
+        .expect_err("by context without sizing");
         let status = ModelDeploymentService::<TestController>::translate_controller_error(
             ModelLifecycleError::from_model_repository(
                 crate::model::repository::launch_resolution_error(refusal),

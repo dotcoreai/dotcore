@@ -20,9 +20,9 @@ use tokio::{
 use crate::{
     inference::{
         EngineProbeError, EngineReadiness, EngineReadinessProbe, InferenceCancellation,
-        InferenceFuture, ReportedContext, StartedContextReadError,
+        InferenceFuture, ReportedContext, StartedContextReadError, memory_mode::MemoryMode,
     },
-    model::{engine::probe, memory_mode::MemoryMode},
+    model::engine::probe,
 };
 
 const MAX_HTTP_RESPONSE_BYTES: usize = 1024 * 1024;

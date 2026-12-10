@@ -972,14 +972,14 @@ mod tests {
                 "",
             );
         let catalog = catalog_with_model(&not_sized);
-        let mode = |mode: crate::model::memory_mode::MemoryMode| Some(mode.to_proto());
+        let mode = |mode: crate::inference::memory_mode::MemoryMode| Some(mode.to_proto());
 
         assert!(matches!(
             launch_in(
                 &catalog,
                 "text",
                 &[],
-                mode(crate::model::memory_mode::MemoryMode::ByContext)
+                mode(crate::inference::memory_mode::MemoryMode::ByContext)
             ),
             Err(ModelLaunchResolutionError::ByContextNeedsSizing)
         ));
@@ -989,7 +989,7 @@ mod tests {
             &catalog,
             "text",
             &[],
-            mode(crate::model::memory_mode::MemoryMode::FullGpu),
+            mode(crate::inference::memory_mode::MemoryMode::FullGpu),
         )
         .expect("full GPU launch");
         let argv = launch_argv(&launch);

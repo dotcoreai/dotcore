@@ -40,7 +40,7 @@ use super::{
     InferenceAttemptDisposition, InferenceCancellation, InferenceError, InferenceFuture,
     InferenceResponse, NativeInferenceProvider, ReportedContext, StartedContextReadError, decision,
 };
-use crate::model::memory_mode::MemoryMode;
+use crate::inference::memory_mode::MemoryMode;
 
 /// Text the simulated model answers with, one token per streamed delta.
 const SIMULATED_TEXT_TOKENS: [&str; 3] = ["Simulated", " response", "."];

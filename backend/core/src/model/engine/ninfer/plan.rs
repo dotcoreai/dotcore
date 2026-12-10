@@ -32,7 +32,7 @@ use dotcore_proto::dotcore::{
     },
 };
 
-use crate::model::memory_mode::MemoryMode;
+use crate::inference::memory_mode::MemoryMode;
 
 pub(super) const PLAN_FORMAT_VERSION: u32 = 5;
 const SERVER_BINARY: &str = "/usr/local/bin/ninfer-serve";
@@ -510,7 +510,7 @@ pub(crate) enum NinferPlanError {
     #[error("ninfer custom argument {:?} conflicts with resolved settings", crate::model::engine::custom_argument_flag(.0))]
     ConflictingCustomArgument(String),
     #[error(transparent)]
-    MemoryMode(#[from] crate::model::memory_mode::NoMemoryMode),
+    MemoryMode(#[from] crate::inference::memory_mode::NoMemoryMode),
 }
 
 #[cfg(test)]

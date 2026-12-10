@@ -6318,7 +6318,7 @@ async fn a_full_gpu_deployment_without_a_context_per_request_serves_what_the_eng
     else {
         panic!("local snapshot");
     };
-    local.memory_mode = Some(crate::model::memory_mode::MemoryMode::FullGpu.to_proto());
+    local.memory_mode = Some(crate::inference::memory_mode::MemoryMode::FullGpu.to_proto());
     local
         .engine_parameter_values
         .as_mut()

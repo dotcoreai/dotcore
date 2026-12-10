@@ -44,7 +44,7 @@ use dotcore_proto::dotcore::{
 };
 
 use super::{SERVICE_PORT, valid_fixed_settings};
-use crate::model::memory_mode::MemoryMode;
+use crate::inference::memory_mode::MemoryMode;
 
 pub(super) const PLAN_FORMAT_VERSION: u32 = 1;
 pub(super) const MODEL_BINDING_ID: &str = "model";
@@ -536,7 +536,7 @@ pub(crate) enum BasaltPlanError {
     CustomArgument(String),
 
     #[error(transparent)]
-    MemoryMode(#[from] crate::model::memory_mode::NoMemoryMode),
+    MemoryMode(#[from] crate::inference::memory_mode::NoMemoryMode),
 }
 
 #[cfg(test)]

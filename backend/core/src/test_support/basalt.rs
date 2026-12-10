@@ -51,7 +51,7 @@ use dotcore_proto::dotcore::{
     },
 };
 
-use crate::model::memory_mode::MemoryMode;
+use crate::inference::memory_mode::MemoryMode;
 
 /// Engine parameter of the host conversation cache.
 pub(crate) const CONVERSATION_CACHE_PARAMETER_ID: &str = "conversation-cache-mib";

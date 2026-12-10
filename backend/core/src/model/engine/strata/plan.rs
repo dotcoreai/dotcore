@@ -42,7 +42,7 @@ use dotcore_proto::dotcore::{
 };
 
 use super::{SERVICE_PORT, draft_layer_artifact_id, inkling_model_path, valid_fixed_settings};
-use crate::model::memory_mode::MemoryMode;
+use crate::inference::memory_mode::MemoryMode;
 
 pub(super) const PLAN_FORMAT_VERSION: u32 = 4;
 pub(super) const MODEL_BINDING_ID: &str = "model";
@@ -527,7 +527,7 @@ pub(crate) enum StrataPlanError {
     )]
     CustomArgument(String),
     #[error(transparent)]
-    MemoryMode(#[from] crate::model::memory_mode::NoMemoryMode),
+    MemoryMode(#[from] crate::inference::memory_mode::NoMemoryMode),
 }
 
 #[cfg(test)]

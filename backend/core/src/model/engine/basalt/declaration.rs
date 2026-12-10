@@ -508,11 +508,9 @@ mod tests {
 
     use super::*;
     use crate::{
-        model::{
-            memory_mode::MemoryMode,
-            resolution::{
-                ModelLaunchResolutionError, apply_profile_defaults, resolve_local_launch,
-            },
+        inference::memory_mode::MemoryMode,
+        model::resolution::{
+            ModelLaunchResolutionError, apply_profile_defaults, resolve_local_launch,
         },
         test_support::{
             basalt::{

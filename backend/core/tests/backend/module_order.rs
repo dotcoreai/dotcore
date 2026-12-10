@@ -49,8 +49,6 @@ const TOP_LEVEL_ROWS: &[&[&str]] = &[
 const TOP_LEVEL_ALLOWED: &[(&str, &str)] = &[
     // removed when node memory moves under capacity
     ("model/placement_preview.rs", "node_memory"),
-    // removed when the memory mode value is split from its resolution
-    ("inference/simulated.rs", "model"),
     // removed when sizing fit moves out of telemetry
     ("telemetry/fit/mod.rs", "model"),
 ];
@@ -85,27 +83,6 @@ const MODEL_ALLOWED: &[(&str, &str)] = &[
     ("model/resolved.rs", "engine"),
     // removed when the resolved launch and engine pin types move under `model/engine/`
     ("model/resolved.rs", "engine_pin"),
-    // removed when the memory mode value is split from its resolution
-    ("model/resolved.rs", "memory_mode"),
-    // removed when the memory mode value is split from its resolution
-    ("model/engine/basalt/plan.rs", "memory_mode"),
-    // removed when the memory mode value is split from its resolution
-    ("model/engine/llama_cpp/plan.rs", "memory_mode"),
-    // removed when the memory mode value is split from its resolution
-    ("model/engine/llama_cpp/readiness.rs", "memory_mode"),
-    // removed when the memory mode value is split from its resolution
-    ("model/engine/ninfer/plan.rs", "memory_mode"),
-    // removed when the memory mode value is split from its resolution
-    ("model/engine/strata/plan.rs", "memory_mode"),
-    // removed when the memory mode value is split from its resolution
-    ("model/engine/vllm/plan.rs", "memory_mode"),
-    // removed when the memory mode value is split from its resolution: the declaration tests
-    // import `MemoryMode`
-    ("model/engine/basalt/declaration.rs", "memory_mode"),
-    // removed when the memory mode value is split from its resolution
-    ("model/engine/strata/declaration.rs", "memory_mode"),
-    // removed when the memory mode value is split from its resolution
-    ("model/engine/vllm/declaration.rs", "memory_mode"),
     // kept while engines stay in this crate: the declaration tests resolve through
     // `model::resolution`
     ("model/engine/basalt/declaration.rs", "resolution"),

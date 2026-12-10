@@ -8,8 +8,7 @@
 
 use dotcore_catalog::{
     ACCELERATOR_MEMORY_RESOURCE, HOST_MEMORY_RESOURCE, ScalarResourceEstimate, SizingStatus,
-    shared_parameters::{CONTEXT_PER_REQUEST_PARAMETER_ID, TOTAL_CONTEXT_PARAMETER_ID},
-    typed_parameters::memory_bytes,
+    shared_parameters::TOTAL_CONTEXT_PARAMETER_ID, typed_parameters::memory_bytes,
 };
 use dotcore_domain::MemoryArchitecture;
 use dotcore_proto::dotcore::{
@@ -17,165 +16,108 @@ use dotcore_proto::dotcore::{
         EngineParameterSchema, MemoryPool, ParameterValues, parameter_definition::ParameterType,
     },
     model::v1::{
-        ByContextMemoryMode, ByContextMemoryModeOffer, DeploymentMemoryMode, FullGpuMemoryMode,
-        FullGpuMemoryModeOffer, LocalModelDeploymentConfiguration, MemoryModeUnavailableReason,
-        MemoryModes, ResolvedLocalModelDeploymentSnapshot, deployment_memory_mode::Mode,
+        ByContextMemoryModeOffer, DeploymentMemoryMode, FullGpuMemoryModeOffer,
+        LocalModelDeploymentConfiguration, MemoryModeUnavailableReason, MemoryModes,
+        deployment_memory_mode::Mode,
     },
 };
 
 use crate::{
     hardware::capacity::WholePoolClaim,
-    inference::unsigned_parameter_value,
+    inference::{memory_mode::MemoryMode, unsigned_parameter_value},
     model::resolution::{
         LocalModelSelection, ModelLaunchResolutionError, ResolvedLocalModelValues,
     },
 };
 
-/// How a local deployment's memory is sized.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MemoryMode {
-    /// The context values size the engine; catalog sizing estimates its memory where it applies.
-    ByContext,
-
-    /// The engine sizes itself to the target's whole memory pool, with no size passed.
-    FullGpu,
+/// The mode `requested` names or, when it names none, by context where `values` supply a total
+/// context, else the server's pick among the `available` modes, which reads whether the
+/// selection's sizing `prefers_by_context`. With neither available, the pick a launch then
+/// rejects with its reason: by context when the sizing prefers it, full GPU otherwise.
+pub(crate) fn resolve_mode(
+    requested: Option<&DeploymentMemoryMode>,
+    available: AvailableModes,
+    prefers_by_context: bool,
+    values: &ParameterValues,
+) -> MemoryMode {
+    if let Some(mode) = requested.and_then(|mode| mode.mode.as_ref()) {
+        return match mode {
+            Mode::ByContext(_) => MemoryMode::ByContext,
+            Mode::FullGpu(_) => MemoryMode::FullGpu,
+        };
+    }
+    // Only by context takes a total context, so a set one asks for it even where it isn't
+    // available, and the launch then says why rather than refusing the total in full GPU.
+    if unsigned_parameter_value(values, TOTAL_CONTEXT_PARAMETER_ID).is_some() {
+        return MemoryMode::ByContext;
+    }
+    available
+        .pick(prefers_by_context, values)
+        .unwrap_or(if prefers_by_context {
+            MemoryMode::ByContext
+        } else {
+            MemoryMode::FullGpu
+        })
 }
 
-impl MemoryMode {
-    /// The mode `requested` names or, when it names none, by context where `values` supply a total
-    /// context, else the server's pick among the `available` modes, which reads whether the
-    /// selection's sizing `prefers_by_context`. With neither available, the pick a launch then
-    /// rejects with its reason: by context when the sizing prefers it, full GPU otherwise.
-    pub(crate) fn resolve(
-        requested: Option<&DeploymentMemoryMode>,
-        available: AvailableModes,
-        prefers_by_context: bool,
-        values: &ParameterValues,
-    ) -> Self {
-        if let Some(mode) = requested.and_then(|mode| mode.mode.as_ref()) {
-            return match mode {
-                Mode::ByContext(_) => Self::ByContext,
-                Mode::FullGpu(_) => Self::FullGpu,
-            };
-        }
-        // Only by context takes a total context, so a set one asks for it even where it isn't
-        // available, and the launch then says why rather than refusing the total in full GPU.
-        if unsigned_parameter_value(values, TOTAL_CONTEXT_PARAMETER_ID).is_some() {
-            return Self::ByContext;
-        }
-        available
-            .pick(prefers_by_context, values)
-            .unwrap_or(if prefers_by_context {
-                Self::ByContext
-            } else {
-                Self::FullGpu
-            })
-    }
-
-    /// The mode a resolved snapshot retains; resolution always sets one.
-    pub(crate) fn of_snapshot(
-        snapshot: &ResolvedLocalModelDeploymentSnapshot,
-    ) -> Result<Self, NoMemoryMode> {
-        match snapshot
-            .memory_mode
-            .as_ref()
-            .and_then(|mode| mode.mode.as_ref())
-        {
-            Some(Mode::ByContext(_)) => Ok(Self::ByContext),
-            Some(Mode::FullGpu(_)) => Ok(Self::FullGpu),
-            None => Err(NoMemoryMode),
-        }
-    }
-
-    pub(crate) fn to_proto(self) -> DeploymentMemoryMode {
-        DeploymentMemoryMode {
-            mode: Some(match self {
-                Self::ByContext => Mode::ByContext(ByContextMemoryMode {}),
-                Self::FullGpu => Mode::FullGpu(FullGpuMemoryMode {}),
-            }),
-        }
-    }
-
-    /// Rejects supplied values the mode leaves to the engine, the ones [`Self::engine_decided`]
-    /// names.
-    pub(crate) fn check_supplied(
-        self,
-        schema: &EngineParameterSchema,
-        values: &ParameterValues,
-    ) -> anyhow::Result<()> {
-        let decided = self.engine_decided(schema);
-        let Some(value) = values
-            .values
-            .iter()
-            .find(|value| decided.contains(&value.parameter_id.as_str()))
-        else {
-            return Ok(());
-        };
-        if value.parameter_id == TOTAL_CONTEXT_PARAMETER_ID {
-            anyhow::bail!(
-                "engine parameter {TOTAL_CONTEXT_PARAMETER_ID:?} can't be set in full GPU mode, where the engine sizes its own context"
-            );
-        }
+/// Rejects supplied values the mode leaves to the engine, the ones [`MemoryMode::engine_decided`]
+/// names.
+pub(crate) fn check_supplied(
+    mode: MemoryMode,
+    schema: &EngineParameterSchema,
+    values: &ParameterValues,
+) -> anyhow::Result<()> {
+    let decided = mode.engine_decided(schema);
+    let Some(value) = values
+        .values
+        .iter()
+        .find(|value| decided.contains(&value.parameter_id.as_str()))
+    else {
+        return Ok(());
+    };
+    if value.parameter_id == TOTAL_CONTEXT_PARAMETER_ID {
         anyhow::bail!(
-            "engine parameter {:?} can't be set in full GPU mode, where the engine sizes it itself",
-            value.parameter_id
-        )
+            "engine parameter {TOTAL_CONTEXT_PARAMETER_ID:?} can't be set in full GPU mode, where the engine sizes its own context"
+        );
     }
+    anyhow::bail!(
+        "engine parameter {:?} can't be set in full GPU mode, where the engine sizes it itself",
+        value.parameter_id
+    )
+}
 
-    /// Parameters the mode leaves to the engine, which a request may not set: in full GPU the
-    /// total context and the parameters the engine release sizes itself, none by context.
-    pub(crate) fn engine_decided(self, schema: &EngineParameterSchema) -> Vec<&str> {
-        match self {
-            Self::ByContext => Vec::new(),
-            Self::FullGpu => std::iter::once(TOTAL_CONTEXT_PARAMETER_ID)
-                .chain(schema.engine_sized_parameter_ids.iter().map(String::as_str))
-                .collect(),
-        }
+/// Rejects a by-context launch where the `available` modes don't hold by context: the
+/// selection isn't sized, and only sizing could give a value its engine needs.
+pub(crate) fn check_available(
+    mode: MemoryMode,
+    available: AvailableModes,
+) -> Result<(), ModelLaunchResolutionError> {
+    if mode == MemoryMode::ByContext && !available.by_context {
+        return Err(ModelLaunchResolutionError::ByContextNeedsSizing);
     }
+    Ok(())
+}
 
-    /// Rejects a by-context launch where the `available` modes don't hold by context: the
-    /// selection isn't sized, and only sizing could give a value its engine needs.
-    pub(crate) fn check_available(
-        self,
-        available: AvailableModes,
-    ) -> Result<(), ModelLaunchResolutionError> {
-        if self == Self::ByContext && !available.by_context {
-            return Err(ModelLaunchResolutionError::ByContextNeedsSizing);
-        }
-        Ok(())
+/// Rejects complete values that leave out a parameter the mode needs: by context, every
+/// parameter the engine release would size itself, which only sizing then supplies.
+pub(crate) fn check_complete(
+    mode: MemoryMode,
+    schema: &EngineParameterSchema,
+    values: &ParameterValues,
+) -> anyhow::Result<()> {
+    if mode == MemoryMode::FullGpu {
+        return Ok(());
     }
-
-    /// Rejects complete values that leave out a parameter the mode needs: by context, every
-    /// parameter the engine release would size itself, which only sizing then supplies.
-    pub(crate) fn check_complete(
-        self,
-        schema: &EngineParameterSchema,
-        values: &ParameterValues,
-    ) -> anyhow::Result<()> {
-        if self == Self::FullGpu {
-            return Ok(());
-        }
-        if let Some(parameter_id) = schema
-            .engine_sized_parameter_ids
-            .iter()
-            .find(|id| !values.values.iter().any(|value| &value.parameter_id == *id))
-        {
-            anyhow::bail!(
-                "engine parameter {parameter_id:?} comes from sizing in by-context mode; deploy in full GPU mode, where the engine sizes it itself"
-            );
-        }
-        Ok(())
+    if let Some(parameter_id) = schema
+        .engine_sized_parameter_ids
+        .iter()
+        .find(|id| !values.values.iter().any(|value| &value.parameter_id == *id))
+    {
+        anyhow::bail!(
+            "engine parameter {parameter_id:?} comes from sizing in by-context mode; deploy in full GPU mode, where the engine sizes it itself"
+        );
     }
-
-    /// Parameters the mode may leave unset for the engine to set: the ones it leaves to the
-    /// engine and, in full GPU, the context per request, none by context.
-    pub(crate) fn may_leave_to_engine(self, schema: &EngineParameterSchema) -> Vec<&str> {
-        let mut parameters = self.engine_decided(schema);
-        if self == Self::FullGpu {
-            parameters.push(CONTEXT_PER_REQUEST_PARAMETER_ID);
-        }
-        parameters
-    }
+    Ok(())
 }
 
 /// The memory modes a configuration offers on the target it was `resolved` on, with why each
@@ -247,7 +189,7 @@ impl AvailableModes {
         // Without sizing, by context derives only context values, so the supplied values must
         // hold every parameter sizing would derive.
         let launches_without_sizing = !selection.context.by_context_needs_sizing()
-            && MemoryMode::ByContext.check_complete(schema, values).is_ok();
+            && check_complete(MemoryMode::ByContext, schema, values).is_ok();
         Self {
             by_context: sized || launches_without_sizing,
             full_gpu: selection
@@ -298,11 +240,6 @@ impl UnavailableMode {
         }
     }
 }
-
-/// A resolved snapshot without a memory mode, which resolution always sets.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("local deployment snapshot has no memory mode")]
-pub(crate) struct NoMemoryMode;
 
 /// How resolution sizes one selection's memory: its mode, and how the capacity component counts
 /// its estimate.
@@ -477,7 +414,7 @@ mod tests {
         };
         let pick =
             |requested: Option<DeploymentMemoryMode>, available, prefers_by_context, values| {
-                MemoryMode::resolve(requested.as_ref(), available, prefers_by_context, values)
+                resolve_mode(requested.as_ref(), available, prefers_by_context, values)
             };
 
         assert_eq!(pick(None, both, true, &none), MemoryMode::ByContext);
@@ -548,10 +485,13 @@ mod tests {
     fn by_context_is_refused_only_where_it_isnt_available() {
         let refused = |mode: MemoryMode, by_context| {
             matches!(
-                mode.check_available(AvailableModes {
-                    by_context,
-                    full_gpu: true,
-                }),
+                check_available(
+                    mode,
+                    AvailableModes {
+                        by_context,
+                        full_gpu: true,
+                    }
+                ),
                 Err(ModelLaunchResolutionError::ByContextNeedsSizing)
             )
         };

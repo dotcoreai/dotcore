@@ -39,6 +39,7 @@ mod context_bounds;
 pub(crate) use context_bounds::context_answers;
 use context_bounds::values_context_answers;
 
+use crate::inference::memory_mode::MemoryMode;
 use crate::{
     hardware::{
         capacity::{
@@ -50,7 +51,6 @@ use crate::{
     inference::unsigned_parameter_value,
     model::{
         engine::{EngineContext, unsigned_parameter_range},
-        memory_mode::MemoryMode,
         resolution::{
             HardwareClassResolution, ModelLaunchResolutionError, ResolvedLocalModelValues,
             apply_profile_defaults, picked_engine_release, resolve_local_values_each_class,

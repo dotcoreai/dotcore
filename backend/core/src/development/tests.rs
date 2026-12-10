@@ -36,9 +36,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::hardware::selection::{select_target_capabilities, selector_matches};
-use crate::model::{
-    memory_mode::MemoryMode, resolution::resolve_local_launch, resolved::ResolvedModelLaunch,
-};
+use crate::inference::memory_mode::MemoryMode;
+use crate::model::{resolution::resolve_local_launch, resolved::ResolvedModelLaunch};
 
 #[tokio::test]
 async fn facade_launches_exact_materialized_workload_and_reports_private_facts() {
@@ -2169,7 +2168,7 @@ fn selected_configuration(catalog: &Catalog) -> LocalModelDeploymentConfiguratio
         custom_argument_tokens: vec!["--seed".to_owned(), "7".to_owned()],
         option_overrides: Vec::new(),
         // The fixture target reports no memory, so there is no pool for full GPU to claim.
-        memory_mode: Some(crate::model::memory_mode::MemoryMode::ByContext.to_proto()),
+        memory_mode: Some(crate::inference::memory_mode::MemoryMode::ByContext.to_proto()),
         engine_release_id: String::new(),
     }
 }

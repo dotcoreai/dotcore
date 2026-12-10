@@ -16,9 +16,9 @@ use dotcore_proto::dotcore::{
 };
 
 use super::LargestContexts;
+use crate::inference::memory_mode::MemoryMode;
 use crate::model::{
     engine::{EngineContext, started_context::overcommit_message, unsigned_parameter_range},
-    memory_mode::MemoryMode,
     resolution::ResolvedLocalModelValues,
 };
 
