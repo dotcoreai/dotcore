@@ -41,8 +41,10 @@ use crate::{
     dispatch::model::RuntimeTargetMap,
     hardware::workloads::SiteWorkloadSource,
     model::{
-        ModelTeardownApplicationRouteBlocker, domain::ModelDeploymentId,
-        repository::ModelDeclarationRepositoryError, sizing_scenario::SizingScenario,
+        ModelTeardownApplicationRouteBlocker,
+        domain::{ModelDeploymentExposureIntent, ModelDeploymentId},
+        repository::ModelDeclarationRepositoryError,
+        sizing_scenario::SizingScenario,
         state::CurrentStateRepository,
     },
 };
@@ -90,14 +92,6 @@ use serving_targets::{
     LocalServingTargetsPublisher, LocalServingTargetsSource, ServingTargetsPublisher,
     ServingTargetsSource,
 };
-
-/// Explicit callable exposure requested for one model deployment load.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ModelDeploymentExposureIntent {
-    Direct { route_name: String },
-
-    Hidden,
-}
 
 /// Read-only, typed model-owner input consumed by a node-local reconciler.
 ///

@@ -123,8 +123,6 @@ const MODEL_ALLOWED: &[(&str, &str)] = &[
     ("model/engine/vllm/plan.rs", "memory_mode"),
     // removed by 02.04c (B3)
     ("model/memory_mode.rs", "resolution"),
-    // removed by 02.04d (B4)
-    ("model/repository.rs", "controller"),
     // removed by 02.25 (B5)
     ("model/controller/remote_status.rs", "service"),
     // removed by 02.25 (B5)

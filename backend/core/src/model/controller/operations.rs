@@ -1487,8 +1487,7 @@ mod tests {
 
     use super::super::state::pausing_state;
     use super::super::{
-        InferenceController, ModelDeploymentExposureIntent, ModelLifecycleController,
-        ModelLifecycleError, ModelRealizationInput,
+        InferenceController, ModelLifecycleController, ModelLifecycleError, ModelRealizationInput,
     };
     use crate::model::{
         controller::{
@@ -1498,6 +1497,7 @@ mod tests {
                 test_placement, upstream_desired_deployment,
             },
         },
+        domain::ModelDeploymentExposureIntent,
         domain::ModelDeploymentId,
         state::CurrentStateRepository,
         upstream::{ScriptedVerificationHttp, VerificationObservation, VerificationTransportError},

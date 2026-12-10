@@ -37,7 +37,7 @@ use dotcore_site::{
 
 use super::{
     ModelTeardownApplicationRouteBlocker,
-    controller::ModelDeploymentExposureIntent,
+    domain::ModelDeploymentExposureIntent,
     recommendation::{RecommendationFit, UseCaseRecommendations, recommend_models},
     sizing_scenario::SizingScenario,
 };
@@ -1269,7 +1269,7 @@ mod tests {
         transition_desired_state, unload_acceptance_error, validate_model_profile,
     };
     use crate::model::{
-        ModelTeardownApplicationRouteBlocker, controller::ModelDeploymentExposureIntent,
+        ModelTeardownApplicationRouteBlocker, domain::ModelDeploymentExposureIntent,
     };
 
     #[test]
