@@ -18,7 +18,7 @@ use crate::source_scan::{
     source_root, test_gated_modules,
 };
 
-/// Top-level module rows, lowest first. Mirrors the `core` module order in `backend/AGENTS.md`.
+/// Top-level module rows, lowest first.
 const TOP_LEVEL_ROWS: &[&[&str]] = &[
     &[
         "logging",
@@ -55,8 +55,7 @@ const TOP_LEVEL_ALLOWED: &[(&str, &str)] = &[
     ("telemetry/fit/mod.rs", "model"),
 ];
 
-/// Rows inside `model`, one module per row, lowest first. Mirrors the `model` order in
-/// `backend/AGENTS.md`.
+/// Rows inside `model`, one module per row, lowest first.
 const MODEL_ROWS: &[&[&str]] = &[
     &["domain"],
     &["state"],
@@ -333,8 +332,7 @@ fn check_rows(
         .collect();
     assert!(
         unplaced.is_empty(),
-        "modules missing from {rows_name} (place each in a row, and in the order in \
-         backend/AGENTS.md): {unplaced:?}"
+        "modules missing from {rows_name} (place each in a row): {unplaced:?}"
     );
 
     let stale: Vec<&&str> = rows
@@ -344,8 +342,7 @@ fn check_rows(
         .collect();
     assert!(
         stale.is_empty(),
-        "{rows_name} names modules that no longer exist (remove them from the rows, and from \
-         backend/AGENTS.md): {stale:?}"
+        "{rows_name} names modules that no longer exist (remove them from the rows): {stale:?}"
     );
 
     let mut problems = Vec::new();

@@ -8,7 +8,6 @@ backend/
 ├── core/              top crate (dotcore): controllers, router, dispatch, logs, server, composition
 │   ├── src/composition/    composition root: process configuration and wiring
 │   ├── src/model/          inference controller, memory parameter largest fit
-│   ├── src/machine_recommendation.rs  recommendations for one described machine outside any site
 │   ├── src/application/    application controller
 │   ├── src/hardware/       owner-neutral hardware selection, attribution and the site workload source
 │   │   └── capacity/       capacity component: memory pools, occupancy, demand, fit, largest fit, starting value, placement preview, node pools
@@ -59,24 +58,10 @@ backend/
 - The running server's in-memory site is the declarative authority (`docs/specs/sites.md`). Owner-scoped mutations update only their section, write `site.yaml` and notify controllers to reconcile from memory; a write failure is an error but never rolls back the in-memory mutation. Membership is the exception: it is persist-or-reject, accepted in memory only once written, because a join hands the node its identity. Never add a hidden desired-state store.
 - Retained `state.pb` holds observed and historical model and application state in owner sections, never desired declarations or deployment configuration. Owner repositories are scoped access to the shared `site.yaml` and `state.pb`, not separate files.
 - Lower crates never import higher ones (layers under Code map). Library crates stay invocation-neutral: docs and errors never name `dotc` commands or flags, and state remedies in domain terms ("reset the site"); the CLI adds command hints by matching typed errors or transport reason codes.
-- `core` module order, lowest first. A module imports only lower rows, never its own row, so a row never needs a mutual import. Test code is exempt, except under `inference/` and `model/engine/`, which must stay movable into their own crates; a file of a `#[cfg(test)]` module is test code. The module order test (`core/tests/backend/module_order.rs`) enforces it with an allow list of today's violations: shrink it, never add to it.
-  - Top level: `logging`, `metrics`, `secret_generator`, `management_logs`, `workload_storage` and `workload_metrics`; then `inference`; then `hardware`, `dispatch`, `deployment_logs` and `telemetry`; then `serving_state`; then `route_manager`; then `model` and `application`; then `router` and `scheduler`; then `node_memory`, `diagnostic`, `metric_stream` and `machine_recommendation`; then `resource_watch` and `server`; then `composition`, `development` and `testing`.
-  - Inside `model`, one module per row: `domain`, `state`, `upstream`, `resolved`, `engine_pin`, `engine`, `selection`, `memory_mode`, `resolution`, `memory_parameter_fit`, `sizing_scenario`, `advisory`, `placement_preview`, `compatibility`, `recommendation`, `repository`, `controller`, `service`.
-  - A move or rename that changes a row updates this list in the same change.
-- An inherent impl lives in its type's module, so a reader finds a type's methods where it is defined.
-- Proto messages are the domain model. Declarations, current state and snapshots are the generated messages that `site.yaml` and `state.pb` store. Never add a Rust struct that mirrors a message, or a mapping layer between them; add a type only for an invariant a message can't hold.
-  - Read a proto enum field through its generated typed getter (`state.status() == ModelDeploymentStatus::Failed`), never by comparing the integer (`== X as i32`). Use `Enum::try_from(field)` where an unknown value must be an error or the comparison is against the default variant, since the getter reads unknown values as the default. `X as i32` only sets a field.
-  - RPC envelopes stop at the service. A controller, planner or repository method takes typed arguments and returns the messages themselves (`Vec<ModelDeployment>`), never a `List*Response` or a `*Request`. A creation payload passed through whole, and a multi-field answer message such as an estimate, are domain messages and may cross.
-- Names:
-  - A top-level `core` module carries its spec component's name or its proto package where it has one; otherwise a glossary or spec term. One word names one concept across crate, module, type and docs; glossary and spec words win.
-  - Both lanes use the same role words: `owner` for the manager side, `realizer` for node-local reconciliation (the spec's inference controller and node-local reconciliation). The spec name stays only on the public handle.
-  - Suffixes keep their repository meaning: `*Repository` is an owner's scoped access to site records, `*Store` the durable holder, `*Source` and `*Sink` ports, `*Service` the gRPC edge, `*Dependencies` a constructor bundle, `-er` an actor. An implementation is a backing type plus a trait. A pure classifier is a noun function returning an enum of the same name.
-  - A file name is unambiguous inside its lane (`owner/` and `realizer/` never both hold a `state.rs`), so a search hit names its side.
-  - No new name uses `Decision*`, `Plan*` for a launch, or a bare `fit`.
-- Seams:
-  - No trait method defaults to an error or "unavailable"; an implementation that can't serve a method doesn't implement the trait.
-  - A lifecycle trait carries no planning read (preview, estimate, compatibility, recommendation); planners read apart from the declaration repository.
-  - Install every production dependency at construction, never later through an optional slot.
+- `core` modules import only lower rows of the module order. [`module_order.rs`](core/tests/backend/module_order.rs) holds the rows and enforces them; its allow list of today's violations only shrinks. A move or rename updates the rows in the same change.
+- Proto messages are the domain model: never mirror one in a Rust struct or add a mapping layer. Read enum fields through typed getters, never `as i32` comparisons, and keep RPC request and list-response envelopes in the services. The guards in `core/tests/backend/` enforce both.
+- Name a top-level `core` module after its spec component or proto package, else a glossary term. Lanes use `owner` and `realizer`; suffixes keep their repository meaning (`*Repository`, `*Store`, `*Service`).
+- No trait method defaults to an error, and a lifecycle trait carries no planning reads. Install production dependencies at construction, never through an optional slot.
 - A component's public service lives in the crate owning that component. `core` hosts the transport adapter of a proto-free crate (`observability`) and services combining several owners (`resource_watch/`), which owner crates cannot import.
 - Run blocking work outside async executors, bound its concurrency by its physical owner, and keep cancellation and partial failure observable. [`proto/AGENTS.md`](../proto/AGENTS.md) owns each operation's latency and cost contract.
 - Workload containers never use container DNS for site host names: the launch names them in `host_aliases`, and the hosting node's runtime resolves and pins them as host entries.
