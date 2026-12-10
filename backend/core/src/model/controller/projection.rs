@@ -80,7 +80,7 @@ impl StatusChangeObservers {
 
     /// Tells every observer; called while the node's report is being accepted, so observers must
     /// not read state from inside the call.
-    pub(super) fn notify(&self) {
+    pub(in crate::model) fn notify(&self) {
         let observers = self
             .observers
             .read()
@@ -711,7 +711,7 @@ mod tests {
             node_deployment("warming", 2, ModelDeploymentDesiredState::Present),
         ]);
         let reported = |id: &str, lifecycle: ModelLifecycleObservation, message: &str| {
-            super::super::remote_status::current_record(&PrivateModelDeploymentStatus {
+            crate::model::owner::remote_status::current_record(&PrivateModelDeploymentStatus {
                 model_deployment_id: id.to_owned(),
                 lifecycle_generation: 2,
                 lifecycle: lifecycle as i32,

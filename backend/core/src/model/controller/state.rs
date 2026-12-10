@@ -289,7 +289,7 @@ pub(in crate::model) fn resumes_after_unobserved_pause(
 }
 
 /// Plain message shown for a public status when no more specific progress message applies.
-pub(super) fn status_message(status: ModelDeploymentStatus) -> &'static str {
+pub(in crate::model) fn status_message(status: ModelDeploymentStatus) -> &'static str {
     match status {
         ModelDeploymentStatus::Queued => "Queued",
         ModelDeploymentStatus::Preparing => "Preparing",
@@ -569,7 +569,7 @@ pub(in crate::model) fn resume_start_uncertain_state(
 /// Terminal state for a Resume that has neither retained operational state nor an observed
 /// workload, such as a teardown the manager lost and recovered as older Present intent. Nothing
 /// identifies what to resume, so the deployment waits for an explicit lifecycle change.
-pub(super) fn resume_recovery_required_state() -> ModelDeploymentState {
+pub(in crate::model) fn resume_recovery_required_state() -> ModelDeploymentState {
     failed_state(
         None,
         "Recovery required",
@@ -817,7 +817,7 @@ pub(in crate::model) fn failed_state(
     state
 }
 
-pub(super) fn deployment_status_state(
+pub(in crate::model) fn deployment_status_state(
     lifecycle: ModelDeploymentStatus,
     workload: Option<&ObservedWorkload>,
     execution_target: Option<&dotcore_runtime::ExecutionTarget>,

@@ -18,15 +18,17 @@ use crate::{
     capacity::workloads::SiteWorkloadSource,
     model::{
         controller::{
-            DesiredDeploymentRepository, NodeTargetProjectorTask, ServingTargetsSourceProvider,
-            node_targets, projection, upstream,
+            DesiredDeploymentRepository, ServingTargetsSourceProvider, projection, upstream,
         },
+        owner::node_targets::NodeTargetProjectorTask,
         state::CurrentStateRepository,
     },
     serving_state::{ServingTargetsPublisher, ServingTargetsSource},
 };
 
+pub(in crate::model) mod node_targets;
 mod operations;
+pub(in crate::model) mod remote_status;
 
 /// Manager-owned lifecycle authority over model deployment declarations.
 ///

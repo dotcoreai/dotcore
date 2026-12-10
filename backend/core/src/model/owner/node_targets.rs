@@ -348,7 +348,7 @@ fn declared_present_on(
             .as_ref()
             .is_some_and(|placement| placement.site_node_id == node_id)
         && declaration.placement == reported.placement
-        && !super::is_upstream_deployment(declaration)
+        && !crate::model::controller::is_upstream_deployment(declaration)
 }
 
 #[cfg(test)]

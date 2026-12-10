@@ -44,11 +44,11 @@ use dotcore_site::{
 };
 use tracing::{debug, info, warn};
 
-use super::{
-    CurrentStateRepository, InferenceController, ModelLifecycleError, state::status_message,
-};
 use crate::model::{
+    controller::{ModelLifecycleError, state::status_message},
     engine::engine_pin::{validate_local_declaration, with_node_pins},
+    owner::InferenceController,
+    state::CurrentStateRepository,
     state::{CurrentStateError, retain_start_steps},
 };
 
@@ -321,7 +321,7 @@ impl RemoteStatusError {
 
     fn storage(error: ModelLifecycleError) -> Self {
         match error.category() {
-            super::ModelLifecycleErrorCategory::OutcomeUncertain => {
+            crate::model::controller::ModelLifecycleErrorCategory::OutcomeUncertain => {
                 Self::OutcomeUncertain(Box::new(error))
             }
             _ => Self::Storage(Box::new(error)),
@@ -385,7 +385,7 @@ fn validate_complete_status(
 /// generation and reads as Loading without start steps, and a Ready record without a Ready
 /// binding reads as Unavailable. Start steps the manager cannot read are dropped while the rest
 /// of the status is kept.
-pub(super) fn current_record(
+pub(in crate::model) fn current_record(
     status: &PrivateModelDeploymentStatus,
 ) -> Result<CurrentModelDeployment, ModelLifecycleError> {
     let lifecycle = ModelLifecycleObservation::try_from(status.lifecycle).map_err(|_| {
@@ -976,7 +976,7 @@ mod tests {
 
     #[test]
     fn node_hosted_failure_projects_the_manager_local_code_message_and_diagnostics() {
-        use super::super::state::{
+        use crate::model::controller::state::{
             engine_image_acquisition_failed_state, engine_startup_failed_state, failed_state,
             loading_state, resume_recovery_required_state,
         };
@@ -1024,7 +1024,7 @@ mod tests {
 
     #[test]
     fn node_hosted_progress_steps_project_like_manager_local_records() {
-        use super::super::state::{
+        use crate::model::controller::state::{
             acquiring_engine_image_state, artifact_preparation_stage_state,
             checking_model_artifacts_state, deployment_status_state, downloading_state,
             paused_state, pausing_state, realization_prepared_state, resuming_state,
