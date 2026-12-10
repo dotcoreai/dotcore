@@ -73,12 +73,13 @@ impl ModelScheduler {
         timing: SchedulingTiming,
     ) -> Result<Self, SchedulingRuleError> {
         let repository = SchedulingRuleRepository::new(site);
+        let (wakes, signals) = wakes.into_parts();
         let shared = Arc::new(SchedulerShared {
             rules: RwLock::new(Arc::new(ResolvedRules::new(repository.rules()?))),
             repository,
             activity,
-            wakes: wakes.board,
-            signals: Mutex::new(Some(wakes.receivers)),
+            wakes,
+            signals: Mutex::new(Some(signals)),
             lifecycle,
             capacity,
             started: clock.now(),

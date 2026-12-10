@@ -32,7 +32,7 @@ use super::{
 };
 use crate::serving_state::{
     activity::{CloseOwner, DeploymentActivity},
-    wake::{WakeAnswer, WakeEnd, WakeReceivers, WakeSignal},
+    wake::{WakeEnd, WakeReceivers, WakeSignal},
 };
 
 /// Running decision task of one scheduler; dropping it stops the task.
@@ -125,8 +125,7 @@ impl DecisionTask {
                 () = self.shared.changes.notified() => {}
                 () = self.shared.activity.drained() => {}
                 () = self.shared.wakes.unwaited() => {}
-                Some(signal) = self.signals.held.recv() => self.wake(signal),
-                Some(signal) = self.signals.background.recv() => self.wake(signal),
+                Some(signal) = self.signals.recv() => self.wake(signal),
                 Some(settled) = self.settled.recv() => self.settle(settled),
             }
         }
@@ -307,7 +306,7 @@ impl DecisionTask {
             }
         };
         let wakeable = signal
-            .candidates
+            .candidates()
             .iter()
             .map(String::as_str)
             .filter(|candidate| self.wakeable(candidate, policy, &states))
@@ -322,16 +321,14 @@ impl DecisionTask {
         let Some(deployment_id) = chosen else {
             debug!(
                 event_kind = "scheduler_wake_not_wakeable",
-                candidate_count = signal.candidates.len(),
+                candidate_count = signal.candidates().len(),
                 "no candidate of the wake signal wakes on request"
             );
-            if let Some(reply) = signal.reply {
-                let _ = reply.send(WakeAnswer::NotWakeable);
-            }
+            signal.answer_not_wakeable();
             return;
         };
 
-        let held = signal.reply.is_some();
+        let held = signal.is_held();
         let swap_node = policy
             .swap_group(deployment_id)
             .and(snapshot.as_ref())
@@ -347,13 +344,13 @@ impl DecisionTask {
                 return;
             }
             self.swaps
-                .enqueue(&node, deployment_id, signal.deadline, held)
+                .enqueue(&node, deployment_id, signal.deadline(), held)
         } else if self.shared.wakes.is_waking(deployment_id) {
-            self.swaps.join(deployment_id, signal.deadline, held);
+            self.swaps.join(deployment_id, signal.deadline(), held);
             self.shared.wakes.begin(deployment_id)
         } else if let Some(node) = swap_node {
             self.swaps
-                .enqueue(&node, deployment_id, signal.deadline, held)
+                .enqueue(&node, deployment_id, signal.deadline(), held)
         } else if !held && policy.swap_group(deployment_id).is_some() {
             // Its node's memory can't be read, so nothing says what it may pause: nobody waits
             // for this wake, so it is left to a later signal.
@@ -371,12 +368,9 @@ impl DecisionTask {
             self.resume(deployment_id.to_owned());
             outcome
         };
-        if let Some(reply) = signal.reply {
-            let _ = reply.send(WakeAnswer::Waking {
-                deployment_id: deployment_id.to_owned(),
-                outcome,
-            });
-        }
+        // The chosen id borrows the signal, which answering consumes.
+        let deployment_id = deployment_id.to_owned();
+        signal.answer_waking(deployment_id, outcome);
     }
 
     /// Publishes the deployments a wake signal may pick now, for discovery and route

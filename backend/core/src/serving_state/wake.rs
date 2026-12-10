@@ -271,11 +271,17 @@ impl WakeEnd {
 
 /// The scheduler's end of the wake channel.
 pub(crate) struct WakeInbox {
-    pub(crate) receivers: WakeReceivers,
-    pub(crate) board: Arc<WakeBoard>,
+    receivers: WakeReceivers,
+    board: Arc<WakeBoard>,
 }
 
 impl WakeInbox {
+    /// Splits the inbox into the board the scheduler shares with the router's handles and the
+    /// receivers its decision task reads signals from.
+    pub(crate) fn into_parts(self) -> (Arc<WakeBoard>, WakeReceivers) {
+        (self.board, self.receivers)
+    }
+
     /// Answers the next held request's signal by waking its first candidate, as the scheduler
     /// would, and returns the signal's candidates; none when no held signal waits.
     #[cfg(test)]
@@ -311,11 +317,21 @@ impl WakeInbox {
 
 /// The wake signals of held requests and background ones, received apart.
 pub(crate) struct WakeReceivers {
-    pub(crate) held: mpsc::Receiver<WakeSignal>,
-    pub(crate) background: mpsc::Receiver<WakeSignal>,
+    held: mpsc::Receiver<WakeSignal>,
+    background: mpsc::Receiver<WakeSignal>,
 }
 
 impl WakeReceivers {
+    /// Receives the next signal, held or background; none once both channels closed. Safe to
+    /// cancel: a signal not returned stays queued.
+    pub(crate) async fn recv(&mut self) -> Option<WakeSignal> {
+        tokio::select! {
+            Some(signal) = self.held.recv() => Some(signal),
+            Some(signal) = self.background.recv() => Some(signal),
+            else => None,
+        }
+    }
+
     /// Receivers no signal ever reaches.
     pub(crate) fn closed() -> Self {
         Self {
@@ -328,17 +344,58 @@ impl WakeReceivers {
 /// One wake signal from the router.
 pub(crate) struct WakeSignal {
     /// Route members that could serve the request, in fallback order.
-    pub(crate) candidates: Vec<String>,
+    candidates: Vec<String>,
 
     /// Where the scheduler answers a held request; none for a background wake.
-    pub(crate) reply: Option<oneshot::Sender<WakeAnswer>>,
+    reply: Option<oneshot::Sender<WakeAnswer>>,
 
     /// When the held request's wait limit passes, or a background wake's would.
-    pub(crate) deadline: Instant,
+    deadline: Instant,
+}
+
+impl WakeSignal {
+    /// Route members that could serve the request, in fallback order.
+    pub(crate) fn candidates(&self) -> &[String] {
+        &self.candidates
+    }
+
+    /// When the held request's wait limit passes, or a background wake's would.
+    pub(crate) fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
+    /// Whether a request waits for this wake; a background wake has none.
+    pub(crate) fn is_held(&self) -> bool {
+        self.reply.is_some()
+    }
+
+    /// Tells a held request that `deployment_id` wakes and that `outcome` ends its wait.
+    pub(crate) fn answer_waking(
+        self,
+        deployment_id: String,
+        outcome: watch::Receiver<Option<WakeEnd>>,
+    ) {
+        self.answer(WakeAnswer::Waking {
+            deployment_id,
+            outcome,
+        });
+    }
+
+    /// Tells a held request that none of its candidates wakes on request.
+    pub(crate) fn answer_not_wakeable(self) {
+        self.answer(WakeAnswer::NotWakeable);
+    }
+
+    fn answer(self, answer: WakeAnswer) {
+        // A background wake has nobody to answer, and a request that stopped waiting needs none.
+        if let Some(reply) = self.reply {
+            let _ = reply.send(answer);
+        }
+    }
 }
 
 /// The scheduler's answer to one held request's wake signal.
-pub(crate) enum WakeAnswer {
+enum WakeAnswer {
     /// The named deployment wakes; its outcome ends the wait.
     Waking {
         deployment_id: String,
