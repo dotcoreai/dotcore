@@ -158,26 +158,26 @@ struct RunningSampler {
 }
 
 /// One ready realization and the inputs its records carry.
-pub(super) struct ReadyRealization {
-    pub(super) desired: ModelDeploymentDeclaration,
-    pub(super) target: ExecutionTarget,
-    pub(super) generation: u64,
-    pub(super) inputs: WorkloadResourceInputs,
+pub(in crate::model) struct ReadyRealization {
+    pub(in crate::model) desired: ModelDeploymentDeclaration,
+    pub(in crate::model) target: ExecutionTarget,
+    pub(in crate::model) generation: u64,
+    pub(in crate::model) inputs: WorkloadResourceInputs,
 
     /// Context the engine reported once it started, which every record carries.
-    pub(super) started_context: Option<StartedContext>,
-    pub(super) ready_at: SystemTime,
+    pub(in crate::model) started_context: Option<StartedContext>,
+    pub(in crate::model) ready_at: SystemTime,
     /// False when the realization was already ready before this process observed it.
-    pub(super) first_ready: bool,
-    pub(super) interval: Duration,
-    pub(super) engine_facts: EngineFactsFuture,
+    pub(in crate::model) first_ready: bool,
+    pub(in crate::model) interval: Duration,
+    pub(in crate::model) engine_facts: EngineFactsFuture,
 
     /// Backend clock the samples are scheduled on.
-    pub(super) clock: Arc<dyn Clock>,
+    pub(in crate::model) clock: Arc<dyn Clock>,
 }
 
 /// Reads engine startup facts of a deployment's workload through its execution target's runtime.
-pub(super) fn engine_facts_future(
+pub(in crate::model) fn engine_facts_future(
     registry: Arc<EngineIntegrationRegistry>,
     runtimes: RuntimeTargetMap,
     snapshot: ResolvedLocalModelDeploymentSnapshot,
@@ -222,10 +222,10 @@ pub(super) fn engine_facts_future(
 }
 
 /// The output of one model workload, read through its execution target's runtime.
-pub(super) struct WorkloadOutput {
-    pub(super) runtimes: RuntimeTargetMap,
-    pub(super) execution_target_id: String,
-    pub(super) workload_id: WorkloadId,
+pub(in crate::model) struct WorkloadOutput {
+    pub(in crate::model) runtimes: RuntimeTargetMap,
+    pub(in crate::model) execution_target_id: String,
+    pub(in crate::model) workload_id: WorkloadId,
 }
 
 impl StartupOutput for WorkloadOutput {

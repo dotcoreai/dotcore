@@ -50,9 +50,9 @@ use tracing::{Instrument as _, info, info_span, warn};
 
 use super::{
     InferenceControllerInner, ModelLifecycleError, ModelRealizationInput,
-    reconciliation::PassWakeup,
     state::{current_error, desired_error, failed_state},
 };
+use crate::model::realizer::reconciliation::PassWakeup;
 use crate::model::{
     engine::engine_pin::{ENGINE_SELECTION_KEY, unpinned_engine_selection, with_node_pins},
     engine::resolved_launch::ResolvedModelLaunch,
@@ -258,7 +258,7 @@ where
     /// generation. The pass stops early,
     /// recording nothing for the deployment in flight, when the realizer shuts down or the
     /// node's desired view changes.
-    pub(super) async fn pin_withheld_engines(&self) -> Result<(), ModelLifecycleError> {
+    pub(in crate::model) async fn pin_withheld_engines(&self) -> Result<(), ModelLifecycleError> {
         let Some(pinning) = self.desired.launch_pinning() else {
             return Ok(());
         };

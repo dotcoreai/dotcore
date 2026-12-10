@@ -29,7 +29,7 @@ use crate::{
 const HTTP_ENDPOINT_NAME: &str = "http";
 
 /// Builds all READY routes before one atomic publication at reconciliation end.
-pub(super) fn serving_targets<'a>(
+pub(in crate::model) fn serving_targets<'a>(
     ready: impl IntoIterator<Item = ReadyServingTarget<'a>>,
 ) -> Result<Vec<LocalServingTarget>, ModelLifecycleError> {
     let mut targets = Vec::new();
@@ -162,11 +162,11 @@ struct UpstreamServingGenerationProjection {
 }
 
 /// Validated READY evidence used only until the complete snapshot is published.
-pub(super) struct ReadyServingTarget<'a> {
-    pub(super) deployment: &'a ModelDeploymentDeclaration,
-    pub(super) target: &'a ExecutionTarget,
-    pub(super) workload: ObservedWorkload,
-    pub(super) binding: EngineBinding,
+pub(in crate::model) struct ReadyServingTarget<'a> {
+    pub(in crate::model) deployment: &'a ModelDeploymentDeclaration,
+    pub(in crate::model) target: &'a ExecutionTarget,
+    pub(in crate::model) workload: ObservedWorkload,
+    pub(in crate::model) binding: EngineBinding,
 }
 
 #[cfg(test)]

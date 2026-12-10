@@ -1093,12 +1093,7 @@ mod tests {
         };
         let reported = reported_memory();
         assert_eq!(
-            node_hosted_projection(
-                &desired(),
-                &ready,
-                Some(&target()),
-                Some(reported.clone())
-            ),
+            node_hosted_projection(&desired(), &ready, Some(&target()), Some(reported.clone())),
             reported
         );
 

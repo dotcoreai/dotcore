@@ -66,8 +66,7 @@ use crate::{
     dispatch::model::{RuntimeTargetMapBuilder, TargetObservation},
     model::{
         controller::{
-            ArtifactDependencies, DesiredDeploymentRepository, InferenceControllerInner,
-            ModelDeploymentExposureIntent, ModelRealizationInput,
+            ArtifactDependencies, DesiredDeploymentRepository, ModelRealizationInput,
             launch::{resolved_launch, selected_target, workload_launch},
             preparation::PreparationCoordinator,
             serving_targets::serving_targets,
@@ -77,6 +76,8 @@ use crate::{
                 test_runtime_target, test_site,
             },
         },
+        domain::ModelDeploymentExposureIntent,
+        realizer::InferenceControllerInner,
         state::CurrentStateRepository,
     },
 };
@@ -87,7 +88,7 @@ static TEST_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
 fn manager_test_controller(
     _desired: TestDesired,
     realizer: super::super::ModelRealizer<TestDesired, TestCurrent, TestDesired>,
-) -> super::super::test_support::TestRealizer {
+) -> crate::model::controller::test_support::TestRealizer {
     realizer
 }
 
@@ -2420,7 +2421,7 @@ async fn paused_binding_is_retired_only_after_exact_stopped_observation() {
 #[tokio::test]
 async fn old_format_paused_record_is_stamped_with_the_reconciled_generation() {
     let mut retained = current_deployment("deployment");
-    retained.state = Some(super::super::state::paused_state(None));
+    retained.state = Some(crate::model::controller::state::paused_state(None));
 
     let (reconciled, record, calls) = paused_reconciliation_from(
         vec![vec![WorkloadObservation::stopped(paused_identity())]],
@@ -2453,8 +2454,8 @@ async fn start_in_flight_from_a_newer_generation_fails_without_retry_when_older_
     ] {
         let mut retained = current_deployment("deployment");
         retained.reconciled_lifecycle_generation = Some(5);
-        retained.state = Some(super::super::state::resume_start_state(
-            &super::super::state::resuming_state(5),
+        retained.state = Some(crate::model::controller::state::resume_start_state(
+            &crate::model::controller::state::resuming_state(5),
             dotcore_proto::dotcore::model::v1::ModelDeploymentActivationPhase::StartInFlight,
             5,
         ));
@@ -2496,8 +2497,8 @@ async fn start_in_flight_from_an_older_generation_resumes_under_a_newer_resume()
     ] {
         let mut retained = current_deployment("deployment");
         retained.reconciled_lifecycle_generation = Some(3);
-        retained.state = Some(super::super::state::resume_start_state(
-            &super::super::state::resuming_state(3),
+        retained.state = Some(crate::model::controller::state::resume_start_state(
+            &crate::model::controller::state::resuming_state(3),
             dotcore_proto::dotcore::model::v1::ModelDeploymentActivationPhase::StartInFlight,
             identity.correlation.reconcile_generation,
         ));
@@ -2610,7 +2611,7 @@ fn present_declaration(
 }
 
 fn failed_state(code: &str) -> dotcore_proto::dotcore::model::v1::ModelDeploymentState {
-    let mut state = super::super::state::loading_state();
+    let mut state = crate::model::controller::state::loading_state();
     state.status = ModelDeploymentStatus::Failed as i32;
     state.status_message = "failed".to_owned();
     state.failure = Some(dotcore_proto::dotcore::model::v1::ModelDeploymentFailure {
@@ -3150,7 +3151,7 @@ async fn an_engine_seen_running_after_a_node_restart_fails_the_deployment_when_i
 struct CrashHarness {
     calls: Arc<Mutex<Vec<&'static str>>>,
     current: TestCurrent,
-    controller: super::super::test_support::TestRealizer,
+    controller: crate::model::controller::test_support::TestRealizer,
     observations: Arc<Mutex<Vec<Vec<WorkloadObservation>>>>,
     workload: ObservedWorkload,
 }
@@ -3508,7 +3509,7 @@ fn sweep_controller(
     current: &TestCurrent,
     runtimes: crate::dispatch::model::RuntimeTargetMap,
     artifacts: ArtifactManager,
-) -> super::super::test_support::TestRealizer {
+) -> crate::model::controller::test_support::TestRealizer {
     let (serving_targets_publisher, serving_targets_source) =
         crate::serving_state::ServingTargetsPublisher::new();
     let inner = InferenceControllerInner {
@@ -4404,8 +4405,8 @@ async fn download_progress_clears_restart_state_and_finishes_before_engine_acqui
                 reconciled_lifecycle_generation: None,
                 record_revision: 0,
                 recovery_barrier: None,
-                state: Some(super::super::state::downloading_state(
-                    Some(&super::super::state::loading_state()),
+                state: Some(crate::model::controller::state::downloading_state(
+                    Some(&crate::model::controller::state::loading_state()),
                     ModelArtifactProgress {
                         completed: 3,
                         total: Some(body.len() as u64),
@@ -4675,7 +4676,7 @@ struct PausedRetainedDockerDeployment {
     calls: Arc<Mutex<Vec<&'static str>>>,
     desired: TestDesired,
     current: TestCurrent,
-    controller: super::super::test_support::TestRealizer,
+    controller: crate::model::controller::test_support::TestRealizer,
     ready_server: tokio::task::JoinHandle<()>,
 }
 
@@ -6640,7 +6641,10 @@ fn started_context_controller<'a>(
     site: dotcore_proto::dotcore::site::v1::Site,
     reads: Arc<Mutex<Vec<String>>>,
     reported: impl IntoIterator<Item = (&'a str, Option<crate::inference::ReportedContext>)>,
-) -> (super::super::test_support::TestRealizer, TestCurrent) {
+) -> (
+    crate::model::controller::test_support::TestRealizer,
+    TestCurrent,
+) {
     let reported = reported
         .into_iter()
         .map(|(model_id, reported)| (model_id.to_owned(), reported))
@@ -6684,7 +6688,7 @@ fn leased_controller_for_runtime<R>(
     runtime: R,
     engine_integrations: Arc<crate::model::engine::EngineIntegrationRegistry>,
 ) -> (
-    super::super::test_support::TestRealizer,
+    crate::model::controller::test_support::TestRealizer,
     AcceptedNodeViewAuthority,
     TestCurrent,
 )

@@ -43,8 +43,9 @@ use dotcore_site::{
 use tokio::{sync::Notify, time::Instant};
 use tracing::{Instrument, Span, debug, error, field, info, info_span, warn};
 
-use super::{
-    CurrentStateRepository, InferenceControllerInner, ModelLifecycleError,
+use super::InferenceControllerInner;
+use crate::model::controller::{
+    ModelLifecycleError,
     construction::site_with_deployments,
     launch::{resolved_launch, selected_target, workload_launch},
     ownership::{validate_action_observation, validate_observations},
@@ -61,6 +62,7 @@ use super::{
         unavailable_state, verification_progress_state,
     },
 };
+use crate::model::state::CurrentStateRepository;
 use crate::{
     deployment_logs::PreparationOwner,
     dispatch::model::{RuntimeTargetError, RuntimeTargetMap, TargetObservation},
@@ -76,11 +78,13 @@ pub(in crate::model) use crash::CrashTracker;
 
 impl<D, S, R> InferenceControllerInner<D, S, R>
 where
-    D: super::ModelRealizationInput,
+    D: crate::model::controller::ModelRealizationInput,
     S: CurrentStateRepository,
-    R: super::ModelRealizationResults,
+    R: crate::model::controller::ModelRealizationResults,
 {
-    pub(super) async fn reconcile(&self) -> Result<ReconcileOutcome, ModelLifecycleError> {
+    pub(in crate::model) async fn reconcile(
+        &self,
+    ) -> Result<ReconcileOutcome, ModelLifecycleError> {
         let span = tracing::debug_span!(
             "model_reconcile",
             operation = "model_reconcile",
@@ -103,7 +107,7 @@ where
             Err(error)
                 if matches!(
                     error.category(),
-                    super::ModelLifecycleErrorCategory::OutcomeUncertain
+                    crate::model::controller::ModelLifecycleErrorCategory::OutcomeUncertain
                 ) =>
             {
                 span.record("outcome", "uncertain");
@@ -203,7 +207,7 @@ where
         let site = site_with_deployments(&self.desired, &self.runtimes).map_err(desired_error)?;
         validate_observations(&site, &self.runtimes, &observations)?;
         let snapshot = self.state.snapshot().map_err(current_error)?;
-        let missing = super::construction::missing_current_records(
+        let missing = crate::model::controller::construction::missing_current_records(
             &site,
             &snapshot.model_deployments,
             &observations,
@@ -686,7 +690,7 @@ where
     ) -> Result<(), ModelLifecycleError> {
         for deployment in deployments {
             let entry = self.preparations.entry(&deployment.model_deployment_id);
-            match super::state::desired_state(deployment)? {
+            match crate::model::controller::state::desired_state(deployment)? {
                 dotcore_proto::dotcore::model::v1::ModelDeploymentDesiredState::Present => {
                     entry.reopen();
                 }
@@ -713,7 +717,7 @@ where
         if is_absent(desired)
             || desired.lifecycle_recovery_required
             || matches!(
-                super::state::desired_state(desired)?,
+                crate::model::controller::state::desired_state(desired)?,
                 dotcore_proto::dotcore::model::v1::ModelDeploymentDesiredState::Paused
             )
         {
@@ -729,7 +733,8 @@ where
             .is_some_and(|record| {
                 // Progress from another generation is rebound by the reconcile pass first, and a
                 // paused record gets its resume activation there before preparation may replace it.
-                super::state::record_for_declared_generation(&record, desired).is_some()
+                crate::model::controller::state::record_for_declared_generation(&record, desired)
+                    .is_some()
                     || record.state.is_some_and(|state| {
                         matches!(
                             ModelDeploymentStatus::try_from(state.status),
@@ -771,7 +776,7 @@ where
             .find(|candidate| candidate.model_deployment_id == deployment_id);
         if current.as_ref() != Some(desired)
             || current.as_ref().is_none_or(|candidate| {
-                !super::state::desired_state(candidate).is_ok_and(|state| {
+                !crate::model::controller::state::desired_state(candidate).is_ok_and(|state| {
                     state == dotcore_proto::dotcore::model::v1::ModelDeploymentDesiredState::Present
                 })
             })
@@ -919,7 +924,10 @@ where
                     &ticket,
                     Some(operation),
                     |previous| {
-                        let next = super::state::artifact_preparation_stage_state(previous, stage);
+                        let next =
+                            crate::model::controller::state::artifact_preparation_stage_state(
+                                previous, stage,
+                            );
                         changed = next.is_some();
                         next
                     },
@@ -1033,7 +1041,7 @@ where
                 let next = if quiet_revalidation {
                     None
                 } else {
-                    super::state::acquiring_engine_image_state(previous)
+                    crate::model::controller::state::acquiring_engine_image_state(previous)
                 };
                 announced = next.is_some();
                 next
@@ -1057,7 +1065,7 @@ where
                         commit.deployment_id,
                         commit.ticket,
                         Some(commit.operation),
-                        super::state::preparation_completed_state,
+                        crate::model::controller::state::preparation_completed_state,
                     )
                     .await?
                     && self
@@ -1115,13 +1123,19 @@ where
                     ArtifactPreparationError::DockerImage(error) => error.output_tail(),
                     _ => None,
                 };
-                let diagnostics = super::state::engine_image_acquisition_diagnostics(output_tail);
+                let diagnostics =
+                    crate::model::controller::state::engine_image_acquisition_diagnostics(
+                        output_tail,
+                    );
                 self.update_preparation_state_fenced(
                     commit.deployment_id,
                     commit.ticket,
                     commit.operation,
                     |previous| {
-                        super::state::engine_image_acquisition_failed_state(previous, diagnostics)
+                        crate::model::controller::state::engine_image_acquisition_failed_state(
+                            previous,
+                            diagnostics,
+                        )
                     },
                 )
                 .await?;
@@ -1131,7 +1145,7 @@ where
         Ok(())
     }
 
-    pub(super) fn capture_operation(
+    pub(in crate::model) fn capture_operation(
         &self,
         deployment: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
         attempt: LifecycleOperationAttempt,
@@ -1141,7 +1155,7 @@ where
             .map_err(ModelLifecycleError::Runtime)
     }
 
-    pub(super) fn commit_operation<T>(
+    pub(in crate::model) fn commit_operation<T>(
         &self,
         token: &LifecycleOperationToken,
         commit: impl FnOnce() -> T,
@@ -1168,7 +1182,7 @@ where
         }
     }
 
-    pub(super) fn authorize_deployment_action(
+    pub(in crate::model) fn authorize_deployment_action(
         &self,
         deployment: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
     ) -> Result<RuntimeActionPermit, ModelLifecycleError> {
@@ -1202,7 +1216,7 @@ where
             && ticket.entry.accepts(ticket)
             && current.as_ref() == Some(&ticket.declaration)
             && current.as_ref().is_some_and(|candidate| {
-                super::state::desired_state(candidate).is_ok_and(|state| {
+                crate::model::controller::state::desired_state(candidate).is_ok_and(|state| {
                     state == dotcore_proto::dotcore::model::v1::ModelDeploymentDesiredState::Present
                 })
             }))
@@ -1376,7 +1390,7 @@ where
                 continue;
             }
             if matches!(
-                super::state::desired_state(desired)?,
+                crate::model::controller::state::desired_state(desired)?,
                 dotcore_proto::dotcore::model::v1::ModelDeploymentDesiredState::Paused
             ) {
                 self.serving_targets_publisher
@@ -1411,9 +1425,10 @@ where
                 pending = true;
                 continue;
             };
-            if let Some(rebound) =
-                super::state::record_for_declared_generation(current_record, desired)
-            {
+            if let Some(rebound) = crate::model::controller::state::record_for_declared_generation(
+                current_record,
+                desired,
+            ) {
                 self.serving_targets_publisher
                     .withdraw_deployment(&ModelDeploymentId(desired.model_deployment_id.clone()));
                 let failed = rebound
@@ -1437,8 +1452,11 @@ where
             let failed = current_record.state.as_ref().is_some_and(|state| {
                 ModelDeploymentStatus::try_from(state.status) == Ok(ModelDeploymentStatus::Failed)
             });
-            let resumes_failed =
-                failed && super::state::resumes_after_unobserved_pause(current_record, desired);
+            let resumes_failed = failed
+                && crate::model::controller::state::resumes_after_unobserved_pause(
+                    current_record,
+                    desired,
+                );
             if failed && !resumes_failed {
                 self.serving_targets_publisher
                     .withdraw_deployment(&ModelDeploymentId(desired.model_deployment_id.clone()));
@@ -1827,7 +1845,7 @@ where
             let mut retained_target = None;
             if is_absent(desired)
                 || matches!(
-                    super::state::desired_state(desired)?,
+                    crate::model::controller::state::desired_state(desired)?,
                     dotcore_proto::dotcore::model::v1::ModelDeploymentDesiredState::Paused
                 )
                 || !current.contains_key(&desired.model_deployment_id)
@@ -1952,7 +1970,7 @@ where
             .find(|candidate| candidate.model_deployment_id == desired.model_deployment_id);
         let can_publish = current.as_ref() == Some(desired)
             && current.as_ref().is_some_and(|candidate| {
-                super::state::desired_state(candidate).is_ok_and(|state| {
+                crate::model::controller::state::desired_state(candidate).is_ok_and(|state| {
                     state == dotcore_proto::dotcore::model::v1::ModelDeploymentDesiredState::Present
                 })
             });
@@ -2082,7 +2100,7 @@ where
         }
         let service = crate::model::engine::http_service(workload)
             .ok_or_else(|| configuration("Runtime returned no http service binding"))?;
-        let output = super::resource_telemetry::WorkloadOutput {
+        let output = crate::model::controller::resource_telemetry::WorkloadOutput {
             runtimes: self.runtimes.clone(),
             execution_target_id: desired
                 .placement
@@ -2361,7 +2379,7 @@ where
             // running, even when that action fails after acting.
             self.workload_lifecycle.forget(
                 &desired.model_deployment_id,
-                super::logs::MODEL_LOG_SOURCE_NAME,
+                crate::model::controller::logs::MODEL_LOG_SOURCE_NAME,
             );
         }
         match observation {
@@ -2535,7 +2553,7 @@ where
                     self.record_engine_ran(desired, activation_state);
                     self.workload_lifecycle.running(
                         &desired.model_deployment_id,
-                        super::logs::MODEL_LOG_SOURCE_NAME,
+                        crate::model::controller::logs::MODEL_LOG_SOURCE_NAME,
                     );
                 }
                 Ok(Some(observation.into()))
@@ -2551,7 +2569,7 @@ where
     ) {
         self.workload_lifecycle.started(
             &desired.model_deployment_id,
-            super::logs::MODEL_LOG_SOURCE_NAME,
+            crate::model::controller::logs::MODEL_LOG_SOURCE_NAME,
         );
     }
 
@@ -2863,25 +2881,28 @@ where
                 if !sampled {
                     return None;
                 }
-                let launch = super::launch::resolved_launch(desired).ok()?;
-                Some(super::resource_telemetry::ReadyRealization {
-                    desired: desired.clone(),
-                    target: target.clone(),
-                    generation: workload.correlation.reconcile_generation,
-                    inputs: launch.telemetry_inputs(),
-                    started_context,
-                    ready_at: self.clock.wall_now(),
-                    first_ready,
-                    interval: hardware_refresh_interval(site),
-                    engine_facts: super::resource_telemetry::engine_facts_future(
-                        Arc::clone(&self.engine_integrations),
-                        self.runtimes.clone(),
-                        launch.snapshot,
-                        target.execution_target_id.clone(),
-                        workload.workload_id.clone(),
-                    ),
-                    clock: Arc::clone(&self.clock),
-                })
+                let launch = crate::model::controller::launch::resolved_launch(desired).ok()?;
+                Some(
+                    crate::model::controller::resource_telemetry::ReadyRealization {
+                        desired: desired.clone(),
+                        target: target.clone(),
+                        generation: workload.correlation.reconcile_generation,
+                        inputs: launch.telemetry_inputs(),
+                        started_context,
+                        ready_at: self.clock.wall_now(),
+                        first_ready,
+                        interval: hardware_refresh_interval(site),
+                        engine_facts:
+                            crate::model::controller::resource_telemetry::engine_facts_future(
+                                Arc::clone(&self.engine_integrations),
+                                self.runtimes.clone(),
+                                launch.snapshot,
+                                target.execution_target_id.clone(),
+                                workload.workload_id.clone(),
+                            ),
+                        clock: Arc::clone(&self.clock),
+                    },
+                )
             },
         );
     }
@@ -3185,7 +3206,7 @@ fn paused_observation(
     }
 }
 
-pub(super) fn paused_initial_state(
+pub(in crate::model) fn paused_initial_state(
     site: &dotcore_proto::dotcore::site::v1::Site,
     artifacts: &ArtifactManager,
     desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
@@ -3241,9 +3262,9 @@ impl From<WorkloadObservation> for TransitionedWorkload {
 
 impl<D, S, R> super::ModelRealizer<D, S, R>
 where
-    D: super::ModelRealizationInput + 'static,
-    S: super::CurrentStateRepository + 'static,
-    R: super::ModelRealizationResults + 'static,
+    D: crate::model::controller::ModelRealizationInput + 'static,
+    S: crate::model::state::CurrentStateRepository + 'static,
+    R: crate::model::controller::ModelRealizationResults + 'static,
 {
     /// Starts the observer that reconciles desired deployments with runtime observations.
     pub(crate) fn start_observer(&self) {
@@ -3341,7 +3362,7 @@ fn emit_observer_failure(span: &Span, error: &ModelLifecycleError) {
         operation = "model_reconcile",
         outcome = "failed",
         error_kind = match error.category() {
-            super::ModelLifecycleErrorCategory::OutcomeUncertain => "outcome_uncertain",
+            crate::model::controller::ModelLifecycleErrorCategory::OutcomeUncertain => "outcome_uncertain",
             _ => "reconciliation",
         },
         "model reconciliation failed",
@@ -3378,13 +3399,13 @@ fn realization_failure_reason(error: &ModelLifecycleError) -> String {
 /// A wait on the observer's wakeup from inside a pass. A wakeup the pass consumes is raised again
 /// once the wait is dropped, so the observer runs another pass for the change instead of waiting
 /// for the safety scan.
-pub(super) struct PassWakeup<'a> {
+pub(in crate::model) struct PassWakeup<'a> {
     wakeup: &'a Notify,
     consumed: bool,
 }
 
 impl<'a> PassWakeup<'a> {
-    pub(super) fn new(wakeup: &'a Notify) -> Self {
+    pub(in crate::model) fn new(wakeup: &'a Notify) -> Self {
         Self {
             wakeup,
             consumed: false,
@@ -3392,7 +3413,7 @@ impl<'a> PassWakeup<'a> {
     }
 
     /// Waits for the next wakeup and keeps it to raise again.
-    pub(super) async fn notified(&mut self) {
+    pub(in crate::model) async fn notified(&mut self) {
         self.wakeup.notified().await;
         self.consumed = true;
     }

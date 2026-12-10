@@ -107,7 +107,7 @@ impl AcceleratorAttribution {
 
     /// Starts resource telemetry for a ready realization unless it is already sampled.
     /// The realization is built only when telemetry is recorded and the generation is new.
-    pub(super) fn ready(
+    pub(in crate::model) fn ready(
         &self,
         deployment_id: &str,
         generation: u64,
@@ -164,7 +164,7 @@ impl AcceleratorAttribution {
     /// Records the observed workload's process identity, and reads its process memory with every
     /// collection while it runs, when `target`'s runtime reports it. Without a target, a reading
     /// already taken continues but none starts.
-    pub(super) fn observe(
+    pub(in crate::model) fn observe(
         &self,
         deployment_id: &str,
         target: Option<&ExecutionTarget>,
@@ -228,7 +228,7 @@ impl AcceleratorAttribution {
         }
     }
 
-    pub(super) fn forget(&self, deployment_id: &str) {
+    pub(in crate::model) fn forget(&self, deployment_id: &str) {
         self.view.runtime_memory().forget(deployment_id);
         self.view
             .processes

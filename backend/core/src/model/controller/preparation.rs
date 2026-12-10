@@ -25,7 +25,7 @@ pub(in crate::model) struct PreparationCoordinator {
 }
 
 impl PreparationCoordinator {
-    pub(super) fn from_deployments(
+    pub(in crate::model) fn from_deployments(
         deployments: &[ModelDeploymentDeclaration],
     ) -> Result<Self, ModelLifecycleError> {
         let coordinator = Self {
@@ -45,7 +45,7 @@ impl PreparationCoordinator {
         Ok(coordinator)
     }
 
-    pub(super) fn entry(&self, deployment_id: &str) -> Arc<PreparationEntry> {
+    pub(in crate::model) fn entry(&self, deployment_id: &str) -> Arc<PreparationEntry> {
         self.entry_or_insert(deployment_id).0
     }
 
@@ -65,7 +65,7 @@ impl PreparationCoordinator {
         (entry, true)
     }
 
-    pub(super) fn is_current(&self, deployment_id: &str, incarnation: u64) -> bool {
+    pub(in crate::model) fn is_current(&self, deployment_id: &str, incarnation: u64) -> bool {
         self.entries
             .lock()
             .unwrap_or_else(|value| value.into_inner())
@@ -99,7 +99,7 @@ impl PreparationCoordinator {
     }
 }
 
-pub(super) struct PreparationEntry {
+pub(in crate::model) struct PreparationEntry {
     incarnation: u64,
     transition: Arc<AsyncMutex<()>>,
     state: Mutex<EntryState>,
@@ -120,7 +120,7 @@ impl PreparationEntry {
         }
     }
 
-    pub(super) async fn transition(&self) -> OwnedMutexGuard<()> {
+    pub(in crate::model) async fn transition(&self) -> OwnedMutexGuard<()> {
         Arc::clone(&self.transition).lock_owned().await
     }
 
@@ -128,7 +128,7 @@ impl PreparationEntry {
         self.incarnation
     }
 
-    pub(super) fn register(
+    pub(in crate::model) fn register(
         self: &Arc<Self>,
         declaration: ModelDeploymentDeclaration,
     ) -> Option<PreparationLease> {
@@ -150,7 +150,7 @@ impl PreparationEntry {
 
     /// Closes preparation for intent that no longer wants the deployment present: the active
     /// attempt is cancelled and its result is never accepted.
-    pub(super) fn withdraw(&self) {
+    pub(in crate::model) fn withdraw(&self) {
         let mut state = self.state.lock().unwrap_or_else(|value| value.into_inner());
         if state.gate != PreparationGate::Open {
             return;
@@ -164,7 +164,7 @@ impl PreparationEntry {
     }
 
     /// Admits a fresh preparation once intent wants the deployment present again.
-    pub(super) fn reopen(&self) {
+    pub(in crate::model) fn reopen(&self) {
         let mut state = self.state.lock().unwrap_or_else(|value| value.into_inner());
         if state.gate != PreparationGate::Closed {
             return;
@@ -177,14 +177,14 @@ impl PreparationEntry {
         state.cancellation = CancellationToken::new();
     }
 
-    pub(super) fn accepts(&self, ticket: &PreparationTicket) -> bool {
+    pub(in crate::model) fn accepts(&self, ticket: &PreparationTicket) -> bool {
         let state = self.state.lock().unwrap_or_else(|value| value.into_inner());
         self.incarnation == ticket.incarnation
             && state.generation == ticket.generation
             && state.gate == PreparationGate::Open
     }
 
-    pub(super) fn previously_prepared(&self, ticket: &PreparationTicket) -> bool {
+    pub(in crate::model) fn previously_prepared(&self, ticket: &PreparationTicket) -> bool {
         let state = self.state.lock().unwrap_or_else(|value| value.into_inner());
         self.incarnation == ticket.incarnation
             && state.generation == ticket.generation
@@ -192,7 +192,7 @@ impl PreparationEntry {
             && state.prepared_generation == Some(ticket.generation)
     }
 
-    pub(super) fn mark_prepared(&self, ticket: &PreparationTicket) {
+    pub(in crate::model) fn mark_prepared(&self, ticket: &PreparationTicket) {
         let mut state = self.state.lock().unwrap_or_else(|value| value.into_inner());
         if self.incarnation == ticket.incarnation
             && state.generation == ticket.generation
@@ -202,7 +202,7 @@ impl PreparationEntry {
         }
     }
 
-    pub(super) fn cancel_active(&self) {
+    pub(in crate::model) fn cancel_active(&self) {
         self.state
             .lock()
             .unwrap_or_else(|value| value.into_inner())
@@ -210,7 +210,7 @@ impl PreparationEntry {
             .cancel();
     }
 
-    pub(super) fn refresh_after_drain(&self) {
+    pub(in crate::model) fn refresh_after_drain(&self) {
         let mut state = self.state.lock().unwrap_or_else(|value| value.into_inner());
         if state.gate == PreparationGate::Open
             && state.active.is_none()
@@ -246,7 +246,7 @@ impl PreparationEntry {
     }
 }
 
-pub(super) struct PreparationLease {
+pub(in crate::model) struct PreparationLease {
     entry: Arc<PreparationEntry>,
     pub(super) incarnation: u64,
     pub(super) generation: u64,
@@ -256,11 +256,11 @@ pub(super) struct PreparationLease {
 }
 
 impl PreparationLease {
-    pub(super) fn cancellation(&self) -> CancellationToken {
+    pub(in crate::model) fn cancellation(&self) -> CancellationToken {
         self.cancellation.clone()
     }
 
-    pub(super) fn ticket(&self) -> PreparationTicket {
+    pub(in crate::model) fn ticket(&self) -> PreparationTicket {
         PreparationTicket {
             entry: Arc::clone(&self.entry),
             incarnation: self.incarnation,
@@ -277,11 +277,11 @@ impl Drop for PreparationLease {
 }
 
 #[derive(Clone)]
-pub(super) struct PreparationTicket {
-    pub(super) entry: Arc<PreparationEntry>,
-    pub(super) incarnation: u64,
-    pub(super) generation: u64,
-    pub(super) declaration: ModelDeploymentDeclaration,
+pub(in crate::model) struct PreparationTicket {
+    pub(in crate::model) entry: Arc<PreparationEntry>,
+    pub(in crate::model) incarnation: u64,
+    pub(in crate::model) generation: u64,
+    pub(in crate::model) declaration: ModelDeploymentDeclaration,
 }
 
 /// Identity of one registered attempt, cleared from its entry when the attempt's lease drops.

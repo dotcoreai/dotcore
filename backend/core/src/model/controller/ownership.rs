@@ -40,7 +40,7 @@ pub(super) fn validate_desired(
     Ok(())
 }
 
-pub(super) fn validate_observations(
+pub(in crate::model) fn validate_observations(
     site: &Site,
     runtimes: &RuntimeTargetMap,
     observations: &[TargetObservation],
@@ -117,7 +117,7 @@ fn validate_discovered_observation(
     Ok(())
 }
 
-pub(super) fn validate_action_observation(
+pub(in crate::model) fn validate_action_observation(
     site: &Site,
     runtimes: &RuntimeTargetMap,
     artifacts: &ArtifactManager,

@@ -75,7 +75,7 @@ use crate::{
     },
 };
 
-pub(super) fn test_target_capability_source() -> Arc<dyn TargetCapabilitySource> {
+pub(in crate::model) fn test_target_capability_source() -> Arc<dyn TargetCapabilitySource> {
     let platform = dotcore_domain::ExecutionPlatform::linux_amd64();
     let inventory = TargetCapabilityReconciler::reconcile_now(
         [("target-one", "node-one")],
@@ -109,7 +109,7 @@ impl dotcore_artifact::OciImagePreparer for ReadyOciPreparer {
 /// It resolves tags like the artifact manager's resolver and prepares retained image IDs by
 /// presence only, recording both so tests can prove what acceptance and launch asked for.
 #[derive(Clone, Default)]
-pub(super) struct TestImageStore {
+pub(in crate::model) struct TestImageStore {
     tags: Arc<Mutex<BTreeMap<String, String>>>,
     images: Arc<Mutex<BTreeSet<String>>>,
     resolved_references: Arc<Mutex<Vec<String>>>,
@@ -119,7 +119,7 @@ pub(super) struct TestImageStore {
 
 impl TestImageStore {
     /// Builds or retags: the image becomes present and the tag names it.
-    pub(super) fn tag(&self, reference: &str, image_id: &str) {
+    pub(in crate::model) fn tag(&self, reference: &str, image_id: &str) {
         self.images
             .lock()
             .expect("images")
@@ -130,18 +130,20 @@ impl TestImageStore {
             .insert(reference.to_owned(), image_id.to_owned());
     }
 
-    pub(super) fn remove_image(&self, image_id: &str) {
+    pub(in crate::model) fn remove_image(&self, image_id: &str) {
         self.images.lock().expect("images").remove(image_id);
     }
 
-    pub(super) fn resolved_references(&self) -> Vec<String> {
+    pub(in crate::model) fn resolved_references(&self) -> Vec<String> {
         self.resolved_references
             .lock()
             .expect("resolved references")
             .clone()
     }
 
-    pub(super) fn preparation_requests(&self) -> Vec<dotcore_artifact::OciPreparationRequest> {
+    pub(in crate::model) fn preparation_requests(
+        &self,
+    ) -> Vec<dotcore_artifact::OciPreparationRequest> {
         self.preparation_requests
             .lock()
             .expect("preparation requests")
@@ -218,9 +220,9 @@ impl dotcore_artifact::LocalImageIdentityResolver for TestImageStore {
     }
 }
 
-pub(super) struct RecordingRuntime {
-    pub(super) calls: Arc<Mutex<Vec<&'static str>>>,
-    pub(super) virtualized: bool,
+pub(in crate::model) struct RecordingRuntime {
+    pub(in crate::model) calls: Arc<Mutex<Vec<&'static str>>>,
+    pub(in crate::model) virtualized: bool,
 }
 
 impl RuntimeBackend for RecordingRuntime {
@@ -283,9 +285,9 @@ impl RuntimeBackend for RecordingRuntime {
     }
 }
 
-pub(super) struct CountingRuntime {
-    pub(super) discoveries: Arc<AtomicUsize>,
-    pub(super) discovered: Arc<Notify>,
+pub(in crate::model) struct CountingRuntime {
+    pub(in crate::model) discoveries: Arc<AtomicUsize>,
+    pub(in crate::model) discovered: Arc<Notify>,
 }
 
 impl RuntimeBackend for CountingRuntime {
@@ -418,7 +420,7 @@ pub(in crate::model) struct TestCurrent {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum TestFailure {
+pub(in crate::model) enum TestFailure {
     Failed,
 
     OutcomeUncertain,
@@ -501,7 +503,7 @@ impl TestDesired {
     }
 
     /// Makes reads fail as on a node without an accepted desired view until `withheld` is cleared.
-    pub(super) fn withhold_view(&self, withheld: bool) {
+    pub(in crate::model) fn withhold_view(&self, withheld: bool) {
         self.view_withheld.store(withheld, Ordering::SeqCst);
     }
 
@@ -522,7 +524,7 @@ impl TestDesired {
     }
 
     /// Declares one deployment as given.
-    pub(super) fn persist(&self, deployment: ModelDeploymentDeclaration) {
+    pub(in crate::model) fn persist(&self, deployment: ModelDeploymentDeclaration) {
         self.state
             .lock()
             .expect("desired state")
@@ -530,14 +532,14 @@ impl TestDesired {
             .push(deployment);
     }
 
-    pub(super) fn listener(&self) -> Arc<Notify> {
+    pub(in crate::model) fn listener(&self) -> Arc<Notify> {
         Arc::clone(&self.listener)
     }
 
     /// Applies a lifecycle transition as the site repository does, with a new lifecycle
     /// generation, the transition, and the desired state, then wakes the realizer reading this
     /// input as an installed view carrying the change does.
-    pub(super) fn transition(
+    pub(in crate::model) fn transition(
         &self,
         deployment_id: &str,
         desired_state: ModelDeploymentDesiredState,
@@ -861,7 +863,7 @@ impl TestCurrent {
     /// The current start step each committed write left on a deployment's record, with
     /// consecutive repeats collapsed; `None` is a record without steps. Every reported list must
     /// be the fixed list of model start steps.
-    pub(super) fn start_step_history(&self, deployment_id: &str) -> Vec<Option<u32>> {
+    pub(in crate::model) fn start_step_history(&self, deployment_id: &str) -> Vec<Option<u32>> {
         let mut history = Vec::new();
         for record in self.writes.lock().expect("writes").iter() {
             if record.model_deployment_id != deployment_id {
@@ -898,7 +900,7 @@ impl TestCurrent {
         }
     }
 
-    pub(super) fn fail_next(&self, failure: TestFailure) {
+    pub(in crate::model) fn fail_next(&self, failure: TestFailure) {
         *self.failure.lock().expect("failure") = Some(failure);
     }
 
@@ -987,7 +989,7 @@ pub(in crate::model) fn test_site() -> Site {
     }
 }
 
-pub(super) fn test_placement() -> ExactPlacement {
+pub(in crate::model) fn test_placement() -> ExactPlacement {
     ExactPlacement {
         site_node_id: "node-one".to_owned(),
         execution_target_id: "target-one".to_owned(),
@@ -1125,7 +1127,7 @@ pub(super) fn upstream_desired_deployment() -> ModelDeploymentDeclaration {
     deployment
 }
 
-pub(super) fn expected_identity(
+pub(in crate::model) fn expected_identity(
     site: &Site,
     desired: &ModelDeploymentDeclaration,
     backend_id: &str,
@@ -1156,7 +1158,7 @@ pub(super) fn expected_identity(
     }
 }
 
-pub(super) fn test_runtime_target() -> RuntimeTargetMap {
+pub(in crate::model) fn test_runtime_target() -> RuntimeTargetMap {
     let mut builder = RuntimeTargetMapBuilder::new();
     builder
         .insert(
@@ -1183,7 +1185,8 @@ pub(in crate::model) fn test_simulated_runtime_target() -> RuntimeTargetMap {
     builder.build().expect("Runtime map")
 }
 
-pub(super) fn test_engine_integrations() -> Arc<crate::model::engine::EngineIntegrationRegistry> {
+pub(in crate::model) fn test_engine_integrations()
+-> Arc<crate::model::engine::EngineIntegrationRegistry> {
     Arc::new(
         crate::model::engine::EngineIntegrationRegistry::with_native_provider_and_transports(
             Arc::new(crate::inference::simulated::SimulatedNativeProvider::new(
@@ -1268,7 +1271,7 @@ pub(super) fn expected_start_steps() -> Vec<i32> {
     .to_vec()
 }
 
-pub(super) fn current_deployment(id: &str) -> CurrentModelDeployment {
+pub(in crate::model) fn current_deployment(id: &str) -> CurrentModelDeployment {
     CurrentModelDeployment {
         model_deployment_id: id.to_owned(),
         reconciled_lifecycle_generation: None,
@@ -1278,7 +1281,7 @@ pub(super) fn current_deployment(id: &str) -> CurrentModelDeployment {
     }
 }
 
-pub(super) fn test_runtime_error() -> RuntimeBackendError {
+pub(in crate::model) fn test_runtime_error() -> RuntimeBackendError {
     RuntimeBackendError::InvalidLaunch(anyhow!("test operation is unsupported"))
 }
 
@@ -1287,7 +1290,7 @@ pub(super) fn valid_snapshot() -> ModelDeploymentSnapshot {
 }
 
 #[derive(Clone, Debug)]
-pub(super) enum AcquisitionOutcome {
+pub(in crate::model) enum AcquisitionOutcome {
     Ready,
 
     Failed(&'static str),
@@ -1295,9 +1298,10 @@ pub(super) enum AcquisitionOutcome {
 
 /// Node realizer over test input that also confirms cleanup, as the in-crate realizer tests
 /// drive it.
-pub(super) type TestRealizer = super::ModelRealizer<TestDesired, TestCurrent, TestDesired>;
+pub(in crate::model) type TestRealizer =
+    super::ModelRealizer<TestDesired, TestCurrent, TestDesired>;
 
-pub(super) struct AcquisitionControllerHarness {
+pub(in crate::model) struct AcquisitionControllerHarness {
     controller: TestRealizer,
     desired: TestDesired,
     current: TestCurrent,
@@ -1311,7 +1315,7 @@ pub(super) struct AcquisitionControllerHarness {
 }
 
 impl AcquisitionControllerHarness {
-    pub(super) fn docker(deployment_ids: &[&str]) -> Self {
+    pub(in crate::model) fn docker(deployment_ids: &[&str]) -> Self {
         Self::new(
             deployment_ids
                 .iter()
@@ -1320,7 +1324,7 @@ impl AcquisitionControllerHarness {
         )
     }
 
-    pub(super) fn docker_leased(
+    pub(in crate::model) fn docker_leased(
         deployment_ids: &[&str],
         lease_duration: std::time::Duration,
     ) -> Self {
@@ -1333,7 +1337,11 @@ impl AcquisitionControllerHarness {
         )
     }
 
-    pub(super) fn persisted_failed(deployment_id: &str, code: &str, status_message: &str) -> Self {
+    pub(in crate::model) fn persisted_failed(
+        deployment_id: &str,
+        code: &str,
+        status_message: &str,
+    ) -> Self {
         let harness = Self::new(vec![(
             deployment_id.to_owned(),
             ModelDeploymentStatus::Failed,
@@ -1350,7 +1358,7 @@ impl AcquisitionControllerHarness {
         harness
     }
 
-    pub(super) fn restart(deployments: &[(&str, ModelDeploymentStatus)]) -> Self {
+    pub(in crate::model) fn restart(deployments: &[(&str, ModelDeploymentStatus)]) -> Self {
         Self::new(
             deployments
                 .iter()
@@ -1359,18 +1367,18 @@ impl AcquisitionControllerHarness {
         )
     }
 
-    pub(super) fn controller(&self) -> TestRealizer {
+    pub(in crate::model) fn controller(&self) -> TestRealizer {
         self.controller.clone()
     }
 
-    pub(super) fn block_model_files(&self, deployment_id: &str) {
+    pub(in crate::model) fn block_model_files(&self, deployment_id: &str) {
         self.model_file_blocks
             .lock()
             .expect("model file blocks")
             .insert(deployment_id.to_owned(), true);
     }
 
-    pub(super) fn release_model_files(&self, deployment_id: &str) {
+    pub(in crate::model) fn release_model_files(&self, deployment_id: &str) {
         self.events.push(deployment_id, "model files ready");
         self.model_file_blocks
             .lock()
@@ -1379,23 +1387,31 @@ impl AcquisitionControllerHarness {
         self.acquisition.release_waiters();
     }
 
-    pub(super) fn block_acquisition(&self, deployment_id: &str) {
+    pub(in crate::model) fn block_acquisition(&self, deployment_id: &str) {
         self.acquisition.block(deployment_id);
     }
 
-    pub(super) fn set_acquisition_outcome(&self, deployment_id: &str, outcome: AcquisitionOutcome) {
+    pub(in crate::model) fn set_acquisition_outcome(
+        &self,
+        deployment_id: &str,
+        outcome: AcquisitionOutcome,
+    ) {
         self.acquisition.set_outcome(deployment_id, outcome, false);
     }
 
-    pub(super) fn release_acquisition(&self, deployment_id: &str, outcome: AcquisitionOutcome) {
+    pub(in crate::model) fn release_acquisition(
+        &self,
+        deployment_id: &str,
+        outcome: AcquisitionOutcome,
+    ) {
         self.acquisition.set_outcome(deployment_id, outcome, true);
     }
 
-    pub(super) fn finish_cancelled_acquisition(&self, deployment_id: &str) {
+    pub(in crate::model) fn finish_cancelled_acquisition(&self, deployment_id: &str) {
         self.acquisition.finish_cancelled(deployment_id);
     }
 
-    pub(super) fn start_reconciliation(
+    pub(in crate::model) fn start_reconciliation(
         &self,
     ) -> tokio::task::JoinHandle<Result<ReconcileOutcome, ModelLifecycleError>> {
         for (deployment_id, blocked) in self
@@ -1420,7 +1436,9 @@ impl AcquisitionControllerHarness {
         })
     }
 
-    pub(super) async fn reconcile_until_settled(&self) -> Result<(), ModelLifecycleError> {
+    pub(in crate::model) async fn reconcile_until_settled(
+        &self,
+    ) -> Result<(), ModelLifecycleError> {
         for _ in 0..10 {
             if matches!(
                 self.controller.inner.reconcile().await?,
@@ -1436,7 +1454,7 @@ impl AcquisitionControllerHarness {
 
     /// Moves a deployment to teardown in the realizer's input and wakes the realizer, as an
     /// installed view carrying the teardown does.
-    pub(super) fn unload(&self, deployment_id: &str) -> ModelDeploymentDeclaration {
+    pub(in crate::model) fn unload(&self, deployment_id: &str) -> ModelDeploymentDeclaration {
         let unloaded = self
             .desired
             .unload_model(deployment_id)
@@ -1447,7 +1465,7 @@ impl AcquisitionControllerHarness {
 
     /// Declares `deployment_id` with a local-development engine already pinned to `image_id`, as
     /// the node's pinning presents it to the realizer, and wakes the realizer.
-    pub(super) fn load_pinned_local_engine(
+    pub(in crate::model) fn load_pinned_local_engine(
         &self,
         deployment_id: &str,
         image_id: &str,
@@ -1475,7 +1493,7 @@ impl AcquisitionControllerHarness {
     }
 
     /// Declares a fresh fixture deployment in the realizer's input and wakes the realizer.
-    pub(super) fn load(&self) -> ModelDeploymentDeclaration {
+    pub(in crate::model) fn load(&self) -> ModelDeploymentDeclaration {
         let loaded = self
             .desired
             .load_model(
@@ -1492,7 +1510,7 @@ impl AcquisitionControllerHarness {
         loaded
     }
 
-    pub(super) async fn wait_for_event(&self, deployment_id: &str, event: &str) {
+    pub(in crate::model) async fn wait_for_event(&self, deployment_id: &str, event: &str) {
         let expected = format!("{deployment_id}:{event}");
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
             loop {
@@ -1515,11 +1533,11 @@ impl AcquisitionControllerHarness {
         });
     }
 
-    pub(super) fn events(&self) -> Vec<String> {
+    pub(in crate::model) fn events(&self) -> Vec<String> {
         self.events.snapshot()
     }
 
-    pub(super) fn runtime_create_count(&self, deployment_id: &str) -> usize {
+    pub(in crate::model) fn runtime_create_count(&self, deployment_id: &str) -> usize {
         self.runtime
             .create_counts
             .lock()
@@ -1530,7 +1548,7 @@ impl AcquisitionControllerHarness {
     }
 
     /// The image the runtime last created the deployment's workload with.
-    pub(super) fn runtime_created_image(&self, deployment_id: &str) -> Option<String> {
+    pub(in crate::model) fn runtime_created_image(&self, deployment_id: &str) -> Option<String> {
         self.runtime
             .created_images
             .lock()
@@ -1539,15 +1557,15 @@ impl AcquisitionControllerHarness {
             .cloned()
     }
 
-    pub(super) fn acquisition_call_count(&self, deployment_id: &str) -> usize {
+    pub(in crate::model) fn acquisition_call_count(&self, deployment_id: &str) -> usize {
         self.acquisition.call_count(deployment_id)
     }
 
-    pub(super) fn runtime_workload_count(&self) -> usize {
+    pub(in crate::model) fn runtime_workload_count(&self) -> usize {
         self.runtime.workloads.lock().expect("workloads").len()
     }
 
-    pub(super) fn serving_target_count(&self) -> usize {
+    pub(in crate::model) fn serving_target_count(&self) -> usize {
         self.controller
             .inner
             .serving_targets_source
@@ -1556,7 +1574,7 @@ impl AcquisitionControllerHarness {
             .len()
     }
 
-    pub(super) fn replace_manager_session_with_same_view(&self) {
+    pub(in crate::model) fn replace_manager_session_with_same_view(&self) {
         let authority = self.action_authority.as_ref().expect("leased authority");
         authority
             .replace_manager_session(
@@ -1566,11 +1584,11 @@ impl AcquisitionControllerHarness {
         self.accept_current_view(1);
     }
 
-    pub(super) fn refresh_current_view(&self, revision: u64) {
+    pub(in crate::model) fn refresh_current_view(&self, revision: u64) {
         self.accept_current_view(revision);
     }
 
-    pub(super) fn install_view_with_unrelated_deployment(&self, revision: u64) {
+    pub(in crate::model) fn install_view_with_unrelated_deployment(&self, revision: u64) {
         let authority = self.action_authority.as_ref().expect("leased authority");
         let mut site = self.desired.state.lock().expect("desired site").clone();
         let mut unrelated =
@@ -1586,7 +1604,7 @@ impl AcquisitionControllerHarness {
     }
 
     /// Returns the lines one preparation step of a deployment wrote to its log, oldest first.
-    pub(super) async fn preparation_log(
+    pub(in crate::model) async fn preparation_log(
         &self,
         deployment_id: &str,
         step: dotcore_artifact::PreparationStep,
@@ -1610,7 +1628,7 @@ impl AcquisitionControllerHarness {
     }
 
     /// Returns the steps of a deployment whose logs hold output.
-    pub(super) fn prepared_steps(
+    pub(in crate::model) fn prepared_steps(
         &self,
         deployment_id: &str,
     ) -> Vec<dotcore_artifact::PreparationStep> {
@@ -1625,7 +1643,7 @@ impl AcquisitionControllerHarness {
             .steps
     }
 
-    pub(super) fn persisted_state(
+    pub(in crate::model) fn persisted_state(
         &self,
         deployment_id: &str,
     ) -> dotcore_proto::dotcore::model::v1::ModelDeploymentState {
@@ -1634,7 +1652,7 @@ impl AcquisitionControllerHarness {
             .expect("persisted deployment state")
     }
 
-    pub(super) fn persisted_deployment(
+    pub(in crate::model) fn persisted_deployment(
         &self,
         deployment_id: &str,
     ) -> Option<CurrentModelDeployment> {
@@ -1646,7 +1664,7 @@ impl AcquisitionControllerHarness {
             .find(|record| record.model_deployment_id == deployment_id)
     }
 
-    pub(super) fn desired_deployment(
+    pub(in crate::model) fn desired_deployment(
         &self,
         deployment_id: &str,
     ) -> Option<ModelDeploymentDeclaration> {
@@ -1657,20 +1675,20 @@ impl AcquisitionControllerHarness {
             .find(|deployment| deployment.model_deployment_id == deployment_id)
     }
 
-    pub(super) fn storage_revision(&self) -> u64 {
+    pub(in crate::model) fn storage_revision(&self) -> u64 {
         self.current
             .snapshot()
             .expect("current snapshot")
             .storage_revision
     }
 
-    pub(super) fn set_next_deployment_id(&self, deployment_id: &str) {
+    pub(in crate::model) fn set_next_deployment_id(&self, deployment_id: &str) {
         self.desired
             .set_next_deployment_id(deployment_id.to_owned());
     }
 
     /// Returns the node-local image store behind the controller's artifact manager.
-    pub(super) fn local_images(&self) -> TestImageStore {
+    pub(in crate::model) fn local_images(&self) -> TestImageStore {
         self.acquisition.local_images.clone()
     }
 

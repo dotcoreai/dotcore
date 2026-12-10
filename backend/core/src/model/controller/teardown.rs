@@ -121,7 +121,7 @@ where
     S: CurrentStateRepository,
     R: super::ModelRealizationResults,
 {
-    pub(super) async fn reconcile_absent(
+    pub(in crate::model) async fn reconcile_absent(
         &self,
         site: &Site,
         desired: &ModelDeploymentDeclaration,
@@ -1456,7 +1456,7 @@ mod tests {
             shutdown: tokio_util::sync::CancellationToken::new(),
             timing: Timing::test().model,
             clock: Arc::new(SystemClock),
-            crashes: crate::model::controller::reconciliation::CrashTracker::new(
+            crashes: crate::model::realizer::reconciliation::CrashTracker::new(
                 Timing::test().deployment.crash_window,
             ),
         }

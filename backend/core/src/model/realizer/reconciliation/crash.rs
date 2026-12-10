@@ -27,18 +27,18 @@ use dotcore_site::view::fencing::LifecycleOperationToken;
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
-use super::{
-    super::{
-        InferenceControllerInner, ModelLifecycleError,
-        state::{apply_crash_failure, engine_startup_failed_state, failed_state},
-    },
-    protected_startup_values,
-};
+use super::{super::InferenceControllerInner, protected_startup_values};
 use crate::{
     management_logs::{
         ProtectedLogValues, failure_output_lines, newest_failure_output, redact_filesystem_paths,
     },
-    model::engine::startup_refusal::StartupRefusal,
+    model::{
+        controller::{
+            ModelLifecycleError,
+            state::{apply_crash_failure, engine_startup_failed_state, failed_state},
+        },
+        engine::startup_refusal::StartupRefusal,
+    },
 };
 
 /// Failure code of a deployment whose engine stopped too often after it was ready.
@@ -56,7 +56,7 @@ pub(in crate::model) struct CrashTracker {
 }
 
 impl CrashTracker {
-    pub(in crate::model::controller) fn new(crash_window: Duration) -> Self {
+    pub(in crate::model) fn new(crash_window: Duration) -> Self {
         Self {
             crash_window,
             starts: Mutex::new(BTreeMap::new()),
@@ -120,9 +120,9 @@ impl CrashTracker {
 
 impl<D, S, R> InferenceControllerInner<D, S, R>
 where
-    D: super::super::ModelRealizationInput,
-    S: super::super::CurrentStateRepository,
-    R: super::super::ModelRealizationResults,
+    D: crate::model::controller::ModelRealizationInput,
+    S: crate::model::state::CurrentStateRepository,
+    R: crate::model::controller::ModelRealizationResults,
 {
     /// Records that this node started the deployment's engine, or saw it running, in its current
     /// lifecycle generation, given its `retained` state of the generation.
@@ -219,8 +219,8 @@ where
         launch: &dotcore_runtime::WorkloadLaunch,
     ) -> StoppedOutput {
         let source = dotcore_runtime::RuntimeLogSource {
-            name: super::super::logs::MODEL_LOG_SOURCE_NAME.to_owned(),
-            label: super::super::logs::MODEL_LOG_SOURCE_LABEL.to_owned(),
+            name: crate::model::controller::logs::MODEL_LOG_SOURCE_NAME.to_owned(),
+            label: crate::model::controller::logs::MODEL_LOG_SOURCE_LABEL.to_owned(),
         };
         let history = dotcore_runtime::RuntimeLogQuery::new(
             std::num::NonZeroU16::new(dotcore_runtime::MAX_RUNTIME_LOG_ENTRIES)
@@ -241,7 +241,7 @@ where
         .await
         {
             Ok(Ok(history)) => {
-                let launch = super::super::launch::resolved_launch(desired).ok();
+                let launch = crate::model::controller::launch::resolved_launch(desired).ok();
                 stopped_output(history, &protected, &|output| {
                     let launch = launch.as_ref()?;
                     self.engine_integrations

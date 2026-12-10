@@ -29,15 +29,13 @@ use dotcore_site::{
 use tokio::sync::Mutex as AsyncMutex;
 use tracing::warn;
 
+use super::state::{current_error, desired_state, state_from_observation, unloading_state};
 use super::{
     InferenceController, InferenceControllerInner, ModelLifecycleError,
     ownership::{validate_desired, validate_observations},
     state::{configuration, configuration_with_source, is_absent, observation_identity},
 };
-use super::{
-    reconciliation::paused_initial_state,
-    state::{current_error, desired_state, state_from_observation, unloading_state},
-};
+use crate::model::realizer::reconciliation::paused_initial_state;
 use crate::serving_state::{LocalServingTargetsPublisher, ServingTargetsPublisher};
 use crate::{
     dispatch::model::{RuntimeTargetMap, TargetObservation},
@@ -219,13 +217,15 @@ where
             shutdown: dependencies.shutdown,
             timing: dependencies.timing,
             clock: dependencies.clock,
-            crashes: super::reconciliation::CrashTracker::new(dependencies.crash_window),
+            crashes: crate::model::realizer::reconciliation::CrashTracker::new(
+                dependencies.crash_window,
+            ),
         }),
     };
     Ok(realizer)
 }
 
-pub(super) fn missing_current_records(
+pub(in crate::model) fn missing_current_records(
     site: &Site,
     current: &[CurrentModelDeployment],
     observations: &[TargetObservation],
