@@ -10,8 +10,9 @@ use dotcore_proto::dotcore::inference::v1::{
 use futures_util::StreamExt;
 use tokio::sync::mpsc;
 
-use crate::inference::adapter::{
-    AdapterError, AdapterResponse, AdapterTransportError, UpstreamResponse,
+use crate::inference::{
+    InferencePassthroughResponse,
+    adapter::{AdapterError, AdapterResponse, AdapterTransportError},
 };
 use crate::{
     inference::openai_compatible_codec as codec, router::cancellation::RequestCancellation,
@@ -54,7 +55,7 @@ pub(crate) async fn invoke(
     let status = response.status().as_u16();
     let headers = response_headers(response.headers());
     if !(200..300).contains(&status) {
-        return Ok(AdapterResponse::Upstream(UpstreamResponse {
+        return Ok(AdapterResponse::Upstream(InferencePassthroughResponse {
             status,
             headers,
             body: read_body(response, &mut cancellation).await?,

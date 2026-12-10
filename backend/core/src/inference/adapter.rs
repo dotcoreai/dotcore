@@ -8,7 +8,10 @@ use dotcore_proto::dotcore::inference::v1::{
 };
 use tokio::sync::mpsc;
 
-use super::{InferenceCancellationReason, InferenceError, InvalidRequest};
+use super::{
+    InferenceAttemptDisposition, InferenceCancellationReason, InferenceError,
+    InferencePassthroughResponse, InvalidRequest,
+};
 
 /// Result from one private serving adapter before public OpenAI API encoding.
 pub(crate) enum AdapterResponse {
@@ -18,18 +21,7 @@ pub(crate) enum AdapterResponse {
 
     Decision(DecisionResult),
 
-    Upstream(UpstreamResponse),
-}
-
-/// Whether an unsuccessful adapter attempt may advance to the next fallback group.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AdapterAttemptDisposition {
-    SafeToFallback,
-
-    StartedOrAmbiguous,
-
-    /// The request itself is invalid, so no target may be tried; no engine work is implied.
-    NonRetryable,
+    Upstream(InferencePassthroughResponse),
 }
 
 /// A typed adapter failure that keeps cancellation separate from upstream faults.
@@ -57,20 +49,13 @@ impl From<AdapterTransportError> for AdapterError {
     }
 }
 
-/// Unchanged unsuccessful llama.cpp response evidence for public pass-through.
-pub(crate) struct UpstreamResponse {
-    pub(crate) status: u16,
-    pub(crate) headers: Vec<(String, String)>,
-    pub(crate) body: Vec<u8>,
-}
-
-pub(crate) fn failure_disposition(error: &AdapterError) -> AdapterAttemptDisposition {
+pub(crate) fn failure_disposition(error: &AdapterError) -> InferenceAttemptDisposition {
     match error {
-        AdapterError::PreDispatchUnavailable(_) => AdapterAttemptDisposition::SafeToFallback,
+        AdapterError::PreDispatchUnavailable(_) => InferenceAttemptDisposition::SafeToFallback,
         AdapterError::Cancelled(_)
         | AdapterError::Upstream(_)
-        | AdapterError::UnsupportedCapability => AdapterAttemptDisposition::StartedOrAmbiguous,
-        AdapterError::InvalidRequest(_) => AdapterAttemptDisposition::NonRetryable,
+        | AdapterError::UnsupportedCapability => InferenceAttemptDisposition::StartedOrAmbiguous,
+        AdapterError::InvalidRequest(_) => InferenceAttemptDisposition::NonRetryable,
     }
 }
 
@@ -160,7 +145,7 @@ pub(crate) enum AdapterAttempt {
     Response(AdapterResponse),
 
     Failed {
-        disposition: AdapterAttemptDisposition,
+        disposition: InferenceAttemptDisposition,
         error: AdapterError,
     },
 }
@@ -179,15 +164,15 @@ impl AdapterAttempt {
     /// Records a failure under its disposition; a safe-to-fall-back provider failure is reported
     /// as the target being unavailable before dispatch. An invalid request is never retryable,
     /// whatever disposition its source claimed.
-    pub(crate) fn failed(disposition: AdapterAttemptDisposition, error: AdapterError) -> Self {
+    pub(crate) fn failed(disposition: InferenceAttemptDisposition, error: AdapterError) -> Self {
         let disposition = match error {
-            AdapterError::InvalidRequest(_) => AdapterAttemptDisposition::NonRetryable,
+            AdapterError::InvalidRequest(_) => InferenceAttemptDisposition::NonRetryable,
             _ => disposition,
         };
         let error = match disposition {
-            AdapterAttemptDisposition::SafeToFallback => pre_dispatch_error(error),
-            AdapterAttemptDisposition::StartedOrAmbiguous
-            | AdapterAttemptDisposition::NonRetryable => error,
+            InferenceAttemptDisposition::SafeToFallback => pre_dispatch_error(error),
+            InferenceAttemptDisposition::StartedOrAmbiguous
+            | InferenceAttemptDisposition::NonRetryable => error,
         };
         Self::Failed { disposition, error }
     }
@@ -196,7 +181,7 @@ impl AdapterAttempt {
         matches!(
             self,
             Self::Failed {
-                disposition: AdapterAttemptDisposition::SafeToFallback,
+                disposition: InferenceAttemptDisposition::SafeToFallback,
                 ..
             }
         )

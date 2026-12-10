@@ -31,9 +31,9 @@ use tracing::{debug, warn};
 use super::cancellation::{RequestCancellation, RequestCancellationReason};
 use crate::{
     inference::{
-        InferenceError, InferenceRequest, InvalidRequest, InvalidRequestCategory,
-        PEER_INFERENCE_MESSAGE_LIMIT_BYTES,
-        adapter::{AdapterAttempt, AdapterAttemptDisposition, AdapterError, AdapterResponse},
+        InferenceAttemptDisposition, InferenceError, InferenceRequest, InvalidRequest,
+        InvalidRequestCategory, PEER_INFERENCE_MESSAGE_LIMIT_BYTES,
+        adapter::{AdapterAttempt, AdapterError, AdapterResponse},
         request_controls,
     },
     serving_state::{LocalServingTarget, LocalServingTargetsSource, ServingTargetsLease},
@@ -322,7 +322,7 @@ impl AdmittedAttempt {
                     Some(Err(error)) => {
                         break failed(
                             &frames,
-                            AdapterAttemptDisposition::StartedOrAmbiguous,
+                            InferenceAttemptDisposition::StartedOrAmbiguous,
                             &error,
                         )
                         .await;
@@ -378,7 +378,7 @@ async fn cancelled(
 ) -> &'static str {
     failed(
         frames,
-        AdapterAttemptDisposition::StartedOrAmbiguous,
+        InferenceAttemptDisposition::StartedOrAmbiguous,
         &AdapterError::Cancelled(reason),
     )
     .await
@@ -386,7 +386,7 @@ async fn cancelled(
 
 async fn failed(
     frames: &mpsc::Sender<Result<InvokeExactTargetResponse, Status>>,
-    disposition: AdapterAttemptDisposition,
+    disposition: InferenceAttemptDisposition,
     error: &AdapterError,
 ) -> &'static str {
     let kind = match error {
@@ -419,11 +419,13 @@ async fn failed(
     };
     let disposition = match disposition {
         _ if invalid.is_some() => ExactTargetFailureDisposition::NonRetryable,
-        AdapterAttemptDisposition::SafeToFallback => ExactTargetFailureDisposition::SafeToFallback,
-        AdapterAttemptDisposition::StartedOrAmbiguous => {
+        InferenceAttemptDisposition::SafeToFallback => {
+            ExactTargetFailureDisposition::SafeToFallback
+        }
+        InferenceAttemptDisposition::StartedOrAmbiguous => {
             ExactTargetFailureDisposition::StartedOrAmbiguous
         }
-        AdapterAttemptDisposition::NonRetryable => ExactTargetFailureDisposition::NonRetryable,
+        InferenceAttemptDisposition::NonRetryable => ExactTargetFailureDisposition::NonRetryable,
     };
     if !matches!(error, AdapterError::Cancelled(_)) {
         warn!(

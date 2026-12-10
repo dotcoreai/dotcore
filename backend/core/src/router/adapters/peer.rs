@@ -30,11 +30,9 @@ use tracing::warn;
 
 use crate::{
     inference::{
-        InferenceError, InferenceRequest, PEER_INFERENCE_MESSAGE_LIMIT_BYTES,
-        adapter::{
-            AdapterAttempt, AdapterAttemptDisposition, AdapterError, AdapterResponse,
-            UpstreamResponse,
-        },
+        InferenceAttemptDisposition, InferenceError, InferencePassthroughResponse,
+        InferenceRequest, PEER_INFERENCE_MESSAGE_LIMIT_BYTES,
+        adapter::{AdapterAttempt, AdapterError, AdapterResponse},
     },
     router::{
         cancellation::{RequestCancellation, RequestCancellationReason},
@@ -351,7 +349,7 @@ fn rejected_attempt(target: &NodeServingTarget, rejected: ExactTargetRejected) -
                 "Worker refused an invalid exact-target request",
             );
             AdapterAttempt::failed(
-                AdapterAttemptDisposition::NonRetryable,
+                InferenceAttemptDisposition::NonRetryable,
                 AdapterError::InvalidRequest(invalid),
             )
         }
@@ -384,15 +382,17 @@ fn refused(
         "Worker exact-target inference refused before dispatch",
     );
     AdapterAttempt::failed(
-        AdapterAttemptDisposition::SafeToFallback,
+        InferenceAttemptDisposition::SafeToFallback,
         AdapterError::PreDispatchUnavailable(error),
     )
 }
 
-fn passthrough(response: PassthroughResponse) -> Result<UpstreamResponse, AdapterError> {
+fn passthrough(
+    response: PassthroughResponse,
+) -> Result<InferencePassthroughResponse, AdapterError> {
     let status = u16::try_from(response.status)
         .map_err(|_| protocol_violation("worker passthrough status is out of range"))?;
-    Ok(UpstreamResponse {
+    Ok(InferencePassthroughResponse {
         status,
         headers: response
             .headers
@@ -404,16 +404,18 @@ fn passthrough(response: PassthroughResponse) -> Result<UpstreamResponse, Adapte
 }
 
 /// Honors the worker's disposition, except that a request error never falls back.
-fn failure_disposition(failure: &ExactTargetFailure) -> AdapterAttemptDisposition {
+fn failure_disposition(failure: &ExactTargetFailure) -> InferenceAttemptDisposition {
     if is_request_error(failure) {
-        return AdapterAttemptDisposition::NonRetryable;
+        return InferenceAttemptDisposition::NonRetryable;
     }
     match ExactTargetFailureDisposition::try_from(failure.disposition) {
         Ok(ExactTargetFailureDisposition::SafeToFallback) => {
-            AdapterAttemptDisposition::SafeToFallback
+            InferenceAttemptDisposition::SafeToFallback
         }
-        Ok(ExactTargetFailureDisposition::NonRetryable) => AdapterAttemptDisposition::NonRetryable,
-        _ => AdapterAttemptDisposition::StartedOrAmbiguous,
+        Ok(ExactTargetFailureDisposition::NonRetryable) => {
+            InferenceAttemptDisposition::NonRetryable
+        }
+        _ => InferenceAttemptDisposition::StartedOrAmbiguous,
     }
 }
 
@@ -458,7 +460,7 @@ fn cancelled(reason: RequestCancellationReason) -> AdapterAttempt {
 }
 
 fn started(error: AdapterError) -> AdapterAttempt {
-    AdapterAttempt::failed(AdapterAttemptDisposition::StartedOrAmbiguous, error)
+    AdapterAttempt::failed(InferenceAttemptDisposition::StartedOrAmbiguous, error)
 }
 
 fn protocol_violation(message: &str) -> AdapterError {
@@ -630,7 +632,7 @@ mod tests {
         assert!(matches!(
             attempt,
             AdapterAttempt::Failed {
-                disposition: AdapterAttemptDisposition::NonRetryable,
+                disposition: InferenceAttemptDisposition::NonRetryable,
                 error: AdapterError::InvalidRequest(error),
             } if error == InvalidRequest::invalid_field(Some("model"))
         ));
@@ -650,7 +652,7 @@ mod tests {
         assert!(matches!(
             attempt,
             AdapterAttempt::Failed {
-                disposition: AdapterAttemptDisposition::NonRetryable,
+                disposition: InferenceAttemptDisposition::NonRetryable,
                 error: AdapterError::InvalidRequest(error),
             } if error == InvalidRequest::invalid_field(Some("top_k"))
         ));
@@ -667,7 +669,7 @@ mod tests {
         };
         assert_eq!(
             failure_disposition(&claimed_fallback),
-            AdapterAttemptDisposition::NonRetryable
+            InferenceAttemptDisposition::NonRetryable
         );
         assert!(matches!(
             failure_error(&claimed_fallback),
@@ -681,7 +683,7 @@ mod tests {
         };
         assert_eq!(
             failure_disposition(&categorized_provider),
-            AdapterAttemptDisposition::NonRetryable
+            InferenceAttemptDisposition::NonRetryable
         );
         assert!(matches!(
             failure_error(&categorized_provider),

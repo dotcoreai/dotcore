@@ -19,14 +19,12 @@ use tracing::{Instrument, debug, debug_span, field};
 use super::instruction_roles;
 use super::loopback_http::{
     self as http, ChunkedBodyDecoder, RejectionClassifier, inference_attempt, inference_error,
-    invalid_response, passthrough, read_chunked_body, read_http_head, read_http_response,
-    read_remaining_body, transfer_encoding, upstream_transport,
+    invalid_response, read_chunked_body, read_http_head, read_http_response, read_remaining_body,
+    transfer_encoding, upstream_transport,
 };
 use crate::inference::{
-    InferenceAttempt, InferenceCancellation, InferenceResponse,
-    adapter::{
-        AdapterError, AdapterResponse, AdapterTransportError as TransportError, UpstreamResponse,
-    },
+    InferenceAttempt, InferenceCancellation, InferencePassthroughResponse, InferenceResponse,
+    adapter::{AdapterError, AdapterResponse, AdapterTransportError as TransportError},
     openai_compatible_codec as codec,
 };
 
@@ -71,7 +69,7 @@ async fn invoke_loopback(
         return read_stream(stream, request, classify, cancellation).await;
     }
     let (status, headers, body) = read_http_response(&mut stream, &mut cancellation).await?;
-    let upstream = UpstreamResponse {
+    let upstream = InferencePassthroughResponse {
         status,
         headers,
         body,
@@ -90,7 +88,7 @@ async fn invoke_loopback(
 /// Fails an unsuccessful engine answer that `classify` recognizes as an invalid request; any
 /// other passes through unchanged.
 fn unsuccessful(
-    upstream: UpstreamResponse,
+    upstream: InferencePassthroughResponse,
     classify: Option<RejectionClassifier>,
 ) -> Result<AdapterResponse, AdapterError> {
     if let Some(invalid) = classify.and_then(|classify| classify(upstream.status, &upstream.body)) {
@@ -125,9 +123,7 @@ fn inference_response(response: AdapterResponse) -> Result<InferenceResponse, Ad
             });
             InferenceResponse::Stream(receiver)
         }
-        AdapterResponse::Upstream(response) => {
-            InferenceResponse::Passthrough(passthrough(response))
-        }
+        AdapterResponse::Upstream(response) => InferenceResponse::Passthrough(response),
     })
 }
 
@@ -158,7 +154,7 @@ async fn read_stream(
             read_remaining_body(&mut stream, &mut cancellation, &mut pending).await?;
         }
         return unsuccessful(
-            UpstreamResponse {
+            InferencePassthroughResponse {
                 status,
                 headers,
                 body: pending,
@@ -374,7 +370,7 @@ mod tests {
     use super::*;
     use crate::inference::{
         InferenceAttemptDisposition, InferenceCancellationReason, InferenceError, InvalidRequest,
-        adapter::{AdapterAttempt, AdapterAttemptDisposition, failure_stage},
+        adapter::{AdapterAttempt, failure_stage},
         test_support,
     };
     use crate::model::engine::test_support::http::read_request;
@@ -615,7 +611,7 @@ mod tests {
         let attempt = AdapterAttempt::from_result(invoke(port, request(false), cancellation).await);
 
         let AdapterAttempt::Failed {
-            disposition: AdapterAttemptDisposition::SafeToFallback,
+            disposition: InferenceAttemptDisposition::SafeToFallback,
             error: AdapterError::PreDispatchUnavailable(source),
         } = &attempt
         else {
@@ -757,7 +753,7 @@ mod tests {
 
         assert!(matches!(
             &attempt,
-            AdapterAttempt::Response(AdapterResponse::Upstream(UpstreamResponse {
+            AdapterAttempt::Response(AdapterResponse::Upstream(InferencePassthroughResponse {
                 status: 503,
                 ..
             }))
@@ -1171,7 +1167,7 @@ mod tests {
         );
     }
 
-    async fn invoke_chunked_error(status: u16, body: &[u8]) -> UpstreamResponse {
+    async fn invoke_chunked_error(status: u16, body: &[u8]) -> InferencePassthroughResponse {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("upstream listener");

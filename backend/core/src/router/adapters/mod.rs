@@ -12,11 +12,8 @@ use crate::inference::openai_compatible_codec;
 use crate::{
     inference::{
         DecisionResponse, InferenceAttempt, InferenceAttemptDisposition, InferenceError,
-        InferencePassthroughResponse, InferenceRequest, InferenceResponse,
-        adapter::{
-            AdapterAttempt, AdapterAttemptDisposition, AdapterError, AdapterResponse,
-            UpstreamResponse, failure_stage,
-        },
+        InferenceRequest, InferenceResponse,
+        adapter::{AdapterAttempt, AdapterError, AdapterResponse, failure_stage},
     },
     serving_state::LocalServingTarget,
 };
@@ -79,7 +76,7 @@ pub(crate) async fn invoke_local_binding(
         || &target.binding_identity != target.binding.identity()
     {
         return AdapterAttempt::Failed {
-            disposition: AdapterAttemptDisposition::StartedOrAmbiguous,
+            disposition: InferenceAttemptDisposition::StartedOrAmbiguous,
             error: AdapterError::upstream("engine binding identity does not match serving target"),
         };
     }
@@ -100,7 +97,7 @@ pub(crate) async fn invoke_local_binding(
 /// so the router may safely try the route's next fallback group.
 fn peer_transport_unconfigured() -> AdapterAttempt {
     AdapterAttempt::failed(
-        AdapterAttemptDisposition::SafeToFallback,
+        InferenceAttemptDisposition::SafeToFallback,
         AdapterError::PreDispatchUnavailable(anyhow::anyhow!("peer transport is not configured")),
     )
 }
@@ -111,20 +108,9 @@ fn adapter_attempt<R>(
 ) -> AdapterAttempt {
     match attempt {
         InferenceAttempt::Response(result) => AdapterAttempt::Response(response(result)),
-        InferenceAttempt::Failed { disposition, error } => AdapterAttempt::failed(
-            match disposition {
-                InferenceAttemptDisposition::SafeToFallback => {
-                    AdapterAttemptDisposition::SafeToFallback
-                }
-                InferenceAttemptDisposition::StartedOrAmbiguous => {
-                    AdapterAttemptDisposition::StartedOrAmbiguous
-                }
-                InferenceAttemptDisposition::NonRetryable => {
-                    AdapterAttemptDisposition::NonRetryable
-                }
-            },
-            adapter_error(error),
-        ),
+        InferenceAttempt::Failed { disposition, error } => {
+            AdapterAttempt::failed(disposition, adapter_error(error))
+        }
     }
 }
 
@@ -142,30 +128,14 @@ fn adapter_response(response: InferenceResponse) -> AdapterResponse {
             });
             AdapterResponse::Stream(receiver)
         }
-        InferenceResponse::Passthrough(InferencePassthroughResponse {
-            status,
-            headers,
-            body,
-        }) => AdapterResponse::Upstream(UpstreamResponse {
-            status,
-            headers,
-            body,
-        }),
+        InferenceResponse::Passthrough(response) => AdapterResponse::Upstream(response),
     }
 }
 
 fn adapter_decision_response(response: DecisionResponse) -> AdapterResponse {
     match response {
         DecisionResponse::Complete(result) => AdapterResponse::Decision(result),
-        DecisionResponse::Passthrough(InferencePassthroughResponse {
-            status,
-            headers,
-            body,
-        }) => AdapterResponse::Upstream(UpstreamResponse {
-            status,
-            headers,
-            body,
-        }),
+        DecisionResponse::Passthrough(response) => AdapterResponse::Upstream(response),
     }
 }
 
@@ -301,7 +271,10 @@ mod tests {
 
     use super::*;
     use crate::{
-        inference::{InvalidRequest, adapter::AdapterTransportError, test_support},
+        inference::{
+            InferencePassthroughResponse, InvalidRequest, adapter::AdapterTransportError,
+            test_support,
+        },
         router::{
             cancellation::RequestCancellationReason,
             openai::{self, OpenAiRequest},
@@ -608,7 +581,7 @@ mod tests {
 
             assert!(matches!(
                 response,
-                AdapterResponse::Upstream(UpstreamResponse { status: actual, .. }) if actual == status
+                AdapterResponse::Upstream(InferencePassthroughResponse { status: actual, .. }) if actual == status
             ));
         }
     }
@@ -847,11 +820,12 @@ mod tests {
             ));
             let (_, stream) = mpsc::channel(1);
             let streaming = AdapterAttempt::Response(AdapterResponse::Stream(stream));
-            let upstream = AdapterAttempt::Response(AdapterResponse::Upstream(UpstreamResponse {
-                status: 503,
-                headers: Vec::new(),
-                body: Vec::new(),
-            }));
+            let upstream =
+                AdapterAttempt::Response(AdapterResponse::Upstream(InferencePassthroughResponse {
+                    status: 503,
+                    headers: Vec::new(),
+                    body: Vec::new(),
+                }));
             for result in [complete, streaming, upstream] {
                 let span = debug_span!(
                     "inference_adapter",
@@ -881,7 +855,7 @@ mod tests {
             );
             span.in_scope(|| record_adapter_attempt(&span, &failure));
             let refusal = AdapterAttempt::failed(
-                AdapterAttemptDisposition::SafeToFallback,
+                InferenceAttemptDisposition::SafeToFallback,
                 AdapterError::PreDispatchUnavailable(anyhow::anyhow!("secret refusal details")),
             );
             let span = debug_span!(
@@ -1083,7 +1057,7 @@ mod tests {
                 matches!(
                     attempt,
                     AdapterAttempt::Failed {
-                        disposition: AdapterAttemptDisposition::NonRetryable,
+                        disposition: InferenceAttemptDisposition::NonRetryable,
                         error: AdapterError::InvalidRequest(_),
                     }
                 ),
@@ -1147,7 +1121,7 @@ mod tests {
             let attempt = invoke(upstream_target(rejected_port, false), request(), uncancelled(), None).await;
             assert!(matches!(
                 attempt.into_result(),
-                Ok(AdapterResponse::Upstream(UpstreamResponse { status: 400, .. }))
+                Ok(AdapterResponse::Upstream(InferencePassthroughResponse { status: 400, .. }))
             ));
             rejected.await.expect("upstream task");
 
@@ -1330,7 +1304,7 @@ mod tests {
         assert!(matches!(
             attempt,
             AdapterAttempt::Failed {
-                disposition: AdapterAttemptDisposition::NonRetryable,
+                disposition: InferenceAttemptDisposition::NonRetryable,
                 error: AdapterError::InvalidRequest(error),
             } if error == InvalidRequest::invalid_field(Some("top_k"))
         ));
@@ -1339,7 +1313,7 @@ mod tests {
     #[test]
     fn an_invalid_request_attempt_never_allows_fallback() {
         let attempt = AdapterAttempt::failed(
-            AdapterAttemptDisposition::NonRetryable,
+            InferenceAttemptDisposition::NonRetryable,
             AdapterError::InvalidRequest(InvalidRequest::invalid_field(Some("top_k"))),
         );
 

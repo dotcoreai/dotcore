@@ -10,12 +10,11 @@ use dotcore_proto::dotcore::inference::v1::DecisionRequest;
 use tracing::debug;
 
 use super::loopback_http::{
-    self as http, RejectionClassifier, inference_attempt, passthrough, read_http_response,
-    upstream_transport,
+    self as http, RejectionClassifier, inference_attempt, read_http_response, upstream_transport,
 };
 use crate::inference::{
-    DecisionResponse, InferenceAttempt, InferenceCancellation,
-    adapter::{AdapterError, AdapterTransportError as TransportError, UpstreamResponse},
+    DecisionResponse, InferenceAttempt, InferenceCancellation, InferencePassthroughResponse,
+    adapter::{AdapterError, AdapterTransportError as TransportError},
     systemone,
 };
 
@@ -68,13 +67,13 @@ async fn invoke_system_one(
             );
             return Err(AdapterError::InvalidRequest(invalid));
         }
-        return Ok(DecisionResponse::Passthrough(passthrough(
-            UpstreamResponse {
+        return Ok(DecisionResponse::Passthrough(
+            InferencePassthroughResponse {
                 status,
                 headers,
                 body,
             },
-        )));
+        ));
     }
     systemone::decode_result(request, &body)
         .map(DecisionResponse::Complete)

@@ -21,13 +21,9 @@ use tokio::{
 
 use super::{openai_compatible_transport, system_one_transport};
 use crate::inference::{
-    DecisionResponse, EngineInvoker, InferenceAttempt, InferenceAttemptDisposition,
-    InferenceCancellation, InferenceError, InferenceFuture, InferencePassthroughResponse,
-    InvalidRequest,
-    adapter::{
-        AdapterAttemptDisposition, AdapterError, AdapterTransportError as TransportError,
-        UpstreamResponse, failure_disposition,
-    },
+    DecisionResponse, EngineInvoker, InferenceAttempt, InferenceCancellation, InferenceError,
+    InferenceFuture, InvalidRequest,
+    adapter::{AdapterError, AdapterTransportError as TransportError, failure_disposition},
 };
 
 /// Endpoint-bound engine invoker for one local engine service.
@@ -153,29 +149,7 @@ pub(crate) fn matches_format(message: &str, format: &str) -> bool {
 pub(super) fn inference_attempt<R>(result: Result<R, AdapterError>) -> InferenceAttempt<R> {
     match result {
         Ok(response) => InferenceAttempt::Response(response),
-        Err(error) => InferenceAttempt::failed(
-            match failure_disposition(&error) {
-                AdapterAttemptDisposition::SafeToFallback => {
-                    InferenceAttemptDisposition::SafeToFallback
-                }
-                AdapterAttemptDisposition::StartedOrAmbiguous => {
-                    InferenceAttemptDisposition::StartedOrAmbiguous
-                }
-                AdapterAttemptDisposition::NonRetryable => {
-                    InferenceAttemptDisposition::NonRetryable
-                }
-            },
-            inference_error(error),
-        ),
-    }
-}
-
-/// Keeps an unsuccessful engine response unchanged for the router to pass through.
-pub(super) fn passthrough(response: UpstreamResponse) -> InferencePassthroughResponse {
-    InferencePassthroughResponse {
-        status: response.status,
-        headers: response.headers,
-        body: response.body,
+        Err(error) => InferenceAttempt::failed(failure_disposition(&error), inference_error(error)),
     }
 }
 
