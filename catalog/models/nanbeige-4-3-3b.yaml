@@ -5,8 +5,8 @@
 # vLLM serves the BF16 snapshot through its Transformers backend, which needs the model code shipped in the
 # repository (configuration_nanbeige.py, modeling_nanbeige.py), so that configuration trusts remote code and
 # the snapshot pins those files with the weights. The README and figures are left out.
-# Not sized: hardware support carries memory minimums from the weights only, so the model deploys in full
-# GPU and is never recommended.
+# Sizing is fitted from measurements on every class: llama.cpp on NVIDIA dedicated, NVIDIA unified and Apple,
+# and vLLM on NVIDIA.
 modelId: "nanbeige-4-3-3b"
 displayName: "Nanbeige4.3 3B"
 version: "4.3-3b"
@@ -85,25 +85,138 @@ configurations:
         modelArtifactId: "q6-k"
       - bindingId: "q8-0"
         modelArtifactId: "q8-0"
+    # The KV cache holds 44 layers x 8 KV heads x 128 x (K + V): 180,224 bytes per token in f16, 95,744 in
+    # q8_0 (34 bytes per 32 values). Each class's slopes add the compute buffers that grow with context.
+    # Parallel requests share one KV cache, so they add no memory.
+    sizing:
+      classParameters:
+        - "accelBytesPerContextToken"
+        - "accelBytesPerContextTokenQ8"
+        - "baseHostBytes"
+        - "hostBytesPerContextToken"
+        - "hostBytesPerContextTokenQ8"
+      bindingParameters: ["baseAccelBytes"]
+      parameters:
+        marginBytes: 268435456
+      estimates:
+        acceleratorMemory:
+          unit: bytes
+          equation: >-
+            ${baseAccelBytes}
+            + if(${options.kv-cache.precision} == "q8_0", 0, 1) * ${accelBytesPerContextToken} * ${total-context}
+            + if(${options.kv-cache.precision} == "q8_0", 1, 0) * ${accelBytesPerContextTokenQ8} * ${total-context}
+          allowance: >-
+            ${marginBytes}
+        # The engine's own host memory, where it shares the pool with the GPU, and the prompt cache, a budget
+        # the engine fills later.
+        hostMemory:
+          unit: bytes
+          equation: >-
+            ${baseHostBytes}
+            + if(${options.kv-cache.precision} == "q8_0", 0, 1) * ${hostBytesPerContextToken} * ${total-context}
+            + if(${options.kv-cache.precision} == "q8_0", 1, 0) * ${hostBytesPerContextTokenQ8} * ${total-context}
+          allowance: >-
+            ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "nvidia-dedicated"
-        # Weight floors, not estimates: the smallest tier's file (2.79 GB) rounded up to the next GB.
-        # The weights load into the GPU's own memory.
+        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-12-09" }
+        # Admits the smallest tier at one request of the default context per request (32,768 tokens).
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "3000000000"
+          minimumMemoryBytesPerDevice: "10000000000"
           minimumSystemMemoryBytes: "3000000000"
+        # Measured on an NVIDIA RTX 5090 host (32 GB dedicated), linux/amd64, llama.cpp b12774 CUDA 13, one
+        # warm request per launch, one request per launch. F16 KV cache: every tier at total contexts 32,768
+        # and 131,072, and q8-0 also at 147,456; the slope is 181,248 bytes per token on every tier (the KV
+        # cache plus 1,024 bytes of compute buffers), residuals 0 bytes. Q8_0 KV cache: q4-k-m at 32,768,
+        # 131,072 and 262,144, a slope of 100,864 bytes per token; on the f16 base it leaves 36 MB of
+        # headroom. The engine's own host memory is outside the GPU's memory, so it is not estimated.
+        parameters:
+          accelBytesPerContextToken: 181248
+          accelBytesPerContextTokenQ8: 100864
+          baseHostBytes: 0
+          hostBytesPerContextToken: 0
+          hostBytesPerContextTokenQ8: 0
+        # The bases are the f16 intercepts. They sit below the file size because llama.cpp keeps the token
+        # embedding table in host memory.
+        bindingSizing:
+          - bindingId: "q4-k-m"
+            parameters:
+              baseAccelBytes: 3059744768
+          - bindingId: "q6-k"
+            parameters:
+              baseAccelBytes: 3865051136
+          - bindingId: "q8-0"
+            parameters:
+              baseAccelBytes: 4578082816
       - hardwareClassId: "nvidia-unified"
-        # Weight floors, not estimates: the smallest tier's file (2.79 GB) rounded up to the next GB.
-        # Weights and host memory share the one pool.
+        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-12-09" }
+        # Admits the smallest tier at one request of the default context per request (32,768 tokens), with
+        # the host estimate, in the one shared pool.
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "3000000000"
-          minimumSystemMemoryBytes: "3000000000"
+          minimumMemoryBytesPerDevice: "13000000000"
+          minimumSystemMemoryBytes: "13000000000"
+        # Measured on a GB10 (unified host pool, linux/arm64), llama.cpp b12774 CUDA 13, one warm request per
+        # launch, one request per launch. F16 KV cache: every tier at total contexts 8,192 and 65,536, and
+        # q8-0 also at 262,144; the slope is 181,253 bytes per token on every tier (the KV cache plus 1,029
+        # bytes of compute buffers), residuals under 1 MB. Q8_0 KV cache: q4-k-m at 8,192, 65,536 and
+        # 524,288; the local slope rises from 100,741 to 100,868 bytes per token, and the higher one on the
+        # f16 base leaves 30-37 MB of headroom at every point. Beside its GPU memory the host's used memory
+        # grows by 0.68-0.97 GB at 8,192 tokens and by about 3,800 (f16) and 2,550 (q8_0) bytes per token
+        # beyond; it reads above the engine container's own 0.82-1.50 GB, and moves by up to 0.2 GB between
+        # launches, which the margin covers. At 524,288 tokens under load, f16 q4-k-m read up to 0.7 GB above
+        # the equation and margin, inside the prompt cache budget; as much stayed used after teardown, so it
+        # is the host's, not the engine's.
+        parameters:
+          accelBytesPerContextToken: 181253
+          accelBytesPerContextTokenQ8: 100868
+          baseHostBytes: 940000000
+          hostBytesPerContextToken: 3800
+          hostBytesPerContextTokenQ8: 2550
+        # The bases are the f16 intercepts. They sit below the file size because llama.cpp keeps the token
+        # embedding table in host memory.
+        bindingSizing:
+          - bindingId: "q4-k-m"
+            parameters:
+              baseAccelBytes: 2668830720
+          - bindingId: "q6-k"
+            parameters:
+              baseAccelBytes: 3474399232
+          - bindingId: "q8-0"
+            parameters:
+              baseAccelBytes: 4186382336
       - hardwareClassId: "apple"
-        # Weight floors, not estimates: the smallest tier's file (2.79 GB) rounded up to the next GB.
-        # Weights and host memory share the one pool.
+        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-12-10" }
+        # Admits the smallest tier at one request of the default context per request (32,768 tokens), with
+        # the prompt cache, in the one shared pool.
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "3000000000"
-          minimumSystemMemoryBytes: "3000000000"
+          minimumMemoryBytesPerDevice: "12000000000"
+          minimumSystemMemoryBytes: "12000000000"
+        # Measured on an Apple M3 Max host (36 GiB unified memory, darwin/arm64), llama.cpp b12774 Metal, from
+        # the physical footprint of each deployment's process, which counts its Metal buffers and host memory
+        # together, so the host parameters are 0 and the host estimate holds only the prompt cache. At Ready
+        # the footprint follows the KV cache: 180,167-180,379 bytes per token in f16 on every tier (total
+        # contexts 8,192 to 32,768, residuals under 1 MB) and 95,743-95,955 in q8_0 (q4-k-m, 8,192 to
+        # 65,536). Under load the Metal compute buffers commit more as the context fills: up to 160 MB above
+        # Ready with one 3,000-token request, and 280-445 MB with four parallel requests filling 47,104 to
+        # 131,072 tokens. The slopes add 2,000 (f16) and 2,700 (q8_0) bytes per token for it and the margin
+        # covers the rest. The prompt cache fills 1:1 in the footprint, only with prompts that fit its budget.
+        parameters:
+          accelBytesPerContextToken: 182400
+          accelBytesPerContextTokenQ8: 98600
+          baseHostBytes: 0
+          hostBytesPerContextToken: 0
+          hostBytesPerContextTokenQ8: 0
+        # The bases are the f16 intercepts at Ready, against the KV cache slope alone.
+        bindingSizing:
+          - bindingId: "q4-k-m"
+            parameters:
+              baseAccelBytes: 2869522248
+          - bindingId: "q6-k"
+            parameters:
+              baseAccelBytes: 3799904720
+          - bindingId: "q8-0"
+            parameters:
+              baseAccelBytes: 4511200224
     engineConfiguration:
       engineKind: "ENGINE_KIND_LLAMA_CPP"
       llamaCpp:
@@ -137,13 +250,61 @@ configurations:
     artifactBindings:
       - bindingId: "bf16"
         modelArtifactId: "bf16"
+    # Fitted with vLLM v0.34.0 on an NVIDIA GB10 (unified memory, linux/arm64) and an RTX 5090 (dedicated
+    # memory, linux/amd64): first starts at 1-16 parallel requests and total contexts 8,192-163,840,
+    # bfloat16 and fp8 KV, and one with 8 GiB of KV offloading, under one long prompt per parallel request.
+    # Each constant is its term's largest value across both hosts. The KV cache layout is 44 layers x 8 KV
+    # heads x 128 x (K + V): 180,224 bytes per token in bfloat16, half in fp8, in blocks of 64 tokens; every
+    # start's logged capacity was exactly the whole blocks its KV memory gives. Outside the KV cache the GPU
+    # held 15.26 GB in bfloat16 on the GB10 (15.20 GB on the RTX 5090), flat across context and parallel
+    # requests, and 1.04 GB more in fp8 on the RTX 5090 (0.75 GB on the GB10). On the RTX 5090 it read up
+    # to 0.36 GB higher with the device nearly full, which marginBytes covers. hostBaseBytes is the largest
+    # host memory a GB10 start used beside its GPU allocations, read as the host's used memory (4.82 GB, fp8
+    # at 1,053,899 tokens). It doesn't follow the total context: the bfloat16 start at 530,555 tokens used
+    # 4.02 GB, against 4.30-4.68 GB at 32,768-131,072. The 8 GiB offload added 8.58 GB of host memory.
+    sizing:
+      parameters:
+        modelLoadingBaseBytes: 15270000000
+        kvFp8BaseBytes: 1050000000
+        hostBaseBytes: 4850000000
+        marginBytes: 500000000
+        kvBlockBytes: 11534336
+        kvBytesPerToken: 180224
+        kvFp8BlockBytes: 5767168
+        kvFp8BytesPerToken: 90112
+      derivedParameters:
+        # vLLM's KV pool in whole blocks: the total context plus one rounding block for each request and
+        # one held back.
+        kv-cache-memory-bytes: >-
+          if(${options.kv-cache.precision} == "fp8", 0, 1)
+          * (${kvBlockBytes} * (1 + ${parallel-requests}) + ${kvBytesPerToken} * ${total-context})
+          + if(${options.kv-cache.precision} == "fp8", 1, 0)
+          * (${kvFp8BlockBytes} * (1 + ${parallel-requests}) + ${kvFp8BytesPerToken} * ${total-context})
+      estimates:
+        acceleratorMemory:
+          unit: bytes
+          equation: >-
+            ${modelLoadingBaseBytes}
+            + if(${options.kv-cache.precision} == "fp8", 1, 0) * ${kvFp8BaseBytes}
+            + ${kv-cache-memory-bytes}
+          allowance: >-
+            ${marginBytes}
+        # The engine process's own memory, and the KV offloading size, which vLLM pins in host memory as
+        # whole offload chunks.
+        hostMemory:
+          unit: bytes
+          equation: >-
+            ${hostBaseBytes}
+            + ${kv-offloading-size-gib} * GiB
     hardwareSupport:
-      # Weight floors, not estimates: the BF16 weights (8.34 GB) rounded up to the next GB. vLLM loads them
-      # into the GPU's own memory, or the shared pool on unified memory.
+      # Admits the profile at one request of the default context per request (32,768 tokens).
       - hardwareClassId: "nvidia"
+        evidence: { level: FITTED, engineReleaseId: "vllm-v0-34-0", date: "2026-12-09" }
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "9000000000"
-          minimumSystemMemoryBytes: "9000000000"
+          minimumMemoryBytesPerDevice: "22000000000"
+          minimumSystemMemoryBytes: "27000000000"
+        bindingSizing:
+          - bindingId: "bf16"
     engineConfiguration:
       engineKind: "ENGINE_KIND_VLLM"
       vllm:
