@@ -89,6 +89,7 @@ impl InferenceRouteResolver for RouteManagerInferenceRouteResolver {
         self.manager
             .application_binding_projection(inference_route_id)
             .map(project)
+            .ok_or(InferenceRouteResolutionError::Unknown)
     }
 }
 

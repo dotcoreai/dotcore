@@ -16,7 +16,6 @@ use super::{
     CompiledRouteSnapshot, RouteAvailabilityTargetsSource, RouteDeclarationRepository,
     repository::RouteRepositoryError,
 };
-use crate::application::InferenceRouteResolutionError;
 
 /// In-process owner of desired inference routes and their immutable snapshots.
 #[derive(Clone)]
@@ -126,11 +125,8 @@ impl RouteManager {
     pub(crate) fn application_binding_projection(
         &self,
         inference_route_id: &str,
-    ) -> Result<InferenceRoute, InferenceRouteResolutionError> {
-        self.snapshot()
-            .by_id(inference_route_id)
-            .cloned()
-            .ok_or(InferenceRouteResolutionError::Unknown)
+    ) -> Option<InferenceRoute> {
+        self.snapshot().by_id(inference_route_id).cloned()
     }
 
     /// Creates and publishes one complete route declaration.

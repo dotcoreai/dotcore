@@ -45,8 +45,6 @@ const TOP_LEVEL_ALLOWED: &[(&str, &str)] = &[
     ("model/placement_preview.rs", "node_memory"),
     // removed by 02.23
     ("inference/simulated.rs", "model"),
-    // removed by 02.18
-    ("route_manager/service.rs", "application"),
     // removed by 02.19
     ("route_manager/projection.rs", "model"),
     // removed by 02.27
