@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 
+use dotcore_domain::deployment::ModelDeploymentId;
 use dotcore_proto::dotcore::scheduling::v1::{SchedulingRule, scheduling_rule::Kind};
 
 use super::idle::pause_after_idle;
@@ -16,20 +17,21 @@ use super::idle::pause_after_idle;
 /// The policy of every deployment a rule targets, by identity.
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct SchedulingPolicy {
-    deployments: BTreeMap<String, DeploymentPolicy>,
+    deployments: BTreeMap<ModelDeploymentId, DeploymentPolicy>,
 }
 
 impl SchedulingPolicy {
     /// Resolves `rules` into one policy per targeted deployment. Accepted rules target a
     /// deployment with at most one rule of each kind; should two, the first declared applies.
     pub(super) fn resolve(rules: &[SchedulingRule]) -> Self {
-        let mut deployments = BTreeMap::<String, DeploymentPolicy>::new();
+        let mut deployments = BTreeMap::<ModelDeploymentId, DeploymentPolicy>::new();
         let mut idle_targets = BTreeSet::new();
         for rule in rules {
             let Some(kind) = &rule.kind else {
                 continue;
             };
-            for deployment_id in &rule.model_deployment_ids {
+            let targets = rule.model_deployment_ids.iter().cloned();
+            for deployment_id in targets.map(ModelDeploymentId) {
                 let policy = deployments.entry(deployment_id.clone()).or_default();
                 match kind {
                     Kind::Idle(idle) => {
@@ -51,24 +53,27 @@ impl SchedulingPolicy {
     }
 
     /// The policy of `deployment_id`; none when no rule targets it.
-    pub(super) fn deployment(&self, deployment_id: &str) -> Option<&DeploymentPolicy> {
+    pub(super) fn deployment(
+        &self,
+        deployment_id: &ModelDeploymentId,
+    ) -> Option<&DeploymentPolicy> {
         self.deployments.get(deployment_id)
     }
 
     /// Whether a rule wakes `deployment_id` when a request needs it.
-    pub(super) fn wakes_on_request(&self, deployment_id: &str) -> bool {
+    pub(super) fn wakes_on_request(&self, deployment_id: &ModelDeploymentId) -> bool {
         self.deployment(deployment_id)
             .is_some_and(|policy| policy.wakes_on_request)
     }
 
     /// The idle time after which `deployment_id` pauses; none when no rule pauses it.
-    pub(super) fn idle_time(&self, deployment_id: &str) -> Option<Duration> {
+    pub(super) fn idle_time(&self, deployment_id: &ModelDeploymentId) -> Option<Duration> {
         self.deployment(deployment_id)
             .and_then(|policy| policy.idle_time)
     }
 
     /// The swap group `deployment_id` belongs to, by rule identity; none outside every group.
-    pub(super) fn swap_group(&self, deployment_id: &str) -> Option<&str> {
+    pub(super) fn swap_group(&self, deployment_id: &ModelDeploymentId) -> Option<&str> {
         self.deployment(deployment_id)
             .and_then(|policy| policy.swap_group.as_deref())
     }
@@ -77,26 +82,26 @@ impl SchedulingPolicy {
     pub(super) fn swap_group_members<'a>(
         &'a self,
         group: &'a str,
-    ) -> impl Iterator<Item = &'a str> {
+    ) -> impl Iterator<Item = &'a ModelDeploymentId> {
         self.deployments
             .iter()
             .filter(move |(_, policy)| policy.swap_group.as_deref() == Some(group))
-            .map(|(deployment_id, _)| deployment_id.as_str())
+            .map(|(deployment_id, _)| deployment_id)
     }
 
     /// Every deployment a rule pauses once idle, with its idle time.
-    pub(super) fn idle_times(&self) -> impl Iterator<Item = (&str, Duration)> {
+    pub(super) fn idle_times(&self) -> impl Iterator<Item = (&ModelDeploymentId, Duration)> {
         self.deployments
             .iter()
-            .filter_map(|(deployment_id, policy)| Some((deployment_id.as_str(), policy.idle_time?)))
+            .filter_map(|(deployment_id, policy)| Some((deployment_id, policy.idle_time?)))
     }
 
     /// Every deployment a rule wakes when a request needs it.
-    pub(super) fn woken_on_request(&self) -> impl Iterator<Item = &str> {
+    pub(super) fn woken_on_request(&self) -> impl Iterator<Item = &ModelDeploymentId> {
         self.deployments
             .iter()
             .filter(|(_, policy)| policy.wakes_on_request)
-            .map(|(deployment_id, _)| deployment_id.as_str())
+            .map(|(deployment_id, _)| deployment_id)
     }
 }
 
@@ -122,13 +127,14 @@ mod tests {
     };
 
     use super::*;
+    use crate::serving_state::deployment_id_for_test;
 
     #[test]
     fn a_swap_group_member_with_no_idle_rule_wakes_on_request_and_never_idles() {
         let policy = SchedulingPolicy::resolve(&[swap_group("rule-1", &["model-a"])]);
 
         assert_eq!(
-            policy.deployment("model-a"),
+            policy.deployment(&deployment_id_for_test("model-a")),
             Some(&DeploymentPolicy {
                 idle_time: None,
                 wakes_on_request: true,
@@ -136,7 +142,13 @@ mod tests {
             })
         );
         assert_eq!(policy.idle_times().count(), 0);
-        assert_eq!(policy.woken_on_request().collect::<Vec<_>>(), ["model-a"]);
+        assert_eq!(
+            policy
+                .woken_on_request()
+                .map(ModelDeploymentId::as_str)
+                .collect::<Vec<_>>(),
+            ["model-a"]
+        );
     }
 
     #[test]
@@ -147,10 +159,16 @@ mod tests {
             idle("rule-3", &["model-d"], Some(60), true),
         ]);
 
-        assert_eq!(policy.swap_group("model-b"), Some("rule-1"));
-        assert_eq!(policy.swap_group("model-d"), None);
         assert_eq!(
-            policy.swap_group_members("rule-1").collect::<Vec<_>>(),
+            policy.swap_group(&deployment_id_for_test("model-b")),
+            Some("rule-1")
+        );
+        assert_eq!(policy.swap_group(&deployment_id_for_test("model-d")), None);
+        assert_eq!(
+            policy
+                .swap_group_members("rule-1")
+                .map(ModelDeploymentId::as_str)
+                .collect::<Vec<_>>(),
             ["model-a", "model-b"]
         );
     }
@@ -163,7 +181,7 @@ mod tests {
         ]);
 
         assert_eq!(
-            policy.deployment("model-a"),
+            policy.deployment(&deployment_id_for_test("model-a")),
             Some(&DeploymentPolicy {
                 idle_time: Some(Duration::from_secs(60)),
                 wakes_on_request: true,
@@ -171,7 +189,7 @@ mod tests {
             })
         );
         assert_eq!(
-            policy.deployment("model-b"),
+            policy.deployment(&deployment_id_for_test("model-b")),
             Some(&DeploymentPolicy {
                 idle_time: Some(Duration::from_secs(60)),
                 wakes_on_request: false,
@@ -179,13 +197,22 @@ mod tests {
             })
         );
         assert_eq!(
-            policy.idle_times().collect::<Vec<_>>(),
+            policy
+                .idle_times()
+                .map(|(id, idle_time)| (id.as_str(), idle_time))
+                .collect::<Vec<_>>(),
             [
                 ("model-a", Duration::from_secs(60)),
                 ("model-b", Duration::from_secs(60))
             ]
         );
-        assert_eq!(policy.woken_on_request().collect::<Vec<_>>(), ["model-a"]);
+        assert_eq!(
+            policy
+                .woken_on_request()
+                .map(ModelDeploymentId::as_str)
+                .collect::<Vec<_>>(),
+            ["model-a"]
+        );
     }
 
     #[test]
@@ -196,12 +223,18 @@ mod tests {
             idle("rule-3", &["pauses"], Some(90), true),
         ]);
 
-        assert_eq!(policy.idle_time("pauses"), Some(Duration::from_secs(30)));
-        assert!(!policy.wakes_on_request("pauses"));
-        assert_eq!(policy.idle_time("wakes"), None);
-        assert!(policy.wakes_on_request("wakes"));
-        assert_eq!(policy.deployment("untargeted"), None);
-        assert!(!policy.wakes_on_request("untargeted"));
+        assert_eq!(
+            policy.idle_time(&deployment_id_for_test("pauses")),
+            Some(Duration::from_secs(30))
+        );
+        assert!(!policy.wakes_on_request(&deployment_id_for_test("pauses")));
+        assert_eq!(policy.idle_time(&deployment_id_for_test("wakes")), None);
+        assert!(policy.wakes_on_request(&deployment_id_for_test("wakes")));
+        assert_eq!(
+            policy.deployment(&deployment_id_for_test("untargeted")),
+            None
+        );
+        assert!(!policy.wakes_on_request(&deployment_id_for_test("untargeted")));
     }
 
     fn idle(

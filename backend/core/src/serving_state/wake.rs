@@ -14,7 +14,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use dotcore_domain::{clock::Clock, timing::SchedulingTiming};
+use dotcore_domain::{clock::Clock, deployment::ModelDeploymentId, timing::SchedulingTiming};
 use tokio::{
     sync::{Notify, mpsc, oneshot, watch},
     time::Instant,
@@ -65,7 +65,7 @@ impl WakeSignals {
     /// Signals a wake of the first wakeable deployment among `candidates`, in fallback order,
     /// for a request that waits for it. Returns at once; the handle ends at once when too many
     /// requests already wait.
-    pub(crate) fn wake(&self, candidates: Vec<String>) -> WakeHandle {
+    pub(crate) fn wake(&self, candidates: Vec<ModelDeploymentId>) -> WakeHandle {
         let deadline = self.clock.now() + self.timing.wait_limit;
         let ended = |end| WakeHandle {
             progress: Progress::Ended(end),
@@ -98,7 +98,7 @@ impl WakeSignals {
     /// published as wakeable are signalled, and none when the first of them already wakes, so
     /// requests served while a primary is down or waking send nothing. A signal that finds its
     /// channel full is dropped; the next request signals again.
-    pub(crate) fn wake_in_background(&self, candidates: Vec<String>) {
+    pub(crate) fn wake_in_background(&self, candidates: Vec<ModelDeploymentId>) {
         let wakeable = Arc::clone(&self.board.wakeable.borrow());
         let candidates = candidates
             .into_iter()
@@ -133,7 +133,7 @@ impl WakeSignals {
         self.board.publish_wakeable(
             deployment_ids
                 .iter()
-                .map(|deployment_id| (*deployment_id).to_owned())
+                .map(|deployment_id| super::deployment_id_for_test(deployment_id))
                 .collect(),
         );
     }
@@ -143,11 +143,11 @@ impl WakeSignals {
 /// them: paused, pausing, waking or swap-closed deployments that a rule wakes on request. Clones
 /// follow the same publication.
 #[derive(Clone)]
-pub(crate) struct WakeableDeployments(watch::Receiver<Arc<BTreeSet<String>>>);
+pub(crate) struct WakeableDeployments(watch::Receiver<Arc<BTreeSet<ModelDeploymentId>>>);
 
 impl WakeableDeployments {
     /// The deployments published now.
-    pub(crate) fn current(&self) -> Arc<BTreeSet<String>> {
+    pub(crate) fn current(&self) -> Arc<BTreeSet<ModelDeploymentId>> {
         Arc::clone(&self.0.borrow())
     }
 
@@ -156,8 +156,8 @@ impl WakeableDeployments {
     #[cfg(test)]
     pub(crate) async fn until(
         &mut self,
-        mut condition: impl FnMut(&BTreeSet<String>) -> bool,
-    ) -> Option<Arc<BTreeSet<String>>> {
+        mut condition: impl FnMut(&BTreeSet<ModelDeploymentId>) -> bool,
+    ) -> Option<Arc<BTreeSet<ModelDeploymentId>>> {
         self.0
             .wait_for(|current| condition(current))
             .await
@@ -285,7 +285,7 @@ impl WakeInbox {
     /// Answers the next held request's signal by waking its first candidate, as the scheduler
     /// would, and returns the signal's candidates; none when no held signal waits.
     #[cfg(test)]
-    pub(crate) fn wake_next_held_for_test(&mut self) -> Option<Vec<String>> {
+    pub(crate) fn wake_next_held_for_test(&mut self) -> Option<Vec<ModelDeploymentId>> {
         let signal = self.receivers.held.try_recv().ok()?;
         let deployment_id = signal.candidates.first().expect("a candidate").clone();
         let outcome = self.board.begin(&deployment_id);
@@ -302,13 +302,13 @@ impl WakeInbox {
 
     /// Ends the wake of `deployment_id` with `end`, as the scheduler would.
     #[cfg(test)]
-    pub(crate) fn end_wake_for_test(&self, deployment_id: &str, end: WakeEnd) {
+    pub(crate) fn end_wake_for_test(&self, deployment_id: &ModelDeploymentId, end: WakeEnd) {
         self.board.end(deployment_id, end);
     }
 
     /// Takes the background wake signals received so far and returns their candidates.
     #[cfg(test)]
-    pub(crate) fn background_for_test(&mut self) -> Vec<Vec<String>> {
+    pub(crate) fn background_for_test(&mut self) -> Vec<Vec<ModelDeploymentId>> {
         std::iter::from_fn(|| self.receivers.background.try_recv().ok())
             .map(|signal| signal.candidates)
             .collect()
@@ -344,7 +344,7 @@ impl WakeReceivers {
 /// One wake signal from the router.
 pub(crate) struct WakeSignal {
     /// Route members that could serve the request, in fallback order.
-    candidates: Vec<String>,
+    candidates: Vec<ModelDeploymentId>,
 
     /// Where the scheduler answers a held request; none for a background wake.
     reply: Option<oneshot::Sender<WakeAnswer>>,
@@ -355,7 +355,7 @@ pub(crate) struct WakeSignal {
 
 impl WakeSignal {
     /// Route members that could serve the request, in fallback order.
-    pub(crate) fn candidates(&self) -> &[String] {
+    pub(crate) fn candidates(&self) -> &[ModelDeploymentId] {
         &self.candidates
     }
 
@@ -372,7 +372,7 @@ impl WakeSignal {
     /// Tells a held request that `deployment_id` wakes and that `outcome` ends its wait.
     pub(crate) fn answer_waking(
         self,
-        deployment_id: String,
+        deployment_id: ModelDeploymentId,
         outcome: watch::Receiver<Option<WakeEnd>>,
     ) {
         self.answer(WakeAnswer::Waking {
@@ -398,7 +398,7 @@ impl WakeSignal {
 enum WakeAnswer {
     /// The named deployment wakes; its outcome ends the wait.
     Waking {
-        deployment_id: String,
+        deployment_id: ModelDeploymentId,
         outcome: watch::Receiver<Option<WakeEnd>>,
     },
 
@@ -412,7 +412,7 @@ pub(crate) struct WakeBoard {
     state: Mutex<BoardState>,
 
     /// The deployments a wake signal may pick, as the decision task last published them.
-    wakeable: watch::Sender<Arc<BTreeSet<String>>>,
+    wakeable: watch::Sender<Arc<BTreeSet<ModelDeploymentId>>>,
 
     /// Tells the decision task that the last request waiting for a deployment went away.
     unwaited: Notify,
@@ -420,7 +420,7 @@ pub(crate) struct WakeBoard {
 
 impl WakeBoard {
     /// Publishes the deployments a wake signal may pick, telling readers only when they changed.
-    pub(crate) fn publish_wakeable(&self, deployment_ids: BTreeSet<String>) {
+    pub(crate) fn publish_wakeable(&self, deployment_ids: BTreeSet<ModelDeploymentId>) {
         self.wakeable.send_if_modified(|current| {
             if **current == deployment_ids {
                 return false;
@@ -432,9 +432,12 @@ impl WakeBoard {
 
     /// Starts a wake of `deployment_id` and returns its outcome; a wake already in progress
     /// keeps its outcome.
-    pub(crate) fn begin(&self, deployment_id: &str) -> watch::Receiver<Option<WakeEnd>> {
+    pub(crate) fn begin(
+        &self,
+        deployment_id: &ModelDeploymentId,
+    ) -> watch::Receiver<Option<WakeEnd>> {
         let mut state = self.state();
-        let outcomes = state.wakes.entry(deployment_id.to_owned()).or_default();
+        let outcomes = state.wakes.entry(deployment_id.clone()).or_default();
         if outcomes.is_empty() {
             outcomes.push(watch::Sender::new(None));
         }
@@ -443,16 +446,20 @@ impl WakeBoard {
 
     /// Starts a wake of `deployment_id` whose requests already watch `outcome`, such as a wake
     /// that waited for its turn; a wake already in progress ends both alike.
-    pub(crate) fn adopt(&self, deployment_id: &str, outcome: watch::Sender<Option<WakeEnd>>) {
+    pub(crate) fn adopt(
+        &self,
+        deployment_id: &ModelDeploymentId,
+        outcome: watch::Sender<Option<WakeEnd>>,
+    ) {
         self.state()
             .wakes
-            .entry(deployment_id.to_owned())
+            .entry(deployment_id.clone())
             .or_default()
             .push(outcome);
     }
 
     /// Ends the wake of `deployment_id`, telling every request waiting on it.
-    pub(crate) fn end(&self, deployment_id: &str, end: WakeEnd) {
+    pub(crate) fn end(&self, deployment_id: &ModelDeploymentId, end: WakeEnd) {
         let outcomes = self.state().wakes.remove(deployment_id);
         for outcome in outcomes.into_iter().flatten() {
             outcome.send_replace(Some(end));
@@ -460,17 +467,17 @@ impl WakeBoard {
     }
 
     /// Whether `deployment_id` is waking.
-    pub(crate) fn is_waking(&self, deployment_id: &str) -> bool {
+    pub(crate) fn is_waking(&self, deployment_id: &ModelDeploymentId) -> bool {
         self.state().wakes.contains_key(deployment_id)
     }
 
     /// The deployments waking now.
-    pub(crate) fn waking(&self) -> Vec<String> {
+    pub(crate) fn waking(&self) -> Vec<ModelDeploymentId> {
         self.state().wakes.keys().cloned().collect()
     }
 
     /// How many requests wait for `deployment_id`.
-    pub(crate) fn waiting(&self, deployment_id: &str) -> usize {
+    pub(crate) fn waiting(&self, deployment_id: &ModelDeploymentId) -> usize {
         self.state()
             .waiting
             .get(deployment_id)
@@ -495,11 +502,11 @@ struct BoardState {
     waiting_total: usize,
 
     /// Requests waiting for each deployment the scheduler named.
-    waiting: HashMap<String, usize>,
+    waiting: HashMap<ModelDeploymentId, usize>,
 
     /// Wakes in progress by deployment, each with the outcomes its requests watch: one, or more
     /// when a wake that waited for its turn joins one already in progress.
-    wakes: HashMap<String, Vec<watch::Sender<Option<WakeEnd>>>>,
+    wakes: HashMap<ModelDeploymentId, Vec<watch::Sender<Option<WakeEnd>>>>,
 }
 
 enum Progress {
@@ -516,7 +523,7 @@ enum Progress {
 /// a deployment once the scheduler names it.
 struct WaitSlot {
     board: Arc<WakeBoard>,
-    deployment_id: Option<String>,
+    deployment_id: Option<ModelDeploymentId>,
 }
 
 impl WaitSlot {
@@ -534,14 +541,14 @@ impl WaitSlot {
     }
 
     /// Counts the request against `deployment_id` when fewer than `per_deployment` wait for it.
-    fn assign(&mut self, deployment_id: &str, per_deployment: usize) -> bool {
+    fn assign(&mut self, deployment_id: &ModelDeploymentId, per_deployment: usize) -> bool {
         let mut state = self.board.state();
-        let waiting = state.waiting.entry(deployment_id.to_owned()).or_default();
+        let waiting = state.waiting.entry(deployment_id.clone()).or_default();
         if *waiting >= per_deployment {
             return false;
         }
         *waiting += 1;
-        self.deployment_id = Some(deployment_id.to_owned());
+        self.deployment_id = Some(deployment_id.clone());
         true
     }
 }
@@ -568,6 +575,7 @@ mod tests {
     use tokio::sync::mpsc::error::TryRecvError;
 
     use super::*;
+    use crate::serving_state::deployment_id_for_test;
 
     #[test]
     fn background_signals_never_take_the_room_of_held_requests() {
@@ -583,35 +591,38 @@ mod tests {
 
         // Requests served while a primary nobody wakes is down signal nothing.
         for _ in 0..10 {
-            signals.wake_in_background(vec!["down".to_owned()]);
+            signals.wake_in_background(vec![deployment_id_for_test("down")]);
         }
         assert!(matches!(background.try_recv(), Err(TryRecvError::Empty)));
 
         // Requests served while a primary sleeps fill only the background channel.
         signals.publish_wakeable_for_test(&["sleeping"]);
         for _ in 0..10 {
-            signals.wake_in_background(vec!["down".to_owned(), "sleeping".to_owned()]);
+            signals.wake_in_background(vec![
+                deployment_id_for_test("down"),
+                deployment_id_for_test("sleeping"),
+            ]);
         }
-        let held = signals.wake(vec!["other".to_owned()]);
+        let held = signals.wake(vec![deployment_id_for_test("other")]);
         assert!(matches!(held.progress, Progress::Answer(_)));
         let signal = inbox.receivers.held.try_recv().expect("held signal");
         assert_eq!(
             (signal.candidates, signal.reply.is_some()),
-            (vec!["other".to_owned()], true)
+            (vec![deployment_id_for_test("other")], true)
         );
         let background = &mut inbox.receivers.background;
         for _ in 0..2 {
             let signal = background.try_recv().expect("background signal");
             assert_eq!(
                 (signal.candidates, signal.reply.is_some()),
-                (vec!["sleeping".to_owned()], false)
+                (vec![deployment_id_for_test("sleeping")], false)
             );
         }
         assert!(matches!(background.try_recv(), Err(TryRecvError::Empty)));
 
         // Once the primary wakes, its background signals stop.
-        let _outcome = inbox.board.begin("sleeping");
-        signals.wake_in_background(vec!["sleeping".to_owned()]);
+        let _outcome = inbox.board.begin(&deployment_id_for_test("sleeping"));
+        signals.wake_in_background(vec![deployment_id_for_test("sleeping")]);
         assert!(matches!(background.try_recv(), Err(TryRecvError::Empty)));
     }
 }

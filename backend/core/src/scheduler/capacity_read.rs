@@ -9,6 +9,7 @@
 
 use std::sync::Arc;
 
+use dotcore_domain::deployment::ModelDeploymentId;
 use dotcore_proto::dotcore::deployment::v1::MemoryFit;
 use dotcore_site::node::target_inventory::CapabilityObservation;
 use tracing::debug;
@@ -45,7 +46,7 @@ impl SchedulerCapacityRead {
 impl SchedulerCapacity for SchedulerCapacityRead {
     fn node_snapshot(
         &self,
-        model_deployment_id: &str,
+        model_deployment_id: &ModelDeploymentId,
     ) -> Result<Option<Box<dyn CapacitySnapshot>>, CapacityReadError> {
         let readings = self
             .readings
@@ -65,7 +66,7 @@ impl SchedulerCapacity for SchedulerCapacityRead {
             .node_workloads(inventory.as_ref())
             .map_err(|error| CapacityReadError::new(NodeMemoryReadError::Workloads(error)))?;
 
-        let key = WorkloadKey::inference(model_deployment_id);
+        let key = WorkloadKey::inference(model_deployment_id.0.as_str());
         let Some(site_node_id) = workloads
             .iter()
             .find(|(_, workloads)| workloads.iter().any(|workload| workload.key == key))
@@ -101,23 +102,30 @@ impl CapacitySnapshot for SchedulerNodeSnapshot {
         &self.site_node_id
     }
 
-    fn drawn_pools(&self, model_deployment_id: &str) -> Option<DrawnPools> {
+    fn drawn_pools(&self, model_deployment_id: &ModelDeploymentId) -> Option<DrawnPools> {
         self.capacity
-            .drawn_pools(&WorkloadKey::inference(model_deployment_id))
+            .drawn_pools(&WorkloadKey::inference(model_deployment_id.0.as_str()))
     }
 
-    fn fit_if_released(&self, model_deployment_id: &str, released: &[String]) -> MemoryFit {
+    fn fit_if_released(
+        &self,
+        model_deployment_id: &ModelDeploymentId,
+        released: &[ModelDeploymentId],
+    ) -> MemoryFit {
         let released = released
             .iter()
-            .map(WorkloadKey::inference)
+            .map(|id| WorkloadKey::inference(id.0.as_str()))
             .collect::<Vec<_>>();
-        self.capacity
-            .fit_if_released(&WorkloadKey::inference(model_deployment_id), &released)
+        self.capacity.fit_if_released(
+            &WorkloadKey::inference(model_deployment_id.0.as_str()),
+            &released,
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::serving_state::deployment_id_for_test;
     use std::{
         collections::BTreeMap,
         sync::{Arc, Mutex},
@@ -125,6 +133,7 @@ mod tests {
     };
 
     use dotcore_domain::MemoryArchitecture;
+    use dotcore_domain::deployment::ModelDeploymentId;
     use dotcore_node_hardware::{MachineDescription, MachineWorkload};
     use dotcore_proto::dotcore::deployment::v1::MemoryFit;
     use dotcore_site::node::target_inventory::{
@@ -176,36 +185,51 @@ mod tests {
         );
 
         let snapshot = capacity
-            .node_snapshot("paused")
+            .node_snapshot(&deployment_id_for_test("paused"))
             .expect("capacity")
             .expect("placed deployment");
         assert_eq!(snapshot.site_node_id(), "worker-node");
-        assert_eq!(snapshot.fit_if_released("paused", &[]), MemoryFit::Exceeds);
         assert_eq!(
-            snapshot.drawn_pools("running"),
+            snapshot.fit_if_released(&deployment_id_for_test("paused"), &[]),
+            MemoryFit::Exceeds
+        );
+        assert_eq!(
+            snapshot.drawn_pools(&deployment_id_for_test("running")),
             Some(DrawnPools::Known(
                 [PoolIdentity::Device(gpu.clone()), PoolIdentity::Host].into()
             ))
         );
         // A deployment of another node shares nothing in this node's snapshot.
-        assert_eq!(snapshot.drawn_pools("elsewhere"), None);
+        assert_eq!(
+            snapshot.drawn_pools(&deployment_id_for_test("elsewhere")),
+            None
+        );
 
         // The node's GPU frees up meanwhile; the snapshot still answers from what it read.
         *readings.memory.lock().expect("readings") = vec![reading("worker-node", &machine, &[])];
-        assert_eq!(snapshot.fit_if_released("paused", &[]), MemoryFit::Exceeds);
         assert_eq!(
-            snapshot.fit_if_released("paused", &["running".to_owned()]),
+            snapshot.fit_if_released(&deployment_id_for_test("paused"), &[]),
+            MemoryFit::Exceeds
+        );
+        assert_eq!(
+            snapshot.fit_if_released(
+                &ModelDeploymentId("paused".to_owned()),
+                &[ModelDeploymentId("running".to_owned())]
+            ),
             MemoryFit::Fits
         );
         let fresh = capacity
-            .node_snapshot("paused")
+            .node_snapshot(&deployment_id_for_test("paused"))
             .expect("capacity")
             .expect("placed deployment");
-        assert_eq!(fresh.fit_if_released("paused", &[]), MemoryFit::Fits);
+        assert_eq!(
+            fresh.fit_if_released(&deployment_id_for_test("paused"), &[]),
+            MemoryFit::Fits
+        );
 
         assert!(
             capacity
-                .node_snapshot("missing")
+                .node_snapshot(&deployment_id_for_test("missing"))
                 .expect("capacity")
                 .is_none()
         );

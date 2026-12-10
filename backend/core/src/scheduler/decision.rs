@@ -17,7 +17,10 @@ use std::{
     time::Duration,
 };
 
-use dotcore_domain::{background_loop::log_unexpected_loop_end, diagnostic::diagnostic_chain};
+use dotcore_domain::{
+    background_loop::log_unexpected_loop_end, deployment::ModelDeploymentId,
+    diagnostic::diagnostic_chain,
+};
 use dotcore_proto::dotcore::model::v1::{ModelDeploymentDesiredState, ModelDeploymentStatus};
 use tokio::{sync::mpsc, time::Instant};
 use tracing::{Instrument, Span, debug, info, info_span, warn};
@@ -81,16 +84,16 @@ struct DecisionTask {
     settled: mpsc::UnboundedReceiver<Settled>,
 
     /// Deployments with a pause request in flight.
-    pausing: BTreeSet<String>,
+    pausing: BTreeSet<ModelDeploymentId>,
 
     /// When deployments whose pause failed are tried again.
-    pause_retries: BTreeMap<String, Instant>,
+    pause_retries: BTreeMap<ModelDeploymentId, Instant>,
 
     /// Waking deployments with a resume request in flight.
-    resuming: BTreeSet<String>,
+    resuming: BTreeSet<ModelDeploymentId>,
 
     /// Waking deployments whose resume waits for their pause request in flight to settle.
-    queued: BTreeSet<String>,
+    queued: BTreeSet<ModelDeploymentId>,
 
     /// The swap running on each node, and the wakes waiting there for their turn.
     swaps: SwapQueues,
@@ -99,7 +102,7 @@ struct DecisionTask {
 /// A lifecycle request that settled beside the decision task.
 struct Settled {
     request: LifecycleRequest,
-    deployment_id: String,
+    deployment_id: ModelDeploymentId,
     result: Result<(), LifecycleError>,
 }
 
@@ -204,7 +207,11 @@ impl DecisionTask {
 
     /// Ends the wake of `deployment_id` once its resume was accepted and it is ready, failed or
     /// no longer running by intent.
-    fn end_wake_when_done(&self, deployment_id: &str, state: Option<&DeploymentState>) {
+    fn end_wake_when_done(
+        &self,
+        deployment_id: &ModelDeploymentId,
+        state: Option<&DeploymentState>,
+    ) {
         // A swap still making room ends its own wake when the deployment goes away first.
         if self.resuming.contains(deployment_id)
             || self.queued.contains(deployment_id)
@@ -226,11 +233,12 @@ impl DecisionTask {
         match end {
             WakeEnd::Ready => info!(
                 event_kind = "scheduler_wake_ready",
-                deployment_id, "woken model deployment is ready"
+                deployment_id = deployment_id.as_str(),
+                "woken model deployment is ready"
             ),
             end => warn!(
                 event_kind = "scheduler_wake_ended",
-                deployment_id,
+                deployment_id = deployment_id.as_str(),
                 outcome = end.as_str(),
                 "model deployment wake ended before it was ready"
             ),
@@ -242,7 +250,7 @@ impl DecisionTask {
     /// deployment to requests when it settles.
     fn pause_idle(
         &mut self,
-        deployment_id: &str,
+        deployment_id: &ModelDeploymentId,
         idle_time: Duration,
         state: Option<&DeploymentState>,
         now: Instant,
@@ -251,7 +259,7 @@ impl DecisionTask {
         if desired != Some(ModelDeploymentDesiredState::Present) {
             debug!(
                 event_kind = "scheduler_idle_pause_skipped",
-                deployment_id,
+                deployment_id = deployment_id.as_str(),
                 desired_state = desired.map(|desired| desired.as_str_name()),
                 "idle deployment is not running by intent"
             );
@@ -261,7 +269,7 @@ impl DecisionTask {
         if let Err(refusal) = activity.close(deployment_id, CloseOwner::IdlePause) {
             debug!(
                 event_kind = "scheduler_idle_pause_deferred",
-                deployment_id,
+                deployment_id = deployment_id.as_str(),
                 reason = %refusal,
                 "idle deployment can't be closed to requests yet"
             );
@@ -279,12 +287,12 @@ impl DecisionTask {
 
         debug!(
             event_kind = "scheduler_idle_pause_requested",
-            deployment_id,
+            deployment_id = deployment_id.as_str(),
             idle_millis = idle_time.as_millis(),
             "idle model deployment closed to requests and pausing"
         );
-        self.pausing.insert(deployment_id.to_owned());
-        self.request(LifecycleRequest::Pause, deployment_id.to_owned());
+        self.pausing.insert(deployment_id.clone());
+        self.request(LifecycleRequest::Pause, deployment_id.clone());
     }
 
     /// Answers one wake signal: picks the candidate to wake and wakes it, or answers that none is
@@ -308,7 +316,6 @@ impl DecisionTask {
         let wakeable = signal
             .candidates()
             .iter()
-            .map(String::as_str)
             .filter(|candidate| self.wakeable(candidate, policy, &states))
             .collect::<Vec<_>>();
         let snapshot = wakeable
@@ -339,7 +346,8 @@ impl DecisionTask {
             if !held {
                 debug!(
                     event_kind = "scheduler_background_wake_skipped",
-                    deployment_id, "background wake skipped: a running swap closed the member"
+                    deployment_id = deployment_id.as_str(),
+                    "background wake skipped: a running swap closed the member"
                 );
                 return;
             }
@@ -356,20 +364,23 @@ impl DecisionTask {
             // for this wake, so it is left to a later signal.
             debug!(
                 event_kind = "scheduler_background_wake_skipped",
-                deployment_id, "background wake skipped: the member's node memory is unknown"
+                deployment_id = deployment_id.as_str(),
+                "background wake skipped: the member's node memory is unknown"
             );
             return;
         } else {
             info!(
                 event_kind = "scheduler_wake_started",
-                deployment_id, held, "sleeping model deployment wakes on request"
+                deployment_id = deployment_id.as_str(),
+                held,
+                "sleeping model deployment wakes on request"
             );
             let outcome = self.shared.wakes.begin(deployment_id);
-            self.resume(deployment_id.to_owned());
+            self.resume(deployment_id.clone());
             outcome
         };
         // The chosen id borrows the signal, which answering consumes.
-        let deployment_id = deployment_id.to_owned();
+        let deployment_id = deployment_id.clone();
         signal.answer_waking(deployment_id, outcome);
     }
 
@@ -397,7 +408,7 @@ impl DecisionTask {
         let wakeable = targets
             .into_iter()
             .filter(|deployment_id| self.wakeable(deployment_id, &rules.policy, &states))
-            .map(str::to_owned)
+            .cloned()
             .collect();
         self.shared.wakes.publish_wakeable(wakeable);
     }
@@ -406,9 +417,9 @@ impl DecisionTask {
     /// paused, pausing, closed by a swap, or already waking.
     fn wakeable(
         &self,
-        deployment_id: &str,
+        deployment_id: &ModelDeploymentId,
         policy: &SchedulingPolicy,
-        states: &BTreeMap<String, DeploymentState>,
+        states: &BTreeMap<ModelDeploymentId, DeploymentState>,
     ) -> bool {
         policy.wakes_on_request(deployment_id)
             && (self.shared.wakes.is_waking(deployment_id)
@@ -426,14 +437,17 @@ impl DecisionTask {
 
     /// A snapshot of the memory of the node `deployment_id` is placed on; none when it can't be
     /// read or the deployment isn't placed.
-    fn node_snapshot(&self, deployment_id: &str) -> Option<Box<dyn CapacitySnapshot>> {
+    fn node_snapshot(
+        &self,
+        deployment_id: &ModelDeploymentId,
+    ) -> Option<Box<dyn CapacitySnapshot>> {
         self.shared
             .capacity
             .node_snapshot(deployment_id)
             .inspect_err(|error| {
                 warn!(
                     event_kind = "scheduler_capacity_unavailable",
-                    deployment_id,
+                    deployment_id = deployment_id.as_str(),
                     error = %diagnostic_chain(error),
                     "memory capacity can't be read for a swap group member's wake"
                 );
@@ -449,7 +463,8 @@ impl DecisionTask {
                 SwapAction::Pause(deployment_id) => {
                     debug!(
                         event_kind = "scheduler_swap_pause_requested",
-                        deployment_id, "drained swap group member pausing"
+                        deployment_id = deployment_id.as_str(),
+                        "drained swap group member pausing"
                     );
                     self.pausing.insert(deployment_id.clone());
                     self.request(LifecycleRequest::Pause, deployment_id);
@@ -461,7 +476,7 @@ impl DecisionTask {
 
     /// Requests the resume of a waking deployment beside the task, after its pause in flight
     /// settles when it has one.
-    fn resume(&mut self, deployment_id: String) {
+    fn resume(&mut self, deployment_id: ModelDeploymentId) {
         if self.pausing.contains(&deployment_id) {
             self.queued.insert(deployment_id);
             return;
@@ -472,7 +487,7 @@ impl DecisionTask {
 
     /// Runs one lifecycle request beside the task, which settles it as failed when its task ends
     /// without an answer.
-    fn request(&self, request: LifecycleRequest, deployment_id: String) {
+    fn request(&self, request: LifecycleRequest, deployment_id: ModelDeploymentId) {
         let lifecycle = Arc::clone(&self.shared.lifecycle);
         let guard = SettleGuard {
             settled: self.settled_sender.clone(),
@@ -532,7 +547,7 @@ impl DecisionTask {
                         self.shared.wakes.end(&deployment_id, WakeEnd::Refused);
                         warn!(
                             event_kind = "scheduler_wake_ended",
-                            deployment_id,
+                            deployment_id = deployment_id.as_str(),
                             outcome = WakeEnd::Refused.as_str(),
                             error = %diagnostic_chain(&error),
                             "model deployment resume refused; requests waiting on it end"
@@ -545,13 +560,18 @@ impl DecisionTask {
 
     /// Applies a settled idle pause: a refused or failed one reopens the deployment and is tried
     /// again later.
-    fn settle_idle_pause(&mut self, deployment_id: &str, result: Result<(), LifecycleError>) {
+    fn settle_idle_pause(
+        &mut self,
+        deployment_id: &ModelDeploymentId,
+        result: Result<(), LifecycleError>,
+    ) {
         match result {
             Ok(()) => {
                 self.pause_retries.remove(deployment_id);
                 info!(
                     event_kind = "scheduler_idle_pause_accepted",
-                    deployment_id, "model deployment paused after its idle time"
+                    deployment_id = deployment_id.as_str(),
+                    "model deployment paused after its idle time"
                 );
             }
             Err(error) => {
@@ -559,10 +579,10 @@ impl DecisionTask {
                     .activity
                     .reopen(deployment_id, CloseOwner::IdlePause);
                 let retry = self.shared.clock.now() + self.shared.timing.recheck_interval;
-                self.pause_retries.insert(deployment_id.to_owned(), retry);
+                self.pause_retries.insert(deployment_id.clone(), retry);
                 warn!(
                     event_kind = "scheduler_idle_pause_failed",
-                    deployment_id,
+                    deployment_id = deployment_id.as_str(),
                     error = %diagnostic_chain(&error),
                     "idle pause failed; it is tried again later"
                 );
@@ -572,15 +592,20 @@ impl DecisionTask {
 
     /// Applies a settled swap pause: a refused or failed one ends the swap's wait for the member,
     /// which is never tried again for that swap.
-    fn settle_swap_pause(&mut self, deployment_id: &str, result: Result<(), LifecycleError>) {
+    fn settle_swap_pause(
+        &mut self,
+        deployment_id: &ModelDeploymentId,
+        result: Result<(), LifecycleError>,
+    ) {
         match &result {
             Ok(()) => info!(
                 event_kind = "scheduler_swap_pause_accepted",
-                deployment_id, "swap group member paused to make room"
+                deployment_id = deployment_id.as_str(),
+                "swap group member paused to make room"
             ),
             Err(error) => warn!(
                 event_kind = "scheduler_swap_pause_failed",
-                deployment_id,
+                deployment_id = deployment_id.as_str(),
                 error = %diagnostic_chain(error),
                 "swap group member pause failed; the swap goes on without it"
             ),
@@ -637,6 +662,7 @@ mod tests {
         idle_rule_request, idle_settings, join, swap_group_request, until, until_member,
         wait_in_background,
     };
+    use crate::serving_state::deployment_id_for_test;
 
     const IDLE: Duration = Duration::from_millis(500);
 
@@ -657,7 +683,7 @@ mod tests {
             fixture.lifecycle.until_pauses(1).await,
             [("model-a".to_owned(), started + IDLE)]
         );
-        until_withdrawn(&fixture, "model-a").await;
+        until_withdrawn(&fixture, &deployment_id_for_test("model-a")).await;
     }
 
     #[tokio::test]
@@ -666,7 +692,9 @@ mod tests {
         let started = fixture.now();
         let recheck = Timing::test().scheduling.recheck_interval;
         fixture.ready(&["model-a"]);
-        let request = fixture.activity.claim_for_test("model-a");
+        let request = fixture
+            .activity
+            .claim_for_test(&deployment_id_for_test("model-a"));
         let scheduler = fixture.scheduler();
         scheduler
             .create(idle_rule_request("Idle", &["model-a"], Some(IDLE), true))
@@ -725,7 +753,13 @@ mod tests {
             [("idle".to_owned(), started + IDLE)]
         );
         for skipped in ["paused", "tearing-down", "starting"] {
-            assert!(!fixture.activity.activity(skipped).is_closed(), "{skipped}");
+            assert!(
+                !fixture
+                    .activity
+                    .activity(&deployment_id_for_test(skipped))
+                    .is_closed(),
+                "{skipped}"
+            );
         }
     }
 
@@ -809,7 +843,10 @@ mod tests {
         fixture.lifecycle.until_pauses(1).await;
         // The refused pause settles beside the decision task, then reopens the deployment.
         until("the close is released", || {
-            !fixture.activity.activity("model-a").is_closed()
+            !fixture
+                .activity
+                .activity(&deployment_id_for_test("model-a"))
+                .is_closed()
         })
         .await;
         assert_eq!(fixture.clock.next_wake().await, started + IDLE + recheck);
@@ -823,7 +860,7 @@ mod tests {
                 ("model-a".to_owned(), started + IDLE + recheck),
             ]
         );
-        until_withdrawn(&fixture, "model-a").await;
+        until_withdrawn(&fixture, &deployment_id_for_test("model-a")).await;
     }
 
     #[tokio::test]
@@ -870,7 +907,7 @@ mod tests {
             until_member(&scheduler, "sleeping-a", |member| member.waiting_requests
                 == 3)
             .await,
-            member("sleeping-a", false, true, 3)
+            member(&deployment_id_for_test("sleeping-a"), false, true, 3)
         );
         assert_eq!(
             fixture.lifecycle.resumes(),
@@ -883,7 +920,7 @@ mod tests {
         }
         assert_eq!(
             until_member(&scheduler, "sleeping-a", |member| !member.waking).await,
-            member("sleeping-a", false, false, 0)
+            member(&deployment_id_for_test("sleeping-a"), false, false, 0)
         );
         assert_eq!(fixture.lifecycle.resumes().len(), 1);
         assert_eq!(
@@ -912,7 +949,7 @@ mod tests {
         assert_eq!(fixture.lifecycle.resumes().len(), 1);
         assert_eq!(
             until_member(&scheduler, "sleeping", |member| !member.waking).await,
-            member("sleeping", true, false, 0)
+            member(&deployment_id_for_test("sleeping"), true, false, 0)
         );
     }
 
@@ -975,14 +1012,20 @@ mod tests {
         let waiter = wait_in_background(fixture.signals.wake(candidates(&["model-a"])));
         assert_eq!(
             until_member(&scheduler, "model-a", |member| member.waiting_requests == 1).await,
-            member("model-a", false, true, 1)
+            member(&deployment_id_for_test("model-a"), false, true, 1)
         );
         assert_eq!(fixture.lifecycle.resumes(), []);
 
         fixture.lifecycle.settle_pauses(true);
         fixture.lifecycle.until_resumes(1).await;
         // The accepted pause withdrew the old target, so the wake waits for the resumed one.
-        assert_eq!(fixture.activity.activity("model-a").ready_since, None);
+        assert_eq!(
+            fixture
+                .activity
+                .activity(&deployment_id_for_test("model-a"))
+                .ready_since,
+            None
+        );
         assert!(!waiter.is_finished());
         fixture.ready(&["model-a"]);
 
@@ -992,7 +1035,12 @@ mod tests {
             Some(ModelDeploymentDesiredState::Present)
         );
         assert_eq!(fixture.lifecycle.pauses().len(), 1);
-        assert!(!fixture.activity.activity("model-a").is_closed());
+        assert!(
+            !fixture
+                .activity
+                .activity(&deployment_id_for_test("model-a"))
+                .is_closed()
+        );
     }
 
     #[tokio::test]
@@ -1044,7 +1092,7 @@ mod tests {
             until_member(&scheduler, "sleeping-a", |member| member.waiting_requests
                 == 0)
             .await,
-            member("sleeping-a", false, true, 0)
+            member(&deployment_id_for_test("sleeping-a"), false, true, 0)
         );
         let third = wait_in_background(fixture.signals.wake(candidates(&["sleeping-a"])));
         until_member(&scheduler, "sleeping-a", |member| {
@@ -1080,7 +1128,7 @@ mod tests {
             until_member(&scheduler, "sleeping", |member| member.waiting_requests
                 == 0)
             .await,
-            member("sleeping", false, true, 0)
+            member(&deployment_id_for_test("sleeping"), false, true, 0)
         );
         fixture.ready(&["sleeping"]);
         until_member(&scheduler, "sleeping", |member| !member.waking).await;
@@ -1193,11 +1241,11 @@ mod tests {
         assert_eq!(until_wakeable(&mut wakeable, &["member"]).await, ["member"]);
         assert_eq!(
             until_member(&scheduler, "member", |member| member.sleeping).await,
-            member("member", true, false, 0)
+            member(&deployment_id_for_test("member"), true, false, 0)
         );
         assert_eq!(
             until_member(&scheduler, "running", |member| !member.sleeping).await,
-            member("running", false, false, 0)
+            member(&deployment_id_for_test("running"), false, false, 0)
         );
     }
 
@@ -1278,7 +1326,10 @@ mod tests {
         fixture.lifecycle.settle_pauses(true);
         fixture.lifecycle.until_resumes(1).await;
         until("the refused pause releases its close", || {
-            !fixture.activity.activity("model-a").is_closed()
+            !fixture
+                .activity
+                .activity(&deployment_id_for_test("model-a"))
+                .is_closed()
         })
         .await;
         assert_eq!(
@@ -1289,7 +1340,12 @@ mod tests {
         fixture.clock.next_wake().await;
 
         assert_eq!(fixture.lifecycle.pauses().len(), 1);
-        assert!(!fixture.activity.activity("model-a").is_closed());
+        assert!(
+            !fixture
+                .activity
+                .activity(&deployment_id_for_test("model-a"))
+                .is_closed()
+        );
         fixture.lifecycle.settle_resumes(true);
         until_member(&scheduler, "model-a", |member| !member.waking).await;
     }
@@ -1319,7 +1375,10 @@ mod tests {
         );
         fixture.lifecycle.until_pauses(1).await;
         until("the abandoned pause releases its close", || {
-            !fixture.activity.activity("model-a").is_closed()
+            !fixture
+                .activity
+                .activity(&deployment_id_for_test("model-a"))
+                .is_closed()
         })
         .await;
         assert_eq!(
@@ -1371,7 +1430,10 @@ mod tests {
         );
         fixture.lifecycle.until_pauses(1).await;
         until("the refused pause releases its close", || {
-            !fixture.activity.activity("model-a").is_closed()
+            !fixture
+                .activity
+                .activity(&deployment_id_for_test("model-a"))
+                .is_closed()
         })
         .await;
 
@@ -1404,13 +1466,13 @@ mod tests {
     }
 
     fn member(
-        deployment_id: &str,
+        deployment_id: &ModelDeploymentId,
         sleeping: bool,
         waking: bool,
         waiting_requests: u32,
     ) -> SchedulingRuleMemberStatus {
         SchedulingRuleMemberStatus {
-            model_deployment_id: deployment_id.to_owned(),
+            model_deployment_id: deployment_id.as_str().to_owned(),
             sleeping,
             waking,
             waiting_requests,
@@ -1421,14 +1483,14 @@ mod tests {
 
     /// Waits until the accepted pause of `deployment_id` withdrew its serving target, which also
     /// releases the idle pause's close.
-    async fn until_withdrawn(fixture: &SchedulerFixture, deployment_id: &str) {
+    async fn until_withdrawn(fixture: &SchedulerFixture, deployment_id: &ModelDeploymentId) {
         until("the pause withdraws the serving target", || {
             let activity = fixture.activity.activity(deployment_id);
             activity.ready_since.is_none() && !activity.is_closed()
         })
         .await;
         assert_eq!(
-            fixture.lifecycle.desired(deployment_id),
+            fixture.lifecycle.desired(deployment_id.as_str()),
             Some(ModelDeploymentDesiredState::Paused)
         );
     }
@@ -1440,11 +1502,16 @@ mod tests {
     ) -> Vec<String> {
         let reached = tokio::time::timeout(
             PROGRESS_DEADLINE,
-            wakeable.until(|current| current.iter().eq(expected.iter().copied())),
+            wakeable.until(|current| {
+                current
+                    .iter()
+                    .map(ModelDeploymentId::as_str)
+                    .eq(expected.iter().copied())
+            }),
         )
         .await;
         match reached {
-            Ok(Some(current)) => current.iter().cloned().collect(),
+            Ok(Some(current)) => current.iter().map(|id| id.as_str().to_owned()).collect(),
             _ => panic!(
                 "wakeable deployments never were {expected:?}; last: {:?}",
                 wakeable.current()

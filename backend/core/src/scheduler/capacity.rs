@@ -6,6 +6,7 @@
 //! answers stays consistent. Answers are advice: they choose which deployments pause, never whether
 //! a deployment wakes.
 
+use dotcore_domain::deployment::ModelDeploymentId;
 use dotcore_proto::dotcore::deployment::v1::MemoryFit;
 
 use crate::capacity::DrawnPools;
@@ -16,7 +17,7 @@ pub(crate) trait SchedulerCapacity: Send + Sync {
     /// absent when the deployment isn't placed on a node or has no lifecycle state yet.
     fn node_snapshot(
         &self,
-        model_deployment_id: &str,
+        model_deployment_id: &ModelDeploymentId,
     ) -> Result<Option<Box<dyn CapacitySnapshot>>, CapacityReadError>;
 }
 
@@ -27,12 +28,16 @@ pub(crate) trait CapacitySnapshot: Send + Sync {
 
     /// The node's memory pools the model deployment draws from, absent when it isn't on the node.
     /// Two deployments compete for memory only when their pools are shared.
-    fn drawn_pools(&self, model_deployment_id: &str) -> Option<DrawnPools>;
+    fn drawn_pools(&self, model_deployment_id: &ModelDeploymentId) -> Option<DrawnPools>;
 
     /// Whether the model deployment's estimate fits beside what its node holds, as if the
     /// `released` deployments and the deployment itself released what they hold. Unknown when its
     /// estimate, a pool fact or the reading's freshness can't support an answer.
-    fn fit_if_released(&self, model_deployment_id: &str, released: &[String]) -> MemoryFit;
+    fn fit_if_released(
+        &self,
+        model_deployment_id: &ModelDeploymentId,
+        released: &[ModelDeploymentId],
+    ) -> MemoryFit;
 }
 
 /// Memory capacity could not be read.
@@ -58,6 +63,7 @@ pub(super) mod fake {
         sync::{Arc, Mutex},
     };
 
+    use dotcore_domain::deployment::ModelDeploymentId;
     use dotcore_proto::dotcore::deployment::v1::MemoryFit;
 
     use super::{CapacityReadError, CapacitySnapshot, SchedulerCapacity};
@@ -98,14 +104,14 @@ pub(super) mod fake {
                 .entry(node.to_owned())
                 .or_default()
                 .deployments
-                .insert(deployment.to_owned(), (pools, bytes));
+                .insert(ModelDeploymentId(deployment.to_owned()), (pools, bytes));
         }
     }
 
     impl SchedulerCapacity for FakeCapacity {
         fn node_snapshot(
             &self,
-            model_deployment_id: &str,
+            model_deployment_id: &ModelDeploymentId,
         ) -> Result<Option<Box<dyn CapacitySnapshot>>, CapacityReadError> {
             let nodes = self.nodes.lock().expect("fake capacity");
             Ok(nodes
@@ -124,7 +130,7 @@ pub(super) mod fake {
     #[derive(Clone, Default)]
     struct FakeNode {
         free: BTreeMap<PoolIdentity, Option<u64>>,
-        deployments: BTreeMap<String, (DrawnPools, Option<u64>)>,
+        deployments: BTreeMap<ModelDeploymentId, (DrawnPools, Option<u64>)>,
     }
 
     /// A copy of one fake node, taken when the snapshot was.
@@ -138,14 +144,18 @@ pub(super) mod fake {
             &self.site_node_id
         }
 
-        fn drawn_pools(&self, model_deployment_id: &str) -> Option<DrawnPools> {
+        fn drawn_pools(&self, model_deployment_id: &ModelDeploymentId) -> Option<DrawnPools> {
             self.node
                 .deployments
                 .get(model_deployment_id)
                 .map(|(pools, _)| pools.clone())
         }
 
-        fn fit_if_released(&self, model_deployment_id: &str, released: &[String]) -> MemoryFit {
+        fn fit_if_released(
+            &self,
+            model_deployment_id: &ModelDeploymentId,
+            released: &[ModelDeploymentId],
+        ) -> MemoryFit {
             let Some((DrawnPools::Known(pools), Some(bytes))) =
                 self.node.deployments.get(model_deployment_id)
             else {

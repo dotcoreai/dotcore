@@ -6,6 +6,7 @@
 //! chooses who pauses: when nothing makes the member fit, or fit is unknown, every sharing member
 //! pauses and the wake goes on.
 
+use dotcore_domain::deployment::ModelDeploymentId;
 use dotcore_proto::dotcore::deployment::v1::MemoryFit;
 use tokio::time::Instant;
 
@@ -15,16 +16,16 @@ use crate::scheduler::CapacitySnapshot;
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct WakePlan {
     /// Members to close, drain and pause, in the order the plan added them.
-    pub(super) pause: Vec<String>,
+    pub(super) pause: Vec<ModelDeploymentId>,
 
     /// Members already pausing, which the plan counts as released; the resume waits for them too.
-    pub(super) releasing: Vec<String>,
+    pub(super) releasing: Vec<ModelDeploymentId>,
 }
 
 /// Another member of the requested member's swap group, as the plan sees it.
 #[derive(Clone, Debug)]
 pub(super) struct GroupMember {
-    pub(super) deployment_id: String,
+    pub(super) deployment_id: ModelDeploymentId,
     pub(super) role: MemberRole,
 }
 
@@ -58,7 +59,7 @@ pub(super) struct Recency {
 /// the memory of the node it is placed on. Members on other nodes, or drawing from no pool it
 /// draws from, are left alone.
 pub(super) fn plan(
-    requested: &str,
+    requested: &ModelDeploymentId,
     members: &[GroupMember],
     snapshot: &dyn CapacitySnapshot,
 ) -> WakePlan {
@@ -67,7 +68,7 @@ pub(super) fn plan(
     };
     let sharing = members
         .iter()
-        .filter(|member| member.deployment_id != requested)
+        .filter(|member| member.deployment_id != *requested)
         .filter(|member| {
             snapshot
                 .drawn_pools(&member.deployment_id)
@@ -77,7 +78,7 @@ pub(super) fn plan(
     let mut running = Vec::new();
     for member in sharing {
         match member.role {
-            MemberRole::Running(recency) => running.push((member.deployment_id.as_str(), recency)),
+            MemberRole::Running(recency) => running.push((&member.deployment_id, recency)),
             MemberRole::Releasing => releasing.push(member.deployment_id.clone()),
             MemberRole::Kept => {}
         }
@@ -92,14 +93,15 @@ pub(super) fn plan(
     });
 
     let mut released = releasing.clone();
-    let fits =
-        |released: &[String]| snapshot.fit_if_released(requested, released) == MemoryFit::Fits;
+    let fits = |released: &[ModelDeploymentId]| {
+        snapshot.fit_if_released(requested, released) == MemoryFit::Fits
+    };
     let mut pause = Vec::new();
     if !fits(&released) {
         // Without a fit along the way, this adds every running sharing member.
         for (deployment_id, _) in running {
-            pause.push(deployment_id.to_owned());
-            released.push(deployment_id.to_owned());
+            pause.push(deployment_id.clone());
+            released.push(deployment_id.clone());
             if fits(&released) {
                 break;
             }
@@ -113,6 +115,7 @@ mod tests {
     use std::{collections::BTreeSet, time::Duration};
 
     use super::*;
+    use crate::serving_state::deployment_id_for_test;
     use crate::{
         capacity::{DrawnPools, PoolIdentity},
         scheduler::{SchedulerCapacity, capacity::fake::FakeCapacity},
@@ -138,12 +141,12 @@ mod tests {
 
         assert_eq!(
             plan(
-                "requested",
+                &deployment_id_for_test("requested"),
                 &members,
                 snapshot(&capacity, "requested").as_ref()
             ),
             WakePlan {
-                pause: vec!["c".to_owned(), "d".to_owned()],
+                pause: vec![deployment_id_for_test("c"), deployment_id_for_test("d")],
                 releasing: Vec::new(),
             }
         );
@@ -160,12 +163,12 @@ mod tests {
 
         assert_eq!(
             plan(
-                "requested",
+                &deployment_id_for_test("requested"),
                 &members,
                 snapshot(&capacity, "requested").as_ref()
             )
             .pause,
-            ["idle", "busy"]
+            ids(&["idle", "busy"])
         );
     }
 
@@ -174,7 +177,7 @@ mod tests {
         let capacity = gpu_node(0, &[("requested", 4), ("kept", 8), ("running", 2)]);
         let members = [
             GroupMember {
-                deployment_id: "kept".to_owned(),
+                deployment_id: deployment_id_for_test("kept"),
                 role: MemberRole::Kept,
             },
             running("running", 0, None, None),
@@ -182,12 +185,12 @@ mod tests {
 
         assert_eq!(
             plan(
-                "requested",
+                &deployment_id_for_test("requested"),
                 &members,
                 snapshot(&capacity, "requested").as_ref()
             )
             .pause,
-            ["running"]
+            ids(&["running"])
         );
     }
 
@@ -196,7 +199,7 @@ mod tests {
         let capacity = gpu_node(0, &[("requested", 4), ("pausing", 4), ("running", 4)]);
         let members = [
             GroupMember {
-                deployment_id: "pausing".to_owned(),
+                deployment_id: deployment_id_for_test("pausing"),
                 role: MemberRole::Releasing,
             },
             running("running", 0, None, None),
@@ -204,13 +207,13 @@ mod tests {
 
         assert_eq!(
             plan(
-                "requested",
+                &deployment_id_for_test("requested"),
                 &members,
                 snapshot(&capacity, "requested").as_ref()
             ),
             WakePlan {
                 pause: Vec::new(),
-                releasing: vec!["pausing".to_owned()],
+                releasing: vec![deployment_id_for_test("pausing")],
             }
         );
     }
@@ -221,12 +224,12 @@ mod tests {
         let members = [running("a", 0, None, None), running("b", 0, None, None)];
         assert_eq!(
             plan(
-                "requested",
+                &deployment_id_for_test("requested"),
                 &members,
                 snapshot(&too_large, "requested").as_ref()
             )
             .pause,
-            ["a", "b"]
+            ids(&["a", "b"])
         );
 
         let unknown = FakeCapacity::default();
@@ -235,11 +238,11 @@ mod tests {
             unknown.place(member, "node-1", pools(&[gpu()]), Some(GIB));
         }
         let unknown_plan = plan(
-            "requested",
+            &deployment_id_for_test("requested"),
             &members,
             snapshot(&unknown, "requested").as_ref(),
         );
-        assert_eq!(unknown_plan.pause, ["a", "b"]);
+        assert_eq!(unknown_plan.pause, ids(&["a", "b"]));
     }
 
     #[test]
@@ -261,7 +264,7 @@ mod tests {
 
         assert_eq!(
             plan(
-                "requested",
+                &deployment_id_for_test("requested"),
                 &members,
                 snapshot(&capacity, "requested").as_ref()
             ),
@@ -276,7 +279,7 @@ mod tests {
         ready_since: Option<Instant>,
     ) -> GroupMember {
         GroupMember {
-            deployment_id: deployment_id.to_owned(),
+            deployment_id: deployment_id_for_test(deployment_id),
             role: MemberRole::Running(Recency {
                 in_flight,
                 last_finished,
@@ -297,9 +300,13 @@ mod tests {
 
     fn snapshot(capacity: &FakeCapacity, deployment_id: &str) -> Box<dyn CapacitySnapshot> {
         capacity
-            .node_snapshot(deployment_id)
+            .node_snapshot(&deployment_id_for_test(deployment_id))
             .expect("capacity")
             .expect("placed deployment")
+    }
+
+    fn ids(names: &[&str]) -> Vec<ModelDeploymentId> {
+        names.iter().copied().map(deployment_id_for_test).collect()
     }
 
     fn gpu() -> PoolIdentity {

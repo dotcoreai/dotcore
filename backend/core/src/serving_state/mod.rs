@@ -27,3 +27,9 @@ pub(crate) use targets::{
         upstream_target_for_test_with_dispatch,
     },
 };
+
+/// A deployment identity from its text, for tests that name deployments.
+#[cfg(test)]
+pub(crate) fn deployment_id_for_test(id: &str) -> dotcore_domain::deployment::ModelDeploymentId {
+    dotcore_domain::deployment::ModelDeploymentId(id.to_owned())
+}

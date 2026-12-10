@@ -14,7 +14,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use dotcore_domain::clock::Clock;
+use dotcore_domain::{clock::Clock, deployment::ModelDeploymentId};
 use tokio::{sync::Notify, time::Instant};
 
 use super::ServingTargetsSource;
@@ -106,7 +106,7 @@ impl ActivityTracker {
 
     /// Returns what the tracker knows about `deployment_id`; an unknown deployment has nothing
     /// in flight and is not ready.
-    pub(crate) fn activity(&self, deployment_id: &str) -> DeploymentActivity {
+    pub(crate) fn activity(&self, deployment_id: &ModelDeploymentId) -> DeploymentActivity {
         self.deployments()
             .get(deployment_id)
             .cloned()
@@ -119,7 +119,11 @@ impl ActivityTracker {
     /// An idle pause closes only an open deployment with nothing in flight, checked in the same
     /// step, so its pause never cuts off an admitted request. A swap closes it whatever is in
     /// flight, then waits for it to drain.
-    pub(crate) fn close(&self, deployment_id: &str, owner: CloseOwner) -> Result<(), CloseRefusal> {
+    pub(crate) fn close(
+        &self,
+        deployment_id: &ModelDeploymentId,
+        owner: CloseOwner,
+    ) -> Result<(), CloseRefusal> {
         let mut deployments = self.deployments();
         let activity = deployments
             .get_mut(deployment_id)
@@ -138,7 +142,7 @@ impl ActivityTracker {
     }
 
     /// Ends `owner`'s close of `deployment_id`; a close by another owner stays in place.
-    pub(crate) fn reopen(&self, deployment_id: &str, owner: CloseOwner) {
+    pub(crate) fn reopen(&self, deployment_id: &ModelDeploymentId, owner: CloseOwner) {
         let mut deployments = self.deployments();
         let Some(activity) = deployments.get_mut(deployment_id) else {
             return;
@@ -181,7 +185,7 @@ impl ActivityTracker {
             .snapshot()
             .targets
             .iter()
-            .map(|target| target.deployment_id().0.clone())
+            .map(|target| target.deployment_id().clone())
             .collect::<BTreeSet<_>>();
         let now = self.inner.clock.now();
         let mut deployments = self.deployments();
@@ -205,7 +209,7 @@ impl ActivityTracker {
 
     /// Ends one request served by `deployment_id`, and notifies a drain when it was the last
     /// one in flight on a closed deployment.
-    fn finish(&self, deployment_id: &str) {
+    fn finish(&self, deployment_id: &ModelDeploymentId) {
         let now = self.inner.clock.now();
         let mut deployments = self.deployments();
         let Some(activity) = deployments.get_mut(deployment_id) else {
@@ -221,7 +225,7 @@ impl ActivityTracker {
         }
     }
 
-    fn deployments(&self) -> MutexGuard<'_, HashMap<String, DeploymentActivity>> {
+    fn deployments(&self) -> MutexGuard<'_, HashMap<ModelDeploymentId, DeploymentActivity>> {
         self.inner
             .deployments
             .lock()
@@ -230,7 +234,7 @@ impl ActivityTracker {
 
     /// Counts one request in flight on `deployment_id`, as admission does, until it drops.
     #[cfg(test)]
-    pub(crate) fn claim_for_test(&self, deployment_id: &str) -> ActivityClaim {
+    pub(crate) fn claim_for_test(&self, deployment_id: &ModelDeploymentId) -> ActivityClaim {
         self.admission().claim(deployment_id)
     }
 }
@@ -239,26 +243,26 @@ impl ActivityTracker {
 /// admitted and claims the selected one.
 pub(crate) struct ActivityAdmission<'a> {
     tracker: &'a ActivityTracker,
-    deployments: MutexGuard<'a, HashMap<String, DeploymentActivity>>,
+    deployments: MutexGuard<'a, HashMap<ModelDeploymentId, DeploymentActivity>>,
 }
 
 impl ActivityAdmission<'_> {
     /// Whether a request may be admitted to `deployment_id`: it is not closed.
-    pub(crate) fn admits(&self, deployment_id: &str) -> bool {
+    pub(crate) fn admits(&self, deployment_id: &ModelDeploymentId) -> bool {
         self.deployments
             .get(deployment_id)
             .is_none_or(|activity| !activity.is_closed())
     }
 
     /// Counts one request in flight on `deployment_id` and ends the admission.
-    pub(crate) fn claim(mut self, deployment_id: &str) -> ActivityClaim {
+    pub(crate) fn claim(mut self, deployment_id: &ModelDeploymentId) -> ActivityClaim {
         self.deployments
-            .entry(deployment_id.to_owned())
+            .entry(deployment_id.clone())
             .or_default()
             .in_flight += 1;
         ActivityClaim {
             tracker: self.tracker.clone(),
-            deployment_id: deployment_id.to_owned(),
+            deployment_id: deployment_id.clone(),
         }
     }
 }
@@ -266,7 +270,7 @@ impl ActivityAdmission<'_> {
 /// One request counted in flight on one deployment; dropping it ends the request there.
 pub(crate) struct ActivityClaim {
     tracker: ActivityTracker,
-    deployment_id: String,
+    deployment_id: ModelDeploymentId,
 }
 
 impl Drop for ActivityClaim {
@@ -277,7 +281,7 @@ impl Drop for ActivityClaim {
 
 struct TrackerState {
     clock: Arc<dyn Clock>,
-    deployments: Mutex<HashMap<String, DeploymentActivity>>,
+    deployments: Mutex<HashMap<ModelDeploymentId, DeploymentActivity>>,
 
     /// Serializes readiness observations, each reading the serving targets then applying them.
     readiness: Mutex<()>,
@@ -294,40 +298,59 @@ mod tests {
     use futures_util::FutureExt;
 
     use super::*;
+    use crate::serving_state::deployment_id_for_test;
     use crate::serving_state::{ServingTarget, ServingTargetsPublisher, upstream_target_for_test};
 
     #[test]
     fn readiness_starts_when_a_serving_target_appears_and_ends_when_it_disappears() {
         let fixture = Fixture::new();
         let started = fixture.clock.now();
-        assert_eq!(fixture.tracker.activity("model-a").ready_since, None);
+        assert_eq!(
+            fixture
+                .tracker
+                .activity(&deployment_id_for_test("model-a"))
+                .ready_since,
+            None
+        );
 
         fixture.publish(&["model-a"]);
         assert_eq!(
-            fixture.tracker.activity("model-a").ready_since,
+            fixture
+                .tracker
+                .activity(&deployment_id_for_test("model-a"))
+                .ready_since,
             Some(started)
         );
 
         fixture.clock.advance(Duration::from_secs(5));
         fixture.publish(&["model-a", "model-b"]);
         assert_eq!(
-            fixture.tracker.activity("model-a").ready_since,
+            fixture
+                .tracker
+                .activity(&deployment_id_for_test("model-a"))
+                .ready_since,
             Some(started)
         );
         assert_eq!(
-            fixture.tracker.activity("model-b").ready_since,
+            fixture
+                .tracker
+                .activity(&deployment_id_for_test("model-b"))
+                .ready_since,
             Some(started + Duration::from_secs(5))
         );
 
         fixture.publish(&["model-b"]);
         assert_eq!(
-            fixture.tracker.activity("model-a"),
+            fixture.tracker.activity(&deployment_id_for_test("model-a")),
             DeploymentActivity::default()
         );
         fixture.clock.advance(Duration::from_secs(5));
         fixture.publish(&["model-a", "model-b"]);
         assert_eq!(
-            fixture.tracker.activity("model-a").ready_since,
+            fixture
+                .tracker
+                .activity(&deployment_id_for_test("model-a"))
+                .ready_since,
             Some(started + Duration::from_secs(10))
         );
     }
@@ -343,42 +366,67 @@ mod tests {
         let tracker = ActivityTracker::new(clock.clone());
         tracker.follow_serving_targets(&source);
 
-        assert_eq!(tracker.activity("model-a").ready_since, Some(clock.now()));
+        assert_eq!(
+            tracker
+                .activity(&deployment_id_for_test("model-a"))
+                .ready_since,
+            Some(clock.now())
+        );
     }
 
     #[test]
     fn an_idle_pause_closes_only_a_ready_open_deployment_with_nothing_in_flight() {
         let fixture = Fixture::new();
         assert_eq!(
-            fixture.tracker.close("model-a", CloseOwner::IdlePause),
+            fixture
+                .tracker
+                .close(&deployment_id_for_test("model-a"), CloseOwner::IdlePause),
             Err(CloseRefusal::NotReady)
         );
         fixture.publish(&["model-a"]);
 
-        let claim = fixture.tracker.claim_for_test("model-a");
+        let claim = fixture
+            .tracker
+            .claim_for_test(&deployment_id_for_test("model-a"));
         assert_eq!(
-            fixture.tracker.close("model-a", CloseOwner::IdlePause),
+            fixture
+                .tracker
+                .close(&deployment_id_for_test("model-a"), CloseOwner::IdlePause),
             Err(CloseRefusal::InFlight)
         );
-        assert!(!fixture.tracker.activity("model-a").is_closed());
+        assert!(
+            !fixture
+                .tracker
+                .activity(&deployment_id_for_test("model-a"))
+                .is_closed()
+        );
         drop(claim);
 
         fixture
             .tracker
-            .close("model-a", CloseOwner::Swap)
+            .close(&deployment_id_for_test("model-a"), CloseOwner::Swap)
             .expect("swap close");
         assert_eq!(
-            fixture.tracker.close("model-a", CloseOwner::IdlePause),
+            fixture
+                .tracker
+                .close(&deployment_id_for_test("model-a"), CloseOwner::IdlePause),
             Err(CloseRefusal::Closed)
         );
-        fixture.tracker.reopen("model-a", CloseOwner::Swap);
+        fixture
+            .tracker
+            .reopen(&deployment_id_for_test("model-a"), CloseOwner::Swap);
 
         assert_eq!(
-            fixture.tracker.close("model-a", CloseOwner::IdlePause),
+            fixture
+                .tracker
+                .close(&deployment_id_for_test("model-a"), CloseOwner::IdlePause),
             Ok(())
         );
         assert_eq!(
-            fixture.tracker.activity("model-a").closed_by,
+            fixture
+                .tracker
+                .activity(&deployment_id_for_test("model-a"))
+                .closed_by,
             BTreeSet::from([CloseOwner::IdlePause])
         );
     }
@@ -389,19 +437,38 @@ mod tests {
         fixture.publish(&["model-a", "model-b"]);
         fixture
             .tracker
-            .close("model-a", CloseOwner::IdlePause)
+            .close(&deployment_id_for_test("model-a"), CloseOwner::IdlePause)
             .expect("idle close");
 
         let admission = fixture.tracker.admission();
-        assert!(!admission.admits("model-a"));
-        assert!(admission.admits("model-b"));
+        assert!(!admission.admits(&deployment_id_for_test("model-a")));
+        assert!(admission.admits(&deployment_id_for_test("model-b")));
         drop(admission);
 
-        fixture.tracker.reopen("model-a", CloseOwner::Swap);
-        assert!(!fixture.tracker.admission().admits("model-a"));
-        fixture.tracker.reopen("model-a", CloseOwner::IdlePause);
-        assert!(fixture.tracker.admission().admits("model-a"));
-        assert!(!fixture.tracker.activity("model-a").is_closed());
+        fixture
+            .tracker
+            .reopen(&deployment_id_for_test("model-a"), CloseOwner::Swap);
+        assert!(
+            !fixture
+                .tracker
+                .admission()
+                .admits(&deployment_id_for_test("model-a"))
+        );
+        fixture
+            .tracker
+            .reopen(&deployment_id_for_test("model-a"), CloseOwner::IdlePause);
+        assert!(
+            fixture
+                .tracker
+                .admission()
+                .admits(&deployment_id_for_test("model-a"))
+        );
+        assert!(
+            !fixture
+                .tracker
+                .activity(&deployment_id_for_test("model-a"))
+                .is_closed()
+        );
     }
 
     #[test]
@@ -410,18 +477,28 @@ mod tests {
         fixture.publish(&["model-a"]);
         fixture
             .tracker
-            .close("model-a", CloseOwner::IdlePause)
+            .close(&deployment_id_for_test("model-a"), CloseOwner::IdlePause)
             .expect("idle close");
 
         fixture.publish(&[]);
         assert_eq!(
-            fixture.tracker.activity("model-a"),
+            fixture.tracker.activity(&deployment_id_for_test("model-a")),
             DeploymentActivity::default()
         );
         fixture.publish(&["model-a"]);
 
-        assert!(fixture.tracker.admission().admits("model-a"));
-        assert!(!fixture.tracker.activity("model-a").is_closed());
+        assert!(
+            fixture
+                .tracker
+                .admission()
+                .admits(&deployment_id_for_test("model-a"))
+        );
+        assert!(
+            !fixture
+                .tracker
+                .activity(&deployment_id_for_test("model-a"))
+                .is_closed()
+        );
     }
 
     #[test]
@@ -429,19 +506,32 @@ mod tests {
         let fixture = Fixture::new();
         fixture.publish(&["model-a"]);
         let started = fixture.clock.now();
-        let claim = fixture.tracker.claim_for_test("model-a");
+        let claim = fixture
+            .tracker
+            .claim_for_test(&deployment_id_for_test("model-a"));
 
         fixture
             .tracker
-            .close("model-a", CloseOwner::Swap)
+            .close(&deployment_id_for_test("model-a"), CloseOwner::Swap)
             .expect("swap close");
-        assert!(!fixture.tracker.admission().admits("model-a"));
-        assert_eq!(fixture.tracker.activity("model-a").in_flight, 1);
+        assert!(
+            !fixture
+                .tracker
+                .admission()
+                .admits(&deployment_id_for_test("model-a"))
+        );
+        assert_eq!(
+            fixture
+                .tracker
+                .activity(&deployment_id_for_test("model-a"))
+                .in_flight,
+            1
+        );
         fixture.clock.advance(Duration::from_secs(2));
         drop(claim);
 
         assert_eq!(
-            fixture.tracker.activity("model-a"),
+            fixture.tracker.activity(&deployment_id_for_test("model-a")),
             DeploymentActivity {
                 in_flight: 0,
                 last_finished: Some(started + Duration::from_secs(2)),
@@ -455,12 +545,18 @@ mod tests {
     fn the_drain_is_notified_once_a_closed_deployment_has_nothing_in_flight() {
         let fixture = Fixture::new();
         fixture.publish(&["model-a", "model-b"]);
-        let first = fixture.tracker.claim_for_test("model-a");
-        let second = fixture.tracker.claim_for_test("model-a");
-        let open = fixture.tracker.claim_for_test("model-b");
+        let first = fixture
+            .tracker
+            .claim_for_test(&deployment_id_for_test("model-a"));
+        let second = fixture
+            .tracker
+            .claim_for_test(&deployment_id_for_test("model-a"));
+        let open = fixture
+            .tracker
+            .claim_for_test(&deployment_id_for_test("model-b"));
         fixture
             .tracker
-            .close("model-a", CloseOwner::Swap)
+            .close(&deployment_id_for_test("model-a"), CloseOwner::Swap)
             .expect("swap close");
 
         drop(first);
@@ -470,7 +566,13 @@ mod tests {
 
         assert!(fixture.drain_notified());
         assert!(!fixture.drain_notified(), "one drain, one notification");
-        assert_eq!(fixture.tracker.activity("model-a").in_flight, 0);
+        assert_eq!(
+            fixture
+                .tracker
+                .activity(&deployment_id_for_test("model-a"))
+                .in_flight,
+            0
+        );
     }
 
     #[test]
@@ -479,34 +581,62 @@ mod tests {
         fixture.publish(&["model-a"]);
         fixture
             .tracker
-            .close("model-a", CloseOwner::Swap)
+            .close(&deployment_id_for_test("model-a"), CloseOwner::Swap)
             .expect("swap close");
 
-        fixture.tracker.reopen("model-a", CloseOwner::IdlePause);
-        assert!(!fixture.tracker.admission().admits("model-a"));
+        fixture
+            .tracker
+            .reopen(&deployment_id_for_test("model-a"), CloseOwner::IdlePause);
+        assert!(
+            !fixture
+                .tracker
+                .admission()
+                .admits(&deployment_id_for_test("model-a"))
+        );
 
-        fixture.tracker.reopen("model-a", CloseOwner::Swap);
-        assert!(fixture.tracker.admission().admits("model-a"));
+        fixture
+            .tracker
+            .reopen(&deployment_id_for_test("model-a"), CloseOwner::Swap);
+        assert!(
+            fixture
+                .tracker
+                .admission()
+                .admits(&deployment_id_for_test("model-a"))
+        );
     }
 
     #[test]
     fn a_swap_close_outlives_the_serving_target_until_the_swap_reopens() {
         let fixture = Fixture::new();
         fixture.publish(&["model-a"]);
-        let claim = fixture.tracker.claim_for_test("model-a");
+        let claim = fixture
+            .tracker
+            .claim_for_test(&deployment_id_for_test("model-a"));
         fixture
             .tracker
-            .close("model-a", CloseOwner::Swap)
+            .close(&deployment_id_for_test("model-a"), CloseOwner::Swap)
             .expect("swap close");
 
         fixture.publish(&[]);
         drop(claim);
         assert!(fixture.drain_notified());
         fixture.publish(&["model-a"]);
-        assert!(!fixture.tracker.admission().admits("model-a"));
+        assert!(
+            !fixture
+                .tracker
+                .admission()
+                .admits(&deployment_id_for_test("model-a"))
+        );
 
-        fixture.tracker.reopen("model-a", CloseOwner::Swap);
-        assert!(fixture.tracker.admission().admits("model-a"));
+        fixture
+            .tracker
+            .reopen(&deployment_id_for_test("model-a"), CloseOwner::Swap);
+        assert!(
+            fixture
+                .tracker
+                .admission()
+                .admits(&deployment_id_for_test("model-a"))
+        );
     }
 
     #[test]
@@ -515,13 +645,25 @@ mod tests {
         fixture.publish(&["model-a"]);
         let started = fixture.clock.now();
 
-        let first = fixture.tracker.admission().claim("model-a");
-        let second = fixture.tracker.admission().claim("model-a");
-        assert_eq!(fixture.tracker.activity("model-a").in_flight, 2);
+        let first = fixture
+            .tracker
+            .admission()
+            .claim(&deployment_id_for_test("model-a"));
+        let second = fixture
+            .tracker
+            .admission()
+            .claim(&deployment_id_for_test("model-a"));
+        assert_eq!(
+            fixture
+                .tracker
+                .activity(&deployment_id_for_test("model-a"))
+                .in_flight,
+            2
+        );
         fixture.clock.advance(Duration::from_secs(3));
         drop(first);
         assert_eq!(
-            fixture.tracker.activity("model-a"),
+            fixture.tracker.activity(&deployment_id_for_test("model-a")),
             DeploymentActivity {
                 in_flight: 1,
                 last_finished: Some(started + Duration::from_secs(3)),
@@ -533,7 +675,7 @@ mod tests {
         drop(second);
 
         assert_eq!(
-            fixture.tracker.activity("model-a"),
+            fixture.tracker.activity(&deployment_id_for_test("model-a")),
             DeploymentActivity {
                 in_flight: 0,
                 last_finished: Some(started + Duration::from_secs(7)),
@@ -547,14 +689,23 @@ mod tests {
     fn a_request_outliving_its_serving_target_is_counted_until_it_ends() {
         let fixture = Fixture::new();
         fixture.publish(&["model-a"]);
-        let claim = fixture.tracker.admission().claim("model-a");
+        let claim = fixture
+            .tracker
+            .admission()
+            .claim(&deployment_id_for_test("model-a"));
 
         fixture.publish(&[]);
-        assert_eq!(fixture.tracker.activity("model-a").in_flight, 1);
+        assert_eq!(
+            fixture
+                .tracker
+                .activity(&deployment_id_for_test("model-a"))
+                .in_flight,
+            1
+        );
         drop(claim);
 
         assert_eq!(
-            fixture.tracker.activity("model-a"),
+            fixture.tracker.activity(&deployment_id_for_test("model-a")),
             DeploymentActivity::default()
         );
     }
