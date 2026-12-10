@@ -430,7 +430,7 @@ mod tests {
         let now = SystemTime::now();
         let reading =
             |host: HostFacts, device_id: &str, facts: AcceleratorFacts| HardwareSnapshot {
-                observed_at: Some(dotcore_node_hardware::hardware::timestamp_from(now)),
+                observed_at: Some(dotcore_proto::timestamp::timestamp_from(now)),
                 host: Some(HostObservation {
                     result: Some(host_observation::Result::Facts(HostFacts {
                         host_name: "gpu1".to_owned(),

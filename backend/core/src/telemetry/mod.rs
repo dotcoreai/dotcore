@@ -16,6 +16,7 @@ use std::{
 };
 
 use dotcore_domain::real_time;
+use dotcore_proto::timestamp::timestamp_from;
 use dotcore_proto::{
     dotcore::telemetry::v1::{WorkloadResourceRecord, WorkloadResourceSource},
     google::protobuf::Timestamp,
@@ -149,7 +150,7 @@ pub fn new_workload_resource_record(
 ) -> WorkloadResourceRecord {
     WorkloadResourceRecord {
         record_id: new_record_id(),
-        recorded_at: Some(timestamp(recorded_at)),
+        recorded_at: Some(timestamp_from(recorded_at)),
         producer_version: PRODUCER_VERSION.to_owned(),
         source: source.into(),
         ..WorkloadResourceRecord::default()
@@ -167,14 +168,6 @@ fn new_record_id() -> String {
         bytes = nanos.to_le_bytes();
     }
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-fn timestamp(time: SystemTime) -> Timestamp {
-    let duration = time.duration_since(UNIX_EPOCH).unwrap_or_default();
-    Timestamp {
-        seconds: duration.as_secs().try_into().unwrap_or(i64::MAX),
-        nanos: duration.subsec_nanos() as i32,
-    }
 }
 
 #[cfg(test)]

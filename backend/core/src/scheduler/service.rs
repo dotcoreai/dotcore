@@ -411,7 +411,7 @@ impl MemberStatusReader<'_> {
             .idle_time(deployment_id)
             .filter(|_| desired == ModelDeploymentDesiredState::Present)
             .and_then(|idle_time| pause_deadline(&activity, idle_time, self.shared.started))
-            .map(|deadline| crate::metrics::timestamp(self.wall_time(deadline)));
+            .map(|deadline| dotcore_proto::timestamp::timestamp_from(self.wall_time(deadline)));
         SchedulingRuleMemberStatus {
             model_deployment_id: deployment_id.to_owned(),
             sleeping: desired == ModelDeploymentDesiredState::Paused
@@ -702,7 +702,7 @@ mod tests {
             waking: false,
             waiting_requests: 0,
             pauses_at: pauses_at.map(|seconds| {
-                crate::metrics::timestamp(UNIX_EPOCH + Duration::from_secs(seconds))
+                dotcore_proto::timestamp::timestamp_from(UNIX_EPOCH + Duration::from_secs(seconds))
             }),
             draining: false,
         };

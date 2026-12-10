@@ -10,6 +10,7 @@
 use std::{pin::Pin, sync::Arc, time::Duration};
 
 use dotcore_domain::clock::Clock;
+use dotcore_proto::timestamp::timestamp_from;
 use dotcore_proto::{
     dotcore::site::v1::{
         ApproveJoinRequest, ApproveJoinResponse, CancelJoinRequest, CancelJoinResponse,
@@ -27,7 +28,7 @@ use dotcore_proto::{
         site_membership_service_server::{SiteMembershipService, SiteMembershipServiceServer},
         watch_join_response,
     },
-    google::protobuf::{Empty, Timestamp},
+    google::protobuf::Empty,
 };
 use futures_util::{Stream, stream};
 use tokio::task;
@@ -87,7 +88,7 @@ impl SiteMembershipService for MembershipManagementService {
         Ok(Response::new(StartJoinResponse {
             join_id: started.join_id,
             token: started.token.encode(),
-            expires_at: Some(timestamp(started.expires_at)),
+            expires_at: Some(timestamp_from(started.expires_at)),
         }))
     }
 
@@ -314,7 +315,7 @@ fn join_state(status: &JoinStatus) -> JoinState {
                         join_attempt_outcome::Outcome::Failed(reason.clone())
                     }
                 }),
-                at: Some(timestamp(attempt.at)),
+                at: Some(timestamp_from(attempt.at)),
             }),
         }),
         JoinStatus::AwaitingApproval {
@@ -472,16 +473,6 @@ fn registry_status(error: JoinRegistryError) -> Status {
             tracing::warn!(error = %error, "node join could not start");
             Status::internal("the manager could not start a join")
         }
-    }
-}
-
-pub(super) fn timestamp(time: std::time::SystemTime) -> Timestamp {
-    let since_epoch = time
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    Timestamp {
-        seconds: i64::try_from(since_epoch.as_secs()).unwrap_or(i64::MAX),
-        nanos: i32::try_from(since_epoch.subsec_nanos()).unwrap_or(0),
     }
 }
 

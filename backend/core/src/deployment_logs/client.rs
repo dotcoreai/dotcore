@@ -25,6 +25,7 @@ use dotcore_proto::dotcore::{
     model::v1::ModelDeploymentDesiredState,
     site::v1::Site,
 };
+use dotcore_proto::timestamp::timestamp_from;
 use dotcore_runtime::{
     RuntimeBackendError, RuntimeLogEvent, RuntimeLogHistory, RuntimeLogSource,
     RuntimeLogSourceHistory, RuntimeLogSourceStream, RuntimeLogStream,
@@ -41,7 +42,7 @@ use tokio_util::sync::CancellationToken;
 use tonic::{Status, transport::Channel};
 use tracing::{debug, warn};
 
-use super::{DeploymentLogReader, MESSAGE_LIMIT_BYTES, runtime_entry, runtime_error, timestamp};
+use super::{DeploymentLogReader, MESSAGE_LIMIT_BYTES, runtime_entry, runtime_error};
 use crate::management_logs::{
     DeploymentLogError, DeploymentLogFollowFailure, DeploymentLogFollowQuery,
     DeploymentLogReadQuery, DeploymentLogStreams, NODE_LOG_DEADLINE,
@@ -368,7 +369,7 @@ pub(super) async fn read_from(
         target: Some(request.target(&connection)),
         source_names: request.source_names(),
         maximum_entries: u32::from(query.history().maximum_entries().get()),
-        before_timestamp: query.history().before_timestamp().map(timestamp),
+        before_timestamp: query.history().before_timestamp().map(timestamp_from),
     };
     let call = real_time::bound(deadline, connection.read(message)).await;
     let outcome = match call {
@@ -431,7 +432,7 @@ pub(super) async fn follow_from(
             .iter()
             .map(|(source_name, latest)| DeploymentLogResumePosition {
                 source_name: source_name.clone(),
-                latest_timestamp: Some(timestamp(*latest)),
+                latest_timestamp: Some(timestamp_from(*latest)),
             })
             .collect(),
     };

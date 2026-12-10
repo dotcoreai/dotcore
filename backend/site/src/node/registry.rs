@@ -8,7 +8,7 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use dotcore_domain::{SiteNodeId, SiteNodeIdError};
-use dotcore_node_hardware::hardware::timestamp_from;
+use dotcore_proto::timestamp::timestamp_from;
 use dotcore_proto::{
     dotcore::{
         observation::v1::{

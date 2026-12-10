@@ -13,24 +13,22 @@ use std::{
     future::Future,
     pin::Pin,
     sync::{Arc, Mutex},
-    time::{SystemTime, UNIX_EPOCH},
+    time::SystemTime,
 };
 
 use dotcore_domain::{ResolvedAccelerators, host_process::HostProcessIdentity};
-use dotcore_proto::{
-    dotcore::{
-        deployment::v1::{
-            AcceleratorMemoryDeviceUsage, AcceleratorMemoryObservation, AcceleratorMemoryUsageSet,
-            accelerator_memory_observation,
-        },
-        model::v1::{
-            ModelDeploymentDeclaration, ModelDeploymentState, ModelDeploymentStatus,
-            model_deployment_snapshot,
-        },
-        site::v1::ExecutionTarget,
+use dotcore_proto::dotcore::{
+    deployment::v1::{
+        AcceleratorMemoryDeviceUsage, AcceleratorMemoryObservation, AcceleratorMemoryUsageSet,
+        accelerator_memory_observation,
     },
-    google::protobuf::Timestamp,
+    model::v1::{
+        ModelDeploymentDeclaration, ModelDeploymentState, ModelDeploymentStatus,
+        model_deployment_snapshot,
+    },
+    site::v1::ExecutionTarget,
 };
+use dotcore_proto::timestamp::timestamp_from;
 use dotcore_runtime::{
     ObservedWorkload, ProcessMemory, ProcessMemoryObservation, ProcessMemoryUnavailable,
     WorkloadId, WorkloadObservation,
@@ -561,7 +559,7 @@ fn project_with_runtime(
                     .and_then(|resolved| resolved.single_id().map(str::to_owned))
                     .unwrap_or_default();
                 return AcceleratorMemoryObservation {
-                    observed_at: Some(timestamp(*observed_at)),
+                    observed_at: Some(timestamp_from(*observed_at)),
                     refresh: None,
                     result: Some(accelerator_memory_observation::Result::Available(
                         AcceleratorMemoryUsageSet {
@@ -688,16 +686,9 @@ fn observation_identity(observation: &WorkloadObservation) -> Option<&ObservedWo
     }
 }
 
-fn timestamp(time: SystemTime) -> Timestamp {
-    let elapsed = time.duration_since(UNIX_EPOCH).unwrap_or_default();
-    Timestamp {
-        seconds: i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX),
-        nanos: elapsed.subsec_nanos() as i32,
-    }
-}
 #[cfg(test)]
 pub(super) mod tests {
-    use std::time::Duration;
+    use std::time::{Duration, UNIX_EPOCH};
 
     use dotcore_domain::hardware_observation::{
         AcceleratorProcessObservation, AcceleratorVendorProcessObservation,

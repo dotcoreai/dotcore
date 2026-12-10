@@ -1007,9 +1007,9 @@ fn encoded_history_response_bytes(
             })
             .collect(),
         entries: entries.iter().cloned().map(model_log_entry).collect(),
-        next_before_timestamp: entries
-            .first()
-            .map(|entry| protobuf_timestamp(whole_second_before(entry.timestamp))),
+        next_before_timestamp: entries.first().map(|entry| {
+            dotcore_proto::timestamp::timestamp_from(whole_second_before(entry.timestamp))
+        }),
         history_state: if older_output_may_remain {
             DeploymentLogHistoryState::OlderOutputMayRemain as i32
         } else {
@@ -1020,7 +1020,7 @@ fn encoded_history_response_bytes(
             .iter()
             .map(|(source_name, timestamp)| DeploymentLogResumePosition {
                 source_name: source_name.clone(),
-                latest_timestamp: Some(protobuf_timestamp(*timestamp)),
+                latest_timestamp: Some(dotcore_proto::timestamp::timestamp_from(*timestamp)),
             })
             .collect(),
     }
@@ -1039,17 +1039,9 @@ fn model_log_entry(
             RuntimeLogStreamKind::Stdout => DeploymentLogStream::Stdout as i32,
             RuntimeLogStreamKind::Stderr => DeploymentLogStream::Stderr as i32,
         },
-        timestamp: Some(protobuf_timestamp(entry.timestamp)),
+        timestamp: Some(dotcore_proto::timestamp::timestamp_from(entry.timestamp)),
         content: entry.content,
         truncated: entry.truncated,
-    }
-}
-
-fn protobuf_timestamp(time: SystemTime) -> dotcore_proto::google::protobuf::Timestamp {
-    let duration = time.duration_since(UNIX_EPOCH).unwrap_or_default();
-    dotcore_proto::google::protobuf::Timestamp {
-        seconds: duration.as_secs().try_into().unwrap_or(i64::MAX),
-        nanos: duration.subsec_nanos() as i32,
     }
 }
 

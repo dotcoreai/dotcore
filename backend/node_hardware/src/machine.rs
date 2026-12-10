@@ -17,6 +17,7 @@ use dotcore_domain::{
     Accelerator, ExecutionPlatform, ExecutionPlatformError, clock::SystemClock,
     hardware_observation::HardwareSnapshotSource,
 };
+use dotcore_proto::timestamp::timestamp_from;
 use dotcore_proto::{
     dotcore::{
         node::v1::{
@@ -33,7 +34,7 @@ use dotcore_proto::{
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 
-use crate::hardware::{SystemHardwareSnapshotCollector, timestamp_from};
+use crate::hardware::SystemHardwareSnapshotCollector;
 
 /// The named machines compiled into the binary: each name with its YAML description.
 const NAMED_MACHINES: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/named_machines.rs"));
