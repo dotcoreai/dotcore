@@ -67,10 +67,10 @@ use crate::model::realizer::launch::{resolved_launch, selected_target, workload_
 use crate::{
     dispatch::model::{RuntimeTargetMap, RuntimeTargetMapBuilder},
     model::{
-        repository::ModelDeclarationRepositoryError,
-        state::{
+        current_state::{
             CurrentStateError, CurrentStateMutation, CurrentStateRepository, CurrentStateSnapshot,
         },
+        repository::ModelDeclarationRepositoryError,
     },
 };
 

@@ -31,11 +31,11 @@ use crate::model::controller::{
     ModelLifecycleError,
     state::{configuration, current_error, desired_error, desired_state},
 };
+use crate::model::current_state::CurrentStateRepository;
 use crate::model::realizer::accelerator_memory::deployment_scope;
-use crate::model::state::CurrentStateRepository;
 use crate::model::{
+    current_state::retain_start_steps,
     engine::started_context::{overcommit_message, started_overcommit},
-    state::retain_start_steps,
 };
 
 /// Reads an inference controller's projected deployments as the list read does, without waiting

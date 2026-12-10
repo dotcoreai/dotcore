@@ -37,7 +37,7 @@ use crate::model::controller::{
     },
 };
 use crate::model::{
-    state::{CurrentStateError, CurrentStateRepository},
+    current_state::{CurrentStateError, CurrentStateRepository},
     upstream::{
         HealthDependencies, HealthJitter, HealthSchedule, ProbeClassification, VerificationHttp,
         VerificationObservation, VerificationRequest, VerificationTransportError,
@@ -635,7 +635,7 @@ mod tests {
                 upstream_desired_deployment, valid_upstream_desired_deployment,
             },
         },
-        state::CurrentStateRepository,
+        current_state::CurrentStateRepository,
         upstream::{
             HealthDependencies, ScriptedVerificationHttp, StableHealthJitter,
             VerificationObservation, VerificationTransportError,

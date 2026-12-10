@@ -11,6 +11,7 @@ use dotcore_site::{repository::ApplicationRouteReference, validation::SiteDeclar
 mod advisory;
 pub(crate) mod compatibility;
 pub(crate) mod controller;
+pub(crate) mod current_state;
 pub(crate) mod domain;
 pub mod engine;
 mod memory_parameter_fit;
@@ -23,7 +24,6 @@ pub mod resolution;
 pub(crate) mod selection;
 pub(crate) mod service;
 pub mod sizing_scenario;
-pub(crate) mod state;
 mod upstream;
 
 pub(crate) use recommendation::recommend_models;

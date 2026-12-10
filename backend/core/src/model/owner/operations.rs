@@ -28,8 +28,8 @@ use crate::model::controller::{
     ModelLifecycleController,
     state::{desired_state, is_absent},
 };
+use crate::model::current_state::CurrentStateRepository;
 use crate::model::owner::ModelOwner;
-use crate::model::state::CurrentStateRepository;
 use dotcore_domain::deployment::ModelDeploymentId;
 
 impl<D, S> ModelLifecycleController for crate::model::controller::InferenceController<D, S>
@@ -1505,8 +1505,8 @@ mod tests {
             TestCurrent, TestDesired, TestFailure, assert_result, current_deployment,
             test_placement, upstream_desired_deployment,
         },
+        current_state::CurrentStateRepository,
         domain::ModelDeploymentExposureIntent,
-        state::CurrentStateRepository,
         upstream::{ScriptedVerificationHttp, VerificationObservation, VerificationTransportError},
     };
     use crate::serving_state::{ServingTarget, node_target_for_test};

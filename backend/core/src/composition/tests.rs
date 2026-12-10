@@ -1366,8 +1366,9 @@ async fn late_current_state_failure_preserves_typed_error_and_failure_telemetry(
         panic!("invalid current state must fail composition");
     };
 
-    let CompositionError::CurrentState(crate::model::state::CurrentStateError::Decode(source)) =
-        &error
+    let CompositionError::CurrentState(crate::model::current_state::CurrentStateError::Decode(
+        source,
+    )) = &error
     else {
         panic!("current-state decode error");
     };

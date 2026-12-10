@@ -1186,7 +1186,7 @@ pub enum ModelDeclarationRepositoryError {
     TeardownMismatch(String),
 
     #[error("lifecycle generation state failed: {0}")]
-    LifecycleState(#[source] crate::model::state::CurrentStateError),
+    LifecycleState(#[source] crate::model::current_state::CurrentStateError),
 
     #[error("desired deployment {0:?} is not an upstream model")]
     NotUpstreamDeployment(String),

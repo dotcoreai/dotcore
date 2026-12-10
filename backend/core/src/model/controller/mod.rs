@@ -28,9 +28,9 @@ use dotcore_site::{
 use tokio::sync::Notify;
 
 use crate::model::{
-    ModelTeardownApplicationRouteBlocker, domain::ModelDeploymentExposureIntent,
-    realizer::ModelRealizerInner, repository::ModelDeclarationRepositoryError,
-    sizing_scenario::SizingScenario, state::CurrentStateRepository,
+    ModelTeardownApplicationRouteBlocker, current_state::CurrentStateRepository,
+    domain::ModelDeploymentExposureIntent, realizer::ModelRealizerInner,
+    repository::ModelDeclarationRepositoryError, sizing_scenario::SizingScenario,
 };
 use crate::serving_state::ServingTargetsSource;
 
@@ -589,7 +589,7 @@ pub enum ModelLifecycleError {
     ModelRepository(#[from] ModelDeclarationRepositoryError),
 
     #[error(transparent)]
-    CurrentState(#[from] crate::model::state::CurrentStateError),
+    CurrentState(#[from] crate::model::current_state::CurrentStateError),
 
     #[error(transparent)]
     Runtime(#[from] crate::dispatch::model::RuntimeTargetError),
@@ -844,12 +844,12 @@ impl ModelLifecycleError {
     }
 
     pub(super) fn from_current_state(
-        error: impl Into<crate::model::state::CurrentStateError>,
+        error: impl Into<crate::model::current_state::CurrentStateError>,
     ) -> Self {
         let error = error.into();
         match error {
-            crate::model::state::CurrentStateError::OutcomeUncertain(_)
-            | crate::model::state::CurrentStateError::Poisoned => {
+            crate::model::current_state::CurrentStateError::OutcomeUncertain(_)
+            | crate::model::current_state::CurrentStateError::Poisoned => {
                 Self::outcome_uncertain_with_source(
                     "current-state persistence outcome is uncertain",
                     error,

@@ -62,9 +62,9 @@ use crate::model::controller::{
         unavailable_state, verification_progress_state,
     },
 };
+use crate::model::current_state::CurrentStateRepository;
 use crate::model::realizer::launch::{resolved_launch, selected_target, workload_launch};
 use crate::model::realizer::preparation::{PreparationEntry, PreparationLease, PreparationTicket};
-use crate::model::state::CurrentStateRepository;
 use crate::{
     deployment_logs::PreparationOwner,
     dispatch::model::{RuntimeTargetError, RuntimeTargetMap, TargetObservation},
@@ -3265,7 +3265,7 @@ impl From<WorkloadObservation> for TransitionedWorkload {
 impl<D, S, R> super::ModelRealizer<D, S, R>
 where
     D: crate::model::controller::ModelRealizationInput + 'static,
-    S: crate::model::state::CurrentStateRepository + 'static,
+    S: crate::model::current_state::CurrentStateRepository + 'static,
     R: crate::model::controller::ModelRealizationResults + 'static,
 {
     /// Starts the observer that reconciles desired deployments with runtime observations.

@@ -16,8 +16,8 @@ use super::ModelLifecycleError;
 use crate::{
     inference::{EngineBinding, EngineReadiness},
     model::{
+        current_state::CurrentStateError,
         engine::{EngineIntegrationRegistry, startup_refusal::StartupRefusal},
-        state::CurrentStateError,
     },
 };
 
@@ -1033,8 +1033,8 @@ mod tests {
                 test_site, test_strata_desired_deployment,
             },
         },
+        current_state::CurrentStateError,
         repository::ModelDeclarationRepositoryError,
-        state::CurrentStateError,
     };
 
     #[test]

@@ -46,10 +46,10 @@ use tracing::{debug, info, warn};
 
 use crate::model::{
     controller::{ModelLifecycleError, state::status_message},
+    current_state::CurrentStateRepository,
+    current_state::{CurrentStateError, retain_start_steps},
     engine::engine_pin::{validate_local_declaration, with_node_pins},
     owner::InferenceController,
-    state::CurrentStateRepository,
-    state::{CurrentStateError, retain_start_steps},
 };
 
 /// Stored node byte progress moves in steps of this fraction of a known total (5%).
@@ -633,7 +633,7 @@ mod tests {
     #[test]
     fn storage_and_uncertain_outcomes_are_retryable_and_rejections_are_not() {
         let storage = RemoteStatusError::Storage(Box::new(ModelLifecycleError::CurrentState(
-            crate::model::state::CurrentStateError::Storage(anyhow::anyhow!(
+            crate::model::current_state::CurrentStateError::Storage(anyhow::anyhow!(
                 "injected state.pb write failure"
             )),
         )));

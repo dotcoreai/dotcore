@@ -27,7 +27,7 @@ use crate::model::controller::{
 };
 use crate::{
     dispatch::model::{RuntimeTargetMap, TargetObservation},
-    model::state::{CurrentStateError, CurrentStateRepository},
+    model::current_state::{CurrentStateError, CurrentStateRepository},
 };
 
 /// Typed failures that are retained as model teardown status data.
@@ -600,7 +600,7 @@ mod tests {
                     test_desired_deployment, test_runtime_error, test_runtime_target, test_site,
                 },
             },
-            state::CurrentStateRepository,
+            current_state::CurrentStateRepository,
         },
     };
 

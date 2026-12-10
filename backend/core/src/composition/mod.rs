@@ -839,7 +839,7 @@ pub enum CompositionError {
     Controller(#[from] crate::model::controller::ModelLifecycleError),
 
     #[error(transparent)]
-    CurrentState(#[from] crate::model::state::CurrentStateError),
+    CurrentState(#[from] crate::model::current_state::CurrentStateError),
 }
 
 /// Opens the site's owner current state for a full-site start after checking that the site keeps
@@ -857,10 +857,10 @@ pub(super) fn open_owner_state(configuration: &SitePaths) -> CompositionResult<F
 }
 
 pub(super) fn lifecycle_current_state_error(
-    error: impl Into<crate::model::state::CurrentStateError>,
+    error: impl Into<crate::model::current_state::CurrentStateError>,
 ) -> CompositionError {
     match error.into() {
-        crate::model::state::CurrentStateError::SiteInput(error) => {
+        crate::model::current_state::CurrentStateError::SiteInput(error) => {
             CompositionError::SiteRepository(error)
         }
         error => CompositionError::CurrentState(error),

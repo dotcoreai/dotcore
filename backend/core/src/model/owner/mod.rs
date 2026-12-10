@@ -18,8 +18,8 @@ use crate::{
     capacity::workloads::SiteWorkloadSource,
     model::{
         controller::{DesiredDeploymentRepository, ServingTargetsSourceProvider},
+        current_state::CurrentStateRepository,
         owner::node_targets::NodeTargetProjectorTask,
-        state::CurrentStateRepository,
     },
     serving_state::{ServingTargetsPublisher, ServingTargetsSource},
 };

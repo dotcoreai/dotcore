@@ -17,8 +17,8 @@ use dotcore_proto::dotcore::deployment::private::v1::DeploymentOwnerKind;
 use dotcore_runtime::{RuntimeLogSource, RuntimeLogSourceHistory, RuntimeLogSourceSelection};
 
 use crate::model::controller::DesiredDeploymentRepository;
+use crate::model::current_state::CurrentStateRepository;
 use crate::model::owner::InferenceController;
-use crate::model::state::CurrentStateRepository;
 use crate::{
     deployment_logs::{
         NodeDeploymentLogs, NodeLogRequest, NodeLogSelection, model_steps, step_source,

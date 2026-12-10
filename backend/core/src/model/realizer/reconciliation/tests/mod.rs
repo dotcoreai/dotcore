@@ -76,9 +76,9 @@ use crate::{
                 test_runtime_target, test_site,
             },
         },
+        current_state::CurrentStateRepository,
         domain::ModelDeploymentExposureIntent,
         realizer::ModelRealizerInner,
-        state::CurrentStateRepository,
     },
 };
 

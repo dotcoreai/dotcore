@@ -39,7 +39,7 @@ use crate::model::realizer::reconciliation::paused_initial_state;
 use crate::serving_state::{LocalServingTargetsPublisher, ServingTargetsPublisher};
 use crate::{
     dispatch::model::{RuntimeTargetMap, TargetObservation},
-    model::state::CurrentStateRepository,
+    model::current_state::CurrentStateRepository,
 };
 
 #[expect(
@@ -590,7 +590,7 @@ mod tests {
                     valid_upstream_desired_deployment,
                 },
             },
-            state::CurrentStateRepository,
+            current_state::CurrentStateRepository,
         },
     };
 

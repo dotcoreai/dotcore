@@ -55,9 +55,9 @@ use crate::model::controller::{
 };
 use crate::model::realizer::reconciliation::PassWakeup;
 use crate::model::{
+    current_state::{CurrentStateError, CurrentStateRepository},
     engine::engine_pin::{ENGINE_SELECTION_KEY, unpinned_engine_selection, with_node_pins},
     engine::resolved_launch::ResolvedModelLaunch,
-    state::{CurrentStateError, CurrentStateRepository},
 };
 
 /// Failure code of a deployment whose development engine did not resolve on its node.

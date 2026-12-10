@@ -50,7 +50,7 @@ const TOP_LEVEL_ROWS: &[&[&str]] = &[
 /// Rows inside `model`, one module per row, lowest first.
 const MODEL_ROWS: &[&[&str]] = &[
     &["domain"],
-    &["state"],
+    &["current_state"],
     &["upstream"],
     &["engine"],
     &["selection"],

@@ -121,7 +121,7 @@ impl CrashTracker {
 impl<D, S, R> ModelRealizerInner<D, S, R>
 where
     D: crate::model::controller::ModelRealizationInput,
-    S: crate::model::state::CurrentStateRepository,
+    S: crate::model::current_state::CurrentStateRepository,
     R: crate::model::controller::ModelRealizationResults,
 {
     /// Records that this node started the deployment's engine, or saw it running, in its current
