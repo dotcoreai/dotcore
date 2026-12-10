@@ -3,6 +3,8 @@
 //! Resolution is pure and controller-owned. It overlays generic values, dispatches
 //! engine-owned realization and translation, then returns one self-contained snapshot.
 
+pub(crate) mod memory_mode;
+
 use dotcore_artifact::{ArtifactManager, LocalImageIdentityResolutionError};
 use dotcore_catalog::{
     ACCELERATOR_MEMORY_RESOURCE, Catalog, CatalogError, CatalogLocalModelDeclarations,
@@ -52,16 +54,16 @@ use crate::{
             CustomArgumentConflict, EngineContext, EngineIntegrationError,
             EngineIntegrationRegistry, engine_artifact_kinds,
         },
-        memory_mode::{
-            AvailableModes, ResolvedMemory, TargetMemory, check_available, check_complete,
-            check_supplied, resolve_memory, resolve_mode,
-        },
         resolved::ResolvedHardwareRequirementsValue,
         selection::{
             EngineArtifactSelectionError, MatchedEngineTarget, SelectedEngineArtifact,
             select_approved_engine_artifact,
         },
     },
+};
+use memory_mode::{
+    AvailableModes, ResolvedMemory, TargetMemory, check_available, check_complete, check_supplied,
+    resolve_memory, resolve_mode,
 };
 
 /// Generic catalog selection and normalized values resolved before engine realization.

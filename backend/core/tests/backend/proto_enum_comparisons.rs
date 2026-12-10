@@ -28,8 +28,8 @@ const ALLOWED: &[(&str, usize)] = &[
     ("model/controller/state.rs", 3),
     ("model/controller/teardown.rs", 1),
     ("model/controller/upstream.rs", 1),
-    ("model/memory_mode.rs", 1),
     ("model/repository.rs", 3),
+    ("model/resolution/memory_mode.rs", 1),
     // removed when the comparisons convert: engines basalt, strata and ninfer
     ("model/engine/basalt/declaration.rs", 6),
     ("model/engine/basalt/plan.rs", 1),

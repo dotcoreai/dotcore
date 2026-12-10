@@ -1524,9 +1524,9 @@ mod tests {
 
     #[test]
     fn a_by_context_launch_without_sizing_tells_the_operator_to_deploy_in_full_gpu() {
-        let refusal = crate::model::memory_mode::check_available(
+        let refusal = crate::model::resolution::memory_mode::check_available(
             crate::inference::memory_mode::MemoryMode::ByContext,
-            crate::model::memory_mode::AvailableModes {
+            crate::model::resolution::memory_mode::AvailableModes {
                 by_context: false,
                 full_gpu: true,
             },

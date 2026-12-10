@@ -62,7 +62,6 @@ const MODEL_ROWS: &[&[&str]] = &[
     &["engine_pin"],
     &["engine"],
     &["selection"],
-    &["memory_mode"],
     &["resolution"],
     &["memory_parameter_fit"],
     &["sizing_scenario"],
@@ -92,8 +91,6 @@ const MODEL_ALLOWED: &[(&str, &str)] = &[
     ("model/engine/strata/declaration.rs", "resolution"),
     // kept while engines stay in this crate
     ("model/engine/vllm/declaration.rs", "resolution"),
-    // removed when `memory_mode` becomes a child of `resolution`
-    ("model/memory_mode.rs", "resolution"),
 ];
 
 #[test]

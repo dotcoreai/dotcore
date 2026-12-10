@@ -783,7 +783,7 @@ pub(crate) fn estimate_on_execution_target(
         estimates_apply,
         observed_at,
     );
-    let memory_modes = crate::model::memory_mode::memory_modes(completed, &resolved);
+    let memory_modes = crate::model::resolution::memory_mode::memory_modes(completed, &resolved);
     let (memory_parameter_fits, largest) = if estimates_apply {
         let fits = crate::model::memory_parameter_fit::memory_parameter_fits(
             catalog, profile_id, supplied, completed, &resolved, &selected,
