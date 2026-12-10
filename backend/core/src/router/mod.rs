@@ -1,6 +1,5 @@
 //! Private inference request handling over route-manager snapshots and controller-published serving targets.
 
-pub(crate) mod activity;
 pub(crate) mod adapters;
 pub(crate) mod cancellation;
 pub(crate) mod decision_validation;

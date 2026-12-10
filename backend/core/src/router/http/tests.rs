@@ -31,7 +31,6 @@ use super::{
 use crate::{
     inference::adapter::{AdapterAttempt, AdapterError, AdapterResponse},
     router::{
-        activity::{ActivityTracker, CloseOwner, CloseRefusal, DeploymentActivity},
         cancellation::{RequestCancellation, RequestCancellationReason},
         metrics::RequestOutcome,
         metrics::{
@@ -43,7 +42,10 @@ use crate::{
         peer_service::test_support::{DEPLOYMENT, Script, WORKER_NODE_ID},
         selection::TargetSelectionError,
     },
-    serving_state::ServingTargetsRevocationReason,
+    serving_state::{
+        ServingTargetsRevocationReason,
+        activity::{ActivityTracker, CloseOwner, CloseRefusal, DeploymentActivity},
+    },
 };
 
 #[test]

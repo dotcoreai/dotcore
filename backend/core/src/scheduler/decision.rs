@@ -31,7 +31,7 @@ use super::{
     swap::{SwapAction, SwapContext, SwapQueues},
     wake::{WakeAnswer, WakeEnd, WakeReceivers, WakeSignal},
 };
-use crate::router::activity::{CloseOwner, DeploymentActivity};
+use crate::serving_state::activity::{CloseOwner, DeploymentActivity};
 
 /// Running decision task of one scheduler; dropping it stops the task.
 pub(crate) struct SchedulerTask {

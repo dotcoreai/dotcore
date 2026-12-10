@@ -40,9 +40,9 @@ use super::{
     repository::{SchedulingRuleError, SchedulingRuleRepository},
     wake::{WakeBoard, WakeInbox, WakeReceivers},
 };
-use crate::{
-    router::activity::{ActivityTracker, CloseOwner},
-    serving_state::ServingTargetsSource,
+use crate::serving_state::{
+    ServingTargetsSource,
+    activity::{ActivityTracker, CloseOwner},
 };
 
 /// The model scheduler: owner of scheduling rules and of every automatic pause and wake

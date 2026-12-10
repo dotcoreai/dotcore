@@ -13,7 +13,6 @@ use tokio::sync::watch;
 use tracing::{debug, debug_span, field, warn};
 
 use super::{
-    activity::{ActivityClaim, ActivityTracker},
     adapters::peer::PeerInferenceClient,
     cancellation::{RequestCancellation, RequestCancellationReason},
     metrics::{RequestMeter, RouterMetrics},
@@ -22,6 +21,7 @@ use crate::{
     inference::{InferenceRequest, InvalidRequest, ResolvedModelImageInputCapacity},
     route_manager::{CompiledRouteSnapshot, RouteManager},
     scheduler::{WakeSignals, WakeableDeployments},
+    serving_state::activity::{ActivityClaim, ActivityTracker},
     serving_state::{
         NodeServingTarget, ServingTarget, ServingTargetsLease, ServingTargetsSource,
         UpstreamServingTarget,
@@ -867,10 +867,9 @@ mod tests {
         *,
     };
     use crate::{
-        router::activity::CloseOwner,
         serving_state::{
-            NodeDispatch, ServingTarget, ServingTargetsPublisher, node_target_for_test,
-            upstream_target_for_test,
+            NodeDispatch, ServingTarget, ServingTargetsPublisher, activity::CloseOwner,
+            node_target_for_test, upstream_target_for_test,
         },
         test_support::private_tls::TestAuthority,
     };
@@ -1795,8 +1794,7 @@ pub(super) mod test_support {
     use crate::{
         inference::InferenceRequest,
         route_manager::{RouteAvailabilityTargetsSource, RouteDeclarationRepository, RouteManager},
-        router::activity::ActivityTracker,
-        serving_state::ServingTargetsPublisher,
+        serving_state::{ServingTargetsPublisher, activity::ActivityTracker},
     };
 
     /// A router over a site's model deployments and routes; no target is ready until the test

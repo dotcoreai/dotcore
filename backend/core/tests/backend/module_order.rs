@@ -57,14 +57,6 @@ const TOP_LEVEL_ALLOWED: &[(&str, &str)] = &[
     ("router/http/connection.rs", "scheduler"),
     // removed by 02.15
     ("router/selection.rs", "scheduler"),
-    // removed by 02.14
-    ("scheduler/decision.rs", "router"),
-    // removed by 02.14
-    ("scheduler/idle.rs", "router"),
-    // removed by 02.14
-    ("scheduler/service.rs", "router"),
-    // removed by 02.14
-    ("scheduler/swap/queue.rs", "router"),
     // removed by 02.27
     ("telemetry/fit/mod.rs", "model"),
     // removed by 02.15

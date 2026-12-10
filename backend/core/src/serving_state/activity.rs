@@ -17,7 +17,7 @@ use std::{
 use dotcore_domain::clock::Clock;
 use tokio::{sync::Notify, time::Instant};
 
-use crate::serving_state::ServingTargetsSource;
+use super::ServingTargetsSource;
 
 /// Shared per-deployment request activity and closes; clones share the same state.
 ///
@@ -162,7 +162,7 @@ impl ActivityTracker {
     /// admission ends, so no close can be set in between.
     ///
     /// Lock order: callers take it while holding the serving-targets lock, never the reverse.
-    pub(super) fn admission(&self) -> ActivityAdmission<'_> {
+    pub(crate) fn admission(&self) -> ActivityAdmission<'_> {
         ActivityAdmission {
             tracker: self,
             deployments: self.deployments(),
@@ -237,21 +237,21 @@ impl ActivityTracker {
 
 /// One admission in progress, holding the tracker lock: it answers which deployments may be
 /// admitted and claims the selected one.
-pub(super) struct ActivityAdmission<'a> {
+pub(crate) struct ActivityAdmission<'a> {
     tracker: &'a ActivityTracker,
     deployments: MutexGuard<'a, HashMap<String, DeploymentActivity>>,
 }
 
 impl ActivityAdmission<'_> {
     /// Whether a request may be admitted to `deployment_id`: it is not closed.
-    pub(super) fn admits(&self, deployment_id: &str) -> bool {
+    pub(crate) fn admits(&self, deployment_id: &str) -> bool {
         self.deployments
             .get(deployment_id)
             .is_none_or(|activity| !activity.is_closed())
     }
 
     /// Counts one request in flight on `deployment_id` and ends the admission.
-    pub(super) fn claim(mut self, deployment_id: &str) -> ActivityClaim {
+    pub(crate) fn claim(mut self, deployment_id: &str) -> ActivityClaim {
         self.deployments
             .entry(deployment_id.to_owned())
             .or_default()

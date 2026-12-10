@@ -18,13 +18,13 @@ use tracing::{debug, info, warn};
 
 use super::plan::{GroupMember, MemberRole, Recency, WakePlan, plan};
 use crate::{
-    router::activity::{ActivityTracker, CloseOwner},
     scheduler::{
         CapacitySnapshot, SchedulerCapacity,
         lifecycle::DeploymentState,
         policy::SchedulingPolicy,
         wake::{WakeBoard, WakeEnd},
     },
+    serving_state::activity::{ActivityTracker, CloseOwner},
 };
 
 /// The swap running on each node and the wakes waiting there, in arrival order.

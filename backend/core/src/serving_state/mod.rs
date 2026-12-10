@@ -4,6 +4,7 @@
 //! route requests to them: views of ready targets, their publisher and source, the leases that
 //! revoke in-flight requests, and the declared input support of a deployment.
 
+pub(crate) mod activity;
 mod targets;
 
 pub(crate) use targets::{

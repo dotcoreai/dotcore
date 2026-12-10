@@ -9,7 +9,7 @@ use std::time::Duration;
 use dotcore_proto::dotcore::scheduling::v1::IdleRule;
 use tokio::time::Instant;
 
-use crate::router::activity::DeploymentActivity;
+use crate::serving_state::activity::DeploymentActivity;
 
 /// When a deployment with `activity` pauses after `idle_time`, counting from no earlier than
 /// `started`; none while it isn't ready, has a request in flight or is closed for a pause.
@@ -94,7 +94,7 @@ mod tests {
         assert_eq!(
             pause_deadline(
                 &DeploymentActivity {
-                    closed_by: [crate::router::activity::CloseOwner::Swap].into(),
+                    closed_by: [crate::serving_state::activity::CloseOwner::Swap].into(),
                     ..ready.clone()
                 },
                 idle,

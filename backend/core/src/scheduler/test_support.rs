@@ -43,8 +43,9 @@ use super::{
 };
 use crate::{
     model::controller::ModelLifecycleError,
-    router::activity::ActivityTracker,
-    serving_state::{ServingTarget, ServingTargetsPublisher, upstream_target_for_test},
+    serving_state::{
+        ServingTarget, ServingTargetsPublisher, activity::ActivityTracker, upstream_target_for_test,
+    },
 };
 
 /// The upstream deployment every fixture site declares, which rules can't target.
