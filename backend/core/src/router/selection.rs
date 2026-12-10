@@ -19,12 +19,11 @@ use super::{
     metrics::{RequestMeter, RouterMetrics},
 };
 use crate::{
-    inference::{InferenceRequest, InvalidRequest},
+    inference::{InferenceRequest, InvalidRequest, ResolvedModelImageInputCapacity},
     model::controller::serving_targets::{
         NodeServingTarget, ServingTarget, ServingTargetsLease, ServingTargetsSource,
         UpstreamServingTarget,
     },
-    model::resolved::ResolvedModelImageInputCapacity,
     route_manager::{CompiledRouteSnapshot, RouteManager},
     scheduler::{WakeSignals, WakeableDeployments},
 };

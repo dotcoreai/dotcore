@@ -34,7 +34,7 @@ use dotcore_proto::dotcore::{
     telemetry::v1::WorkloadResourceInputs,
 };
 
-use crate::model::memory_mode::MemoryMode;
+use crate::{inference::ResolvedModelImageInputCapacity, model::memory_mode::MemoryMode};
 
 /// Fully resolved immutable values required to materialize one runtime launch.
 #[derive(Clone, Debug, PartialEq)]
@@ -414,20 +414,6 @@ pub struct ResolvedEnginePlatformValue {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedModelInputCapabilities {
     pub image: Option<ResolvedModelImageInputCapacity>,
-}
-
-/// Immutable image-input limits for one resolved configuration.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ResolvedModelImageInputCapacity {
-    pub maximum_image_count: u32,
-    pub supported_media_types: Vec<i32>,
-    pub maximum_encoded_bytes: u64,
-    pub maximum_decoded_bytes: u64,
-    pub maximum_width: u32,
-    pub maximum_height: u32,
-    pub maximum_pixels: u64,
-    pub fixed_visual_tokens: u32,
-    pub fixed_detail: i32,
 }
 
 impl From<Option<&ModelInputCapabilities>> for ResolvedModelInputCapabilities {

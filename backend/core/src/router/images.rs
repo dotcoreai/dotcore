@@ -10,7 +10,7 @@ use dotcore_proto::dotcore::{
 };
 use image::{ImageFormat, ImageReader, Limits};
 
-use crate::model::resolved::ResolvedModelImageInputCapacity;
+use crate::inference::ResolvedModelImageInputCapacity;
 
 macro_rules! image_error {
     ($variant:ident, $message:expr $(,)?) => {

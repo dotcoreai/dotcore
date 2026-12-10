@@ -42,6 +42,20 @@ pub(crate) type InferenceFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send +
 /// Stream of canonical inference events from one admitted invocation.
 pub(crate) type InferenceEventStream = mpsc::Receiver<Result<ChatStreamEvent, InferenceError>>;
 
+/// Immutable image-input limits for one resolved configuration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedModelImageInputCapacity {
+    pub maximum_image_count: u32,
+    pub supported_media_types: Vec<i32>,
+    pub maximum_encoded_bytes: u64,
+    pub maximum_decoded_bytes: u64,
+    pub maximum_width: u32,
+    pub maximum_height: u32,
+    pub maximum_pixels: u64,
+    pub fixed_visual_tokens: u32,
+    pub fixed_detail: i32,
+}
+
 /// Exact process-local identity for one bound engine service.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct EngineBindingIdentity {

@@ -42,8 +42,8 @@ use super::{
     state::{catalog_configuration, configuration},
 };
 use crate::{
-    inference::{EngineBinding, EngineBindingIdentity},
-    model::resolved::{ResolvedModelImageInputCapacity, ResolvedModelLaunch},
+    inference::{EngineBinding, EngineBindingIdentity, ResolvedModelImageInputCapacity},
+    model::resolved::ResolvedModelLaunch,
 };
 
 const HTTP_ENDPOINT_NAME: &str = "http";
