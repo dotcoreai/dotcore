@@ -1419,7 +1419,7 @@ where
                 let failed = rebound
                     .state
                     .as_ref()
-                    .is_some_and(|state| state.status == ModelDeploymentStatus::Failed as i32);
+                    .is_some_and(|state| state.status() == ModelDeploymentStatus::Failed);
                 self.state
                     .upsert(rebound, Some(current_record.record_revision))
                     .map_err(current_error)?;
@@ -2290,7 +2290,7 @@ where
             && existing
                 .as_ref()
                 .and_then(|record| record.state.as_ref())
-                .is_some_and(|state| state.status == lifecycle as i32)
+                .is_some_and(|state| state.status() == lifecycle)
         {
             return Ok(());
         }

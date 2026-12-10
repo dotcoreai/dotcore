@@ -17,19 +17,6 @@ use crate::source_scan::{
 /// Today's comparisons as (file under `core/src`, how many it holds). Each count is lowered and
 /// then its entry removed as the files named above it convert; never add one or raise a count.
 const ALLOWED: &[(&str, usize)] = &[
-    // removed when the comparisons convert: model owner, realizer and root
-    ("model/controller/launch_pins.rs", 2),
-    ("model/controller/node_targets.rs", 3),
-    ("model/controller/node_view/mod.rs", 2),
-    ("model/controller/operations.rs", 1),
-    ("model/controller/reconciliation/mod.rs", 2),
-    ("model/controller/remote_status.rs", 1),
-    ("model/controller/resource_telemetry.rs", 2),
-    ("model/controller/state.rs", 3),
-    ("model/controller/teardown.rs", 1),
-    ("model/controller/upstream.rs", 1),
-    ("model/repository.rs", 3),
-    ("model/resolution/memory_mode.rs", 1),
     // removed when the comparisons convert: engines basalt, strata and ninfer
     ("model/engine/basalt/declaration.rs", 6),
     ("model/engine/basalt/plan.rs", 1),

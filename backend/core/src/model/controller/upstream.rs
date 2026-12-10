@@ -511,7 +511,7 @@ where
             && existing
                 .as_ref()
                 .and_then(|record| record.state.as_ref())
-                .is_some_and(|state| state.status == lifecycle as i32)
+                .is_some_and(|state| state.status() == lifecycle)
         {
             return Ok(());
         }

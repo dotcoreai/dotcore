@@ -1394,7 +1394,7 @@ where
 {
     let state = record_intent(inner, deployment_id, "Unload", |existing| {
         let unloading =
-            existing.is_some_and(|value| value.status == ModelDeploymentStatus::Unloading as i32);
+            existing.is_some_and(|value| value.status() == ModelDeploymentStatus::Unloading);
         (unloading_state(existing), !unloading)
     })?;
     inner.notify_reconciliation();

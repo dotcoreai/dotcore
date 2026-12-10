@@ -310,7 +310,7 @@ async fn sample(
             continue;
         };
         if let Some(observation) = record.observation.as_mut()
-            && observation.kind == WorkloadResourceObservationKind::Startup as i32
+            && observation.kind() == WorkloadResourceObservationKind::Startup
         {
             if let Some(facts) = pending_facts.take() {
                 engine_facts = tokio::select! {
@@ -404,9 +404,10 @@ impl Sampler {
         let node = node(usage, collection);
         // Only a whole process tree's memory is the total memory use; accelerator allocations alone
         // fall short of it.
-        let unified = node.devices.iter().any(|device| {
-            device.memory_architecture == AcceleratorMemoryArchitecture::Unified as i32
-        });
+        let unified = node
+            .devices
+            .iter()
+            .any(|device| device.memory_architecture() == AcceleratorMemoryArchitecture::Unified);
         let total_memory_use_bytes = (unified
             && self.attributed_scope == AttributedMemoryScope::ProcessTree)
             .then_some(total);

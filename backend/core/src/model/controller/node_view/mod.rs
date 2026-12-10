@@ -236,7 +236,7 @@ impl NodeModelStatusOwner for NodeModelStatus {
             .deployments
             .iter()
             .filter(|declaration| {
-                declaration.desired_state == ModelDeploymentDesiredState::Teardown as i32
+                declaration.desired_state() == ModelDeploymentDesiredState::Teardown
             })
             .map(|declaration| {
                 (
@@ -442,7 +442,7 @@ fn unprojected_pins(
 /// Reports local byte progress within the contract bounds; a zero total, or one below the
 /// completed bytes, is reported as unknown.
 fn preparation_progress(progress: &ModelDeploymentProgress) -> Option<ModelPreparationProgress> {
-    (progress.unit == ModelDeploymentProgressUnit::Bytes as i32).then(|| ModelPreparationProgress {
+    (progress.unit() == ModelDeploymentProgressUnit::Bytes).then(|| ModelPreparationProgress {
         completed_bytes: progress.completed,
         total_bytes: progress
             .total

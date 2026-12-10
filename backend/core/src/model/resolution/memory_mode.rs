@@ -361,7 +361,7 @@ fn host_parameter_bytes(schema: &EngineParameterSchema, values: &ParameterValues
         .iter()
         .filter_map(|definition| match definition.parameter_type.as_ref() {
             Some(ParameterType::UnsignedInteger(range))
-                if range.memory_pool == Some(MemoryPool::Host as i32) =>
+                if range.memory_pool() == MemoryPool::Host =>
             {
                 let value = unsigned_parameter_value(values, &definition.parameter_id)?;
                 // A size too large for bytes still holds at least all the memory there is.

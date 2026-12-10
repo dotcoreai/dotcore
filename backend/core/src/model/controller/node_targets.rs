@@ -314,8 +314,8 @@ fn node_target(
                 && declared_present_on(declaration, &node.node_id, reported)
         })
         .ok_or(NodeTargetExclusion::NotDeclaredPresent)?;
-    if reported.lifecycle != ModelLifecycleObservation::Ready as i32
-        || reported.binding_readiness != ModelBindingReadiness::Ready as i32
+    if reported.lifecycle() != ModelLifecycleObservation::Ready
+        || reported.binding_readiness() != ModelBindingReadiness::Ready
         || reported.binding_token.is_empty()
     {
         return Err(NodeTargetExclusion::BindingNotReady);
@@ -339,7 +339,7 @@ fn declared_present_on(
     node_id: &str,
     reported: &PrivateModelDeploymentStatus,
 ) -> bool {
-    declaration.desired_state == ModelDeploymentDesiredState::Present as i32
+    declaration.desired_state() == ModelDeploymentDesiredState::Present
         && declaration.lifecycle_generation == reported.lifecycle_generation
         && declaration
             .placement

@@ -179,7 +179,7 @@ pub(super) fn apply_observation<S: super::CurrentStateRepository>(
     }
     if reconciled_generation(existing.as_ref(), desired)
         && prior.is_some_and(|state| {
-            state.status == lifecycle as i32
+            state.status() == lifecycle
                 && state.observed_placements == next_state.observed_placements
                 && (lifecycle != ModelDeploymentStatus::Loading
                     || state.activation == next_state.activation)
@@ -260,7 +260,7 @@ pub(super) fn record_for_declared_generation(
                 state
             }
         }
-        _ if state.status == ModelDeploymentStatus::Failed as i32
+        _ if state.status() == ModelDeploymentStatus::Failed
             && record.reconciled_lifecycle_generation != Some(generation)
             && !resumes_after_unobserved_pause(record, desired) =>
         {
@@ -284,8 +284,8 @@ pub(super) fn resumes_after_unobserved_pause(
     record
         .reconciled_lifecycle_generation
         .is_some_and(|generation| generation < desired.lifecycle_generation)
-        && desired.lifecycle_transition
-            == dotcore_proto::dotcore::model::v1::ModelDeploymentLifecycleTransition::Resume as i32
+        && desired.lifecycle_transition()
+            == dotcore_proto::dotcore::model::v1::ModelDeploymentLifecycleTransition::Resume
 }
 
 /// Plain message shown for a public status when no more specific progress message applies.

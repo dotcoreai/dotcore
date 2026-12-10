@@ -211,7 +211,7 @@ impl NodeLaunchPinning {
             return Some(declaration.clone());
         }
         let pinned = self.agreed_pin_applied(declaration);
-        if declaration.desired_state == ModelDeploymentDesiredState::Teardown as i32 {
+        if declaration.desired_state() == ModelDeploymentDesiredState::Teardown {
             return Some(pinned.unwrap_or_else(|| declaration.clone()));
         }
         pinned
@@ -474,7 +474,7 @@ fn failed_for_generation(record: &CurrentModelDeployment, lifecycle_generation: 
 /// Returns why a declaration that may launch does not resolve to a launch, or `None` when it
 /// resolves or is torn down, since teardown never needs its launch.
 fn launch_error(declaration: &ModelDeploymentDeclaration) -> Option<CatalogError> {
-    if declaration.desired_state == ModelDeploymentDesiredState::Teardown as i32 {
+    if declaration.desired_state() == ModelDeploymentDesiredState::Teardown {
         return None;
     }
     ResolvedModelLaunch::from_declaration(declaration).err()

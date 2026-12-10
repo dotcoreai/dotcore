@@ -238,7 +238,7 @@ fn with_reported_pins(
     status: &PrivateModelDeploymentStatus,
     node_id: &str,
 ) -> Option<ModelDeploymentDeclaration> {
-    if declared.desired_state == ModelDeploymentDesiredState::Teardown as i32 {
+    if declared.desired_state() == ModelDeploymentDesiredState::Teardown {
         return None;
     }
     let reported = dotcore_domain::deployment::launch_pin::record_reported_pins(

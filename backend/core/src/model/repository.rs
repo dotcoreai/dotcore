@@ -455,7 +455,7 @@ impl ModelDeclarationRepository {
                             deployment_id.to_owned(),
                         )
                     })?;
-                if deployment.desired_state == ModelDeploymentDesiredState::Teardown as i32 {
+                if deployment.desired_state() == ModelDeploymentDesiredState::Teardown {
                     return Err(ModelDeclarationRepositoryError::InvalidTransition {
                         deployment_id: deployment_id.to_owned(),
                         operation: "update metadata",
@@ -475,7 +475,7 @@ impl ModelDeclarationRepository {
         deployment_id: &str,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
         let current = self.declared_deployment(deployment_id)?;
-        if current.desired_state == ModelDeploymentDesiredState::Teardown as i32 {
+        if current.desired_state() == ModelDeploymentDesiredState::Teardown {
             return Ok(current);
         }
         self.site
@@ -566,7 +566,7 @@ impl ModelDeclarationRepository {
         operation: &'static str,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
         let current = self.declared_deployment(deployment_id)?;
-        if current.desired_state == target as i32 {
+        if current.desired_state() == target {
             return Ok(current);
         }
         let generation = self.reserve_next_generation(&current)?;
