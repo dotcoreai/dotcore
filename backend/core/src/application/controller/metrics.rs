@@ -17,7 +17,7 @@ use dotcore_proto::dotcore::deployment::v1::{
 };
 
 use super::resources::ServiceHostResources;
-use crate::collection_metrics::COLLECTION_REPORTING_DELAY;
+use crate::workload_metrics::COLLECTION_REPORTING_DELAY;
 
 /// Share, from 0 to 1, of the hosting machine's logical CPUs one application service kept busy
 /// between the node's two latest readings of it.

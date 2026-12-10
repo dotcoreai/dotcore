@@ -19,7 +19,7 @@ const TOP_LEVEL_ROWS: &[&[&str]] = &[
         "secret_generator",
         "management_logs",
         "workload_storage",
-        "collection_metrics",
+        "workload_metrics",
     ],
     &["inference"],
     &["hardware", "dispatch", "deployment_logs", "telemetry"],

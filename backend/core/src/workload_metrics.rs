@@ -21,18 +21,18 @@ use dotcore_site::node::agent::NodeObservationFeed;
 pub(crate) const COLLECTION_REPORTING_DELAY: Duration = Duration::from_secs(5);
 
 /// Records the figures of each source once per collection one node publishes.
-pub(crate) struct CollectionMetricsWriter {
+pub(crate) struct WorkloadMetricsWriter {
     observations: NodeObservationFeed,
     clock: Arc<dyn Clock>,
-    sources: Vec<CollectionMetricsSource>,
+    sources: Vec<WorkloadMetricsSource>,
 }
 
-impl CollectionMetricsWriter {
+impl WorkloadMetricsWriter {
     /// Creates the writer of the collections published to `observations`, stamping records with
     /// `clock`'s wall time.
     pub(crate) fn new(
         observations: NodeObservationFeed,
-        sources: Vec<CollectionMetricsSource>,
+        sources: Vec<WorkloadMetricsSource>,
         clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
@@ -73,12 +73,12 @@ impl CollectionMetricsWriter {
 }
 
 /// The records of one kind of hosted workload and the recorder they go through.
-pub(crate) struct CollectionMetricsSource {
+pub(crate) struct WorkloadMetricsSource {
     records: Box<dyn Fn(SystemTime) -> Vec<MetricRecord> + Send + Sync>,
     recorder: Arc<dyn MetricRecorder>,
 }
 
-impl CollectionMetricsSource {
+impl WorkloadMetricsSource {
     /// A source recording what `records` returns for a time through `recorder`.
     pub(crate) fn new(
         records: impl Fn(SystemTime) -> Vec<MetricRecord> + Send + Sync + 'static,
@@ -208,9 +208,9 @@ mod tests {
         .expect("start metric forwarder");
         let feed = NodeObservationFeed::default();
         let _writer = tokio::spawn(
-            CollectionMetricsWriter::new(
+            WorkloadMetricsWriter::new(
                 feed.clone(),
-                vec![CollectionMetricsSource::new(
+                vec![WorkloadMetricsSource::new(
                     |at| {
                         vec![MetricRecord::gauge(
                             DEPLOYMENT_ACCELERATOR_MEMORY_USED,
@@ -313,14 +313,14 @@ mod tests {
             let model_value = Arc::clone(&self.value);
             let app_value = Arc::clone(&self.value);
             let apps_hidden = Arc::clone(&self.apps_hidden);
-            let writer = CollectionMetricsWriter::new(
+            let writer = WorkloadMetricsWriter::new(
                 self.feed.clone(),
                 vec![
-                    CollectionMetricsSource::new(
+                    WorkloadMetricsSource::new(
                         move |at| vec![gauge("model-a", at, *model_value.lock().expect("value"))],
                         Arc::clone(&self.models) as Arc<dyn MetricRecorder>,
                     ),
-                    CollectionMetricsSource::new(
+                    WorkloadMetricsSource::new(
                         move |at| {
                             if *apps_hidden.lock().expect("apps hidden") {
                                 return vec![];

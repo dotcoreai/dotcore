@@ -59,7 +59,7 @@ use dotcore_site::{
 use tracing::{info, warn};
 
 use super::{BackendTestSupport, CompositionError, runtime_adapters::RuntimeAdapterRegistry};
-use crate::collection_metrics::{CollectionMetricsSource, CollectionMetricsWriter};
+use crate::workload_metrics::{WorkloadMetricsSource, WorkloadMetricsWriter};
 
 /// Node-local inputs of one SiteNode composition.
 pub(super) struct NodeInputs {
@@ -119,7 +119,7 @@ pub(super) struct NodeServices {
     log_owners: crate::deployment_logs::DeploymentLogOwners,
     diagnostics: crate::diagnostic::NodeDiagnosticReader,
     observation: NodeObservation,
-    collection_metrics: CollectionMetricsWriter,
+    workload_metrics: WorkloadMetricsWriter,
     model_start: Box<dyn FnOnce() + Send>,
     application_start: Box<dyn FnOnce() + Send>,
     session: NodeControlSession,
@@ -172,8 +172,8 @@ impl NodeServices {
         let reporter = observation.reporter.with_private_port(private_port);
         let reported_initial = observation.reported_initial;
         let session = self.session;
-        let collection_metrics = self.collection_metrics;
-        let collection_metrics_task = Arc::clone(&self.lifecycle._collection_metrics.0);
+        let workload_metrics = self.workload_metrics;
+        let workload_metrics_task = Arc::clone(&self.lifecycle._workload_metrics.0);
         (
             NodeStarters {
                 reporter: Box::new(move || {
@@ -181,9 +181,9 @@ impl NodeServices {
                     // published by the node's first report.
                     let writer = tokio::spawn(log_unexpected_loop_end(
                         "collection_metrics_writer",
-                        collection_metrics.run(),
+                        workload_metrics.run(),
                     ));
-                    *collection_metrics_task
+                    *workload_metrics_task
                         .lock()
                         .expect("node collection metrics writer lock") =
                         Some(writer.abort_handle());
@@ -215,7 +215,7 @@ pub(super) struct NodeStarters {
 pub(super) struct NodeLifecycle {
     _incarnation: NodeIncarnation,
     _metric_forwarder: MetricForwarderTask,
-    _collection_metrics: CollectionMetricsTask,
+    _workload_metrics: WorkloadMetricsTask,
     _model: NodeModelLifecycle,
     _application: Option<Arc<crate::application::NodeApplicationRealizer>>,
 
@@ -505,7 +505,7 @@ pub(super) async fn compose_node(
         Some(application) => observation.with_collection_reading(application.resource_reading()),
         None => observation,
     };
-    let collection_metrics = collection_metrics_writer(
+    let workload_metrics = workload_metrics_writer(
         &node_id,
         &observation,
         &metric_forwarder,
@@ -552,14 +552,14 @@ pub(super) async fn compose_node(
         log_owners,
         diagnostics,
         observation,
-        collection_metrics,
+        workload_metrics,
         model_start,
         application_start,
         session,
         lifecycle: NodeLifecycle {
             _incarnation: incarnation,
             _metric_forwarder: metric_forwarder_task,
-            _collection_metrics: CollectionMetricsTask::default(),
+            _workload_metrics: WorkloadMetricsTask::default(),
             _model: model_lifecycle,
             _application: application,
             #[cfg(test)]
@@ -572,9 +572,9 @@ pub(super) async fn compose_node(
 
 /// The node's per-collection metrics writer task once started, aborted with the node.
 #[derive(Default)]
-struct CollectionMetricsTask(Arc<Mutex<Option<tokio::task::AbortHandle>>>);
+struct WorkloadMetricsTask(Arc<Mutex<Option<tokio::task::AbortHandle>>>);
 
-impl Drop for CollectionMetricsTask {
+impl Drop for WorkloadMetricsTask {
     fn drop(&mut self) {
         if let Some(task) = self
             .0
@@ -590,16 +590,16 @@ impl Drop for CollectionMetricsTask {
 /// The writer recording, once per collection of SiteNode `node_id`, the memory its model status
 /// and the resources its application status attribute, so their history never diverges from the
 /// current values.
-fn collection_metrics_writer(
+fn workload_metrics_writer(
     node_id: &str,
     observation: &NodeObservation,
     forwarder: &MetricForwarder,
     models: Arc<dyn crate::model::controller::metrics::HostedAcceleratorMemory>,
     applications: Option<&crate::application::NodeApplicationRealizer>,
     clock: Arc<dyn dotcore_domain::clock::Clock>,
-) -> CollectionMetricsWriter {
+) -> WorkloadMetricsWriter {
     let model_node = node_id.to_owned();
-    let mut sources = vec![CollectionMetricsSource::new(
+    let mut sources = vec![WorkloadMetricsSource::new(
         move |at| {
             crate::model::controller::metrics::deployment_memory_records(
                 &model_node,
@@ -612,7 +612,7 @@ fn collection_metrics_writer(
     if let Some(applications) = applications {
         let hosted = applications.hosted_resources();
         let application_node = node_id.to_owned();
-        sources.push(CollectionMetricsSource::new(
+        sources.push(WorkloadMetricsSource::new(
             move |at| {
                 crate::application::application_resource_records(
                     &application_node,
@@ -623,7 +623,7 @@ fn collection_metrics_writer(
             forwarder.recorder(crate::application::APPLICATION_RESOURCES_SOURCE),
         ));
     }
-    CollectionMetricsWriter::new(observation.reporter.observations(), sources, clock)
+    WorkloadMetricsWriter::new(observation.reporter.observations(), sources, clock)
 }
 
 /// Composes the observation part of the SiteNode that shares the manager process: the same

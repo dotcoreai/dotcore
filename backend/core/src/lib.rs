@@ -25,7 +25,6 @@ pub mod telemetry;
 #[cfg(feature = "test-support")]
 pub mod testing;
 
-pub(crate) mod collection_metrics;
 pub(crate) mod deployment_logs;
 pub(crate) mod diagnostic;
 pub(crate) mod hardware;
@@ -40,6 +39,7 @@ pub(crate) mod router;
 pub(crate) mod scheduler;
 mod secret_generator;
 pub(crate) mod serving_state;
+pub(crate) mod workload_metrics;
 pub(crate) mod workload_storage;
 
 pub use secret_generator::{RandomSecretGenerator, SecretGenerator};

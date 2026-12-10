@@ -59,7 +59,7 @@ async fn the_metric_catalog_follows_the_naming_and_export_rules() {
 }
 
 #[test]
-fn per_collection_metrics_follow_the_sites_hardware_refresh_interval() {
+fn per_workload_metrics_follow_the_sites_hardware_refresh_interval() {
     let site = Site {
         hardware_observation: Some(HardwareObservationConfiguration {
             refresh_interval_seconds: Some(7),

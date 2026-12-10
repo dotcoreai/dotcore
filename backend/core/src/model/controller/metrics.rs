@@ -16,7 +16,7 @@ use dotcore_proto::dotcore::deployment::v1::{
     AcceleratorMemoryObservation, accelerator_memory_observation,
 };
 
-use crate::collection_metrics::COLLECTION_REPORTING_DELAY;
+use crate::workload_metrics::COLLECTION_REPORTING_DELAY;
 
 /// Accelerator memory attributed to one model deployment on its hosting node, per device when the
 /// node names one. The value is held from the latest attribution, which refreshes only at the
