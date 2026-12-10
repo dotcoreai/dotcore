@@ -6,8 +6,8 @@
 
 use std::{collections::BTreeSet, path::Path, sync::Arc};
 
+use dotcore::machine_recommendation::IdleMachine;
 use dotcore::model::{
-    IdleMachine,
     resolution::{
         EngineArtifactSelection, EngineLaunchIdentity, ModelLaunchResolutionError,
         resolve_local_launch, resolve_upstream_snapshot, select_engine_artifact,

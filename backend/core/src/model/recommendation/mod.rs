@@ -34,10 +34,6 @@ use dotcore_proto::dotcore::{
 use dotcore_site::node::target_inventory::TargetCapabilityInventory;
 use tracing::{debug, warn};
 
-mod machine;
-
-pub use machine::{IdleMachine, IdleMachineError};
-
 use crate::{
     hardware::{
         capacity::{StartingContext, WorkloadPhase},
@@ -514,4 +510,4 @@ fn log_no_list(use_case: UseCase, target: &ExecutionTarget, error: &HardwareClas
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

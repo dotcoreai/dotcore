@@ -27,9 +27,11 @@ pub mod sizing_scenario;
 pub(crate) mod state;
 mod upstream;
 
+pub(crate) use recommendation::recommend_models;
+#[cfg(test)]
+pub(crate) use recommendation::tests::{MAC_64G, NVIDIA_X_32G, catalog as recommendation_catalog};
 pub use recommendation::{
-    IdleMachine, IdleMachineError, Recommendation, RecommendationFit, TargetRecommendation,
-    UseCaseRecommendations,
+    Recommendation, RecommendationFit, TargetRecommendation, UseCaseRecommendations,
 };
 
 /// Identifies one retained application binding that prevents model deployment teardown: the site

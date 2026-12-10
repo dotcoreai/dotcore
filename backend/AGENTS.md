@@ -8,6 +8,7 @@ backend/
 ├── core/              top crate (dotcore): controllers, router, dispatch, logs, server, composition
 │   ├── src/composition/    composition root: process configuration and wiring
 │   ├── src/model/          inference controller, memory parameter largest fit
+│   ├── src/machine_recommendation.rs  recommendations for one described machine outside any site
 │   ├── src/application/    application controller
 │   ├── src/hardware/       owner-neutral hardware selection, attribution and the site workload source
 │   │   └── capacity/       capacity component: memory pools, occupancy, demand, fit, largest fit, starting value, placement preview, node pools
@@ -59,7 +60,7 @@ backend/
 - Retained `state.pb` holds observed and historical model and application state in owner sections, never desired declarations or deployment configuration. Owner repositories are scoped access to the shared `site.yaml` and `state.pb`, not separate files.
 - Lower crates never import higher ones (layers under Code map). Library crates stay invocation-neutral: docs and errors never name `dotc` commands or flags, and state remedies in domain terms ("reset the site"); the CLI adds command hints by matching typed errors or transport reason codes.
 - `core` module order, lowest first. A module imports only lower rows, never its own row, so a row never needs a mutual import; test code is exempt. The module order test (`core/tests/backend/module_order.rs`) enforces it with an allow list of today's violations: shrink it, never add to it.
-  - Top level: `logging`, `metrics`, `secret_generator`, `management_logs`, `storage` and `collection_metrics`; then `inference`; then `hardware`, `dispatch`, `deployment_logs` and `telemetry`; then `serving_state`; then `route_manager`; then `model` and `application`; then `router` and `scheduler`; then `node_memory`, `diagnostic` and `metric_stream`; then `resource_watch` and `server`; then `composition`, `development` and `testing`.
+  - Top level: `logging`, `metrics`, `secret_generator`, `management_logs`, `storage` and `collection_metrics`; then `inference`; then `hardware`, `dispatch`, `deployment_logs` and `telemetry`; then `serving_state`; then `route_manager`; then `model` and `application`; then `router` and `scheduler`; then `node_memory`, `diagnostic`, `metric_stream` and `machine_recommendation`; then `resource_watch` and `server`; then `composition`, `development` and `testing`.
   - Inside `model`, one module per row: `domain`, `state`, `upstream`, `resolved`, `engine_pin`, `engine`, `selection`, `memory_mode`, `resolution`, `memory_parameter_fit`, `sizing_scenario`, `advisory`, `placement_preview`, `compatibility`, `recommendation`, `repository`, `controller`, `service`.
   - A move or rename that changes a row updates this list in the same change.
 - An inherent impl lives in its type's module, so a reader finds a type's methods where it is defined.

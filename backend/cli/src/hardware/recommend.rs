@@ -11,7 +11,10 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::{Args, ValueEnum};
-use dotcore::model::{IdleMachine, RecommendationFit, UseCaseRecommendations};
+use dotcore::{
+    machine_recommendation::IdleMachine,
+    model::{RecommendationFit, UseCaseRecommendations},
+};
 use dotcore_catalog::{Catalog, CatalogModelId, context_behavior::FullPool};
 use dotcore_domain::timing::Timing;
 use dotcore_node_hardware::MachineDescription;

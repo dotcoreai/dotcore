@@ -27,7 +27,12 @@ const TOP_LEVEL_ROWS: &[&[&str]] = &[
     &["route_manager"],
     &["model", "application"],
     &["router", "scheduler"],
-    &["node_memory", "diagnostic", "metric_stream"],
+    &[
+        "node_memory",
+        "diagnostic",
+        "metric_stream",
+        "machine_recommendation",
+    ],
     &["resource_watch", "server"],
     &["composition", "development", "testing"],
 ];
@@ -35,8 +40,6 @@ const TOP_LEVEL_ROWS: &[&[&str]] = &[
 /// Today's upward imports as (importing file under `core/src`, imported module). Each entry is
 /// removed by the increment named above it; never add one.
 const TOP_LEVEL_ALLOWED: &[(&str, &str)] = &[
-    // removed by 02.21
-    ("model/recommendation/machine.rs", "application"),
     // removed by 02.22
     ("model/controller/reconciliation/crash.rs", "diagnostic"),
     // removed by 02.31

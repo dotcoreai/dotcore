@@ -22,11 +22,14 @@ use dotcore_site::{
 };
 use tracing::debug;
 
-use super::{UseCaseRecommendations, recommend_models};
 use crate::{
     application::recommend_application_targets,
     hardware::selection::select_hardware_class,
-    model::compatibility::{StaleTargets, check_targets, node_workloads},
+    model::{
+        UseCaseRecommendations,
+        compatibility::{StaleTargets, check_targets, node_workloads},
+        recommend_models,
+    },
 };
 
 /// A described machine as an idle node of its own: the execution targets site setup would declare
@@ -195,9 +198,8 @@ mod tests {
     use dotcore_proto::dotcore::catalog::v1::UseCase;
 
     use super::IdleMachine;
-    use crate::model::recommendation::{
-        UseCaseRecommendations,
-        tests::{MAC_64G, NVIDIA_X_32G, catalog},
+    use crate::model::{
+        MAC_64G, NVIDIA_X_32G, UseCaseRecommendations, recommendation_catalog as catalog,
     };
 
     #[test]

@@ -29,6 +29,7 @@ pub(crate) mod collection_metrics;
 pub(crate) mod deployment_logs;
 pub(crate) mod diagnostic;
 pub(crate) mod hardware;
+pub mod machine_recommendation;
 pub(crate) mod management_logs;
 pub(crate) mod metric_stream;
 pub(crate) mod metrics;
