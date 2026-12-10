@@ -877,7 +877,7 @@ mod tests {
         };
         let unpinned_nix_engine = {
             let mut desired = teardown_desired();
-            crate::test_support::nix::retain_development_source_engine(
+            crate::model::engine::test_support::nix::retain_development_source_engine(
                 desired.snapshot.as_mut().expect("snapshot"),
                 "",
             );
@@ -885,7 +885,7 @@ mod tests {
         };
         let unpinned_image_engine = {
             let mut desired = teardown_desired();
-            crate::test_support::retain_tag_only_engine(
+            crate::model::engine::test_support::retain_tag_only_engine(
                 desired.snapshot.as_mut().expect("snapshot"),
                 "",
             );

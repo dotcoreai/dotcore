@@ -547,7 +547,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::test_support::strata::{
+    use crate::model::engine::test_support::strata::{
         DFLASH_ARTIFACT_ID, DRAFT_LAYER_ARTIFACT_ID, EXPERT_HOST_MEMORY_MIB_PARAMETER_ID,
         EXPERT_VRAM_MIB_PARAMETER_ID, INKLING_TOKENIZER_ARTIFACT_ID, VISION_ARTIFACT_ID,
         configuration, inkling_configuration, inkling_model_snapshot, local_model_snapshot_with,

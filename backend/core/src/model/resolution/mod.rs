@@ -1693,16 +1693,17 @@ mod tests {
     };
     use crate::inference::memory_mode::MemoryMode;
     use crate::model::engine::declaration_validator;
+    use crate::model::engine::test_support::TAG_ONLY_ENGINE_REFERENCE;
     use crate::model::selection::EngineArtifactSelectionError;
-    use crate::test_support::TAG_ONLY_ENGINE_REFERENCE;
 
     #[test]
     fn resolved_snapshot_retains_the_selected_target_and_the_declared_request_kinds_and_thinking() {
         let catalog = thinking_catalog();
-        let (target, inventory) = crate::test_support::execution_target_capabilities_with_memory(
-            dotcore_domain::ExecutionPlatform::linux_arm64(),
-            dotcore_domain::MemoryArchitecture::Unified,
-        );
+        let (target, inventory) =
+            crate::model::engine::test_support::execution_target_capabilities_with_memory(
+                dotcore_domain::ExecutionPlatform::linux_arm64(),
+                dotcore_domain::MemoryArchitecture::Unified,
+            );
         let snapshot = resolve_local_launch(
             &catalog,
             &CatalogModelId("fixture-model".to_owned()),
@@ -1756,7 +1757,7 @@ mod tests {
     #[test]
     fn resolved_snapshot_is_the_same_whatever_memory_is_free() {
         let catalog = fixture_catalog(&fixture_catalog_root());
-        let (target, _) = crate::test_support::execution_target_capabilities(
+        let (target, _) = crate::model::engine::test_support::execution_target_capabilities(
             dotcore_domain::ExecutionPlatform::linux_arm64(),
         );
         let resolve =
@@ -1820,7 +1821,8 @@ mod tests {
             dotcore_domain::ExecutionPlatform::linux_amd64(),
             dotcore_domain::ExecutionPlatform::linux_arm64(),
         ] {
-            let (target, inventory) = crate::test_support::execution_target_capabilities(platform);
+            let (target, inventory) =
+                crate::model::engine::test_support::execution_target_capabilities(platform);
             let snapshot = resolve_local_launch(
                 &catalog,
                 &CatalogModelId("fixture-model".to_owned()),
@@ -1894,7 +1896,7 @@ mod tests {
     #[test]
     fn credential_free_snapshot_artifact_round_trips_for_worker_realization() {
         let catalog = split_snapshot_catalog();
-        let (target, inventory) = crate::test_support::execution_target_capabilities(
+        let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
             dotcore_domain::ExecutionPlatform::linux_arm64(),
         );
         let snapshot = resolve_local_launch(
@@ -1957,7 +1959,7 @@ mod tests {
     #[test]
     fn omitted_parameters_are_derived_retained_and_sized() {
         let catalog = derived_sizing_catalog("4096");
-        let (target, inventory) = crate::test_support::execution_target_capabilities(
+        let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
             dotcore_domain::ExecutionPlatform::linux_amd64(),
         );
         let configuration = LocalModelDeploymentConfiguration {
@@ -2009,7 +2011,7 @@ mod tests {
                 claim_while_running: false,
                 engine_margin_bytes: None,
                 whole_pool_claim: false,
-                status: crate::test_support::fitted(),
+                status: crate::model::engine::test_support::fitted(),
             })
         );
         assert_eq!(values.engine_parameter_values, expected_values);
@@ -2045,7 +2047,7 @@ mod tests {
           - bindingId: "second"
 "#,
         );
-        let (target, inventory) = crate::test_support::execution_target_capabilities(
+        let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
             dotcore_domain::ExecutionPlatform::linux_amd64(),
         );
 
@@ -2097,7 +2099,7 @@ mod tests {
                 claim_while_running: false,
                 engine_margin_bytes: None,
                 whole_pool_claim: false,
-                status: crate::test_support::fitted(),
+                status: crate::model::engine::test_support::fitted(),
             })
         );
         assert_eq!(
@@ -2125,7 +2127,7 @@ mod tests {
         let catalog = hardware_class_catalog(FITTED_BINDING_SIZING);
         let unified_only =
             hardware_class_catalog_with_class("nvidia-unified", FITTED_BINDING_SIZING);
-        let (target, inventory) = crate::test_support::execution_target_capabilities(
+        let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
             dotcore_domain::ExecutionPlatform::linux_amd64(),
         );
         let resolve = |catalog: &Catalog| {
@@ -2238,7 +2240,7 @@ mod tests {
                 claim_while_running: false,
                 engine_margin_bytes: None,
                 whole_pool_claim: false,
-                status: crate::test_support::fitted(),
+                status: crate::model::engine::test_support::fitted(),
             }
         );
     }
@@ -2264,7 +2266,7 @@ mod tests {
                 claim_while_running: false,
                 engine_margin_bytes: None,
                 whole_pool_claim: false,
-                status: crate::test_support::fitted(),
+                status: crate::model::engine::test_support::fitted(),
             }
         );
     }
@@ -2290,7 +2292,7 @@ mod tests {
                 claim_while_running: false,
                 engine_margin_bytes: None,
                 whole_pool_claim: false,
-                status: crate::test_support::fitted(),
+                status: crate::model::engine::test_support::fitted(),
             }
         );
     }
@@ -2298,7 +2300,7 @@ mod tests {
     #[test]
     fn supplied_values_take_precedence_over_derivations() {
         let catalog = derived_sizing_catalog("4096");
-        let (target, inventory) = crate::test_support::execution_target_capabilities(
+        let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
             dotcore_domain::ExecutionPlatform::linux_amd64(),
         );
 
@@ -2343,7 +2345,7 @@ mod tests {
                 claim_while_running: false,
                 engine_margin_bytes: None,
                 whole_pool_claim: false,
-                status: crate::test_support::fitted(),
+                status: crate::model::engine::test_support::fitted(),
             })
         );
     }
@@ -2559,7 +2561,7 @@ mod tests {
         let configuration = context_and_request_configuration();
         let resolve = |platform: ExecutionPlatform, memory_architecture| {
             let (target, inventory) =
-                crate::test_support::execution_target_capabilities_with_memory(
+                crate::model::engine::test_support::execution_target_capabilities_with_memory(
                     platform,
                     memory_architecture,
                 );
@@ -2678,10 +2680,11 @@ mod tests {
             format!("{local}{unified}")
         });
         // The release's arm64 artifact runs on unified memory only.
-        let (target, inventory) = crate::test_support::execution_target_capabilities_with_memory(
-            ExecutionPlatform::linux_arm64(),
-            MemoryArchitecture::Dedicated,
-        );
+        let (target, inventory) =
+            crate::model::engine::test_support::execution_target_capabilities_with_memory(
+                ExecutionPlatform::linux_arm64(),
+                MemoryArchitecture::Dedicated,
+            );
         let configuration = LocalModelDeploymentConfiguration {
             model_artifact_binding_id: "second".to_owned(),
             ..context_and_request_configuration()
@@ -3005,7 +3008,7 @@ mod tests {
     #[test]
     fn request_false_overrides_profile_true_without_vision_effects() {
         let catalog = development_catalog();
-        let (target, inventory) = crate::test_support::execution_target_capabilities(
+        let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
             dotcore_domain::ExecutionPlatform::linux_amd64(),
         );
         let snapshot = resolve_local_launch(
@@ -3096,7 +3099,7 @@ mod tests {
     #[test]
     fn digest_pinned_engine_retains_its_canonical_digest_reference_as_launch_identity() {
         let catalog = fixture_catalog(&fixture_catalog_root());
-        let (target, inventory) = crate::test_support::execution_target_capabilities(
+        let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
             dotcore_domain::ExecutionPlatform::linux_amd64(),
         );
 
@@ -3170,7 +3173,7 @@ mod tests {
     #[test]
     fn tag_only_engine_selection_names_its_reference_and_digest_selection_does_not_need_an_identity()
      {
-        let (target, inventory) = crate::test_support::execution_target_capabilities(
+        let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
             dotcore_domain::ExecutionPlatform::linux_amd64(),
         );
         let select = |catalog: &Catalog| {
@@ -3440,9 +3443,10 @@ mod tests {
     #[test]
     fn targets_whose_device_count_differs_from_the_launch_are_rejected() {
         let catalog = fixture_catalog(&fixture_catalog_root());
-        let (mut target, inventory) = crate::test_support::execution_target_capabilities(
-            dotcore_domain::ExecutionPlatform::linux_amd64(),
-        );
+        let (mut target, inventory) =
+            crate::model::engine::test_support::execution_target_capabilities(
+                dotcore_domain::ExecutionPlatform::linux_amd64(),
+            );
         let resolve = |target: &dotcore_proto::dotcore::site::v1::ExecutionTarget| {
             resolve_local_launch(
                 &catalog,
@@ -3545,7 +3549,7 @@ mod tests {
         catalog: &Catalog,
         engine_identity: Option<&EngineLaunchIdentity>,
     ) -> Result<ResolvedLocalModelDeploymentSnapshot, ModelLaunchResolutionError> {
-        let (target, inventory) = crate::test_support::execution_target_capabilities(
+        let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
             dotcore_domain::ExecutionPlatform::linux_amd64(),
         );
         resolve_local_launch(
@@ -3620,7 +3624,7 @@ mod tests {
                     claim_while_running: true,
                     engine_margin_bytes: margin_bytes,
                     whole_pool_claim: true,
-                    status: crate::test_support::not_sized(),
+                    status: crate::model::engine::test_support::not_sized(),
                 },
                 "{memory:?}"
             );
@@ -3765,7 +3769,7 @@ mod tests {
                 claim_while_running: false,
                 engine_margin_bytes: None,
                 whole_pool_claim: true,
-                status: crate::test_support::not_sized(),
+                status: crate::model::engine::test_support::not_sized(),
             }
         );
 
@@ -4513,8 +4517,9 @@ mod tests {
             NodeAcceleratorObservation, RuntimePlatformObservation, TargetCapabilityReconciler,
         };
 
-        let (mut target, _) =
-            crate::test_support::execution_target_capabilities(ExecutionPlatform::linux_amd64());
+        let (mut target, _) = crate::model::engine::test_support::execution_target_capabilities(
+            ExecutionPlatform::linux_amd64(),
+        );
         let accelerator = NodeAcceleratorObservation::nvidia(&target.site_node_id, "580.173.02");
         let accelerator = match memory {
             FixtureMemory::Dedicated(totals) => {

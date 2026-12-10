@@ -38,6 +38,9 @@ pub(crate) mod strata;
 mod system_one_transport;
 pub(crate) mod vllm;
 
+#[cfg(test)]
+pub(crate) mod test_support;
+
 static ENGINE_FACADE: EngineFacade = EngineFacade;
 
 /// Returns the backend's static engine declaration validator.

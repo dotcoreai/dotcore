@@ -1,8 +1,10 @@
 //! Source contract that the top-level modules of `core`, and the modules inside `model`, keep
 //! their declared order: a module's production code imports only modules in strictly lower rows.
 //! Test code is exempt, except under `inference/` and `model/engine/`, which must stay movable
-//! into their own crates and so keep the order in their tests too. An import through a name that
-//! `lib.rs` or `model/mod.rs` re-exports counts against the module that holds the item.
+//! into their own crates and so keep the order in their tests too. Test-only modules take a row
+//! like any other, so those tests can't reach shared test support placed above them. An import
+//! through a name that `lib.rs` or `model/mod.rs` re-exports counts against the module that holds
+//! the item.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -14,8 +16,8 @@ use proc_macro2::{TokenStream, TokenTree};
 use syn::visit::{self, Visit};
 
 use crate::source_scan::{
-    is_test_file, is_test_impl_item, is_test_item, is_test_only, relative_path, source_files,
-    source_root, test_gated_modules,
+    is_test_file, is_test_impl_item, is_test_item, relative_path, source_files, source_root,
+    test_gated_modules,
 };
 
 /// Top-level module rows, lowest first.
@@ -42,7 +44,7 @@ const TOP_LEVEL_ROWS: &[&[&str]] = &[
         "sizing_fit",
     ],
     &["resource_watch", "server"],
-    &["composition", "development", "testing"],
+    &["composition", "development", "testing", "test_support"],
 ];
 
 /// Rows inside `model`, one module per row, lowest first.
@@ -406,16 +408,14 @@ fn module_path(relative: &str) -> Vec<String> {
     module
 }
 
-/// Names of the modules the file at `path` declares outside test builds.
+/// Names of the modules the file at `path` declares, test-only ones included.
 fn declared_modules(path: &Path) -> Vec<String> {
     let source = fs::read_to_string(path).expect("module source");
     let file = syn::parse_file(&source).expect("module file parses");
     file.items
         .iter()
         .filter_map(|item| match item {
-            syn::Item::Mod(module) if !is_test_only(&module.attrs) => {
-                Some(module.ident.to_string())
-            }
+            syn::Item::Mod(module) => Some(module.ident.to_string()),
             _ => None,
         })
         .collect()

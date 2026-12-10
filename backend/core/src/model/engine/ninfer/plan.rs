@@ -518,7 +518,7 @@ mod tests {
     use dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source;
 
     use super::*;
-    use crate::test_support::ninfer::{
+    use crate::model::engine::test_support::ninfer::{
         local_model_snapshot, local_model_snapshot_with, parameter_values, refresh_launch_plan,
     };
 

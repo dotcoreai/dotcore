@@ -304,9 +304,9 @@ mod tests {
     #[test]
     fn pack_path_mounts_the_model_folder_and_the_draft_layer() {
         let model = ResolvedModelLaunch::from_snapshot(
-            &crate::test_support::strata::local_model_snapshot_with(
+            &crate::model::engine::test_support::strata::local_model_snapshot_with(
                 "qwen3-8-flash-next",
-                &crate::test_support::strata::split_gguf_configuration(),
+                &crate::model::engine::test_support::strata::split_gguf_configuration(),
             ),
         )
         .expect("resolved Strata launch");
@@ -359,7 +359,7 @@ mod tests {
             for (vision, dflash) in [(false, false), (true, false), (false, true), (true, true)] {
                 let case = format!("{binding_id}, vision {vision}, DFlash {dflash}");
                 let launch = ResolvedModelLaunch::from_snapshot(
-                    &crate::test_support::strata::inkling_model_snapshot(
+                    &crate::model::engine::test_support::strata::inkling_model_snapshot(
                         binding_id, vision, dflash,
                     ),
                 )
@@ -470,9 +470,9 @@ mod tests {
     }
 
     fn resolved() -> ResolvedModelLaunch {
-        ResolvedModelLaunch::from_snapshot(&crate::test_support::strata::local_model_snapshot(
-            "qwen3-6-35b-a3b",
-        ))
+        ResolvedModelLaunch::from_snapshot(
+            &crate::model::engine::test_support::strata::local_model_snapshot("qwen3-6-35b-a3b"),
+        )
         .expect("resolved Strata launch")
     }
 

@@ -1913,7 +1913,7 @@ applicationDeployments: []
     /// Present deployment on `node_id` whose local-development engine its node resolves.
     fn node_resolved_declaration(id: &str, node_id: &str) -> ModelDeploymentDeclaration {
         let mut declaration = site_declaration(id, node_id, Present, 1);
-        crate::test_support::retain_tag_only_engine(
+        crate::model::engine::test_support::retain_tag_only_engine(
             declaration.snapshot.as_mut().expect("snapshot"),
             "",
         );
@@ -1923,7 +1923,7 @@ applicationDeployments: []
     /// Present deployment on `node_id` whose development-source Nix engine its node pins.
     fn development_source_declaration(id: &str, node_id: &str) -> ModelDeploymentDeclaration {
         let mut declaration = site_declaration(id, node_id, Present, 1);
-        crate::test_support::nix::retain_development_source_engine(
+        crate::model::engine::test_support::nix::retain_development_source_engine(
             declaration.snapshot.as_mut().expect("snapshot"),
             "",
         );

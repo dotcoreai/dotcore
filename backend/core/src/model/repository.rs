@@ -1448,7 +1448,7 @@ mod tests {
 
     #[test]
     fn creation_never_generates_a_secret_of_a_parameter_the_configuration_excludes() {
-        use crate::test_support::strata::{
+        use crate::model::engine::test_support::strata::{
             API_KEY_GENERATED_LENGTH, API_KEY_PARAMETER_ID, CATALOG_MODEL,
         };
 
@@ -1504,13 +1504,16 @@ mod tests {
 
     #[test]
     fn creation_generates_a_missing_engine_secret_once_after_sizing_and_keeps_a_typed_one() {
-        use crate::test_support::strata::{
+        use crate::model::engine::test_support::strata::{
             API_KEY_GENERATED_LENGTH, API_KEY_PARAMETER_ID, EXPERT_VRAM_MIB_PARAMETER_ID,
         };
 
         let directory = test_directory();
         let site_path = strata_site(directory.path());
-        let repository = strata_repository(&site_path, crate::test_support::strata::CATALOG_MODEL);
+        let repository = strata_repository(
+            &site_path,
+            crate::model::engine::test_support::strata::CATALOG_MODEL,
+        );
         let placement = fixture_placement();
         let configuration = LocalModelDeploymentConfiguration::default();
         let typed_key = "typed-api-key-0123456789";
@@ -1619,11 +1622,14 @@ mod tests {
 
     #[test]
     fn a_typed_engine_secret_is_checked_without_being_quoted() {
-        use crate::test_support::strata::API_KEY_PARAMETER_ID;
+        use crate::model::engine::test_support::strata::API_KEY_PARAMETER_ID;
 
         let directory = test_directory();
         let site_path = strata_site(directory.path());
-        let repository = strata_repository(&site_path, crate::test_support::strata::CATALOG_MODEL);
+        let repository = strata_repository(
+            &site_path,
+            crate::model::engine::test_support::strata::CATALOG_MODEL,
+        );
 
         for (value, reason) in [
             (
@@ -1670,7 +1676,7 @@ mod tests {
 
         let directory = test_directory();
         let site_path = strata_site(directory.path());
-        let model = crate::test_support::strata::CATALOG_MODEL.replace(
+        let model = crate::model::engine::test_support::strata::CATALOG_MODEL.replace(
             "    engineParameterDefaults: {}\n",
             r#"    engineParameterDefaults:
       values:
@@ -1680,7 +1686,10 @@ mod tests {
       - { parameterId: "api-key", visibility: "PARAMETER_VISIBILITY_BASIC" }
 "#,
         );
-        assert_ne!(model, crate::test_support::strata::CATALOG_MODEL);
+        assert_ne!(
+            model,
+            crate::model::engine::test_support::strata::CATALOG_MODEL
+        );
         let repository = strata_repository(&site_path, &model);
 
         let created = repository
@@ -1904,7 +1913,7 @@ mod tests {
         ];
         let before = site.snapshot().expect("Site before preview");
 
-        let (target, inventory) = crate::test_support::execution_target_capabilities(
+        let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
             dotcore_domain::ExecutionPlatform::linux_amd64(),
         );
         let direct = crate::model::resolution::resolve_local_launch(
@@ -2288,7 +2297,7 @@ mod tests {
                             estimates: Vec::new(),
                             derived_engine_parameter_values: Some(default_context_values()),
                             launch_rejection: None,
-                            sizing_status: crate::test_support::not_sized(),
+                            sizing_status: crate::model::engine::test_support::not_sized(),
                             engine_release_choices: Vec::new(),
                             resolved_engine_release_id: String::new(),
                         }
@@ -3381,10 +3390,11 @@ mod tests {
         let mut configuration = crate::test_support::local_model_configuration();
         configuration.engine_parameter_values = Some(engine_values(4096));
         let estimate = |memory_architecture| {
-            let (_, inventory) = crate::test_support::execution_target_capabilities_with_memory(
-                dotcore_domain::ExecutionPlatform::linux_amd64(),
-                memory_architecture,
-            );
+            let (_, inventory) =
+                crate::model::engine::test_support::execution_target_capabilities_with_memory(
+                    dotcore_domain::ExecutionPlatform::linux_amd64(),
+                    memory_architecture,
+                );
             ModelDeclarationRepository::new(
                 site.clone(),
                 catalog.clone(),
@@ -3651,7 +3661,7 @@ mod tests {
         use dotcore_domain::MemoryArchitecture::Dedicated;
         use dotcore_proto::dotcore::model::v1::SizingLevel;
 
-        use crate::test_support::{not_sized, sizing_status};
+        use crate::model::engine::test_support::{not_sized, sizing_status};
 
         // Rough on the release the configuration runs, fitted on no recorded release, validated
         // on a retired release, and no mark.
@@ -4028,7 +4038,7 @@ mod tests {
     fn estimates_list_the_releases_a_configuration_can_run_per_class() {
         use dotcore_proto::dotcore::model::v1::{EngineReleaseChoice, SizingLevel};
 
-        use crate::test_support::{not_sized, sizing_status};
+        use crate::model::engine::test_support::{not_sized, sizing_status};
 
         let target = release_fixture_target();
         let choice = |id: &str, version: &str, status| EngineReleaseChoice {
@@ -4178,7 +4188,9 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             statuses,
-            [crate::test_support::sizing_status(SizingLevel::NotSized)]
+            [crate::model::engine::test_support::sizing_status(
+                SizingLevel::NotSized
+            )]
         );
         let modes = response.memory_modes.expect("memory modes");
         assert!(matches!(
@@ -5118,10 +5130,11 @@ mod tests {
         .expect("memory sizing catalog");
 
         let platform = dotcore_domain::ExecutionPlatform::linux_amd64();
-        let (target, _) = crate::test_support::execution_target_capabilities_with_memory(
-            platform.clone(),
-            memory_architecture,
-        );
+        let (target, _) =
+            crate::model::engine::test_support::execution_target_capabilities_with_memory(
+                platform.clone(),
+                memory_architecture,
+            );
         let accelerator = NodeAcceleratorObservation::nvidia("fixture-node", "580.173.02")
             .with_memory_architecture(Some(memory_architecture));
         let accelerator = match memory_architecture {
@@ -5327,8 +5340,8 @@ mod tests {
         model: &str,
         generator: Arc<dyn crate::SecretGenerator>,
     ) -> ModelDeclarationRepository {
-        let catalog = crate::test_support::strata::load_catalog(
-            &crate::test_support::strata::catalog_engine_with_api_key(),
+        let catalog = crate::model::engine::test_support::strata::load_catalog(
+            &crate::model::engine::test_support::strata::catalog_engine_with_api_key(),
             model,
         )
         .expect("Strata catalog with an API key");
@@ -5411,7 +5424,7 @@ mod tests {
     }
 
     fn fixture_target_capabilities() -> TargetCapabilityInventory {
-        crate::test_support::execution_target_capabilities(
+        crate::model::engine::test_support::execution_target_capabilities(
             dotcore_domain::ExecutionPlatform::linux_amd64(),
         )
         .1

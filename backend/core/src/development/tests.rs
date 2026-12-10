@@ -1832,7 +1832,7 @@ fn direct_fixture(
 async fn facade_pins_a_tag_only_engine_image_and_prepares_and_launches_by_its_image_id() {
     const IMAGE_ID: &str =
         "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
-    let reference = crate::test_support::TAG_ONLY_ENGINE_REFERENCE;
+    let reference = crate::model::engine::test_support::TAG_ONLY_ENGINE_REFERENCE;
     let catalog = || {
         crate::test_support::tag_only_engine_catalog()
             .with_test_model_artifact_digests_omitted("fixture-model")
@@ -1858,7 +1858,7 @@ async fn facade_pins_a_tag_only_engine_image_and_prepares_and_launches_by_its_im
         .insert(reference.to_owned(), IMAGE_ID.to_owned());
     let artifacts = ArtifactManager::new(cache_root.path().to_path_buf(), Some(oci.clone()))
         .expect("Artifact manager");
-    let (target, inventory) = crate::test_support::execution_target_capabilities(
+    let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
         dotcore_domain::ExecutionPlatform::linux_amd64(),
     );
     let pinned = resolve_local_launch(
@@ -1952,7 +1952,7 @@ async fn facade_pins_a_tag_only_engine_image_and_prepares_and_launches_by_its_im
 
 #[tokio::test]
 async fn facade_launches_a_strata_workload_with_a_generated_api_key() {
-    use crate::test_support::strata::{
+    use crate::model::engine::test_support::strata::{
         API_KEY_GENERATED_LENGTH, API_KEY_PARAMETER_ID, CATALOG_MODEL, catalog_engine_with_api_key,
         load_catalog,
     };
@@ -1979,7 +1979,7 @@ async fn facade_launches_a_strata_workload_with_a_generated_api_key() {
         Some(Arc::new(RecordingOciPreparer::default())),
     )
     .expect("Artifact manager");
-    let (target, inventory) = crate::test_support::execution_target_capabilities(
+    let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
         dotcore_domain::ExecutionPlatform::linux_amd64(),
     );
     let resolved = resolve_local_launch(
@@ -2050,13 +2050,13 @@ async fn facade_launches_a_strata_workload_with_a_generated_api_key() {
 
 #[tokio::test]
 async fn facade_pins_prepares_and_launches_a_docker_delivered_engine_of_its_own_system() {
-    let (system, store_path) = crate::test_support::nix::DOCKER_IMAGE_STORE_PATHS[0];
+    let (system, store_path) = crate::model::engine::test_support::nix::DOCKER_IMAGE_STORE_PATHS[0];
     for flake in [
         dotcore_domain::test_support::nix::locked_flake(),
         "self".to_owned(),
     ] {
         let catalog = || {
-            crate::test_support::nix::docker_delivered_engine_catalog(&flake)
+            crate::model::engine::test_support::nix::docker_delivered_engine_catalog(&flake)
                 .with_test_model_artifact_digests_omitted("fixture-model")
         };
         let configuration = crate::test_support::local_model_configuration();
@@ -2066,7 +2066,7 @@ async fn facade_pins_prepares_and_launches_a_docker_delivered_engine_of_its_own_
         let (development_source, evaluator) =
             dotcore_artifact::FixedNixEvaluator::development_source(store_path);
         let artifacts = images.manager(system).with_nix_sources(development_source);
-        let (target, inventory) = crate::test_support::execution_target_capabilities(
+        let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
             dotcore_domain::ExecutionPlatform::linux_amd64(),
         );
         let mut pinned = resolve_local_launch(
@@ -2180,7 +2180,7 @@ fn seed_selected_artifacts(
     artifacts: &ArtifactManager,
     configuration: &LocalModelDeploymentConfiguration,
 ) -> PreparedModelArtifacts {
-    let (target, inventory) = crate::test_support::execution_target_capabilities(
+    let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
         dotcore_domain::ExecutionPlatform::linux_amd64(),
     );
     let local = resolve_local_launch(

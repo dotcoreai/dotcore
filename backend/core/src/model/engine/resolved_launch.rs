@@ -897,14 +897,15 @@ mod tests {
     };
 
     use super::{ResolvedEngineSource, ResolvedModelLaunch, mask_sensitive_arguments};
-    use crate::test_support::local_model_snapshot;
+    use dotcore_domain::test_support::model::local_model_snapshot;
 
     #[test]
     fn a_launched_snapshot_holds_every_secret_value_and_a_resolved_one_may_not_yet() {
-        let mut snapshot = crate::test_support::strata::local_model_snapshot_with_api_key(
-            "fixture-strata-model",
-            "fixture-api-key-value",
-        );
+        let mut snapshot =
+            crate::model::engine::test_support::strata::local_model_snapshot_with_api_key(
+                "fixture-strata-model",
+                "fixture-api-key-value",
+            );
         let Some(Source::Local(local)) = snapshot.source.as_mut() else {
             panic!("local fixture snapshot");
         };
@@ -918,9 +919,8 @@ mod tests {
                 .engine_parameter_values
                 .iter()
                 .flat_map(|values| &values.values)
-                .any(
-                    |value| value.parameter_id == crate::test_support::strata::API_KEY_PARAMETER_ID
-                )
+                .any(|value| value.parameter_id
+                    == crate::model::engine::test_support::strata::API_KEY_PARAMETER_ID)
         );
         super::validate_resolved_local_snapshot(local, resolution)
             .expect("a resolved snapshot may miss a secret");
@@ -1418,7 +1418,8 @@ mod tests {
 
     #[test]
     fn nix_engine_telemetry_identifies_the_engine_and_the_resolved_hardware_class() {
-        let snapshot = crate::test_support::nix::apple_metal_snapshot("fixture-model");
+        let snapshot =
+            crate::model::engine::test_support::nix::apple_metal_snapshot("fixture-model");
 
         let inputs = ResolvedModelLaunch::from_snapshot(&snapshot)
             .expect("retained snapshot")

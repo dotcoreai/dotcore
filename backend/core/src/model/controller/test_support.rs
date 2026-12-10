@@ -1054,7 +1054,7 @@ pub(super) fn test_desired_deployment(
 /// Returns a present deployment of the in-code ninfer fixture serving `model_id`.
 pub(super) fn test_ninfer_desired_deployment(model_id: &str) -> ModelDeploymentDeclaration {
     ModelDeploymentDeclaration {
-        snapshot: Some(crate::test_support::ninfer::local_model_snapshot(model_id)),
+        snapshot: Some(crate::model::engine::test_support::ninfer::local_model_snapshot(model_id)),
         ..test_desired_deployment(model_id, ModelDeploymentDesiredState::Present)
     }
 }
@@ -1062,7 +1062,7 @@ pub(super) fn test_ninfer_desired_deployment(model_id: &str) -> ModelDeploymentD
 /// Returns a present deployment of the in-code Strata fixture serving `model_id`.
 pub(super) fn test_strata_desired_deployment(model_id: &str) -> ModelDeploymentDeclaration {
     ModelDeploymentDeclaration {
-        snapshot: Some(crate::test_support::strata::local_model_snapshot(model_id)),
+        snapshot: Some(crate::model::engine::test_support::strata::local_model_snapshot(model_id)),
         ..test_desired_deployment(model_id, ModelDeploymentDesiredState::Present)
     }
 }
@@ -1075,7 +1075,9 @@ pub(super) fn test_strata_desired_deployment_with_api_key(
 ) -> ModelDeploymentDeclaration {
     ModelDeploymentDeclaration {
         snapshot: Some(
-            crate::test_support::strata::local_model_snapshot_with_api_key(model_id, api_key),
+            crate::model::engine::test_support::strata::local_model_snapshot_with_api_key(
+                model_id, api_key,
+            ),
         ),
         ..test_desired_deployment(model_id, ModelDeploymentDesiredState::Present)
     }

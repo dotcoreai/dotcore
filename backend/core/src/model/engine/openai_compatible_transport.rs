@@ -377,7 +377,7 @@ mod tests {
         adapter::{AdapterAttempt, AdapterAttemptDisposition, failure_stage},
         test_support,
     };
-    use crate::test_support::http::read_request;
+    use crate::model::engine::test_support::http::read_request;
 
     fn uncancelled() -> (
         InferenceCancellation,

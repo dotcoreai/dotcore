@@ -546,7 +546,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::test_support::basalt::{
+    use crate::model::engine::test_support::basalt::{
         Drafting, EXPERT_HOST_MEMORY_MIB_PARAMETER_ID, EXPERT_SLOT_BYTES,
         EXPERT_VRAM_MIB_PARAMETER_ID, configuration, local_model_snapshot,
         local_model_snapshot_with, option_values, parameter_values, refresh_launch_plan,

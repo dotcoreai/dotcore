@@ -6394,7 +6394,7 @@ async fn completed_negative_readiness_is_observation_while_malformed_endpoint_is
     let address = listener.local_addr().expect("listener address");
     let server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.expect("probe connection");
-        crate::test_support::http::read_request(&mut stream).await;
+        crate::model::engine::test_support::http::read_request(&mut stream).await;
         stream
             .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
             .await
@@ -6430,11 +6430,11 @@ async fn endpoint_that_refuses_resets_or_closes_before_answering_is_not_ready_ye
     let server = tokio::spawn(async move {
         // Accepts and resets, like Docker Desktop's port forwarder before the container listens.
         let (mut reset, _) = listener.accept().await.expect("reset probe connection");
-        crate::test_support::http::read_request(&mut reset).await;
+        crate::model::engine::test_support::http::read_request(&mut reset).await;
         reset.set_zero_linger().expect("abortive close");
         drop(reset);
         let (mut closed, _) = listener.accept().await.expect("closed probe connection");
-        crate::test_support::http::read_request(&mut closed).await;
+        crate::model::engine::test_support::http::read_request(&mut closed).await;
         drop(closed);
     });
 
@@ -6477,7 +6477,7 @@ async fn booting_group_starts_until_ready_and_becomes_unavailable_when_it_stops_
     let server = tokio::spawn(async move {
         for answers in [false, true, false] {
             let (mut stream, _) = listener.accept().await.expect("probe connection");
-            crate::test_support::http::read_request(&mut stream).await;
+            crate::model::engine::test_support::http::read_request(&mut stream).await;
             if answers {
                 stream
                     .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")

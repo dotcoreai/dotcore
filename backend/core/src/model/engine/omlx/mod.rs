@@ -181,7 +181,7 @@ impl EngineDefinition for Omlx {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::omlx::configuration;
+    use crate::model::engine::test_support::omlx::configuration;
 
     #[test]
     fn omlx_grows_after_ready() {

@@ -233,7 +233,7 @@ mod tests {
         let port = listener.local_addr().expect("engine address").port();
         let engine = tokio::spawn(async move {
             let (mut connection, _) = listener.accept().await.expect("engine connection");
-            crate::test_support::http::read_request(&mut connection).await;
+            crate::model::engine::test_support::http::read_request(&mut connection).await;
             connection
                 .write_all(response.as_bytes())
                 .await

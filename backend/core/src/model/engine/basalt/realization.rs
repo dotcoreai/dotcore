@@ -131,7 +131,9 @@ mod tests {
     use dotcore_proto::dotcore::catalog::v1::model_option_parameter_value::Value;
 
     use super::*;
-    use crate::test_support::basalt::{Drafting, configuration, model, option_values};
+    use crate::model::engine::test_support::basalt::{
+        Drafting, configuration, model, option_values,
+    };
 
     #[test]
     fn state_keeps_the_fixed_settings_and_realizations_and_selects_no_file() {

@@ -648,10 +648,11 @@ mod tests {
 
     #[test]
     fn the_started_context_snapshot_keeps_only_what_the_read_needs_without_secrets() {
-        let snapshot = crate::test_support::strata::local_model_snapshot_with_api_key(
-            "fixture-strata-model",
-            "fixture-api-key-value",
-        );
+        let snapshot =
+            crate::model::engine::test_support::strata::local_model_snapshot_with_api_key(
+                "fixture-strata-model",
+                "fixture-api-key-value",
+            );
         let Some(Source::Local(local)) = snapshot.source.as_ref() else {
             panic!("local fixture snapshot");
         };
@@ -663,7 +664,7 @@ mod tests {
             .engine_parameter_values
             .as_ref()
             .expect("engine parameter values");
-        let api_key = crate::test_support::strata::API_KEY_PARAMETER_ID;
+        let api_key = crate::model::engine::test_support::strata::API_KEY_PARAMETER_ID;
         assert!(
             values
                 .values

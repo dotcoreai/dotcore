@@ -346,7 +346,7 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
-    use crate::test_support::loopback_endpoint;
+    use crate::model::engine::test_support::loopback_endpoint;
 
     #[test]
     fn readiness_requires_the_exact_health_and_model_alias_shape() {
@@ -601,7 +601,7 @@ mod tests {
     }
 
     fn by_context_snapshot() -> ResolvedLocalModelDeploymentSnapshot {
-        match crate::test_support::local_model_snapshot("fixture-model").source {
+        match dotcore_domain::test_support::model::local_model_snapshot("fixture-model").source {
             Some(dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(
                 local,
             )) => local,

@@ -67,7 +67,7 @@ mod tests {
     use dotcore_proto::dotcore::catalog::v1::ModelOptionParameterValue;
 
     use super::*;
-    use crate::test_support::omlx::{configuration, model};
+    use crate::model::engine::test_support::omlx::{configuration, model};
 
     #[test]
     fn realization_retains_the_fixed_settings_and_the_configuration_inputs() {

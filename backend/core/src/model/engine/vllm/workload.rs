@@ -285,7 +285,7 @@ mod tests {
         const IMAGE_ID: &str =
             "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
         let mut model = ResolvedModelLaunch::from_snapshot(
-            &crate::test_support::local_model_snapshot("fixture-model"),
+            &dotcore_domain::test_support::model::local_model_snapshot("fixture-model"),
         )
         .expect("resolved launch");
         model.engine.kind = EngineKind::Vllm;
@@ -344,7 +344,8 @@ mod tests {
             .into_iter()
             .find(|release| release.engine_kind == EngineKind::Vllm as i32)
             .expect("vLLM engine release");
-        let mut snapshot = crate::test_support::local_model_snapshot("fixture-model");
+        let mut snapshot =
+            dotcore_domain::test_support::model::local_model_snapshot("fixture-model");
         let Some(dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(
             local,
         )) = snapshot.source.as_mut()

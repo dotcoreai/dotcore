@@ -770,7 +770,7 @@ mod tests {
                 test_target_capability_source,
             },
         },
-        test_support::TAG_ONLY_ENGINE_REFERENCE,
+        model::engine::test_support::TAG_ONLY_ENGINE_REFERENCE,
     };
 
     const PINNED: &str = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
@@ -1768,7 +1768,7 @@ mod tests {
 
     fn present(lifecycle_generation: u64) -> ModelDeploymentDeclaration {
         let mut deployment = test_desired_deployment("model", ModelDeploymentDesiredState::Present);
-        crate::test_support::retain_tag_only_engine(
+        crate::model::engine::test_support::retain_tag_only_engine(
             deployment.snapshot.as_mut().expect("snapshot"),
             "",
         );
@@ -1796,7 +1796,7 @@ mod tests {
     fn present_nix(deployment_id: &str, lifecycle_generation: u64) -> ModelDeploymentDeclaration {
         let mut deployment = present(lifecycle_generation);
         deployment.model_deployment_id = deployment_id.to_owned();
-        crate::test_support::nix::retain_development_source_engine(
+        crate::model::engine::test_support::nix::retain_development_source_engine(
             deployment.snapshot.as_mut().expect("snapshot"),
             "",
         );

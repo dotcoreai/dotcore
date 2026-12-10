@@ -637,7 +637,7 @@ mod tests {
     }
 
     fn resolved_launch(storage_bindings: Vec<StorageBinding>) -> ResolvedModelLaunch {
-        let mut snapshot = crate::test_support::local_model_snapshot("fixture");
+        let mut snapshot = dotcore_domain::test_support::model::local_model_snapshot("fixture");
         let Some(dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(
             local,
         )) = snapshot.source.as_mut()

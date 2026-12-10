@@ -1071,7 +1071,7 @@ fn check_reads_a_full_gpu_record_at_its_started_total_and_names_one_without() {
 
 #[test]
 fn every_record_of_an_engine_path_that_grows_after_ready_is_left_out_and_named() {
-    use crate::test_support::strata::{CATALOG_ENGINE, load_catalog};
+    use crate::model::engine::test_support::strata::{CATALOG_ENGINE, load_catalog};
 
     let catalog = load_catalog(CATALOG_ENGINE, INKLING_MODEL).expect("Inkling catalog");
     let inkling = |mut record: WorkloadResourceRecord| {

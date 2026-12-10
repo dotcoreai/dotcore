@@ -724,8 +724,8 @@ mod tests {
         profile_failure, reason,
     };
     use crate::{
+        model::engine::test_support::unsigned_parameter_values,
         model::{resolution::ModelLaunchResolutionError, selection::EngineArtifactSelectionError},
-        test_support::unsigned_parameter_values,
     };
 
     #[test]
@@ -734,8 +734,9 @@ mod tests {
 
         use crate::capacity::{Estimate, Workload, WorkloadKey, WorkloadPhase};
 
-        let (target, inventory) =
-            crate::test_support::execution_target_capabilities(ExecutionPlatform::linux_amd64());
+        let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
+            ExecutionPlatform::linux_amd64(),
+        );
         let deployment = |status: ModelDeploymentStatus, attributed: Option<(&str, u64)>| {
             sized_deployment(
                 &target,
@@ -815,8 +816,9 @@ mod tests {
     fn a_deployment_resolved_as_claimed_while_running_is_claimed_while_running() {
         use dotcore_proto::dotcore::model::v1::{ModelDeploymentStatus, model_deployment_snapshot};
 
-        let (target, inventory) =
-            crate::test_support::execution_target_capabilities(ExecutionPlatform::linux_amd64());
+        let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
+            ExecutionPlatform::linux_amd64(),
+        );
         let deployment = |id: &str, claim_while_running: bool| {
             let mut deployment = sized_deployment(&target, ModelDeploymentStatus::Ready, None);
             if let Some(model_deployment_snapshot::Source::Local(local)) = deployment
@@ -862,8 +864,9 @@ mod tests {
         };
 
         const RESERVED: u64 = 512 * 1024 * 1024;
-        let (target, inventory) =
-            crate::test_support::execution_target_capabilities(ExecutionPlatform::linux_amd64());
+        let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
+            ExecutionPlatform::linux_amd64(),
+        );
         // The ready deployment's device pool when the GPU reads `used_bytes`, holding one segment.
         let pool = |memory: AcceleratorMemoryObservation, used_bytes: u64| {
             let workloads = node_workloads(
@@ -1760,7 +1763,9 @@ mod tests {
             accelerator_device_ids: (0..devices)
                 .map(|device| format!("nvidia.com/gpu={device}"))
                 .collect(),
-            runtime_binding: Some(crate::test_support::docker_model_runtime_binding()),
+            runtime_binding: Some(
+                crate::model::engine::test_support::docker_model_runtime_binding(),
+            ),
         }
     }
 
@@ -1841,7 +1846,7 @@ mod tests {
                     ("total-context", 32_768),
                 ])),
                 launch_rejection: None,
-                sizing_status: crate::test_support::not_sized(),
+                sizing_status: crate::model::engine::test_support::not_sized(),
                 engine_release_choices: Vec::new(),
                 resolved_engine_release_id: String::new(),
             }],

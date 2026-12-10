@@ -277,8 +277,8 @@ mod tests {
     };
 
     use super::*;
-    use crate::{
-        model::engine::definition::EngineDefinition, test_support::omlx::local_model_snapshot,
+    use crate::model::engine::{
+        definition::EngineDefinition, test_support::omlx::local_model_snapshot,
     };
 
     #[test]

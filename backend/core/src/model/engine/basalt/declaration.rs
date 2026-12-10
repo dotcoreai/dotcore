@@ -517,15 +517,15 @@ mod tests {
     use super::*;
     use crate::{
         inference::memory_mode::MemoryMode,
-        model::resolution::{
-            ModelLaunchResolutionError, apply_profile_defaults, resolve_local_launch,
-        },
-        test_support::{
+        model::engine::test_support::{
             basalt::{
                 CATALOG_ENGINE, CATALOG_MODEL, EXPERT_HOST_MEMORY_MIB_PARAMETER_ID,
                 EXPERT_VRAM_MIB_PARAMETER_ID, configuration, load_catalog, model, release,
             },
             unsigned_parameter_values,
+        },
+        model::resolution::{
+            ModelLaunchResolutionError, apply_profile_defaults, resolve_local_launch,
         },
     };
 
@@ -1127,10 +1127,11 @@ mod tests {
                 ..Default::default()
             },
         )?;
-        let (target, inventory) = crate::test_support::execution_target_capabilities_with_memory(
-            ExecutionPlatform::linux_amd64(),
-            architecture,
-        );
+        let (target, inventory) =
+            crate::model::engine::test_support::execution_target_capabilities_with_memory(
+                ExecutionPlatform::linux_amd64(),
+                architecture,
+            );
 
         resolve_local_launch(
             catalog,

@@ -205,7 +205,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::test_support::omlx::{STORE_PATH, local_model_snapshot};
+    use crate::model::engine::test_support::omlx::{STORE_PATH, local_model_snapshot};
 
     #[test]
     fn the_package_launcher_runs_from_the_retained_store_path_on_the_apple_gpu() {

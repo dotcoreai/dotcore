@@ -716,10 +716,7 @@ mod tests {
     use super::*;
     use crate::{
         inference::memory_mode::MemoryMode,
-        model::resolution::{
-            ModelLaunchResolutionError, apply_profile_defaults, resolve_local_launch,
-        },
-        test_support::{
+        model::engine::test_support::{
             strata::{
                 API_KEY_PARAMETER_ID, CATALOG_ENGINE, CATALOG_MODEL, DFLASH_ARTIFACT_ID,
                 DRAFT_LAYER_ARTIFACT_ID, EXPERT_HOST_MEMORY_MIB_PARAMETER_ID,
@@ -729,6 +726,9 @@ mod tests {
                 split_gguf_configuration,
             },
             unsigned_parameter_values,
+        },
+        model::resolution::{
+            ModelLaunchResolutionError, apply_profile_defaults, resolve_local_launch,
         },
     };
 
@@ -762,14 +762,16 @@ mod tests {
         assert!(configured(&inkling_configuration()));
         assert!(!configured(&configuration()));
         assert!(resolved(
-            crate::test_support::strata::inkling_model_snapshot(
+            crate::model::engine::test_support::strata::inkling_model_snapshot(
                 "fixture-inkling-pack",
                 false,
                 false
             )
         ));
         assert!(!resolved(
-            crate::test_support::strata::local_model_snapshot("fixture-strata-model")
+            crate::model::engine::test_support::strata::local_model_snapshot(
+                "fixture-strata-model"
+            )
         ));
     }
 
@@ -1564,7 +1566,7 @@ mod tests {
                 claim_while_running: false,
                 engine_margin_bytes: None,
                 whole_pool_claim: false,
-                status: crate::test_support::fitted(),
+                status: crate::model::engine::test_support::fitted(),
             })
         );
     }
@@ -1757,8 +1759,9 @@ mod tests {
     fn an_inkling_configuration_claims_its_memory_while_running_in_every_mode() {
         let catalog = load_catalog(CATALOG_ENGINE, INKLING_CATALOG_MODEL).expect("Inkling catalog");
         let model_id = CatalogModelId("fixture-inkling".to_owned());
-        let (target, inventory) =
-            crate::test_support::execution_target_capabilities(ExecutionPlatform::linux_amd64());
+        let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
+            ExecutionPlatform::linux_amd64(),
+        );
 
         // By context it asks for the engine's default context per request; in full GPU, for the
         // maximum context, which the engine lowers to what fits.
@@ -1831,8 +1834,9 @@ mod tests {
                 ..Default::default()
             },
         )?;
-        let (target, inventory) =
-            crate::test_support::execution_target_capabilities(ExecutionPlatform::linux_amd64());
+        let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
+            ExecutionPlatform::linux_amd64(),
+        );
 
         resolve_local_launch(
             catalog,

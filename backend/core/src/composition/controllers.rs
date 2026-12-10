@@ -164,7 +164,7 @@ mod tests {
     #[test]
     fn manager_and_worker_engine_registry_binds_ninfer_loopback_services() {
         let launch = crate::model::engine::resolved_launch::ResolvedModelLaunch::from_snapshot(
-            &crate::test_support::ninfer::local_model_snapshot("qwen3-8-27b"),
+            &crate::model::engine::test_support::ninfer::local_model_snapshot("qwen3-8-27b"),
         )
         .expect("ninfer launch");
         let service = dotcore_runtime::WorkloadServiceBinding::loopback(

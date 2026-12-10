@@ -160,7 +160,8 @@ mod tests {
             UnpinnedSelection {
                 selection_key: ENGINE_SELECTION_KEY.to_owned(),
                 source: PinSource::LocalImage {
-                    reference: crate::test_support::TAG_ONLY_ENGINE_REFERENCE.to_owned(),
+                    reference: crate::model::engine::test_support::TAG_ONLY_ENGINE_REFERENCE
+                        .to_owned(),
                 },
             }
         );
@@ -289,7 +290,8 @@ mod tests {
         const OTHER_STORE_PATH: &str =
             "/nix/store/11111111111111111111111111111111-llama-cpp-b11417";
         let mut unpinned = owner_resolved_declaration();
-        let mut snapshot = crate::test_support::nix::apple_metal_snapshot("fixture-model");
+        let mut snapshot =
+            crate::model::engine::test_support::nix::apple_metal_snapshot("fixture-model");
         let Some(Source::Local(local)) = snapshot.source.as_mut() else {
             panic!("local snapshot");
         };
@@ -336,7 +338,7 @@ mod tests {
     async fn a_docker_delivered_engine_pins_and_launches_the_loader_of_the_node_system() {
         use dotcore_domain::deployment::launch_pin::LaunchPinResolver as _;
 
-        let store_paths = crate::test_support::nix::DOCKER_IMAGE_STORE_PATHS;
+        let store_paths = crate::model::engine::test_support::nix::DOCKER_IMAGE_STORE_PATHS;
         let cache = tempfile::tempdir().expect("cache");
         // A Linux node targets its own platform; a Mac targets linux/arm64 in Docker Desktop.
         for (system, target_architecture) in
@@ -344,7 +346,7 @@ mod tests {
         {
             let mut declaration = owner_resolved_declaration();
             let snapshot = declaration.snapshot.as_mut().expect("snapshot");
-            crate::test_support::nix::retain_docker_delivered_engine(
+            crate::model::engine::test_support::nix::retain_docker_delivered_engine(
                 snapshot,
                 &dotcore_domain::test_support::nix::locked_flake(),
                 "",
@@ -402,7 +404,7 @@ mod tests {
         }
 
         let mut development = owner_resolved_declaration();
-        crate::test_support::nix::retain_docker_delivered_engine(
+        crate::model::engine::test_support::nix::retain_docker_delivered_engine(
             development.snapshot.as_mut().expect("snapshot"),
             "self",
             "",
@@ -435,7 +437,7 @@ mod tests {
 
     fn development_source_declaration(launch_identity: &str) -> ModelDeploymentDeclaration {
         let mut declaration = owner_resolved_declaration();
-        crate::test_support::nix::retain_development_source_engine(
+        crate::model::engine::test_support::nix::retain_development_source_engine(
             declaration.snapshot.as_mut().expect("snapshot"),
             launch_identity,
         );
@@ -463,7 +465,7 @@ mod tests {
     fn owner_resolved_declaration() -> ModelDeploymentDeclaration {
         ModelDeploymentDeclaration {
             model_deployment_id: "deployment".to_owned(),
-            snapshot: Some(crate::test_support::tag_only_engine_snapshot(IMAGE_ID)),
+            snapshot: Some(crate::model::engine::test_support::tag_only_engine_snapshot(IMAGE_ID)),
             ..Default::default()
         }
     }

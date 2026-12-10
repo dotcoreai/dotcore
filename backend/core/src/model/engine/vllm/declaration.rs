@@ -524,10 +524,10 @@ mod tests {
 
     use super::*;
     use crate::{
+        model::engine::test_support::unsigned_parameter_values,
         model::resolution::{
             ModelLaunchResolutionError, apply_profile_defaults, resolve_local_launch,
         },
-        test_support::unsigned_parameter_values,
     };
 
     fn release(kind: EngineKind) -> EngineRelease {
@@ -1081,7 +1081,7 @@ mod tests {
                 claim_while_running: false,
                 engine_margin_bytes: None,
                 whole_pool_claim: false,
-                status: crate::test_support::fitted(),
+                status: crate::model::engine::test_support::fitted(),
             })
         );
     }
@@ -1099,7 +1099,7 @@ mod tests {
         .render(&[], std::time::SystemTime::now())
         .expect("rendered snapshot");
         let launch_on = |devices: &[&str; 1]| {
-            let (mut target, _) = crate::test_support::execution_target_capabilities(
+            let (mut target, _) = crate::model::engine::test_support::execution_target_capabilities(
                 ExecutionPlatform::linux_amd64(),
             );
             target.accelerator_device_ids = devices.iter().map(|id| (*id).to_owned()).collect();
@@ -1441,7 +1441,7 @@ profiles:
 
     /// Loads the profile-shaped engine and the given model with the shared hardware classes.
     fn catalog_with_model(model: &str) -> dotcore_catalog::Catalog {
-        crate::test_support::catalog_with_files(&[
+        crate::model::engine::test_support::catalog_with_files(&[
             ("engines/vllm.yaml", CATALOG_ENGINE),
             ("models/vllm-model.yaml", model),
         ])
@@ -1477,8 +1477,9 @@ profiles:
                 ..Default::default()
             },
         )?;
-        let (target, inventory) =
-            crate::test_support::execution_target_capabilities(ExecutionPlatform::linux_amd64());
+        let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
+            ExecutionPlatform::linux_amd64(),
+        );
 
         resolve_local_launch(
             catalog,

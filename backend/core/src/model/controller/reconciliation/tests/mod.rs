@@ -2022,7 +2022,7 @@ async fn nix_engine_on_a_native_target_reaches_preparation_without_an_oci_prepar
     )
     .provenance_digest
     .clear();
-    crate::test_support::nix::retain_development_source_engine(
+    crate::model::engine::test_support::nix::retain_development_source_engine(
         deployment.snapshot.as_mut().expect("snapshot"),
         dotcore_domain::test_support::nix::STORE_PATH,
     );

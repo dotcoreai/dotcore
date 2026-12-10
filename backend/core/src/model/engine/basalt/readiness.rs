@@ -258,7 +258,7 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
-    use crate::test_support::loopback_endpoint;
+    use crate::model::engine::test_support::loopback_endpoint;
 
     /// A loaded server's `/health` answer, as Basalt's handler builds it.
     const LOADED: &str = r#"{"status": "ok", "max_context": 262144, "model": "qwen4-35b-a3b", "images": false, "api_key": false, "loaded": true, "loading": false, "service": "basalt", "percent": null, "swap": null}"#;

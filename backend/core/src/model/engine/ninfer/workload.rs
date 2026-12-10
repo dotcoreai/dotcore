@@ -368,7 +368,8 @@ mod tests {
         }
         .encode_to_vec();
         assert!(legacy_bytes.len() > canonical.plan.encode_to_vec().len());
-        let mut snapshot = crate::test_support::ninfer::local_model_snapshot("qwen3-8-27b");
+        let mut snapshot =
+            crate::model::engine::test_support::ninfer::local_model_snapshot("qwen3-8-27b");
         let Some(Source::Local(local)) = snapshot.source.as_mut() else {
             panic!("local snapshot");
         };
@@ -396,9 +397,9 @@ mod tests {
     }
 
     fn resolved() -> ResolvedModelLaunch {
-        ResolvedModelLaunch::from_snapshot(&crate::test_support::ninfer::local_model_snapshot(
-            "qwen3-8-27b",
-        ))
+        ResolvedModelLaunch::from_snapshot(
+            &crate::model::engine::test_support::ninfer::local_model_snapshot("qwen3-8-27b"),
+        )
         .expect("resolved ninfer launch")
     }
 

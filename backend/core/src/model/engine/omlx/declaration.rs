@@ -314,7 +314,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::test_support::{
+    use crate::model::engine::test_support::{
         omlx::{PROMPT_CACHE_MIB_PARAMETER_ID, configuration, model, release},
         unsigned_parameter_values,
     };

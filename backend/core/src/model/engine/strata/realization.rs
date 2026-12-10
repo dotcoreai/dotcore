@@ -171,7 +171,7 @@ mod tests {
     use super::*;
     use dotcore_proto::dotcore::catalog::v1::model_option_parameter_value::Value;
 
-    use crate::test_support::strata::{
+    use crate::model::engine::test_support::strata::{
         DFLASH_ARTIFACT_ID, DRAFT_LAYER_ARTIFACT_ID, INKLING_TOKENIZER_ARTIFACT_ID,
         VISION_ARTIFACT_ID, configuration, inkling_configuration, inkling_options_declaration,
         model, ready_pack_configuration, split_gguf_configuration,

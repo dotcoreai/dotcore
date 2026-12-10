@@ -323,9 +323,9 @@ mod tests {
     }
 
     fn resolved() -> ResolvedModelLaunch {
-        ResolvedModelLaunch::from_snapshot(&crate::test_support::basalt::local_model_snapshot(
-            "qwen4-35b-a3b",
-        ))
+        ResolvedModelLaunch::from_snapshot(
+            &crate::model::engine::test_support::basalt::local_model_snapshot("qwen4-35b-a3b"),
+        )
         .expect("resolved Basalt launch")
     }
 

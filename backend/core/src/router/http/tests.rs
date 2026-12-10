@@ -1940,7 +1940,7 @@ impl MeteredRouter {
         tokio::spawn(async move {
             loop {
                 let (mut stream, _) = upstream_listener.accept().await.expect("upstream call");
-                crate::test_support::http::read_request(&mut stream).await;
+                crate::model::engine::test_support::http::read_request(&mut stream).await;
                 if calls.send(stream).await.is_err() {
                     return;
                 }

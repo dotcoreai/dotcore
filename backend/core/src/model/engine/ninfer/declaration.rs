@@ -465,12 +465,12 @@ mod tests {
 
     use super::*;
     use crate::{
-        model::resolution::{
-            ModelLaunchResolutionError, apply_profile_defaults, resolve_local_launch,
-        },
-        test_support::{
+        model::engine::test_support::{
             ninfer::{configuration, model, release},
             unsigned_parameter_values,
+        },
+        model::resolution::{
+            ModelLaunchResolutionError, apply_profile_defaults, resolve_local_launch,
         },
     };
 
@@ -885,7 +885,7 @@ mod tests {
                 claim_while_running: false,
                 engine_margin_bytes: None,
                 whole_pool_claim: false,
-                status: crate::test_support::fitted(),
+                status: crate::model::engine::test_support::fitted(),
             })
         );
     }
@@ -1153,7 +1153,7 @@ profiles:
 
     /// Loads the profile-shaped engine and the given model with the shared hardware classes.
     fn catalog_with_model(model: &str) -> dotcore_catalog::Catalog {
-        crate::test_support::catalog_with_files(&[
+        crate::model::engine::test_support::catalog_with_files(&[
             ("engines/ninfer.yaml", CATALOG_ENGINE),
             ("models/ninfer-model.yaml", model),
         ])
@@ -1176,8 +1176,9 @@ profiles:
                 ..Default::default()
             },
         )?;
-        let (target, inventory) =
-            crate::test_support::execution_target_capabilities(ExecutionPlatform::linux_amd64());
+        let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
+            ExecutionPlatform::linux_amd64(),
+        );
 
         resolve_local_launch(
             catalog,

@@ -108,7 +108,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::test_support::ninfer::{configuration, model};
+    use crate::model::engine::test_support::ninfer::{configuration, model};
 
     #[test]
     fn vision_toggle_controls_image_capability_and_state_keeps_realizations() {

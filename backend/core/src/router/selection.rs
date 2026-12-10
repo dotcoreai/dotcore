@@ -1813,14 +1813,17 @@ pub(super) mod test_support {
         pub(crate) fn kinds() -> Self {
             let mut site =
                 crate::test_support::routed_site(&["chat-model", "decision-model", "vision-model"]);
-            let vision = crate::test_support::basalt::option_values(
-                &crate::test_support::basalt::configuration(),
+            let vision = crate::model::engine::test_support::basalt::option_values(
+                &crate::model::engine::test_support::basalt::configuration(),
                 true,
                 "int8",
-                crate::test_support::basalt::Drafting::Off,
+                crate::model::engine::test_support::basalt::Drafting::Off,
             );
             site.model_deployments[2].snapshot = Some(
-                crate::test_support::basalt::local_model_snapshot_with("vision-model", &vision),
+                crate::model::engine::test_support::basalt::local_model_snapshot_with(
+                    "vision-model",
+                    &vision,
+                ),
             );
             let Some(Source::Local(local)) = site.model_deployments[1]
                 .snapshot
