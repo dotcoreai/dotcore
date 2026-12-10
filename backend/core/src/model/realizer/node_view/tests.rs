@@ -48,7 +48,8 @@ use dotcore_site::{
 };
 
 use super::*;
-use crate::model::controller::{
+use crate::model::controller::test_support::expected_start_steps;
+use crate::model::realizer::{
     accelerator_memory::{
         ProcessMemoryPort, RuntimeMemoryReading,
         tests::{observed_processes, process, workload},
@@ -57,7 +58,6 @@ use crate::model::controller::{
         DEPLOYMENT_ACCELERATOR_MEMORY_USED, DEPLOYMENT_MEMORY_SOURCE, deployment_memory_records,
         deployment_metric_descriptors,
     },
-    test_support::expected_start_steps,
 };
 use crate::serving_state::{LocalServingTargetsPublisher, local_target_for_test};
 

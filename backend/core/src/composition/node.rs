@@ -280,8 +280,7 @@ pub(super) async fn compose_node(
         &installed_targets,
         node_view_owner_rules(),
     );
-    let model_input =
-        crate::model::controller::NodeViewModelInput::new(installer.projected_input());
+    let model_input = crate::model::realizer::NodeViewModelInput::new(installer.projected_input());
     let state = FileNodeState::open(&node_store, site_id.as_str(), node_id.as_str())
         .map_err(super::lifecycle_current_state_error)?;
     // Preparation output is realization data the node keeps beside its node state.
@@ -325,7 +324,7 @@ pub(super) async fn compose_node(
     // The node attributes accelerator memory from its reporter's own collections, so no second
     // hardware collector runs on the node.
     let accelerator_attribution =
-        crate::model::controller::AcceleratorAttribution::new(observation.inventory())
+        crate::model::realizer::AcceleratorAttribution::new(observation.inventory())
             .with_process_memory(Arc::new(runtimes.clone()))
             .with_telemetry(telemetry_sink);
     // Runtime-reported workload memory is read with each collection, tagged with its revision.
@@ -415,7 +414,7 @@ pub(super) async fn compose_node(
         preparation_logs.clone(),
         model_workload_lifecycle.clone(),
     ));
-    let model_status = Arc::new(crate::model::controller::NodeModelStatus::new(
+    let model_status = Arc::new(crate::model::realizer::NodeModelStatus::new(
         node_id.clone(),
         installer.projected_input(),
         state.clone(),
@@ -593,20 +592,20 @@ fn workload_metrics_writer(
     node_id: &str,
     observation: &NodeObservation,
     forwarder: &MetricForwarder,
-    models: Arc<dyn crate::model::controller::metrics::HostedAcceleratorMemory>,
+    models: Arc<dyn crate::model::realizer::metrics::HostedAcceleratorMemory>,
     applications: Option<&crate::application::NodeApplicationRealizer>,
     clock: Arc<dyn dotcore_domain::clock::Clock>,
 ) -> WorkloadMetricsWriter {
     let model_node = node_id.to_owned();
     let mut sources = vec![WorkloadMetricsSource::new(
         move |at| {
-            crate::model::controller::metrics::deployment_memory_records(
+            crate::model::realizer::metrics::deployment_memory_records(
                 &model_node,
                 models.as_ref(),
                 at,
             )
         },
-        forwarder.recorder(crate::model::controller::metrics::DEPLOYMENT_MEMORY_SOURCE),
+        forwarder.recorder(crate::model::realizer::metrics::DEPLOYMENT_MEMORY_SOURCE),
     )];
     if let Some(applications) = applications {
         let hosted = applications.hosted_resources();
@@ -1057,7 +1056,7 @@ async fn application_realizer_for(
 
 /// Model realization input of a node: the installed view with this node's engine pins applied.
 type NodeModelInput =
-    crate::model::controller::NodePinnedModelInput<crate::model::controller::NodeViewModelInput>;
+    crate::model::controller::NodePinnedModelInput<crate::model::realizer::NodeViewModelInput>;
 
 type NodeModelRealizer = crate::model::controller::ModelRealizer<
     NodeModelInput,

@@ -1258,7 +1258,7 @@ pub(crate) fn test_engine_binding_for_values(
 }
 
 /// The steps every model start reports, in order.
-pub(super) fn expected_start_steps() -> Vec<i32> {
+pub(in crate::model) fn expected_start_steps() -> Vec<i32> {
     [
         ModelDeploymentStep::CheckingArtifacts,
         ModelDeploymentStep::DownloadingArtifacts,

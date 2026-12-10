@@ -2102,7 +2102,7 @@ where
         }
         let service = crate::model::engine::http_service(workload)
             .ok_or_else(|| configuration("Runtime returned no http service binding"))?;
-        let output = crate::model::controller::resource_telemetry::WorkloadOutput {
+        let output = crate::model::realizer::resource_telemetry::WorkloadOutput {
             runtimes: self.runtimes.clone(),
             execution_target_id: desired
                 .placement
@@ -2885,7 +2885,7 @@ where
                 }
                 let launch = crate::model::realizer::launch::resolved_launch(desired).ok()?;
                 Some(
-                    crate::model::controller::resource_telemetry::ReadyRealization {
+                    crate::model::realizer::resource_telemetry::ReadyRealization {
                         desired: desired.clone(),
                         target: target.clone(),
                         generation: workload.correlation.reconcile_generation,
@@ -2895,7 +2895,7 @@ where
                         first_ready,
                         interval: hardware_refresh_interval(site),
                         engine_facts:
-                            crate::model::controller::resource_telemetry::engine_facts_future(
+                            crate::model::realizer::resource_telemetry::engine_facts_future(
                                 Arc::clone(&self.engine_integrations),
                                 self.runtimes.clone(),
                                 launch.snapshot,

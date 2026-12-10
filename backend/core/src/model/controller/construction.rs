@@ -484,14 +484,14 @@ pub(crate) struct ModelControllerDependencies {
     pub(crate) engine_integrations: Arc<crate::model::engine::EngineIntegrationRegistry>,
     /// Memory attribution and resource telemetry of the realized deployments; shared with the
     /// node's status reporting on a hosting node.
-    pub(crate) accelerator_attribution: Option<super::AcceleratorAttribution>,
+    pub(crate) accelerator_attribution: Option<crate::model::realizer::AcceleratorAttribution>,
 }
 
 struct ControllerDependencies {
     artifacts: ArtifactDependencies,
     target_capabilities: Arc<dyn TargetCapabilitySource>,
     engine_integrations: Arc<crate::model::engine::EngineIntegrationRegistry>,
-    accelerator_attribution: Option<super::AcceleratorAttribution>,
+    accelerator_attribution: Option<crate::model::realizer::AcceleratorAttribution>,
     serving_targets: LocalServingTargetsPublisher,
     shutdown: tokio_util::sync::CancellationToken,
     preparation_logs: crate::deployment_logs::PreparationLogs,

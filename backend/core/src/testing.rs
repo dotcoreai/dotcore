@@ -108,7 +108,7 @@ pub fn writer_metric_descriptors(
     descriptors.extend(dotcore_observability::forwarder_metric_descriptors());
     descriptors.extend(crate::router::metrics::router_metric_descriptors());
     descriptors
-        .extend(crate::model::controller::metrics::deployment_metric_descriptors(refresh_interval));
+        .extend(crate::model::realizer::metrics::deployment_metric_descriptors(refresh_interval));
     descriptors.extend(crate::application::application_metric_descriptors(
         refresh_interval,
     ));

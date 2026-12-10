@@ -585,8 +585,10 @@ mod tests {
     use tokio::sync::{Mutex as AsyncMutex, Notify};
 
     use super::{record_teardown_failure, teardown_workload};
-    use crate::model::realizer::InferenceControllerInner;
     use crate::model::realizer::launch::workload_launch;
+    use crate::model::realizer::{
+        InferenceControllerInner, accelerator_memory::AcceleratorAttribution,
+    };
     use crate::{
         deployment_logs::{
             PreparationLogs, PreparationOwner, WorkloadChange, WorkloadLifecycle, model_steps,
@@ -595,7 +597,6 @@ mod tests {
         model::{
             controller::{
                 ModelRealizationInput,
-                accelerator_memory::AcceleratorAttribution,
                 test_support::{
                     TestCurrent, TestDesired, TestFailure, assert_result, current_deployment,
                     test_desired_deployment, test_runtime_error, test_runtime_target, test_site,

@@ -26,12 +26,12 @@ use dotcore_site::{
 
 use super::{
     CurrentStateRepository, ModelLifecycleError,
-    accelerator_memory::deployment_scope,
     state::{configuration, current_error, desired_error, desired_state},
 };
 use crate::hardware::attribution::{node_status_unavailable, not_applicable};
 use crate::inference::memory_mode::MemoryMode;
 use crate::inference::unsigned_parameter_value;
+use crate::model::realizer::accelerator_memory::deployment_scope;
 use crate::model::{
     engine::started_context::{overcommit_message, started_overcommit},
     state::retain_start_steps,
@@ -1085,7 +1085,7 @@ mod tests {
         };
 
         use super::{node_hosted_projection, not_applicable};
-        use crate::model::controller::accelerator_memory::tests::{desired, target};
+        use crate::model::realizer::accelerator_memory::tests::{desired, target};
 
         let ready = ModelDeploymentState {
             status: ModelDeploymentStatus::Ready as i32,

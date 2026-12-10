@@ -42,7 +42,8 @@ use dotcore_site::{
 use tokio::sync::Notify;
 use tracing::warn;
 
-use super::{AcceleratorAttribution, ModelRealizationInput, metrics::HostedAcceleratorMemory};
+use super::{accelerator_memory::AcceleratorAttribution, metrics::HostedAcceleratorMemory};
+use crate::model::controller::ModelRealizationInput;
 use crate::model::state::{CurrentStateRepository, CurrentStateSnapshot};
 use crate::serving_state::{LocalServingTarget, LocalServingTargetsSource};
 

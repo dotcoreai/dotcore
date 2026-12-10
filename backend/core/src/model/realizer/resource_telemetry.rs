@@ -236,8 +236,8 @@ impl StartupOutput for WorkloadOutput {
         Box::pin(async move {
             let query = RuntimeWorkloadLogQuery::new(
                 RuntimeLogSource {
-                    name: super::logs::MODEL_LOG_SOURCE_NAME.to_owned(),
-                    label: super::logs::MODEL_LOG_SOURCE_LABEL.to_owned(),
+                    name: crate::model::controller::logs::MODEL_LOG_SOURCE_NAME.to_owned(),
+                    label: crate::model::controller::logs::MODEL_LOG_SOURCE_LABEL.to_owned(),
                 },
                 query,
             );
@@ -528,7 +528,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::model::controller::accelerator_memory::{
+    use crate::model::realizer::accelerator_memory::{
         AcceleratorAttribution,
         tests::{desired, identity, observed_processes, process, target, timestamp},
     };
@@ -708,7 +708,7 @@ mod tests {
         inventory: &dyn HardwareInventorySource,
     ) -> Option<WorkloadResourceRecord> {
         let collection = inventory.collection();
-        let view_projection = crate::model::controller::accelerator_memory::tests::project_for_test(
+        let view_projection = crate::model::realizer::accelerator_memory::tests::project_for_test(
             &collection,
             &std::collections::BTreeSet::from([identity("node-a", 41, 700)]),
         );

@@ -110,7 +110,7 @@ mod tests {
     use dotcore_site::node::agent::NodeCollection;
 
     use super::*;
-    use crate::model::controller::metrics::{
+    use crate::model::realizer::metrics::{
         DEPLOYMENT_ACCELERATOR_MEMORY_USED, deployment_metric_descriptors,
     };
 

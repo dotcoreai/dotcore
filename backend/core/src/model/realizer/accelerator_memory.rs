@@ -669,7 +669,7 @@ fn observation_identity(observation: &WorkloadObservation) -> Option<&ObservedWo
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(in crate::model) mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
     use dotcore_domain::hardware_observation::{
@@ -1152,7 +1152,7 @@ pub(super) mod tests {
     }
 
     /// Projects one Ready deployment of `target()` with the given identities.
-    pub(in crate::model::controller) fn project_for_test(
+    pub(in crate::model) fn project_for_test(
         collection: &HardwareCollection,
         identities: &BTreeSet<HostProcessIdentity>,
     ) -> AcceleratorMemoryObservation {
@@ -1816,7 +1816,7 @@ pub(super) mod tests {
         }
     }
 
-    pub(in crate::model::controller) fn desired() -> ModelDeploymentDeclaration {
+    pub(in crate::model) fn desired() -> ModelDeploymentDeclaration {
         ModelDeploymentDeclaration {
             model_deployment_id: "deployment-a".to_owned(),
             placement: Some(dotcore_proto::dotcore::deployment::v1::ExactPlacement {
@@ -1830,7 +1830,7 @@ pub(super) mod tests {
         }
     }
 
-    pub(in crate::model::controller) fn target() -> ExecutionTarget {
+    pub(in crate::model) fn target() -> ExecutionTarget {
         ExecutionTarget {
             execution_target_id: "target-a".to_owned(),
             display_name: "target-a".to_owned(),
@@ -1868,7 +1868,7 @@ pub(super) mod tests {
         }
     }
 
-    pub(in crate::model::controller) fn identity(
+    pub(in crate::model) fn identity(
         node_id: &str,
         process_id: u32,
         process_start_token: u64,
@@ -1880,7 +1880,7 @@ pub(super) mod tests {
         }
     }
 
-    pub(in crate::model::controller) fn workload(
+    pub(in crate::model) fn workload(
         node_id: &str,
         workload_id: &str,
         process_id: u32,
@@ -1899,7 +1899,7 @@ pub(super) mod tests {
         }
     }
 
-    pub(in crate::model::controller) fn observed_processes(
+    pub(in crate::model) fn observed_processes(
         processes: Vec<ObservedAcceleratorProcess>,
     ) -> AcceleratorProcessObservation {
         AcceleratorProcessObservation::Observed(vec![AcceleratorVendorProcessObservation {
@@ -1908,7 +1908,7 @@ pub(super) mod tests {
         }])
     }
 
-    pub(in crate::model::controller) fn process(
+    pub(in crate::model) fn process(
         device_id: &str,
         process_id: u32,
         process_start_token: u64,
@@ -1983,7 +1983,7 @@ pub(super) mod tests {
         ))
     }
 
-    pub(in crate::model::controller) fn timestamp(seconds: i64) -> Timestamp {
+    pub(in crate::model) fn timestamp(seconds: i64) -> Timestamp {
         Timestamp { seconds, nanos: 0 }
     }
 }

@@ -10,20 +10,27 @@ use tokio::sync::{Mutex as AsyncMutex, Notify};
 
 use crate::{
     dispatch::model::RuntimeTargetMap,
-    model::controller::accelerator_memory,
     serving_state::{LocalServingTargetsPublisher, LocalServingTargetsSource},
 };
 
+pub(in crate::model) mod accelerator_memory;
 pub(in crate::model) mod launch;
 pub(in crate::model) mod launch_pins;
+pub(crate) mod metrics;
 mod node_logs;
+mod node_view;
 pub(in crate::model) mod ownership;
 pub(in crate::model) mod preparation;
 pub(in crate::model) mod realization;
 pub(in crate::model) mod reconciliation;
+pub(in crate::model) mod resource_telemetry;
 mod teardown;
 
+pub(crate) use accelerator_memory::AcceleratorAttribution;
 pub(crate) use node_logs::NodeModelLogs;
+#[cfg(test)]
+pub(crate) use node_view::deployment_status;
+pub(crate) use node_view::{NodeModelStatus, NodeViewModelInput};
 
 /// Node-local model realizer: drives its node's runtime workloads to match the installed view.
 pub(crate) struct ModelRealizer<D, S, R> {

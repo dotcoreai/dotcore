@@ -622,7 +622,7 @@ async fn protected_launch_values_never_leave_the_node_in_a_realization_failure()
         .expect("placement")
         .site_node_id;
     let status =
-        crate::model::controller::deployment_status(node_id, &deployment, Some(&record), None);
+        crate::model::realizer::deployment_status(node_id, &deployment, Some(&record), None);
 
     let failure = status.failure.as_ref().expect("reported failure");
     assert_eq!(

@@ -49,16 +49,12 @@ use crate::{
     },
 };
 
-pub(in crate::model) mod accelerator_memory;
 pub(in crate::model) mod construction;
 pub(in crate::model) mod logs;
-pub(crate) mod metrics;
 mod node_targets;
-mod node_view;
 mod operations;
 mod projection;
 mod remote_status;
-pub(in crate::model) mod resource_telemetry;
 pub(crate) mod serving_targets;
 pub(in crate::model) mod state;
 mod upstream;
@@ -71,16 +67,12 @@ use anyhow::anyhow;
 pub(crate) use crate::model::realizer::launch_pins::NodePinnedModelInput;
 pub(crate) use crate::model::realizer::realization::DurableModelRealizationResults;
 pub(crate) use crate::model::realizer::{ModelRealizer, NodeModelLogs};
-pub(crate) use accelerator_memory::AcceleratorAttribution;
 pub(crate) use construction::{
     ArtifactDependencies, ModelControllerDependencies, NodeModelRealizerDependencies,
 };
 pub(crate) use logs::MODEL_LOG_SOURCE_NAME;
 pub use logs::ModelDeploymentLogController;
 pub(crate) use node_targets::NodeTargetProjectorTask;
-#[cfg(test)]
-pub(crate) use node_view::deployment_status;
-pub(crate) use node_view::{NodeModelStatus, NodeViewModelInput};
 pub(crate) use projection::DeploymentProjection;
 
 /// Read-only, typed model-owner input consumed by a node-local reconciler.

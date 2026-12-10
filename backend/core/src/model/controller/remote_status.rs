@@ -1994,7 +1994,7 @@ applicationDeployments: []
             recovery_barrier: None,
         };
         let declaration = declaration("model-one", 3);
-        let status = crate::model::controller::deployment_status(
+        let status = crate::model::realizer::deployment_status(
             &declaration
                 .placement
                 .as_ref()

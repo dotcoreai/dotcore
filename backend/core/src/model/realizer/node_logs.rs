@@ -374,7 +374,7 @@ mod tests {
     use futures_util::{StreamExt as _, stream};
 
     use super::*;
-    use crate::model::controller::{MODEL_LOG_SOURCE_NAME, NodeViewModelInput};
+    use crate::model::{controller::MODEL_LOG_SOURCE_NAME, realizer::NodeViewModelInput};
     use crate::{
         deployment_logs::{DeploymentLogOwners, DeploymentLogReader, DeploymentLogService},
         dispatch::model::RuntimeTargetMapBuilder,
