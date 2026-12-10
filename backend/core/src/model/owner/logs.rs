@@ -16,7 +16,8 @@ use dotcore_domain::deployment::ModelDeploymentId;
 use dotcore_proto::dotcore::deployment::private::v1::DeploymentOwnerKind;
 use dotcore_runtime::{RuntimeLogSource, RuntimeLogSourceHistory, RuntimeLogSourceSelection};
 
-use super::{DesiredDeploymentRepository, InferenceController};
+use crate::model::controller::DesiredDeploymentRepository;
+use crate::model::owner::InferenceController;
 use crate::model::state::CurrentStateRepository;
 use crate::{
     deployment_logs::{
@@ -171,7 +172,7 @@ impl LogLocation {
 /// Resolves the hosting node of a declared node-hosted deployment. Upstream deployments have no
 /// runtime logs.
 fn locate<D, S>(
-    shared: &super::ManagerInferenceControllerInner<D, S>,
+    shared: &crate::model::owner::ManagerInferenceControllerInner<D, S>,
     deployment_id: &ModelDeploymentId,
     requested_sources: &[String],
 ) -> Result<LogLocation, DeploymentLogError>
@@ -186,7 +187,7 @@ where
         .into_iter()
         .find(|deployment| deployment.model_deployment_id == deployment_id.0)
         .ok_or(DeploymentLogError::NotFound)?;
-    if super::is_upstream_deployment(&declared) {
+    if crate::model::controller::is_upstream_deployment(&declared) {
         return Err(DeploymentLogError::UnsupportedDeployment);
     }
     let known = model_steps()

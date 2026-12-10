@@ -17,17 +17,17 @@ use tokio::sync::Mutex as AsyncMutex;
 use crate::{
     capacity::workloads::SiteWorkloadSource,
     model::{
-        controller::{
-            DesiredDeploymentRepository, ServingTargetsSourceProvider, projection, upstream,
-        },
+        controller::{DesiredDeploymentRepository, ServingTargetsSourceProvider, upstream},
         owner::node_targets::NodeTargetProjectorTask,
         state::CurrentStateRepository,
     },
     serving_state::{ServingTargetsPublisher, ServingTargetsSource},
 };
 
+pub(in crate::model) mod logs;
 pub(in crate::model) mod node_targets;
 mod operations;
+pub(in crate::model) mod projection;
 pub(in crate::model) mod remote_status;
 
 /// Manager-owned lifecycle authority over model deployment declarations.

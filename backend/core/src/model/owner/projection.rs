@@ -24,14 +24,15 @@ use dotcore_site::{
     view::desired::view_rejection_message,
 };
 
-use super::{
-    CurrentStateRepository, ModelLifecycleError,
-    state::{configuration, current_error, desired_error, desired_state},
-};
 use crate::hardware::attribution::{node_status_unavailable, not_applicable};
 use crate::inference::memory_mode::MemoryMode;
 use crate::inference::unsigned_parameter_value;
+use crate::model::controller::{
+    ModelLifecycleError,
+    state::{configuration, current_error, desired_error, desired_state},
+};
 use crate::model::realizer::accelerator_memory::deployment_scope;
+use crate::model::state::CurrentStateRepository;
 use crate::model::{
     engine::started_context::{overcommit_message, started_overcommit},
     state::retain_start_steps,
@@ -96,14 +97,15 @@ impl StatusChangeObservers {
     private_bounds,
     reason = "the public selected controller alias retains private owner-specific repository ports"
 )]
-impl<D, S> super::InferenceController<D, S>
+impl<D, S> crate::model::owner::InferenceController<D, S>
 where
-    D: super::DesiredDeploymentRepository + 'static,
+    D: crate::model::controller::DesiredDeploymentRepository + 'static,
     S: CurrentStateRepository + 'static,
 {
     /// Returns a reader of this controller's projected deployments that doesn't keep it alive.
     pub(crate) fn deployment_projection(&self) -> DeploymentProjection {
-        let inner: Weak<super::ManagerInferenceControllerInner<D, S>> = Arc::downgrade(&self.inner);
+        let inner: Weak<crate::model::owner::ManagerInferenceControllerInner<D, S>> =
+            Arc::downgrade(&self.inner);
         DeploymentProjection {
             controller: inner,
             status_changes: Arc::clone(&self.inner.status_changes),
@@ -116,9 +118,9 @@ trait ProjectsDeployments: Send + Sync {
     fn deployments(&self) -> Result<Vec<ModelDeployment>, ModelLifecycleError>;
 }
 
-impl<D, S> ProjectsDeployments for super::ManagerInferenceControllerInner<D, S>
+impl<D, S> ProjectsDeployments for crate::model::owner::ManagerInferenceControllerInner<D, S>
 where
-    D: super::DesiredDeploymentRepository,
+    D: crate::model::controller::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     fn deployments(&self) -> Result<Vec<ModelDeployment>, ModelLifecycleError> {
@@ -126,9 +128,9 @@ where
     }
 }
 
-impl<D, S> super::ManagerInferenceControllerInner<D, S>
+impl<D, S> crate::model::owner::ManagerInferenceControllerInner<D, S>
 where
-    D: super::DesiredDeploymentRepository,
+    D: crate::model::controller::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     /// Projects one deployment with the given state, as a lifecycle operation answers it.
@@ -210,7 +212,9 @@ fn project_snapshot(
                     match recorded {
                         Some(state) if trusted => state,
                         recorded => {
-                            let mut state = super::state::unavailable_state(recorded.as_ref());
+                            let mut state = crate::model::controller::state::unavailable_state(
+                                recorded.as_ref(),
+                            );
                             if let DeploymentStatusEvidence::ViewRejected(code) = node.evidence {
                                 state.status_message = view_rejection_message(code).to_owned();
                             }
@@ -414,7 +418,7 @@ fn sanitize_state(
                     | ModelDeploymentStatus::Unavailable)
             ) =>
         {
-            super::state::pausing_state(Some(&state))
+            crate::model::controller::state::pausing_state(Some(&state))
         }
         dotcore_proto::dotcore::model::v1::ModelDeploymentDesiredState::Teardown
             if !matches!(
@@ -422,7 +426,7 @@ fn sanitize_state(
                 Ok(ModelDeploymentStatus::Unloading | ModelDeploymentStatus::Failed)
             ) =>
         {
-            super::state::unloading_state(Some(&state))
+            crate::model::controller::state::unloading_state(Some(&state))
         }
         _ => state,
     };

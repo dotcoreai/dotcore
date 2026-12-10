@@ -35,8 +35,6 @@ use crate::model::{
 use crate::serving_state::ServingTargetsSource;
 
 pub(in crate::model) mod construction;
-pub(in crate::model) mod logs;
-pub(in crate::model) mod projection;
 pub(crate) mod serving_targets;
 pub(in crate::model) mod state;
 pub(in crate::model) mod upstream;
@@ -48,16 +46,17 @@ use anyhow::anyhow;
 
 pub use crate::model::owner::InferenceController;
 use crate::model::owner::ManagerInferenceControllerInner;
+pub(in crate::model) use crate::model::owner::logs;
+pub(crate) use crate::model::owner::logs::MODEL_LOG_SOURCE_NAME;
+pub use crate::model::owner::logs::ModelDeploymentLogController;
 pub(crate) use crate::model::owner::node_targets::NodeTargetProjectorTask;
+pub(crate) use crate::model::owner::projection::DeploymentProjection;
 pub(crate) use crate::model::realizer::launch_pins::NodePinnedModelInput;
 pub(crate) use crate::model::realizer::realization::DurableModelRealizationResults;
 pub(crate) use crate::model::realizer::{ModelRealizer, NodeModelLogs};
 pub(crate) use construction::{
     ArtifactDependencies, ModelControllerDependencies, NodeModelRealizerDependencies,
 };
-pub(crate) use logs::MODEL_LOG_SOURCE_NAME;
-pub use logs::ModelDeploymentLogController;
-pub(crate) use projection::DeploymentProjection;
 
 /// Read-only, typed model-owner input consumed by a node-local reconciler.
 ///

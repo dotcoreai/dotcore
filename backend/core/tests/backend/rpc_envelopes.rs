@@ -45,7 +45,7 @@ const ALLOWED: &[(&str, usize)] = &[
     // removed when the returns convert: model lifecycle lists (`ListModelDeploymentsResponse`)
     ("model/controller/mod.rs", 1),
     ("model/owner/operations.rs", 2),
-    ("model/controller/projection.rs", 2),
+    ("model/owner/projection.rs", 2),
     // removed when the returns convert: model planner answers (`ListModelProfileCompatibilityResponse`,
     // `ListModelRecommendationsResponse`)
     ("model/compatibility.rs", 1),
