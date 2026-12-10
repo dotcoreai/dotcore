@@ -75,7 +75,6 @@ use crate::{
     application::repository::CurrentApplicationRepository,
     deployment_logs::{PreparationLogs, PreparationOwner, WorkloadLifecycle},
     dispatch::application::ApplicationRuntimeMap,
-    model::state::CurrentStateError,
 };
 
 /// Node dependencies of the apps-controller realizer, all local to this SiteNode.
@@ -887,9 +886,9 @@ fn service_accelerator_memory(
         .collect()
 }
 
-fn node_records_error(error: impl Into<CurrentStateError>) -> ApplicationLifecycleError {
-    match error.into() {
-        error @ (CurrentStateError::OutcomeUncertain(_) | CurrentStateError::Poisoned) => {
+fn node_records_error(error: StoreError) -> ApplicationLifecycleError {
+    match error {
+        error @ (StoreError::OutcomeUncertain(_) | StoreError::Poisoned) => {
             outcome_uncertain_with_source(
                 "Application node record persistence outcome is uncertain",
                 error,

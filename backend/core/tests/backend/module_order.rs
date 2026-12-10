@@ -35,8 +35,6 @@ const TOP_LEVEL_ROWS: &[&[&str]] = &[
 /// Today's upward imports as (importing file under `core/src`, imported module). Each entry is
 /// removed by the increment named above it; never add one.
 const TOP_LEVEL_ALLOWED: &[(&str, &str)] = &[
-    // removed by 02.20
-    ("application/controller/node.rs", "model"),
     // removed by 02.21
     ("model/recommendation/machine.rs", "application"),
     // removed by 02.22
