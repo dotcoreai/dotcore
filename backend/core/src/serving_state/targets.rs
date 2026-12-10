@@ -14,8 +14,6 @@ use std::{
 
 use dotcore_catalog::CatalogModelId;
 use dotcore_domain::deployment::ModelDeploymentId;
-#[cfg(test)]
-use dotcore_proto::dotcore::engine::v1::EngineKind;
 use dotcore_proto::dotcore::{
     catalog::v1::{InferenceRequestKind, UpstreamModelBoundary, UpstreamWireProtocol},
     model::v1::StartedContext,
@@ -636,85 +634,448 @@ impl TargetLeaseRegistry {
 }
 
 #[cfg(test)]
-pub(crate) fn upstream_target_for_test(deployment_id: &str) -> UpstreamServingTarget {
-    upstream_target_for_test_with_dispatch(
-        deployment_id,
-        "https://test.example/v1",
-        "private-model",
-        "test-secret",
-    )
-}
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-#[cfg(test)]
-pub(crate) fn upstream_target_for_test_with_dispatch(
-    deployment_id: &str,
-    base_url: &str,
-    upstream_model_id: &str,
-    api_key: &str,
-) -> UpstreamServingTarget {
-    UpstreamServingTarget {
-        deployment_id: ModelDeploymentId(deployment_id.to_owned()),
-        reconcile_generation: 1,
-        upstream_model_template_id: "test-upstream".to_owned(),
-        wire_protocol: UpstreamWireProtocol::OpenaiCompatible,
-        supports_text: true,
-        supports_image: false,
-        boundary: UpstreamModelBoundary {
-            locality: 1,
-            trust_domain: "test.example".to_owned(),
-            data_egress_class: 1,
-        },
-        dispatch: UpstreamDispatch {
-            base_url: base_url.parse().expect("test upstream URL"),
-            upstream_model_id: upstream_model_id.to_owned(),
-            api_key: api_key.to_owned(),
-        },
+    use super::{test_support::*, *};
+
+    #[test]
+    fn serving_targets_report_the_request_kinds_they_serve() {
+        let decision = BTreeSet::from([InferenceRequestKind::Decision]);
+
+        assert_eq!(
+            ServingTarget::Node(node_target_for_test("node-model", "token")).request_kinds(),
+            BTreeSet::from([InferenceRequestKind::Chat])
+        );
+        assert_eq!(
+            ServingTarget::Node(
+                node_target_for_test("node-model", "token").with_request_kinds(decision.clone())
+            )
+            .request_kinds(),
+            decision
+        );
+        assert_eq!(
+            ServingTarget::Upstream(upstream_target_for_test("upstream")).request_kinds(),
+            BTreeSet::from([InferenceRequestKind::Chat])
+        );
+    }
+
+    #[test]
+    fn serving_target_change_observers_only_receive_changed_evidence() {
+        let (publisher, source) = ServingTargetsPublisher::new();
+        let observed = Arc::new(AtomicUsize::new(0));
+        let observer_count = Arc::clone(&observed);
+        source.register_change_observer(Arc::new(move || {
+            observer_count.fetch_add(1, Ordering::SeqCst);
+        }));
+
+        publisher.publish(vec![ServingTarget::Upstream(upstream_target_for_test(
+            "upstream-deployment",
+        ))]);
+        publisher.publish(Vec::new());
+        publisher.publish(Vec::new());
+
+        assert_eq!(observed.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn unified_source_arms_the_selected_deployment_lease_before_withdrawal() {
+        let (publisher, sources) = LocalServingTargetsPublisher::new();
+        publish_local(&publisher, &["local-deployment", "simulated-deployment"]);
+
+        let source = &sources;
+        let (deployment_id, lease) = source
+            .admit(|targets| {
+                let target = targets
+                    .iter()
+                    .find(|target| target.deployment_id.0 == "simulated-deployment")
+                    .expect("published simulated target")
+                    .clone();
+                let deployment_id = target.deployment_id.0.clone();
+                Ok::<_, ()>((target, deployment_id))
+            })
+            .expect("selection succeeds")
+            .expect("exact target remains published while the source lock is held");
+        assert_eq!(deployment_id, "simulated-deployment");
+
+        publisher.withdraw_deployment(&ModelDeploymentId(deployment_id));
+
+        assert_eq!(
+            *lease.into_parts().1.borrow(),
+            Some(ServingTargetsRevocationReason::RouteRevoked)
+        );
+        assert_eq!(published_ids(source), ["local-deployment"]);
+    }
+
+    #[test]
+    fn unified_source_keeps_an_unrelated_deployment_lease_epoch_unchanged() {
+        let (publisher, sources) = LocalServingTargetsPublisher::new();
+        publish_local(&publisher, &["local-deployment", "simulated-deployment"]);
+
+        let source = &sources;
+        let (_, local_lease) = source
+            .admit(|targets| {
+                let target = targets
+                    .iter()
+                    .find(|target| target.deployment_id.0 == "local-deployment")
+                    .expect("published Local target")
+                    .clone();
+                Ok::<_, ()>((target, ()))
+            })
+            .expect("selection succeeds")
+            .expect("Local target is published");
+        let (epoch, revocation) = local_lease.into_parts();
+
+        publisher.withdraw_deployment(&ModelDeploymentId("simulated-deployment".to_owned()));
+
+        let (_, retained_lease) = source
+            .admit(|targets| {
+                let target = targets
+                    .iter()
+                    .find(|target| target.deployment_id.0 == "local-deployment")
+                    .expect("retained Local target")
+                    .clone();
+                Ok::<_, ()>((target, ()))
+            })
+            .expect("selection succeeds")
+            .expect("Local target remains published");
+        assert_eq!(retained_lease.into_parts().0, epoch);
+        assert_eq!(*revocation.borrow(), None);
+    }
+
+    #[test]
+    fn publication_replaces_the_complete_serving_snapshot() {
+        let (publisher, sources) = LocalServingTargetsPublisher::new();
+        publish_local(&publisher, &["live-deployment"]);
+
+        publisher.withdraw_all();
+
+        assert!(sources.snapshot().targets.is_empty());
+    }
+
+    #[test]
+    fn changed_publication_revokes_only_its_origin_and_unchanged_publication_keeps_its_epoch() {
+        let (publisher, sources) = LocalServingTargetsPublisher::new();
+        publish_local(&publisher, &["live-deployment", "simulated-deployment"]);
+        let live_target = sources.snapshot().targets[0].clone();
+        let simulated_target = sources.snapshot().targets[1].clone();
+        let live_lease = sources.lease_for(&live_target).expect("live lease");
+        let simulated_lease = sources
+            .lease_for(&simulated_target)
+            .expect("Simulated lease");
+        let (live_epoch, live_revocation) = live_lease.into_parts();
+        let (simulated_epoch, simulated_revocation) = simulated_lease.into_parts();
+
+        publish_local(&publisher, &["live-deployment", "simulated-deployment"]);
+        let unchanged_live = sources.lease_for(&live_target).expect("live lease");
+        let unchanged_simulated = sources
+            .lease_for(&simulated_target)
+            .expect("Simulated lease");
+        assert_eq!(unchanged_live.into_parts().0, live_epoch);
+        assert_eq!(unchanged_simulated.into_parts().0, simulated_epoch);
+        assert_eq!(*live_revocation.borrow(), None);
+        assert_eq!(*simulated_revocation.borrow(), None);
+
+        publisher.withdraw_deployment(&ModelDeploymentId("live-deployment".to_owned()));
+
+        assert_eq!(
+            *live_revocation.borrow(),
+            Some(ServingTargetsRevocationReason::RouteRevoked)
+        );
+        assert_eq!(*simulated_revocation.borrow(), None);
+        assert_eq!(published_ids(&sources), ["simulated-deployment"]);
+    }
+
+    #[test]
+    fn upstream_withdrawal_revokes_only_its_lease_and_preserves_node_continuity() {
+        let (publisher, sources) = ServingTargetsPublisher::new();
+        let node = ServingTarget::Node(node_target_for_test("node-deployment", &"b".repeat(64)));
+        let upstream = ServingTarget::Upstream(upstream_target_for_test("upstream-deployment"));
+        publisher.publish(vec![node.clone(), upstream.clone()]);
+        let node_lease = sources.lease_for(&node).expect("node lease");
+        let upstream_lease = sources.lease_for(&upstream).expect("upstream lease");
+
+        publisher.withdraw_deployment(upstream.deployment_id());
+
+        assert_eq!(*node_lease.into_parts().1.borrow(), None);
+        assert_eq!(
+            *upstream_lease.into_parts().1.borrow(),
+            Some(ServingTargetsRevocationReason::RouteRevoked)
+        );
+        assert_eq!(sources.snapshot().targets, vec![node]);
+    }
+
+    #[test]
+    fn per_deployment_retain_preserves_unrelated_targets_and_revokes_only_changed_origin() {
+        let (publisher, sources) = LocalServingTargetsPublisher::new();
+        publish_local(&publisher, &["live-deployment", "simulated-deployment"]);
+        let live_target = sources.snapshot().targets[0].clone();
+        let simulated_target = sources.snapshot().targets[1].clone();
+        let live_lease = sources.lease_for(&live_target).expect("live lease");
+        let simulated_lease = sources
+            .lease_for(&simulated_target)
+            .expect("Simulated lease");
+        let (_, live_revocation) = live_lease.into_parts();
+        let (_, simulated_revocation) = simulated_lease.into_parts();
+
+        publisher.retain_deployment(&ModelDeploymentId("live-deployment".to_owned()), &[]);
+
+        assert_eq!(published_ids(&sources), ["simulated-deployment"]);
+        assert_eq!(
+            *live_revocation.borrow(),
+            Some(ServingTargetsRevocationReason::RouteRevoked)
+        );
+        assert_eq!(*simulated_revocation.borrow(), None);
+    }
+
+    #[test]
+    fn per_deployment_upsert_preserves_unrelated_targets_and_revokes_changed_origin() {
+        let (publisher, sources) = LocalServingTargetsPublisher::new();
+        publish_local(&publisher, &["live-deployment", "simulated-deployment"]);
+        let live_target = sources.snapshot().targets[0].clone();
+        let simulated_target = sources.snapshot().targets[1].clone();
+        let live_lease = sources.lease_for(&live_target).expect("live lease");
+        let simulated_lease = sources
+            .lease_for(&simulated_target)
+            .expect("Simulated lease");
+        let (_, live_revocation) = live_lease.into_parts();
+        let (_, simulated_revocation) = simulated_lease.into_parts();
+        let replacement = LocalServingTarget {
+            reconcile_generation: 7,
+            ..local_target_for_test("live-deployment", None)
+        };
+
+        publisher.upsert_deployment(
+            &ModelDeploymentId("live-deployment".to_owned()),
+            vec![replacement],
+        );
+
+        let snapshot = sources.snapshot();
+        let replaced = snapshot
+            .targets
+            .iter()
+            .find(|target| target.deployment_id.0 == "live-deployment")
+            .expect("replaced Local target");
+        assert_eq!(replaced.reconcile_generation, 7);
+        assert_eq!(sources.snapshot().targets.len(), 2);
+        assert_eq!(
+            *live_revocation.borrow(),
+            Some(ServingTargetsRevocationReason::RouteRevoked)
+        );
+        assert_eq!(*simulated_revocation.borrow(), None);
+    }
+
+    #[test]
+    fn node_target_replacement_never_revokes_an_admitted_upstream_lease() {
+        let (publisher, sources) = ServingTargetsPublisher::new();
+        publisher.upsert_deployment(
+            &ModelDeploymentId("upstream-deployment".to_owned()),
+            vec![ServingTarget::Upstream(upstream_target_for_test(
+                "upstream-deployment",
+            ))],
+        );
+        let (target, lease) = sources
+            .admit(|targets| {
+                let [target] = targets else {
+                    panic!("expected only the upstream target");
+                };
+                Ok::<_, ()>((target.clone(), target.clone()))
+            })
+            .expect("selection succeeds")
+            .expect("upstream target is admitted");
+        let (epoch, revocation) = lease.into_parts();
+
+        publisher.replace_node_targets(vec![node_target_for_test(
+            "node-deployment",
+            &"b".repeat(64),
+        )]);
+        publisher.replace_node_targets(Vec::new());
+
+        assert!(matches!(target, ServingTarget::Upstream(_)));
+        assert_eq!(sources.snapshot().targets, vec![target.clone()]);
+        let retained = sources.lease_for(&target).expect("retained upstream lease");
+        assert_eq!(retained.into_parts().0, epoch);
+        assert_eq!(*revocation.borrow(), None);
+    }
+
+    #[test]
+    fn node_replacement_revokes_only_changed_deployments() {
+        let (publisher, sources) = ServingTargetsPublisher::new();
+        let kept = node_target_for_test("kept-deployment", &"b".repeat(64));
+        let replaced = node_target_for_test("replaced-deployment", &"b".repeat(64));
+        publisher.replace_node_targets(vec![kept.clone(), replaced.clone()]);
+        let (kept_epoch, kept_revocation) = sources
+            .lease_for(&ServingTarget::Node(kept.clone()))
+            .expect("kept lease")
+            .into_parts();
+        let (_, replaced_revocation) = sources
+            .lease_for(&ServingTarget::Node(replaced))
+            .expect("replaced lease")
+            .into_parts();
+
+        let new_token = node_target_for_test("replaced-deployment", &"c".repeat(64));
+        publisher.replace_node_targets(vec![kept.clone(), new_token.clone()]);
+
+        assert_eq!(
+            sources.snapshot().targets,
+            vec![
+                ServingTarget::Node(kept.clone()),
+                ServingTarget::Node(new_token),
+            ]
+        );
+        assert_eq!(
+            *replaced_revocation.borrow(),
+            Some(ServingTargetsRevocationReason::RouteRevoked)
+        );
+        assert_eq!(*kept_revocation.borrow(), None);
+        assert_eq!(
+            sources
+                .lease_for(&ServingTarget::Node(kept))
+                .expect("kept lease")
+                .into_parts()
+                .0,
+            kept_epoch
+        );
+    }
+
+    #[test]
+    fn node_target_debug_omits_private_dispatch() {
+        let target = node_target_for_test("node-deployment", &"b".repeat(64));
+        let rendered = format!("{target:?}");
+
+        assert!(rendered.contains("node-deployment"));
+        assert!(!rendered.contains("127.0.0.2"));
+        assert!(!rendered.contains("47123"));
+        assert!(!rendered.contains(&"b".repeat(64)));
+        assert!(!rendered.contains(&"1".repeat(32)));
+    }
+
+    /// Publishes one local target per id in `deployment_ids`, in order.
+    fn publish_local(publisher: &LocalServingTargetsPublisher, deployment_ids: &[&str]) {
+        publisher.publish(
+            deployment_ids
+                .iter()
+                .map(|deployment_id| local_target_for_test(deployment_id, None))
+                .collect(),
+        );
+    }
+
+    fn published_ids(sources: &LocalServingTargetsSource) -> Vec<String> {
+        sources
+            .snapshot()
+            .targets
+            .into_iter()
+            .map(|target| target.deployment_id.0)
+            .collect()
     }
 }
 
 #[cfg(test)]
-pub(crate) fn node_target_for_test(deployment_id: &str, binding_token: &str) -> NodeServingTarget {
-    NodeServingTarget::new(
-        ModelDeploymentId(deployment_id.to_owned()),
-        1,
-        "worker-one".to_owned(),
-        CatalogModelId("fixture-model".to_owned()),
-        None,
-        BTreeSet::from([InferenceRequestKind::Chat]),
-        NodeDispatch {
-            transport: NodeTransport::Remote {
-                address: "127.0.0.2:47123".parse().expect("worker address"),
-            },
-            manager_session: ManagerSession::parse("a".repeat(32)).expect("manager session"),
-            node_incarnation: NodeIncarnation::parse("1".repeat(32)).expect("worker incarnation"),
-            binding_token: binding_token.to_owned(),
-        },
-    )
-}
+pub(super) mod test_support {
+    //! Serving targets of each kind, for the tests of serving state and its readers.
 
-#[cfg(test)]
-pub(crate) fn local_target_for_test(
-    deployment_id: &str,
-    image_capacity: Option<ResolvedModelImageInputCapacity>,
-) -> LocalServingTarget {
-    let realization_id = format!("{deployment_id}-realization");
-    let binding = crate::model::controller::test_support::test_engine_binding_for_values(
-        deployment_id,
-        &realization_id,
-        "fixture-model",
-        1,
-        None,
-    );
-    LocalServingTarget {
-        model_id: CatalogModelId("fixture-model".to_owned()),
-        deployment_id: ModelDeploymentId(deployment_id.to_owned()),
-        lifecycle_generation: 1,
-        reconcile_generation: 1,
-        engine_kind: EngineKind::LlamaCpp as i32,
-        binding_identity: binding.identity().clone(),
-        binding,
-        image_capacity,
-        request_kinds: BTreeSet::from([InferenceRequestKind::Chat]),
-        started_context: None,
+    use std::{collections::BTreeSet, sync::Arc};
+
+    use dotcore_catalog::CatalogModelId;
+    use dotcore_domain::{clock::SystemClock, deployment::ModelDeploymentId, timing::Timing};
+    use dotcore_proto::dotcore::{
+        catalog::v1::{InferenceRequestKind, UpstreamModelBoundary, UpstreamWireProtocol},
+        engine::v1::EngineKind,
+    };
+    use dotcore_site::view::fencing::{ManagerSession, NodeIncarnation};
+
+    use super::{
+        LocalServingTarget, NodeDispatch, NodeServingTarget, NodeTransport, UpstreamDispatch,
+        UpstreamServingTarget,
+    };
+    use crate::inference::{
+        EngineBindingIdentity, NativeInferenceProvider as _, ResolvedModelImageInputCapacity,
+        simulated::SimulatedNativeProvider,
+    };
+
+    pub(crate) fn upstream_target_for_test(deployment_id: &str) -> UpstreamServingTarget {
+        upstream_target_for_test_with_dispatch(
+            deployment_id,
+            "https://test.example/v1",
+            "private-model",
+            "test-secret",
+        )
+    }
+
+    pub(crate) fn upstream_target_for_test_with_dispatch(
+        deployment_id: &str,
+        base_url: &str,
+        upstream_model_id: &str,
+        api_key: &str,
+    ) -> UpstreamServingTarget {
+        UpstreamServingTarget {
+            deployment_id: ModelDeploymentId(deployment_id.to_owned()),
+            reconcile_generation: 1,
+            upstream_model_template_id: "test-upstream".to_owned(),
+            wire_protocol: UpstreamWireProtocol::OpenaiCompatible,
+            supports_text: true,
+            supports_image: false,
+            boundary: UpstreamModelBoundary {
+                locality: 1,
+                trust_domain: "test.example".to_owned(),
+                data_egress_class: 1,
+            },
+            dispatch: UpstreamDispatch {
+                base_url: base_url.parse().expect("test upstream URL"),
+                upstream_model_id: upstream_model_id.to_owned(),
+                api_key: api_key.to_owned(),
+            },
+        }
+    }
+
+    pub(crate) fn node_target_for_test(
+        deployment_id: &str,
+        binding_token: &str,
+    ) -> NodeServingTarget {
+        NodeServingTarget::new(
+            ModelDeploymentId(deployment_id.to_owned()),
+            1,
+            "worker-one".to_owned(),
+            CatalogModelId("fixture-model".to_owned()),
+            None,
+            BTreeSet::from([InferenceRequestKind::Chat]),
+            NodeDispatch {
+                transport: NodeTransport::Remote {
+                    address: "127.0.0.2:47123".parse().expect("worker address"),
+                },
+                manager_session: ManagerSession::parse("a".repeat(32)).expect("manager session"),
+                node_incarnation: NodeIncarnation::parse("1".repeat(32))
+                    .expect("worker incarnation"),
+                binding_token: binding_token.to_owned(),
+            },
+        )
+    }
+
+    pub(crate) fn local_target_for_test(
+        deployment_id: &str,
+        image_capacity: Option<ResolvedModelImageInputCapacity>,
+    ) -> LocalServingTarget {
+        let identity = EngineBindingIdentity::new(
+            deployment_id,
+            format!("{deployment_id}-realization"),
+            "http",
+            1,
+        )
+        .expect("binding identity");
+        let binding = SimulatedNativeProvider::new(Timing::test().simulated, Arc::new(SystemClock))
+            .bind(identity, "fixture-model".to_owned())
+            .expect("engine binding");
+        LocalServingTarget {
+            model_id: CatalogModelId("fixture-model".to_owned()),
+            deployment_id: ModelDeploymentId(deployment_id.to_owned()),
+            lifecycle_generation: 1,
+            reconcile_generation: 1,
+            engine_kind: EngineKind::LlamaCpp as i32,
+            binding_identity: binding.identity().clone(),
+            binding,
+            image_capacity,
+            request_kinds: BTreeSet::from([InferenceRequestKind::Chat]),
+            started_context: None,
+        }
     }
 }

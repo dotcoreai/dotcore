@@ -21,6 +21,9 @@ pub(crate) use targets::{
 };
 #[cfg(test)]
 pub(crate) use targets::{
-    ServingTargetsRevocationReason, local_target_for_test, node_target_for_test,
-    upstream_target_for_test, upstream_target_for_test_with_dispatch,
+    ServingTargetsRevocationReason,
+    test_support::{
+        local_target_for_test, node_target_for_test, upstream_target_for_test,
+        upstream_target_for_test_with_dispatch,
+    },
 };
