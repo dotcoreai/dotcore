@@ -14,7 +14,7 @@ use super::loopback_http::{
 };
 use crate::inference::{
     DecisionResponse, InferenceAttempt, InferenceCancellation, InferenceError,
-    InferencePassthroughResponse, adapter::AdapterTransportError as TransportError, systemone,
+    InferencePassthroughResponse, TransportError, systemone,
 };
 
 /// Engine path serving System One decisions.

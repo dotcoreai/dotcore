@@ -1,11 +1,10 @@
 //! Engine-neutral inference contracts shared by the model engines and request routing.
 //!
-//! It holds what both sides of an inference request agree on: the adapter types that bind a
-//! deployment and invoke it once, the chat and decision wire codecs, and the validation of
-//! request controls. It sits below the engines and the router, so both use it without depending
-//! on each other.
+//! It holds what both sides of an inference request agree on: the types that bind a deployment
+//! and invoke it once, the chat and decision wire codecs, the transport failures, and the
+//! validation of request controls. It sits below the engines and the router, so both use it
+//! without depending on each other.
 
-pub(crate) mod adapter;
 mod binding;
 mod cancellation;
 pub(crate) mod decision;
@@ -19,6 +18,7 @@ pub mod simulated;
 pub(crate) mod systemone;
 #[cfg(test)]
 pub(crate) mod test_support;
+mod transport;
 
 use dotcore_proto::dotcore::catalog::v1::{ParameterValues, parameter_value};
 
@@ -42,6 +42,7 @@ pub(crate) use request::{
     InferenceRequest, InvalidRequest, InvalidRequestCategory, MAX_OPENAI_REQUEST_BODY_BYTES,
     PEER_INFERENCE_MESSAGE_LIMIT_BYTES,
 };
+pub(crate) use transport::TransportError;
 
 /// Returns the unsigned value of one engine parameter, or none when it is absent or not unsigned.
 pub(crate) fn unsigned_parameter_value(

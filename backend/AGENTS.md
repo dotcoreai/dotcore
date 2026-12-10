@@ -16,7 +16,7 @@ backend/
 │   ├── src/scheduler/      model scheduler: scheduling rules, automatic pauses and wakes
 │   ├── src/router/         inference request handling
 │   ├── src/dispatch/       controller runtime actions under site lifecycle fencing
-│   ├── src/inference/      engine-neutral inference contracts: adapter types, wire codecs, request controls
+│   ├── src/inference/      engine-neutral inference contracts: requests, invocation and responses, engine bindings, wire codecs, transport errors, request controls
 │   ├── src/server/         listeners and transport assembly
 │   ├── src/{diagnostic/,deployment_logs/}, management_logs.rs, logging.rs   logs
 │   ├── src/{metrics.rs,metric_stream.rs}   observability transport: management metrics API and node metric bucket streams

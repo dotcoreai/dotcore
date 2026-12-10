@@ -11,7 +11,7 @@ use futures_util::StreamExt;
 use tokio::sync::mpsc;
 
 use crate::inference::{
-    ChatResponse, InferenceError, InferencePassthroughResponse, adapter::AdapterTransportError,
+    ChatResponse, InferenceError, InferencePassthroughResponse, TransportError,
 };
 use crate::{
     inference::openai_compatible_codec as codec, router::cancellation::RequestCancellation,
@@ -65,7 +65,7 @@ pub(crate) async fn invoke(
     }
     let response = read_body(response, &mut cancellation).await?;
     codec::decode_completion(&response)
-        .map_err(|error| InferenceError::from(AdapterTransportError::CompletionDecode(error)))
+        .map_err(|error| InferenceError::from(TransportError::CompletionDecode(error)))
         .map(|mut completion| {
             completion.model_id = request.model_id;
             ChatResponse::Complete(completion)
@@ -175,7 +175,7 @@ async fn forward_stream(
                 ));
             }
             let frame = std::str::from_utf8(&pending[..end])
-                .map_err(|error| InferenceError::from(AdapterTransportError::Utf8(error)))?;
+                .map_err(|error| InferenceError::from(TransportError::Utf8(error)))?;
             let data = frame.lines().find_map(|line| {
                 line.strip_prefix("data:")
                     .map(str::trim_start)
@@ -190,18 +190,19 @@ async fn forward_stream(
                 break;
             }
             let events = match codec::decode_sse_frame(&data)
-                .map_err(|error| InferenceError::from(AdapterTransportError::StreamDecode(error)))?
+                .map_err(|error| InferenceError::from(TransportError::StreamDecode(error)))?
             {
                 codec::SseFrame::Events(events) => events,
                 codec::SseFrame::Error(error) => {
                     error.log_failure(forwarded);
-                    return Err(AdapterTransportError::EngineStreamError(error).into());
+                    return Err(TransportError::EngineStreamError(error).into());
                 }
             };
             for mut event in events {
-                if validator.apply(&event).map_err(|error| {
-                    InferenceError::from(AdapterTransportError::StreamPolicy(error))
-                })? == codec::StreamAction::Filter
+                if validator
+                    .apply(&event)
+                    .map_err(|error| InferenceError::from(TransportError::StreamPolicy(error)))?
+                    == codec::StreamAction::Filter
                 {
                     continue;
                 }
@@ -251,7 +252,7 @@ async fn forward_stream(
     }
     validator
         .finish(done, include_usage)
-        .map_err(|error| InferenceError::from(AdapterTransportError::StreamPolicy(error)))?;
+        .map_err(|error| InferenceError::from(TransportError::StreamPolicy(error)))?;
     tokio::select! {
         biased;
         reason = cancellation.cancelled() => Err(InferenceError::Cancelled(reason)),
@@ -312,13 +313,11 @@ fn transport_error(error: reqwest::Error) -> InferenceError {
 }
 
 fn invalid_response(message: &'static str) -> InferenceError {
-    InferenceError::from(AdapterTransportError::InvalidResponse(anyhow::anyhow!(
-        message
-    )))
+    InferenceError::from(TransportError::InvalidResponse(anyhow::anyhow!(message)))
 }
 
 fn size_limit(message: &'static str) -> InferenceError {
-    InferenceError::from(AdapterTransportError::Limit(message))
+    InferenceError::from(TransportError::Limit(message))
 }
 
 #[cfg(test)]

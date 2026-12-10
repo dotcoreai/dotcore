@@ -205,10 +205,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        inference::{
-            InferencePassthroughResponse, InvalidRequest, adapter::AdapterTransportError,
-            test_support,
-        },
+        inference::{InferencePassthroughResponse, InvalidRequest, TransportError, test_support},
         router::{
             cancellation::RequestCancellationReason,
             openai::{self, OpenAiRequest},
@@ -864,7 +861,7 @@ mod tests {
     fn adapter_failure_retains_codec_and_json_sources() {
         let json_error = serde_json::from_str::<Value>("{").expect_err("invalid JSON");
         let codec_error = openai_compatible_codec::CodecError::Json(json_error);
-        let transport_error = AdapterTransportError::from(codec_error);
+        let transport_error = TransportError::from(codec_error);
         let error = InferenceError::from(transport_error);
 
         let InferenceError::Provider(source) = error else {

@@ -23,8 +23,7 @@ use super::loopback_http::{
 };
 use crate::inference::{
     ChatResponse, InferenceAttempt, InferenceCancellation, InferenceError,
-    InferencePassthroughResponse, adapter::AdapterTransportError as TransportError,
-    openai_compatible_codec as codec,
+    InferencePassthroughResponse, TransportError, openai_compatible_codec as codec,
 };
 
 /// Makes one chat attempt on the engine listening on `port`, which serves the model as

@@ -238,10 +238,8 @@ fn engine_stream_error(
         return None;
     };
     source.chain().find_map(|cause| {
-        match cause.downcast_ref::<crate::inference::adapter::AdapterTransportError>()? {
-            crate::inference::adapter::AdapterTransportError::EngineStreamError(frame) => {
-                Some(frame)
-            }
+        match cause.downcast_ref::<crate::inference::TransportError>()? {
+            crate::inference::TransportError::EngineStreamError(frame) => Some(frame),
             _ => None,
         }
     })
@@ -352,10 +350,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        inference::{
-            InferenceError, adapter::AdapterTransportError,
-            openai_compatible_codec::StreamErrorFrame,
-        },
+        inference::{InferenceError, TransportError, openai_compatible_codec::StreamErrorFrame},
         router::cancellation::{RequestCancellation, RequestCancellationReason},
         serving_state::ServingTargetsRevocationReason,
     };
@@ -514,7 +509,7 @@ mod tests {
                 json!({"error":{"message":"prompt is too long","type":"upstream_error","param":null,"code":null}}),
             ),
             (
-                AdapterTransportError::EngineStreamError(StreamErrorFrame {
+                TransportError::EngineStreamError(StreamErrorFrame {
                     status: 500,
                     body: br#"{"error":{"type":"server_error","detail":"private detail"}}"#
                         .to_vec(),
@@ -673,7 +668,7 @@ mod tests {
 
     /// The failure the OpenAI-compatible transport reports for an engine's error frame.
     fn engine_stream_error() -> InferenceError {
-        AdapterTransportError::EngineStreamError(StreamErrorFrame {
+        TransportError::EngineStreamError(StreamErrorFrame {
             status: 400,
             body: br#"{"error":{"message":"prompt is too long","code":400}}"#.to_vec(),
         })

@@ -22,8 +22,7 @@ use tokio::{
 use super::{openai_compatible_transport, system_one_transport};
 use crate::inference::{
     ChatResponse, DecisionResponse, EngineInvoker, InferenceAttempt, InferenceCancellation,
-    InferenceError, InferenceFuture, InvalidRequest,
-    adapter::AdapterTransportError as TransportError,
+    InferenceError, InferenceFuture, InvalidRequest, TransportError,
 };
 
 /// Endpoint-bound engine invoker for one local engine service.
@@ -477,7 +476,7 @@ mod tests {
         );
         assert_eq!(
             malformed.to_string(),
-            "inference provider failed: invalid adapter transport response: engine response has a malformed HTTP header"
+            "inference provider failed: invalid transport response: engine response has a malformed HTTP header"
         );
         assert!(source.chain().count() > 1);
         assert!(parse_upstream_header("bad name: value").is_err());

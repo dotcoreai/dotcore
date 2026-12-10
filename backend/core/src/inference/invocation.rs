@@ -12,8 +12,8 @@ use dotcore_proto::dotcore::inference::v1::{
 use tokio::sync::mpsc;
 
 use super::{
-    InferenceCancellation, InferenceCancellationReason, InvalidRequest,
-    adapter::AdapterTransportError, openai_compatible_codec::CodecError,
+    InferenceCancellation, InferenceCancellationReason, InvalidRequest, TransportError,
+    openai_compatible_codec::CodecError,
 };
 
 /// Boxed future returned by one engine probe or invocation operation.
@@ -153,7 +153,7 @@ impl InferenceError {
             Self::InvalidRequest(_) => return "invalid_request",
         };
         for cause in source.chain() {
-            if let Some(error) = cause.downcast_ref::<AdapterTransportError>() {
+            if let Some(error) = cause.downcast_ref::<TransportError>() {
                 return error.stage();
             }
             if let Some(error) = cause.downcast_ref::<reqwest::Error>() {
