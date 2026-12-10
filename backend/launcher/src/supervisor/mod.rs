@@ -40,6 +40,9 @@ const START_TIMEOUT: Duration = Duration::from_secs(20);
 /// Name prefix of a workload directory that is still being staged.
 const STAGING_PREFIX: &str = ".create-";
 
+/// Name prefix a workload directory is moved to before its contents are deleted.
+const REMOVAL_PREFIX: &str = ".remove-";
+
 /// File name of the launcher binary, expected beside the supervising executable.
 const LAUNCHER_BINARY: &str = "dotcore-launcher";
 
@@ -132,7 +135,8 @@ impl Supervisor {
         Err(error)
     }
 
-    /// Classifies every workload under the state root.
+    /// Classifies every workload under the state root, deleting where it can the directories
+    /// interrupted removals left behind.
     pub async fn scan(&self) -> Result<Vec<ScannedWorkload>> {
         self.blocking(|supervisor| supervisor.classify_listed(supervisor.list_ids()?))
             .await
@@ -149,7 +153,15 @@ impl Supervisor {
     pub async fn payload(&self, id: &str) -> Result<LaunchPayload> {
         let id = id.to_owned();
         self.blocking(move |supervisor| {
-            read_payload(&supervisor.workload_dir(&id)?).map_err(SupervisorError::Inconsistent)
+            let dir = supervisor.workload_dir(&id)?;
+            read_payload(&dir).map_err(|problem| {
+                // A workload removed since the caller found it is gone, not untrusted.
+                if dir.exists() {
+                    SupervisorError::Inconsistent(problem)
+                } else {
+                    SupervisorError::NotFound { id }
+                }
+            })
         })
         .await
     }
@@ -340,7 +352,8 @@ impl Supervisor {
         })
     }
 
-    /// Lists the ids of the workload and staging directories under the state root.
+    /// Lists the ids of the workload and staging directories under the state root, deleting where
+    /// it can the directories that interrupted removals left moved aside.
     fn list_ids(&self) -> Result<BTreeSet<String>> {
         let entries = fs::read_dir(&self.root).map_err(|source| SupervisorError::Io {
             context: "list workload state root",
@@ -353,6 +366,12 @@ impl Supervisor {
                 source,
             })?;
             let name = entry.file_name().to_string_lossy().into_owned();
+            // The sweep is best-effort: a leftover it cannot delete is never listed, and the next
+            // removal of its id deletes it first and reports the failure there.
+            if name.starts_with(REMOVAL_PREFIX) {
+                let _ = remove_tree(&entry.path());
+                continue;
+            }
             let id = name.strip_prefix(STAGING_PREFIX).unwrap_or(&name);
             if valid_id(id) {
                 ids.insert(id.to_owned());
@@ -438,18 +457,45 @@ impl Supervisor {
         }
     }
 
+    /// Removes the workload and staging directories of a workload. Each is first moved aside
+    /// under a name scans never list as a workload, so overlapping readers see the whole
+    /// workload or none of it.
     fn remove_dirs(&self, id: &str) -> Result<()> {
         for dir in [self.workload_dir(id)?, self.staging_dir(id)] {
-            match fs::remove_dir_all(&dir) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            // Only a directory is moved aside: anything else at a workload path was not made by
+            // the supervisor, so its removal fails in place and keeps the id blocked.
+            match fs::symlink_metadata(&dir) {
+                Ok(metadata) if metadata.is_dir() => {}
+                Ok(_) => {
+                    remove_tree(&dir)?;
+                    continue;
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(source) => {
                     return Err(SupervisorError::Io {
-                        context: "remove workload directory",
+                        context: "read workload directory type",
                         source,
                     });
                 }
             }
+            let name = dir
+                .file_name()
+                .expect("workload directory name")
+                .to_string_lossy();
+            let removing = self.root.join(format!("{REMOVAL_PREFIX}{name}"));
+            // A removal interrupted before any scan swept it may have left this name behind.
+            remove_tree(&removing)?;
+            match fs::rename(&dir, &removing) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(source) => {
+                    return Err(SupervisorError::Io {
+                        context: "move workload directory aside",
+                        source,
+                    });
+                }
+            }
+            remove_tree(&removing)?;
         }
         Ok(())
     }
@@ -740,6 +786,18 @@ fn unrecorded_state(id: &str, dir: &Path) -> Result<WorkloadState> {
     })
 }
 
+/// Deletes a directory tree, treating one that is already gone as deleted.
+fn remove_tree(dir: &Path) -> Result<()> {
+    match fs::remove_dir_all(dir) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(SupervisorError::Io {
+            context: "remove workload directory",
+            source,
+        }),
+    }
+}
+
 /// Accepts ids usable as one directory name that cannot collide with staging names.
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
@@ -766,7 +824,7 @@ fn process_error(source: anyhow::Error) -> SupervisorError {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeMap, fs::File};
+    use std::{collections::BTreeMap, fs::File, os::unix::fs::PermissionsExt};
 
     use super::*;
     use crate::workload::LAUNCHER_FILE;
@@ -818,6 +876,84 @@ mod tests {
         assert_eq!(scanned.len(), 1);
         assert_eq!(scanned[0].id, "w2");
         assert!(matches!(scanned[0].state, WorkloadState::Creating));
+    }
+
+    #[tokio::test]
+    async fn the_payload_of_a_removed_workload_is_not_found() {
+        let (_root, supervisor) = supervisor();
+        supervisor.stage("w1", &spec().encode().unwrap()).unwrap();
+        supervisor.publish("w1").unwrap();
+        supervisor.remove_dirs("w1").unwrap();
+
+        assert!(matches!(
+            supervisor.payload("w1").await,
+            Err(SupervisorError::NotFound { id }) if id == "w1"
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_removal_that_cannot_finish_leaves_no_partial_workload() {
+        let (_root, supervisor) = supervisor();
+        supervisor.stage("w1", &spec().encode().unwrap()).unwrap();
+        let dir = supervisor.publish("w1").unwrap();
+        // A read-only subdirectory stops the deletion partway for a non-root user.
+        let locked = dir.join(WORK_DIRECTORY).join("locked");
+        fs::create_dir(&locked).unwrap();
+        File::create(locked.join("file")).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+
+        let removed = supervisor.remove_dirs("w1");
+        let inspected = supervisor.inspect("w1").await;
+        let moved = supervisor
+            .root
+            .join(format!("{REMOVAL_PREFIX}w1"))
+            .join(WORK_DIRECTORY)
+            .join("locked");
+        for leftover in [&locked, &moved] {
+            let _ = fs::set_permissions(leftover, fs::Permissions::from_mode(0o700));
+        }
+
+        assert!(
+            matches!(inspected, Err(SupervisorError::NotFound { .. })),
+            "{removed:?} {inspected:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_scan_deletes_directories_left_by_interrupted_removals() {
+        let (_root, supervisor) = supervisor();
+        supervisor.stage("w1", b"{}").unwrap();
+        let leftover = supervisor.root.join(format!("{REMOVAL_PREFIX}w2"));
+        fs::create_dir_all(leftover.join(WORK_DIRECTORY)).unwrap();
+        File::create(leftover.join(LAUNCHER_FILE)).unwrap();
+
+        let scanned = supervisor.scan().await.unwrap();
+
+        assert_eq!(scanned.len(), 1);
+        assert_eq!(scanned[0].id, "w1");
+        assert!(!leftover.exists());
+        assert!(supervisor.staging_dir("w1").exists());
+    }
+
+    #[tokio::test]
+    async fn a_leftover_the_scan_cannot_delete_does_not_fail_the_scan() {
+        let (_root, supervisor) = supervisor();
+        supervisor.stage("w1", b"{}").unwrap();
+        // A read-only subdirectory stops the deletion for a non-root user.
+        let locked = supervisor
+            .root
+            .join(format!("{REMOVAL_PREFIX}w2"))
+            .join("locked");
+        fs::create_dir_all(&locked).unwrap();
+        File::create(locked.join("file")).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+
+        let scanned = supervisor.scan().await;
+        let _ = fs::set_permissions(&locked, fs::Permissions::from_mode(0o700));
+
+        let scanned = scanned.unwrap();
+        assert_eq!(scanned.len(), 1);
+        assert_eq!(scanned[0].id, "w1");
     }
 
     #[tokio::test]
