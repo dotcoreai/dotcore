@@ -762,6 +762,32 @@ impl<D, S> InferenceController<D, S> {
     }
 }
 
+#[expect(
+    private_bounds,
+    reason = "the public selected controller alias retains private owner-specific repository ports"
+)]
+impl<D, S> InferenceController<D, S>
+where
+    D: DesiredDeploymentRepository + 'static,
+    S: CurrentStateRepository + 'static,
+{
+    /// Starts the owner's upstream reconciler once; node-hosted deployments are reconciled by
+    /// their hosting node.
+    pub(crate) fn start_observer(&self) {
+        let mut started = self
+            .inner
+            .observer_started
+            .lock()
+            .unwrap_or_else(|value| value.into_inner());
+        if *started {
+            return;
+        }
+        *started = true;
+        drop(started);
+        self.inner.upstream.start();
+    }
+}
+
 impl<D, S> ServingTargetsSourceProvider for InferenceController<D, S>
 where
     D: DesiredDeploymentRepository,

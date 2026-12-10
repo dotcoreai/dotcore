@@ -44,7 +44,7 @@ use tokio::{sync::Notify, time::Instant};
 use tracing::{Instrument, Span, debug, error, field, info, info_span, warn};
 
 use super::{
-    CurrentStateRepository, InferenceController, InferenceControllerInner, ModelLifecycleError,
+    CurrentStateRepository, InferenceControllerInner, ModelLifecycleError,
     construction::site_with_deployments,
     launch::{resolved_launch, selected_target, workload_launch},
     ownership::{validate_action_observation, validate_observations},
@@ -3313,32 +3313,6 @@ where
             }
             .instrument(task_span),
         );
-    }
-}
-
-#[expect(
-    private_bounds,
-    reason = "the public selected controller alias retains private owner-specific repository ports"
-)]
-impl<D, S> InferenceController<D, S>
-where
-    D: super::DesiredDeploymentRepository + 'static,
-    S: super::CurrentStateRepository + 'static,
-{
-    /// Starts the owner's upstream reconciler once; node-hosted deployments are reconciled by
-    /// their hosting node.
-    pub(crate) fn start_observer(&self) {
-        let mut started = self
-            .inner
-            .observer_started
-            .lock()
-            .unwrap_or_else(|value| value.into_inner());
-        if *started {
-            return;
-        }
-        *started = true;
-        drop(started);
-        self.inner.upstream.start();
     }
 }
 
