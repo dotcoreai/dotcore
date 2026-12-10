@@ -37,7 +37,6 @@ use crate::serving_state::ServingTargetsSource;
 pub(in crate::model) mod construction;
 pub(crate) mod serving_targets;
 pub(in crate::model) mod state;
-pub(in crate::model) mod upstream;
 
 #[cfg(test)]
 pub(crate) mod test_support;

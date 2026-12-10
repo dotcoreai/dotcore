@@ -93,6 +93,8 @@ const MODEL_ALLOWED: &[(&str, &str)] = &[
     ("model/owner/projection.rs", "controller"),
     // kept until the owner's collaborators move out of `model/controller/`
     ("model/owner/remote_status.rs", "controller"),
+    // kept until the owner's collaborators move out of `model/controller/`
+    ("model/owner/upstream_reconciliation.rs", "controller"),
     // kept until the realizer's collaborators move out of `model/controller/`
     ("model/realizer/launch.rs", "controller"),
     // kept until the realizer's collaborators move out of `model/controller/`

@@ -17,7 +17,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use crate::{
     capacity::workloads::SiteWorkloadSource,
     model::{
-        controller::{DesiredDeploymentRepository, ServingTargetsSourceProvider, upstream},
+        controller::{DesiredDeploymentRepository, ServingTargetsSourceProvider},
         owner::node_targets::NodeTargetProjectorTask,
         state::CurrentStateRepository,
     },
@@ -29,6 +29,7 @@ pub(in crate::model) mod node_targets;
 mod operations;
 pub(in crate::model) mod projection;
 pub(in crate::model) mod remote_status;
+pub(in crate::model) mod upstream_reconciliation;
 
 /// Manager-owned lifecycle authority over model deployment declarations.
 ///
@@ -65,7 +66,7 @@ pub(in crate::model) struct ManagerInferenceControllerInner<D, S> {
     pub(in crate::model) observer_started: Mutex<bool>,
     pub(in crate::model) serving_targets_publisher: ServingTargetsPublisher,
     pub(in crate::model) serving_targets_source: ServingTargetsSource,
-    pub(in crate::model) upstream: Arc<upstream::UpstreamReconciler<D, S>>,
+    pub(in crate::model) upstream: Arc<upstream_reconciliation::UpstreamReconciler<D, S>>,
     pub(in crate::model) remote_status: std::sync::RwLock<Option<ManagerNodeControlCoordinator>>,
     pub(in crate::model) node_logs:
         std::sync::RwLock<Option<crate::deployment_logs::NodeDeploymentLogs>>,

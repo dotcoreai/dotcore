@@ -110,7 +110,7 @@ where
         }
         let operation = Arc::new(AsyncMutex::new(()));
         let (serving_targets_publisher, serving_targets_source) = ServingTargetsPublisher::new();
-        let upstream = super::upstream::UpstreamReconciler::new(
+        let upstream = crate::model::owner::upstream_reconciliation::UpstreamReconciler::new(
             desired.clone(),
             state.clone(),
             Arc::clone(&operation),

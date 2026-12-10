@@ -28,7 +28,7 @@ use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, debug, error, field, info};
 
-use super::{
+use crate::model::controller::{
     DesiredDeploymentRepository, ModelLifecycleError, is_upstream_deployment,
     serving_targets::upstream_serving_targets,
     state::{
@@ -71,7 +71,7 @@ where
 {
     /// Creates the reconciler and records a Loading state for every declared upstream deployment
     /// that has no current record yet, so the owner can project it before the first probe.
-    pub(super) fn new(
+    pub(in crate::model) fn new(
         desired: D,
         state: S,
         operation: Arc<AsyncMutex<()>>,

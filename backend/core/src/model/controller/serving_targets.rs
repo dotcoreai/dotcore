@@ -71,7 +71,7 @@ pub(in crate::model) fn serving_targets<'a>(
 }
 
 /// Builds one eligible generic remote route from generation-scoped declarations.
-pub(super) fn upstream_serving_targets(
+pub(in crate::model) fn upstream_serving_targets(
     deployment: &ModelDeploymentDeclaration,
 ) -> Result<Vec<ServingTarget>, ModelLifecycleError> {
     let upstream = deployment
