@@ -1,10 +1,10 @@
 //! Source contract that production code in `core` reads proto enum fields through their typed
-//! getters, never by comparing the integer with `== X as i32`, `!= X as i32` or an equality
-//! assertion on `X as i32`. Test code is exempt.
+//! getters, never by comparing the integer with `== X as i32`, `!= X as i32`, `== [X as i32]` or an
+//! equality assertion on `X as i32`. Test code is exempt.
 //!
 //! The scan has limits. A macro body is read only when it parses as a comma-separated expression
-//! list, so `select!` arms and most logging macros are not scanned. Array comparisons such as
-//! `== [X as i32]` are not matched.
+//! list, so `select!` arms and most logging macros are not scanned. Casts are found alone, in
+//! `Some`, and as elements of an array or a reference to one.
 
 use std::fs;
 
@@ -62,6 +62,10 @@ fn body(state: &State, range: &Range, engine: &Engine) -> bool {
     debug_assert_ne!(Some(Pool::Host as i32), range.pool, "message");
     std::assert_eq!(state.status, Status::Ready as i32);
     assert_eq!(state.status(), Status::Failed);
+    let _ = caps.shapes == [Shape::One as i32];
+    let _ = &[Shape::One as i32] != caps.shapes.as_slice();
+    assert_eq!(caps.shapes, [Shape::One as i32]);
+    let _ = caps.shapes.iter().eq([Shape::One]);
     true
 }
 
@@ -78,7 +82,7 @@ mod tests {
 
     assert_eq!(
         enum_comparison_lines("sample.rs", source),
-        vec![3, 4, 5, 6, 7, 8, 9, 13, 14, 15]
+        vec![3, 4, 5, 6, 7, 8, 9, 13, 14, 15, 17, 18, 19]
     );
 }
 
@@ -137,7 +141,8 @@ impl<'ast> Visit<'ast> for EnumComparisons {
     }
 }
 
-/// Whether `expr` is `_ as i32` or `Some(_ as i32)`, ignoring parentheses.
+/// Whether `expr` is `_ as i32`, `Some(_ as i32)`, or an array or `&` reference holding such a
+/// cast, ignoring parentheses.
 fn is_i32_cast(expr: &syn::Expr) -> bool {
     match unparen(expr) {
         syn::Expr::Cast(cast) => {
@@ -148,6 +153,8 @@ fn is_i32_cast(expr: &syn::Expr) -> bool {
                 && call.args.len() == 1
                 && is_i32_cast(&call.args[0])
         }
+        syn::Expr::Array(array) => array.elems.iter().any(is_i32_cast),
+        syn::Expr::Reference(reference) => is_i32_cast(&reference.expr),
         _ => false,
     }
 }

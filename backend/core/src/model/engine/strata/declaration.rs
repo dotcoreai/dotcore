@@ -104,7 +104,11 @@ pub(crate) fn validate_engine_release(engine: &EngineRelease) -> Vec<anyhow::Err
     }
     let data_folder = engine.storage_bindings.iter().any(|binding| {
         binding.mount_path == DATA_MOUNT_PATH
-            && binding.placements == [StoragePlacement::Deployment as i32]
+            && binding
+                .placements
+                .iter()
+                .map(|placement| StoragePlacement::try_from(*placement))
+                .eq([Ok(StoragePlacement::Deployment)])
     });
     if !data_folder {
         errors.push(anyhow::anyhow!(
@@ -440,7 +444,11 @@ fn validate_execution_shape(
         .execution_capabilities
         .as_ref()
         .is_some_and(|capabilities| {
-            capabilities.supported_parallel_shapes == [ModelParallelShape::One as i32]
+            capabilities
+                .supported_parallel_shapes
+                .iter()
+                .map(|shape| ModelParallelShape::try_from(*shape))
+                .eq([Ok(ModelParallelShape::One)])
         });
     if !one_target {
         errors.push(anyhow::anyhow!(

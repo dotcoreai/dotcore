@@ -113,7 +113,7 @@ fn validate_runtime_constraints(
     model: &ResolvedModelLaunch,
     target: &ExecutionTarget,
 ) -> Result<(), LlamaCppWorkloadError> {
-    if EngineKind::try_from(model.engine.kind) != Ok(EngineKind::LlamaCpp)
+    if model.engine.kind != EngineKind::LlamaCpp
         || model
             .snapshot
             .resolved_engine_state

@@ -261,7 +261,11 @@ fn validate_execution_shape(
         .execution_capabilities
         .as_ref()
         .is_some_and(|capabilities| {
-            capabilities.supported_parallel_shapes == [ModelParallelShape::One as i32]
+            capabilities
+                .supported_parallel_shapes
+                .iter()
+                .map(|shape| ModelParallelShape::try_from(*shape))
+                .eq([Ok(ModelParallelShape::One)])
         });
     if !one_target {
         errors.push(anyhow::anyhow!(

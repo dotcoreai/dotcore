@@ -88,7 +88,7 @@ fn validate_runtime_constraints<'a>(
         .resolved_engine_state
         .as_ref()
         .filter(|state| {
-            EngineKind::try_from(model.engine.kind) == Ok(EngineKind::Vllm)
+            model.engine.kind == EngineKind::Vllm
                 && state.engine_kind() == EngineKind::Vllm
                 && state.semantics_version == super::realization::SEMANTICS_VERSION
         })
@@ -288,7 +288,7 @@ mod tests {
             &crate::test_support::local_model_snapshot("fixture-model"),
         )
         .expect("resolved launch");
-        model.engine.kind = EngineKind::Vllm as i32;
+        model.engine.kind = EngineKind::Vllm;
         model.engine.platform.operating_system = "linux".to_owned();
         model.engine.platform.architecture = "amd64".to_owned();
         model.engine.platform.accelerator = "nvidia".to_owned();
@@ -357,7 +357,7 @@ mod tests {
             .expect("engine artifact")
             .storage_bindings = release.storage_bindings;
         let mut model = ResolvedModelLaunch::from_snapshot(&snapshot).expect("resolved launch");
-        model.engine.kind = EngineKind::Vllm as i32;
+        model.engine.kind = EngineKind::Vllm;
         model.engine.platform.operating_system = "linux".to_owned();
         model.engine.platform.architecture = "amd64".to_owned();
         model.engine.platform.accelerator = "nvidia".to_owned();

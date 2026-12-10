@@ -60,7 +60,7 @@ pub(super) fn serving_targets<'a>(
             deployment_id,
             lifecycle_generation: target.deployment.lifecycle_generation,
             reconcile_generation: target.workload.correlation.reconcile_generation,
-            engine_kind: resolved.engine.kind,
+            engine_kind: resolved.engine.kind as i32,
             binding_identity,
             image_capacity: resolved.input_capabilities.image.clone(),
             request_kinds: declared_request_kinds(target.deployment),

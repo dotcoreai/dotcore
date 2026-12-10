@@ -238,9 +238,7 @@ impl EngineIntegrationRegistry {
         artifacts: &PreparedModelArtifacts,
         deployment_key: &str,
     ) -> Result<WorkloadSpec, EngineIntegrationError> {
-        let kind = EngineKind::try_from(model.engine.kind)
-            .map_err(|_| EngineIntegrationError::InvalidEngineKind)?;
-        let definition = self.integration(kind)?.definition;
+        let definition = self.integration(model.engine.kind)?.definition;
         let mut spec = definition
             .workload(model, target, artifacts)
             .map_err(EngineIntegrationError::Operation)?;
@@ -539,7 +537,7 @@ mod tests {
     #[test]
     fn workload_rejects_an_unknown_engine_before_materialization() {
         let mut resolved = resolved_launch(Vec::new());
-        resolved.engine.kind = 0;
+        resolved.engine.kind = EngineKind::Unspecified;
 
         let error = EngineIntegrationRegistry::production()
             .materialize_workload(&resolved, &target(), &model_artifacts(), "deployment-one")

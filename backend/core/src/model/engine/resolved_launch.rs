@@ -25,6 +25,7 @@ use dotcore_proto::dotcore::{
         parameter_value::Value as EngineParameterValueKind,
     },
     deployment::v1::ArtifactPreparationPolicy,
+    engine::v1::EngineKind,
     model::v1::{
         ModelDeploymentDeclaration, ModelDeploymentSnapshot, PortableModelLaunchPlan,
         ResolvedLocalModelDeploymentSnapshot, ResolvedSizing, model_deployment_snapshot::Source,
@@ -140,7 +141,12 @@ impl ResolvedModelLaunch {
             ),
             engine: ResolvedEngineArtifact {
                 release_id: engine.engine_release_id.clone(),
-                kind: engine.engine_kind,
+                kind: EngineKind::try_from(engine.engine_kind).map_err(|source| {
+                    CatalogError::Invalid(
+                        anyhow::Error::new(source)
+                            .context("local snapshot engine has an unknown kind"),
+                    )
+                })?,
                 version: engine.engine_version.clone(),
                 artifact_id: engine_artifact.artifact_id.clone(),
                 platform: ResolvedEnginePlatformValue {
@@ -282,7 +288,7 @@ pub struct ResolvedAcceleratorRequirementValue {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedEngineArtifact {
     pub release_id: String,
-    pub kind: i32,
+    pub kind: EngineKind,
     pub version: String,
     pub artifact_id: String,
     pub platform: ResolvedEnginePlatformValue,

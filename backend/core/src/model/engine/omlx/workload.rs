@@ -79,7 +79,7 @@ fn validate_runtime_constraints(
                 && matches!(state.state, Some(State::Omlx(_)))
         });
     let platform = &model.engine.platform;
-    if EngineKind::try_from(model.engine.kind) != Ok(EngineKind::Omlx)
+    if model.engine.kind != EngineKind::Omlx
         || !state_matches
         || (
             platform.operating_system.as_str(),
@@ -280,7 +280,7 @@ mod tests {
         let mut nvidia = resolved();
         nvidia.engine.platform.accelerator = "nvidia".to_owned();
         let mut other_kind = resolved();
-        other_kind.engine.kind = EngineKind::LlamaCpp as i32;
+        other_kind.engine.kind = EngineKind::LlamaCpp;
 
         for (case, model) in [
             ("OCI image", image),
