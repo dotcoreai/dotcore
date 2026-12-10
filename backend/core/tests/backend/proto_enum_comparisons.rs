@@ -1,6 +1,6 @@
 //! Source contract that production code in `core` reads proto enum fields through their typed
-//! getters, never by comparing the integer with `== X as i32` or `!= X as i32`. Test code is
-//! exempt.
+//! getters, never by comparing the integer with `== X as i32`, `!= X as i32` or an equality
+//! assertion on `X as i32`. Test code is exempt.
 
 use std::{collections::BTreeMap, fs};
 
@@ -11,7 +11,7 @@ use syn::{
 
 use crate::source_scan::{
     allow_list_problems, is_test_file, is_test_impl_item, is_test_item, macro_expressions,
-    relative_path, source_files, source_root,
+    relative_path, source_files, source_root, test_gated_modules,
 };
 
 /// Today's comparisons as (file under `core/src`, how many it holds). Each entry is lowered and
@@ -68,7 +68,6 @@ const ALLOWED: &[(&str, usize)] = &[
     ("application/controller/startup.rs", 1),
     ("application/repository.rs", 2),
     // removed by 03.44: the rest
-    ("composition/local_node.rs", 3),
     ("deployment_logs/client.rs", 2),
     ("diagnostic/site.rs", 2),
     ("inference/openai_compatible_codec.rs", 1),
@@ -83,10 +82,11 @@ const ALLOWED: &[(&str, usize)] = &[
 #[test]
 fn production_code_never_compares_proto_enums_as_integers() {
     let src = source_root();
+    let gated = test_gated_modules(&src);
     let mut found: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for file in source_files(&src) {
         let relative = relative_path(&src, &file);
-        if is_test_file(&relative) {
+        if is_test_file(&relative, &gated) {
             continue;
         }
         let source = fs::read_to_string(&file).expect("module source");
@@ -123,6 +123,10 @@ fn body(state: &State, range: &Range, engine: &Engine) -> bool {
     let _ = state.status() == Status::Failed;
     let _ = state.status as i64 == 4;
     state.status = Status::Failed as i32;
+    assert_eq!(state.status, Status::Failed as i32);
+    debug_assert_ne!(Some(Pool::Host as i32), range.pool, "message");
+    std::assert_eq!(state.status, Status::Ready as i32);
+    assert_eq!(state.status(), Status::Failed);
     true
 }
 
@@ -139,12 +143,12 @@ mod tests {
 
     assert_eq!(
         enum_comparison_lines("sample.rs", source),
-        vec![3, 4, 5, 6, 7, 8, 9]
+        vec![3, 4, 5, 6, 7, 8, 9, 13, 14, 15]
     );
 }
 
-/// Lines of the `==` and `!=` comparisons in the production code of `source` where either operand
-/// is cast to `i32`, alone or wrapped in `Some`. Only proto enums are cast to `i32` for a
+/// Lines of the `==` and `!=` comparisons, and of the equality assertions, in the production code
+/// of `source` where either operand is cast to `i32`, alone or wrapped in `Some`. Only proto enums are cast to `i32` for a
 /// comparison in `core`, so the cast marks one.
 fn enum_comparison_lines(label: &str, source: &str) -> Vec<usize> {
     let file = syn::parse_file(source).unwrap_or_else(|error| panic!("{label} parses: {error}"));
@@ -181,7 +185,17 @@ impl<'ast> Visit<'ast> for EnumComparisons {
     }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-        for expr in macro_expressions(mac) {
+        let expressions = macro_expressions(mac);
+        let is_equality_assertion = mac.path.segments.last().is_some_and(|last| {
+            matches!(
+                last.ident.to_string().as_str(),
+                "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne"
+            )
+        });
+        if is_equality_assertion && expressions.iter().take(2).any(is_i32_cast) {
+            self.lines.push(mac.path.span().start().line);
+        }
+        for expr in expressions {
             self.visit_expr(&expr);
         }
         visit::visit_macro(self, mac);

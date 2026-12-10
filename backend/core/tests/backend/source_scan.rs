@@ -2,10 +2,11 @@
 //! test code apart from production code, reading macro arguments and checking per-file allow
 //! lists.
 //!
-//! Test code is a test support file, or an item gated by a plain `#[cfg(test)]`.
+//! Test code is a test support file, a file of a module declared under a plain `#[cfg(test)]`,
+//! or an item gated by one.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -43,6 +44,37 @@ fn allow_entries_hold_the_exact_counts() {
             &[("listed.rs", 1), ("unlisted.rs", 1), ("listed.rs", 1)]
         ),
         Vec::<String>::new()
+    );
+}
+
+#[test]
+fn test_files_are_support_files_and_files_of_test_gated_modules() {
+    let gated = BTreeSet::from(["composition/local_node".to_string(), "proof".to_string()]);
+
+    let test_files: Vec<&str> = [
+        "composition/local_node.rs",
+        "composition/local_node/helpers.rs",
+        "proof/mod.rs",
+        "router/tests.rs",
+        "model/controller/test_support/fakes.rs",
+        "testing.rs",
+        "composition/local_node_more.rs",
+        "composition/mod.rs",
+        "proofs.rs",
+    ]
+    .into_iter()
+    .filter(|relative| is_test_file(relative, &gated))
+    .collect();
+    assert_eq!(
+        test_files,
+        vec![
+            "composition/local_node.rs",
+            "composition/local_node/helpers.rs",
+            "proof/mod.rs",
+            "router/tests.rs",
+            "model/controller/test_support/fakes.rs",
+            "testing.rs",
+        ]
     );
 }
 
@@ -115,14 +147,51 @@ pub fn relative_path(src: &Path, file: &Path) -> String {
     relative.to_string_lossy().replace('\\', "/")
 }
 
-/// Whether the file is test support: a `tests` or `test_support` folder or file, or `testing.rs`.
-pub fn is_test_file(relative: &str) -> bool {
+/// Whether the file is test code: a `tests` or `test_support` folder or file, `testing.rs`, or a
+/// file of one of the `gated` modules from `test_gated_modules`.
+pub fn is_test_file(relative: &str, gated: &BTreeSet<String>) -> bool {
     let mut parts: Vec<&str> = relative.split('/').collect();
     let file = parts.pop().unwrap_or_default();
+    let module = relative.trim_end_matches(".rs").trim_end_matches("/mod");
     parts
         .iter()
         .any(|part| matches!(*part, "tests" | "test_support"))
         || matches!(file, "tests.rs" | "test_support.rs" | "testing.rs")
+        || gated.iter().any(|gated| {
+            module
+                .strip_prefix(gated.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
+}
+
+/// Paths under `src` of the modules declared in their own file under a plain `#[cfg(test)]`,
+/// such as `composition/local_node`.
+pub fn test_gated_modules(src: &Path) -> BTreeSet<String> {
+    let mut gated = BTreeSet::new();
+    for file in source_files(src).into_iter().chain([src.join("lib.rs")]) {
+        let relative = relative_path(src, &file);
+        // Where the file's child modules live: its folder for `lib.rs` and `mod.rs`, else a
+        // folder named after it.
+        let children = match relative.strip_suffix("lib.rs") {
+            Some(folder) => folder.to_string(),
+            None => match relative.strip_suffix("mod.rs") {
+                Some(folder) => folder.to_string(),
+                None => format!("{}/", relative.trim_end_matches(".rs")),
+            },
+        };
+        let source = fs::read_to_string(&file).expect("module source");
+        let parsed =
+            syn::parse_file(&source).unwrap_or_else(|error| panic!("{relative} parses: {error}"));
+        for item in &parsed.items {
+            if let syn::Item::Mod(module) = item
+                && module.content.is_none()
+                && is_test_only(&module.attrs)
+            {
+                gated.insert(format!("{children}{}", module.ident));
+            }
+        }
+    }
+    gated
 }
 
 /// Whether the item is compiled only in test builds.

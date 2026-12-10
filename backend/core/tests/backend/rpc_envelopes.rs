@@ -6,7 +6,7 @@
 //! A use is one item naming one envelope: a function (or method) and an envelope it names in its
 //! signature or body count once, however many times it repeats there; outside functions, the
 //! enclosing item (struct, const, trait) counts the same way. Imports don't count, since the
-//! code they serve does.
+//! code they serve does; a name an import renames an envelope to counts as that envelope.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -18,7 +18,7 @@ use syn::visit::{self, Visit};
 
 use crate::source_scan::{
     allow_list_problems, is_test_file, is_test_impl_item, is_test_item, macro_expressions,
-    relative_path, source_files, source_root,
+    relative_path, source_files, source_root, test_gated_modules,
 };
 
 /// Envelopes that may cross the service, each with its reason. Not allow entries: they stay.
@@ -59,10 +59,11 @@ const ALLOWED: &[(&str, usize)] = &[
 fn rpc_envelopes_stop_at_the_service() {
     let envelopes = rpc_envelopes(&proto_root());
     let src = source_root();
+    let gated = test_gated_modules(&src);
     let mut found: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for file in source_files(&src) {
         let relative = relative_path(&src, &file);
-        if !is_below_service(&relative) || is_test_file(&relative) {
+        if !is_below_service(&relative) || is_test_file(&relative, &gated) {
             continue;
         }
         let source = fs::read_to_string(&file).expect("module source");
@@ -92,7 +93,7 @@ fn rpc_envelopes_stop_at_the_service() {
 #[test]
 fn envelope_uses_count_once_per_item_in_production_code() {
     let source = r#"
-use crate::proto::{ListThingsResponse, ThingRequest};
+use crate::proto::{ListThingsResponse, ThingRequest, ThingRequest as Renamed};
 
 fn list(request: ThingRequest) -> ListThingsResponse {
     let _ = ThingRequest::default();
@@ -115,6 +116,8 @@ impl Holder {
 }
 
 fn domain(answer: EstimateResponse, chat: ChatRequest) {}
+
+fn aliased(request: Renamed) {}
 
 fn empty() -> bool {
     assert!(ListThingsResponse::default().things.is_empty());
@@ -143,7 +146,8 @@ mod tests {
                 "Holder::read".to_string(),
                 "ListThingsResponse".to_string()
             ),
-            (27, "empty".to_string(), "ListThingsResponse".to_string()),
+            (26, "aliased".to_string(), "ThingRequest".to_string()),
+            (29, "empty".to_string(), "ListThingsResponse".to_string()),
         ]
     );
 }
@@ -253,8 +257,14 @@ fn rpc_envelope_names(source: &str) -> Vec<String> {
 /// Uses of `envelopes` in the production code of `source`, by line.
 fn envelope_uses(label: &str, source: &str, envelopes: &BTreeSet<String>) -> Vec<EnvelopeUse> {
     let file = syn::parse_file(source).unwrap_or_else(|error| panic!("{label} parses: {error}"));
+    let mut aliases = EnvelopeAliases {
+        envelopes,
+        aliases: BTreeMap::new(),
+    };
+    aliases.visit_file(&file);
     let mut collector = EnvelopeUses {
         envelopes,
+        aliases: aliases.aliases,
         items: Vec::new(),
         seen: BTreeSet::new(),
         uses: Vec::new(),
@@ -266,6 +276,10 @@ fn envelope_uses(label: &str, source: &str, envelopes: &BTreeSet<String>) -> Vec
 
 struct EnvelopeUses<'a> {
     envelopes: &'a BTreeSet<String>,
+
+    /// Names imports rename envelopes to, each with its envelope.
+    aliases: BTreeMap<String, String>,
+
     /// Names of the enclosing items, outermost first.
     items: Vec<String>,
     seen: BTreeSet<(String, String)>,
@@ -327,9 +341,11 @@ impl<'ast> Visit<'ast> for EnvelopeUses<'_> {
     fn visit_path(&mut self, path: &'ast syn::Path) {
         for segment in &path.segments {
             let name = segment.ident.to_string();
-            if !self.envelopes.contains(&name) {
-                continue;
-            }
+            let name = match self.aliases.get(&name) {
+                Some(envelope) => envelope.clone(),
+                None if self.envelopes.contains(&name) => name,
+                None => continue,
+            };
             let item = self.items.join("::");
             if self.seen.insert((item.clone(), name.clone())) {
                 self.uses.push(EnvelopeUse {
@@ -347,5 +363,20 @@ impl<'ast> Visit<'ast> for EnvelopeUses<'_> {
             self.visit_expr(&expr);
         }
         visit::visit_macro(self, mac);
+    }
+}
+
+/// Collects the names a file's imports rename envelopes to, wherever the import sits.
+struct EnvelopeAliases<'a> {
+    envelopes: &'a BTreeSet<String>,
+    aliases: BTreeMap<String, String>,
+}
+
+impl<'ast> Visit<'ast> for EnvelopeAliases<'_> {
+    fn visit_use_rename(&mut self, rename: &'ast syn::UseRename) {
+        let envelope = rename.ident.to_string();
+        if self.envelopes.contains(&envelope) {
+            self.aliases.insert(rename.rename.to_string(), envelope);
+        }
     }
 }
