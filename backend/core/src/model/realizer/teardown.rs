@@ -20,7 +20,7 @@ use dotcore_runtime::WorkloadObservation;
 use dotcore_site::view::fencing::{LifecycleOperationAttempt, LifecycleOperationToken};
 use tracing::{Instrument, Span, error, field, info_span};
 
-use super::{InferenceControllerInner, ownership::validate_teardown_observation};
+use super::{ModelRealizerInner, ownership::validate_teardown_observation};
 use crate::model::controller::{
     ModelLifecycleError,
     state::{current_error, observation_identity, unloading_state},
@@ -115,7 +115,7 @@ impl TeardownError {
         )
     }
 }
-impl<D, S, R> InferenceControllerInner<D, S, R>
+impl<D, S, R> ModelRealizerInner<D, S, R>
 where
     D: crate::model::controller::ModelRealizationInput,
     S: CurrentStateRepository,
@@ -501,7 +501,7 @@ pub(super) fn record_teardown_failure<S: CurrentStateRepository>(
     Ok(())
 }
 
-impl<D, S, R> InferenceControllerInner<D, S, R>
+impl<D, S, R> ModelRealizerInner<D, S, R>
 where
     D: crate::model::controller::ModelRealizationInput,
     S: CurrentStateRepository,
@@ -586,9 +586,7 @@ mod tests {
 
     use super::{record_teardown_failure, teardown_workload};
     use crate::model::realizer::launch::workload_launch;
-    use crate::model::realizer::{
-        InferenceControllerInner, accelerator_memory::AcceleratorAttribution,
-    };
+    use crate::model::realizer::{ModelRealizerInner, accelerator_memory::AcceleratorAttribution};
     use crate::{
         deployment_logs::{
             PreparationLogs, PreparationOwner, WorkloadChange, WorkloadLifecycle, model_steps,
@@ -1424,10 +1422,10 @@ mod tests {
         desired: TestDesired,
         current: TestCurrent,
         _calls: Arc<Mutex<Vec<&'static str>>>,
-    ) -> InferenceControllerInner<TestDesired, TestCurrent, TestDesired> {
+    ) -> ModelRealizerInner<TestDesired, TestCurrent, TestDesired> {
         let (serving_targets_publisher, serving_targets_source) =
             crate::serving_state::ServingTargetsPublisher::new();
-        InferenceControllerInner {
+        ModelRealizerInner {
             workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
             preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
                 std::path::Path::new("/test-preparation-logs"),

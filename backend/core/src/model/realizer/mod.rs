@@ -35,7 +35,7 @@ pub(crate) use node_view::{NodeModelStatus, NodeViewModelInput};
 /// Node-local model realizer: drives its node's runtime workloads to match the installed view.
 pub(crate) struct ModelRealizer<D, S, R> {
     // TODO: make this field private once model/controller/ is gone
-    pub(in crate::model) inner: Arc<InferenceControllerInner<D, S, R>>,
+    pub(in crate::model) inner: Arc<ModelRealizerInner<D, S, R>>,
 }
 
 impl<D, S, R> Clone for ModelRealizer<D, S, R> {
@@ -56,7 +56,7 @@ impl<D, S, R> ModelRealizer<D, S, R> {
 
 /// Node-local model realizer over projected input, operational state, and an owner result port.
 /// It has no site repository, catalog, or public declaration mutation capability.
-pub(in crate::model) struct InferenceControllerInner<D, S, R> {
+pub(in crate::model) struct ModelRealizerInner<D, S, R> {
     // TODO: make these fields private once model/controller/ is gone
     pub(in crate::model) desired: D,
     pub(in crate::model) results: R,

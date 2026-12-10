@@ -77,7 +77,7 @@ use crate::{
             },
         },
         domain::ModelDeploymentExposureIntent,
-        realizer::InferenceControllerInner,
+        realizer::ModelRealizerInner,
         state::CurrentStateRepository,
     },
 };
@@ -1550,7 +1550,7 @@ async fn reconciliation_from(
         .expect("Runtime adapter");
     let (serving_targets_publisher, serving_targets_source) =
         crate::serving_state::ServingTargetsPublisher::new();
-    let inner = InferenceControllerInner {
+    let inner = ModelRealizerInner {
         workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
         preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
             std::path::Path::new("/test-preparation-logs"),
@@ -1662,7 +1662,7 @@ async fn reconciliation_stops_and_removes_a_valid_owned_orphan() {
     let (serving_targets_publisher, serving_targets_source) =
         crate::serving_state::ServingTargetsPublisher::new();
     let desired = TestDesired::new(calls.clone());
-    let inner = InferenceControllerInner {
+    let inner = ModelRealizerInner {
         workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
         preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
             std::path::Path::new("/test-preparation-logs"),
@@ -1846,7 +1846,7 @@ async fn paused_stopped_workload_projects_paused_without_runtime_mutation() {
         .expect("Runtime adapter");
     let (serving_targets_publisher, serving_targets_source) =
         crate::serving_state::ServingTargetsPublisher::new();
-    let inner = InferenceControllerInner {
+    let inner = ModelRealizerInner {
         workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
         preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
             std::path::Path::new("/test-preparation-logs"),
@@ -2821,7 +2821,7 @@ async fn loading_stopped_workload_records_startup_failure_without_restart() {
         .expect("Runtime adapter");
     let (serving_targets_publisher, serving_targets_source) =
         crate::serving_state::ServingTargetsPublisher::new();
-    let inner = InferenceControllerInner {
+    let inner = ModelRealizerInner {
         workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
         preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
             std::path::Path::new("/test-preparation-logs"),
@@ -3512,7 +3512,7 @@ fn sweep_controller(
 ) -> crate::model::controller::test_support::TestRealizer {
     let (serving_targets_publisher, serving_targets_source) =
         crate::serving_state::ServingTargetsPublisher::new();
-    let inner = InferenceControllerInner {
+    let inner = ModelRealizerInner {
         workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
         preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
             std::path::Path::new("/test-preparation-logs"),
@@ -4556,7 +4556,7 @@ async fn retained_docker_workload_restarts_after_pause_and_resume() {
     let reconstructed = manager_test_controller(
         desired.clone(),
         super::super::ModelRealizer {
-            inner: Arc::new(InferenceControllerInner {
+            inner: Arc::new(ModelRealizerInner {
                 workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
                 preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
                     std::path::Path::new("/test-preparation-logs"),
@@ -4783,7 +4783,7 @@ async fn paused_retained_docker_deployment() -> PausedRetainedDockerDeployment {
     let controller = manager_test_controller(
         desired.clone(),
         super::super::ModelRealizer {
-            inner: Arc::new(InferenceControllerInner {
+            inner: Arc::new(ModelRealizerInner {
                 workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
                 preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
                     std::path::Path::new("/test-preparation-logs"),
@@ -4967,7 +4967,7 @@ async fn omitted_docker_workload_recreation_rebinds_healthy_replacement() {
             &stale_service,
         )
         .expect("removed realization binding");
-    let inner = InferenceControllerInner {
+    let inner = ModelRealizerInner {
         workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
         preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
             std::path::Path::new("/test-preparation-logs"),
@@ -5092,7 +5092,7 @@ async fn retained_docker_workload_resume_recovers_from_unconfirmed_start() {
     let controller = manager_test_controller(
         desired.clone(),
         super::super::ModelRealizer {
-            inner: Arc::new(InferenceControllerInner {
+            inner: Arc::new(ModelRealizerInner {
                 workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
                 preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
                     std::path::Path::new("/test-preparation-logs"),
@@ -5188,7 +5188,7 @@ async fn retained_docker_workload_resume_recovers_from_unconfirmed_start() {
     let reconstructed = manager_test_controller(
         desired.clone(),
         super::super::ModelRealizer {
-            inner: Arc::new(InferenceControllerInner {
+            inner: Arc::new(ModelRealizerInner {
                 workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
                 preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
                     std::path::Path::new("/test-preparation-logs"),
@@ -5572,7 +5572,7 @@ async fn repaired_docker_artifact_recreates_a_stopped_workload_before_ready() {
             &stale_service,
         )
         .expect("stale engine binding");
-    let inner = InferenceControllerInner {
+    let inner = ModelRealizerInner {
         workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
         preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
             std::path::Path::new("/test-preparation-logs"),
@@ -5718,7 +5718,7 @@ async fn preparation_failure_cancels_and_drains_other_deployments_before_returni
     let controller = manager_test_controller(
         desired.clone(),
         super::super::ModelRealizer {
-            inner: Arc::new(InferenceControllerInner {
+            inner: Arc::new(ModelRealizerInner {
                 workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
                 preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
                     std::path::Path::new("/test-preparation-logs"),
@@ -5872,7 +5872,7 @@ async fn pause_intent_cancels_a_permanently_stalled_artifact_repair() {
     let controller = manager_test_controller(
         desired.clone(),
         super::super::ModelRealizer {
-            inner: Arc::new(InferenceControllerInner {
+            inner: Arc::new(ModelRealizerInner {
                 workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
                 preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
                     std::path::Path::new("/test-preparation-logs"),
@@ -6022,7 +6022,7 @@ async fn pause_intent_is_not_undone_by_stale_final_publication_and_other_deploym
     let controller = manager_test_controller(
         desired.clone(),
         super::super::ModelRealizer {
-            inner: Arc::new(InferenceControllerInner {
+            inner: Arc::new(ModelRealizerInner {
                 workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
                 preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
                     std::path::Path::new("/test-preparation-logs"),

@@ -44,7 +44,7 @@ use tokio::{sync::Notify, time::Instant};
 use tracing::{Instrument, Span, debug, error, field, info, info_span, warn};
 
 use super::{
-    InferenceControllerInner,
+    ModelRealizerInner,
     ownership::{validate_action_observation, validate_observations},
 };
 use crate::model::controller::{
@@ -78,7 +78,7 @@ mod crash;
 
 pub(in crate::model) use crash::CrashTracker;
 
-impl<D, S, R> InferenceControllerInner<D, S, R>
+impl<D, S, R> ModelRealizerInner<D, S, R>
 where
     D: crate::model::controller::ModelRealizationInput,
     S: CurrentStateRepository,

@@ -31,7 +31,7 @@ use tracing::warn;
 
 use super::state::{current_error, desired_state, state_from_observation, unloading_state};
 use super::{
-    InferenceController, InferenceControllerInner, ModelLifecycleError,
+    InferenceController, ModelLifecycleError, ModelRealizerInner,
     state::{configuration, configuration_with_source, is_absent, observation_identity},
 };
 use crate::model::realizer::ownership::{validate_desired, validate_observations};
@@ -194,7 +194,7 @@ where
         }
     }
     let realizer = super::ModelRealizer {
-        inner: Arc::new(InferenceControllerInner {
+        inner: Arc::new(ModelRealizerInner {
             results,
             desired,
             state,

@@ -44,7 +44,7 @@ use crate::{
     capacity::workloads::SiteWorkloadSource,
     model::{
         ModelTeardownApplicationRouteBlocker, domain::ModelDeploymentExposureIntent,
-        realizer::InferenceControllerInner, repository::ModelDeclarationRepositoryError,
+        realizer::ModelRealizerInner, repository::ModelDeclarationRepositoryError,
         sizing_scenario::SizingScenario, state::CurrentStateRepository,
     },
 };

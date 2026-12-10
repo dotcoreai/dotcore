@@ -48,7 +48,7 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument as _, info, info_span, warn};
 
-use super::InferenceControllerInner;
+use super::ModelRealizerInner;
 use crate::model::controller::{
     ModelLifecycleError, ModelRealizationInput,
     state::{current_error, desired_error, failed_state},
@@ -247,7 +247,7 @@ impl NodeLaunchPinning {
     }
 }
 
-impl<D, S, R> InferenceControllerInner<D, S, R>
+impl<D, S, R> ModelRealizerInner<D, S, R>
 where
     D: ModelRealizationInput,
     S: CurrentStateRepository,

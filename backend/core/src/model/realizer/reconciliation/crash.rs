@@ -27,7 +27,7 @@ use dotcore_site::view::fencing::LifecycleOperationToken;
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
-use super::{super::InferenceControllerInner, protected_startup_values};
+use super::{super::ModelRealizerInner, protected_startup_values};
 use crate::{
     management_logs::{
         ProtectedLogValues, failure_output_lines, newest_failure_output, redact_filesystem_paths,
@@ -118,7 +118,7 @@ impl CrashTracker {
     }
 }
 
-impl<D, S, R> InferenceControllerInner<D, S, R>
+impl<D, S, R> ModelRealizerInner<D, S, R>
 where
     D: crate::model::controller::ModelRealizationInput,
     S: crate::model::state::CurrentStateRepository,
