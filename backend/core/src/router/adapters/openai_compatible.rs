@@ -11,8 +11,8 @@ use futures_util::StreamExt;
 use tokio::sync::mpsc;
 
 use crate::inference::{
-    InferencePassthroughResponse,
-    adapter::{AdapterError, AdapterResponse, AdapterTransportError},
+    InferenceError, InferencePassthroughResponse,
+    adapter::{AdapterResponse, AdapterTransportError},
 };
 use crate::{
     inference::openai_compatible_codec as codec, router::cancellation::RequestCancellation,
@@ -27,7 +27,7 @@ pub(crate) async fn invoke(
     target: UpstreamServingTarget,
     request: ChatRequest,
     mut cancellation: RequestCancellation,
-) -> Result<AdapterResponse, AdapterError> {
+) -> Result<AdapterResponse, InferenceError> {
     validate_capabilities(&target, &request)?;
     let body = request_body(&target, &request)?;
     let url = chat_completions_url(target.dispatch().base_url.clone())?;
@@ -49,7 +49,7 @@ pub(crate) async fn invoke(
         .body(body);
     let response = tokio::select! {
         biased;
-        reason = cancellation.cancelled() => return Err(AdapterError::Cancelled(reason)),
+        reason = cancellation.cancelled() => return Err(InferenceError::Cancelled(reason)),
         result = outbound.send() => result.map_err(transport_error)?,
     };
     let status = response.status().as_u16();
@@ -66,7 +66,7 @@ pub(crate) async fn invoke(
     }
     let response = read_body(response, &mut cancellation).await?;
     codec::decode_completion(&response)
-        .map_err(|error| AdapterError::from(AdapterTransportError::CompletionDecode(error)))
+        .map_err(|error| InferenceError::from(AdapterTransportError::CompletionDecode(error)))
         .map(|mut completion| {
             completion.model_id = request.model_id;
             AdapterResponse::Complete(completion)
@@ -76,9 +76,9 @@ pub(crate) async fn invoke(
 fn validate_capabilities(
     target: &UpstreamServingTarget,
     request: &ChatRequest,
-) -> Result<(), AdapterError> {
+) -> Result<(), InferenceError> {
     if !target.supports_text {
-        return Err(AdapterError::UnsupportedCapability);
+        return Err(InferenceError::UnsupportedCapability);
     }
     let has_images = request.messages.iter().any(|message| {
         message.content_parts.iter().any(|part| {
@@ -93,7 +93,7 @@ fn validate_capabilities(
         })
     });
     if has_images && !target.supports_image {
-        return Err(AdapterError::UnsupportedCapability);
+        return Err(InferenceError::UnsupportedCapability);
     }
     Ok(())
 }
@@ -101,15 +101,15 @@ fn validate_capabilities(
 fn request_body(
     target: &UpstreamServingTarget,
     request: &ChatRequest,
-) -> Result<Vec<u8>, AdapterError> {
+) -> Result<Vec<u8>, InferenceError> {
     // Providers may store requests by default; Dotcore never opts into that storage.
     let mut request = request.clone();
     request.store.get_or_insert(false);
     codec::encode_request_for_model(&request, &target.dispatch().upstream_model_id)
-        .map_err(AdapterError::InvalidRequest)
+        .map_err(InferenceError::InvalidRequest)
 }
 
-fn chat_completions_url(mut base_url: url::Url) -> Result<url::Url, AdapterError> {
+fn chat_completions_url(mut base_url: url::Url) -> Result<url::Url, InferenceError> {
     base_url
         .path_segments_mut()
         .map_err(|_| invalid_response("OpenAI-compatible endpoint cannot accept a Chat path"))?
@@ -121,13 +121,13 @@ fn chat_completions_url(mut base_url: url::Url) -> Result<url::Url, AdapterError
 async fn read_body(
     response: reqwest::Response,
     cancellation: &mut RequestCancellation,
-) -> Result<Vec<u8>, AdapterError> {
+) -> Result<Vec<u8>, InferenceError> {
     let mut body = Vec::new();
     let mut stream = response.bytes_stream();
     loop {
         let chunk = tokio::select! {
             biased;
-            reason = cancellation.cancelled() => return Err(AdapterError::Cancelled(reason)),
+            reason = cancellation.cancelled() => return Err(InferenceError::Cancelled(reason)),
             chunk = stream.next() => chunk,
         };
         let Some(chunk) = chunk else {
@@ -142,7 +142,7 @@ async fn stream(
     response: reqwest::Response,
     request: ChatRequest,
     mut cancellation: RequestCancellation,
-) -> Result<AdapterResponse, AdapterError> {
+) -> Result<AdapterResponse, InferenceError> {
     let (sender, receiver) = mpsc::channel(8);
     tokio::spawn(async move {
         let result = forward_stream(response, request, &mut cancellation, &sender).await;
@@ -157,8 +157,8 @@ async fn forward_stream(
     response: reqwest::Response,
     request: ChatRequest,
     cancellation: &mut RequestCancellation,
-    sender: &mpsc::Sender<Result<ChatStreamEvent, AdapterError>>,
-) -> Result<(), AdapterError> {
+    sender: &mpsc::Sender<Result<ChatStreamEvent, InferenceError>>,
+) -> Result<(), InferenceError> {
     let mut body = response.bytes_stream();
     let mut pending = Vec::new();
     let mut done = false;
@@ -176,7 +176,7 @@ async fn forward_stream(
                 ));
             }
             let frame = std::str::from_utf8(&pending[..end])
-                .map_err(|error| AdapterError::from(AdapterTransportError::Utf8(error)))?;
+                .map_err(|error| InferenceError::from(AdapterTransportError::Utf8(error)))?;
             let data = frame.lines().find_map(|line| {
                 line.strip_prefix("data:")
                     .map(str::trim_start)
@@ -191,7 +191,7 @@ async fn forward_stream(
                 break;
             }
             let events = match codec::decode_sse_frame(&data)
-                .map_err(|error| AdapterError::from(AdapterTransportError::StreamDecode(error)))?
+                .map_err(|error| InferenceError::from(AdapterTransportError::StreamDecode(error)))?
             {
                 codec::SseFrame::Events(events) => events,
                 codec::SseFrame::Error(error) => {
@@ -201,7 +201,7 @@ async fn forward_stream(
             };
             for mut event in events {
                 if validator.apply(&event).map_err(|error| {
-                    AdapterError::from(AdapterTransportError::StreamPolicy(error))
+                    InferenceError::from(AdapterTransportError::StreamPolicy(error))
                 })? == codec::StreamAction::Filter
                 {
                     continue;
@@ -212,7 +212,7 @@ async fn forward_stream(
                 forwarded = true;
                 tokio::select! {
                     biased;
-                    reason = cancellation.cancelled() => return Err(AdapterError::Cancelled(reason)),
+                    reason = cancellation.cancelled() => return Err(InferenceError::Cancelled(reason)),
                     result = sender.send(Ok(event)) => {
                         if result.is_err() {
                             return Ok(());
@@ -233,7 +233,7 @@ async fn forward_stream(
         }
         let chunk = tokio::select! {
             biased;
-            reason = cancellation.cancelled() => return Err(AdapterError::Cancelled(reason)),
+            reason = cancellation.cancelled() => return Err(InferenceError::Cancelled(reason)),
             chunk = body.next() => chunk,
         };
         let Some(chunk) = chunk else {
@@ -252,10 +252,10 @@ async fn forward_stream(
     }
     validator
         .finish(done, include_usage)
-        .map_err(|error| AdapterError::from(AdapterTransportError::StreamPolicy(error)))?;
+        .map_err(|error| InferenceError::from(AdapterTransportError::StreamPolicy(error)))?;
     tokio::select! {
         biased;
-        reason = cancellation.cancelled() => Err(AdapterError::Cancelled(reason)),
+        reason = cancellation.cancelled() => Err(InferenceError::Cancelled(reason)),
         result = sender.send(Ok(ChatStreamEvent { event: Some(Event::Completed(ChatStreamCompleted {})) })) => {
             result.map_err(|_| invalid_response("OpenAI-compatible stream receiver closed"))
         }
@@ -271,7 +271,7 @@ fn append_bounded(
     destination: &mut Vec<u8>,
     chunk: &[u8],
     limit: usize,
-) -> Result<(), AdapterError> {
+) -> Result<(), InferenceError> {
     if destination.len().saturating_add(chunk.len()) > limit {
         return Err(size_limit(
             "OpenAI-compatible response exceeds the size limit",
@@ -306,20 +306,20 @@ fn response_headers(headers: &reqwest::header::HeaderMap) -> Vec<(String, String
         .collect()
 }
 
-fn transport_error(error: reqwest::Error) -> AdapterError {
-    AdapterError::Upstream(
+fn transport_error(error: reqwest::Error) -> InferenceError {
+    InferenceError::Provider(
         anyhow::Error::new(error).context("OpenAI-compatible transport request failed"),
     )
 }
 
-fn invalid_response(message: &'static str) -> AdapterError {
-    AdapterError::from(AdapterTransportError::InvalidResponse(anyhow::anyhow!(
+fn invalid_response(message: &'static str) -> InferenceError {
+    InferenceError::from(AdapterTransportError::InvalidResponse(anyhow::anyhow!(
         message
     )))
 }
 
-fn size_limit(message: &'static str) -> AdapterError {
-    AdapterError::from(AdapterTransportError::Limit(message))
+fn size_limit(message: &'static str) -> InferenceError {
+    InferenceError::from(AdapterTransportError::Limit(message))
 }
 
 #[cfg(test)]

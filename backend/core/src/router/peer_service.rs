@@ -33,7 +33,7 @@ use crate::{
     inference::{
         InferenceAttemptDisposition, InferenceError, InferenceRequest, InvalidRequest,
         InvalidRequestCategory, PEER_INFERENCE_MESSAGE_LIMIT_BYTES,
-        adapter::{AdapterAttempt, AdapterError, AdapterResponse},
+        adapter::{AdapterAttempt, AdapterResponse},
         request_controls,
     },
     serving_state::{LocalServingTarget, LocalServingTargetsSource, ServingTargetsLease},
@@ -379,7 +379,7 @@ async fn cancelled(
     failed(
         frames,
         InferenceAttemptDisposition::StartedOrAmbiguous,
-        &AdapterError::Cancelled(reason),
+        &InferenceError::Cancelled(reason),
     )
     .await
 }
@@ -387,34 +387,27 @@ async fn cancelled(
 async fn failed(
     frames: &mpsc::Sender<Result<InvokeExactTargetResponse, Status>>,
     disposition: InferenceAttemptDisposition,
-    error: &AdapterError,
+    error: &InferenceError,
 ) -> &'static str {
     let kind = match error {
-        AdapterError::Cancelled(RequestCancellationReason::ClientDisconnected) => {
+        InferenceError::Cancelled(RequestCancellationReason::ClientDisconnected) => {
             ExactTargetFailureKind::ClientDisconnected
         }
-        AdapterError::Cancelled(RequestCancellationReason::RequestTimedOut) => {
+        InferenceError::Cancelled(RequestCancellationReason::RequestTimedOut) => {
             ExactTargetFailureKind::RequestTimedOut
         }
-        AdapterError::Cancelled(RequestCancellationReason::RouteRevoked) => {
+        InferenceError::Cancelled(RequestCancellationReason::RouteRevoked) => {
             ExactTargetFailureKind::RouteRevoked
         }
-        AdapterError::PreDispatchUnavailable(source)
-            if matches!(
-                source.downcast_ref::<InferenceError>(),
-                Some(InferenceError::UnsupportedRequestKind)
-            ) =>
-        {
-            ExactTargetFailureKind::UnsupportedRequestKind
-        }
-        AdapterError::Upstream(_) | AdapterError::PreDispatchUnavailable(_) => {
+        InferenceError::UnsupportedRequestKind => ExactTargetFailureKind::UnsupportedRequestKind,
+        InferenceError::Provider(_) | InferenceError::Unavailable(_) => {
             ExactTargetFailureKind::Provider
         }
-        AdapterError::UnsupportedCapability => ExactTargetFailureKind::UnsupportedCapability,
-        AdapterError::InvalidRequest(_) => ExactTargetFailureKind::InvalidRequest,
+        InferenceError::UnsupportedCapability => ExactTargetFailureKind::UnsupportedCapability,
+        InferenceError::InvalidRequest(_) => ExactTargetFailureKind::InvalidRequest,
     };
     let invalid = match error {
-        AdapterError::InvalidRequest(invalid) => Some(*invalid),
+        InferenceError::InvalidRequest(invalid) => Some(*invalid),
         _ => None,
     };
     let disposition = match disposition {
@@ -427,13 +420,13 @@ async fn failed(
         }
         InferenceAttemptDisposition::NonRetryable => ExactTargetFailureDisposition::NonRetryable,
     };
-    if !matches!(error, AdapterError::Cancelled(_)) {
+    if !matches!(error, InferenceError::Cancelled(_)) {
         warn!(
             event_kind = "peer_inference_attempt",
             outcome = "failed",
             disposition = disposition.as_str_name(),
             kind = kind.as_str_name(),
-            failure_stage = crate::inference::adapter::failure_stage(error),
+            failure_stage = error.stage(),
             "Exact-target inference attempt failed"
         );
     }
@@ -448,7 +441,7 @@ async fn failed(
         }),
     )
     .await;
-    if matches!(error, AdapterError::Cancelled(_)) {
+    if matches!(error, InferenceError::Cancelled(_)) {
         "cancelled"
     } else {
         "failed"

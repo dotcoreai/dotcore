@@ -47,7 +47,7 @@ pub(super) async fn write_openai_stream(
         };
         let event = match event {
             Ok(event) => event,
-            Err(crate::inference::adapter::AdapterError::Cancelled(reason)) => {
+            Err(crate::inference::InferenceError::Cancelled(reason)) => {
                 return Ok(StreamWriteOutcome::Cancelled(reason));
             }
             Err(error) => {
@@ -109,7 +109,7 @@ pub(super) async fn write_responses_stream(
                 )
                 .await;
             }
-            Err(crate::inference::adapter::AdapterError::Cancelled(reason)) => {
+            Err(crate::inference::InferenceError::Cancelled(reason)) => {
                 return Ok(StreamWriteOutcome::Cancelled(reason));
             }
             Err(error) => {
@@ -140,7 +140,7 @@ pub(super) async fn write_responses_stream(
 }
 
 type EventReceiver =
-    tokio::sync::mpsc::Receiver<Result<ChatStreamEvent, crate::inference::adapter::AdapterError>>;
+    tokio::sync::mpsc::Receiver<Result<ChatStreamEvent, crate::inference::InferenceError>>;
 
 /// A terminal stream failure: its public answer before commit and its SSE frame after commit.
 struct StreamFailure {
@@ -151,16 +151,16 @@ struct StreamFailure {
 }
 
 impl StreamFailure {
-    fn from_error(error: &crate::inference::adapter::AdapterError, frame: Vec<u8>) -> Self {
-        let failure_stage = crate::inference::adapter::failure_stage(error);
+    fn from_error(error: &crate::inference::InferenceError, frame: Vec<u8>) -> Self {
+        let failure_stage = error.stage();
         match error {
-            crate::inference::adapter::AdapterError::InvalidRequest(invalid) => Self {
+            crate::inference::InferenceError::InvalidRequest(invalid) => Self {
                 error_kind: "invalid_request",
                 failure_stage,
                 response: crate::router::openai::request_error(*invalid),
                 frame,
             },
-            crate::inference::adapter::AdapterError::UnsupportedCapability => Self {
+            crate::inference::InferenceError::UnsupportedCapability => Self {
                 error_kind: "unsupported_capability",
                 failure_stage,
                 response: crate::router::openai::image_unsupported_capability(),
@@ -184,14 +184,14 @@ impl StreamFailure {
 
     /// A Responses stream failure, which answers a context refusal as a stream carrying the
     /// failure even before the stream starts.
-    fn responses(error: &crate::inference::adapter::AdapterError, frame: Vec<u8>) -> Self {
+    fn responses(error: &crate::inference::InferenceError, frame: Vec<u8>) -> Self {
         match error {
-            crate::inference::adapter::AdapterError::InvalidRequest(invalid)
+            crate::inference::InferenceError::InvalidRequest(invalid)
                 if invalid.category == crate::inference::InvalidRequestCategory::ContextLength =>
             {
                 Self {
                     error_kind: "invalid_request",
-                    failure_stage: crate::inference::adapter::failure_stage(error),
+                    failure_stage: error.stage(),
                     response: crate::router::openai::responses::context_length_stream_response(),
                     frame: crate::router::openai::responses::context_length_stream_frame(),
                 }
@@ -212,7 +212,7 @@ impl StreamFailure {
 
 /// The terminal Chat SSE frame for a stream failure, carrying the engine's message when its
 /// error frame has one.
-fn chat_failure_frame(error: &crate::inference::adapter::AdapterError) -> Vec<u8> {
+fn chat_failure_frame(error: &crate::inference::InferenceError) -> Vec<u8> {
     match engine_stream_error(error) {
         Some(engine) => {
             crate::router::openai::engine_stream_error_frame(engine.status, &engine.body)
@@ -223,7 +223,7 @@ fn chat_failure_frame(error: &crate::inference::adapter::AdapterError) -> Vec<u8
 
 /// The terminal Responses SSE frame for a stream failure, carrying the engine's message when its
 /// error frame has one.
-fn responses_failure_frame(error: &crate::inference::adapter::AdapterError) -> Vec<u8> {
+fn responses_failure_frame(error: &crate::inference::InferenceError) -> Vec<u8> {
     match engine_stream_error(error) {
         Some(engine) => crate::router::openai::responses::engine_stream_error_frame(&engine.body),
         None => crate::router::openai::responses::stream_error_frame(),
@@ -232,9 +232,9 @@ fn responses_failure_frame(error: &crate::inference::adapter::AdapterError) -> V
 
 /// The error frame an engine sent in place of a stream chunk, when that is what failed the stream.
 fn engine_stream_error(
-    error: &crate::inference::adapter::AdapterError,
+    error: &crate::inference::InferenceError,
 ) -> Option<&crate::inference::openai_compatible_codec::StreamErrorFrame> {
-    let crate::inference::adapter::AdapterError::Upstream(source) = error else {
+    let crate::inference::InferenceError::Provider(source) = error else {
         return None;
     };
     source.chain().find_map(|cause| {
@@ -353,7 +353,7 @@ mod tests {
     use super::*;
     use crate::{
         inference::{
-            adapter::{AdapterError, AdapterTransportError},
+            InferenceError, adapter::AdapterTransportError,
             openai_compatible_codec::StreamErrorFrame,
         },
         router::cancellation::{RequestCancellation, RequestCancellationReason},
@@ -365,7 +365,7 @@ mod tests {
         let (mut client, mut writer) = connected_writer().await;
         let (sender, receiver) = mpsc::channel(1);
         sender
-            .send(Err(AdapterError::upstream(
+            .send(Err(InferenceError::provider(
                 "private endpoint https://provider.example/v1 model private-model key secret",
             )))
             .await
@@ -408,7 +408,7 @@ mod tests {
         let (mut client, mut writer) = connected_writer().await;
         let (sender, receiver) = mpsc::channel(1);
         sender
-            .send(Err(AdapterError::upstream(
+            .send(Err(InferenceError::provider(
                 "private endpoint https://provider.example/v1 model private-model key secret",
             )))
             .await
@@ -450,7 +450,7 @@ mod tests {
         let (mut client, mut writer) = connected_writer().await;
         let (sender, receiver) = mpsc::channel(1);
         sender
-            .send(Err(AdapterError::InvalidRequest(
+            .send(Err(InferenceError::InvalidRequest(
                 crate::inference::InvalidRequest::context_length(),
             )))
             .await
@@ -492,7 +492,7 @@ mod tests {
      {
         let cases = [
             (
-                AdapterError::InvalidRequest(crate::inference::InvalidRequest::context_length()),
+                InferenceError::InvalidRequest(crate::inference::InvalidRequest::context_length()),
                 StreamWriteOutcome::Failed {
                     error_kind: "invalid_request",
                     failure_stage: "invalid_request",
@@ -629,7 +629,7 @@ mod tests {
         let outcome = write_stream_failure(
             &mut writer,
             StreamFailure::from_error(
-                &AdapterError::upstream("broken"),
+                &InferenceError::provider("broken"),
                 crate::router::openai::stream_error_frame(),
             ),
             &mut cancellation,
@@ -672,7 +672,7 @@ mod tests {
     }
 
     /// The failure the OpenAI-compatible transport reports for an engine's error frame.
-    fn engine_stream_error() -> AdapterError {
+    fn engine_stream_error() -> InferenceError {
         AdapterTransportError::EngineStreamError(StreamErrorFrame {
             status: 400,
             body: br#"{"error":{"message":"prompt is too long","code":400}}"#.to_vec(),

@@ -18,13 +18,14 @@ use tracing::{Instrument, debug, debug_span, field};
 
 use super::instruction_roles;
 use super::loopback_http::{
-    self as http, ChunkedBodyDecoder, RejectionClassifier, inference_attempt, inference_error,
-    invalid_response, read_chunked_body, read_http_head, read_http_response, read_remaining_body,
-    transfer_encoding, upstream_transport,
+    self as http, ChunkedBodyDecoder, RejectionClassifier, inference_attempt, invalid_response,
+    read_chunked_body, read_http_head, read_http_response, read_remaining_body, transfer_encoding,
+    upstream_transport,
 };
 use crate::inference::{
-    InferenceAttempt, InferenceCancellation, InferencePassthroughResponse, InferenceResponse,
-    adapter::{AdapterError, AdapterResponse, AdapterTransportError as TransportError},
+    InferenceAttempt, InferenceCancellation, InferenceError, InferencePassthroughResponse,
+    InferenceResponse,
+    adapter::{AdapterResponse, AdapterTransportError as TransportError},
     openai_compatible_codec as codec,
 };
 
@@ -51,12 +52,12 @@ async fn invoke_loopback(
     mut request: ChatRequest,
     classify: Option<RejectionClassifier>,
     mut cancellation: InferenceCancellation,
-) -> Result<AdapterResponse, AdapterError> {
+) -> Result<AdapterResponse, InferenceError> {
     request.messages = instruction_roles::fold(std::mem::take(&mut request.messages))
-        .map_err(AdapterError::InvalidRequest)?;
+        .map_err(InferenceError::InvalidRequest)?;
     // The engine serves its own model id; responses keep the request's public route name.
     let body = codec::encode_request_for_local_engine(&request, served_model_id)
-        .map_err(AdapterError::InvalidRequest)?;
+        .map_err(InferenceError::InvalidRequest)?;
     let mut stream = http::post(
         port,
         "/v1/chat/completions",
@@ -90,21 +91,21 @@ async fn invoke_loopback(
 fn unsuccessful(
     upstream: InferencePassthroughResponse,
     classify: Option<RejectionClassifier>,
-) -> Result<AdapterResponse, AdapterError> {
+) -> Result<AdapterResponse, InferenceError> {
     if let Some(invalid) = classify.and_then(|classify| classify(upstream.status, &upstream.body)) {
         debug!(
             status = upstream.status,
             category = %invalid.category,
             "Engine chat rejection classified as an invalid request"
         );
-        return Err(AdapterError::InvalidRequest(invalid));
+        return Err(InferenceError::InvalidRequest(invalid));
     }
     Ok(AdapterResponse::Upstream(upstream))
 }
 
 /// Converts a chat transport answer into the engine-neutral response; a decision result is not a
 /// chat answer, so it fails as an invalid engine response.
-fn inference_response(response: AdapterResponse) -> Result<InferenceResponse, AdapterError> {
+fn inference_response(response: AdapterResponse) -> Result<InferenceResponse, InferenceError> {
     Ok(match response {
         AdapterResponse::Complete(response) => InferenceResponse::Complete(response),
         AdapterResponse::Decision(_) => {
@@ -112,17 +113,7 @@ fn inference_response(response: AdapterResponse) -> Result<InferenceResponse, Ad
                 "chat transport answered with a decision result",
             ));
         }
-        AdapterResponse::Stream(mut stream) => {
-            let (sender, receiver) = mpsc::channel(8);
-            tokio::spawn(async move {
-                while let Some(event) = stream.recv().await {
-                    if sender.send(event.map_err(inference_error)).await.is_err() {
-                        return;
-                    }
-                }
-            });
-            InferenceResponse::Stream(receiver)
-        }
+        AdapterResponse::Stream(stream) => InferenceResponse::Stream(stream),
         AdapterResponse::Upstream(response) => InferenceResponse::Passthrough(response),
     })
 }
@@ -135,7 +126,7 @@ async fn invoke(
     port: u16,
     request: ChatRequest,
     cancellation: InferenceCancellation,
-) -> Result<AdapterResponse, AdapterError> {
+) -> Result<AdapterResponse, InferenceError> {
     invoke_loopback(port, TEST_SERVED_MODEL_ID, request, None, cancellation).await
 }
 
@@ -144,7 +135,7 @@ async fn read_stream(
     request: ChatRequest,
     classify: Option<RejectionClassifier>,
     mut cancellation: InferenceCancellation,
-) -> Result<AdapterResponse, AdapterError> {
+) -> Result<AdapterResponse, InferenceError> {
     let (status, headers, pending) = read_http_head(&mut stream, &mut cancellation).await?;
     if !(200..300).contains(&status) {
         let mut pending = pending;
@@ -195,7 +186,7 @@ async fn read_stream(
                 }
                 Err(error) => {
                     record_span.record("outcome", "failed");
-                    if matches!(error, AdapterError::Cancelled(_)) {
+                    if matches!(error, InferenceError::Cancelled(_)) {
                         let _ = sender.try_send(Err(error));
                     } else {
                         let _ = sender.send(Err(error)).await;
@@ -215,8 +206,8 @@ async fn forward_stream(
     cancellation: &mut InferenceCancellation,
     mut pending: Vec<u8>,
     mut chunked: Option<ChunkedBodyDecoder>,
-    sender: &mpsc::Sender<Result<ChatStreamEvent, AdapterError>>,
-) -> Result<(), AdapterError> {
+    sender: &mpsc::Sender<Result<ChatStreamEvent, InferenceError>>,
+) -> Result<(), InferenceError> {
     const MAX_UPSTREAM_STREAM_BUFFER_BYTES: usize = 1024 * 1024;
     let mut done = false;
     let mut forwarded = false;
@@ -260,7 +251,7 @@ async fn forward_stream(
                 }
                 tokio::select! {
                     biased;
-                    reason = cancellation.cancelled() => return Err(AdapterError::Cancelled(reason)),
+                    reason = cancellation.cancelled() => return Err(InferenceError::Cancelled(reason)),
                     result = sender.send(Ok(event)) => {
                         if result.is_err() {
                             return Ok(());
@@ -287,8 +278,8 @@ async fn forward_stream(
         let mut buffer = [0; 8192];
         let read = tokio::select! {
             biased;
-            reason = cancellation.cancelled() => return Err(AdapterError::Cancelled(reason)),
-            value = stream.read(&mut buffer) => value.map_err(|error| AdapterError::Upstream(error.into()))?,
+            reason = cancellation.cancelled() => return Err(InferenceError::Cancelled(reason)),
+            value = stream.read(&mut buffer) => value.map_err(|error| InferenceError::Provider(error.into()))?,
         };
         if read == 0 {
             break;
@@ -315,7 +306,7 @@ async fn forward_stream(
     };
     tokio::select! {
         biased;
-        reason = cancellation.cancelled() => return Err(AdapterError::Cancelled(reason)),
+        reason = cancellation.cancelled() => return Err(InferenceError::Cancelled(reason)),
         _ = sender.send(Ok(completed)) => {}
     }
     Ok(())
@@ -328,7 +319,7 @@ fn stream_failure(
     error: codec::StreamErrorFrame,
     forwarded: bool,
     classify: Option<RejectionClassifier>,
-) -> AdapterError {
+) -> InferenceError {
     error.log_failure(forwarded);
     if !forwarded
         && let Some(invalid) = classify.and_then(|classify| classify(error.status, &error.body))
@@ -338,7 +329,7 @@ fn stream_failure(
             category = %invalid.category,
             "Engine stream error classified as an invalid request"
         );
-        return AdapterError::InvalidRequest(invalid);
+        return InferenceError::InvalidRequest(invalid);
     }
     upstream_transport(TransportError::EngineStreamError(error))
 }
@@ -370,8 +361,7 @@ mod tests {
     use super::*;
     use crate::inference::{
         InferenceAttemptDisposition, InferenceCancellationReason, InferenceError, InvalidRequest,
-        adapter::{AdapterAttempt, failure_stage},
-        test_support,
+        adapter::AdapterAttempt, test_support,
     };
     use crate::model::engine::test_support::http::read_request;
 
@@ -390,7 +380,7 @@ mod tests {
     }
 
     async fn collect_events(
-        mut events: mpsc::Receiver<Result<ChatStreamEvent, AdapterError>>,
+        mut events: mpsc::Receiver<Result<ChatStreamEvent, InferenceError>>,
     ) -> Vec<ChatStreamEvent> {
         let mut collected = Vec::new();
         while let Some(event) = events.recv().await {
@@ -612,7 +602,7 @@ mod tests {
 
         let AdapterAttempt::Failed {
             disposition: InferenceAttemptDisposition::SafeToFallback,
-            error: AdapterError::PreDispatchUnavailable(source),
+            error: InferenceError::Unavailable(source),
         } = &attempt
         else {
             panic!("refused connection must remain a safe pre-dispatch failure");
@@ -721,7 +711,7 @@ mod tests {
         assert!(matches!(
             &attempt,
             AdapterAttempt::Failed {
-                error: AdapterError::Cancelled(InferenceCancellationReason::RequestTimedOut),
+                error: InferenceError::Cancelled(InferenceCancellationReason::RequestTimedOut),
                 ..
             }
         ));
@@ -802,7 +792,7 @@ mod tests {
             }
         };
         assert!(reasoning_emitted);
-        assert!(matches!(failure, AdapterError::Upstream(_)));
+        assert!(matches!(failure, InferenceError::Provider(_)));
         upstream.await.expect("upstream task");
     }
 
@@ -931,15 +921,15 @@ mod tests {
 
         assert_eq!(events, []);
         assert!(
-            matches!(error, AdapterError::InvalidRequest(invalid) if invalid == InvalidRequest::context_length()),
+            matches!(error, InferenceError::InvalidRequest(invalid) if invalid == InvalidRequest::context_length()),
             "{error:?}"
         );
 
         let (events, error) = engine_stream_failure(refusal, None).await;
 
         assert_eq!(events, []);
-        assert!(matches!(error, AdapterError::Upstream(_)), "{error:?}");
-        assert_eq!(failure_stage(&error), "engine_error");
+        assert!(matches!(error, InferenceError::Provider(_)), "{error:?}");
+        assert_eq!(error.stage(), "engine_error");
     }
 
     #[tokio::test]
@@ -972,8 +962,8 @@ mod tests {
                 },
             ]
         );
-        assert!(matches!(error, AdapterError::Upstream(_)), "{error:?}");
-        assert_eq!(failure_stage(&error), "engine_error");
+        assert!(matches!(error, InferenceError::Provider(_)), "{error:?}");
+        assert_eq!(error.stage(), "engine_error");
         assert!(
             records.iter().any(|record| matches!(
                 record,
@@ -1006,7 +996,7 @@ mod tests {
 
         assert!(matches!(
             invoke.await.expect("adapter task"),
-            Err(AdapterError::Cancelled(
+            Err(InferenceError::Cancelled(
                 InferenceCancellationReason::RouteRevoked
             ))
         ));
@@ -1077,7 +1067,7 @@ mod tests {
         .expect("stream cancellation");
         assert!(matches!(
             cancelled,
-            AdapterError::Cancelled(InferenceCancellationReason::RouteRevoked)
+            InferenceError::Cancelled(InferenceCancellationReason::RouteRevoked)
         ));
         release.wait().await;
         upstream.await.expect("upstream task");
@@ -1115,7 +1105,7 @@ mod tests {
         }
         assert!(matches!(
             invoke.await.expect("adapter task"),
-            Err(AdapterError::Cancelled(actual)) if actual == reason
+            Err(InferenceError::Cancelled(actual)) if actual == reason
         ));
         release.wait().await;
         upstream.await.expect("upstream task");
@@ -1206,7 +1196,7 @@ mod tests {
         response
     }
 
-    async fn invalid_stream_error(body: &'static [u8], include_usage: bool) -> AdapterError {
+    async fn invalid_stream_error(body: &'static [u8], include_usage: bool) -> InferenceError {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("upstream listener");
@@ -1240,7 +1230,7 @@ mod tests {
         error
     }
 
-    async fn invalid_chunked_stream_error(chunks: &[&[u8]]) -> AdapterError {
+    async fn invalid_chunked_stream_error(chunks: &[&[u8]]) -> InferenceError {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("upstream listener");
@@ -1285,7 +1275,7 @@ mod tests {
     async fn engine_stream_failure(
         body: &'static [u8],
         classify: Option<RejectionClassifier>,
-    ) -> (Vec<ChatStreamEvent>, AdapterError) {
+    ) -> (Vec<ChatStreamEvent>, InferenceError) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("upstream listener");
@@ -1360,7 +1350,7 @@ mod tests {
     async fn invoke_capturing(
         stream: bool,
         response: &'static [u8],
-    ) -> (Result<AdapterResponse, AdapterError>, serde_json::Value) {
+    ) -> (Result<AdapterResponse, InferenceError>, serde_json::Value) {
         let (result, body) = invoke_capturing_request(request(stream), response).await;
         (
             result,
@@ -1372,7 +1362,7 @@ mod tests {
     async fn invoke_capturing_request(
         request: ChatRequest,
         response: &'static [u8],
-    ) -> (Result<AdapterResponse, AdapterError>, Vec<u8>) {
+    ) -> (Result<AdapterResponse, InferenceError>, Vec<u8>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("upstream listener");

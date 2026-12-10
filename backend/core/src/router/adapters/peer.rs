@@ -32,7 +32,7 @@ use crate::{
     inference::{
         InferenceAttemptDisposition, InferenceError, InferencePassthroughResponse,
         InferenceRequest, PEER_INFERENCE_MESSAGE_LIMIT_BYTES,
-        adapter::{AdapterAttempt, AdapterError, AdapterResponse},
+        adapter::{AdapterAttempt, AdapterResponse},
     },
     router::{
         cancellation::{RequestCancellation, RequestCancellationReason},
@@ -214,7 +214,7 @@ fn forward_stream(
     first: ChatStreamEvent,
     mut frames: Streaming<InvokeExactTargetResponse>,
     mut cancellation: RequestCancellation,
-) -> mpsc::Receiver<Result<ChatStreamEvent, AdapterError>> {
+) -> mpsc::Receiver<Result<ChatStreamEvent, InferenceError>> {
     let (sender, receiver) = mpsc::channel(EVENT_BUFFER);
     tokio::spawn(async move {
         let mut next = Ok(Some(Frame::StreamEvent(first)));
@@ -248,10 +248,10 @@ fn forward_stream(
 async fn next_frame(
     frames: &mut Streaming<InvokeExactTargetResponse>,
     cancellation: &mut RequestCancellation,
-) -> Result<Option<Frame>, AdapterError> {
+) -> Result<Option<Frame>, InferenceError> {
     let message = tokio::select! {
         biased;
-        reason = cancellation.cancelled() => return Err(AdapterError::Cancelled(reason)),
+        reason = cancellation.cancelled() => return Err(InferenceError::Cancelled(reason)),
         message = frames.message() => message,
     };
     match message {
@@ -260,7 +260,7 @@ async fn next_frame(
             Err(protocol_violation("worker sent an empty frame"))
         }
         Ok(None) => Ok(None),
-        Err(status) => Err(AdapterError::Upstream(
+        Err(status) => Err(InferenceError::Provider(
             anyhow::Error::new(status).context("worker exact-target call was interrupted"),
         )),
     }
@@ -303,7 +303,7 @@ fn call_failed(target: &NodeServingTarget, status: Status) -> AdapterAttempt {
                 code = ?status.code(),
                 "Worker exact-target call failed before any frame",
             );
-            started(AdapterError::Upstream(
+            started(InferenceError::Provider(
                 anyhow::Error::new(status).context("worker exact-target call failed"),
             ))
         }
@@ -350,7 +350,7 @@ fn rejected_attempt(target: &NodeServingTarget, rejected: ExactTargetRejected) -
             );
             AdapterAttempt::failed(
                 InferenceAttemptDisposition::NonRetryable,
-                AdapterError::InvalidRequest(invalid),
+                InferenceError::InvalidRequest(invalid),
             )
         }
         ExactTargetRejectionReason::Unspecified => {
@@ -383,13 +383,13 @@ fn refused(
     );
     AdapterAttempt::failed(
         InferenceAttemptDisposition::SafeToFallback,
-        AdapterError::PreDispatchUnavailable(error),
+        InferenceError::Unavailable(error),
     )
 }
 
 fn passthrough(
     response: PassthroughResponse,
-) -> Result<InferencePassthroughResponse, AdapterError> {
+) -> Result<InferencePassthroughResponse, InferenceError> {
     let status = u16::try_from(response.status)
         .map_err(|_| protocol_violation("worker passthrough status is out of range"))?;
     Ok(InferencePassthroughResponse {
@@ -424,47 +424,46 @@ fn is_request_error(failure: &ExactTargetFailure) -> bool {
         || failure.request_error_category.is_some()
 }
 
-fn failure_error(failure: &ExactTargetFailure) -> AdapterError {
+fn failure_error(failure: &ExactTargetFailure) -> InferenceError {
     if is_request_error(failure) {
-        return AdapterError::InvalidRequest(peer_invalid_request(
+        return InferenceError::InvalidRequest(peer_invalid_request(
             failure.request_error_category,
             failure.safe_param.as_deref(),
         ));
     }
     match ExactTargetFailureKind::try_from(failure.kind) {
-        Ok(ExactTargetFailureKind::UnsupportedCapability) => AdapterError::UnsupportedCapability,
+        Ok(ExactTargetFailureKind::UnsupportedCapability) => InferenceError::UnsupportedCapability,
         Ok(ExactTargetFailureKind::ClientDisconnected) => {
-            AdapterError::Cancelled(RequestCancellationReason::ClientDisconnected)
+            InferenceError::Cancelled(RequestCancellationReason::ClientDisconnected)
         }
         Ok(ExactTargetFailureKind::RequestTimedOut) => {
-            AdapterError::Cancelled(RequestCancellationReason::RequestTimedOut)
+            InferenceError::Cancelled(RequestCancellationReason::RequestTimedOut)
         }
         Ok(ExactTargetFailureKind::RouteRevoked) => {
-            AdapterError::Cancelled(RequestCancellationReason::RouteRevoked)
+            InferenceError::Cancelled(RequestCancellationReason::RouteRevoked)
         }
-        // Reported like a local refusal, so both paths share one failure stage.
-        Ok(ExactTargetFailureKind::UnsupportedRequestKind) => AdapterError::PreDispatchUnavailable(
-            anyhow::Error::new(InferenceError::UnsupportedRequestKind),
-        ),
+        Ok(ExactTargetFailureKind::UnsupportedRequestKind) => {
+            InferenceError::UnsupportedRequestKind
+        }
         Ok(
             ExactTargetFailureKind::Provider
             | ExactTargetFailureKind::Unspecified
             | ExactTargetFailureKind::InvalidRequest,
         )
-        | Err(_) => AdapterError::upstream("worker engine attempt failed"),
+        | Err(_) => InferenceError::provider("worker engine attempt failed"),
     }
 }
 
 fn cancelled(reason: RequestCancellationReason) -> AdapterAttempt {
-    started(AdapterError::Cancelled(reason))
+    started(InferenceError::Cancelled(reason))
 }
 
-fn started(error: AdapterError) -> AdapterAttempt {
+fn started(error: InferenceError) -> AdapterAttempt {
     AdapterAttempt::failed(InferenceAttemptDisposition::StartedOrAmbiguous, error)
 }
 
-fn protocol_violation(message: &str) -> AdapterError {
-    AdapterError::upstream(message)
+fn protocol_violation(message: &str) -> InferenceError {
+    InferenceError::provider(message)
 }
 
 #[cfg(test)]
@@ -633,7 +632,7 @@ mod tests {
             attempt,
             AdapterAttempt::Failed {
                 disposition: InferenceAttemptDisposition::NonRetryable,
-                error: AdapterError::InvalidRequest(error),
+                error: InferenceError::InvalidRequest(error),
             } if error == InvalidRequest::invalid_field(Some("model"))
         ));
         assert!(peer.worker.invoker.requests().is_empty());
@@ -653,7 +652,7 @@ mod tests {
             attempt,
             AdapterAttempt::Failed {
                 disposition: InferenceAttemptDisposition::NonRetryable,
-                error: AdapterError::InvalidRequest(error),
+                error: InferenceError::InvalidRequest(error),
             } if error == InvalidRequest::invalid_field(Some("top_k"))
         ));
         assert_eq!(peer.worker.invoker.requests().len(), 1);
@@ -673,7 +672,7 @@ mod tests {
         );
         assert!(matches!(
             failure_error(&claimed_fallback),
-            AdapterError::InvalidRequest(error) if error == InvalidRequest::invalid_field(None)
+            InferenceError::InvalidRequest(error) if error == InvalidRequest::invalid_field(None)
         ));
         let categorized_provider = ExactTargetFailure {
             disposition: ExactTargetFailureDisposition::SafeToFallback as i32,
@@ -687,7 +686,7 @@ mod tests {
         );
         assert!(matches!(
             failure_error(&categorized_provider),
-            AdapterError::InvalidRequest(error) if error == InvalidRequest::unsupported_feature(Some("n"))
+            InferenceError::InvalidRequest(error) if error == InvalidRequest::unsupported_feature(Some("n"))
         ));
 
         let peer = PeerFixture::start(Script::Complete).await;
@@ -934,10 +933,7 @@ mod tests {
             panic!("an unserved request kind must be refused");
         };
         // The worker's refusal reads like a local one.
-        assert_eq!(
-            crate::inference::adapter::failure_stage(&error),
-            "unsupported_request_kind"
-        );
+        assert_eq!(error.stage(), "unsupported_request_kind");
     }
 
     #[tokio::test]
@@ -953,7 +949,7 @@ mod tests {
             .await;
 
         assert!(!attempt.allows_fallback());
-        let Err(AdapterError::InvalidRequest(remote)) = attempt.into_result() else {
+        let Err(InferenceError::InvalidRequest(remote)) = attempt.into_result() else {
             panic!("the worker's context length rejection must be an invalid request");
         };
         assert_eq!(remote, InvalidRequest::context_length());
@@ -998,7 +994,7 @@ mod tests {
         );
         assert!(matches!(
             &items[1],
-            Err(AdapterError::Upstream(source))
+            Err(InferenceError::Provider(source))
                 if source.to_string() == "worker engine attempt failed"
         ));
         assert_eq!(peer.worker.invoker.requests().len(), 1);
@@ -1038,7 +1034,7 @@ mod tests {
         assert!(matches!(
             attempt,
             AdapterAttempt::Failed {
-                error: AdapterError::Cancelled(RequestCancellationReason::ClientDisconnected),
+                error: InferenceError::Cancelled(RequestCancellationReason::ClientDisconnected),
                 ..
             }
         ));
@@ -1075,7 +1071,7 @@ mod tests {
 
         assert!(matches!(
             next_item(&mut stream).await,
-            Some(Err(AdapterError::Cancelled(
+            Some(Err(InferenceError::Cancelled(
                 RequestCancellationReason::RouteRevoked
             )))
         ));
@@ -1336,7 +1332,7 @@ mod tests {
         let Err(error) = attempt.into_result() else {
             panic!("the attempt must be refused");
         };
-        let AdapterError::PreDispatchUnavailable(source) = &error else {
+        let InferenceError::Unavailable(source) = &error else {
             panic!("expected a pre-dispatch refusal, got {error}");
         };
         assert_eq!(source.to_string(), message);
@@ -1372,8 +1368,8 @@ mod tests {
     }
 
     async fn collect(
-        mut stream: mpsc::Receiver<Result<ChatStreamEvent, AdapterError>>,
-    ) -> Vec<Result<ChatStreamEvent, AdapterError>> {
+        mut stream: mpsc::Receiver<Result<ChatStreamEvent, InferenceError>>,
+    ) -> Vec<Result<ChatStreamEvent, InferenceError>> {
         let mut items = Vec::new();
         while let Some(item) = next_item(&mut stream).await {
             items.push(item);
@@ -1382,8 +1378,8 @@ mod tests {
     }
 
     async fn next_item(
-        stream: &mut mpsc::Receiver<Result<ChatStreamEvent, AdapterError>>,
-    ) -> Option<Result<ChatStreamEvent, AdapterError>> {
+        stream: &mut mpsc::Receiver<Result<ChatStreamEvent, InferenceError>>,
+    ) -> Option<Result<ChatStreamEvent, InferenceError>> {
         timeout(Duration::from_secs(5), stream.recv())
             .await
             .expect("stream item arrives promptly")

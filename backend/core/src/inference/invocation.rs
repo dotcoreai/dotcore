@@ -11,7 +11,10 @@ use dotcore_proto::dotcore::inference::v1::{
 };
 use tokio::sync::mpsc;
 
-use super::{InferenceCancellation, InferenceCancellationReason, InvalidRequest};
+use super::{
+    InferenceCancellation, InferenceCancellationReason, InvalidRequest,
+    adapter::AdapterTransportError, openai_compatible_codec::CodecError,
+};
 
 /// Boxed future returned by one engine probe or invocation operation.
 pub(crate) type InferenceFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -102,11 +105,18 @@ pub(crate) struct InferencePassthroughResponse {
     pub(crate) body: Vec<u8>,
 }
 
-/// Engine invocation failure independent of transport implementation.
+/// Failure of one inference attempt, independent of how the target was reached.
+///
+/// Each failure says whether the router may still try another target, and names a safe
+/// diagnostic stage that never renders its sources.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum InferenceError {
     #[error("inference request cancelled: {0}")]
     Cancelled(InferenceCancellationReason),
+
+    /// The target could not take the request, and provably did no work for it.
+    #[error("inference target was unavailable before dispatch: {0}")]
+    Unavailable(#[source] anyhow::Error),
 
     #[error("inference provider failed: {0}")]
     Provider(#[source] anyhow::Error),
@@ -114,9 +124,62 @@ pub(crate) enum InferenceError {
     #[error("inference request exceeds the selected target capabilities")]
     UnsupportedCapability,
 
+    /// The engine refused a request kind it doesn't serve, before any work.
     #[error("inference engine does not serve the request kind")]
     UnsupportedRequestKind,
 
     #[error("inference request is invalid: {0}")]
     InvalidRequest(InvalidRequest),
+}
+
+impl InferenceError {
+    /// A provider failure with a fixed message and no source.
+    pub(crate) fn provider(message: &str) -> Self {
+        Self::Provider(anyhow::anyhow!(message.to_owned()))
+    }
+
+    /// Whether the router may try another target after this failure.
+    pub(crate) fn disposition(&self) -> InferenceAttemptDisposition {
+        match self {
+            Self::Unavailable(_) | Self::UnsupportedRequestKind => {
+                InferenceAttemptDisposition::SafeToFallback
+            }
+            Self::Cancelled(_) | Self::Provider(_) | Self::UnsupportedCapability => {
+                InferenceAttemptDisposition::StartedOrAmbiguous
+            }
+            Self::InvalidRequest(_) => InferenceAttemptDisposition::NonRetryable,
+        }
+    }
+
+    /// Safe diagnostic stage of this failure, read from its sources without rendering them.
+    pub(crate) fn stage(&self) -> &'static str {
+        let source = match self {
+            Self::Provider(source) | Self::Unavailable(source) => source,
+            Self::Cancelled(_) => return "cancelled",
+            Self::UnsupportedCapability => return "unsupported_capability",
+            Self::UnsupportedRequestKind => return "unsupported_request_kind",
+            Self::InvalidRequest(_) => return "invalid_request",
+        };
+        for cause in source.chain() {
+            if let Some(error) = cause.downcast_ref::<AdapterTransportError>() {
+                return error.stage();
+            }
+            if let Some(error) = cause.downcast_ref::<reqwest::Error>() {
+                return if error.is_connect() {
+                    "connect"
+                } else if error.is_timeout() {
+                    "timeout"
+                } else {
+                    "transport"
+                };
+            }
+            if cause.is::<CodecError>() {
+                return "response_decoding";
+            }
+            if cause.is::<std::io::Error>() {
+                return "transport_io";
+            }
+        }
+        "upstream"
+    }
 }

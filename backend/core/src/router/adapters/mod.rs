@@ -3,7 +3,6 @@
 pub(crate) mod openai_compatible;
 pub(crate) mod peer;
 
-use tokio::sync::mpsc;
 use tracing::{Instrument, Span, debug_span, error, field, warn};
 
 use super::{cancellation::RequestCancellation, selection::SelectedInferenceTarget};
@@ -13,7 +12,7 @@ use crate::{
     inference::{
         DecisionResponse, InferenceAttempt, InferenceAttemptDisposition, InferenceError,
         InferenceRequest, InferenceResponse,
-        adapter::{AdapterAttempt, AdapterError, AdapterResponse, failure_stage},
+        adapter::{AdapterAttempt, AdapterResponse},
     },
     serving_state::LocalServingTarget,
 };
@@ -77,7 +76,9 @@ pub(crate) async fn invoke_local_binding(
     {
         return AdapterAttempt::Failed {
             disposition: InferenceAttemptDisposition::StartedOrAmbiguous,
-            error: AdapterError::upstream("engine binding identity does not match serving target"),
+            error: InferenceError::provider(
+                "engine binding identity does not match serving target",
+            ),
         };
     }
     let invoker = target.binding.invoker();
@@ -98,7 +99,7 @@ pub(crate) async fn invoke_local_binding(
 fn peer_transport_unconfigured() -> AdapterAttempt {
     AdapterAttempt::failed(
         InferenceAttemptDisposition::SafeToFallback,
-        AdapterError::PreDispatchUnavailable(anyhow::anyhow!("peer transport is not configured")),
+        InferenceError::Unavailable(anyhow::anyhow!("peer transport is not configured")),
     )
 }
 
@@ -109,7 +110,7 @@ fn adapter_attempt<R>(
     match attempt {
         InferenceAttempt::Response(result) => AdapterAttempt::Response(response(result)),
         InferenceAttempt::Failed { disposition, error } => {
-            AdapterAttempt::failed(disposition, adapter_error(error))
+            AdapterAttempt::failed(disposition, error)
         }
     }
 }
@@ -117,17 +118,7 @@ fn adapter_attempt<R>(
 fn adapter_response(response: InferenceResponse) -> AdapterResponse {
     match response {
         InferenceResponse::Complete(response) => AdapterResponse::Complete(response),
-        InferenceResponse::Stream(mut stream) => {
-            let (sender, receiver) = mpsc::channel(8);
-            tokio::spawn(async move {
-                while let Some(event) = stream.recv().await {
-                    if sender.send(event.map_err(adapter_error)).await.is_err() {
-                        return;
-                    }
-                }
-            });
-            AdapterResponse::Stream(receiver)
-        }
+        InferenceResponse::Stream(stream) => AdapterResponse::Stream(stream),
         InferenceResponse::Passthrough(response) => AdapterResponse::Upstream(response),
     }
 }
@@ -136,19 +127,6 @@ fn adapter_decision_response(response: DecisionResponse) -> AdapterResponse {
     match response {
         DecisionResponse::Complete(result) => AdapterResponse::Decision(result),
         DecisionResponse::Passthrough(response) => AdapterResponse::Upstream(response),
-    }
-}
-
-fn adapter_error(error: InferenceError) -> AdapterError {
-    match error {
-        InferenceError::Cancelled(reason) => AdapterError::Cancelled(reason),
-        InferenceError::Provider(error) => AdapterError::Upstream(error),
-        InferenceError::UnsupportedCapability => AdapterError::UnsupportedCapability,
-        // The engine refused before any work, so the target was unavailable for this request.
-        error @ InferenceError::UnsupportedRequestKind => {
-            AdapterError::PreDispatchUnavailable(anyhow::Error::new(error))
-        }
-        InferenceError::InvalidRequest(error) => AdapterError::InvalidRequest(error),
     }
 }
 
@@ -181,14 +159,14 @@ fn record_adapter_attempt(span: &Span, attempt: &AdapterAttempt) {
             );
         }
         AdapterAttempt::Failed {
-            error: AdapterError::Cancelled(reason),
+            error: InferenceError::Cancelled(reason),
             ..
         } => {
             span.record("outcome", "cancelled");
             span.record("error_kind", format!("{reason:?}"));
         }
         AdapterAttempt::Failed {
-            error: error @ AdapterError::Upstream(_),
+            error: error @ InferenceError::Provider(_),
             ..
         } => {
             span.record("outcome", "failed");
@@ -196,12 +174,12 @@ fn record_adapter_attempt(span: &Span, attempt: &AdapterAttempt) {
             error!(
                 parent: span,
                 error_kind = "upstream",
-                failure_stage = failure_stage(error),
+                failure_stage = error.stage(),
                 "inference adapter failed",
             );
         }
         AdapterAttempt::Failed {
-            error: AdapterError::InvalidRequest(invalid),
+            error: InferenceError::InvalidRequest(invalid),
             ..
         } => {
             // A caller error, never fallback-eligible: attributable but not an engine fault.
@@ -216,7 +194,8 @@ fn record_adapter_attempt(span: &Span, attempt: &AdapterAttempt) {
             );
         }
         AdapterAttempt::Failed {
-            error: error @ AdapterError::PreDispatchUnavailable(_),
+            // An engine refusing the request kind did no work, so the target was unavailable.
+            error: error @ (InferenceError::Unavailable(_) | InferenceError::UnsupportedRequestKind),
             ..
         } => {
             // The router may still serve the request from the route's next fallback group.
@@ -225,12 +204,12 @@ fn record_adapter_attempt(span: &Span, attempt: &AdapterAttempt) {
             warn!(
                 parent: span,
                 error_kind = "pre_dispatch_unavailable",
-                failure_stage = failure_stage(error),
+                failure_stage = error.stage(),
                 "inference adapter target unavailable before dispatch",
             );
         }
         AdapterAttempt::Failed {
-            error: AdapterError::UnsupportedCapability,
+            error: InferenceError::UnsupportedCapability,
             ..
         } => {
             span.record("outcome", "rejected");
@@ -318,7 +297,7 @@ mod tests {
 
         assert_eq!(
             error.to_string(),
-            "inference adapter upstream failed: engine binding identity does not match serving target"
+            "inference provider failed: engine binding identity does not match serving target"
         );
     }
 
@@ -470,7 +449,7 @@ mod tests {
             )
             .await,
             AdapterAttempt::Failed {
-                error: AdapterError::UnsupportedCapability,
+                error: InferenceError::UnsupportedCapability,
                 ..
             }
         ));
@@ -528,7 +507,7 @@ mod tests {
         )
         .await;
         let AdapterAttempt::Failed {
-            error: AdapterError::Upstream(source),
+            error: InferenceError::Provider(source),
             ..
         } = attempt
         else {
@@ -632,7 +611,7 @@ mod tests {
         {
             match event {
                 Ok(event) => completed |= matches!(event.event, Some(Event::Completed(_))),
-                Err(AdapterError::Upstream(_)) => failed = true,
+                Err(InferenceError::Provider(_)) => failed = true,
                 Err(error) => panic!("unexpected stream error: {error}"),
             }
         }
@@ -705,7 +684,7 @@ mod tests {
         {
             match event {
                 Ok(event) => completed |= matches!(event.event, Some(Event::Completed(_))),
-                Err(AdapterError::Upstream(_)) => failed = true,
+                Err(InferenceError::Provider(_)) => failed = true,
                 Err(error) => panic!("unexpected stream error: {error}"),
             }
         }
@@ -732,7 +711,7 @@ mod tests {
             )
             .await,
             AdapterAttempt::Failed {
-                error: AdapterError::Cancelled(RequestCancellationReason::ClientDisconnected),
+                error: InferenceError::Cancelled(RequestCancellationReason::ClientDisconnected),
                 ..
             }
         ));
@@ -796,7 +775,7 @@ mod tests {
                 Err(cancellation) => {
                     assert!(matches!(
                         cancellation,
-                        AdapterError::Cancelled(RequestCancellationReason::RouteRevoked)
+                        InferenceError::Cancelled(RequestCancellationReason::RouteRevoked)
                     ));
                     break;
                 }
@@ -840,8 +819,9 @@ mod tests {
                 );
                 span.in_scope(|| record_adapter_attempt(&span, &result));
             }
-            let failure =
-                AdapterAttempt::from_result(Err(AdapterError::upstream("secret upstream details")));
+            let failure = AdapterAttempt::from_result(Err(InferenceError::provider(
+                "secret upstream details",
+            )));
             let span = debug_span!(
                 "inference_adapter",
                 operation = "inference_adapter",
@@ -856,7 +836,7 @@ mod tests {
             span.in_scope(|| record_adapter_attempt(&span, &failure));
             let refusal = AdapterAttempt::failed(
                 InferenceAttemptDisposition::SafeToFallback,
-                AdapterError::PreDispatchUnavailable(anyhow::anyhow!("secret refusal details")),
+                InferenceError::Unavailable(anyhow::anyhow!("secret refusal details")),
             );
             let span = debug_span!(
                 "inference_adapter",
@@ -941,9 +921,9 @@ mod tests {
         let json_error = serde_json::from_str::<Value>("{").expect_err("invalid JSON");
         let codec_error = openai_compatible_codec::CodecError::Json(json_error);
         let transport_error = AdapterTransportError::from(codec_error);
-        let error = AdapterError::from(transport_error);
+        let error = InferenceError::from(transport_error);
 
-        let AdapterError::Upstream(source) = error else {
+        let InferenceError::Provider(source) = error else {
             panic!("adapter must retain typed transport, codec, and JSON errors");
         };
         assert!(source.chain().any(|cause| cause.is::<serde_json::Error>()));
@@ -965,7 +945,7 @@ mod tests {
             .into_result();
             assert!(matches!(
                 result,
-                Err(AdapterError::Cancelled(
+                Err(InferenceError::Cancelled(
                     RequestCancellationReason::ClientDisconnected
                 ))
             ));
@@ -1058,7 +1038,7 @@ mod tests {
                     attempt,
                     AdapterAttempt::Failed {
                         disposition: InferenceAttemptDisposition::NonRetryable,
-                        error: AdapterError::InvalidRequest(_),
+                        error: InferenceError::InvalidRequest(_),
                     }
                 ),
                 "{key}"
@@ -1133,7 +1113,7 @@ mod tests {
             )
             .await;
             let attempt = invoke(upstream_target(malformed_port, false), request(), uncancelled(), None).await;
-            assert!(matches!(attempt.into_result(), Err(AdapterError::Upstream(_))));
+            assert!(matches!(attempt.into_result(), Err(InferenceError::Provider(_))));
             malformed.await.expect("upstream task");
 
             let attempt = invoke(upstream_target(refused_port, false), request(), uncancelled(), None).await;
@@ -1148,7 +1128,7 @@ mod tests {
             invalid.request_extensions_json =
                 Some(r#"{"base_url":"extension-sentinel"}"#.to_owned());
             let attempt = invoke(upstream_target(refused_port, false), invalid, uncancelled(), None).await;
-            assert!(matches!(attempt.into_result(), Err(AdapterError::InvalidRequest(_))));
+            assert!(matches!(attempt.into_result(), Err(InferenceError::InvalidRequest(_))));
             [rejected_port, malformed_port]
         })
         .await;
@@ -1253,7 +1233,7 @@ mod tests {
                     None => panic!("{stage} stream must fail"),
                 }
             };
-            assert_eq!(failure_stage(&error), stage);
+            assert_eq!(error.stage(), stage);
             upstream.abort();
         }
     }
@@ -1285,8 +1265,8 @@ mod tests {
             let Err(error) = attempt.into_result() else {
                 panic!("an unserved request kind must be refused");
             };
-            assert!(matches!(error, AdapterError::PreDispatchUnavailable(_)));
-            assert_eq!(failure_stage(&error), "unsupported_request_kind");
+            assert!(matches!(error, InferenceError::UnsupportedRequestKind));
+            assert_eq!(error.stage(), "unsupported_request_kind");
         }
     }
 
@@ -1305,7 +1285,7 @@ mod tests {
             attempt,
             AdapterAttempt::Failed {
                 disposition: InferenceAttemptDisposition::NonRetryable,
-                error: AdapterError::InvalidRequest(error),
+                error: InferenceError::InvalidRequest(error),
             } if error == InvalidRequest::invalid_field(Some("top_k"))
         ));
     }
@@ -1314,19 +1294,19 @@ mod tests {
     fn an_invalid_request_attempt_never_allows_fallback() {
         let attempt = AdapterAttempt::failed(
             InferenceAttemptDisposition::NonRetryable,
-            AdapterError::InvalidRequest(InvalidRequest::invalid_field(Some("top_k"))),
+            InferenceError::InvalidRequest(InvalidRequest::invalid_field(Some("top_k"))),
         );
 
         assert!(!attempt.allows_fallback());
         assert!(matches!(
             attempt.into_result(),
-            Err(AdapterError::InvalidRequest(error))
+            Err(InferenceError::InvalidRequest(error))
                 if error == InvalidRequest::invalid_field(Some("top_k"))
         ));
     }
 
     async fn collect_events(
-        mut events: mpsc::Receiver<Result<ChatStreamEvent, AdapterError>>,
+        mut events: mpsc::Receiver<Result<ChatStreamEvent, InferenceError>>,
     ) -> Vec<ChatStreamEvent> {
         let mut collected = Vec::new();
         while let Some(event) = timeout(Duration::from_secs(1), events.recv())

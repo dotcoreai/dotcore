@@ -1084,7 +1084,7 @@ mod tests {
         };
         assert!(matches!(
             &error,
-            crate::inference::adapter::AdapterError::PreDispatchUnavailable(source)
+            crate::inference::InferenceError::Unavailable(source)
                 if source.to_string() == "worker refused or was unreachable before dispatch"
         ));
         let fallback = router

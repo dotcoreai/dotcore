@@ -30,7 +30,10 @@ use super::{
 };
 use crate::serving_state::deployment_id_for_test;
 use crate::{
-    inference::adapter::{AdapterAttempt, AdapterError, AdapterResponse},
+    inference::{
+        InferenceError,
+        adapter::{AdapterAttempt, AdapterResponse},
+    },
     router::{
         cancellation::{RequestCancellation, RequestCancellationReason},
         metrics::RequestOutcome,
@@ -170,7 +173,7 @@ async fn stream_failure_before_a_valid_event_returns_a_bounded_upstream_error() 
     let (mut writer, mut client) = connected_pair().await;
     let (sender, events) = mpsc::channel(1);
     sender
-        .send(Err(AdapterError::upstream("malformed upstream stream")))
+        .send(Err(InferenceError::provider("malformed upstream stream")))
         .await
         .expect("stream receiver");
     drop(sender);
@@ -371,7 +374,7 @@ async fn stream_failure_after_the_first_valid_event_preserves_public_commitment(
         .await
         .expect("stream receiver");
     sender
-        .send(Err(AdapterError::upstream("malformed upstream stream")))
+        .send(Err(InferenceError::provider("malformed upstream stream")))
         .await
         .expect("stream receiver");
     drop(sender);
@@ -496,23 +499,23 @@ async fn a_second_responses_choice_fails_the_stream_before_or_after_commit() {
 async fn a_stream_failure_reports_the_status_the_client_received() {
     for (error, error_kind, status) in [
         (
-            AdapterError::InvalidRequest(crate::inference::InvalidRequest::request_limit(None)),
+            InferenceError::InvalidRequest(crate::inference::InvalidRequest::request_limit(None)),
             "invalid_request",
             413,
         ),
         (
-            AdapterError::InvalidRequest(crate::inference::InvalidRequest::invalid_field(Some(
+            InferenceError::InvalidRequest(crate::inference::InvalidRequest::invalid_field(Some(
                 "top_k",
             ))),
             "invalid_request",
             400,
         ),
         (
-            AdapterError::UnsupportedCapability,
+            InferenceError::UnsupportedCapability,
             "unsupported_capability",
             400,
         ),
-        (AdapterError::upstream("broken"), "upstream", 502),
+        (InferenceError::provider("broken"), "upstream", 502),
     ] {
         let (mut writer, mut client) = connected_pair().await;
         let (sender, events) = mpsc::channel(1);

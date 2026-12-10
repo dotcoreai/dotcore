@@ -3,66 +3,21 @@
 //! The types describe one attempt to serve a request on an engine and how it fails. The router
 //! and the engine transports both build on them, so neither depends on the other.
 
-use dotcore_proto::dotcore::inference::v1::{
-    ChatCompletionResult, ChatStreamEvent, DecisionResult,
-};
-use tokio::sync::mpsc;
+use dotcore_proto::dotcore::inference::v1::{ChatCompletionResult, DecisionResult};
 
 use super::{
-    InferenceAttemptDisposition, InferenceCancellationReason, InferenceError,
-    InferencePassthroughResponse, InvalidRequest,
+    InferenceAttemptDisposition, InferenceError, InferenceEventStream, InferencePassthroughResponse,
 };
 
 /// Result from one private serving adapter before public OpenAI API encoding.
 pub(crate) enum AdapterResponse {
     Complete(ChatCompletionResult),
 
-    Stream(mpsc::Receiver<Result<ChatStreamEvent, AdapterError>>),
+    Stream(InferenceEventStream),
 
     Decision(DecisionResult),
 
     Upstream(InferencePassthroughResponse),
-}
-
-/// A typed adapter failure that keeps cancellation separate from upstream faults.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum AdapterError {
-    #[error("inference adapter request cancelled: {0}")]
-    Cancelled(InferenceCancellationReason),
-
-    #[error("inference adapter upstream failed: {0}")]
-    Upstream(#[source] anyhow::Error),
-
-    #[error("inference adapter target was unavailable before dispatch: {0}")]
-    PreDispatchUnavailable(#[source] anyhow::Error),
-
-    #[error("inference adapter request exceeds the selected target capabilities")]
-    UnsupportedCapability,
-
-    #[error("inference adapter request is invalid: {0}")]
-    InvalidRequest(InvalidRequest),
-}
-
-impl From<AdapterTransportError> for AdapterError {
-    fn from(error: AdapterTransportError) -> Self {
-        Self::Upstream(anyhow::Error::new(error))
-    }
-}
-
-pub(crate) fn failure_disposition(error: &AdapterError) -> InferenceAttemptDisposition {
-    match error {
-        AdapterError::PreDispatchUnavailable(_) => InferenceAttemptDisposition::SafeToFallback,
-        AdapterError::Cancelled(_)
-        | AdapterError::Upstream(_)
-        | AdapterError::UnsupportedCapability => InferenceAttemptDisposition::StartedOrAmbiguous,
-        AdapterError::InvalidRequest(_) => InferenceAttemptDisposition::NonRetryable,
-    }
-}
-
-impl AdapterError {
-    pub(crate) fn upstream(message: &str) -> Self {
-        Self::Upstream(anyhow::anyhow!(message.to_owned()))
-    }
 }
 
 /// Shared OpenAI-compatible adapter transport and wire-protocol failure.
@@ -140,22 +95,28 @@ impl AdapterTransportError {
     }
 }
 
+impl From<AdapterTransportError> for InferenceError {
+    fn from(error: AdapterTransportError) -> Self {
+        Self::Provider(anyhow::Error::new(error))
+    }
+}
+
 /// One adapter attempt, retaining whether its failure can safely advance fallback.
 pub(crate) enum AdapterAttempt {
     Response(AdapterResponse),
 
     Failed {
         disposition: InferenceAttemptDisposition,
-        error: AdapterError,
+        error: InferenceError,
     },
 }
 
 impl AdapterAttempt {
-    pub(crate) fn from_result(result: Result<AdapterResponse, AdapterError>) -> Self {
+    pub(crate) fn from_result(result: Result<AdapterResponse, InferenceError>) -> Self {
         match result {
             Ok(response) => Self::Response(response),
             Err(error) => Self::Failed {
-                disposition: failure_disposition(&error),
+                disposition: error.disposition(),
                 error,
             },
         }
@@ -164,9 +125,9 @@ impl AdapterAttempt {
     /// Records a failure under its disposition; a safe-to-fall-back provider failure is reported
     /// as the target being unavailable before dispatch. An invalid request is never retryable,
     /// whatever disposition its source claimed.
-    pub(crate) fn failed(disposition: InferenceAttemptDisposition, error: AdapterError) -> Self {
+    pub(crate) fn failed(disposition: InferenceAttemptDisposition, error: InferenceError) -> Self {
         let disposition = match error {
-            AdapterError::InvalidRequest(_) => InferenceAttemptDisposition::NonRetryable,
+            InferenceError::InvalidRequest(_) => InferenceAttemptDisposition::NonRetryable,
             _ => disposition,
         };
         let error = match disposition {
@@ -187,7 +148,7 @@ impl AdapterAttempt {
         )
     }
 
-    pub(crate) fn into_result(self) -> Result<AdapterResponse, AdapterError> {
+    pub(crate) fn into_result(self) -> Result<AdapterResponse, InferenceError> {
         match self {
             Self::Response(response) => Ok(response),
             Self::Failed { error, .. } => Err(error),
@@ -195,44 +156,9 @@ impl AdapterAttempt {
     }
 }
 
-fn pre_dispatch_error(error: AdapterError) -> AdapterError {
+fn pre_dispatch_error(error: InferenceError) -> InferenceError {
     match error {
-        AdapterError::Upstream(error) => AdapterError::PreDispatchUnavailable(error),
+        InferenceError::Provider(error) => InferenceError::Unavailable(error),
         error => error,
     }
-}
-
-/// Classifies an adapter failure into a safe diagnostic stage without rendering its sources.
-pub(crate) fn failure_stage(error: &AdapterError) -> &'static str {
-    let source = match error {
-        AdapterError::Upstream(source) | AdapterError::PreDispatchUnavailable(source) => source,
-        AdapterError::Cancelled(_) => return "cancelled",
-        AdapterError::UnsupportedCapability => return "unsupported_capability",
-        AdapterError::InvalidRequest(_) => return "invalid_request",
-    };
-    for cause in source.chain() {
-        if let Some(error) = cause.downcast_ref::<AdapterTransportError>() {
-            return error.stage();
-        }
-        if let Some(InferenceError::UnsupportedRequestKind) = cause.downcast_ref::<InferenceError>()
-        {
-            return "unsupported_request_kind";
-        }
-        if let Some(error) = cause.downcast_ref::<reqwest::Error>() {
-            return if error.is_connect() {
-                "connect"
-            } else if error.is_timeout() {
-                "timeout"
-            } else {
-                "transport"
-            };
-        }
-        if cause.is::<super::openai_compatible_codec::CodecError>() {
-            return "response_decoding";
-        }
-        if cause.is::<std::io::Error>() {
-            return "transport_io";
-        }
-    }
-    "upstream"
 }

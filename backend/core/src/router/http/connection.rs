@@ -377,7 +377,7 @@ async fn serve_route(
                 );
             }
             // A node attempt reports its own cancellation, which the local state may not hold.
-            Err(crate::inference::adapter::AdapterError::Cancelled(reason)) => {
+            Err(crate::inference::InferenceError::Cancelled(reason)) => {
                 break (
                     cancellation_answer(reason),
                     target_cancellation,
@@ -385,25 +385,24 @@ async fn serve_route(
                 );
             }
             Err(
-                error @ (crate::inference::adapter::AdapterError::Upstream(_)
-                | crate::inference::adapter::AdapterError::PreDispatchUnavailable(_)),
+                error @ (crate::inference::InferenceError::Provider(_)
+                | crate::inference::InferenceError::Unavailable(_)
+                | crate::inference::InferenceError::UnsupportedRequestKind),
             ) => {
                 break (
-                    super::stream::engine_failure_response(
-                        crate::inference::adapter::failure_stage(&error),
-                    ),
+                    super::stream::engine_failure_response(error.stage()),
                     target_cancellation,
                     None,
                 );
             }
-            Err(crate::inference::adapter::AdapterError::UnsupportedCapability) => {
+            Err(crate::inference::InferenceError::UnsupportedCapability) => {
                 break (
                     crate::router::openai::image_unsupported_capability(),
                     target_cancellation,
                     None,
                 );
             }
-            Err(crate::inference::adapter::AdapterError::InvalidRequest(error)) => {
+            Err(crate::inference::InferenceError::InvalidRequest(error)) => {
                 // Responses clients only recognize a context refusal from a streamed failure.
                 let streamed_responses = matches!(
                     route,
@@ -473,7 +472,10 @@ pub(super) fn answered_attempt_end(
     decision: Option<&DecisionEncoding>,
     attempt: &crate::inference::adapter::AdapterAttempt,
 ) -> Option<(RequestOutcome, Option<&'static str>)> {
-    use crate::inference::adapter::{AdapterAttempt, AdapterError, AdapterResponse, failure_stage};
+    use crate::inference::{
+        InferenceError,
+        adapter::{AdapterAttempt, AdapterResponse},
+    };
 
     Some(match attempt {
         AdapterAttempt::Response(AdapterResponse::Stream(_) | AdapterResponse::Complete(_))
@@ -498,16 +500,15 @@ pub(super) fn answered_attempt_end(
             (RequestOutcome::Failed, Some("upstream_status"))
         }
         AdapterAttempt::Failed {
-            error: AdapterError::Cancelled(_),
+            error: InferenceError::Cancelled(_),
             ..
         } => (RequestOutcome::Cancelled, None),
         AdapterAttempt::Failed {
-            error: error @ (AdapterError::InvalidRequest(_) | AdapterError::UnsupportedCapability),
+            error:
+                error @ (InferenceError::InvalidRequest(_) | InferenceError::UnsupportedCapability),
             ..
-        } => (RequestOutcome::Rejected, Some(failure_stage(error))),
-        AdapterAttempt::Failed { error, .. } => {
-            (RequestOutcome::Failed, Some(failure_stage(error)))
-        }
+        } => (RequestOutcome::Rejected, Some(error.stage())),
+        AdapterAttempt::Failed { error, .. } => (RequestOutcome::Failed, Some(error.stage())),
     })
 }
 
@@ -612,7 +613,7 @@ impl ChatRoute<'_> {
         events: tokio::sync::mpsc::Receiver<
             Result<
                 dotcore_proto::dotcore::inference::v1::ChatStreamEvent,
-                crate::inference::adapter::AdapterError,
+                crate::inference::InferenceError,
             >,
         >,
         cancellation: crate::router::cancellation::RequestCancellation,

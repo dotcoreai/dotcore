@@ -13,9 +13,8 @@ use super::loopback_http::{
     self as http, RejectionClassifier, inference_attempt, read_http_response, upstream_transport,
 };
 use crate::inference::{
-    DecisionResponse, InferenceAttempt, InferenceCancellation, InferencePassthroughResponse,
-    adapter::{AdapterError, AdapterTransportError as TransportError},
-    systemone,
+    DecisionResponse, InferenceAttempt, InferenceCancellation, InferenceError,
+    InferencePassthroughResponse, adapter::AdapterTransportError as TransportError, systemone,
 };
 
 /// Engine path serving System One decisions.
@@ -46,9 +45,9 @@ async fn invoke_system_one(
     request: &DecisionRequest,
     classify: Option<RejectionClassifier>,
     mut cancellation: InferenceCancellation,
-) -> Result<DecisionResponse, AdapterError> {
+) -> Result<DecisionResponse, InferenceError> {
     let body = systemone::encode_request(request, served_model_id)
-        .map_err(AdapterError::InvalidRequest)?;
+        .map_err(InferenceError::InvalidRequest)?;
     let mut stream = http::post(
         port,
         SYSTEM_ONE_PATH,
@@ -65,7 +64,7 @@ async fn invoke_system_one(
                 category = %invalid.category,
                 "Engine decision rejection classified as an invalid request"
             );
-            return Err(AdapterError::InvalidRequest(invalid));
+            return Err(InferenceError::InvalidRequest(invalid));
         }
         return Ok(DecisionResponse::Passthrough(
             InferencePassthroughResponse {
@@ -195,7 +194,7 @@ mod tests {
 
         let InferenceAttempt::Failed {
             disposition: InferenceAttemptDisposition::SafeToFallback,
-            error: InferenceError::Provider(source),
+            error: InferenceError::Unavailable(source),
         } = attempt
         else {
             panic!("a refused connection must be safe to fall back from");
