@@ -423,6 +423,15 @@ pub struct NodeControlTiming {
     pub controller_status_max_age: Duration,
 }
 
+impl NodeControlTiming {
+    /// Longest the site manager waits for a node whose liveness lapsed to make contact again
+    /// before refusing work on it: one heartbeat, plus the longest pause before the node reopens
+    /// a control stream it gave up on.
+    pub fn contact_renewal_wait(&self) -> Duration {
+        self.heartbeat_interval + self.stream_retry.max
+    }
+}
+
 /// Timing of the management watches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchTiming {

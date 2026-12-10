@@ -856,6 +856,11 @@ pub enum ModelLifecycleError {
     #[error(transparent)]
     TargetIncompatible(Box<crate::model::resolution::ModelLaunchResolutionError>),
 
+    /// The selected execution target's capability observation can't admit a deployment, such as
+    /// one gone stale while its node is out of contact; the message is safe to show operators.
+    #[error(transparent)]
+    TargetCapability(Box<crate::hardware::selection::TargetCapabilitySelectionError>),
+
     /// The local deployment configuration breaks a launch rule the operator can fix by changing
     /// the request; the message is safe to show operators.
     #[error(transparent)]
@@ -980,6 +985,7 @@ impl ModelLifecycleError {
             Self::RouteNameTaken(_) => ModelLifecycleErrorCategory::AlreadyExists,
             Self::FailedPrecondition
             | Self::TargetIncompatible(_)
+            | Self::TargetCapability(_)
             | Self::SharedRouteReferences(_)
             | Self::ApplicationRouteReferences(_) => {
                 ModelLifecycleErrorCategory::FailedPrecondition
@@ -1049,6 +1055,9 @@ impl ModelLifecycleError {
             }
             ModelDeclarationRepositoryError::TargetIncompatible(error) => {
                 Self::TargetIncompatible(error)
+            }
+            ModelDeclarationRepositoryError::TargetCapability(error) => {
+                Self::TargetCapability(error)
             }
             ModelDeclarationRepositoryError::ConfigurationRejected(error) => {
                 Self::ConfigurationRejected(error)

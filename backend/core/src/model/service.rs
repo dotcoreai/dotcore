@@ -109,6 +109,9 @@ impl<C> ModelDeploymentService<C> {
                 ModelLifecycleError::TargetIncompatible(error) => {
                     Status::failed_precondition(error.to_string())
                 }
+                ModelLifecycleError::TargetCapability(error) => {
+                    Status::failed_precondition(error.to_string())
+                }
                 ModelLifecycleError::ApplicationRouteReferences(references) => {
                     Status::failed_precondition(application_route_references_message(&references))
                 }
@@ -1497,6 +1500,29 @@ mod tests {
                 )
             );
         }
+    }
+
+    #[test]
+    fn target_capability_refusals_name_their_reason() {
+        let status = ModelDeploymentService::<TestController>::translate_controller_error(
+            ModelLifecycleError::from_model_repository(
+                crate::model::repository::launch_resolution_error(
+                    crate::model::resolution::ModelLaunchResolutionError::TargetCapability(
+                        crate::hardware::selection::TargetCapabilitySelectionError::StalePlatform {
+                            execution_target_id: "gpu1".to_owned(),
+                        },
+                    ),
+                ),
+            ),
+        );
+
+        assert_eq!(
+            (status.code(), status.message()),
+            (
+                Code::FailedPrecondition,
+                "execution target \"gpu1\" has a stale platform observation"
+            )
+        );
     }
 
     #[test]

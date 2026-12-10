@@ -49,6 +49,23 @@ impl TargetCapabilitySource for RegistryTargetCapabilitySource {
     > {
         Box::pin(std::future::ready(self.registry.target_capabilities()))
     }
+
+    fn observe_for_admission<'a>(
+        &'a self,
+        execution_target_id: &'a str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<TargetCapabilityInventory, TargetCapabilitySourceError>,
+                > + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(
+            self.registry
+                .admission_target_capabilities(execution_target_id),
+        )
+    }
 }
 
 /// What every lane's deployments hold of each node's memory: the inference controller's, then the

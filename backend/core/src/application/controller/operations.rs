@@ -700,7 +700,7 @@ where
         })?;
     let inventory = owner
         .target_capabilities
-        .observe()
+        .observe_for_admission(&target.execution_target_id)
         .await
         .map_err(|source| {
             configuration_with_source("Application target capability observation failed", source)

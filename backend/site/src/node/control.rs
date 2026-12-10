@@ -315,6 +315,7 @@ impl ManagerNodeControlCoordinator {
         if incarnation.accepts_contact() {
             incarnation.contact(now);
         }
+        node.contact_renewed.send_replace(());
         Ok((response, true))
     }
 
@@ -720,6 +721,37 @@ impl ManagerNodeControlCoordinator {
         })
     }
 
+    /// Waits for a node whose current incarnation has an observation but lapsed liveness to be
+    /// connected again, at most the timing's contact renewal wait. Returns at once for a node that
+    /// is connected, stale, or never reported, and leaves the caller to read its state.
+    pub async fn wait_for_renewed_contact(&self, node_id: &SiteNodeId) {
+        let mut deadline = self
+            .clock
+            .sleep_until(self.clock.now() + self.timing.contact_renewal_wait());
+        loop {
+            let mut renewed = {
+                let state = self.state.lock().expect("manager node-control lock");
+                let Some(node) = state.nodes.get(node_id.as_str()) else {
+                    return;
+                };
+                let Some((_, incarnation, observation)) = node.current_observation() else {
+                    return;
+                };
+                if self.connection_state(incarnation, observation)
+                    != CoordinatorConnectionState::Disconnected
+                {
+                    return;
+                }
+                // Subscribed under the lock, so a contact after this check marks it changed.
+                node.contact_renewed.subscribe()
+            };
+            tokio::select! {
+                _ = renewed.changed() => {}
+                () = &mut deadline => return,
+            }
+        }
+    }
+
     /// Classifies one incarnation's connection now, on this coordinator's silence bound.
     fn connection_state(
         &self,
@@ -938,6 +970,9 @@ struct CoordinatorNode {
     /// Epoch of the node's latest control stream, whichever incarnation opened it; an open stream
     /// with an older epoch has been replaced.
     stream_epoch: watch::Sender<u64>,
+    /// Raised on every renewed contact and accepted observation of the node, so a wait for its
+    /// connection wakes without polling.
+    contact_renewed: watch::Sender<()>,
 }
 
 impl CoordinatorNode {
@@ -1028,6 +1063,7 @@ impl CoordinatorNode {
             && state.accepts_contact()
         {
             state.contact(now);
+            self.contact_renewed.send_replace(());
         }
     }
 

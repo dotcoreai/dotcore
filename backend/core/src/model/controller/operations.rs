@@ -647,7 +647,7 @@ where
     validate_id(model_id)?;
     let inventory = inner
         .target_capabilities
-        .observe()
+        .observe_for_admission(&placement.execution_target_id)
         .await
         .map_err(ModelLifecycleError::configuration_source)?;
     inner.desired.replace_target_capabilities(inventory.clone());
