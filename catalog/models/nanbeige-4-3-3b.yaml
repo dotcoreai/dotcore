@@ -5,8 +5,8 @@
 # vLLM serves the BF16 snapshot through its Transformers backend, which needs the model code shipped in the
 # repository (configuration_nanbeige.py, modeling_nanbeige.py), so that configuration trusts remote code and
 # the snapshot pins those files with the weights. The README and figures are left out.
-# Sizing is rough on NVIDIA: derived from the weight files and the KV cache layout, and checked against the
-# smoke tests' full GPU starts. Apple is not sized: it deploys in full GPU there.
+# Sizing is fitted from measurements on every class: llama.cpp on NVIDIA dedicated, NVIDIA unified and Apple,
+# and vLLM on NVIDIA.
 modelId: "nanbeige-4-3-3b"
 displayName: "Nanbeige4.3 3B"
 version: "4.3-3b"
@@ -185,11 +185,38 @@ configurations:
             parameters:
               baseAccelBytes: 4186382336
       - hardwareClassId: "apple"
-        # Weight floors, not estimates: the smallest tier's file (2.79 GB) rounded up to the next GB.
-        # Weights and host memory share the one pool.
+        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-12-10" }
+        # Admits the smallest tier at one request of the default context per request (32,768 tokens), with
+        # the prompt cache, in the one shared pool.
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "3000000000"
-          minimumSystemMemoryBytes: "3000000000"
+          minimumMemoryBytesPerDevice: "12000000000"
+          minimumSystemMemoryBytes: "12000000000"
+        # Measured on an Apple M3 Max host (36 GiB unified memory, darwin/arm64), llama.cpp b12774 Metal, from
+        # the physical footprint of each deployment's process, which counts its Metal buffers and host memory
+        # together, so the host parameters are 0 and the host estimate holds only the prompt cache. At Ready
+        # the footprint follows the KV cache: 180,167-180,379 bytes per token in f16 on every tier (total
+        # contexts 8,192 to 32,768, residuals under 1 MB) and 95,743-95,955 in q8_0 (q4-k-m, 8,192 to
+        # 65,536). Under load the Metal compute buffers commit more as the context fills: up to 160 MB above
+        # Ready with one 3,000-token request, and 280-445 MB with four parallel requests filling 47,104 to
+        # 131,072 tokens. The slopes add 2,000 (f16) and 2,700 (q8_0) bytes per token for it and the margin
+        # covers the rest. The prompt cache fills 1:1 in the footprint, only with prompts that fit its budget.
+        parameters:
+          accelBytesPerContextToken: 182400
+          accelBytesPerContextTokenQ8: 98600
+          baseHostBytes: 0
+          hostBytesPerContextToken: 0
+          hostBytesPerContextTokenQ8: 0
+        # The bases are the f16 intercepts at Ready, against the KV cache slope alone.
+        bindingSizing:
+          - bindingId: "q4-k-m"
+            parameters:
+              baseAccelBytes: 2869522248
+          - bindingId: "q6-k"
+            parameters:
+              baseAccelBytes: 3799904720
+          - bindingId: "q8-0"
+            parameters:
+              baseAccelBytes: 4511200224
     engineConfiguration:
       engineKind: "ENGINE_KIND_LLAMA_CPP"
       llamaCpp:
