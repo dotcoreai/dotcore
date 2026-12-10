@@ -430,7 +430,7 @@ impl WorkloadKey {
     /// A workload of the inference lane.
     pub(crate) fn inference(id: impl Into<String>) -> Self {
         Self {
-            lane: WorkloadLane::Inference,
+            lane: WorkloadLane::Model,
             id: id.into(),
         }
     }
@@ -438,7 +438,7 @@ impl WorkloadKey {
     /// A workload of the applications lane.
     pub(crate) fn applications(id: impl Into<String>) -> Self {
         Self {
-            lane: WorkloadLane::Applications,
+            lane: WorkloadLane::Application,
             id: id.into(),
         }
     }
@@ -448,8 +448,8 @@ impl std::fmt::Display for WorkloadKey {
     /// Names the workload as the deployment it runs, for operator messages.
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let kind = match self.lane {
-            WorkloadLane::Inference => "model deployment",
-            WorkloadLane::Applications => "application deployment",
+            WorkloadLane::Model => "model deployment",
+            WorkloadLane::Application => "application deployment",
         };
         write!(formatter, "{kind} {:?}", self.id)
     }
@@ -459,10 +459,10 @@ impl std::fmt::Display for WorkloadKey {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WorkloadLane {
     /// Model workloads serving inference.
-    Inference,
+    Model,
 
     /// Application workloads.
-    Applications,
+    Application,
 }
 
 /// Where a workload is in its life, which decides how it counts in a pool.

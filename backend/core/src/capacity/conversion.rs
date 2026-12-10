@@ -54,10 +54,8 @@ pub(super) fn node_memory(
                     .into_iter()
                     .map(|key| MemoryOwner {
                         owner: Some(match key.lane {
-                            WorkloadLane::Inference => {
-                                memory_owner::Owner::ModelDeploymentId(key.id)
-                            }
-                            WorkloadLane::Applications => {
+                            WorkloadLane::Model => memory_owner::Owner::ModelDeploymentId(key.id),
+                            WorkloadLane::Application => {
                                 memory_owner::Owner::ApplicationDeploymentId(key.id)
                             }
                         }),
@@ -84,7 +82,7 @@ fn memory_segment(segment: Segment) -> MemorySegment {
 
 fn segment_owner(key: WorkloadKey) -> memory_segment::Owner {
     match key.lane {
-        WorkloadLane::Inference => memory_segment::Owner::ModelDeploymentId(key.id),
-        WorkloadLane::Applications => memory_segment::Owner::ApplicationDeploymentId(key.id),
+        WorkloadLane::Model => memory_segment::Owner::ModelDeploymentId(key.id),
+        WorkloadLane::Application => memory_segment::Owner::ApplicationDeploymentId(key.id),
     }
 }
