@@ -11,6 +11,7 @@ mod catalog_contracts;
 mod configuration_environment;
 mod declared_machine;
 mod initial_site_startup;
+mod module_order;
 mod public_paths;
 mod route_exposure_integrity;
 mod upstream_integration;
