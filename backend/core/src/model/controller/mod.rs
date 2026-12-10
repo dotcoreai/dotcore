@@ -44,7 +44,7 @@ pub(crate) mod test_support;
 use anyhow::anyhow;
 
 pub use crate::model::owner::InferenceController;
-use crate::model::owner::ManagerInferenceControllerInner;
+use crate::model::owner::ModelOwner;
 pub(in crate::model) use crate::model::owner::logs;
 pub(crate) use crate::model::owner::logs::MODEL_LOG_SOURCE_NAME;
 pub use crate::model::owner::logs::ModelDeploymentLogController;

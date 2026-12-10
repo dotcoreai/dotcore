@@ -28,7 +28,7 @@ use crate::model::controller::{
     ModelLifecycleController,
     state::{desired_state, is_absent},
 };
-use crate::model::owner::ManagerInferenceControllerInner;
+use crate::model::owner::ModelOwner;
 use crate::model::state::CurrentStateRepository;
 use dotcore_domain::deployment::ModelDeploymentId;
 
@@ -448,7 +448,7 @@ where
 }
 
 async fn execute_list_deployments<D, S>(
-    inner: &ManagerInferenceControllerInner<D, S>,
+    inner: &ModelOwner<D, S>,
 ) -> Result<dotcore_proto::dotcore::model::v1::ListModelDeploymentsResponse, ModelLifecycleError>
 where
     D: crate::model::controller::DesiredDeploymentRepository,
@@ -459,7 +459,7 @@ where
 }
 
 async fn execute_preview<D, S>(
-    inner: &ManagerInferenceControllerInner<D, S>,
+    inner: &ModelOwner<D, S>,
     request: &dotcore_proto::dotcore::model::v1::CreateLocalModelDeploymentRequest,
 ) -> Result<
     dotcore_proto::dotcore::model::v1::ResolvedLocalModelDeploymentSnapshot,
@@ -484,7 +484,7 @@ where
 }
 
 async fn execute_estimate<D, S>(
-    inner: &ManagerInferenceControllerInner<D, S>,
+    inner: &ModelOwner<D, S>,
     model_id: &str,
     profile_id: &str,
     configuration: &dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration,
@@ -529,7 +529,7 @@ where
 /// What each node's deployments hold of its memory, read from the controller's site workload
 /// source, or its own deployments without one, as [`estimate_workloads`] does.
 fn site_workloads<D, S>(
-    inner: &ManagerInferenceControllerInner<D, S>,
+    inner: &ModelOwner<D, S>,
     inventory: &TargetCapabilityInventory,
 ) -> Result<crate::capacity::NodeWorkloads, ModelLifecycleError>
 where
@@ -571,7 +571,7 @@ fn estimate_workloads(
 }
 
 async fn execute_profile_compatibility<D, S>(
-    inner: &ManagerInferenceControllerInner<D, S>,
+    inner: &ModelOwner<D, S>,
     model_id: Option<&str>,
     target: Option<&dotcore_proto::dotcore::deployment::v1::ExactPlacement>,
     scenario: Option<&crate::model::sizing_scenario::SizingScenario>,
@@ -607,7 +607,7 @@ where
 }
 
 async fn execute_model_recommendations<D, S>(
-    inner: &ManagerInferenceControllerInner<D, S>,
+    inner: &ModelOwner<D, S>,
     use_cases: &[dotcore_proto::dotcore::catalog::v1::UseCase],
     can_start_now: bool,
 ) -> Result<dotcore_proto::dotcore::model::v1::ListModelRecommendationsResponse, ModelLifecycleError>
@@ -636,7 +636,7 @@ where
 }
 
 async fn execute_load<D, S>(
-    inner: &ManagerInferenceControllerInner<D, S>,
+    inner: &ModelOwner<D, S>,
     model_id: &str,
     profile_id: &str,
     placement: &dotcore_proto::dotcore::deployment::v1::ExactPlacement,
@@ -679,7 +679,7 @@ where
 }
 
 async fn execute_load_upstream<D, S>(
-    inner: &ManagerInferenceControllerInner<D, S>,
+    inner: &ModelOwner<D, S>,
     request: &CreateUpstreamModelDeploymentRequest,
     exposure: &crate::model::domain::ModelDeploymentExposureIntent,
     name: Option<&str>,
@@ -707,7 +707,7 @@ where
 }
 
 async fn execute_update_metadata<D, S>(
-    inner: &ManagerInferenceControllerInner<D, S>,
+    inner: &ModelOwner<D, S>,
     deployment_id: &str,
     patch: &dotcore_domain::deployment::metadata::DeploymentMetadataPatch,
 ) -> Result<ModelDeployment, ModelLifecycleError>
@@ -736,7 +736,7 @@ where
 }
 
 async fn execute_update_upstream<D, S>(
-    inner: &ManagerInferenceControllerInner<D, S>,
+    inner: &ModelOwner<D, S>,
     deployment_id: &str,
     replacement: &UpstreamModelDesiredConfiguration,
 ) -> Result<ModelDeployment, ModelLifecycleError>
@@ -793,7 +793,7 @@ where
 }
 
 async fn preflight_upstream_candidate<D, S>(
-    inner: &ManagerInferenceControllerInner<D, S>,
+    inner: &ModelOwner<D, S>,
     configuration: &UpstreamModelDesiredConfiguration,
 ) -> Result<(), ModelLifecycleError>
 where
@@ -958,7 +958,7 @@ fn preflight_failure_message(
 /// Moves a deployment to teardown under the operation fence. Its hosting node, or the upstream
 /// reconciler for an upstream deployment, completes the teardown from the changed intent.
 async fn execute_unload<D, S>(
-    inner: &ManagerInferenceControllerInner<D, S>,
+    inner: &ModelOwner<D, S>,
     deployment_id: &str,
 ) -> Result<ModelDeployment, ModelLifecycleError>
 where
@@ -1002,7 +1002,7 @@ where
 }
 
 async fn execute_pause<D, S>(
-    inner: &ManagerInferenceControllerInner<D, S>,
+    inner: &ModelOwner<D, S>,
     deployment_id: &str,
 ) -> Result<ModelDeployment, ModelLifecycleError>
 where
@@ -1042,7 +1042,7 @@ where
 }
 
 async fn execute_resume<D, S>(
-    inner: &ManagerInferenceControllerInner<D, S>,
+    inner: &ModelOwner<D, S>,
     deployment_id: &str,
 ) -> Result<ModelDeployment, ModelLifecycleError>
 where
@@ -1097,7 +1097,7 @@ fn replacement_persistence_failed(
 }
 
 fn find_desired<D, S>(
-    inner: &ManagerInferenceControllerInner<D, S>,
+    inner: &ModelOwner<D, S>,
     deployment_id: &str,
 ) -> Result<ModelDeploymentDeclaration, ModelLifecycleError>
 where
@@ -1114,7 +1114,7 @@ where
 }
 
 fn project_existing<D, S>(
-    inner: &ManagerInferenceControllerInner<D, S>,
+    inner: &ModelOwner<D, S>,
     desired: &ModelDeploymentDeclaration,
 ) -> Result<ModelDeployment, ModelLifecycleError>
 where
@@ -1136,7 +1136,7 @@ where
 }
 
 fn resume_current_record_requires_repair<D, S>(
-    inner: &ManagerInferenceControllerInner<D, S>,
+    inner: &ModelOwner<D, S>,
     desired: &ModelDeploymentDeclaration,
 ) -> Result<bool, ModelLifecycleError>
 where
@@ -1159,7 +1159,7 @@ where
 }
 
 fn record_existing_pause_intent<D, S>(
-    inner: &ManagerInferenceControllerInner<D, S>,
+    inner: &ModelOwner<D, S>,
     desired: &ModelDeploymentDeclaration,
 ) -> Result<ModelDeployment, ModelLifecycleError>
 where
@@ -1172,7 +1172,7 @@ where
 }
 
 fn accept_pause_intent<D, S>(
-    inner: &ManagerInferenceControllerInner<D, S>,
+    inner: &ModelOwner<D, S>,
     desired: &ModelDeploymentDeclaration,
     force_current_record: bool,
 ) -> Result<(), ModelLifecycleError>
@@ -1193,7 +1193,7 @@ where
 }
 
 fn pause_current_record_required<D, S>(
-    inner: &ManagerInferenceControllerInner<D, S>,
+    inner: &ModelOwner<D, S>,
     desired: &ModelDeploymentDeclaration,
 ) -> Result<bool, ModelLifecycleError>
 where
@@ -1221,7 +1221,7 @@ where
 }
 
 fn pause_state<D, S>(
-    inner: &ManagerInferenceControllerInner<D, S>,
+    inner: &ModelOwner<D, S>,
     desired: &ModelDeploymentDeclaration,
 ) -> Result<dotcore_proto::dotcore::model::v1::ModelDeploymentState, ModelLifecycleError>
 where
@@ -1338,7 +1338,7 @@ fn record_operation_result<T>(span: &Span, result: &Result<T, ModelLifecycleErro
 }
 
 fn record_load_intent<D, S>(
-    inner: &ManagerInferenceControllerInner<D, S>,
+    inner: &ModelOwner<D, S>,
     desired: &ModelDeploymentDeclaration,
 ) -> Result<ModelDeploymentState, ModelLifecycleError>
 where
@@ -1366,7 +1366,7 @@ where
 }
 
 fn record_pause_intent<D, S>(
-    inner: &ManagerInferenceControllerInner<D, S>,
+    inner: &ModelOwner<D, S>,
     desired: &ModelDeploymentDeclaration,
 ) -> Result<ModelDeploymentState, ModelLifecycleError>
 where
@@ -1379,7 +1379,7 @@ where
 }
 
 fn record_resume_intent<D, S>(
-    inner: &ManagerInferenceControllerInner<D, S>,
+    inner: &ModelOwner<D, S>,
     desired: &ModelDeploymentDeclaration,
 ) -> Result<ModelDeploymentState, ModelLifecycleError>
 where
@@ -1394,7 +1394,7 @@ where
 }
 
 fn record_unload_intent<D, S>(
-    inner: &ManagerInferenceControllerInner<D, S>,
+    inner: &ModelOwner<D, S>,
     deployment_id: &str,
 ) -> Result<ModelDeploymentState, ModelLifecycleError>
 where
@@ -1417,7 +1417,7 @@ where
 /// neither can land between the read and the write. `intent` maps the latest recorded state to
 /// the state to report and whether to write it; a deployment no longer declared gets no record.
 fn record_intent<D, S>(
-    inner: &ManagerInferenceControllerInner<D, S>,
+    inner: &ModelOwner<D, S>,
     deployment_id: &str,
     operation: &str,
     intent: impl Fn(Option<&ModelDeploymentState>) -> (ModelDeploymentState, bool),
@@ -1461,7 +1461,7 @@ where
     })
 }
 
-impl<D, S> ManagerInferenceControllerInner<D, S>
+impl<D, S> ModelOwner<D, S>
 where
     D: DesiredDeploymentRepository,
     S: CurrentStateRepository,

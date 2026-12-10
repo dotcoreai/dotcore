@@ -120,7 +120,7 @@ where
             Arc::clone(&clock),
         )?;
         Ok(InferenceController {
-            inner: Arc::new(super::ManagerInferenceControllerInner {
+            inner: Arc::new(super::ModelOwner {
                 desired,
                 state,
                 target_capabilities,

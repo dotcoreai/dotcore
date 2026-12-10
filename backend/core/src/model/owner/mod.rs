@@ -43,7 +43,7 @@ pub(in crate::model) mod upstream_reconciliation;
 /// even when `site.yaml` persistence reports an error.
 pub struct InferenceController<D, S> {
     // TODO: make this field private once model/controller/ is gone
-    pub(in crate::model) inner: Arc<ManagerInferenceControllerInner<D, S>>,
+    pub(in crate::model) inner: Arc<ModelOwner<D, S>>,
 }
 
 impl<D, S> Clone for InferenceController<D, S> {
@@ -56,7 +56,7 @@ impl<D, S> Clone for InferenceController<D, S> {
 
 /// Shared state of the manager-owned lifecycle authority: declarations, owner current state,
 /// the upstream reconciler, and the node-control evidence its projection reads.
-pub(in crate::model) struct ManagerInferenceControllerInner<D, S> {
+pub(in crate::model) struct ModelOwner<D, S> {
     // TODO: make these fields private once model/controller/ is gone
     pub(in crate::model) desired: D,
     pub(in crate::model) state: S,
@@ -86,7 +86,7 @@ pub(in crate::model) struct ManagerInferenceControllerInner<D, S> {
     pub(in crate::model) clock: Arc<dyn Clock>,
 }
 
-impl<D, S> ManagerInferenceControllerInner<D, S>
+impl<D, S> ModelOwner<D, S>
 where
     D: DesiredDeploymentRepository,
     S: CurrentStateRepository,

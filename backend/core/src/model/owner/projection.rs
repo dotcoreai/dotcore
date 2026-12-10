@@ -104,8 +104,7 @@ where
 {
     /// Returns a reader of this controller's projected deployments that doesn't keep it alive.
     pub(crate) fn deployment_projection(&self) -> DeploymentProjection {
-        let inner: Weak<crate::model::owner::ManagerInferenceControllerInner<D, S>> =
-            Arc::downgrade(&self.inner);
+        let inner: Weak<crate::model::owner::ModelOwner<D, S>> = Arc::downgrade(&self.inner);
         DeploymentProjection {
             controller: inner,
             status_changes: Arc::clone(&self.inner.status_changes),
@@ -118,7 +117,7 @@ trait ProjectsDeployments: Send + Sync {
     fn deployments(&self) -> Result<Vec<ModelDeployment>, ModelLifecycleError>;
 }
 
-impl<D, S> ProjectsDeployments for crate::model::owner::ManagerInferenceControllerInner<D, S>
+impl<D, S> ProjectsDeployments for crate::model::owner::ModelOwner<D, S>
 where
     D: crate::model::controller::DesiredDeploymentRepository,
     S: CurrentStateRepository,
@@ -128,7 +127,7 @@ where
     }
 }
 
-impl<D, S> crate::model::owner::ManagerInferenceControllerInner<D, S>
+impl<D, S> crate::model::owner::ModelOwner<D, S>
 where
     D: crate::model::controller::DesiredDeploymentRepository,
     S: CurrentStateRepository,

@@ -172,7 +172,7 @@ impl LogLocation {
 /// Resolves the hosting node of a declared node-hosted deployment. Upstream deployments have no
 /// runtime logs.
 fn locate<D, S>(
-    shared: &crate::model::owner::ManagerInferenceControllerInner<D, S>,
+    shared: &crate::model::owner::ModelOwner<D, S>,
     deployment_id: &ModelDeploymentId,
     requested_sources: &[String],
 ) -> Result<LogLocation, DeploymentLogError>
