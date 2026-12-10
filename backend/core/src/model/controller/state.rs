@@ -983,14 +983,16 @@ pub(in crate::model) fn configuration(message: impl Into<String>) -> ModelLifecy
     ModelLifecycleError::configuration(message)
 }
 
-pub(super) fn configuration_with_source(
+pub(in crate::model) fn configuration_with_source(
     message: impl Into<String>,
     source: impl std::error::Error + Send + Sync + 'static,
 ) -> ModelLifecycleError {
     ModelLifecycleError::Configuration(anyhow::Error::new(source).context(message.into()))
 }
 
-pub(super) fn catalog_configuration(error: dotcore_catalog::CatalogError) -> ModelLifecycleError {
+pub(in crate::model) fn catalog_configuration(
+    error: dotcore_catalog::CatalogError,
+) -> ModelLifecycleError {
     ModelLifecycleError::CatalogConfiguration(error)
 }
 

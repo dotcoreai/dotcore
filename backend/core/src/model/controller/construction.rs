@@ -203,9 +203,10 @@ where
             engine_integrations: dependencies.engine_integrations,
             operation: Arc::new(AsyncMutex::new(())),
             reconciliation: AsyncMutex::new(()),
-            preparations: super::preparation::PreparationCoordinator::from_deployments(
-                &site.model_deployments,
-            )?,
+            preparations:
+                crate::model::realizer::preparation::PreparationCoordinator::from_deployments(
+                    &site.model_deployments,
+                )?,
             observer_started: std::sync::Mutex::new(false),
             wakeup,
             artifacts,

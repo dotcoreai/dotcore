@@ -16,10 +16,12 @@ use dotcore_runtime::{MAX_WORKLOAD_ID_BYTES, ObservedWorkload, WorkloadId, Workl
 
 use super::{
     ModelLifecycleError,
-    launch::{execution_target, resolved_launch, selected_target, workload_launch},
     state::{configuration, desired_state, observation_identity},
 };
 use crate::dispatch::model::{RuntimeTargetMap, TargetObservation};
+use crate::model::realizer::launch::{
+    execution_target, resolved_launch, selected_target, workload_launch,
+};
 
 pub(super) fn validate_desired(
     site: &Site,
@@ -371,13 +373,13 @@ mod tests {
         let artifacts = ArtifactManager::new("/configured-artifact-cache".into(), None)
             .expect("artifact manager");
         let resolved =
-            crate::model::controller::launch::resolved_launch(&desired).expect("resolved model");
+            crate::model::realizer::launch::resolved_launch(&desired).expect("resolved model");
         let prepared = artifacts
             .expected_model_paths(&resolved.artifacts)
             .expect("configured artifact paths");
-        let launch = crate::model::controller::launch::workload_launch(
+        let launch = crate::model::realizer::launch::workload_launch(
             &desired,
-            crate::model::controller::launch::selected_target(&site, &desired)
+            crate::model::realizer::launch::selected_target(&site, &desired)
                 .expect("execution target"),
             &prepared,
         )

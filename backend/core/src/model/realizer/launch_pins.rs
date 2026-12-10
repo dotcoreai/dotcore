@@ -48,8 +48,9 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument as _, info, info_span, warn};
 
-use super::{
-    InferenceControllerInner, ModelLifecycleError, ModelRealizationInput,
+use super::InferenceControllerInner;
+use crate::model::controller::{
+    ModelLifecycleError, ModelRealizationInput,
     state::{current_error, desired_error, failed_state},
 };
 use crate::model::realizer::reconciliation::PassWakeup;
@@ -250,7 +251,7 @@ impl<D, S, R> InferenceControllerInner<D, S, R>
 where
     D: ModelRealizationInput,
     S: CurrentStateRepository,
-    R: super::ModelRealizationResults,
+    R: crate::model::controller::ModelRealizationResults,
 {
     /// Resolves the engine of every withheld deployment once and retains its pin before the
     /// deployment reaches reconciliation. An engine that cannot be pinned, or a launch that does
@@ -1621,7 +1622,7 @@ mod tests {
     type NodeRealizer = ModelRealizer<
         NodePinnedModelInput<ProjectedTestInput>,
         FileNodeState,
-        super::super::DurableModelRealizationResults,
+        crate::model::controller::DurableModelRealizationResults,
     >;
 
     /// One node with a retained state file and a simulated runtime that records the image

@@ -241,7 +241,7 @@ where
         .await
         {
             Ok(Ok(history)) => {
-                let launch = crate::model::controller::launch::resolved_launch(desired).ok();
+                let launch = crate::model::realizer::launch::resolved_launch(desired).ok();
                 stopped_output(history, &protected, &|output| {
                     let launch = launch.as_ref()?;
                     self.engine_integrations

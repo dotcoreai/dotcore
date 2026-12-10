@@ -14,7 +14,7 @@ use dotcore_proto::dotcore::{
 };
 use dotcore_runtime::{ExecutionTarget, WorkloadExpectedMemory, WorkloadLaunch};
 
-use super::{
+use crate::model::controller::{
     ModelLifecycleError,
     state::{catalog_configuration, configuration, configuration_with_source},
 };
@@ -79,7 +79,7 @@ pub(in crate::model) fn selected_target<'a>(
     Ok(target)
 }
 
-pub(super) fn execution_target(
+pub(in crate::model) fn execution_target(
     site_target: &SiteExecutionTarget,
 ) -> Result<ExecutionTarget, ModelLifecycleError> {
     Ok(ExecutionTarget {

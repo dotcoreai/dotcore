@@ -51,15 +51,12 @@ use crate::{
 
 pub(in crate::model) mod accelerator_memory;
 pub(in crate::model) mod construction;
-pub(in crate::model) mod launch;
-mod launch_pins;
 pub(in crate::model) mod logs;
 pub(crate) mod metrics;
 mod node_targets;
 mod node_view;
 mod operations;
 pub(in crate::model) mod ownership;
-pub(in crate::model) mod preparation;
 mod projection;
 mod realization;
 mod remote_status;
@@ -74,12 +71,12 @@ pub(crate) mod test_support;
 
 use anyhow::anyhow;
 
+pub(crate) use crate::model::realizer::launch_pins::NodePinnedModelInput;
 pub(crate) use crate::model::realizer::{ModelRealizer, NodeModelLogs};
 pub(crate) use accelerator_memory::AcceleratorAttribution;
 pub(crate) use construction::{
     ArtifactDependencies, ModelControllerDependencies, NodeModelRealizerDependencies,
 };
-pub(crate) use launch_pins::NodePinnedModelInput;
 pub(crate) use logs::MODEL_LOG_SOURCE_NAME;
 pub use logs::ModelDeploymentLogController;
 pub(crate) use node_targets::NodeTargetProjectorTask;
@@ -108,7 +105,7 @@ pub(crate) trait ModelRealizationInput: Send + Sync {
 
     /// Node-local engine launch pinning of a node input; `None` where the owner retains every
     /// launch identity.
-    fn launch_pinning(&self) -> Option<&launch_pins::NodeLaunchPinning> {
+    fn launch_pinning(&self) -> Option<&crate::model::realizer::launch_pins::NodeLaunchPinning> {
         None
     }
 }

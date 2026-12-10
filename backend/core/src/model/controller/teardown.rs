@@ -585,6 +585,7 @@ mod tests {
     use tokio::sync::{Mutex as AsyncMutex, Notify};
 
     use super::{record_teardown_failure, teardown_workload};
+    use crate::model::realizer::launch::workload_launch;
     use crate::{
         deployment_logs::{
             PreparationLogs, PreparationOwner, WorkloadChange, WorkloadLifecycle, model_steps,
@@ -594,7 +595,6 @@ mod tests {
             controller::{
                 InferenceControllerInner, ModelRealizationInput,
                 accelerator_memory::AcceleratorAttribution,
-                launch::workload_launch,
                 test_support::{
                     TestCurrent, TestDesired, TestFailure, assert_result, current_deployment,
                     test_desired_deployment, test_runtime_error, test_runtime_target, test_site,
@@ -1394,7 +1394,7 @@ mod tests {
     fn teardown_workload_identity() -> ObservedWorkload {
         let desired = teardown_desired();
         let resolved =
-            super::super::launch::resolved_launch(&desired).expect("resolved test model");
+            crate::model::realizer::launch::resolved_launch(&desired).expect("resolved test model");
         let artifacts = dotcore_artifact::ModelArtifactCache::new("/test-cache".into())
             .expect("test cache")
             .expected_paths(&resolved.artifacts)
@@ -1441,7 +1441,7 @@ mod tests {
             operation: Arc::new(AsyncMutex::new(())),
             reconciliation: AsyncMutex::new(()),
             preparations:
-                crate::model::controller::preparation::PreparationCoordinator::from_deployments(&[])
+                crate::model::realizer::preparation::PreparationCoordinator::from_deployments(&[])
                     .expect("preparation coordinator"),
             observer_started: Mutex::new(false),
             wakeup: Arc::new(Notify::new()),

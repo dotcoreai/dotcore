@@ -61,10 +61,9 @@ use tokio::sync::Notify;
 
 use super::{
     DesiredDeploymentRepository, ModelLifecycleError, ModelRealizationInput,
-    ModelRealizationResults,
-    launch::{resolved_launch, selected_target, workload_launch},
-    state::loading_state,
+    ModelRealizationResults, state::loading_state,
 };
+use crate::model::realizer::launch::{resolved_launch, selected_target, workload_launch};
 use crate::{
     dispatch::model::{RuntimeTargetMap, RuntimeTargetMapBuilder},
     model::{

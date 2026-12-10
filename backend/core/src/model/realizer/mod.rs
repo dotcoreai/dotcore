@@ -10,11 +10,14 @@ use tokio::sync::{Mutex as AsyncMutex, Notify};
 
 use crate::{
     dispatch::model::RuntimeTargetMap,
-    model::controller::{accelerator_memory, preparation},
+    model::controller::accelerator_memory,
     serving_state::{LocalServingTargetsPublisher, LocalServingTargetsSource},
 };
 
+pub(in crate::model) mod launch;
+pub(in crate::model) mod launch_pins;
 mod node_logs;
+pub(in crate::model) mod preparation;
 pub(in crate::model) mod reconciliation;
 
 pub(crate) use node_logs::NodeModelLogs;

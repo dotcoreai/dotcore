@@ -15,6 +15,7 @@ use dotcore_runtime::{
 };
 use dotcore_site::repository::SiteRepositoryError;
 
+use crate::model::realizer::launch::{resolved_launch, selected_target, workload_launch};
 use crate::{
     deployment_logs::{
         DeploymentLogOwner, DeploymentLogOwnerFuture, OwnerLogSources, PreparationLogs,
@@ -26,7 +27,6 @@ use crate::{
     },
     model::controller::{
         ModelRealizationInput, construction,
-        launch::{resolved_launch, selected_target, workload_launch},
         logs::{model_source, select_sources},
         state::is_absent,
     },

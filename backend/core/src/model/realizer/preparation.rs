@@ -16,7 +16,7 @@ use dotcore_proto::dotcore::model::v1::{ModelDeploymentDeclaration, ModelDeploym
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use tokio_util::sync::CancellationToken;
 
-use super::{ModelLifecycleError, state::desired_state};
+use crate::model::controller::{ModelLifecycleError, state::desired_state};
 
 #[derive(Clone)]
 pub(in crate::model) struct PreparationCoordinator {
@@ -73,7 +73,7 @@ impl PreparationCoordinator {
             .is_some_and(|entry| entry.incarnation == incarnation)
     }
 
-    pub(super) fn retire(&self, deployment_id: &str, incarnation: u64) {
+    pub(in crate::model) fn retire(&self, deployment_id: &str, incarnation: u64) {
         let mut entries = self
             .entries
             .lock()
@@ -124,7 +124,7 @@ impl PreparationEntry {
         Arc::clone(&self.transition).lock_owned().await
     }
 
-    pub(super) fn incarnation(&self) -> u64 {
+    pub(in crate::model) fn incarnation(&self) -> u64 {
         self.incarnation
     }
 

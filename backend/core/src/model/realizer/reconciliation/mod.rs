@@ -47,9 +47,7 @@ use super::InferenceControllerInner;
 use crate::model::controller::{
     ModelLifecycleError,
     construction::site_with_deployments,
-    launch::{resolved_launch, selected_target, workload_launch},
     ownership::{validate_action_observation, validate_observations},
-    preparation::{PreparationEntry, PreparationLease, PreparationTicket},
     serving_targets::{ReadyServingTarget, serving_targets},
     state::{
         RegisteredObservationStatus, apply_observation, checking_model_artifacts_state,
@@ -62,6 +60,8 @@ use crate::model::controller::{
         unavailable_state, verification_progress_state,
     },
 };
+use crate::model::realizer::launch::{resolved_launch, selected_target, workload_launch};
+use crate::model::realizer::preparation::{PreparationEntry, PreparationLease, PreparationTicket};
 use crate::model::state::CurrentStateRepository;
 use crate::{
     deployment_logs::PreparationOwner,
@@ -2881,7 +2881,7 @@ where
                 if !sampled {
                     return None;
                 }
-                let launch = crate::model::controller::launch::resolved_launch(desired).ok()?;
+                let launch = crate::model::realizer::launch::resolved_launch(desired).ok()?;
                 Some(
                     crate::model::controller::resource_telemetry::ReadyRealization {
                         desired: desired.clone(),

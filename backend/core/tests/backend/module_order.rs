@@ -81,9 +81,15 @@ const MODEL_ALLOWED: &[(&str, &str)] = &[
     // kept while engines stay in this crate
     ("model/engine/vllm/declaration.rs", "resolution"),
     // kept until the realizer's collaborators move out of `model/controller/`
+    ("model/realizer/launch.rs", "controller"),
+    // kept until the realizer's collaborators move out of `model/controller/`
+    ("model/realizer/launch_pins.rs", "controller"),
+    // kept until the realizer's collaborators move out of `model/controller/`
     ("model/realizer/mod.rs", "controller"),
     // kept until the realizer's collaborators move out of `model/controller/`
     ("model/realizer/node_logs.rs", "controller"),
+    // kept until the realizer's collaborators move out of `model/controller/`
+    ("model/realizer/preparation.rs", "controller"),
     // kept until the realizer's collaborators move out of `model/controller/`
     ("model/realizer/reconciliation/crash.rs", "controller"),
     // kept until the realizer's collaborators move out of `model/controller/`
