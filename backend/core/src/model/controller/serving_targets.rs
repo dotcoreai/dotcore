@@ -18,13 +18,12 @@ use super::{
     ModelLifecycleError,
     state::{catalog_configuration, configuration},
 };
+use dotcore_domain::deployment::declaration::declared_request_kinds;
+
 use crate::{
     inference::EngineBinding,
     model::engine::resolved_launch::ResolvedModelLaunch,
-    serving_state::{
-        LocalServingTarget, ServingTarget, UpstreamDispatch, UpstreamServingTarget,
-        declared_request_kinds,
-    },
+    serving_state::{LocalServingTarget, ServingTarget, UpstreamDispatch, UpstreamServingTarget},
 };
 
 const HTTP_ENDPOINT_NAME: &str = "http";
@@ -205,44 +204,8 @@ mod tests {
     use super::*;
     use crate::serving_state::{
         LocalServingTargetsPublisher, LocalServingTargetsSource, ServingTargetsPublisher,
-        ServingTargetsRevocationReason, declared_request_kinds, node_target_for_test,
-        upstream_target_for_test,
+        ServingTargetsRevocationReason, node_target_for_test, upstream_target_for_test,
     };
-
-    #[test]
-    fn declared_request_kinds_follow_the_snapshot_and_upstreams_serve_chat_only() {
-        let local = |kinds: &[InferenceRequestKind]| {
-            let mut snapshot = dotcore_domain::test_support::model::local_model_snapshot("model");
-            let Some(ModelDeploymentSnapshotSource::Local(local)) = snapshot.source.as_mut() else {
-                panic!("local fixture snapshot");
-            };
-            local.request_kinds = kinds.iter().map(|kind| *kind as i32).collect();
-            ModelDeploymentDeclaration {
-                snapshot: Some(snapshot),
-                ..Default::default()
-            }
-        };
-
-        assert_eq!(
-            declared_request_kinds(&local(&[
-                InferenceRequestKind::Decision,
-                InferenceRequestKind::Chat
-            ])),
-            BTreeSet::from([InferenceRequestKind::Chat, InferenceRequestKind::Decision])
-        );
-        assert_eq!(
-            declared_request_kinds(&local(&[InferenceRequestKind::Decision])),
-            BTreeSet::from([InferenceRequestKind::Decision])
-        );
-        assert_eq!(
-            declared_request_kinds(&upstream_deployment("test-secret", "upstream-model")),
-            BTreeSet::from([InferenceRequestKind::Chat])
-        );
-        assert_eq!(
-            declared_request_kinds(&ModelDeploymentDeclaration::default()),
-            BTreeSet::new()
-        );
-    }
 
     #[test]
     fn serving_targets_report_the_request_kinds_they_serve() {

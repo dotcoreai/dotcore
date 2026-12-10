@@ -18,7 +18,6 @@ pub(crate) use targets::{
     LocalServingTarget, LocalServingTargetsPublisher, LocalServingTargetsSource, NodeDispatch,
     NodeServingTarget, NodeTransport, ServingTarget, ServingTargetEligibility, ServingTargetsLease,
     ServingTargetsPublisher, ServingTargetsSource, UpstreamDispatch, UpstreamServingTarget,
-    declared_image_support, declared_request_kinds, declared_text_support,
 };
 #[cfg(test)]
 pub(crate) use targets::{

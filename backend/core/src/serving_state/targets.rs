@@ -17,10 +17,8 @@ use dotcore_domain::deployment::ModelDeploymentId;
 #[cfg(test)]
 use dotcore_proto::dotcore::engine::v1::EngineKind;
 use dotcore_proto::dotcore::{
-    catalog::v1::{
-        InferenceRequestKind, ModelInputModality, UpstreamModelBoundary, UpstreamWireProtocol,
-    },
-    model::v1::{ModelDeploymentDeclaration, StartedContext, model_deployment_snapshot::Source},
+    catalog::v1::{InferenceRequestKind, UpstreamModelBoundary, UpstreamWireProtocol},
+    model::v1::StartedContext,
 };
 use dotcore_site::{
     view::fencing::{ManagerSession, NodeIncarnation},
@@ -718,74 +716,5 @@ pub(crate) fn local_target_for_test(
         image_capacity,
         request_kinds: BTreeSet::from([InferenceRequestKind::Chat]),
         started_context: None,
-    }
-}
-
-/// Returns the request kinds a model deployment declares: its snapshot's kinds for a local
-/// deployment, and chat only for an upstream one. Unknown wire values are ignored.
-pub(crate) fn declared_request_kinds(
-    declaration: &ModelDeploymentDeclaration,
-) -> BTreeSet<InferenceRequestKind> {
-    match declaration
-        .snapshot
-        .as_ref()
-        .and_then(|snapshot| snapshot.source.as_ref())
-    {
-        Some(Source::Local(local)) => local
-            .request_kinds
-            .iter()
-            .filter_map(|value| InferenceRequestKind::try_from(*value).ok())
-            .filter(|kind| *kind != InferenceRequestKind::Unspecified)
-            .collect(),
-        Some(Source::Upstream(_)) => BTreeSet::from([InferenceRequestKind::Chat]),
-        None => BTreeSet::new(),
-    }
-}
-
-/// Returns whether a model deployment declares text input: its snapshot's input modalities for a
-/// local deployment, and its configured input capabilities for an upstream one.
-pub(crate) fn declared_text_support(declaration: &ModelDeploymentDeclaration) -> bool {
-    match declaration
-        .snapshot
-        .as_ref()
-        .and_then(|snapshot| snapshot.source.as_ref())
-    {
-        Some(Source::Local(local)) => {
-            local
-                .input_capabilities
-                .as_ref()
-                .is_some_and(|capabilities| {
-                    capabilities
-                        .supported_modalities
-                        .contains(&(ModelInputModality::Text as i32))
-                })
-        }
-        Some(Source::Upstream(_)) => declaration
-            .upstream_desired_configuration
-            .as_ref()
-            .and_then(|configuration| configuration.input_capabilities.as_ref())
-            .is_some_and(|capabilities| capabilities.supports_text),
-        None => false,
-    }
-}
-
-/// Returns whether a model deployment declares image input: its snapshot's image input capacity
-/// for a local deployment, and its configured input capabilities for an upstream one.
-pub(crate) fn declared_image_support(declaration: &ModelDeploymentDeclaration) -> bool {
-    match declaration
-        .snapshot
-        .as_ref()
-        .and_then(|snapshot| snapshot.source.as_ref())
-    {
-        Some(Source::Local(local)) => local
-            .input_capabilities
-            .as_ref()
-            .is_some_and(|capabilities| capabilities.image_input_capacity.is_some()),
-        Some(Source::Upstream(_)) => declaration
-            .upstream_desired_configuration
-            .as_ref()
-            .and_then(|configuration| configuration.input_capabilities.as_ref())
-            .is_some_and(|capabilities| capabilities.supports_image),
-        None => false,
     }
 }

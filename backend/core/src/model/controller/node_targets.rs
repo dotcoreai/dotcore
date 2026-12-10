@@ -33,9 +33,11 @@ use dotcore_site::{
 use tokio::time::Instant;
 use tracing::{Instrument, info, info_span, warn};
 
+use dotcore_domain::deployment::declaration::declared_request_kinds;
+
 use crate::model::engine::resolved_launch::ResolvedModelLaunch;
 use crate::serving_state::{
-    NodeDispatch, NodeServingTarget, NodeTransport, ServingTargetsPublisher, declared_request_kinds,
+    NodeDispatch, NodeServingTarget, NodeTransport, ServingTargetsPublisher,
 };
 
 /// The inference controller's single projector of node evidence into node serving targets.

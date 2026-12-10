@@ -6,6 +6,7 @@
 
 pub mod artifact;
 pub mod crash;
+pub mod declaration;
 pub mod failure;
 pub mod launch_pin;
 pub mod metadata;

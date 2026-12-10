@@ -6,6 +6,9 @@ use std::{
 };
 
 use dotcore_catalog::shared_parameters::CONTEXT_PER_REQUEST_PARAMETER_ID;
+use dotcore_domain::deployment::declaration::{
+    declared_image_support, declared_request_kinds, declared_text_support,
+};
 use dotcore_proto::dotcore::{
     catalog::v1::{InferenceRequestKind, ModelInputModality},
     inference::v1::{
@@ -17,8 +20,7 @@ use dotcore_proto::dotcore::{
 };
 
 use crate::serving_state::{
-    ServingTarget, ServingTargetEligibility, ServingTargetsSource, declared_image_support,
-    declared_request_kinds, declared_text_support, wake::WakeableDeployments,
+    ServingTarget, ServingTargetEligibility, ServingTargetsSource, wake::WakeableDeployments,
 };
 
 /// One complete immutable set of compiled desired route declarations, with the request kinds,
