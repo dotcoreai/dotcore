@@ -218,9 +218,7 @@ impl ResolvedModelLaunch {
                 .iter()
                 .filter_map(|option| option.values.clone())
                 .collect(),
-            custom_argument_tokens: crate::management_logs::mask_sensitive_arguments(
-                &snapshot.custom_argument_tokens,
-            ),
+            custom_argument_tokens: mask_sensitive_arguments(&snapshot.custom_argument_tokens),
             memory_mode: snapshot.memory_mode,
         }
     }
@@ -839,6 +837,40 @@ fn invalid(message: &'static str) -> CatalogError {
     CatalogError::Invalid(anyhow::anyhow!(message))
 }
 
+/// Stands in for the value of a sensitive launch flag in recorded custom arguments.
+const MASKED_ARGUMENT_VALUE: &str = "<redacted>";
+
+/// Masks the value of every long flag whose name contains a sensitive name as whole words, in the
+/// `--flag value` and `--flag=value` forms, keeping the flag and the token order. Best effort:
+/// short aliases and secrets without a sensitive flag name are not detected.
+fn mask_sensitive_arguments(tokens: &[String]) -> Vec<String> {
+    let mut masked = Vec::with_capacity(tokens.len());
+    let mut mask_next = false;
+    for token in tokens {
+        if std::mem::take(&mut mask_next) && !token.starts_with("--") {
+            masked.push(MASKED_ARGUMENT_VALUE.to_owned());
+            continue;
+        }
+        let Some(flag) = token.strip_prefix("--") else {
+            masked.push(token.clone());
+            continue;
+        };
+        let (name, has_value) = match flag.split_once('=') {
+            Some((name, _)) => (name, true),
+            None => (flag, false),
+        };
+        if !dotcore_catalog::is_sensitive_name(name) {
+            masked.push(token.clone());
+        } else if has_value {
+            masked.push(format!("--{name}={MASKED_ARGUMENT_VALUE}"));
+        } else {
+            masked.push(token.clone());
+            mask_next = true;
+        }
+    }
+    masked
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -858,7 +890,7 @@ mod tests {
         observation::v1::AcceleratorMemoryArchitecture,
     };
 
-    use super::{ResolvedEngineSource, ResolvedModelLaunch};
+    use super::{ResolvedEngineSource, ResolvedModelLaunch, mask_sensitive_arguments};
     use crate::test_support::local_model_snapshot;
 
     #[test]
@@ -1540,6 +1572,38 @@ mod tests {
         }
         engine.preparation_policy = policy;
         engine.launch_identity = launch_identity.to_owned();
+    }
+
+    #[test]
+    fn masks_the_value_after_a_sensitive_flag_and_keeps_other_tokens_in_order() {
+        let tokens = |tokens: &[&str]| tokens.iter().map(|t| (*t).to_owned()).collect::<Vec<_>>();
+        let cases = [
+            (
+                tokens(&["--api-key", "sk-1", "--seed", "7"]),
+                tokens(&["--api-key", "<redacted>", "--seed", "7"]),
+            ),
+            (
+                tokens(&["--seed", "7", "--api-key=sk-1"]),
+                tokens(&["--seed", "7", "--api-key=<redacted>"]),
+            ),
+            (
+                tokens(&["--hf-token", "x"]),
+                tokens(&["--hf-token", "<redacted>"]),
+            ),
+            (
+                tokens(&["--cache-type-k", "q8_0", "--max-num-batched-tokens", "8192"]),
+                tokens(&["--cache-type-k", "q8_0", "--max-num-batched-tokens", "8192"]),
+            ),
+            (tokens(&["--api-key"]), tokens(&["--api-key"])),
+            (
+                tokens(&["--api-key", "--seed", "7"]),
+                tokens(&["--api-key", "--seed", "7"]),
+            ),
+        ];
+
+        for (input, expected) in cases {
+            assert_eq!(mask_sensitive_arguments(&input), expected, "{input:?}");
+        }
     }
 
     const ENGINE_DIGEST_REFERENCE: &str = "registry.dotcore.test/fixture@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";

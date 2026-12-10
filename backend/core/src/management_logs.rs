@@ -248,40 +248,6 @@ pub(crate) fn redact_filesystem_paths(value: &str) -> String {
     output
 }
 
-/// Stands in for the value of a sensitive launch flag in recorded custom arguments.
-const MASKED_ARGUMENT_VALUE: &str = "<redacted>";
-
-/// Masks the value of every long flag whose name contains a sensitive name as whole words, in the
-/// `--flag value` and `--flag=value` forms, keeping the flag and the token order. Best effort:
-/// short aliases and secrets without a sensitive flag name are not detected.
-pub(crate) fn mask_sensitive_arguments(tokens: &[String]) -> Vec<String> {
-    let mut masked = Vec::with_capacity(tokens.len());
-    let mut mask_next = false;
-    for token in tokens {
-        if std::mem::take(&mut mask_next) && !token.starts_with("--") {
-            masked.push(MASKED_ARGUMENT_VALUE.to_owned());
-            continue;
-        }
-        let Some(flag) = token.strip_prefix("--") else {
-            masked.push(token.clone());
-            continue;
-        };
-        let (name, has_value) = match flag.split_once('=') {
-            Some((name, _)) => (name, true),
-            None => (flag, false),
-        };
-        if !dotcore_catalog::is_sensitive_name(name) {
-            masked.push(token.clone());
-        } else if has_value {
-            masked.push(format!("--{name}={MASKED_ARGUMENT_VALUE}"));
-        } else {
-            masked.push(token.clone());
-            mask_next = true;
-        }
-    }
-    masked
-}
-
 /// Public-safe context attached to one internal deployment-log diagnostic.
 #[derive(Clone, Debug)]
 pub(crate) struct DeploymentLogDiagnosticContext {
@@ -1054,38 +1020,6 @@ mod tests {
     use futures_util::StreamExt;
 
     use super::*;
-
-    #[test]
-    fn masks_the_value_after_a_sensitive_flag_and_keeps_other_tokens_in_order() {
-        let tokens = |tokens: &[&str]| tokens.iter().map(|t| (*t).to_owned()).collect::<Vec<_>>();
-        let cases = [
-            (
-                tokens(&["--api-key", "sk-1", "--seed", "7"]),
-                tokens(&["--api-key", "<redacted>", "--seed", "7"]),
-            ),
-            (
-                tokens(&["--seed", "7", "--api-key=sk-1"]),
-                tokens(&["--seed", "7", "--api-key=<redacted>"]),
-            ),
-            (
-                tokens(&["--hf-token", "x"]),
-                tokens(&["--hf-token", "<redacted>"]),
-            ),
-            (
-                tokens(&["--cache-type-k", "q8_0", "--max-num-batched-tokens", "8192"]),
-                tokens(&["--cache-type-k", "q8_0", "--max-num-batched-tokens", "8192"]),
-            ),
-            (tokens(&["--api-key"]), tokens(&["--api-key"])),
-            (
-                tokens(&["--api-key", "--seed", "7"]),
-                tokens(&["--api-key", "--seed", "7"]),
-            ),
-        ];
-
-        for (input, expected) in cases {
-            assert_eq!(mask_sensitive_arguments(&input), expected, "{input:?}");
-        }
-    }
 
     #[test]
     fn unset_page_size_takes_the_default_and_bounded_sizes_pass_through() {
