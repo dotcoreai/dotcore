@@ -1200,7 +1200,7 @@ impl dotcore_artifact::PinnedStorePaths for NodeStorePins {
 /// The model and application rules the node installer applies to each accepted view.
 pub(super) fn node_view_owner_rules() -> NodeViewOwnerRules {
     NodeViewOwnerRules {
-        valid_model_assignment: crate::model::engine_pin::valid_node_view_assignment,
+        valid_model_assignment: crate::model::engine::engine_pin::valid_node_view_assignment,
         classify_application_assignment: crate::application::classify_application_assignment,
     }
 }

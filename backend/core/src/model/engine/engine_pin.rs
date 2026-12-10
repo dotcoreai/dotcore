@@ -93,7 +93,7 @@ pub(crate) fn validate_local_declaration(
             "local deployment declaration has no immutable model snapshot"
         ))
     })?;
-    crate::model::resolved::validate_deployment_snapshot_with(snapshot, resolution)?;
+    crate::model::engine::resolved_launch::validate_deployment_snapshot_with(snapshot, resolution)?;
     let pins = &declaration.node_resolved_launch_identities;
     let kind = node_resolved_engine(declaration).map(|(_, source)| source.kind());
     if (resolution == LaunchIdentityResolution::Retained && !pins.is_empty())
@@ -171,11 +171,15 @@ mod tests {
             ),
             ("linux", "amd64")
         );
-        assert!(crate::model::resolved::ResolvedModelLaunch::from_declaration(&unpinned).is_err());
+        assert!(
+            crate::model::engine::resolved_launch::ResolvedModelLaunch::from_declaration(&unpinned)
+                .is_err()
+        );
 
         let pinned = with_node_pins(&unpinned, vec![engine_pin(IMAGE_ID)]);
-        let launch = crate::model::resolved::ResolvedModelLaunch::from_declaration(&pinned)
-            .expect("pinned launch");
+        let launch =
+            crate::model::engine::resolved_launch::ResolvedModelLaunch::from_declaration(&pinned)
+                .expect("pinned launch");
         assert_eq!(launch.engine.launch_identity, IMAGE_ID);
         assert_eq!(
             launch.engine.preparation_policy,
@@ -261,13 +265,16 @@ mod tests {
             "a local-development image takes no store path"
         );
         assert_eq!(
-            crate::model::resolved::ResolvedModelLaunch::from_declaration(&pinned)
+            crate::model::engine::resolved_launch::ResolvedModelLaunch::from_declaration(&pinned)
                 .expect("pinned launch")
                 .engine
                 .launch_identity,
             STORE_PATH
         );
-        assert!(crate::model::resolved::ResolvedModelLaunch::from_declaration(&unpinned).is_err());
+        assert!(
+            crate::model::engine::resolved_launch::ResolvedModelLaunch::from_declaration(&unpinned)
+                .is_err()
+        );
 
         let retained = development_source_declaration(STORE_PATH);
         assert!(unpinned_engine_selection(&retained).is_none());
@@ -303,21 +310,23 @@ mod tests {
             }
         );
         assert!(validate_local_declaration(&unpinned, node).is_ok());
-        assert!(crate::model::resolved::ResolvedModelLaunch::from_declaration(&unpinned).is_err());
+        assert!(
+            crate::model::engine::resolved_launch::ResolvedModelLaunch::from_declaration(&unpinned)
+                .is_err()
+        );
 
         let pinned = with_node_pins(&unpinned, vec![engine_pin(STORE_PATH)]);
         assert_eq!(
-            crate::model::resolved::ResolvedModelLaunch::from_declaration(&pinned)
+            crate::model::engine::resolved_launch::ResolvedModelLaunch::from_declaration(&pinned)
                 .expect("pinned launch")
                 .engine
                 .launch_identity,
             STORE_PATH
         );
         assert!(
-            crate::model::resolved::ResolvedModelLaunch::from_declaration(&with_node_pins(
-                &unpinned,
-                vec![engine_pin(OTHER_STORE_PATH)]
-            ))
+            crate::model::engine::resolved_launch::ResolvedModelLaunch::from_declaration(
+                &with_node_pins(&unpinned, vec![engine_pin(OTHER_STORE_PATH)])
+            )
             .is_err(),
             "a pin outside the retained store paths never launches"
         );
@@ -376,10 +385,11 @@ mod tests {
                 .map(|(_, path)| *path)
                 .expect("system store path");
             assert_eq!(pin, expected, "{system}");
-            let launch = crate::model::resolved::ResolvedModelLaunch::from_declaration(
-                &with_node_pins(&declaration, vec![engine_pin(&pin)]),
-            )
-            .expect("pinned launch");
+            let launch =
+                crate::model::engine::resolved_launch::ResolvedModelLaunch::from_declaration(
+                    &with_node_pins(&declaration, vec![engine_pin(&pin)]),
+                )
+                .expect("pinned launch");
             assert_eq!(launch.engine.launch_identity, expected);
             assert_eq!(
                 launch.engine.container_image(),
@@ -406,7 +416,7 @@ mod tests {
             }
         );
         let (_, evaluated) = store_paths[0];
-        let launch = crate::model::resolved::ResolvedModelLaunch::from_declaration(
+        let launch = crate::model::engine::resolved_launch::ResolvedModelLaunch::from_declaration(
             &with_node_pins(&development, vec![engine_pin(evaluated)]),
         )
         .expect("pinned development-source launch");
@@ -415,10 +425,9 @@ mod tests {
             dotcore_domain::nix::docker_launch_reference(evaluated)
         );
         assert!(
-            crate::model::resolved::ResolvedModelLaunch::from_declaration(&with_node_pins(
-                &development,
-                vec![engine_pin(STORE_PATH)],
-            ))
+            crate::model::engine::resolved_launch::ResolvedModelLaunch::from_declaration(
+                &with_node_pins(&development, vec![engine_pin(STORE_PATH)],)
+            )
             .is_err(),
             "a native store path never launches a Docker-delivered engine"
         );

@@ -414,7 +414,7 @@ async fn remove_deployment_storage(
         return Ok(());
     };
     let storage = crate::workload_storage::deployment_storage_keys(
-        crate::model::resolved::engine_storage_bindings(local),
+        crate::model::engine::resolved_launch::engine_storage_bindings(local),
         &desired.model_deployment_id,
     )
     .map_err(|source| TeardownError::StorageBindings { source })?;

@@ -132,9 +132,11 @@ where
                             .map(|endpoint| endpoint.base_url.clone()),
                     )
                 })
-                .chain(crate::model::resolved::secret_engine_parameter_values(
-                    deployment,
-                ));
+                .chain(
+                    crate::model::engine::resolved_launch::secret_engine_parameter_values(
+                        deployment,
+                    ),
+                );
             Ok(ProtectedLogValues::new(values))
         }
     }
@@ -238,7 +240,7 @@ impl<D: ModelRealizationInput> NodeModelLogs<D> {
             assigned
                 .iter()
                 .filter(|deployment| deployment.model_deployment_id == deployment_id)
-                .flat_map(crate::model::resolved::secret_engine_parameter_values),
+                .flat_map(crate::model::engine::resolved_launch::secret_engine_parameter_values),
         ))
     }
 

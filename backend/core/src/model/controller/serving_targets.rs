@@ -20,7 +20,7 @@ use super::{
 };
 use crate::{
     inference::EngineBinding,
-    model::resolved::ResolvedModelLaunch,
+    model::engine::resolved_launch::ResolvedModelLaunch,
     serving_state::{
         LocalServingTarget, ServingTarget, UpstreamDispatch, UpstreamServingTarget,
         declared_request_kinds,

@@ -26,7 +26,7 @@ use super::{
     plan::{MODEL_BINDING_ID, PLAN_FORMAT_VERSION},
     valid_fixed_settings,
 };
-use crate::model::resolved::ResolvedModelLaunch;
+use crate::model::engine::resolved_launch::ResolvedModelLaunch;
 
 /// Executable artifact kinds a Basalt engine artifact can provide.
 pub(super) const ARTIFACT_KINDS: &[WorkloadArtifactKind] = &[WorkloadArtifactKind::Oci];
@@ -221,9 +221,10 @@ mod tests {
     #[test]
     fn workload_runs_the_server_under_init_on_one_device_naming_the_pack_in_its_mounted_folder() {
         let mut model = resolved();
-        model.engine.source = crate::model::resolved::ResolvedEngineSource::OciImage {
-            reference: "dotcore/basalt:84cc024".to_owned(),
-        };
+        model.engine.source =
+            crate::model::engine::resolved_launch::ResolvedEngineSource::OciImage {
+                reference: "dotcore/basalt:84cc024".to_owned(),
+            };
         model.engine.launch_identity = IMAGE_ID.to_owned();
 
         let workload = workload(&model, &target(&["GPU-0"]), &prepared()).expect("workload");

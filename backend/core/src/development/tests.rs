@@ -37,7 +37,9 @@ use tokio_util::sync::CancellationToken;
 use super::*;
 use crate::hardware::selection::{select_target_capabilities, selector_matches};
 use crate::inference::memory_mode::MemoryMode;
-use crate::model::{resolution::resolve_local_launch, resolved::ResolvedModelLaunch};
+use crate::model::{
+    engine::resolved_launch::ResolvedModelLaunch, resolution::resolve_local_launch,
+};
 
 #[tokio::test]
 async fn facade_launches_exact_materialized_workload_and_reports_private_facts() {

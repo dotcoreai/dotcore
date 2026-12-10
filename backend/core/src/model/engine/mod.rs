@@ -3,10 +3,12 @@
 mod context;
 mod declaration;
 mod definition;
+pub(crate) mod engine_pin;
 mod instruction_roles;
 mod probe;
 mod realization;
 mod registry;
+pub mod resolved_launch;
 mod speculative_draft;
 mod split_gguf;
 pub(crate) mod started_context;

@@ -58,8 +58,6 @@ const MODEL_ROWS: &[&[&str]] = &[
     &["domain"],
     &["state"],
     &["upstream"],
-    &["resolved"],
-    &["engine_pin"],
     &["engine"],
     &["selection"],
     &["resolution"],
@@ -78,10 +76,6 @@ const MODEL_ROWS: &[&[&str]] = &[
 /// entry goes away once the move named above it lands, or is kept for the reason it names; never
 /// add one.
 const MODEL_ALLOWED: &[(&str, &str)] = &[
-    // removed when the resolved launch and engine pin types move under `model/engine/`
-    ("model/resolved.rs", "engine"),
-    // removed when the resolved launch and engine pin types move under `model/engine/`
-    ("model/resolved.rs", "engine_pin"),
     // kept while engines stay in this crate: the declaration tests resolve through
     // `model::resolution`
     ("model/engine/basalt/declaration.rs", "resolution"),

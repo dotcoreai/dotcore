@@ -22,7 +22,7 @@ use dotcore_runtime::{
 use super::plan::{
     MODEL_BINDING_ID, PLAN_FORMAT_VERSION, SPECULATIVE_DRAFT_BINDING_ID, TEMPLATE_BINDING_ID,
 };
-use crate::model::resolved::ResolvedModelLaunch;
+use crate::model::engine::resolved_launch::ResolvedModelLaunch;
 
 /// Executable artifact kinds a vLLM engine artifact can provide.
 pub(super) const ARTIFACT_KINDS: &[WorkloadArtifactKind] = &[WorkloadArtifactKind::Oci];
@@ -292,9 +292,10 @@ mod tests {
         model.engine.platform.operating_system = "linux".to_owned();
         model.engine.platform.architecture = "amd64".to_owned();
         model.engine.platform.accelerator = "nvidia".to_owned();
-        model.engine.source = crate::model::resolved::ResolvedEngineSource::OciImage {
-            reference: "registry.dotcore.test/fixture:dev".to_owned(),
-        };
+        model.engine.source =
+            crate::model::engine::resolved_launch::ResolvedEngineSource::OciImage {
+                reference: "registry.dotcore.test/fixture:dev".to_owned(),
+            };
         model.engine.launch_identity = IMAGE_ID.to_owned();
         model.plan = PortableModelLaunchPlan {
             format_version: PLAN_FORMAT_VERSION,
@@ -360,9 +361,10 @@ mod tests {
         model.engine.platform.operating_system = "linux".to_owned();
         model.engine.platform.architecture = "amd64".to_owned();
         model.engine.platform.accelerator = "nvidia".to_owned();
-        model.engine.source = crate::model::resolved::ResolvedEngineSource::OciImage {
-            reference: "registry.dotcore.test/fixture:dev".to_owned(),
-        };
+        model.engine.source =
+            crate::model::engine::resolved_launch::ResolvedEngineSource::OciImage {
+                reference: "registry.dotcore.test/fixture:dev".to_owned(),
+            };
         model.engine.launch_identity = IMAGE_ID.to_owned();
         model.plan = PortableModelLaunchPlan {
             format_version: PLAN_FORMAT_VERSION,

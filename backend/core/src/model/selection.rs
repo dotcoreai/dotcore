@@ -28,7 +28,7 @@ use crate::hardware::selection::{
 pub(crate) fn validate_retained_target_capabilities(
     target: &ExecutionTarget,
     inventory: &TargetCapabilityInventory,
-    resolved: &crate::model::resolved::ResolvedModelLaunch,
+    resolved: &crate::model::engine::resolved_launch::ResolvedModelLaunch,
 ) -> Result<(), RetainedTargetCapabilityError> {
     let current = select_target_capabilities(target, inventory)
         .map_err(RetainedTargetCapabilityError::Target)?;
@@ -676,8 +676,9 @@ mod tests {
     #[test]
     fn retained_selection_rejects_changed_target_platform_and_downgraded_driver() {
         let snapshot = local_model_snapshot("fixture-model");
-        let resolved = crate::model::resolved::ResolvedModelLaunch::from_snapshot(&snapshot)
-            .expect("resolved retained snapshot");
+        let resolved =
+            crate::model::engine::resolved_launch::ResolvedModelLaunch::from_snapshot(&snapshot)
+                .expect("resolved retained snapshot");
 
         let arm64_target = execution_target(&ExecutionPlatform::linux_arm64(), &["target-a"]);
         let arm64_inventory = TargetCapabilityReconciler::reconcile_now(
@@ -714,8 +715,9 @@ mod tests {
     #[test]
     fn retained_selection_rejects_a_changed_accelerator_vendor() {
         let snapshot = local_model_snapshot("fixture-model");
-        let resolved = crate::model::resolved::ResolvedModelLaunch::from_snapshot(&snapshot)
-            .expect("resolved retained snapshot");
+        let resolved =
+            crate::model::engine::resolved_launch::ResolvedModelLaunch::from_snapshot(&snapshot)
+                .expect("resolved retained snapshot");
         let target = execution_target(&ExecutionPlatform::linux_amd64(), &["target-a"]);
         let inventory = TargetCapabilityReconciler::reconcile_now(
             [("target-a", "node-a")],
@@ -741,8 +743,9 @@ mod tests {
     #[test]
     fn retained_selection_rejects_an_engine_kind_the_target_cannot_realize() {
         let snapshot = local_model_snapshot("fixture-model");
-        let mut resolved = crate::model::resolved::ResolvedModelLaunch::from_snapshot(&snapshot)
-            .expect("resolved retained snapshot");
+        let mut resolved =
+            crate::model::engine::resolved_launch::ResolvedModelLaunch::from_snapshot(&snapshot)
+                .expect("resolved retained snapshot");
         let target = execution_target(&ExecutionPlatform::linux_amd64(), &["target-a"]);
         let inventory = TargetCapabilityReconciler::reconcile_now(
             [("target-a", "node-a")],
@@ -757,7 +760,7 @@ mod tests {
             Ok(())
         );
 
-        resolved.engine.source = crate::model::resolved::ResolvedEngineSource::Nix {
+        resolved.engine.source = crate::model::engine::resolved_launch::ResolvedEngineSource::Nix {
             flake: "self".to_owned(),
             package: "engines.llama-cpp.native".to_owned(),
             executable: "llama-server".to_owned(),
@@ -827,8 +830,9 @@ mod tests {
     #[test]
     fn retained_selection_ignores_a_changed_memory_pool_total() {
         let snapshot = local_model_snapshot("fixture-model");
-        let resolved = crate::model::resolved::ResolvedModelLaunch::from_snapshot(&snapshot)
-            .expect("resolved retained snapshot");
+        let resolved =
+            crate::model::engine::resolved_launch::ResolvedModelLaunch::from_snapshot(&snapshot)
+                .expect("resolved retained snapshot");
         let target = execution_target(&ExecutionPlatform::linux_amd64(), &["target-a"]);
         let inventory = TargetCapabilityReconciler::reconcile_now(
             [("target-a", "node-a")],
@@ -854,8 +858,9 @@ mod tests {
     #[test]
     fn retained_selection_rejects_changed_memory_architecture() {
         let snapshot = local_model_snapshot("fixture-model");
-        let resolved = crate::model::resolved::ResolvedModelLaunch::from_snapshot(&snapshot)
-            .expect("resolved retained snapshot");
+        let resolved =
+            crate::model::engine::resolved_launch::ResolvedModelLaunch::from_snapshot(&snapshot)
+                .expect("resolved retained snapshot");
         let target = execution_target(&ExecutionPlatform::linux_amd64(), &["target-a"]);
         let inventory = |memory_architecture| {
             TargetCapabilityReconciler::reconcile_now(
@@ -914,7 +919,7 @@ mod tests {
                 .as_mut()
                 .expect("hardware class selector")
                 .set_memory_architecture(architecture);
-            crate::model::resolved::ResolvedModelLaunch::from_snapshot(&snapshot)
+            crate::model::engine::resolved_launch::ResolvedModelLaunch::from_snapshot(&snapshot)
                 .expect("resolved retained snapshot")
         };
 

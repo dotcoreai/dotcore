@@ -18,7 +18,7 @@ use super::{
     ModelLifecycleError,
     state::{catalog_configuration, configuration, configuration_with_source},
 };
-use crate::model::{engine::EngineIntegrationRegistry, resolved::ResolvedModelLaunch};
+use crate::model::engine::{EngineIntegrationRegistry, resolved_launch::ResolvedModelLaunch};
 
 pub(super) fn workload_launch(
     desired: &ModelDeploymentDeclaration,

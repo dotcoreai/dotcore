@@ -30,8 +30,8 @@ use super::plan::{
     SPECULATIVE_DRAFT_BINDING_ID,
 };
 use crate::model::{
+    engine::resolved_launch::{ResolvedEngineSource, ResolvedModelLaunch},
     engine::split_gguf::split_gguf_entry,
-    resolved::{ResolvedEngineSource, ResolvedModelLaunch},
 };
 
 /// Executable artifact kinds a llama.cpp engine artifact can provide: a Linux CUDA image or a

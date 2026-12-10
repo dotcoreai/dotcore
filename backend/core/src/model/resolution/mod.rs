@@ -50,11 +50,11 @@ use crate::{
     },
     inference::memory_mode::MemoryMode,
     model::{
+        engine::resolved_launch::ResolvedHardwareRequirementsValue,
         engine::{
             CustomArgumentConflict, EngineContext, EngineIntegrationError,
             EngineIntegrationRegistry, engine_artifact_kinds,
         },
-        resolved::ResolvedHardwareRequirementsValue,
         selection::{
             EngineArtifactSelectionError, MatchedEngineTarget, SelectedEngineArtifact,
             select_approved_engine_artifact,
@@ -515,7 +515,7 @@ impl LocalLaunchResolution<'_> {
         );
         let resolution =
             dotcore_domain::deployment::artifact::LaunchIdentityResolution::NodeResolved;
-        crate::model::resolved::validate_resolved_local_snapshot(&local, resolution)
+        crate::model::engine::resolved_launch::validate_resolved_local_snapshot(&local, resolution)
             .map_err(ModelLaunchResolutionError::CatalogResolution)?;
         Ok(local)
     }
@@ -1853,7 +1853,7 @@ mod tests {
             .and_then(|resolution| resolution.into_snapshot())
             .expect("manager admission");
 
-            crate::model::resolved::validate_local_snapshot(&snapshot)
+            crate::model::engine::resolved_launch::validate_local_snapshot(&snapshot)
                 .expect("worker retained-input validation");
             let encoded = snapshot.encode_to_vec();
             let round_trip =
@@ -1862,7 +1862,7 @@ mod tests {
                 )
                 .expect("portable snapshot round trip");
             assert_eq!(round_trip, snapshot);
-            let worker = crate::model::resolved::ResolvedModelLaunch::from_snapshot(
+            let worker = crate::model::engine::resolved_launch::ResolvedModelLaunch::from_snapshot(
                 &dotcore_proto::dotcore::model::v1::ModelDeploymentSnapshot {
                     source: Some(
                         dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(
@@ -1928,7 +1928,7 @@ mod tests {
             )
             .expect("portable snapshot round trip");
         assert_eq!(round_trip, snapshot);
-        let worker = crate::model::resolved::ResolvedModelLaunch::from_snapshot(
+        let worker = crate::model::engine::resolved_launch::ResolvedModelLaunch::from_snapshot(
             &dotcore_proto::dotcore::model::v1::ModelDeploymentSnapshot {
                 source: Some(
                     dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(
@@ -2103,15 +2103,17 @@ mod tests {
             })
         );
         assert_eq!(
-            crate::model::resolved::ResolvedModelLaunch::from_local_snapshot(&snapshot)
-                .expect("launch inputs")
-                .hardware,
+            crate::model::engine::resolved_launch::ResolvedModelLaunch::from_local_snapshot(
+                &snapshot
+            )
+            .expect("launch inputs")
+            .hardware,
             launch
         );
         assert_eq!(
             launch.accelerator_requirements,
             [
-                crate::model::resolved::ResolvedAcceleratorRequirementValue {
+                crate::model::engine::resolved_launch::ResolvedAcceleratorRequirementValue {
                     vendor: "nvidia".to_owned(),
                     minimum_count: 1,
                     minimum_memory_bytes_per_device: 8_000_000_000,
@@ -3239,7 +3241,7 @@ mod tests {
             ArtifactPreparationPolicy::LocalDevelopment as i32
         );
         assert_eq!(engine.launch_identity, "");
-        assert!(crate::model::resolved::validate_local_snapshot(&local).is_err());
+        assert!(crate::model::engine::resolved_launch::validate_local_snapshot(&local).is_err());
     }
 
     #[test]

@@ -32,7 +32,7 @@ use crate::{
         EngineServiceAccess, EngineServingIntegration, EngineTransportFactory, InferenceFuture,
         NativeInferenceProvider, ReportedContext, StartedContextReadError,
     },
-    model::resolved::ResolvedModelLaunch,
+    model::engine::resolved_launch::ResolvedModelLaunch,
     workload_storage::{StorageBindingError, engine_placement, workload_storage},
 };
 
@@ -556,9 +556,10 @@ mod tests {
         const IMAGE_ID: &str =
             "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
         let mut resolved = resolved_launch(Vec::new());
-        resolved.engine.source = crate::model::resolved::ResolvedEngineSource::OciImage {
-            reference: "registry.dotcore.test/fixture:dev".to_owned(),
-        };
+        resolved.engine.source =
+            crate::model::engine::resolved_launch::ResolvedEngineSource::OciImage {
+                reference: "registry.dotcore.test/fixture:dev".to_owned(),
+            };
         resolved.engine.launch_identity = IMAGE_ID.to_owned();
 
         let workload = EngineIntegrationRegistry::production()

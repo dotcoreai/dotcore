@@ -13,13 +13,11 @@ pub(crate) mod compatibility;
 pub(crate) mod controller;
 pub(crate) mod domain;
 pub mod engine;
-pub(crate) mod engine_pin;
 mod memory_parameter_fit;
 mod placement_preview;
 mod recommendation;
 pub(crate) mod repository;
 pub mod resolution;
-pub mod resolved;
 pub(crate) mod selection;
 pub(crate) mod service;
 pub mod sizing_scenario;
@@ -41,6 +39,6 @@ pub type ModelTeardownApplicationRouteBlocker = ApplicationRouteReference;
 /// and validation apply without naming the controller.
 pub fn site_declaration_rules() -> SiteDeclarationRules {
     SiteDeclarationRules {
-        validate_local_model_declaration: engine_pin::validate_node_resolved_declaration,
+        validate_local_model_declaration: engine::engine_pin::validate_node_resolved_declaration,
     }
 }

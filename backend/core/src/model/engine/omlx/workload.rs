@@ -21,7 +21,7 @@ use dotcore_runtime::{
 };
 
 use super::plan::{MODEL_BINDING_ID, PLAN_FORMAT_VERSION, SERVICE_NAME};
-use crate::model::resolved::{ResolvedEngineSource, ResolvedModelLaunch};
+use crate::model::engine::resolved_launch::{ResolvedEngineSource, ResolvedModelLaunch};
 
 /// Executable artifact kinds an oMLX engine artifact can provide: a Nix package for native
 /// runtimes.

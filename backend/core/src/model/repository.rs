@@ -245,7 +245,9 @@ impl ModelDeclarationRepository {
         )?;
         match deployment.snapshot.and_then(|snapshot| snapshot.source) {
             Some(ModelDeploymentSnapshotSource::Local(mut local)) => {
-                crate::model::resolved::strip_secret_engine_parameter_values(&mut local);
+                crate::model::engine::resolved_launch::strip_secret_engine_parameter_values(
+                    &mut local,
+                );
                 Ok(local)
             }
             Some(ModelDeploymentSnapshotSource::Upstream(_)) | None => {
@@ -1610,7 +1612,7 @@ mod tests {
                 .find(|deployment| deployment.model_deployment_id == created.model_deployment_id)
                 .expect("retained deployment");
             assert_eq!(retained.snapshot, created.snapshot);
-            crate::model::resolved::ResolvedModelLaunch::from_declaration(retained)
+            crate::model::engine::resolved_launch::ResolvedModelLaunch::from_declaration(retained)
                 .expect("relaunch from the retained snapshot");
         }
     }

@@ -69,12 +69,12 @@ use tokio_util::sync::CancellationToken;
 use crate::SecretGenerator;
 use crate::inference::EngineReadiness;
 use crate::model::{
+    engine::resolved_launch::ResolvedModelLaunch,
     engine::{self, EngineIntegrationRegistry, started_context::StartedContextRead},
     resolution::{
         apply_profile_defaults, resolve_local_launch, resolve_local_values_on_target,
         select_engine_artifact, select_local_model_on_target,
     },
-    resolved::ResolvedModelLaunch,
 };
 use crate::workload_storage::deployment_storage_keys;
 pub use handle::{DevelopmentOwnershipHandle, DevelopmentOwnershipState, OwnershipHandleError};

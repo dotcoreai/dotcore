@@ -37,7 +37,7 @@ use crate::{
         EngineBindingError, EngineReadinessProbe, EngineTransportFactory, InferenceFuture,
         ReportedContext, StartedContextReadError,
     },
-    model::resolved::ResolvedModelLaunch,
+    model::engine::resolved_launch::ResolvedModelLaunch,
 };
 
 /// Every supported engine, keyed by its unique engine kind.

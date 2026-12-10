@@ -8,11 +8,11 @@ use std::{collections::BTreeSet, path::Path, sync::Arc};
 
 use dotcore::machine_recommendation::IdleMachine;
 use dotcore::model::{
+    engine::resolved_launch::{ResolvedEngineSource, ResolvedModelLaunch},
     resolution::{
         EngineArtifactSelection, EngineLaunchIdentity, ModelLaunchResolutionError,
         resolve_local_launch, resolve_upstream_snapshot, select_engine_artifact,
     },
-    resolved::{ResolvedEngineSource, ResolvedModelLaunch},
 };
 use dotcore_catalog::{
     Catalog, CatalogBuilder, CatalogModelId,

@@ -166,7 +166,7 @@ pub(super) fn started_context_snapshot(
         sizing: snapshot.sizing.clone(),
         ..ResolvedLocalModelDeploymentSnapshot::default()
     };
-    crate::model::resolved::strip_secret_engine_parameter_values(&mut kept);
+    crate::model::engine::resolved_launch::strip_secret_engine_parameter_values(&mut kept);
     kept
 }
 

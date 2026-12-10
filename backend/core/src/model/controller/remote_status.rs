@@ -48,7 +48,7 @@ use super::{
     CurrentStateRepository, InferenceController, ModelLifecycleError, state::status_message,
 };
 use crate::model::{
-    engine_pin::{validate_local_declaration, with_node_pins},
+    engine::engine_pin::{validate_local_declaration, with_node_pins},
     state::{CurrentStateError, retain_start_steps},
 };
 
@@ -1934,7 +1934,7 @@ applicationDeployments: []
         launch_identity: &str,
     ) -> dotcore_proto::dotcore::deployment::v1::NodeResolvedLaunchIdentity {
         dotcore_proto::dotcore::deployment::v1::NodeResolvedLaunchIdentity {
-            selection_key: crate::model::engine_pin::ENGINE_SELECTION_KEY.to_owned(),
+            selection_key: crate::model::engine::engine_pin::ENGINE_SELECTION_KEY.to_owned(),
             launch_identity: launch_identity.to_owned(),
         }
     }

@@ -54,8 +54,8 @@ use super::{
     state::{current_error, desired_error, failed_state},
 };
 use crate::model::{
-    engine_pin::{ENGINE_SELECTION_KEY, unpinned_engine_selection, with_node_pins},
-    resolved::ResolvedModelLaunch,
+    engine::engine_pin::{ENGINE_SELECTION_KEY, unpinned_engine_selection, with_node_pins},
+    engine::resolved_launch::ResolvedModelLaunch,
     state::{CurrentStateError, CurrentStateRepository},
 };
 
@@ -1580,7 +1580,7 @@ mod tests {
             input.model_deployments().expect("deployments"),
         )
         .expect("one pinned deployment");
-        crate::model::resolved::ResolvedModelLaunch::from_declaration(&declaration)
+        crate::model::engine::resolved_launch::ResolvedModelLaunch::from_declaration(&declaration)
             .expect("pinned launch")
             .engine
             .launch_identity

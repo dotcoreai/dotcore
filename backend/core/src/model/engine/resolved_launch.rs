@@ -57,7 +57,7 @@ impl ResolvedModelLaunch {
     pub(crate) fn from_declaration(
         declaration: &ModelDeploymentDeclaration,
     ) -> Result<Self, CatalogError> {
-        let snapshot = crate::model::engine_pin::launch_snapshot(declaration)
+        let snapshot = crate::model::engine::engine_pin::launch_snapshot(declaration)
             .ok_or_else(|| invalid("deployment declaration has no immutable model snapshot"))?;
         Self::from_snapshot(&snapshot)
     }

@@ -37,7 +37,10 @@ pub(super) fn register_observation_status(
     let lifecycle = match observation {
         WorkloadObservation::Starting(_) => ModelDeploymentStatus::Loading,
         WorkloadObservation::Running(workload) => {
-            let resolved = crate::model::resolved::ResolvedModelLaunch::from_declaration(desired)
+            let resolved =
+                crate::model::engine::resolved_launch::ResolvedModelLaunch::from_declaration(
+                    desired,
+                )
                 .map_err(catalog_configuration)?;
             let service = crate::model::engine::http_service(workload)
                 .ok_or_else(|| configuration("Runtime returned no http service binding"))?;

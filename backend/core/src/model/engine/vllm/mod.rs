@@ -40,7 +40,7 @@ use crate::{
         EngineBindingError, EngineReadinessProbe, EngineTransportFactory, InferenceFuture,
         ReportedContext, StartedContextReadError,
     },
-    model::resolved::ResolvedModelLaunch,
+    model::engine::resolved_launch::ResolvedModelLaunch,
 };
 
 /// The vLLM engine.

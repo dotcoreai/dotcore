@@ -65,7 +65,7 @@ use crate::{
     deployment_logs::PreparationOwner,
     dispatch::model::{RuntimeTargetError, RuntimeTargetMap, TargetObservation},
     model::{
-        engine::started_context::StartedContextRead, resolved::ResolvedModelLaunch,
+        engine::resolved_launch::ResolvedModelLaunch, engine::started_context::StartedContextRead,
         selection::RetainedTargetCapabilityError,
     },
 };
@@ -2130,7 +2130,7 @@ where
     async fn target_capability_mismatch(
         &self,
         target: &dotcore_proto::dotcore::site::v1::ExecutionTarget,
-        resolved: &crate::model::resolved::ResolvedModelLaunch,
+        resolved: &crate::model::engine::resolved_launch::ResolvedModelLaunch,
     ) -> Result<Option<RetainedTargetCapabilityError>, ModelLifecycleError> {
         let inventory = self
             .target_capabilities
@@ -2151,7 +2151,7 @@ where
     fn select_artifacts(
         &self,
         target: &dotcore_proto::dotcore::site::v1::ExecutionTarget,
-        resolved: &crate::model::resolved::ResolvedModelLaunch,
+        resolved: &crate::model::engine::resolved_launch::ResolvedModelLaunch,
         preparations: &BTreeMap<String, PreparedDeployment>,
         deployment_id: &str,
     ) -> Result<Option<(PreparedModelArtifacts, bool)>, ModelLifecycleError> {
@@ -3504,9 +3504,7 @@ fn protected_startup_values(
             }
             _ => None,
         })
-        .chain(crate::model::resolved::secret_engine_parameter_values(
-            desired,
-        ));
+        .chain(crate::model::engine::resolved_launch::secret_engine_parameter_values(desired));
     crate::management_logs::ProtectedLogValues::new(values)
 }
 

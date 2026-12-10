@@ -29,7 +29,7 @@ use super::{
         TOKENIZER_BINDING_ID, VISION_BINDING_ID,
     },
 };
-use crate::model::resolved::ResolvedModelLaunch;
+use crate::model::engine::resolved_launch::ResolvedModelLaunch;
 
 /// Executable artifact kinds a Strata engine artifact can provide.
 pub(super) const ARTIFACT_KINDS: &[WorkloadArtifactKind] = &[WorkloadArtifactKind::Oci];
@@ -243,9 +243,10 @@ mod tests {
     #[test]
     fn workload_runs_the_wrapper_under_init_on_one_device_with_a_read_only_model_mount() {
         let mut model = resolved();
-        model.engine.source = crate::model::resolved::ResolvedEngineSource::OciImage {
-            reference: "dotcore/strata:0.2.13".to_owned(),
-        };
+        model.engine.source =
+            crate::model::engine::resolved_launch::ResolvedEngineSource::OciImage {
+                reference: "dotcore/strata:0.2.13".to_owned(),
+            };
         model.engine.launch_identity = IMAGE_ID.to_owned();
 
         let workload = workload(&model, &target(&["GPU-0"]), &prepared()).expect("workload");

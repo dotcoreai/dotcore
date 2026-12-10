@@ -43,7 +43,7 @@ use crate::{
         EngineReadinessProbe, EngineTransportFactory, InferenceFuture, ReportedContext,
         StartedContextReadError,
     },
-    model::resolved::ResolvedModelLaunch,
+    model::engine::resolved_launch::ResolvedModelLaunch,
 };
 #[cfg(test)]
 pub(crate) use plan::translate;

@@ -33,7 +33,7 @@ use dotcore_site::{
 use tokio::time::Instant;
 use tracing::{Instrument, info, info_span, warn};
 
-use crate::model::resolved::ResolvedModelLaunch;
+use crate::model::engine::resolved_launch::ResolvedModelLaunch;
 use crate::serving_state::{
     NodeDispatch, NodeServingTarget, NodeTransport, ServingTargetsPublisher, declared_request_kinds,
 };

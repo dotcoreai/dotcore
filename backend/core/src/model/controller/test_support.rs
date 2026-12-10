@@ -1197,7 +1197,7 @@ pub(super) fn test_engine_binding(
     deployment: &ModelDeploymentDeclaration,
     workload: &ObservedWorkload,
 ) -> crate::inference::EngineBinding {
-    let resolved = crate::model::resolved::ResolvedModelLaunch::from_snapshot(
+    let resolved = crate::model::engine::resolved_launch::ResolvedModelLaunch::from_snapshot(
         deployment.snapshot.as_ref().expect("deployment snapshot"),
     )
     .expect("resolved launch");
@@ -1245,8 +1245,9 @@ pub(crate) fn test_engine_binding_for_values(
         }
         _ => panic!("local snapshot"),
     }
-    let resolved = crate::model::resolved::ResolvedModelLaunch::from_snapshot(&snapshot)
-        .expect("resolved launch");
+    let resolved =
+        crate::model::engine::resolved_launch::ResolvedModelLaunch::from_snapshot(&snapshot)
+            .expect("resolved launch");
     test_engine_integrations()
         .bind_workload(&resolved.snapshot, deployment_id, &service)
         .expect("engine binding")
