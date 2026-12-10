@@ -10,21 +10,21 @@ use dotcore_site::{repository::ApplicationRouteReference, validation::SiteDeclar
 
 mod advisory;
 pub(crate) mod compatibility;
-pub mod controller;
-pub mod domain;
+pub(crate) mod controller;
+pub(crate) mod domain;
 pub mod engine;
 pub(crate) mod engine_pin;
 pub(crate) mod memory_mode;
 mod memory_parameter_fit;
 mod placement_preview;
 mod recommendation;
-pub mod repository;
+pub(crate) mod repository;
 pub mod resolution;
 pub mod resolved;
 pub(crate) mod selection;
-pub mod service;
+pub(crate) mod service;
 pub mod sizing_scenario;
-pub mod state;
+pub(crate) mod state;
 mod upstream;
 
 pub use recommendation::{
