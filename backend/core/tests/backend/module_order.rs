@@ -89,11 +89,17 @@ const MODEL_ALLOWED: &[(&str, &str)] = &[
     // kept until the realizer's collaborators move out of `model/controller/`
     ("model/realizer/node_logs.rs", "controller"),
     // kept until the realizer's collaborators move out of `model/controller/`
+    ("model/realizer/ownership.rs", "controller"),
+    // kept until the realizer's collaborators move out of `model/controller/`
     ("model/realizer/preparation.rs", "controller"),
+    // kept until the realizer's collaborators move out of `model/controller/`
+    ("model/realizer/realization.rs", "controller"),
     // kept until the realizer's collaborators move out of `model/controller/`
     ("model/realizer/reconciliation/crash.rs", "controller"),
     // kept until the realizer's collaborators move out of `model/controller/`
     ("model/realizer/reconciliation/mod.rs", "controller"),
+    // kept until the realizer's collaborators move out of `model/controller/`
+    ("model/realizer/teardown.rs", "controller"),
 ];
 
 #[test]

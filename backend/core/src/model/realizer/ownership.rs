@@ -14,16 +14,16 @@ use dotcore_domain::valid_id;
 use dotcore_proto::dotcore::{model::v1::ModelDeploymentDeclaration, site::v1::Site};
 use dotcore_runtime::{MAX_WORKLOAD_ID_BYTES, ObservedWorkload, WorkloadId, WorkloadObservation};
 
-use super::{
+use crate::dispatch::model::{RuntimeTargetMap, TargetObservation};
+use crate::model::controller::{
     ModelLifecycleError,
     state::{configuration, desired_state, observation_identity},
 };
-use crate::dispatch::model::{RuntimeTargetMap, TargetObservation};
 use crate::model::realizer::launch::{
     execution_target, resolved_launch, selected_target, workload_launch,
 };
 
-pub(super) fn validate_desired(
+pub(in crate::model) fn validate_desired(
     site: &Site,
     runtimes: &RuntimeTargetMap,
 ) -> Result<(), ModelLifecycleError> {

@@ -497,7 +497,7 @@ impl TestDesired {
         }
     }
 
-    pub(super) fn fail_next(&self, failure: TestFailure) {
+    pub(in crate::model) fn fail_next(&self, failure: TestFailure) {
         *self.failure.lock().expect("failure") = Some(failure);
     }
 
@@ -2342,7 +2342,7 @@ fn retain_local_development_image(
     engine.launch_identity = image_id.to_owned();
 }
 
-pub(super) fn assert_result(
+pub(in crate::model) fn assert_result(
     failure: TestFailure,
     result: Result<impl std::fmt::Debug, ModelLifecycleError>,
 ) {

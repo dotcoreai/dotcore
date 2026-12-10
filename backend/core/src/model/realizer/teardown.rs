@@ -20,9 +20,9 @@ use dotcore_runtime::WorkloadObservation;
 use dotcore_site::view::fencing::{LifecycleOperationAttempt, LifecycleOperationToken};
 use tracing::{Instrument, Span, error, field, info_span};
 
-use super::{
-    InferenceControllerInner, ModelLifecycleError,
-    ownership::validate_teardown_observation,
+use super::{InferenceControllerInner, ownership::validate_teardown_observation};
+use crate::model::controller::{
+    ModelLifecycleError,
     state::{current_error, observation_identity, unloading_state},
 };
 use crate::{
@@ -117,9 +117,9 @@ impl TeardownError {
 }
 impl<D, S, R> InferenceControllerInner<D, S, R>
 where
-    D: super::ModelRealizationInput,
+    D: crate::model::controller::ModelRealizationInput,
     S: CurrentStateRepository,
-    R: super::ModelRealizationResults,
+    R: crate::model::controller::ModelRealizationResults,
 {
     pub(in crate::model) async fn reconcile_absent(
         &self,
@@ -443,7 +443,7 @@ fn ensure_unloading_state<S: CurrentStateRepository>(
         .model_deployments
         .into_iter()
         .find(|record| record.model_deployment_id == desired.model_deployment_id);
-    if super::state::reconciled_generation(existing.as_ref(), desired)
+    if crate::model::controller::state::reconciled_generation(existing.as_ref(), desired)
         && existing
             .as_ref()
             .and_then(|record| record.state.as_ref())
@@ -503,12 +503,12 @@ pub(super) fn record_teardown_failure<S: CurrentStateRepository>(
 
 impl<D, S, R> InferenceControllerInner<D, S, R>
 where
-    D: super::ModelRealizationInput,
+    D: crate::model::controller::ModelRealizationInput,
     S: CurrentStateRepository,
-    R: super::ModelRealizationResults,
+    R: crate::model::controller::ModelRealizationResults,
 {
     /// Removes local operational state and returns exact cleanup evidence to the manager owner.
-    pub(super) fn finalize_absent(
+    pub(in crate::model) fn finalize_absent(
         &self,
         desired: &ModelDeploymentDeclaration,
         realization_generation: Option<u64>,
@@ -585,6 +585,7 @@ mod tests {
     use tokio::sync::{Mutex as AsyncMutex, Notify};
 
     use super::{record_teardown_failure, teardown_workload};
+    use crate::model::realizer::InferenceControllerInner;
     use crate::model::realizer::launch::workload_launch;
     use crate::{
         deployment_logs::{
@@ -593,7 +594,7 @@ mod tests {
         dispatch::model::{RuntimeTargetMapBuilder, TargetObservation},
         model::{
             controller::{
-                InferenceControllerInner, ModelRealizationInput,
+                ModelRealizationInput,
                 accelerator_memory::AcceleratorAttribution,
                 test_support::{
                     TestCurrent, TestDesired, TestFailure, assert_result, current_deployment,

@@ -749,7 +749,9 @@ fn gib(bytes: u64) -> f64 {
     bytes as f64 / (1_u64 << 30) as f64
 }
 
-pub(super) fn unloading_state(previous: Option<&ModelDeploymentState>) -> ModelDeploymentState {
+pub(in crate::model) fn unloading_state(
+    previous: Option<&ModelDeploymentState>,
+) -> ModelDeploymentState {
     let mut state = previous.cloned().unwrap_or_else(loading_state);
     state.status = ModelDeploymentStatus::Unloading as i32;
     state.status_message = status_message(ModelDeploymentStatus::Unloading).to_owned();

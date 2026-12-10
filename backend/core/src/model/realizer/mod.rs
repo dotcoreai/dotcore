@@ -17,8 +17,11 @@ use crate::{
 pub(in crate::model) mod launch;
 pub(in crate::model) mod launch_pins;
 mod node_logs;
+pub(in crate::model) mod ownership;
 pub(in crate::model) mod preparation;
+pub(in crate::model) mod realization;
 pub(in crate::model) mod reconciliation;
+mod teardown;
 
 pub(crate) use node_logs::NodeModelLogs;
 

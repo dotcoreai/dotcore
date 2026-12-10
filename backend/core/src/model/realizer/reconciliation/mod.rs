@@ -43,11 +43,13 @@ use dotcore_site::{
 use tokio::{sync::Notify, time::Instant};
 use tracing::{Instrument, Span, debug, error, field, info, info_span, warn};
 
-use super::InferenceControllerInner;
+use super::{
+    InferenceControllerInner,
+    ownership::{validate_action_observation, validate_observations},
+};
 use crate::model::controller::{
     ModelLifecycleError,
     construction::site_with_deployments,
-    ownership::{validate_action_observation, validate_observations},
     serving_targets::{ReadyServingTarget, serving_targets},
     state::{
         RegisteredObservationStatus, apply_observation, checking_model_artifacts_state,

@@ -32,9 +32,9 @@ use tracing::warn;
 use super::state::{current_error, desired_state, state_from_observation, unloading_state};
 use super::{
     InferenceController, InferenceControllerInner, ModelLifecycleError,
-    ownership::{validate_desired, validate_observations},
     state::{configuration, configuration_with_source, is_absent, observation_identity},
 };
+use crate::model::realizer::ownership::{validate_desired, validate_observations};
 use crate::model::realizer::reconciliation::paused_initial_state;
 use crate::serving_state::{LocalServingTargetsPublisher, ServingTargetsPublisher};
 use crate::{
@@ -542,7 +542,7 @@ pub(in crate::model) fn site_with_deployments<D: super::ModelRealizationInput>(
 }
 
 /// Validates desired deployments and discovered observations before controller construction.
-pub(super) fn validate_runtime_inputs(
+pub(in crate::model) fn validate_runtime_inputs(
     site: &Site,
     runtimes: &RuntimeTargetMap,
     observations: &[TargetObservation],
