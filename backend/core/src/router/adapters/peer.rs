@@ -32,13 +32,11 @@ use super::{
     AdapterAttempt, AdapterAttemptDisposition, AdapterError, AdapterResponse, UpstreamResponse,
 };
 use crate::{
-    inference::{InferenceError, InferenceRequest},
+    inference::{InferenceError, InferenceRequest, PEER_INFERENCE_MESSAGE_LIMIT_BYTES},
     model::controller::serving_targets::{NodeServingTarget, NodeTransport},
     router::{
         cancellation::{RequestCancellation, RequestCancellationReason},
-        peer_service::{
-            ExactTargetAdmission, PEER_INFERENCE_MESSAGE_LIMIT_BYTES, peer_invalid_request,
-        },
+        peer_service::{ExactTargetAdmission, peer_invalid_request},
     },
 };
 

@@ -5,9 +5,7 @@ use std::io;
 use tokio::{io::AsyncReadExt, sync::watch};
 
 use super::{errors::OpenAiBodyReadError, watchers::wait_for_request_cancellation};
-
-/// Largest public OpenAI-compatible request body the inference listener accepts.
-pub(crate) const MAX_OPENAI_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
+use crate::inference::MAX_OPENAI_REQUEST_BODY_BYTES;
 
 #[derive(Debug)]
 pub(super) struct OpenAiRequestHead {

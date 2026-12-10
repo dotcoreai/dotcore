@@ -16,10 +16,7 @@ use dotcore_proto::dotcore::inference::v1::{
 use dotcore_proto::google::protobuf::NullValue;
 use serde_json::{Map, Value, value::RawValue};
 
-use crate::{
-    inference::{InvalidRequest, request_controls},
-    router::peer_service::PEER_INFERENCE_MESSAGE_LIMIT_BYTES,
-};
+use crate::inference::{InvalidRequest, PEER_INFERENCE_MESSAGE_LIMIT_BYTES, request_controls};
 
 /// Encodes a validated Chat request body for a selected endpoint that serves the model under
 /// `wire_model`, such as an engine's served model id or an upstream provider's model id, in

@@ -23,6 +23,14 @@ use dotcore_proto::dotcore::inference::v1::{
 use dotcore_proto::dotcore::model::v1::{ResolvedLocalModelDeploymentSnapshot, StartedContext};
 use tokio::sync::{mpsc, watch};
 
+/// Largest public OpenAI-compatible request body the inference listener accepts.
+pub(crate) const MAX_OPENAI_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
+
+/// Largest encoded peer inference message in either direction: a complete public request body
+/// plus room for the exact-target identity and protobuf framing.
+pub(crate) const PEER_INFERENCE_MESSAGE_LIMIT_BYTES: usize =
+    MAX_OPENAI_REQUEST_BODY_BYTES + 1024 * 1024;
+
 /// Boxed future returned by one engine probe or invocation operation.
 pub(crate) type InferenceFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 

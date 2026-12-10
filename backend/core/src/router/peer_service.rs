@@ -34,17 +34,13 @@ use super::{
 };
 use crate::{
     inference::{
-        InferenceError, InferenceRequest, InvalidRequest, InvalidRequestCategory, request_controls,
+        InferenceError, InferenceRequest, InvalidRequest, InvalidRequestCategory,
+        PEER_INFERENCE_MESSAGE_LIMIT_BYTES, request_controls,
     },
     model::controller::serving_targets::{
         LocalServingTarget, LocalServingTargetsSource, ServingTargetsLease,
     },
 };
-
-/// Largest encoded peer inference message in either direction: a complete public request body
-/// plus room for the exact-target identity and protobuf framing.
-pub(crate) const PEER_INFERENCE_MESSAGE_LIMIT_BYTES: usize =
-    super::http::MAX_OPENAI_REQUEST_BODY_BYTES + 1024 * 1024;
 
 /// Ordered frames of one exact-target attempt as sent to the manager.
 type ExactTargetFrames =

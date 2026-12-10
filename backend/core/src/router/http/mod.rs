@@ -12,4 +12,3 @@ mod tests;
 
 pub(crate) use connection::handle_inference_connection;
 pub use errors::ConnectionError;
-pub(crate) use request::MAX_OPENAI_REQUEST_BODY_BYTES;
