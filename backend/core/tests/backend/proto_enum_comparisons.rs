@@ -14,10 +14,10 @@ use crate::source_scan::{
     relative_path, source_files, source_root, test_gated_modules,
 };
 
-/// Today's comparisons as (file under `core/src`, how many it holds). Each entry is lowered and
-/// then removed by the increment named above it; never add one or raise a count.
+/// Today's comparisons as (file under `core/src`, how many it holds). Each count is lowered and
+/// then its entry removed as the files named above it convert; never add one or raise a count.
 const ALLOWED: &[(&str, usize)] = &[
-    // removed by 03.41: model owner, realizer and root
+    // removed when the comparisons convert: model owner, realizer and root
     ("model/controller/launch_pins.rs", 2),
     ("model/controller/node_targets.rs", 3),
     ("model/controller/node_view/mod.rs", 2),
@@ -30,7 +30,7 @@ const ALLOWED: &[(&str, usize)] = &[
     ("model/controller/upstream.rs", 1),
     ("model/memory_mode.rs", 1),
     ("model/repository.rs", 3),
-    // removed by 03.42: engines basalt, strata and ninfer
+    // removed when the comparisons convert: engines basalt, strata and ninfer
     ("model/engine/basalt/declaration.rs", 6),
     ("model/engine/basalt/plan.rs", 1),
     ("model/engine/basalt/realization.rs", 1),
@@ -43,7 +43,7 @@ const ALLOWED: &[(&str, usize)] = &[
     ("model/engine/strata/plan.rs", 1),
     ("model/engine/strata/realization.rs", 1),
     ("model/engine/strata/workload.rs", 2),
-    // removed by 03.42b: engines vllm, llama_cpp and omlx, and the shared engine files
+    // removed when the comparisons convert: engines vllm, llama_cpp and omlx, and the shared engine files
     ("model/engine/definition.rs", 1),
     ("model/engine/instruction_roles.rs", 2),
     ("model/engine/llama_cpp/declaration.rs", 2),
@@ -57,7 +57,7 @@ const ALLOWED: &[(&str, usize)] = &[
     ("model/engine/vllm/plan.rs", 1),
     ("model/engine/vllm/realization.rs", 1),
     ("model/engine/vllm/workload.rs", 2),
-    // removed by 03.43: application
+    // removed when the comparisons convert: application
     ("application/controller/crash.rs", 2),
     ("application/controller/launch.rs", 1),
     ("application/controller/logs.rs", 1),
@@ -67,7 +67,7 @@ const ALLOWED: &[(&str, usize)] = &[
     ("application/controller/remote_status.rs", 1),
     ("application/controller/startup.rs", 1),
     ("application/repository.rs", 2),
-    // removed by 03.44: the rest
+    // removed when the comparisons convert: the rest
     ("deployment_logs/client.rs", 2),
     ("diagnostic/site.rs", 2),
     ("inference/openai_compatible_codec.rs", 1),
@@ -148,8 +148,8 @@ mod tests {
 }
 
 /// Lines of the `==` and `!=` comparisons, and of the equality assertions, in the production code
-/// of `source` where either operand is cast to `i32`, alone or wrapped in `Some`. Only proto enums are cast to `i32` for a
-/// comparison in `core`, so the cast marks one.
+/// of `source` where either operand is cast to `i32`, alone or wrapped in `Some`. Only proto enums
+/// are cast to `i32` for a comparison in `core`, so the cast marks one.
 fn enum_comparison_lines(label: &str, source: &str) -> Vec<usize> {
     let file = syn::parse_file(source).unwrap_or_else(|error| panic!("{label} parses: {error}"));
     let mut collector = EnumComparisons { lines: Vec::new() };

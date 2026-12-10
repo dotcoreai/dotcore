@@ -10,6 +10,7 @@ use std::{
     path::Path,
 };
 
+use proc_macro2::{TokenStream, TokenTree};
 use syn::visit::{self, Visit};
 
 use crate::source_scan::{
@@ -43,14 +44,14 @@ const TOP_LEVEL_ROWS: &[&[&str]] = &[
     &["composition", "development", "testing"],
 ];
 
-/// Today's upward imports as (importing file under `core/src`, imported module). Each entry is
-/// removed by the increment named above it; never add one.
+/// Today's upward imports as (importing file under `core/src`, imported module). Each entry goes
+/// away once the move named above it lands; never add one.
 const TOP_LEVEL_ALLOWED: &[(&str, &str)] = &[
-    // removed by 02.31
+    // removed when node memory moves under capacity
     ("model/placement_preview.rs", "node_memory"),
-    // removed by 02.23
+    // removed when the memory mode value is split from its resolution
     ("inference/simulated.rs", "model"),
-    // removed by 02.27
+    // removed when sizing fit moves out of telemetry
     ("telemetry/fit/mod.rs", "model"),
 ];
 
@@ -78,43 +79,44 @@ const MODEL_ROWS: &[&[&str]] = &[
 ];
 
 /// Today's upward imports between `model` modules, in the same form as `TOP_LEVEL_ALLOWED`. Each
-/// entry is removed by the increment named above it, or kept for the reason it names; never add
-/// one.
+/// entry goes away once the move named above it lands, or is kept for the reason it names; never
+/// add one.
 const MODEL_ALLOWED: &[(&str, &str)] = &[
-    // removed by 02.24 (B1)
+    // removed when the resolved launch and engine pin types move under `model/engine/`
     ("model/resolved.rs", "engine"),
-    // removed by 02.24 (B1)
+    // removed when the resolved launch and engine pin types move under `model/engine/`
     ("model/resolved.rs", "engine_pin"),
-    // removed by 02.23 (B2)
+    // removed when the memory mode value is split from its resolution
     ("model/resolved.rs", "memory_mode"),
-    // removed by 02.23 (B2)
+    // removed when the memory mode value is split from its resolution
     ("model/engine/basalt/plan.rs", "memory_mode"),
-    // removed by 02.23 (B2)
+    // removed when the memory mode value is split from its resolution
     ("model/engine/llama_cpp/plan.rs", "memory_mode"),
-    // removed by 02.23 (B2)
+    // removed when the memory mode value is split from its resolution
     ("model/engine/llama_cpp/readiness.rs", "memory_mode"),
-    // removed by 02.23 (B2)
+    // removed when the memory mode value is split from its resolution
     ("model/engine/ninfer/plan.rs", "memory_mode"),
-    // removed by 02.23 (B2)
+    // removed when the memory mode value is split from its resolution
     ("model/engine/strata/plan.rs", "memory_mode"),
-    // removed by 02.23 (B2)
+    // removed when the memory mode value is split from its resolution
     ("model/engine/vllm/plan.rs", "memory_mode"),
-    // removed by 02.23 (B2): the declaration tests import `MemoryMode`
+    // removed when the memory mode value is split from its resolution: the declaration tests
+    // import `MemoryMode`
     ("model/engine/basalt/declaration.rs", "memory_mode"),
-    // removed by 02.23 (B2)
+    // removed when the memory mode value is split from its resolution
     ("model/engine/strata/declaration.rs", "memory_mode"),
-    // removed by 02.23 (B2)
+    // removed when the memory mode value is split from its resolution
     ("model/engine/vllm/declaration.rs", "memory_mode"),
-    // kept unless the crate split gate (06.01) picks a crate: the declaration tests resolve
-    // through `model::resolution`
+    // kept while engines stay in this crate: the declaration tests resolve through
+    // `model::resolution`
     ("model/engine/basalt/declaration.rs", "resolution"),
-    // kept unless the crate split gate (06.01) picks a crate
+    // kept while engines stay in this crate
     ("model/engine/ninfer/declaration.rs", "resolution"),
-    // kept unless the crate split gate (06.01) picks a crate
+    // kept while engines stay in this crate
     ("model/engine/strata/declaration.rs", "resolution"),
-    // kept unless the crate split gate (06.01) picks a crate
+    // kept while engines stay in this crate
     ("model/engine/vllm/declaration.rs", "resolution"),
-    // removed by 02.04c (B3)
+    // removed when `memory_mode` becomes a child of `resolution`
     ("model/memory_mode.rs", "resolution"),
 ];
 
@@ -156,6 +158,8 @@ fn body() -> crate::epsilon::Kind {
     let _ = crate::zeta::call();
     let _ = super::super::upper::call();
     tracing::info!(value = crate::eta::VALUE, "message");
+    let _ = matches!(x, Some(crate::lambda::Kind));
+    info!(v = f(super::mu::call()));
     unimplemented!()
 }
 
@@ -201,6 +205,8 @@ mod nested {
             "zeta::call",
             "model::upper::call",
             "eta::VALUE",
+            "lambda::Kind",
+            "model::controller::mu::call",
             "theta::Out",
             "iota::Item",
             "model::controller::leaf::kappa::Item",
@@ -329,6 +335,17 @@ fn check_rows(
         unplaced.is_empty(),
         "modules missing from {rows_name} (place each in a row, and in the order in \
          backend/AGENTS.md): {unplaced:?}"
+    );
+
+    let stale: Vec<&&str> = rows
+        .iter()
+        .flat_map(|row| row.iter())
+        .filter(|module| !declared.iter().any(|name| name == **module))
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "{rows_name} names modules that no longer exist (remove them from the rows, and from \
+         backend/AGENTS.md): {stale:?}"
     );
 
     let mut problems = Vec::new();
@@ -627,8 +644,8 @@ fn is_strict_test_scope(relative: &str) -> bool {
 
 /// Paths after `crate::` that `source` references, in `use` statements, inline paths and macro
 /// arguments, skipping `#[cfg(test)]` code unless `include_tests`. `module` is the path of the
-/// file's module, used to resolve `super::` paths to crate paths. Each path is its segments, so a second-level check
-/// can read `path[1]`.
+/// file's module, used to resolve `super::` paths to crate paths. Each path is its segments, so a
+/// second-level check can read `path[1]`.
 fn crate_imports(
     label: &str,
     module: &[String],
@@ -691,6 +708,30 @@ impl CrateImports {
             }
         }
     }
+
+    /// Records every path in `tokens` that starts with `crate` or `super`, descending into groups.
+    fn record_token_paths(&mut self, tokens: TokenStream) {
+        let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+        let mut position = 0;
+        while position < tokens.len() {
+            match &tokens[position] {
+                TokenTree::Group(group) => {
+                    self.record_token_paths(group.stream());
+                    position += 1;
+                }
+                TokenTree::Ident(ident) if ident == "crate" || ident == "super" => {
+                    let mut segments = vec![ident.to_string()];
+                    position += 1;
+                    while let Some(segment) = path_segment_after(&tokens, position) {
+                        segments.push(segment);
+                        position += 3;
+                    }
+                    self.record_path(&segments);
+                }
+                _ => position += 1,
+            }
+        }
+    }
 }
 
 impl<'ast> Visit<'ast> for CrateImports {
@@ -723,28 +764,25 @@ impl<'ast> Visit<'ast> for CrateImports {
         visit::visit_path(self, path);
     }
 
-    // Macro arguments are unparsed tokens, so scan their text for `crate :: a :: b`.
+    // Macro arguments are unparsed tokens, so walk them for `crate::` and `super::` paths.
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-        let tokens = mac.tokens.to_string();
-        let words: Vec<&str> = tokens.split_whitespace().collect();
-        for (start, word) in words.iter().enumerate() {
-            if *word != "crate" {
-                continue;
-            }
-            let mut path = Vec::new();
-            let mut position = start + 1;
-            while words.get(position) == Some(&"::") {
-                let Some(segment) = words.get(position + 1) else {
-                    break;
-                };
-                path.push(segment.trim_matches(|c: char| !c.is_alphanumeric() && c != '_'));
-                position += 2;
-            }
-            if !path.is_empty() {
-                self.paths
-                    .push(path.into_iter().map(str::to_string).collect());
-            }
-        }
+        self.record_token_paths(mac.tokens.clone());
         visit::visit_macro(self, mac);
+    }
+}
+
+/// The identifier of the `:: ident` pair that sits at `position` in `tokens`, if there is one.
+fn path_segment_after(tokens: &[TokenTree], position: usize) -> Option<String> {
+    match (
+        tokens.get(position)?,
+        tokens.get(position + 1)?,
+        tokens.get(position + 2)?,
+    ) {
+        (TokenTree::Punct(first), TokenTree::Punct(second), TokenTree::Ident(ident))
+            if first.as_char() == ':' && second.as_char() == ':' =>
+        {
+            Some(ident.to_string())
+        }
+        _ => None,
     }
 }

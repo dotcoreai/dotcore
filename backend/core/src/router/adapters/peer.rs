@@ -933,7 +933,7 @@ mod tests {
         };
         // The worker's refusal reads like a local one.
         assert_eq!(
-            crate::router::adapters::failure_stage(&error),
+            crate::inference::adapter::failure_stage(&error),
             "unsupported_request_kind"
         );
     }

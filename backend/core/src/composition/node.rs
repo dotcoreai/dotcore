@@ -180,13 +180,12 @@ impl NodeServices {
                     // Records each collection the reporter publishes, including one already
                     // published by the node's first report.
                     let writer = tokio::spawn(log_unexpected_loop_end(
-                        "collection_metrics_writer",
+                        "workload_metrics_writer",
                         workload_metrics.run(),
                     ));
                     *workload_metrics_task
                         .lock()
-                        .expect("node collection metrics writer lock") =
-                        Some(writer.abort_handle());
+                        .expect("node workload metrics writer lock") = Some(writer.abort_handle());
                     if reported_initial {
                         reporter.start_after_initial()
                     } else {

@@ -1,4 +1,7 @@
 //! Engine adapter wire types shared by the router's adapters and the engine transports.
+//!
+//! The types describe one attempt to serve a request on an engine and how it fails. The router
+//! and the engine transports both build on them, so neither depends on the other.
 
 use dotcore_proto::dotcore::inference::v1::{
     ChatCompletionResult, ChatStreamEvent, DecisionResult,

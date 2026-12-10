@@ -1,4 +1,7 @@
 //! Conversion of system times to the protobuf timestamp.
+//!
+//! Callers hand over a standard system time and get the message the generated bindings carry.
+//! Times outside what the message can hold are clamped instead of failing.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

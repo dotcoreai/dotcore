@@ -34,21 +34,21 @@ const STANDING_EXCEPTIONS: &[(&str, &str)] = &[
     ),
 ];
 
-/// Today's uses as (file under `core/src`, how many it holds); a file split between increments
-/// has one entry each, and they add up. Each entry is lowered and then removed by the increment
-/// named above it; never add one or raise a count.
+/// Today's uses as (file under `core/src`, how many it holds); a file split between groups
+/// has one entry each, and they add up. Each count is lowered and then its entry removed as the
+/// group named above it returns domain values; never add one or raise a count.
 const ALLOWED: &[(&str, usize)] = &[
-    // removed by 03.46: model lifecycle lists (`ListModelDeploymentsResponse`)
+    // removed when the returns convert: model lifecycle lists (`ListModelDeploymentsResponse`)
     ("model/controller/mod.rs", 1),
     ("model/controller/operations.rs", 2),
     ("model/controller/projection.rs", 2),
-    // removed by 03.47: model planner answers (`ListModelProfileCompatibilityResponse`,
+    // removed when the returns convert: model planner answers (`ListModelProfileCompatibilityResponse`,
     // `ListModelRecommendationsResponse`)
     ("model/compatibility.rs", 1),
     ("model/controller/mod.rs", 6),
     ("model/controller/operations.rs", 4),
     ("model/repository.rs", 3),
-    // removed by 03.48: application lifecycle (`ListApplicationDeploymentsResponse`,
+    // removed when the returns convert: application lifecycle (`ListApplicationDeploymentsResponse`,
     // `ListApplicationTargetsResponse`)
     ("application/controller/mod.rs", 5),
     ("application/controller/operations.rs", 1),

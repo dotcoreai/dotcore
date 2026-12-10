@@ -821,13 +821,12 @@ mod tests {
     use prost::Message;
     use tokio_util::sync::CancellationToken;
 
-    use crate::management_logs::REDACTION;
-
     use super::{
         CancellableDiagnosticStream, DiagnosticHistoryState, DiagnosticSourceState, Frame,
         MAX_EVENT_BYTES, MAX_FIELDS, MAX_HISTORY_SOURCE_BYTES, READ_CHUNK_BYTES, follow,
         read_history,
     };
+    use crate::management_logs::REDACTION;
 
     #[test]
     fn history_preserves_credential_and_endpoint_values_and_reports_malformed_input() {
