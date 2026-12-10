@@ -9,17 +9,10 @@
 //! manager state; lifecycle operations and deployment logs reach the model
 //! service through dedicated controller traits.
 
-use std::{
-    collections::BTreeSet,
-    future::Future,
-    sync::{Arc, Mutex},
-};
+use std::{collections::BTreeSet, future::Future, sync::Arc};
 
 use dotcore_catalog::CatalogModelId;
-use dotcore_domain::{
-    clock::Clock, deployment::ModelDeploymentId, diagnostic::truncate_utf8_with_ellipsis,
-    timing::ModelTiming,
-};
+use dotcore_domain::{deployment::ModelDeploymentId, diagnostic::truncate_utf8_with_ellipsis};
 use dotcore_proto::dotcore::model::v1::{
     CreateLocalModelDeploymentRequest, CreateUpstreamModelDeploymentRequest,
     EstimateLocalModelResourcesResponse, ListCatalogSupportResponse, ListModelDeploymentsResponse,
@@ -27,43 +20,37 @@ use dotcore_proto::dotcore::model::v1::{
     ModelDeploymentDeclaration, ResolvedLocalModelDeploymentSnapshot,
     UpstreamModelDesiredConfiguration,
 };
-#[cfg(test)]
-use dotcore_site::store::FileCurrentState;
 use dotcore_site::{
-    node::{
-        control::ManagerNodeControlCoordinator,
-        target_inventory::{TargetCapabilityInventory, TargetCapabilitySource},
-    },
+    node::target_inventory::TargetCapabilityInventory,
     persistence::SiteStorageError,
-    repository::{ModelSiteSnapshot, SiteRepository, SiteRepositoryError},
+    repository::{ModelSiteSnapshot, SiteRepositoryError},
 };
-use tokio::sync::{Mutex as AsyncMutex, Notify};
+use tokio::sync::Notify;
 
-use crate::serving_state::{ServingTargetsPublisher, ServingTargetsSource};
-use crate::{
-    capacity::workloads::SiteWorkloadSource,
-    model::{
-        ModelTeardownApplicationRouteBlocker, domain::ModelDeploymentExposureIntent,
-        realizer::ModelRealizerInner, repository::ModelDeclarationRepositoryError,
-        sizing_scenario::SizingScenario, state::CurrentStateRepository,
-    },
+use crate::model::{
+    ModelTeardownApplicationRouteBlocker, domain::ModelDeploymentExposureIntent,
+    realizer::ModelRealizerInner, repository::ModelDeclarationRepositoryError,
+    sizing_scenario::SizingScenario, state::CurrentStateRepository,
 };
+use crate::serving_state::ServingTargetsSource;
 
 pub(in crate::model) mod construction;
 pub(in crate::model) mod logs;
-mod node_targets;
+pub(in crate::model) mod node_targets;
 mod operations;
-mod projection;
+pub(in crate::model) mod projection;
 mod remote_status;
 pub(crate) mod serving_targets;
 pub(in crate::model) mod state;
-mod upstream;
+pub(in crate::model) mod upstream;
 
 #[cfg(test)]
 pub(crate) mod test_support;
 
 use anyhow::anyhow;
 
+pub use crate::model::owner::InferenceController;
+use crate::model::owner::ManagerInferenceControllerInner;
 pub(crate) use crate::model::realizer::launch_pins::NodePinnedModelInput;
 pub(crate) use crate::model::realizer::realization::DurableModelRealizationResults;
 pub(crate) use crate::model::realizer::{ModelRealizer, NodeModelLogs};
@@ -561,28 +548,6 @@ impl DesiredDeploymentRepository for crate::model::repository::ModelDeclarationR
     }
 }
 
-/// Manager-owned lifecycle authority over model deployment declarations.
-///
-/// It accepts lifecycle mutations into the authoritative site, records each accepted intent in
-/// the owner's current state, and projects every deployment from the status its hosting node
-/// reported through the owner acceptance boundary. It holds no runtime: node-hosted deployments
-/// are realized by their node, and upstream deployments by the owner's upstream reconciler.
-///
-/// Cloned handles share one inner state, so lifecycle operations are serialized across all of
-/// them. Accepted desired-state mutations stay authoritative in memory and wake reconciliation
-/// even when `site.yaml` persistence reports an error.
-pub struct InferenceController<D, S> {
-    inner: Arc<ManagerInferenceControllerInner<D, S>>,
-}
-
-impl<D, S> Clone for InferenceController<D, S> {
-    fn clone(&self) -> Self {
-        Self {
-            inner: Arc::clone(&self.inner),
-        }
-    }
-}
-
 pub(crate) fn is_upstream_deployment(
     deployment: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
 ) -> bool {
@@ -593,138 +558,6 @@ pub(crate) fn is_upstream_deployment(
             .and_then(|snapshot| snapshot.source.as_ref()),
         Some(dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Upstream(_))
     )
-}
-
-/// Shared state of the manager-owned lifecycle authority: declarations, owner current state,
-/// the upstream reconciler, and the node-control evidence its projection reads.
-pub(super) struct ManagerInferenceControllerInner<D, S> {
-    desired: D,
-    state: S,
-    target_capabilities: Arc<dyn TargetCapabilitySource>,
-    /// Lifecycle operation fence shared with the upstream reconciler.
-    operation: Arc<AsyncMutex<()>>,
-    observer_started: Mutex<bool>,
-    serving_targets_publisher: ServingTargetsPublisher,
-    serving_targets_source: ServingTargetsSource,
-    upstream: Arc<upstream::UpstreamReconciler<D, S>>,
-    remote_status: std::sync::RwLock<Option<ManagerNodeControlCoordinator>>,
-    node_logs: std::sync::RwLock<Option<crate::deployment_logs::NodeDeploymentLogs>>,
-
-    /// What every lane's deployments hold of each node's memory, once composition installs it;
-    /// until then estimates count only this controller's deployments.
-    site_workloads: std::sync::RwLock<Option<Arc<dyn SiteWorkloadSource>>>,
-
-    /// Observers told when a node's report changes a deployment's observed state.
-    status_changes: Arc<projection::StatusChangeObservers>,
-
-    /// Timing of the stored records of node-hosted models.
-    timing: ModelTiming,
-
-    /// Backend clock whose wall time stamps node-hosted records and judges target observations
-    /// fresh.
-    clock: Arc<dyn Clock>,
-}
-
-impl<D, S> ManagerInferenceControllerInner<D, S>
-where
-    D: DesiredDeploymentRepository,
-    S: CurrentStateRepository,
-{
-    /// Wakes the upstream reconciler after an accepted mutation; hosting nodes learn of it from
-    /// their next desired view.
-    fn notify_reconciliation(&self) {
-        self.upstream.wake();
-    }
-}
-
-impl<D, S> InferenceController<D, S> {
-    /// Returns the complete private serving-target source for the inference router.
-    pub(crate) fn serving_targets(&self) -> ServingTargetsSource {
-        self.inner.serving_targets_source.clone()
-    }
-
-    /// Installs the manager's sole node-control coordinator as remote status freshness authority.
-    pub(crate) fn set_remote_status_source(&self, coordinator: ManagerNodeControlCoordinator) {
-        *self
-            .inner
-            .remote_status
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(coordinator);
-    }
-
-    /// Installs the source of every lane's workloads, so estimates name application deployments
-    /// in their previews instead of counting their memory as other use.
-    pub(crate) fn set_site_workloads(&self, workloads: Arc<dyn SiteWorkloadSource>) {
-        *self
-            .inner
-            .site_workloads
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(workloads);
-    }
-
-    /// Starts publishing node-hosted deployments as node serving targets from the manager's
-    /// node-control evidence and its authoritative site.
-    ///
-    /// Deployments hosted on `local_node_id`, the SiteNode sharing this process, are dispatched in
-    /// process instead of over a private channel. Publication stops when the returned task drops.
-    pub(crate) fn start_node_targets(
-        &self,
-        site: SiteRepository,
-        coordinator: ManagerNodeControlCoordinator,
-        local_node_id: String,
-    ) -> NodeTargetProjectorTask {
-        node_targets::NodeTargetProjector::new(
-            site,
-            coordinator,
-            self.inner.serving_targets_publisher.clone(),
-            local_node_id,
-        )
-        .start()
-    }
-}
-
-#[expect(
-    private_bounds,
-    reason = "the public selected controller alias retains private owner-specific repository ports"
-)]
-impl<D, S> InferenceController<D, S>
-where
-    D: DesiredDeploymentRepository + 'static,
-    S: CurrentStateRepository + 'static,
-{
-    /// Starts the owner's upstream reconciler once; node-hosted deployments are reconciled by
-    /// their hosting node.
-    pub(crate) fn start_observer(&self) {
-        let mut started = self
-            .inner
-            .observer_started
-            .lock()
-            .unwrap_or_else(|value| value.into_inner());
-        if *started {
-            return;
-        }
-        *started = true;
-        drop(started);
-        self.inner.upstream.start();
-    }
-}
-
-impl<D, S> ServingTargetsSourceProvider for InferenceController<D, S>
-where
-    D: DesiredDeploymentRepository,
-    S: CurrentStateRepository,
-{
-    fn serving_targets(&self) -> ServingTargetsSource {
-        self.serving_targets()
-    }
-}
-
-#[cfg(test)]
-impl InferenceController<crate::model::repository::ModelDeclarationRepository, FileCurrentState> {
-    pub(crate) fn composition_pointers(&self) -> (*const dotcore_catalog::Catalog, usize, usize) {
-        let (catalog, site) = self.inner.desired.composition_pointers();
-        (catalog, site, self.inner.state.state_pointer())
-    }
 }
 
 /// Typed controller failures with stable model service categories.

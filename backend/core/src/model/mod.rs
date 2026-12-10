@@ -14,6 +14,7 @@ pub(crate) mod controller;
 pub(crate) mod domain;
 pub mod engine;
 mod memory_parameter_fit;
+pub(crate) mod owner;
 mod placement_preview;
 pub(crate) mod realizer;
 mod recommendation;

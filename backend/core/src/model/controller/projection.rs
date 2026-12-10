@@ -66,7 +66,7 @@ impl DeploymentProjection {
 
 /// Observers told when a node's report changed a deployment's observed state.
 #[derive(Default)]
-pub(super) struct StatusChangeObservers {
+pub(in crate::model) struct StatusChangeObservers {
     observers: RwLock<Vec<Arc<dyn Fn() + Send + Sync>>>,
 }
 

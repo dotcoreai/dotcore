@@ -50,7 +50,7 @@ use crate::serving_state::{ServingTarget, ServingTargetsPublisher};
 /// It reads the owner's authoritative declarations, writes the owner's current state, and shares
 /// the owner's lifecycle operation fence, so a declaration mutation and a stale probe result or
 /// publication can never interleave.
-pub(super) struct UpstreamReconciler<D, S> {
+pub(in crate::model) struct UpstreamReconciler<D, S> {
     desired: D,
     state: S,
     operation: Arc<AsyncMutex<()>>,
@@ -127,7 +127,7 @@ where
     }
 
     /// Wakes the reconciliation loop after an owner mutation.
-    pub(super) fn wake(&self) {
+    pub(in crate::model) fn wake(&self) {
         self.wakeup.notify_one();
     }
 
@@ -545,7 +545,7 @@ where
 {
     /// Starts the loop that reconciles after each owner mutation or site change and otherwise
     /// wakes for the next due probe. The loop stops once the reconciler is dropped.
-    pub(super) fn start(self: &Arc<Self>) {
+    pub(in crate::model) fn start(self: &Arc<Self>) {
         let observer = run_observer(
             Arc::downgrade(self),
             Arc::clone(&self.wakeup),
