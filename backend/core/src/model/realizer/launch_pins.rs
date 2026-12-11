@@ -54,7 +54,7 @@ use crate::model::lifecycle::ModelLifecycleError;
 use crate::model::realizer::ModelRealizationInput;
 use crate::model::realizer::reconciliation::PassWakeup;
 use crate::model::{
-    current_state::{CurrentStateError, CurrentStateRepository},
+    current_state::CurrentStateError,
     engine::engine_pin::{ENGINE_SELECTION_KEY, unpinned_engine_selection, with_node_pins},
     engine::resolved_launch::ResolvedModelLaunch,
 };
@@ -246,12 +246,7 @@ impl NodeLaunchPinning {
     }
 }
 
-impl<D, S, R> ModelRealizerInner<D, S, R>
-where
-    D: ModelRealizationInput,
-    S: CurrentStateRepository,
-    R: crate::model::realizer::ModelRealizationResults,
-{
+impl ModelRealizerInner {
     /// Resolves the engine of every withheld deployment once and retains its pin before the
     /// deployment reaches reconciliation. An engine that cannot be pinned, or a launch that does
     /// not resolve, fails only its own deployment, and is retried only for a later lifecycle
@@ -762,6 +757,7 @@ mod tests {
     use crate::serving_state::ServingTargetsPublisher;
     use crate::{
         dispatch::model::{RuntimeTargetMap, RuntimeTargetMapBuilder},
+        model::current_state::CurrentStateRepository,
         model::engine::test_support::TAG_ONLY_ENGINE_REFERENCE,
         model::realizer::{
             ModelRealizer,
@@ -1590,7 +1586,7 @@ mod tests {
     }
 
     async fn reconcile_until(
-        realizer: &NodeRealizer,
+        realizer: &ModelRealizer,
         node: &Node,
         status: ModelDeploymentStatus,
     ) -> ModelDeploymentState {
@@ -1598,7 +1594,7 @@ mod tests {
     }
 
     async fn reconcile_until_of(
-        realizer: &NodeRealizer,
+        realizer: &ModelRealizer,
         node: &Node,
         deployment_id: &str,
         status: ModelDeploymentStatus,
@@ -1620,12 +1616,6 @@ mod tests {
             node.state_of(deployment_id)
         );
     }
-
-    type NodeRealizer = ModelRealizer<
-        NodePinnedModelInput<ProjectedTestInput>,
-        FileNodeState,
-        crate::model::realizer::realization::DurableModelRealizationResults,
-    >;
 
     /// One node with a retained state file and a simulated runtime that records the image
     /// of every workload it creates; both survive realizer restarts.
@@ -1670,7 +1660,7 @@ mod tests {
             }
         }
 
-        fn realizer(&self, images: &TestPins) -> NodeRealizer {
+        fn realizer(&self, images: &TestPins) -> ModelRealizer {
             self.realizer_for(self.pinned_input(images))
         }
 
@@ -1684,7 +1674,7 @@ mod tests {
             .expect("pinned input")
         }
 
-        fn realizer_for(&self, input: NodePinnedModelInput<ProjectedTestInput>) -> NodeRealizer {
+        fn realizer_for(&self, input: NodePinnedModelInput<ProjectedTestInput>) -> ModelRealizer {
             ModelRealizer::new_node_realizer(
                 NodeModelRealizerDependencies {
                     input,

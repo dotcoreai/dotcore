@@ -11,6 +11,7 @@ use dotcore_site::{repository::ApplicationRouteReference, validation::SiteDeclar
 mod advisory;
 pub(crate) mod compatibility;
 pub(crate) mod current_state;
+pub(crate) mod declaration_error;
 pub(crate) mod deployment_state;
 pub(crate) mod domain;
 pub mod engine;
@@ -20,6 +21,7 @@ pub(crate) mod log_sources;
 mod memory_parameter_fit;
 pub(crate) mod owner;
 mod placement_preview;
+pub(crate) mod planner;
 pub(crate) mod realizer;
 mod recommendation;
 pub(crate) mod repository;
@@ -43,7 +45,7 @@ pub type ModelTeardownApplicationRouteBlocker = ApplicationRouteReference;
 
 /// The inference controller's rules for model declarations in the desired site, which site loading
 /// and validation apply without naming the controller.
-pub fn site_declaration_rules() -> SiteDeclarationRules {
+pub(crate) fn site_declaration_rules() -> SiteDeclarationRules {
     SiteDeclarationRules {
         validate_local_model_declaration: engine::engine_pin::validate_node_resolved_declaration,
     }

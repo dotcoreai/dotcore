@@ -16,14 +16,11 @@ use std::{
 use dotcore_artifact::{
     ArtifactCacheError, ArtifactManager, ArtifactPreparationError, ModelArtifactPreparation,
     ModelArtifactProgress, ModelArtifactProgressObserver, ModelArtifactStage,
-    ModelArtifactStageObserver, PreparedModelArtifacts,
+    ModelArtifactStageObserver, PreparationOutput, PreparedModelArtifacts,
 };
 use dotcore_domain::{
     clock::Clock,
-    deployment::{
-        ModelDeploymentId,
-        crash::{CrashDecision, CrashFailure},
-    },
+    deployment::{ModelDeploymentId, crash::CrashFailure},
     diagnostic::diagnostic_chain,
     timing::{ModelTiming, ReconcileCadence, ReconcileOutcome},
 };
@@ -43,19 +40,34 @@ use dotcore_site::{
 use tokio::{sync::Notify, time::Instant};
 use tracing::{Instrument, Span, debug, error, field, info, info_span, warn};
 
+use self::lifecycle_gate::{LifecycleGate, lifecycle_gate};
+use self::observation_record::{
+    ObservationRecord, ObservationRecordInput, ResumeStartCheck, observation_record,
+    resume_start_check,
+};
+use self::preparation_plan::{
+    PreparationPlan, StartupAdmission, preparation_plan, startup_admission,
+};
+use self::serving_target_retention::{
+    LaunchRetention, SelectedLaunch, ServingTargetRetention, launch_retention,
+    serving_target_retention,
+};
+use self::workload_transition::{
+    FailedStartRecord, StaleWorkload, StoppedAction, WorkloadTransition, WorkloadTransitionInput,
+    failed_start_record, stopped_action, workload_transition,
+};
 use super::{
     ModelRealizerInner,
     ownership::{validate_action_observation, validate_observations},
 };
-use crate::model::current_state::CurrentStateRepository;
 use crate::model::deployment_state::{
-    RegisteredObservationStatus, apply_observation, checking_model_artifacts_state, configuration,
-    current_error, desired_error, downloading_state, failed_state, generation_state, is_absent,
-    observation_identity, paused_state, pausing_state, previously_realized,
-    realization_prepared_state, realization_startup_admitted_state, reconciled_generation,
-    register_observation_status, resolve_observation_status, resume_matches_generation,
-    resume_matches_lifecycle, resume_phase, resume_start_state, resume_start_uncertain_state,
-    resuming_state, runtime_startup_progress_state, unavailable_state, verification_progress_state,
+    RegisteredObservationStatus, apply_failed_start, apply_observation,
+    checking_model_artifacts_state, configuration, current_error, desired_error, downloading_state,
+    failed_start_message, failed_state, generation_state, now, observation_identity, paused_state,
+    pausing_state, previously_realized, realization_prepared_state, reconciled_generation,
+    register_observation_status, resolve_observation_status, resume_matches_lifecycle,
+    resume_start_state, resume_start_uncertain_state, runtime_startup_progress_state,
+    unavailable_state, verification_progress_state,
 };
 use crate::model::lifecycle::ModelLifecycleError;
 use crate::model::realizer::construction::site_with_deployments;
@@ -72,15 +84,15 @@ use crate::{
 };
 
 mod crash;
+mod lifecycle_gate;
+mod observation_record;
+mod preparation_plan;
+mod serving_target_retention;
+mod workload_transition;
 
 pub(super) use crash::CrashTracker;
 
-impl<D, S, R> ModelRealizerInner<D, S, R>
-where
-    D: crate::model::realizer::ModelRealizationInput,
-    S: CurrentStateRepository,
-    R: crate::model::realizer::ModelRealizationResults,
-{
+impl ModelRealizerInner {
     pub(super) async fn reconcile(&self) -> Result<ReconcileOutcome, ModelLifecycleError> {
         let span = tracing::debug_span!(
             "model_reconcile",
@@ -172,7 +184,8 @@ where
 
     async fn initialize_missing_current_records(&self) -> Result<(), ModelLifecycleError> {
         let operation = self.operation.lock().await;
-        let site = site_with_deployments(&self.desired, &self.runtimes).map_err(desired_error)?;
+        let site =
+            site_with_deployments(self.desired.as_ref(), &self.runtimes).map_err(desired_error)?;
         let snapshot = self.state.snapshot().map_err(current_error)?;
         let mut missing_operations = BTreeMap::new();
         for deployment in &site.model_deployments {
@@ -201,7 +214,8 @@ where
 
         let observations = self.runtimes.discover_workloads().await?;
         let _operation = self.operation.lock().await;
-        let site = site_with_deployments(&self.desired, &self.runtimes).map_err(desired_error)?;
+        let site =
+            site_with_deployments(self.desired.as_ref(), &self.runtimes).map_err(desired_error)?;
         validate_observations(&site, &self.runtimes, &observations)?;
         let snapshot = self.state.snapshot().map_err(current_error)?;
         let missing = crate::model::realizer::construction::missing_current_records(
@@ -250,162 +264,77 @@ where
         Ok(())
     }
 
+    /// Prepares the artifacts of every declared deployment that may run, at most a few at a time,
+    /// and returns the preparations that completed for the current declaration. Progress is
+    /// written as it is observed, and a failure cancels the preparations still running before the
+    /// pass reports it.
     async fn prepare_model_artifacts(
         &self,
     ) -> Result<BTreeMap<String, PreparedDeployment>, ModelLifecycleError> {
-        const MAX_CONCURRENT_DEPLOYMENT_PREPARATIONS: usize = 2;
-
         let site = {
             let _operation = self.operation.lock().await;
-            site_with_deployments(&self.desired, &self.runtimes).map_err(desired_error)?
+            site_with_deployments(self.desired.as_ref(), &self.runtimes).map_err(desired_error)?
         };
         self.sync_preparation_gates(&site.model_deployments)?;
-        let mut preparations = BTreeMap::new();
-        let mut model_tasks = tokio::task::JoinSet::new();
-        let mut acquisition_tasks = tokio::task::JoinSet::new();
-        let progress_notification = Arc::new(Notify::new());
-        let mut wakeup = PassWakeup::new(&self.wakeup);
-        let mut progress_publications = BTreeMap::new();
-        let mut active_entries = Vec::new();
-        let mut active_leases = BTreeMap::new();
-        let mut active_operations = BTreeMap::new();
-        let mut failed_downloads = Vec::new();
-        // Each deployment's preparation attempt reports all its steps through one output, so a
-        // removal of its logs mid-attempt stops every later step from writing.
-        let mut attempt_outputs = BTreeMap::new();
+        let mut run = PreparationRun::new(&self.wakeup);
+        self.run_model_preparations(&mut run, &site).await?;
+        self.settle_unfinished_downloads(&mut run).await?;
+        self.drain_engine_acquisitions(&mut run).await?;
+        run.release().await
+    }
+
+    /// Starts model preparations as slots free up and settles each as it finishes, writing due
+    /// progress and following intent changes meanwhile. No preparation starts after a failure.
+    async fn run_model_preparations(
+        &self,
+        run: &mut PreparationRun<'_>,
+        site: &dotcore_proto::dotcore::site::v1::Site,
+    ) -> Result<(), ModelLifecycleError> {
+        const MAX_CONCURRENT_DEPLOYMENT_PREPARATIONS: usize = 2;
+
         let mut planned = site.model_deployments.iter();
         let mut planning_complete = false;
-        let mut first_error = None;
-        while !planning_complete || !model_tasks.is_empty() {
-            while first_error.is_none()
-                && model_tasks.len() < MAX_CONCURRENT_DEPLOYMENT_PREPARATIONS
+        while !planning_complete || !run.model_tasks.is_empty() {
+            while run.first_error.is_none()
+                && run.model_tasks.len() < MAX_CONCURRENT_DEPLOYMENT_PREPARATIONS
                 && !planning_complete
             {
                 let Some(desired) = planned.next() else {
                     planning_complete = true;
                     break;
                 };
-                let Some((deployment_id, resolved, requirements, lease, entry)) =
-                    self.plan_preparation(&site, desired).await?
-                else {
-                    continue;
-                };
-                let ticket = lease.ticket();
-                let quiet_revalidation = entry.previously_prepared(&ticket);
-                active_entries.push(Arc::clone(&entry));
-                if !self
-                    .invalidate_stale_download_state(&deployment_id, &ticket)
-                    .await?
-                {
-                    continue;
-                }
-                let operation = {
-                    let _transition = entry.transition().await;
-                    let _controller_operation = self.operation.lock().await;
-                    self.capture_operation(
-                        &ticket.declaration,
-                        LifecycleOperationAttempt::Preparation {
-                            incarnation: ticket.incarnation,
-                            generation: ticket.generation,
-                        },
-                    )?
-                };
-                let cancellation = lease.cancellation();
-                active_leases.insert(deployment_id.clone(), lease);
-                active_operations.insert(deployment_id.clone(), operation);
-                let mut publication = DownloadProgressPublication::new(
-                    ticket.clone(),
-                    download_progress_kind(requirements),
-                    self.timing,
-                );
-                publication.quiet_revalidation = quiet_revalidation;
-                let artifact_progress = publication.observer(progress_notification.clone());
-                let artifact_stage = publication.stage_observer(progress_notification.clone());
-                let artifact_verification =
-                    publication.verification_observer(progress_notification.clone());
-                let startup_progress = publication.runtime_observer(progress_notification.clone());
-                progress_publications.insert(deployment_id.clone(), publication);
-                let artifacts = self.artifacts.clone();
-                let preparation_output = self
-                    .preparation_logs
-                    .output(PreparationOwner::Model, &deployment_id);
-                attempt_outputs.insert(deployment_id.clone(), preparation_output.clone());
-                let runtimes = self.runtimes.clone();
-                let execution_target_id = desired
-                    .placement
-                    .as_ref()
-                    .ok_or_else(|| configuration("local model deployment has no exact placement"))?
-                    .execution_target_id
-                    .clone();
-                let startup_request = WorkloadStartupRequest {
-                    owner_id: deployment_id.clone(),
-                    provenance: WorkloadRealizationProvenance::FirstActivation,
-                };
-                let parent = Span::current();
-                model_tasks.spawn(
-                    async move {
-                        let result = match requirements.host_mounts {
-                            WorkloadAssetMaterialization::Physical => artifacts
-                                .prepare_model(
-                                    &resolved.artifacts,
-                                    &cancellation,
-                                    Some(artifact_progress),
-                                    Some(artifact_stage),
-                                    Some(artifact_verification),
-                                    &preparation_output,
-                                )
-                                .await
-                                .map(|prepared| ModelPreparationResult::Physical {
-                                    prepared,
-                                    prepare_engine: requirements.executable_artifact
-                                        == WorkloadAssetMaterialization::Physical,
-                                })
-                                .map_err(ModelPreparationError::Artifact),
-                            WorkloadAssetMaterialization::ReferenceOnly => runtimes
-                                .prepare_realization(
-                                    &execution_target_id,
-                                    &startup_request,
-                                    cancellation,
-                                    Some(startup_progress),
-                                )
-                                .await
-                                .map(|()| ModelPreparationResult::ReferenceOnly)
-                                .map_err(ModelPreparationError::Runtime),
-                        };
-                        (deployment_id, resolved, ticket, result)
-                    }
-                    .instrument(parent),
-                );
+                self.start_model_preparation(run, site, desired).await?;
             }
 
-            if model_tasks.is_empty() {
+            if run.model_tasks.is_empty() {
                 break;
             }
             let now = self.clock.now();
-            let next_progress_write = progress_publications
+            let next_progress_write = run
+                .progress_publications
                 .values()
                 .filter_map(|publication| publication.next_due_write(now))
                 .min();
             let joined = tokio::select! {
                 biased;
-                joined = model_tasks.join_next() => joined,
+                joined = run.model_tasks.join_next() => joined,
                 () = wait_for_progress_write(self.clock.as_ref(), next_progress_write) => {
-                    collect_observed_download_progress(&mut progress_publications);
+                    collect_observed_download_progress(&mut run.progress_publications);
                     self.flush_due_download_progress(
-                        &mut progress_publications,
-                        &active_operations,
+                        &mut run.progress_publications,
+                        &run.active_operations,
                     ).await?;
                     continue;
                 }
-                () = progress_notification.notified() => {
-                    collect_observed_download_progress(&mut progress_publications);
+                () = run.progress_notification.notified() => {
+                    collect_observed_download_progress(&mut run.progress_publications);
                     self.flush_due_download_progress(
-                        &mut progress_publications,
-                        &active_operations,
+                        &mut run.progress_publications,
+                        &run.active_operations,
                     ).await?;
                     continue;
                 }
-                () = wakeup.notified() => {
+                () = run.wakeup.notified() => {
                     self.sync_input_preparation_gates().await?;
                     continue;
                 }
@@ -413,193 +342,358 @@ where
             let Some(joined) = joined else {
                 break;
             };
-            match joined {
-                Err(error) => {
-                    first_error = Some(ModelLifecycleError::Task(error));
-                    cancel_active_preparations(&active_entries);
-                }
-                Ok((
-                    deployment_id,
-                    resolved,
-                    ticket,
-                    Err(ModelPreparationError::Artifact(ArtifactCacheError::Cancelled)),
-                )) => {
-                    let operation = active_operations
-                        .get(&deployment_id)
-                        .expect("active preparation operation");
-                    let downloaded = self
-                        .finish_download_progress(
-                            &deployment_id,
-                            &mut progress_publications,
-                            operation,
+            self.finish_model_preparation(run, joined).await?;
+        }
+        Ok(())
+    }
+
+    /// Plans `desired`'s preparation and, when it goes ahead, captures its operation and spawns
+    /// the task that prepares its model files on the host or its realization on the runtime.
+    async fn start_model_preparation(
+        &self,
+        run: &mut PreparationRun<'_>,
+        site: &dotcore_proto::dotcore::site::v1::Site,
+        desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+    ) -> Result<(), ModelLifecycleError> {
+        let Some((deployment_id, resolved, requirements, lease, entry)) =
+            self.plan_preparation(site, desired).await?
+        else {
+            return Ok(());
+        };
+        let ticket = lease.ticket();
+        let quiet_revalidation = entry.previously_prepared(&ticket);
+        run.active_entries.push(Arc::clone(&entry));
+        if !self
+            .invalidate_stale_download_state(&deployment_id, &ticket)
+            .await?
+        {
+            return Ok(());
+        }
+        let operation = {
+            let _transition = entry.transition().await;
+            let _controller_operation = self.operation.lock().await;
+            self.capture_operation(
+                &ticket.declaration,
+                LifecycleOperationAttempt::Preparation {
+                    incarnation: ticket.incarnation,
+                    generation: ticket.generation,
+                },
+            )?
+        };
+        let cancellation = lease.cancellation();
+        run.active_leases.insert(deployment_id.clone(), lease);
+        run.active_operations
+            .insert(deployment_id.clone(), operation);
+        let mut publication = DownloadProgressPublication::new(
+            ticket.clone(),
+            download_progress_kind(requirements),
+            self.timing,
+        );
+        publication.quiet_revalidation = quiet_revalidation;
+        let artifact_progress = publication.observer(run.progress_notification.clone());
+        let artifact_stage = publication.stage_observer(run.progress_notification.clone());
+        let artifact_verification =
+            publication.verification_observer(run.progress_notification.clone());
+        let startup_progress = publication.runtime_observer(run.progress_notification.clone());
+        run.progress_publications
+            .insert(deployment_id.clone(), publication);
+        let artifacts = self.artifacts.clone();
+        let preparation_output = self
+            .preparation_logs
+            .output(PreparationOwner::Model, &deployment_id);
+        run.attempt_outputs
+            .insert(deployment_id.clone(), preparation_output.clone());
+        let runtimes = self.runtimes.clone();
+        let execution_target_id = desired
+            .placement
+            .as_ref()
+            .ok_or_else(|| configuration("local model deployment has no exact placement"))?
+            .execution_target_id
+            .clone();
+        let startup_request = WorkloadStartupRequest {
+            owner_id: deployment_id.clone(),
+            provenance: WorkloadRealizationProvenance::FirstActivation,
+        };
+        let parent = Span::current();
+        run.model_tasks.spawn(
+            async move {
+                let result = match requirements.host_mounts {
+                    WorkloadAssetMaterialization::Physical => artifacts
+                        .prepare_model(
+                            &resolved.artifacts,
+                            &cancellation,
+                            Some(artifact_progress),
+                            Some(artifact_stage),
+                            Some(artifact_verification),
+                            &preparation_output,
                         )
-                        .await?;
-                    active_leases.remove(&deployment_id);
-                    self.invalidate_stale_download_state_fenced(&deployment_id, &ticket, operation)
-                        .await?;
-                    if downloaded {
-                        debug!(event_kind = "model_artifact_download_cancelled", deployment_id = %deployment_id, "model artifact download cancelled");
-                    }
-                    drop((resolved, ticket));
-                }
-                Ok((
-                    deployment_id,
-                    resolved,
-                    ticket,
-                    Err(ModelPreparationError::Runtime(
-                        crate::dispatch::model::RuntimeTargetError::Adapter { source, .. },
-                    )),
-                )) if source.is_preparation_cancelled() => {
-                    let operation = active_operations
-                        .get(&deployment_id)
-                        .expect("active preparation operation");
-                    let downloaded = self
-                        .finish_download_progress(
-                            &deployment_id,
-                            &mut progress_publications,
-                            operation,
+                        .await
+                        .map(|prepared| ModelPreparationResult::Physical {
+                            prepared,
+                            prepare_engine: requirements.executable_artifact
+                                == WorkloadAssetMaterialization::Physical,
+                        })
+                        .map_err(ModelPreparationError::Artifact),
+                    WorkloadAssetMaterialization::ReferenceOnly => runtimes
+                        .prepare_realization(
+                            &execution_target_id,
+                            &startup_request,
+                            cancellation,
+                            Some(startup_progress),
                         )
-                        .await?;
-                    active_leases.remove(&deployment_id);
-                    self.invalidate_stale_download_state_fenced(&deployment_id, &ticket, operation)
-                        .await?;
-                    if downloaded {
-                        debug!(event_kind = "model_runtime_preparation_cancelled", deployment_id = %deployment_id, "Runtime realization preparation cancelled");
-                    }
-                    drop((resolved, ticket));
-                }
-                Ok((deployment_id, _resolved, ticket, Err(error))) => {
-                    let operation = active_operations
-                        .get(&deployment_id)
-                        .expect("active preparation operation");
-                    self.finish_download_progress(
+                        .await
+                        .map(|()| ModelPreparationResult::ReferenceOnly)
+                        .map_err(ModelPreparationError::Runtime),
+                };
+                (deployment_id, resolved, ticket, result)
+            }
+            .instrument(parent),
+        );
+        Ok(())
+    }
+
+    /// Settles one finished model preparation: a cancelled one clears its progress, a failed one
+    /// cancels every other preparation of the pass, and a completed one commits its artifacts or
+    /// goes on to acquire its engine.
+    async fn finish_model_preparation(
+        &self,
+        run: &mut PreparationRun<'_>,
+        joined: Result<ModelPreparationOutput, tokio::task::JoinError>,
+    ) -> Result<(), ModelLifecycleError> {
+        match joined {
+            Err(error) => {
+                run.first_error = Some(ModelLifecycleError::Task(error));
+                cancel_active_preparations(&run.active_entries);
+            }
+            Ok((
+                deployment_id,
+                resolved,
+                ticket,
+                Err(ModelPreparationError::Artifact(ArtifactCacheError::Cancelled)),
+            )) => {
+                let operation = run
+                    .active_operations
+                    .get(&deployment_id)
+                    .expect("active preparation operation");
+                let downloaded = self
+                    .finish_download_progress(
                         &deployment_id,
-                        &mut progress_publications,
+                        &mut run.progress_publications,
                         operation,
                     )
                     .await?;
-                    failed_downloads.push((deployment_id.clone(), ticket));
-                    match error {
-                        ModelPreparationError::Artifact(error) => {
-                            warn!(event_kind = "model_artifact_download_failed", deployment_id = %deployment_id, error = %error, "model artifact preparation failed");
-                            first_error = Some(ModelLifecycleError::Artifact(error));
-                        }
-                        ModelPreparationError::Runtime(error) => {
-                            warn!(event_kind = "model_runtime_preparation_failed", deployment_id = %deployment_id, error = %error, "Runtime realization preparation failed");
-                            first_error = Some(ModelLifecycleError::Runtime(error));
+                run.active_leases.remove(&deployment_id);
+                self.invalidate_stale_download_state_fenced(&deployment_id, &ticket, operation)
+                    .await?;
+                if downloaded {
+                    debug!(event_kind = "model_artifact_download_cancelled", deployment_id = %deployment_id, "model artifact download cancelled");
+                }
+                drop((resolved, ticket));
+            }
+            Ok((
+                deployment_id,
+                resolved,
+                ticket,
+                Err(ModelPreparationError::Runtime(
+                    crate::dispatch::model::RuntimeTargetError::Adapter { source, .. },
+                )),
+            )) if source.is_preparation_cancelled() => {
+                let operation = run
+                    .active_operations
+                    .get(&deployment_id)
+                    .expect("active preparation operation");
+                let downloaded = self
+                    .finish_download_progress(
+                        &deployment_id,
+                        &mut run.progress_publications,
+                        operation,
+                    )
+                    .await?;
+                run.active_leases.remove(&deployment_id);
+                self.invalidate_stale_download_state_fenced(&deployment_id, &ticket, operation)
+                    .await?;
+                if downloaded {
+                    debug!(event_kind = "model_runtime_preparation_cancelled", deployment_id = %deployment_id, "Runtime realization preparation cancelled");
+                }
+                drop((resolved, ticket));
+            }
+            Ok((deployment_id, _resolved, ticket, Err(error))) => {
+                let operation = run
+                    .active_operations
+                    .get(&deployment_id)
+                    .expect("active preparation operation");
+                self.finish_download_progress(
+                    &deployment_id,
+                    &mut run.progress_publications,
+                    operation,
+                )
+                .await?;
+                run.failed_downloads.push((deployment_id.clone(), ticket));
+                match error {
+                    ModelPreparationError::Artifact(error) => {
+                        warn!(event_kind = "model_artifact_download_failed", deployment_id = %deployment_id, error = %error, "model artifact preparation failed");
+                        run.first_error = Some(ModelLifecycleError::Artifact(error));
+                    }
+                    ModelPreparationError::Runtime(error) => {
+                        warn!(event_kind = "model_runtime_preparation_failed", deployment_id = %deployment_id, error = %error, "Runtime realization preparation failed");
+                        run.first_error = Some(ModelLifecycleError::Runtime(error));
+                    }
+                }
+                cancel_active_preparations(&run.active_entries);
+            }
+            Ok((deployment_id, resolved, ticket, Ok(prepared))) => {
+                let operation = run
+                    .active_operations
+                    .get(&deployment_id)
+                    .expect("active preparation operation")
+                    .clone();
+                let downloaded = self
+                    .finish_download_progress(
+                        &deployment_id,
+                        &mut run.progress_publications,
+                        &operation,
+                    )
+                    .await?;
+                if downloaded {
+                    info!(event_kind = "model_preparation_progress_completed", deployment_id = %deployment_id, "model preparation progress completed");
+                }
+                match prepared {
+                    ModelPreparationResult::Physical {
+                        prepared,
+                        prepare_engine,
+                    } => {
+                        let completed = CompletedModelPreparation {
+                            deployment_id,
+                            resolved,
+                            ticket,
+                            operation,
+                            prepared,
+                            downloaded,
+                        };
+                        if prepare_engine {
+                            self.start_engine_acquisition(run, completed).await?;
+                        } else {
+                            self.commit_virtualized_preparation(run, completed).await?;
                         }
                     }
-                    cancel_active_preparations(&active_entries);
-                }
-                Ok((deployment_id, resolved, ticket, Ok(prepared))) => {
-                    let operation = active_operations
-                        .get(&deployment_id)
-                        .expect("active preparation operation")
-                        .clone();
-                    let downloaded = self
-                        .finish_download_progress(
+                    ModelPreparationResult::ReferenceOnly => {
+                        self.finish_virtualized_realization_preparation(
                             &deployment_id,
-                            &mut progress_publications,
+                            &ticket,
                             &operation,
                         )
                         .await?;
-                    if downloaded {
-                        info!(event_kind = "model_preparation_progress_completed", deployment_id = %deployment_id, "model preparation progress completed");
-                    }
-                    match prepared {
-                        ModelPreparationResult::Physical {
-                            prepared,
-                            prepare_engine,
-                        } => {
-                            let quiet_revalidation = ticket.entry.previously_prepared(&ticket)
-                                && !downloaded
-                                && !prepared.replaced;
-                            if !prepare_engine {
-                                if self
-                                    .finish_virtualized_realization_preparation(
-                                        &deployment_id,
-                                        &ticket,
-                                        &operation,
-                                    )
-                                    .await?
-                                {
-                                    self.commit_preparation_if_current(
-                                        &deployment_id,
-                                        &ticket,
-                                        &operation,
-                                        || {
-                                            ticket.entry.mark_prepared(&ticket);
-                                            preparations.insert(
-                                                deployment_id.clone(),
-                                                PreparedDeployment { prepared },
-                                            );
-                                        },
-                                    )
-                                    .await?;
-                                }
-                                active_leases.remove(&deployment_id);
-                            } else if let Some(announce) = self
-                                .begin_engine_acquisition(
-                                    &deployment_id,
-                                    &ticket,
-                                    &operation,
-                                    quiet_revalidation,
-                                )
-                                .await?
-                            {
-                                if announce {
-                                    debug!(
-                                        event_kind = "model_preparation_complete",
-                                        deployment_id = %deployment_id,
-                                        stage = "artifact_prepared",
-                                        "model artifacts prepared; acquiring engine image",
-                                    );
-                                }
-                                let cancellation = active_leases
-                                    .get(&deployment_id)
-                                    .expect("active preparation lease")
-                                    .cancellation();
-                                let artifacts = self.artifacts.clone();
-                                let preparation_output =
-                                    attempt_outputs.remove(&deployment_id).unwrap_or_else(|| {
-                                        self.preparation_logs
-                                            .output(PreparationOwner::Model, &deployment_id)
-                                    });
-                                let parent = Span::current();
-                                acquisition_tasks.spawn(
-                                    async move {
-                                        let result = artifacts
-                                            .prepare_engine(
-                                                &resolved.engine.preparation(),
-                                                cancellation,
-                                                &preparation_output,
-                                            )
-                                            .await;
-                                        (deployment_id, ticket, prepared, announce, result)
-                                    }
-                                    .instrument(parent),
-                                );
-                            } else {
-                                active_leases.remove(&deployment_id);
-                            }
-                        }
-                        ModelPreparationResult::ReferenceOnly => {
-                            self.finish_virtualized_realization_preparation(
-                                &deployment_id,
-                                &ticket,
-                                &operation,
-                            )
-                            .await?;
-                            active_leases.remove(&deployment_id);
-                        }
+                        run.active_leases.remove(&deployment_id);
                     }
                 }
             }
         }
+        Ok(())
+    }
 
-        for (deployment_id, publication) in &progress_publications {
-            active_leases.remove(deployment_id);
-            let operation = active_operations
+    /// Commits model files a runtime realizes without a separate engine: the deployment is
+    /// recorded prepared and its artifacts kept for the pass, if its preparation is still current.
+    async fn commit_virtualized_preparation(
+        &self,
+        run: &mut PreparationRun<'_>,
+        completed: CompletedModelPreparation,
+    ) -> Result<(), ModelLifecycleError> {
+        let CompletedModelPreparation {
+            deployment_id,
+            ticket,
+            operation,
+            prepared,
+            ..
+        } = completed;
+        if self
+            .finish_virtualized_realization_preparation(&deployment_id, &ticket, &operation)
+            .await?
+        {
+            let preparations = &mut run.preparations;
+            self.commit_preparation_if_current(&deployment_id, &ticket, &operation, || {
+                ticket.entry.mark_prepared(&ticket);
+                let mut prepared = prepared;
+                prepared.replaced = ticket.entry.pending_replacement(prepared.replaced);
+                preparations.insert(deployment_id.clone(), PreparedDeployment { prepared });
+            })
+            .await?;
+        }
+        run.active_leases.remove(&deployment_id);
+        Ok(())
+    }
+
+    /// Records that the deployment's engine is being acquired and spawns the task that acquires
+    /// it; a deployment whose preparation is no longer current releases its lease instead.
+    async fn start_engine_acquisition(
+        &self,
+        run: &mut PreparationRun<'_>,
+        completed: CompletedModelPreparation,
+    ) -> Result<(), ModelLifecycleError> {
+        let CompletedModelPreparation {
+            deployment_id,
+            resolved,
+            ticket,
+            operation,
+            prepared,
+            downloaded,
+        } = completed;
+        let quiet_revalidation =
+            ticket.entry.previously_prepared(&ticket) && !downloaded && !prepared.replaced;
+        let Some(announce) = self
+            .begin_engine_acquisition(&deployment_id, &ticket, &operation, quiet_revalidation)
+            .await?
+        else {
+            run.active_leases.remove(&deployment_id);
+            return Ok(());
+        };
+        if announce {
+            debug!(
+                event_kind = "model_preparation_complete",
+                deployment_id = %deployment_id,
+                stage = "artifact_prepared",
+                "model artifacts prepared; acquiring engine image",
+            );
+        }
+        let cancellation = run
+            .active_leases
+            .get(&deployment_id)
+            .expect("active preparation lease")
+            .cancellation();
+        let artifacts = self.artifacts.clone();
+        let preparation_output = run
+            .attempt_outputs
+            .remove(&deployment_id)
+            .unwrap_or_else(|| {
+                self.preparation_logs
+                    .output(PreparationOwner::Model, &deployment_id)
+            });
+        let parent = Span::current();
+        run.acquisition_tasks.spawn(
+            async move {
+                let result = artifacts
+                    .prepare_engine(
+                        &resolved.engine.preparation(),
+                        cancellation,
+                        &preparation_output,
+                    )
+                    .await;
+                (deployment_id, ticket, prepared, announce, result)
+            }
+            .instrument(parent),
+        );
+        Ok(())
+    }
+
+    /// Clears the progress of every download that didn't complete, once no model preparation
+    /// runs, so no record keeps showing a transfer that stopped.
+    async fn settle_unfinished_downloads(
+        &self,
+        run: &mut PreparationRun<'_>,
+    ) -> Result<(), ModelLifecycleError> {
+        for (deployment_id, publication) in &run.progress_publications {
+            run.active_leases.remove(deployment_id);
+            let operation = run
+                .active_operations
                 .get(deployment_id)
                 .expect("active preparation operation");
             self.invalidate_stale_download_state_fenced(
@@ -609,19 +703,29 @@ where
             )
             .await?;
         }
-        progress_publications.clear();
-        for (deployment_id, ticket) in failed_downloads {
-            active_leases.remove(&deployment_id);
-            let operation = active_operations
+        run.progress_publications.clear();
+        for (deployment_id, ticket) in std::mem::take(&mut run.failed_downloads) {
+            run.active_leases.remove(&deployment_id);
+            let operation = run
+                .active_operations
                 .get(&deployment_id)
                 .expect("active preparation operation");
             self.invalidate_stale_download_state_fenced(&deployment_id, &ticket, operation)
                 .await?;
         }
+        Ok(())
+    }
+
+    /// Waits for every engine acquisition of the pass and commits each result, following intent
+    /// changes meanwhile.
+    async fn drain_engine_acquisitions(
+        &self,
+        run: &mut PreparationRun<'_>,
+    ) -> Result<(), ModelLifecycleError> {
         loop {
             let joined = tokio::select! {
-                joined = acquisition_tasks.join_next() => joined,
-                () = wakeup.notified() => {
+                joined = run.acquisition_tasks.join_next() => joined,
+                () = run.wakeup.notified() => {
                     self.sync_input_preparation_gates().await?;
                     continue;
                 }
@@ -631,16 +735,18 @@ where
             };
             match joined {
                 Err(error) => {
-                    first_error.get_or_insert(ModelLifecycleError::Task(error));
-                    cancel_active_preparations(&active_entries);
+                    run.first_error
+                        .get_or_insert(ModelLifecycleError::Task(error));
+                    cancel_active_preparations(&run.active_entries);
                 }
                 Ok((deployment_id, ticket, prepared, announce, result)) => {
-                    let operation = active_operations
+                    let operation = run
+                        .active_operations
                         .get(&deployment_id)
                         .expect("active preparation operation")
                         .clone();
                     self.commit_engine_acquisition(
-                        &mut preparations,
+                        &mut run.preparations,
                         EngineAcquisitionCommit {
                             deployment_id: &deployment_id,
                             ticket: &ticket,
@@ -651,21 +757,11 @@ where
                         },
                     )
                     .await?;
-                    active_leases.remove(&deployment_id);
+                    run.active_leases.remove(&deployment_id);
                 }
             }
         }
-
-        drop(active_leases);
-        for entry in active_entries {
-            let transition = entry.transition().await;
-            entry.refresh_after_drain();
-            drop(transition);
-        }
-        if let Some(error) = first_error {
-            return Err(error);
-        }
-        Ok(preparations)
+        Ok(())
     }
 
     /// Re-reads the input after a change notification during preparation and closes the
@@ -674,7 +770,7 @@ where
     async fn sync_input_preparation_gates(&self) -> Result<(), ModelLifecycleError> {
         let site = {
             let _operation = self.operation.lock().await;
-            site_with_deployments(&self.desired, &self.runtimes).map_err(desired_error)?
+            site_with_deployments(self.desired.as_ref(), &self.runtimes).map_err(desired_error)?
         };
         self.sync_preparation_gates(&site.model_deployments)
     }
@@ -711,37 +807,14 @@ where
         )>,
         ModelLifecycleError,
     > {
-        if is_absent(desired)
-            || desired.lifecycle_recovery_required
-            || matches!(
-                crate::model::deployment_state::desired_state(desired)?,
-                dotcore_proto::dotcore::model::v1::ModelDeploymentDesiredState::Paused
-            )
-        {
-            return Ok(None);
-        }
-        if self
+        let record = self
             .state
             .snapshot()
             .map_err(current_error)?
             .model_deployments
             .into_iter()
-            .find(|record| record.model_deployment_id == desired.model_deployment_id)
-            .is_some_and(|record| {
-                // Progress from another generation is rebound by the reconcile pass first, and a
-                // paused record gets its resume activation there before preparation may replace it.
-                crate::model::deployment_state::record_for_declared_generation(&record, desired)
-                    .is_some()
-                    || record.state.is_some_and(|state| {
-                        matches!(
-                            ModelDeploymentStatus::try_from(state.status),
-                            Ok(ModelDeploymentStatus::Failed
-                                | ModelDeploymentStatus::Paused
-                                | ModelDeploymentStatus::Pausing)
-                        )
-                    })
-            })
-        {
+            .find(|record| record.model_deployment_id == desired.model_deployment_id);
+        if preparation_plan(desired, record.as_ref())? == PreparationPlan::Skip {
             return Ok(None);
         }
         let selected_target = selected_target(site, desired)?;
@@ -783,29 +856,21 @@ where
         let Some(lease) = entry.register(desired.clone()) else {
             return Ok(None);
         };
-        if requirements.host_mounts == WorkloadAssetMaterialization::ReferenceOnly {
-            let snapshot = self.state.snapshot().map_err(current_error)?;
-            let existing = snapshot
-                .model_deployments
-                .into_iter()
-                .find(|record| record.model_deployment_id == deployment_id);
-            let Some(state) = realization_startup_admitted_state(
-                generation_state(existing.as_ref(), desired).as_ref(),
-            ) else {
-                return Ok(None);
-            };
-            self.state
-                .upsert(
-                    dotcore_proto::dotcore::model::v1::CurrentModelDeployment {
-                        model_deployment_id: deployment_id.clone(),
-                        reconciled_lifecycle_generation: Some(desired.lifecycle_generation),
-                        record_revision: 0,
-                        recovery_barrier: None,
-                        state: Some(state),
-                    },
-                    existing.map(|record| record.record_revision),
-                )
-                .map_err(current_error)?;
+        let existing = self
+            .state
+            .snapshot()
+            .map_err(current_error)?
+            .model_deployments
+            .into_iter()
+            .find(|record| record.model_deployment_id == deployment_id);
+        match startup_admission(requirements.host_mounts, desired, existing.as_ref(), now()) {
+            StartupAdmission::NotNeeded => {}
+            StartupAdmission::Admit(write) => {
+                self.state
+                    .upsert(write.record, Some(write.expected_revision))
+                    .map_err(current_error)?;
+            }
+            StartupAdmission::Skip => return Ok(None),
         }
         Ok(Some((deployment_id, resolved, requirements, lease, entry)))
     }
@@ -1071,11 +1136,12 @@ where
                             commit.operation,
                             || {
                                 commit.ticket.entry.mark_prepared(commit.ticket);
+                                let mut prepared = commit.prepared;
+                                prepared.replaced =
+                                    commit.ticket.entry.pending_replacement(prepared.replaced);
                                 preparations.insert(
                                     commit.deployment_id.to_owned(),
-                                    PreparedDeployment {
-                                        prepared: commit.prepared,
-                                    },
+                                    PreparedDeployment { prepared },
                                 );
                             },
                         )
@@ -1312,12 +1378,62 @@ where
         Ok(true)
     }
 
+    /// Runs one reconcile pass over the node's declared deployments: withdraws the serving targets
+    /// it may replace or doesn't serve, reconciles each deployment, removes orphaned workloads and
+    /// publishes the targets that became ready. Reports whether any deployment awaits another pass.
     async fn reconcile_once(
         &self,
         preparations: &BTreeMap<String, PreparedDeployment>,
         previously_realized_deployments: &BTreeSet<String>,
     ) -> Result<ReconcileOutcome, ModelLifecycleError> {
-        let site = site_with_deployments(&self.desired, &self.runtimes).map_err(desired_error)?;
+        let PassSnapshot {
+            site,
+            current,
+            mut observations,
+            orphans,
+        } = self.pass_snapshot().await?;
+        self.crashes.retain(
+            &site
+                .model_deployments
+                .iter()
+                .map(|desired| desired.model_deployment_id.as_str())
+                .collect(),
+        );
+        // Revoke leases for stale targets before runtime mutations can replace their workloads.
+        let unserved = self
+            .retain_ready_serving_targets(&site, &current, &observations, preparations)
+            .await?;
+        let mut pending = false;
+        let mut ready_targets = Vec::new();
+        for desired in &site.model_deployments {
+            let outcome = self
+                .reconcile_deployment(
+                    &site,
+                    desired,
+                    &current,
+                    &mut observations,
+                    preparations,
+                    previously_realized_deployments,
+                )
+                .await?;
+            pending |= outcome.pending;
+            ready_targets.extend(outcome.ready);
+        }
+        pending |= self.remove_orphans(orphans).await?;
+        self.publish_ready_serving_targets(&site, ready_targets, &unserved)
+            .await?;
+        Ok(if pending {
+            ReconcileOutcome::Pending
+        } else {
+            ReconcileOutcome::Settled
+        })
+    }
+
+    /// Reads what the pass works from: the declared site, each declared deployment's observed
+    /// workload, the owned workloads no declared deployment claims, and the retained records.
+    async fn pass_snapshot(&self) -> Result<PassSnapshot, ModelLifecycleError> {
+        let site =
+            site_with_deployments(self.desired.as_ref(), &self.runtimes).map_err(desired_error)?;
         let observations = self.runtimes.discover_workloads().await?;
         validate_observations(&site, &self.runtimes, &observations)?;
         let mut observations = observations
@@ -1338,267 +1454,254 @@ where
             .collect::<BTreeMap<_, _>>();
         // Every deployment in this pass's snapshot claims its observation before any runtime call,
         // so a declaration that changes mid-pass is skipped rather than left behind as an orphan.
-        let mut deployment_observations = site
+        let deployment_observations = site
             .model_deployments
             .iter()
             .filter_map(|desired| observations.remove_entry(&desired.model_deployment_id))
             .collect::<BTreeMap<_, _>>();
-        let orphans = observations;
-        self.crashes.retain(
-            &site
-                .model_deployments
-                .iter()
-                .map(|desired| desired.model_deployment_id.as_str())
-                .collect(),
-        );
-        // Revoke leases for stale targets before runtime mutations can replace their workloads.
-        self.retain_ready_serving_targets(&site, &current, &deployment_observations, preparations)
-            .await?;
-        let mut pending = false;
-        let mut ready_targets = Vec::new();
-        for desired in &site.model_deployments {
-            let _transition = self
-                .preparations
-                .entry(&desired.model_deployment_id)
-                .transition()
-                .await;
-            let operation = self.operation.lock().await;
-            let declaration_is_current = self
-                .desired
-                .model_deployments()
-                .map_err(desired_error)?
-                .into_iter()
-                .find(|candidate| candidate.model_deployment_id == desired.model_deployment_id)
-                .as_ref()
-                == Some(desired);
-            drop(operation);
-            if !declaration_is_current {
-                pending = true;
-                continue;
-            }
-            let _permit = self.authorize_deployment_action(desired)?;
-            let observation = deployment_observations.remove(&desired.model_deployment_id);
-            if is_absent(desired) {
-                pending |= matches!(
-                    self.reconcile_absent(&site, desired, observation).await?,
+        Ok(PassSnapshot {
+            site,
+            current,
+            observations: deployment_observations,
+            orphans: observations,
+        })
+    }
+
+    /// Reconciles one declared deployment while its declaration is still current: its lifecycle
+    /// gate decides, and each outcome's effect runs under the deployment's runtime permit.
+    async fn reconcile_deployment<'a>(
+        &self,
+        site: &'a dotcore_proto::dotcore::site::v1::Site,
+        desired: &'a dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+        current: &BTreeMap<String, CurrentModelDeployment>,
+        observations: &mut BTreeMap<String, TargetObservation>,
+        preparations: &BTreeMap<String, PreparedDeployment>,
+        previously_realized_deployments: &BTreeSet<String>,
+    ) -> Result<DeploymentOutcome<'a>, ModelLifecycleError> {
+        let _transition = self
+            .preparations
+            .entry(&desired.model_deployment_id)
+            .transition()
+            .await;
+        let operation = self.operation.lock().await;
+        let declaration_is_current = self
+            .desired
+            .model_deployments()
+            .map_err(desired_error)?
+            .into_iter()
+            .find(|candidate| candidate.model_deployment_id == desired.model_deployment_id)
+            .as_ref()
+            == Some(desired);
+        drop(operation);
+        if !declaration_is_current {
+            return Ok(DeploymentOutcome::pending(true));
+        }
+        let _permit = self.authorize_deployment_action(desired)?;
+        let observation = observations.remove(&desired.model_deployment_id);
+        let current_record = match lifecycle_gate(
+            desired,
+            current.get(&desired.model_deployment_id),
+            now(),
+        )? {
+            LifecycleGate::Absent => {
+                let outcome = self.reconcile_absent(site, desired, observation).await?;
+                return Ok(DeploymentOutcome::pending(matches!(
+                    outcome,
                     ReconcileOutcome::Pending
-                );
-                continue;
+                )));
             }
-            if matches!(
-                crate::model::deployment_state::desired_state(desired)?,
-                dotcore_proto::dotcore::model::v1::ModelDeploymentDesiredState::Paused
-            ) {
+            LifecycleGate::Paused => {
+                let outcome = self.reconcile_paused(site, desired, observation).await?;
+                return Ok(DeploymentOutcome::pending(matches!(
+                    outcome,
+                    ReconcileOutcome::Pending
+                )));
+            }
+            LifecycleGate::RecoveryRequired { barrier } => {
                 self.serving_targets_publisher
                     .withdraw_deployment(&ModelDeploymentId(desired.model_deployment_id.clone()));
-                pending |= matches!(
-                    self.reconcile_paused(&site, desired, observation).await?,
-                    ReconcileOutcome::Pending
-                );
-                continue;
-            }
-            if desired.lifecycle_recovery_required {
-                self.serving_targets_publisher
-                    .withdraw_deployment(&ModelDeploymentId(desired.model_deployment_id.clone()));
-                if let Some(current_record) = current.get(&desired.model_deployment_id)
-                    && current_record.recovery_barrier.is_none()
-                {
-                    let mut blocked = current_record.clone();
-                    blocked.reconciled_lifecycle_generation = Some(desired.lifecycle_generation);
-                    blocked.recovery_barrier = Some(
-                        dotcore_proto::dotcore::model::v1::ModelLifecycleRecoveryBarrier {
-                            lifecycle_generation: desired.lifecycle_generation,
-                            reason: "legacy-activation-uncertain".to_owned(),
-                        },
-                    );
+                if let Some(barrier) = barrier {
                     self.state
-                        .upsert(blocked, Some(current_record.record_revision))
+                        .upsert(barrier.record, Some(barrier.expected_revision))
                         .map_err(current_error)?;
                 }
-                continue;
+                return Ok(DeploymentOutcome::pending(false));
             }
-            let Some(current_record) = current.get(&desired.model_deployment_id) else {
-                pending = true;
-                continue;
-            };
-            if let Some(rebound) = crate::model::deployment_state::record_for_declared_generation(
-                current_record,
-                desired,
-            ) {
+            LifecycleGate::AwaitingRecord => return Ok(DeploymentOutcome::pending(true)),
+            LifecycleGate::Rebind {
+                write,
+                retained_generation,
+                failed,
+            } => {
                 self.serving_targets_publisher
                     .withdraw_deployment(&ModelDeploymentId(desired.model_deployment_id.clone()));
-                let failed = rebound
-                    .state
-                    .as_ref()
-                    .is_some_and(|state| state.status() == ModelDeploymentStatus::Failed);
                 self.state
-                    .upsert(rebound, Some(current_record.record_revision))
+                    .upsert(write.record, Some(write.expected_revision))
                     .map_err(current_error)?;
                 warn!(
                     event_kind = "model_lifecycle_generation_rebound",
                     deployment_id = %desired.model_deployment_id,
-                    retained_generation = ?current_record.reconciled_lifecycle_generation,
+                    retained_generation = ?retained_generation,
                     declared_generation = desired.lifecycle_generation,
                     failed,
                     "retained lifecycle progress belongs to another generation and was rebound to the declared one",
                 );
-                pending |= !failed;
-                continue;
+                return Ok(DeploymentOutcome::pending(!failed));
             }
-            let failed = current_record.state.as_ref().is_some_and(|state| {
-                ModelDeploymentStatus::try_from(state.status) == Ok(ModelDeploymentStatus::Failed)
-            });
-            let resumes_failed = failed
-                && crate::model::deployment_state::resumes_after_unobserved_pause(
-                    current_record,
-                    desired,
-                );
-            if failed && !resumes_failed {
-                self.serving_targets_publisher
-                    .withdraw_deployment(&ModelDeploymentId(desired.model_deployment_id.clone()));
-                continue;
-            }
-            if resumes_failed
-                || current_record.state.as_ref().is_some_and(|state| {
-                    matches!(
-                        ModelDeploymentStatus::try_from(state.status),
-                        Ok(ModelDeploymentStatus::Paused | ModelDeploymentStatus::Pausing)
-                    )
-                })
-            {
+            LifecycleGate::Failed => return Ok(DeploymentOutcome::pending(false)),
+            LifecycleGate::RecoverResumeIntent(write) => {
                 self.state
-                    .upsert(
-                        CurrentModelDeployment {
-                            model_deployment_id: desired.model_deployment_id.clone(),
-                            reconciled_lifecycle_generation: Some(desired.lifecycle_generation),
-                            record_revision: 0,
-                            recovery_barrier: None,
-                            state: Some(resuming_state(desired.lifecycle_generation)),
-                        },
-                        Some(current_record.record_revision),
-                    )
+                    .upsert(write.record, Some(write.expected_revision))
                     .map_err(current_error)?;
                 info!(
                     event_kind = "model_resume_intent_recovered",
                     deployment_id = %desired.model_deployment_id,
                     "persisted Resume activation before touching the retained workload",
                 );
-                pending = true;
-                continue;
+                return Ok(DeploymentOutcome::pending(true));
             }
-            let target = selected_target(&site, desired)?;
-            let resolved = resolved_launch(desired)?;
-            // Checked before artifact selection, since a mismatch is never prepared.
-            if let Some(mismatch) = self.target_capability_mismatch(target, &resolved).await? {
-                self.record_capability_mismatch(desired, &target.execution_target_id, &mismatch)?;
+            LifecycleGate::Realize(current_record) => current_record,
+        };
+        self.realize_deployment(
+            site,
+            desired,
+            current_record,
+            observation,
+            preparations,
+            previously_realized_deployments,
+        )
+        .await
+    }
+
+    /// Realizes a deployment the gate lets through: checks its target can run it, selects its
+    /// artifacts, moves its workload as its transition decides and records what it observed. A
+    /// definitive failure is recorded and stops retries; a transient one leaves it pending.
+    async fn realize_deployment<'a>(
+        &self,
+        site: &'a dotcore_proto::dotcore::site::v1::Site,
+        desired: &'a dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+        current_record: &CurrentModelDeployment,
+        observation: Option<TargetObservation>,
+        preparations: &BTreeMap<String, PreparedDeployment>,
+        previously_realized_deployments: &BTreeSet<String>,
+    ) -> Result<DeploymentOutcome<'a>, ModelLifecycleError> {
+        let target = selected_target(site, desired)?;
+        let resolved = resolved_launch(desired)?;
+        // Checked before artifact selection, since a mismatch is never prepared.
+        if let Some(mismatch) = self.target_capability_mismatch(target, &resolved).await? {
+            self.record_capability_mismatch(desired, &target.execution_target_id, &mismatch)?;
+            self.serving_targets_publisher
+                .withdraw_deployment(&ModelDeploymentId(desired.model_deployment_id.clone()));
+            error!(
+                event_kind = "model_target_capability_mismatch",
+                deployment_id = %desired.model_deployment_id,
+                execution_target_id = %target.execution_target_id,
+                reason = %diagnostic_chain(&mismatch),
+                "execution target cannot run the deployment; recorded Failed and stopped retrying",
+            );
+            return Ok(DeploymentOutcome::pending(false));
+        }
+        let Some((artifacts, artifacts_replaced)) = self.select_artifacts(
+            target,
+            &resolved,
+            preparations,
+            &desired.model_deployment_id,
+        )?
+        else {
+            return Ok(DeploymentOutcome::pending(true));
+        };
+        let launch = workload_launch(desired, target, &artifacts)?;
+        let activation_state = current_record.state.as_ref();
+        let previously_realized =
+            previously_realized_deployments.contains(&desired.model_deployment_id);
+        debug!(
+            event_kind = "model_reconciliation_decision",
+            deployment_id = %desired.model_deployment_id,
+            reason = "desired_present",
+            current_state = ?current_record.state.as_ref().and_then(|state| {
+                ModelDeploymentStatus::try_from(state.status).ok()
+            }),
+            observation_present = observation.is_some(),
+            artifacts_replaced,
+            "model reconciliation selected runtime workload action",
+        );
+        // Runtime errors may quote the launch, so neither failure text nor logs show them
+        // unredacted.
+        let protected = protected_startup_values(desired, &launch.spec.environment);
+        let transition = workload_transition(WorkloadTransitionInput {
+            observation,
+            activation: activation_state,
+            lifecycle_generation: desired.lifecycle_generation,
+            workload_generation: launch.correlation.reconcile_generation,
+            artifacts_replaced,
+            previously_realized,
+        });
+        match self
+            .transition_workload(desired, target, &launch, transition, activation_state)
+            .await
+        {
+            Ok(Some(transitioned)) => {
+                let result = match self
+                    .record_workload_observation(
+                        site,
+                        desired,
+                        target,
+                        &launch,
+                        transitioned.observation,
+                        transitioned.crash,
+                    )
+                    .await
+                {
+                    Err(ModelLifecycleError::EngineReadiness(error)) => {
+                        self.record_readiness_failure(desired, &error)?;
+                        return Ok(DeploymentOutcome::pending(false));
+                    }
+                    result => result?,
+                };
+                Ok(DeploymentOutcome {
+                    pending: result.pending,
+                    ready: result.ready_target.map(|ready_target| {
+                        (ready_target, result.ready_transition, result.operation)
+                    }),
+                })
+            }
+            Ok(None) => Ok(DeploymentOutcome::pending(false)),
+            Err(error) if is_definitive_realization_failure(&error) => {
+                self.record_realization_failure(desired, &error, &protected)
+                    .await?;
                 self.serving_targets_publisher
                     .withdraw_deployment(&ModelDeploymentId(desired.model_deployment_id.clone()));
                 error!(
-                    event_kind = "model_target_capability_mismatch",
+                    event_kind = "model_realization_failed",
                     deployment_id = %desired.model_deployment_id,
-                    execution_target_id = %target.execution_target_id,
-                    reason = %diagnostic_chain(&mismatch),
-                    "execution target cannot run the deployment; recorded Failed and stopped retrying",
+                    error_kind = "definitive",
+                    reason = %protected.redact(&diagnostic_chain(&error)),
+                    "model workload realization failed definitively; recorded Failed and stopped retrying",
                 );
-                continue;
+                Ok(DeploymentOutcome::pending(false))
             }
-            let Some((artifacts, artifacts_replaced)) = self.select_artifacts(
-                target,
-                &resolved,
-                preparations,
-                &desired.model_deployment_id,
-            )?
-            else {
-                pending = true;
-                continue;
-            };
-            let launch = workload_launch(desired, target, &artifacts)?;
-            let activation_state = current_record.state.as_ref();
-            let previously_realized =
-                previously_realized_deployments.contains(&desired.model_deployment_id);
-            debug!(
-                event_kind = "model_reconciliation_decision",
-                deployment_id = %desired.model_deployment_id,
-                reason = "desired_present",
-                current_state = ?current_record.state.as_ref().and_then(|state| {
-                    ModelDeploymentStatus::try_from(state.status).ok()
-                }),
-                observation_present = observation.is_some(),
-                artifacts_replaced,
-                "model reconciliation selected runtime workload action",
-            );
-            // Runtime errors may quote the launch, so neither failure text nor logs show them
-            // unredacted.
-            let protected = protected_startup_values(desired, &launch.spec.environment);
-            match self
-                .transition_workload(
-                    desired,
-                    &launch,
-                    observation,
-                    artifacts_replaced,
-                    previously_realized,
-                    activation_state,
-                )
-                .await
-            {
-                Ok(Some(transitioned)) => {
-                    let result = match self
-                        .record_workload_observation(
-                            &site,
-                            desired,
-                            target,
-                            &launch,
-                            transitioned.observation,
-                            transitioned.crash,
-                        )
-                        .await
-                    {
-                        Err(ModelLifecycleError::EngineReadiness(error)) => {
-                            self.record_readiness_failure(desired, &error)?;
-                            continue;
-                        }
-                        result => result?,
-                    };
-                    pending |= result.pending;
-                    if let Some(ready_target) = result.ready_target {
-                        ready_targets.push((
-                            ready_target,
-                            result.ready_transition,
-                            result.operation,
-                        ));
-                    }
-                }
-                Ok(None) => {}
-                Err(error) if is_definitive_realization_failure(&error) => {
-                    self.record_realization_failure(desired, &error, &protected)
-                        .await?;
-                    self.serving_targets_publisher
-                        .withdraw_deployment(&ModelDeploymentId(
-                            desired.model_deployment_id.clone(),
-                        ));
-                    error!(
-                        event_kind = "model_realization_failed",
-                        deployment_id = %desired.model_deployment_id,
-                        error_kind = "definitive",
-                        reason = %protected.redact(&diagnostic_chain(&error)),
-                        "model workload realization failed definitively; recorded Failed and stopped retrying",
-                    );
-                    continue;
-                }
-                Err(error) => {
-                    debug!(
-                        event_kind = "model_realization_retry",
-                        deployment_id = %desired.model_deployment_id,
-                        error_kind = "transient",
-                        reason = %protected.redact(&diagnostic_chain(&error)),
-                        "model workload realization failed transiently; keeping in-progress and retrying",
-                    );
-                    pending = true;
-                    continue;
-                }
+            Err(error) => {
+                debug!(
+                    event_kind = "model_realization_retry",
+                    deployment_id = %desired.model_deployment_id,
+                    error_kind = "transient",
+                    reason = %protected.redact(&diagnostic_chain(&error)),
+                    "model workload realization failed transiently; keeping in-progress and retrying",
+                );
+                Ok(DeploymentOutcome::pending(true))
             }
         }
-        pending |= self.remove_orphans(orphans).await?;
+    }
+
+    /// Publishes the serving target of each deployment that ended the pass ready and withdraws the
+    /// others', except those retention already withdrew as unserved. A target that became ready
+    /// and was published is logged once.
+    async fn publish_ready_serving_targets(
+        &self,
+        site: &dotcore_proto::dotcore::site::v1::Site,
+        ready_targets: Vec<ReadyDeployment<'_>>,
+        unserved: &BTreeSet<String>,
+    ) -> Result<(), ModelLifecycleError> {
         let mut ready_targets = ready_targets
             .into_iter()
             .map(|(target, ready_transition, operation)| {
@@ -1620,6 +1723,9 @@ where
             })
             .collect::<Result<BTreeMap<_, _>, _>>()?;
         for desired in &site.model_deployments {
+            if unserved.contains(&desired.model_deployment_id) {
+                continue;
+            }
             let ready_target = ready_targets.remove(&desired.model_deployment_id);
             let (target, execution_target_id, workload_id, ready_transition, operation) =
                 match ready_target {
@@ -1657,11 +1763,7 @@ where
                 );
             }
         }
-        Ok(if pending {
-            ReconcileOutcome::Pending
-        } else {
-            ReconcileOutcome::Settled
-        })
+        Ok(())
     }
 
     /// Records a terminal `Failed` state with an actionable reason after a definitive runtime
@@ -1830,83 +1932,93 @@ where
         Ok(declared)
     }
 
+    /// Withdraws, before any runtime mutation, the serving target of each declared deployment
+    /// whose engine this pass may replace or doesn't serve, and keeps those whose running engine
+    /// is probed ready. Returns the deployments the pass doesn't serve: retention is the only step
+    /// that withdraws their targets.
     async fn retain_ready_serving_targets(
         &self,
         site: &dotcore_proto::dotcore::site::v1::Site,
         current: &BTreeMap<String, dotcore_proto::dotcore::model::v1::CurrentModelDeployment>,
         observations: &BTreeMap<String, TargetObservation>,
         preparations: &BTreeMap<String, PreparedDeployment>,
-    ) -> Result<(), ModelLifecycleError> {
+    ) -> Result<BTreeSet<String>, ModelLifecycleError> {
+        let mut unserved = BTreeSet::new();
         for desired in &site.model_deployments {
-            let mut retained_target = None;
-            if is_absent(desired)
-                || matches!(
-                    crate::model::deployment_state::desired_state(desired)?,
-                    dotcore_proto::dotcore::model::v1::ModelDeploymentDesiredState::Paused
-                )
-                || !current.contains_key(&desired.model_deployment_id)
-                || current
-                    .get(&desired.model_deployment_id)
-                    .and_then(|record| record.state.as_ref())
-                    .is_some_and(|state| {
-                        ModelDeploymentStatus::try_from(state.status)
-                            == Ok(ModelDeploymentStatus::Failed)
-                    })
-            {
-                self.retain_ready_serving_target(desired, None, None)
-                    .await?;
-                continue;
-            }
-            if let Some(TargetObservation {
-                observation: WorkloadObservation::Running(workload),
-                ..
-            }) = observations.get(&desired.model_deployment_id)
-            {
-                let selected_target = selected_target(site, desired)?;
-                let resolved = resolved_launch(desired)?;
-                if let Some((artifacts, _)) = self.select_artifacts(
-                    selected_target,
-                    &resolved,
-                    preparations,
-                    &desired.model_deployment_id,
-                )? {
-                    let expected_generation =
-                        workload_launch(desired, selected_target, &artifacts)?
-                            .correlation
-                            .reconcile_generation;
-                    if workload.correlation.reconcile_generation == expected_generation {
-                        let (status, binding, operation, attempt_binding) = match self
-                            .fenced_status_from_observation(
+            let retained_target = match serving_target_retention(
+                desired,
+                current.get(&desired.model_deployment_id),
+                observations.get(&desired.model_deployment_id),
+            )? {
+                ServingTargetRetention::Unserved => {
+                    self.retain_ready_serving_target(desired, None, None)
+                        .await?;
+                    unserved.insert(desired.model_deployment_id.clone());
+                    continue;
+                }
+                ServingTargetRetention::Withdraw => None,
+                ServingTargetRetention::Check { workload } => {
+                    let selected_target = selected_target(site, desired)?;
+                    let resolved = resolved_launch(desired)?;
+                    // The launch is only built for artifacts the pass keeps.
+                    let launch = match self.select_artifacts(
+                        selected_target,
+                        &resolved,
+                        preparations,
+                        &desired.model_deployment_id,
+                    )? {
+                        None => SelectedLaunch::Waiting,
+                        Some((_, true)) => SelectedLaunch::ArtifactsReplaced,
+                        Some((artifacts, false)) => SelectedLaunch::Current {
+                            reconcile_generation: workload_launch(
                                 desired,
-                                &WorkloadObservation::Running(workload.clone()),
-                                false,
-                            )
-                            .await
-                        {
-                            Err(ModelLifecycleError::EngineReadiness(error)) => {
-                                self.record_readiness_failure(desired, &error)?;
+                                selected_target,
+                                &artifacts,
+                            )?
+                            .correlation
+                            .reconcile_generation,
+                        },
+                    };
+                    match launch_retention(workload, launch) {
+                        LaunchRetention::Withdraw => None,
+                        LaunchRetention::Probe => {
+                            let (status, binding, operation, attempt_binding) = match self
+                                .fenced_status_from_observation(
+                                    desired,
+                                    &WorkloadObservation::Running(workload.clone()),
+                                    false,
+                                )
+                                .await
+                            {
+                                Err(ModelLifecycleError::EngineReadiness(error)) => {
+                                    self.record_readiness_failure(desired, &error)?;
+                                    continue;
+                                }
+                                result => result?,
+                            };
+                            // A running engine not ready yet keeps its target until the pass
+                            // records its status.
+                            if status != ModelDeploymentStatus::Ready {
                                 continue;
                             }
-                            result => result?,
-                        };
-                        if status != ModelDeploymentStatus::Ready {
-                            continue;
+                            Some((
+                                serving_targets([ReadyServingTarget {
+                                    deployment: desired,
+                                    target: selected_target,
+                                    workload: workload.clone(),
+                                    binding: binding.ok_or_else(|| {
+                                        configuration(
+                                            "READY workload has no resolved engine binding",
+                                        )
+                                    })?,
+                                }])?,
+                                operation,
+                                attempt_binding,
+                            ))
                         }
-                        retained_target = Some((
-                            serving_targets([ReadyServingTarget {
-                                deployment: desired,
-                                target: selected_target,
-                                workload: workload.clone(),
-                                binding: binding.ok_or_else(|| {
-                                    configuration("READY workload has no resolved engine binding")
-                                })?,
-                            }])?,
-                            operation,
-                            attempt_binding,
-                        ));
                     }
                 }
-            }
+            };
             let (retained_target, operation, attempt_binding) = match retained_target {
                 Some((target, operation, attempt_binding)) => {
                     (Some(target), Some(operation), attempt_binding)
@@ -1923,7 +2035,7 @@ where
                 return Err(error);
             }
         }
-        Ok(())
+        Ok(unserved)
     }
 
     async fn retain_ready_serving_target(
@@ -2330,13 +2442,14 @@ where
         Ok(())
     }
 
+    /// Applies `transition` to a deployment's engine. The operation token is captured before any
+    /// branch acts, so every runtime action and its write is fenced by the same operation.
     async fn transition_workload(
         &self,
         desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+        target: &dotcore_proto::dotcore::site::v1::ExecutionTarget,
         launch: &dotcore_runtime::WorkloadLaunch,
-        observation: Option<TargetObservation>,
-        artifacts_replaced: bool,
-        previously_realized: bool,
+        transition: WorkloadTransition,
         activation_state: Option<&dotcore_proto::dotcore::model::v1::ModelDeploymentState>,
     ) -> Result<Option<TransitionedWorkload>, ModelLifecycleError> {
         let generation = launch.correlation.reconcile_generation;
@@ -2347,82 +2460,43 @@ where
                 reconcile_generation: generation,
             },
         )?;
-        let observation_missing = observation.is_none();
-        let observation = match observation {
-            Some(target_observation)
-                if artifacts_replaced
-                    || observation_identity(&target_observation.observation).is_some_and(
-                        |identity| identity.correlation.reconcile_generation != generation,
-                    ) =>
-            {
-                replace_stale_workload_admitted(&self.runtimes, &operation, target_observation)
-                    .await?;
+        match transition {
+            WorkloadTransition::ReplaceStale(stale) => {
+                replace_stale_workload_admitted(&self.runtimes, &operation, stale).await?;
                 self.engine_integrations
                     .retire_inactive_deployment(&desired.model_deployment_id);
-                None
+                self.forget_announced_workload(desired);
+                self.create_workload(desired, launch, &operation, &protected, activation_state)
+                    .await
             }
-            observation => observation,
-        };
-        let running = matches!(
-            observation,
-            Some(TargetObservation {
-                observation: WorkloadObservation::Running(_) | WorkloadObservation::Starting(_),
-                ..
-            })
-        );
-        if !running {
-            // A workload this pass may create or start is announced once a pass sees it
-            // running, even when that action fails after acting.
-            self.workload_lifecycle.forget(
-                &desired.model_deployment_id,
-                crate::model::log_sources::MODEL_LOG_SOURCE_NAME,
-            );
-        }
-        match observation {
-            None => {
-                if observation_missing && previously_realized {
+            WorkloadTransition::StaleUnidentified => Err(configuration(
+                "Runtime returned an inconclusive stale observation",
+            )),
+            WorkloadTransition::Create { engine_vanished } => {
+                self.forget_announced_workload(desired);
+                if engine_vanished {
                     self.engine_integrations
                         .retire_inactive_deployment(&desired.model_deployment_id);
                 }
-                let created = self
-                    .runtimes
-                    .create_workload_admitted(
-                        &operation,
-                        &desired
-                            .placement
-                            .as_ref()
-                            .ok_or_else(|| {
-                                configuration("local model deployment has no exact placement")
-                            })?
-                            .execution_target_id,
-                        launch,
-                        &protected,
-                    )
-                    .await?;
-                self.record_engine_ran(desired, activation_state);
-                self.announce_started_workload(desired);
-                self.commit_operation(&operation, || ())?;
-                Ok(Some(created.into()))
+                self.create_workload(desired, launch, &operation, &protected, activation_state)
+                    .await
             }
-            Some(TargetObservation {
-                observation: WorkloadObservation::Absent(_),
-                ..
-            }) => {
-                if activation_state.is_some_and(|state| {
-                    resume_phase(state) == ModelDeploymentActivationPhase::StartInFlight
-                }) {
-                    self.persist_resume_uncertain(desired)?;
-                    warn!(
-                        event_kind = "model_lifecycle_problem",
-                        deployment_id = %desired.model_deployment_id,
-                        error_kind = "resume_start_uncertain",
-                        "retained workload disappeared before its Start outcome was confirmed",
-                    );
-                    return Ok(None);
-                }
-                if activation_state.is_some_and(|state| {
-                    resume_phase(state) == ModelDeploymentActivationPhase::AwaitingStart
-                }) {
+            WorkloadTransition::StartOutcomeLost => {
+                self.forget_announced_workload(desired);
+                self.persist_resume_uncertain(desired)?;
+                warn!(
+                    event_kind = "model_lifecycle_problem",
+                    deployment_id = %desired.model_deployment_id,
+                    error_kind = "resume_start_uncertain",
+                    "retained workload disappeared before its Start outcome was confirmed",
+                );
+                Ok(None)
+            }
+            WorkloadTransition::Recreate {
+                reset_resume_activation,
+            } => {
+                self.forget_announced_workload(desired);
+                if reset_resume_activation {
                     self.persist_resume_activation(
                         desired,
                         ModelDeploymentActivationPhase::Unspecified,
@@ -2431,39 +2505,14 @@ where
                 }
                 self.engine_integrations
                     .retire_inactive_deployment(&desired.model_deployment_id);
-                let created = self
-                    .runtimes
-                    .create_workload_admitted(
-                        &operation,
-                        &desired
-                            .placement
-                            .as_ref()
-                            .ok_or_else(|| {
-                                configuration("local model deployment has no exact placement")
-                            })?
-                            .execution_target_id,
-                        launch,
-                        &protected,
-                    )
-                    .await?;
-                self.record_engine_ran(desired, activation_state);
-                self.announce_started_workload(desired);
-                self.commit_operation(&operation, || ())?;
-                Ok(Some(created.into()))
+                self.create_workload(desired, launch, &operation, &protected, activation_state)
+                    .await
             }
-            Some(TargetObservation {
-                observation:
-                    WorkloadObservation::Stopped {
-                        workload,
-                        exit_status,
-                    },
-                ..
-            }) if activation_state.is_some_and(|state| {
-                resume_phase(state) == ModelDeploymentActivationPhase::StartInFlight
-                    && resume_matches_lifecycle(state, desired.lifecycle_generation)
-                    && resume_matches_generation(state, generation)
-            }) =>
-            {
+            WorkloadTransition::StartUnconfirmed {
+                workload,
+                exit_status,
+            } => {
+                self.forget_announced_workload(desired);
                 Ok(Some(TransitionedWorkload::from(
                     WorkloadObservation::Stopped {
                         workload,
@@ -2471,18 +2520,11 @@ where
                     },
                 )))
             }
-            Some(TargetObservation {
+            WorkloadTransition::ResumeStart {
                 execution_target_id,
-                observation: WorkloadObservation::Stopped { workload, .. },
-            }) if activation_state.is_some_and(|state| {
-                resume_phase(state) == ModelDeploymentActivationPhase::AwaitingStart
-                    && resume_matches_lifecycle(state, desired.lifecycle_generation)
-                    && state.activation.as_ref().is_some_and(|activation| {
-                        activation.workload_generation.is_none()
-                            || activation.workload_generation == Some(generation)
-                    })
-            }) =>
-            {
+                workload,
+            } => {
+                self.forget_announced_workload(desired);
                 // Fence the side effect before runtime Start; recovery never retries an unknown call.
                 self.commit_operation(&operation, || {
                     self.persist_resume_activation(
@@ -2511,26 +2553,29 @@ where
                 })??;
                 Ok(Some(started.into()))
             }
-            Some(TargetObservation {
-                observation:
-                    WorkloadObservation::Stopped {
-                        workload,
-                        exit_status,
-                    },
+            WorkloadTransition::Stopped {
                 execution_target_id,
-            }) => {
-                if let CrashDecision::Fail(failure) = self.decide_stop(desired, activation_state) {
-                    return Ok(Some(TransitionedWorkload {
-                        observation: WorkloadObservation::Stopped {
-                            workload,
-                            exit_status,
-                        },
-                        crash: Some(failure),
-                    }));
-                }
+                workload,
+                exit_status,
+            } => {
+                self.forget_announced_workload(desired);
+                let retained = activation_state.map(|state| state.status());
+                let record_loading =
+                    match stopped_action(self.decide_stop(desired, activation_state), retained) {
+                        StoppedAction::Fail(failure) => {
+                            return Ok(Some(TransitionedWorkload {
+                                observation: WorkloadObservation::Stopped {
+                                    workload,
+                                    exit_status,
+                                },
+                                crash: Some(failure),
+                            }));
+                        }
+                        StoppedAction::Start { record_loading } => record_loading,
+                    };
                 self.engine_integrations
                     .retire_inactive_deployment(&desired.model_deployment_id);
-                let started = self
+                let started = match self
                     .runtimes
                     .start_workload_admitted(
                         &operation,
@@ -2538,23 +2583,133 @@ where
                         &workload.workload_id,
                         &protected,
                     )
-                    .await?;
+                    .await
+                {
+                    Ok(started) => started,
+                    Err(error) => {
+                        let error = ModelLifecycleError::from(error);
+                        let message = failed_start_message(
+                            &protected.redact(&realization_failure_reason(&error)),
+                        );
+                        let record = failed_start_record(
+                            record_loading,
+                            activation_state.map(|state| state.status_message.as_str()),
+                            &message,
+                            is_definitive_realization_failure(&error),
+                        );
+                        if record == FailedStartRecord::Loading {
+                            self.record_failed_restart(
+                                desired, target, &workload, retained, &message, &operation,
+                            );
+                        }
+                        return Err(error);
+                    }
+                };
                 self.record_engine_ran(desired, activation_state);
                 self.announce_started_workload(desired);
                 self.commit_operation(&operation, || ())?;
                 Ok(Some(started.into()))
             }
-            Some(TargetObservation { observation, .. }) => {
-                if running {
-                    self.record_engine_ran(desired, activation_state);
-                    self.workload_lifecycle.running(
-                        &desired.model_deployment_id,
-                        crate::model::log_sources::MODEL_LOG_SOURCE_NAME,
-                    );
-                }
+            WorkloadTransition::Running(observation) => {
+                self.record_engine_ran(desired, activation_state);
+                self.workload_lifecycle.running(
+                    &desired.model_deployment_id,
+                    crate::model::log_sources::MODEL_LOG_SOURCE_NAME,
+                );
+                Ok(Some(observation.into()))
+            }
+            WorkloadTransition::Observe(observation) => {
+                self.forget_announced_workload(desired);
                 Ok(Some(observation.into()))
             }
         }
+    }
+
+    /// Creates the deployment's engine workload on its placed target under `operation` and
+    /// announces it started. The created workload runs on the current artifacts, so a replacement
+    /// its preparation reported is no longer pending.
+    async fn create_workload(
+        &self,
+        desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+        launch: &dotcore_runtime::WorkloadLaunch,
+        operation: &LifecycleOperationToken,
+        protected: &crate::management_logs::ProtectedLogValues,
+        activation_state: Option<&dotcore_proto::dotcore::model::v1::ModelDeploymentState>,
+    ) -> Result<Option<TransitionedWorkload>, ModelLifecycleError> {
+        let created = self
+            .runtimes
+            .create_workload_admitted(
+                operation,
+                &desired
+                    .placement
+                    .as_ref()
+                    .ok_or_else(|| configuration("local model deployment has no exact placement"))?
+                    .execution_target_id,
+                launch,
+                protected,
+            )
+            .await?;
+        self.preparations
+            .settle_replacement(&desired.model_deployment_id);
+        self.record_engine_ran(desired, activation_state);
+        self.announce_started_workload(desired);
+        self.commit_operation(operation, || ())?;
+        Ok(Some(created.into()))
+    }
+
+    /// Records a deployment whose stopped engine failed to start again as loading under
+    /// `operation`, explained by the start error's `message`, so it doesn't stay recorded ready
+    /// while its starts keep failing. A refused or failed write is left to the next pass, which
+    /// starts the engine again.
+    fn record_failed_restart(
+        &self,
+        desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+        target: &dotcore_proto::dotcore::site::v1::ExecutionTarget,
+        workload: &dotcore_runtime::ObservedWorkload,
+        retained: Option<ModelDeploymentStatus>,
+        message: &str,
+        operation: &LifecycleOperationToken,
+    ) {
+        let recorded = runtime_execution_target(target).and_then(|execution_target| {
+            self.commit_status_operation(operation, None, || {
+                apply_failed_start(
+                    self.state.as_ref(),
+                    desired,
+                    workload,
+                    Some(&execution_target),
+                    message,
+                )
+            })?
+        });
+        match recorded {
+            Ok(()) => {
+                log_lifecycle_transition(
+                    desired,
+                    retained,
+                    ModelDeploymentStatus::Loading,
+                    retained != Some(ModelDeploymentStatus::Loading),
+                );
+            }
+            Err(error) => debug!(
+                event_kind = "model_restart_record_skipped",
+                deployment_id = %desired.model_deployment_id,
+                reason = %diagnostic_chain(&error),
+                "failed engine restart was not recorded as loading; the next pass starts it again",
+            ),
+        }
+    }
+
+    /// Forgets that the deployment's engine workload was announced, before an action that may
+    /// create or start it, so a pass that sees it running announces it even when that action
+    /// fails after acting.
+    fn forget_announced_workload(
+        &self,
+        desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+    ) {
+        self.workload_lifecycle.forget(
+            &desired.model_deployment_id,
+            crate::model::log_sources::MODEL_LOG_SOURCE_NAME,
+        );
     }
 
     /// Tells the node's log follows of the deployment that its engine workload was created or
@@ -2654,88 +2809,32 @@ where
         observation: WorkloadObservation,
         crash: Option<CrashFailure>,
     ) -> Result<RecordedWorkloadObservation<'a>, ModelLifecycleError> {
-        validate_action_observation(
-            site,
-            &self.runtimes,
-            &self.artifacts,
-            desired,
-            &desired
-                .placement
-                .as_ref()
-                .ok_or_else(|| configuration("local model deployment has no exact placement"))?
-                .execution_target_id,
-            None,
-            &observation,
-        )?;
-        let (mut lifecycle, binding, operation, attempt_binding) = self
+        self.validate_workload_observation(site, desired, &observation)?;
+        let (probed, binding, operation, attempt_binding) = self
             .fenced_status_from_observation(desired, &observation, true)
             .await?;
-        self.commit_status_operation(&operation, attempt_binding.as_ref(), || {
-            if let Some(attribution) = &self.accelerator_attribution {
-                attribution.observe(&desired.model_deployment_id, Some(target), &observation);
-            }
-            if matches!(
-                observation,
-                WorkloadObservation::Starting(_) | WorkloadObservation::Running(_)
-            ) {
-                let record = self
-                    .state
-                    .snapshot()
-                    .map_err(current_error)?
-                    .model_deployments
-                    .into_iter()
-                    .find(|record| record.model_deployment_id == desired.model_deployment_id);
-                if record
-                    .as_ref()
-                    .and_then(|record| record.state.as_ref())
-                    .is_some_and(|state| {
-                        resume_phase(state) == ModelDeploymentActivationPhase::StartInFlight
-                            && resume_matches_lifecycle(state, desired.lifecycle_generation)
-                            && resume_matches_generation(
-                                state,
-                                launch.correlation.reconcile_generation,
-                            )
-                    })
-                {
-                    self.persist_resume_activation(
-                        desired,
-                        ModelDeploymentActivationPhase::StartConfirmed,
-                        launch.correlation.reconcile_generation,
-                    )?;
-                }
-            }
-            Ok::<(), ModelLifecycleError>(())
-        })??;
-        let previous_state = self
-            .state
-            .snapshot()
-            .map_err(current_error)?
-            .model_deployments
-            .into_iter()
-            .find(|record| record.model_deployment_id == desired.model_deployment_id)
-            .and_then(|record| record.state);
+        let workload_generation = launch.correlation.reconcile_generation;
+        self.confirm_resume_start(
+            desired,
+            target,
+            &observation,
+            workload_generation,
+            &operation,
+            attempt_binding.as_ref(),
+        )?;
+        let previous_state = self.retained_state(desired)?;
         let previous_lifecycle = previous_state
             .as_ref()
             .and_then(|state| ModelDeploymentStatus::try_from(state.status).ok());
-        let resume_uncertain = matches!(observation, WorkloadObservation::Stopped { .. })
-            && previous_state.as_ref().is_some_and(|state| {
-                resume_phase(state) == ModelDeploymentActivationPhase::StartInFlight
-                    && resume_matches_lifecycle(state, desired.lifecycle_generation)
-                    && resume_matches_generation(state, launch.correlation.reconcile_generation)
-            });
-        if resume_uncertain {
-            self.commit_status_operation(&operation, attempt_binding.as_ref(), || {
-                self.persist_resume_uncertain(desired)
-            })??;
-            warn!(
-                event_kind = "model_lifecycle_problem",
-                deployment_id = %desired.model_deployment_id,
-                error_kind = "resume_start_uncertain",
-                "retained workload start outcome is uncertain",
-            );
-            lifecycle = ModelDeploymentStatus::Failed;
-        }
-        let crash_failed = match (crash, &observation) {
+        let resume_uncertain = self.record_resume_uncertain(
+            desired,
+            &observation,
+            previous_state.as_ref(),
+            workload_generation,
+            &operation,
+            attempt_binding.as_ref(),
+        )?;
+        let crash_recorded = match (crash, &observation) {
             (
                 Some(failure),
                 WorkloadObservation::Stopped {
@@ -2757,88 +2856,252 @@ where
             }
             _ => false,
         };
-        if crash_failed {
-            lifecycle = ModelDeploymentStatus::Failed;
-        }
-        if lifecycle != ModelDeploymentStatus::Ready
-            && matches!(observation, WorkloadObservation::Running(_))
-        {
-            self.commit_status_operation(&operation, attempt_binding.as_ref(), || {
-                self.serving_targets_publisher
-                    .withdraw_deployment(&ModelDeploymentId(desired.model_deployment_id.clone()));
-            })?;
-        }
-        if !crash_failed && !resume_uncertain {
-            let execution_target = dotcore_runtime::ExecutionTarget {
-                managed_node_id: dotcore_domain::SiteNodeId::parse(&target.site_node_id).map_err(
-                    |error| {
-                        ModelLifecycleError::Configuration(
-                            anyhow::Error::new(error)
-                                .context("execution target node identity is invalid"),
-                        )
-                    },
-                )?,
-                accelerator_device_ids: target.accelerator_device_ids.clone(),
-            };
-            self.commit_status_operation(&operation, attempt_binding.as_ref(), || {
-                apply_observation(
-                    &self.state,
+        Ok(
+            match observation_record(ObservationRecordInput {
+                observation: &observation,
+                probed,
+                failure_recorded: resume_uncertain || crash_recorded,
+                previous: previous_lifecycle,
+            }) {
+                ObservationRecord::Failed { transitioned } => {
+                    log_lifecycle_transition(
+                        desired,
+                        previous_lifecycle,
+                        ModelDeploymentStatus::Failed,
+                        transitioned,
+                    );
+                    RecordedWorkloadObservation {
+                        pending: false,
+                        ready_transition: false,
+                        ready_target: None,
+                        operation,
+                    }
+                }
+                ObservationRecord::Ready { transitioned } => {
+                    self.apply_observed_status(
+                        desired,
+                        target,
+                        &observation,
+                        ModelDeploymentStatus::Ready,
+                        &operation,
+                        attempt_binding.as_ref(),
+                    )?;
+                    log_lifecycle_transition(
+                        desired,
+                        previous_lifecycle,
+                        ModelDeploymentStatus::Ready,
+                        transitioned,
+                    );
+                    RecordedWorkloadObservation {
+                        pending: false,
+                        ready_transition: transitioned,
+                        ready_target: Some(self.serve_ready_workload(
+                            site,
+                            desired,
+                            target,
+                            &observation,
+                            binding,
+                            transitioned,
+                        )?),
+                        operation,
+                    }
+                }
+                ObservationRecord::Recorded {
+                    status,
+                    withdraw,
+                    pending,
+                    transitioned,
+                } => {
+                    if withdraw {
+                        self.commit_status_operation(&operation, attempt_binding.as_ref(), || {
+                            self.serving_targets_publisher
+                                .withdraw_deployment(&ModelDeploymentId(
+                                    desired.model_deployment_id.clone(),
+                                ));
+                        })?;
+                    }
+                    self.apply_observed_status(
+                        desired,
+                        target,
+                        &observation,
+                        status,
+                        &operation,
+                        attempt_binding.as_ref(),
+                    )?;
+                    log_lifecycle_transition(desired, previous_lifecycle, status, transitioned);
+                    RecordedWorkloadObservation {
+                        pending,
+                        ready_transition: false,
+                        ready_target: None,
+                        operation,
+                    }
+                }
+            },
+        )
+    }
+
+    /// Checks that `observation` is evidence about `desired`'s workload on its placed target.
+    fn validate_workload_observation(
+        &self,
+        site: &dotcore_proto::dotcore::site::v1::Site,
+        desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+        observation: &WorkloadObservation,
+    ) -> Result<(), ModelLifecycleError> {
+        validate_action_observation(
+            site,
+            &self.runtimes,
+            &self.artifacts,
+            desired,
+            &desired
+                .placement
+                .as_ref()
+                .ok_or_else(|| configuration("local model deployment has no exact placement"))?
+                .execution_target_id,
+            None,
+            observation,
+        )
+    }
+
+    /// Reads the retained operational state of `desired`, if any.
+    fn retained_state(
+        &self,
+        desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+    ) -> Result<Option<dotcore_proto::dotcore::model::v1::ModelDeploymentState>, ModelLifecycleError>
+    {
+        Ok(self
+            .state
+            .snapshot()
+            .map_err(current_error)?
+            .model_deployments
+            .into_iter()
+            .find(|record| record.model_deployment_id == desired.model_deployment_id)
+            .and_then(|record| record.state))
+    }
+
+    /// Confirms a resume start in flight once the engine is seen starting or running, after
+    /// telling accelerator attribution what was observed, under the observation's `operation`.
+    fn confirm_resume_start(
+        &self,
+        desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+        target: &dotcore_proto::dotcore::site::v1::ExecutionTarget,
+        observation: &WorkloadObservation,
+        workload_generation: u64,
+        operation: &LifecycleOperationToken,
+        attempt_binding: Option<&crate::inference::EngineBinding>,
+    ) -> Result<(), ModelLifecycleError> {
+        self.commit_status_operation(operation, attempt_binding, || {
+            if let Some(attribution) = &self.accelerator_attribution {
+                attribution.observe(&desired.model_deployment_id, Some(target), observation);
+            }
+            let record = self
+                .state
+                .snapshot()
+                .map_err(current_error)?
+                .model_deployments
+                .into_iter()
+                .find(|record| record.model_deployment_id == desired.model_deployment_id);
+            let check = resume_start_check(
+                observation,
+                record.as_ref().and_then(|record| record.state.as_ref()),
+                desired.lifecycle_generation,
+                workload_generation,
+            );
+            if check == ResumeStartCheck::Confirm {
+                self.persist_resume_activation(
                     desired,
-                    &observation,
-                    lifecycle,
-                    Some(&execution_target),
-                )
+                    ModelDeploymentActivationPhase::StartConfirmed,
+                    workload_generation,
+                )?;
+            }
+            Ok::<(), ModelLifecycleError>(())
+        })?
+    }
+
+    /// Records a resume start in flight as uncertain once its engine is seen stopped, and reports
+    /// whether it did.
+    fn record_resume_uncertain(
+        &self,
+        desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+        observation: &WorkloadObservation,
+        previous_state: Option<&dotcore_proto::dotcore::model::v1::ModelDeploymentState>,
+        workload_generation: u64,
+        operation: &LifecycleOperationToken,
+        attempt_binding: Option<&crate::inference::EngineBinding>,
+    ) -> Result<bool, ModelLifecycleError> {
+        let uncertain = resume_start_check(
+            observation,
+            previous_state,
+            desired.lifecycle_generation,
+            workload_generation,
+        ) == ResumeStartCheck::Uncertain;
+        if uncertain {
+            self.commit_status_operation(operation, attempt_binding, || {
+                self.persist_resume_uncertain(desired)
             })??;
-        }
-        if previous_lifecycle != Some(lifecycle) {
-            info!(
-                event_kind = "model_lifecycle_transition",
+            warn!(
+                event_kind = "model_lifecycle_problem",
                 deployment_id = %desired.model_deployment_id,
-                previous_state = ?previous_lifecycle,
-                next_state = ?lifecycle,
-                "model deployment lifecycle transitioned",
+                error_kind = "resume_start_uncertain",
+                "retained workload start outcome is uncertain",
             );
-        } else {
-            debug!(event_kind = "model_lifecycle_unchanged", deployment_id = %desired.model_deployment_id, state = ?lifecycle, "model deployment lifecycle unchanged");
         }
-        let ready_transition =
-            lifecycle == ModelDeploymentStatus::Ready && previous_lifecycle != Some(lifecycle);
-        let ready_target = if lifecycle == ModelDeploymentStatus::Ready {
-            let workload = observation_identity(&observation).ok_or_else(|| {
-                configuration("Runtime returned no identity for a READY workload")
-            })?;
-            self.crashes
-                .record_ready(&desired.model_deployment_id, desired.lifecycle_generation);
-            self.start_resource_telemetry(
-                site,
-                desired,
-                target,
-                workload,
-                binding
-                    .as_ref()
-                    .and_then(|binding| binding.started_context().flatten()),
-                ready_transition,
-            );
-            Some(ReadyServingTarget {
-                deployment: desired,
-                target,
-                workload: workload.clone(),
-                binding: binding.ok_or_else(|| {
-                    configuration("READY workload has no resolved engine binding")
-                })?,
-            })
-        } else {
-            None
-        };
-        Ok(RecordedWorkloadObservation {
-            pending: matches!(
-                lifecycle,
-                ModelDeploymentStatus::Loading | ModelDeploymentStatus::Unloading
-            ),
-            ready_transition,
-            ready_target,
-            operation,
+        Ok(uncertain)
+    }
+
+    /// Marks the deployment's engine ready for the crash tracker, starts its resource telemetry
+    /// and returns its serving target; `first_ready` when it just became ready.
+    fn serve_ready_workload<'a>(
+        &self,
+        site: &dotcore_proto::dotcore::site::v1::Site,
+        desired: &'a dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+        target: &'a dotcore_proto::dotcore::site::v1::ExecutionTarget,
+        observation: &WorkloadObservation,
+        binding: Option<crate::inference::EngineBinding>,
+        first_ready: bool,
+    ) -> Result<ReadyServingTarget<'a>, ModelLifecycleError> {
+        let workload = observation_identity(observation)
+            .ok_or_else(|| configuration("Runtime returned no identity for a READY workload"))?;
+        self.crashes
+            .record_ready(&desired.model_deployment_id, desired.lifecycle_generation);
+        self.start_resource_telemetry(
+            site,
+            desired,
+            target,
+            workload,
+            binding
+                .as_ref()
+                .and_then(|binding| binding.started_context().flatten()),
+            first_ready,
+        );
+        Ok(ReadyServingTarget {
+            deployment: desired,
+            target,
+            workload: workload.clone(),
+            binding: binding
+                .ok_or_else(|| configuration("READY workload has no resolved engine binding"))?,
         })
+    }
+
+    /// Records the engine's `observation` in `status` on its execution target, under `operation`.
+    fn apply_observed_status(
+        &self,
+        desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+        target: &dotcore_proto::dotcore::site::v1::ExecutionTarget,
+        observation: &WorkloadObservation,
+        status: ModelDeploymentStatus,
+        operation: &LifecycleOperationToken,
+        attempt_binding: Option<&crate::inference::EngineBinding>,
+    ) -> Result<(), ModelLifecycleError> {
+        let execution_target = runtime_execution_target(target)?;
+        self.commit_status_operation(operation, attempt_binding, || {
+            apply_observation(
+                self.state.as_ref(),
+                desired,
+                observation,
+                status,
+                Some(&execution_target),
+            )
+        })?
     }
 
     /// Starts resource telemetry for a ready Docker or native realization, or a simulated one with
@@ -3147,6 +3410,93 @@ struct PreparedDeployment {
     prepared: ModelArtifactPreparation,
 }
 
+/// One pass's artifact preparations: the tasks running, what each active preparation holds until
+/// it settles, the first failure, and the preparations that completed. Fields drop in declaration
+/// order, so on an early return the leases are released before the tasks are aborted.
+struct PreparationRun<'a> {
+    first_error: Option<ModelLifecycleError>,
+    attempt_outputs: BTreeMap<String, PreparationOutput>,
+    failed_downloads: Vec<(String, PreparationTicket)>,
+    active_operations: BTreeMap<String, LifecycleOperationToken>,
+    active_leases: BTreeMap<String, PreparationLease>,
+    active_entries: Vec<Arc<PreparationEntry>>,
+    progress_publications: BTreeMap<String, DownloadProgressPublication>,
+    wakeup: PassWakeup<'a>,
+    progress_notification: Arc<Notify>,
+    acquisition_tasks: tokio::task::JoinSet<EngineAcquisitionOutput>,
+    model_tasks: tokio::task::JoinSet<ModelPreparationOutput>,
+    preparations: BTreeMap<String, PreparedDeployment>,
+}
+
+impl<'a> PreparationRun<'a> {
+    fn new(wakeup: &'a Notify) -> Self {
+        Self {
+            first_error: None,
+            attempt_outputs: BTreeMap::new(),
+            failed_downloads: Vec::new(),
+            active_operations: BTreeMap::new(),
+            active_leases: BTreeMap::new(),
+            active_entries: Vec::new(),
+            progress_publications: BTreeMap::new(),
+            wakeup: PassWakeup::new(wakeup),
+            progress_notification: Arc::new(Notify::new()),
+            acquisition_tasks: tokio::task::JoinSet::new(),
+            model_tasks: tokio::task::JoinSet::new(),
+            preparations: BTreeMap::new(),
+        }
+    }
+
+    /// Releases the pass's leases, lets each preparation entry refresh once its work drained, and
+    /// returns the completed preparations, or the first failure.
+    async fn release(self) -> Result<BTreeMap<String, PreparedDeployment>, ModelLifecycleError> {
+        let Self {
+            first_error,
+            active_leases,
+            active_entries,
+            preparations,
+            ..
+        } = self;
+        drop(active_leases);
+        for entry in active_entries {
+            let transition = entry.transition().await;
+            entry.refresh_after_drain();
+            drop(transition);
+        }
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(preparations),
+        }
+    }
+}
+
+/// What a model preparation task returns: its deployment, launch, ticket and result.
+type ModelPreparationOutput = (
+    String,
+    ResolvedModelLaunch,
+    PreparationTicket,
+    Result<ModelPreparationResult, ModelPreparationError>,
+);
+
+/// What an engine acquisition task returns: its deployment, ticket, prepared model files, whether
+/// its acquisition was announced, and its result.
+type EngineAcquisitionOutput = (
+    String,
+    PreparationTicket,
+    ModelArtifactPreparation,
+    bool,
+    Result<(), ArtifactPreparationError>,
+);
+
+/// A model preparation whose files are on the host, waiting for its engine or its commit.
+struct CompletedModelPreparation {
+    deployment_id: String,
+    resolved: ResolvedModelLaunch,
+    ticket: PreparationTicket,
+    operation: LifecycleOperationToken,
+    prepared: ModelArtifactPreparation,
+    downloaded: bool,
+}
+
 struct EngineAcquisitionCommit<'a> {
     deployment_id: &'a str,
     ticket: &'a PreparationTicket,
@@ -3232,6 +3582,36 @@ pub(super) fn paused_initial_state(
     }
 }
 
+/// What one reconcile pass works from, read at its start.
+struct PassSnapshot {
+    site: dotcore_proto::dotcore::site::v1::Site,
+    current: BTreeMap<String, CurrentModelDeployment>,
+    /// Each declared deployment's observed workload, by deployment.
+    observations: BTreeMap<String, TargetObservation>,
+    /// Owned workloads no declared deployment claims, by owner.
+    orphans: BTreeMap<String, TargetObservation>,
+}
+
+/// What reconciling one deployment leaves for the rest of the pass: whether it awaits another
+/// pass, and the serving target it made ready.
+struct DeploymentOutcome<'a> {
+    pending: bool,
+    ready: Option<ReadyDeployment<'a>>,
+}
+
+impl DeploymentOutcome<'_> {
+    fn pending(pending: bool) -> Self {
+        Self {
+            pending,
+            ready: None,
+        }
+    }
+}
+
+/// A ready serving target to publish, whether it just became ready, and the operation that
+/// observed it.
+type ReadyDeployment<'a> = (ReadyServingTarget<'a>, bool, LifecycleOperationToken);
+
 struct RecordedWorkloadObservation<'a> {
     pending: bool,
     ready_transition: bool,
@@ -3256,12 +3636,7 @@ impl From<WorkloadObservation> for TransitionedWorkload {
     }
 }
 
-impl<D, S, R> super::ModelRealizer<D, S, R>
-where
-    D: crate::model::realizer::ModelRealizationInput + 'static,
-    S: crate::model::current_state::CurrentStateRepository + 'static,
-    R: crate::model::realizer::ModelRealizationResults + 'static,
-{
+impl super::ModelRealizer {
     /// Starts the observer that reconciles desired deployments with runtime observations.
     pub(crate) fn start_observer(&self) {
         let mut started = self
@@ -3330,6 +3705,42 @@ where
             }
             .instrument(task_span),
         );
+    }
+}
+
+/// The runtime's view of a site execution target: its node and accelerator devices.
+fn runtime_execution_target(
+    target: &dotcore_proto::dotcore::site::v1::ExecutionTarget,
+) -> Result<dotcore_runtime::ExecutionTarget, ModelLifecycleError> {
+    Ok(dotcore_runtime::ExecutionTarget {
+        managed_node_id: dotcore_domain::SiteNodeId::parse(&target.site_node_id).map_err(
+            |error| {
+                ModelLifecycleError::Configuration(
+                    anyhow::Error::new(error).context("execution target node identity is invalid"),
+                )
+            },
+        )?,
+        accelerator_device_ids: target.accelerator_device_ids.clone(),
+    })
+}
+
+/// Logs whether a deployment's recorded status changed from `previous` to `lifecycle`.
+fn log_lifecycle_transition(
+    desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+    previous: Option<ModelDeploymentStatus>,
+    lifecycle: ModelDeploymentStatus,
+    transitioned: bool,
+) {
+    if transitioned {
+        info!(
+            event_kind = "model_lifecycle_transition",
+            deployment_id = %desired.model_deployment_id,
+            previous_state = ?previous,
+            next_state = ?lifecycle,
+            "model deployment lifecycle transitioned",
+        );
+    } else {
+        debug!(event_kind = "model_lifecycle_unchanged", deployment_id = %desired.model_deployment_id, state = ?lifecycle, "model deployment lifecycle unchanged");
     }
 }
 
@@ -3423,58 +3834,32 @@ impl Drop for PassWakeup<'_> {
     }
 }
 
-#[cfg(test)]
-pub(super) async fn replace_stale_workload(
-    runtimes: &RuntimeTargetMap,
-    stale: TargetObservation,
-) -> Result<Option<WorkloadObservation>, ModelLifecycleError> {
-    let Some(workload) = observation_identity(&stale.observation) else {
-        return Err(configuration(
-            "Runtime returned an inconclusive stale observation",
-        ));
-    };
-    if !matches!(
-        stale.observation,
-        WorkloadObservation::Stopped { .. } | WorkloadObservation::Absent(_)
-    ) {
-        runtimes
-            .stop_workload(&stale.execution_target_id, &workload.workload_id)
-            .await?;
-    }
-    if !matches!(stale.observation, WorkloadObservation::Absent(_)) {
-        runtimes
-            .remove_workload(&stale.execution_target_id, &workload.workload_id)
-            .await?;
-    }
-    Ok(None)
-}
-
 async fn replace_stale_workload_admitted(
     runtimes: &RuntimeTargetMap,
     token: &LifecycleOperationToken,
-    stale: TargetObservation,
-) -> Result<Option<WorkloadObservation>, ModelLifecycleError> {
-    let Some(workload) = observation_identity(&stale.observation) else {
-        return Err(configuration(
-            "Runtime returned an inconclusive stale observation",
-        ));
-    };
-    if !matches!(
-        stale.observation,
-        WorkloadObservation::Stopped { .. } | WorkloadObservation::Absent(_)
-    ) {
+    stale: StaleWorkload,
+) -> Result<(), ModelLifecycleError> {
+    if stale.stop {
         runtimes
-            .stop_workload_admitted(token, &stale.execution_target_id, &workload.workload_id)
+            .stop_workload_admitted(
+                token,
+                &stale.execution_target_id,
+                &stale.workload.workload_id,
+            )
             .await?;
         runtimes.commit_operation(token, || ())?;
     }
-    if !matches!(stale.observation, WorkloadObservation::Absent(_)) {
+    if stale.remove {
         runtimes
-            .remove_workload_admitted(token, &stale.execution_target_id, &workload.workload_id)
+            .remove_workload_admitted(
+                token,
+                &stale.execution_target_id,
+                &stale.workload.workload_id,
+            )
             .await?;
         runtimes.commit_operation(token, || ())?;
     }
-    Ok(None)
+    Ok(())
 }
 
 /// Values startup output and failure text never show: the deployment's secret engine parameter

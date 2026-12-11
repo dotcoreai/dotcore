@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use dotcore_domain::{clock::Clock, timing::SimulatedTiming};
+use dotcore_domain::clock::Clock;
 use dotcore_node_hardware::hardware::SystemHardwareSnapshotCollector;
 use dotcore_proto::dotcore::{application::v1::ApplicationDeployment, site::v1::ExecutionTarget};
 use dotcore_site::node::{
@@ -20,7 +20,7 @@ use crate::{
         NodeWorkloads,
         workloads::{SiteWorkloadSource, SiteWorkloadsError, join_lanes},
     },
-    inference::simulated::{SimulatedInferenceTestSupport, SimulatedNativeProvider},
+    inference::simulated::SimulatedNativeProvider,
     model::owner::DeploymentProjection,
 };
 
@@ -116,17 +116,18 @@ pub(super) fn system_collector(clock: Arc<dyn Clock>) -> SystemHardwareSnapshotC
 /// Builds the engine integration registry of a manager or worker model controller, with the
 /// simulated native provider and a loopback transport for every local engine kind.
 pub(super) fn engine_integrations(
-    simulated_inference: Option<SimulatedInferenceTestSupport>,
-    timing: SimulatedTiming,
+    settings: &super::BackendSettings,
     clock: Arc<dyn Clock>,
 ) -> Arc<crate::model::engine::EngineIntegrationRegistry> {
-    let provider = SimulatedNativeProvider::new(timing, clock);
+    let provider = SimulatedNativeProvider::new(settings.options.timing.simulated, clock);
+    #[cfg(feature = "test-support")]
+    let provider = match settings.overrides.simulated_inference.clone() {
+        Some(simulation) => provider.with_test_support(simulation),
+        None => provider,
+    };
     Arc::new(
         crate::model::engine::EngineIntegrationRegistry::with_native_provider_and_transports(
-            Arc::new(match simulated_inference {
-                Some(test_support) => provider.with_test_support(test_support),
-                None => provider,
-            }),
+            Arc::new(provider),
             crate::model::engine::EngineTransportFactories::local_engines(),
         ),
     )
@@ -174,7 +175,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use dotcore_domain::{clock::SystemClock, timing::Timing};
+    use dotcore_domain::clock::SystemClock;
 
     use super::*;
 
@@ -194,9 +195,12 @@ mod tests {
             },
         );
 
-        engine_integrations(None, Timing::test().simulated, Arc::new(SystemClock))
-            .bind_workload(&launch.snapshot, "deployment", &service)
-            .expect("ninfer loopback binding");
+        engine_integrations(
+            &super::super::BackendSettings::new(super::super::BackendOptions::test()),
+            Arc::new(SystemClock),
+        )
+        .bind_workload(&launch.snapshot, "deployment", &service)
+        .expect("ninfer loopback binding");
         assert_eq!(
             crate::model::engine::EngineIntegrationRegistry::production()
                 .bind_workload(&launch.snapshot, "deployment", &service)

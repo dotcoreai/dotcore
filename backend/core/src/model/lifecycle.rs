@@ -2,30 +2,24 @@
 //! the traits through which declarations, lifecycle operations and deployment logs reach them,
 //! and the lifecycle error every side reports.
 
-use std::future::Future;
-
 use anyhow::anyhow;
 use dotcore_catalog::CatalogModelId;
 use dotcore_domain::{deployment::ModelDeploymentId, diagnostic::truncate_utf8_with_ellipsis};
 use dotcore_proto::dotcore::model::v1::{
-    CreateLocalModelDeploymentRequest, CreateUpstreamModelDeploymentRequest,
-    EstimateLocalModelResourcesResponse, ListCatalogSupportResponse, ListModelDeploymentsResponse,
-    ListModelProfileCompatibilityResponse, ListModelRecommendationsResponse, ModelDeployment,
-    ResolvedLocalModelDeploymentSnapshot, UpstreamModelDesiredConfiguration,
+    CreateUpstreamModelDeploymentRequest, ModelDeployment, UpstreamModelDesiredConfiguration,
 };
 use dotcore_site::{persistence::SiteStorageError, repository::SiteRepositoryError};
+use futures_util::future::BoxFuture;
+use tracing::{Span, error, warn};
 
 use crate::model::{
-    ModelTeardownApplicationRouteBlocker, domain::ModelDeploymentExposureIntent,
-    repository::ModelDeclarationRepositoryError, sizing_scenario::SizingScenario,
+    ModelTeardownApplicationRouteBlocker, declaration_error::ModelDeclarationError,
+    domain::ModelDeploymentExposureIntent, planner::PlanningInputs,
 };
-use crate::serving_state::ServingTargetsSource;
 
 /// Active controller interface used by the model service edge.
 pub trait ModelLifecycleController: Send + Sync {
-    fn list_deployments(
-        &self,
-    ) -> impl Future<Output = Result<ListModelDeploymentsResponse, ModelLifecycleError>> + Send;
+    fn list_deployments(&self) -> BoxFuture<'_, Result<Vec<ModelDeployment>, ModelLifecycleError>>;
 
     fn load_model(
         &self,
@@ -35,110 +29,67 @@ pub trait ModelLifecycleController: Send + Sync {
         configuration: dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration,
         exposure: ModelDeploymentExposureIntent,
         name: Option<String>,
-    ) -> impl Future<Output = Result<ModelDeployment, ModelLifecycleError>> + Send;
-
-    fn preview_local_model(
-        &self,
-        _request: CreateLocalModelDeploymentRequest,
-    ) -> impl Future<Output = Result<ResolvedLocalModelDeploymentSnapshot, ModelLifecycleError>> + Send
-    {
-        std::future::ready(Err(ModelLifecycleError::configuration(
-            "local deployment preview is unavailable",
-        )))
-    }
-
-    fn estimate_local_model_resources(
-        &self,
-        _model_id: String,
-        _profile_id: String,
-        _configuration: dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration,
-        _placement: Option<dotcore_proto::dotcore::deployment::v1::ExactPlacement>,
-    ) -> impl Future<Output = Result<EstimateLocalModelResourcesResponse, ModelLifecycleError>> + Send
-    {
-        std::future::ready(Err(ModelLifecycleError::configuration(
-            "local model resource estimation is unavailable",
-        )))
-    }
-
-    /// Reports which catalog model profiles can run on which configured model execution targets,
-    /// with each profile's sizing for an optional sizing scenario and its memory fit on them.
-    fn list_profile_compatibility(
-        &self,
-        _model_id: Option<String>,
-        _target: Option<dotcore_proto::dotcore::deployment::v1::ExactPlacement>,
-        _scenario: Option<SizingScenario>,
-    ) -> impl Future<Output = Result<ListModelProfileCompatibilityResponse, ModelLifecycleError>> + Send
-    {
-        std::future::ready(Err(ModelLifecycleError::configuration(
-            "model profile compatibility is unavailable",
-        )))
-    }
-
-    /// Ranks the catalog's recommended model profiles for each of `use_cases` on the site's
-    /// configured model execution targets, naming the deployments already running them, and
-    /// keeping only what can start now when `can_start_now` is set. Advisory: it never changes
-    /// deployments, admission or placement.
-    fn list_model_recommendations(
-        &self,
-        _use_cases: Vec<dotcore_proto::dotcore::catalog::v1::UseCase>,
-        _can_start_now: bool,
-    ) -> impl Future<Output = Result<ListModelRecommendationsResponse, ModelLifecycleError>> + Send
-    {
-        std::future::ready(Err(ModelLifecycleError::configuration(
-            "model recommendations are unavailable",
-        )))
-    }
-
-    /// Reports how well the catalog supports each model configuration on each hardware class, in
-    /// sizing work order, with its declared recommendation lists. Advisory, from the catalog alone.
-    fn list_catalog_support(
-        &self,
-    ) -> impl Future<Output = Result<ListCatalogSupportResponse, ModelLifecycleError>> + Send {
-        std::future::ready(Err(ModelLifecycleError::configuration(
-            "catalog support is unavailable",
-        )))
-    }
+    ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>>;
 
     fn load_upstream_model(
         &self,
         request: CreateUpstreamModelDeploymentRequest,
         exposure: ModelDeploymentExposureIntent,
         name: Option<String>,
-    ) -> impl Future<Output = Result<ModelDeployment, ModelLifecycleError>> + Send;
+    ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>>;
 
     fn update_metadata(
         &self,
         deployment_id: ModelDeploymentId,
         patch: dotcore_domain::deployment::metadata::DeploymentMetadataPatch,
-    ) -> impl Future<Output = Result<ModelDeployment, ModelLifecycleError>> + Send;
+    ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>>;
 
     fn update_upstream_model(
         &self,
         deployment_id: ModelDeploymentId,
         replacement: UpstreamModelDesiredConfiguration,
-    ) -> impl Future<Output = Result<ModelDeployment, ModelLifecycleError>> + Send;
+    ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>>;
 
     fn unload_model(
         &self,
         deployment_id: ModelDeploymentId,
-    ) -> impl Future<Output = Result<ModelDeployment, ModelLifecycleError>> + Send;
+    ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>>;
 
     fn pause_model(
         &self,
         deployment_id: ModelDeploymentId,
-    ) -> impl Future<Output = Result<ModelDeployment, ModelLifecycleError>> + Send;
+    ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>>;
 
     fn resume_model(
         &self,
         deployment_id: ModelDeploymentId,
-    ) -> impl Future<Output = Result<ModelDeployment, ModelLifecycleError>> + Send;
-
-    fn start_observer(&self) {}
+    ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>>;
 }
 
-/// Supplies private controller-published serving targets to the inference router.
-pub(crate) trait ServingTargetsSourceProvider: Send + Sync {
-    fn serving_targets(&self) -> ServingTargetsSource;
+/// The planning read whose inputs are gathered, which decides whether it needs fresh target
+/// observations and the operation lock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlanningRead {
+    /// A preview of a local deployment, gathered as a creation is.
+    Preview,
+
+    /// A resource estimate on one execution target.
+    EstimateOnTarget,
+
+    /// The profile compatibility read the console polls.
+    Compatibility,
+
+    /// The model recommendations read the console polls.
+    Recommendations,
+}
+
+/// Gathers the planning inputs of one planning read from the model owner: the site, the target
+/// observations, this lane's deployments and the memory the workloads hold.
+pub(crate) trait ModelPlanningInputs: Send + Sync {
+    fn planning_inputs(
+        &self,
+        read: PlanningRead,
+    ) -> BoxFuture<'_, Result<PlanningInputs, ModelLifecycleError>>;
 }
 
 pub(crate) fn is_upstream_deployment(
@@ -184,7 +135,7 @@ pub enum ModelLifecycleError {
     SiteRepository(#[from] SiteRepositoryError),
 
     #[error(transparent)]
-    ModelRepository(#[from] ModelDeclarationRepositoryError),
+    ModelRepository(#[from] ModelDeclarationError),
 
     #[error(transparent)]
     CurrentState(#[from] crate::model::current_state::CurrentStateError),
@@ -384,59 +335,53 @@ impl ModelLifecycleError {
         Self::Configuration(anyhow::Error::new(source))
     }
 
-    pub(super) fn from_model_repository(error: ModelDeclarationRepositoryError) -> Self {
+    pub(super) fn from_declaration(error: ModelDeclarationError) -> Self {
         match error {
-            ModelDeclarationRepositoryError::Site(SiteRepositoryError::Storage(
+            ModelDeclarationError::Site(SiteRepositoryError::Storage(
                 SiteStorageError::OutcomeUncertain(_),
             )) => Self::outcome_uncertain_with_source(
                 "desired site persistence outcome is uncertain",
                 error,
             ),
-            ModelDeclarationRepositoryError::ExposureRoute(
+            ModelDeclarationError::ExposureRoute(
                 crate::route_manager::RouteRepositoryError::NameAlreadyExists(name),
             ) => Self::RouteNameTaken(name),
-            ModelDeclarationRepositoryError::ExposureConflict(_)
-            | ModelDeclarationRepositoryError::ExposureRoute(
+            ModelDeclarationError::ExposureConflict(_)
+            | ModelDeclarationError::ExposureRoute(
                 crate::route_manager::RouteRepositoryError::IdCollision(_)
                 | crate::route_manager::RouteRepositoryError::NotFound(_)
                 | crate::route_manager::RouteRepositoryError::InvalidArgument(_)
                 | crate::route_manager::RouteRepositoryError::InvalidShape(_)
                 | crate::route_manager::RouteRepositoryError::FailedPrecondition(_),
             )
-            | ModelDeclarationRepositoryError::InvalidTransition { .. } => Self::FailedPrecondition,
-            ModelDeclarationRepositoryError::SharedRouteReferences(names) => {
+            | ModelDeclarationError::InvalidTransition { .. } => Self::FailedPrecondition,
+            ModelDeclarationError::SharedRouteReferences(names) => {
                 Self::SharedRouteReferences(names)
             }
-            ModelDeclarationRepositoryError::ApplicationRouteReferences(references) => {
+            ModelDeclarationError::ApplicationRouteReferences(references) => {
                 Self::ApplicationRouteReferences(references)
             }
-            ModelDeclarationRepositoryError::ModelNotFound(model_id) => {
-                Self::ModelNotFound(model_id)
-            }
-            ModelDeclarationRepositoryError::ModelProfileNotFound {
+            ModelDeclarationError::ModelNotFound(model_id) => Self::ModelNotFound(model_id),
+            ModelDeclarationError::ModelProfileNotFound {
                 model_id,
                 profile_id,
             } => Self::ModelProfileNotFound {
                 model_id,
                 profile_id,
             },
-            ModelDeclarationRepositoryError::ExecutionTargetNotFound(execution_target_id) => {
+            ModelDeclarationError::ExecutionTargetNotFound(execution_target_id) => {
                 Self::ExecutionTargetNotFound(execution_target_id)
             }
-            ModelDeclarationRepositoryError::NotModelExecutionTarget(execution_target_id) => {
+            ModelDeclarationError::NotModelExecutionTarget(execution_target_id) => {
                 Self::NotModelExecutionTarget(execution_target_id)
             }
-            ModelDeclarationRepositoryError::TargetIncompatible(error) => {
-                Self::TargetIncompatible(error)
-            }
-            ModelDeclarationRepositoryError::TargetCapability(error) => {
-                Self::TargetCapability(error)
-            }
-            ModelDeclarationRepositoryError::ConfigurationRejected(error) => {
+            ModelDeclarationError::TargetIncompatible(error) => Self::TargetIncompatible(error),
+            ModelDeclarationError::TargetCapability(error) => Self::TargetCapability(error),
+            ModelDeclarationError::ConfigurationRejected(error) => {
                 Self::ConfigurationRejected(error)
             }
-            ModelDeclarationRepositoryError::DeploymentNotFound(_) => Self::NotFound,
-            ModelDeclarationRepositoryError::InvalidName(_) => Self::InvalidName,
+            ModelDeclarationError::DeploymentNotFound(_) => Self::NotFound,
+            ModelDeclarationError::InvalidName(_) => Self::InvalidName,
             other => Self::ModelRepository(other),
         }
     }
@@ -486,6 +431,54 @@ pub(super) fn response_excerpt(body: &[u8]) -> String {
     truncate_utf8_with_ellipsis(&normalize_whitespace(&visible), 512)
 }
 
+/// Records the outcome of one model operation on its span, with one event naming the cause of
+/// a failure at the level its category warrants.
+pub(crate) fn record_operation_result<T>(span: &Span, result: &Result<T, ModelLifecycleError>) {
+    match result {
+        Ok(_) => {
+            span.record("outcome", "success");
+        }
+        Err(error) => {
+            let cause = dotcore_domain::diagnostic::diagnostic_chain(error);
+            match error.category() {
+                ModelLifecycleErrorCategory::InvalidArgument
+                | ModelLifecycleErrorCategory::NotFound
+                | ModelLifecycleErrorCategory::AlreadyExists
+                | ModelLifecycleErrorCategory::FailedPrecondition => {
+                    span.record("outcome", "rejected");
+                    span.record("error_kind", "request");
+                    warn!(
+                        parent: span,
+                        error_kind = "request",
+                        error = %cause,
+                        "model request rejected"
+                    );
+                }
+                ModelLifecycleErrorCategory::Configuration => {
+                    span.record("outcome", "failed");
+                    span.record("error_kind", "configuration");
+                    error!(
+                        parent: span,
+                        error_kind = "configuration",
+                        error = %cause,
+                        "model configuration failed"
+                    );
+                }
+                ModelLifecycleErrorCategory::OutcomeUncertain => {
+                    span.record("outcome", "uncertain");
+                    span.record("error_kind", "outcome_uncertain");
+                    error!(
+                        parent: span,
+                        error_kind = "outcome_uncertain",
+                        error = %cause,
+                        "model outcome is uncertain"
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn normalize_whitespace(value: &str) -> String {
     value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -496,7 +489,7 @@ mod tests {
 
     use super::{ModelLifecycleError, ModelLifecycleErrorCategory, response_excerpt};
     use crate::model::{
-        ModelTeardownApplicationRouteBlocker, repository::ModelDeclarationRepositoryError,
+        ModelTeardownApplicationRouteBlocker, declaration_error::ModelDeclarationError,
     };
 
     #[test]
@@ -508,8 +501,8 @@ mod tests {
             inference_route_name: "Gemma route".to_owned(),
         }];
 
-        let error = ModelLifecycleError::from_model_repository(
-            ModelDeclarationRepositoryError::ApplicationRouteReferences(blockers.clone()),
+        let error = ModelLifecycleError::from_declaration(
+            ModelDeclarationError::ApplicationRouteReferences(blockers.clone()),
         );
 
         assert_eq!(
@@ -524,8 +517,8 @@ mod tests {
 
     #[test]
     fn target_incompatibility_keeps_its_typed_source_as_a_failed_precondition() {
-        let error = ModelLifecycleError::from_model_repository(
-            ModelDeclarationRepositoryError::TargetIncompatible(Box::new(
+        let error = ModelLifecycleError::from_declaration(
+            ModelDeclarationError::TargetIncompatible(Box::new(
                 crate::model::resolution::ModelLaunchResolutionError::AcceleratorDeviceCountMismatch {
                     execution_target_id: "gpu-pair".to_owned(),
                     device_count: 3,
@@ -549,11 +542,10 @@ mod tests {
     fn route_name_collision_maps_to_route_name_taken_and_id_collision_stays_generic() {
         use crate::route_manager::RouteRepositoryError;
 
-        let name_taken = ModelLifecycleError::from_model_repository(
-            ModelDeclarationRepositoryError::ExposureRoute(
+        let name_taken =
+            ModelLifecycleError::from_declaration(ModelDeclarationError::ExposureRoute(
                 RouteRepositoryError::NameAlreadyExists("public-model".to_owned()),
-            ),
-        );
+            ));
         assert_eq!(
             name_taken.category(),
             ModelLifecycleErrorCategory::AlreadyExists
@@ -563,11 +555,10 @@ mod tests {
             ModelLifecycleError::RouteNameTaken(name) if name == "public-model"
         ));
 
-        let id_collision = ModelLifecycleError::from_model_repository(
-            ModelDeclarationRepositoryError::ExposureRoute(RouteRepositoryError::IdCollision(
-                "route-1".to_owned(),
-            )),
-        );
+        let id_collision =
+            ModelLifecycleError::from_declaration(ModelDeclarationError::ExposureRoute(
+                RouteRepositoryError::IdCollision("route-1".to_owned()),
+            ));
         assert!(matches!(
             id_collision,
             ModelLifecycleError::FailedPrecondition

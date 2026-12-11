@@ -46,9 +46,8 @@ use dotcore_site::node::{
 };
 use tonic::{Request, Response, Status};
 
-use super::{
-    BackendServices, SelectedApplicationService, SelectedModelService, backend::ObserverStarters,
-};
+use super::{BackendServices, SelectedModelService, backend::ObserverStarters};
+use crate::application::service::ApplicationService;
 
 /// Model service of a fully composed site manager, without backend transports.
 ///
@@ -61,6 +60,10 @@ pub struct IsolatedModelService {
 impl IsolatedModelService {
     pub(super) fn new(services: BackendServices) -> Self {
         let BackendServices {
+            #[cfg(test)]
+                model_pointers: _,
+            #[cfg(test)]
+                application_controller: _,
             model_service,
             application_service,
             manager,
@@ -217,13 +220,21 @@ impl ModelDeploymentServiceContract for IsolatedModelService {
 ///
 /// It dereferences to the selected application service and answers its management contract.
 pub struct IsolatedApplicationService {
-    service: SelectedApplicationService,
+    service: ApplicationService,
+
+    /// The apps controller behind the service, for the composition tests.
+    #[cfg(test)]
+    controller: crate::application::ApplicationController,
     manager: IsolatedManager,
 }
 
 impl IsolatedApplicationService {
     pub(super) fn new(services: BackendServices) -> Self {
         let BackendServices {
+            #[cfg(test)]
+                model_pointers: _,
+            #[cfg(test)]
+            application_controller,
             model_service,
             application_service,
             manager,
@@ -241,6 +252,8 @@ impl IsolatedApplicationService {
         } = observers;
         Self {
             service: application_service,
+            #[cfg(test)]
+            controller: application_controller,
             manager: IsolatedManager::new(
                 IsolatedStarters {
                     realizer: application,
@@ -262,10 +275,15 @@ impl IsolatedApplicationService {
     pub fn start_observer(&self) {
         self.manager.start();
     }
+
+    #[cfg(test)]
+    pub(crate) fn controller(&self) -> &crate::application::ApplicationController {
+        &self.controller
+    }
 }
 
 impl std::ops::Deref for IsolatedApplicationService {
-    type Target = SelectedApplicationService;
+    type Target = ApplicationService;
 
     fn deref(&self) -> &Self::Target {
         &self.service
@@ -275,7 +293,7 @@ impl std::ops::Deref for IsolatedApplicationService {
 #[tonic::async_trait]
 impl ApplicationDeploymentServiceContract for IsolatedApplicationService {
     type FollowDeploymentLogsStream =
-        <SelectedApplicationService as ApplicationDeploymentServiceContract>::FollowDeploymentLogsStream;
+        <ApplicationService as ApplicationDeploymentServiceContract>::FollowDeploymentLogsStream;
 
     async fn list_application_deployments(
         &self,

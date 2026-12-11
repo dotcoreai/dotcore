@@ -73,7 +73,7 @@ impl Backend {
         Self::prepare_with_snapshot_collector_factory(
             configuration,
             shutdown,
-            BackendTestSupport::development_on(Timing::for_process()),
+            BackendSettings::new(BackendOptions::development(Timing::for_process())),
             |_, _, clock| Ok(system_collector(clock)),
             || {},
             crate::server::private::PrivateServiceAssembly::empty(),
@@ -94,7 +94,7 @@ impl Backend {
         Self::prepare_with_snapshot_collector_factory(
             configuration,
             shutdown,
-            BackendTestSupport::development(),
+            BackendSettings::new(BackendOptions::development(Timing::production())),
             |site, site_root, clock| {
                 super::node_binding::node_configuration_for(site_root, site)?;
                 Ok(system_collector(clock))
@@ -105,12 +105,14 @@ impl Backend {
         .await
     }
 
-    /// Completes preparation with explicit concrete simulation controls for integration fixtures.
+    /// Completes preparation running `options`, with `overrides` replacing production parts for
+    /// integration fixtures.
     #[cfg(feature = "test-support")]
-    pub async fn prepare_with_test_support<F>(
+    pub async fn prepare_with_overrides<F>(
         configuration: BackendConfiguration,
         shutdown: F,
-        test_support: BackendTestSupport,
+        options: BackendOptions,
+        overrides: BackendTestOverrides,
     ) -> CompositionResult<Self>
     where
         F: Future<Output = ()> + Send + 'static,
@@ -118,7 +120,7 @@ impl Backend {
         Self::prepare_with_snapshot_collector_factory(
             configuration,
             shutdown,
-            test_support,
+            BackendSettings::with_overrides(options, overrides),
             |site, site_root, clock| {
                 super::node_binding::node_configuration_for(site_root, site)?;
                 Ok(system_collector(clock))
@@ -129,14 +131,15 @@ impl Backend {
         .await
     }
 
-    /// Completes preparation with explicit simulation controls and the local hardware snapshot
-    /// collector a node that declares no machine reads, without starting observers or
+    /// Completes preparation like [`Self::prepare_with_overrides`], with the local hardware
+    /// snapshot collector a node that declares no machine reads, without starting observers or
     /// reconciliation tasks.
     #[cfg(feature = "test-support")]
     pub async fn prepare_with_snapshot_collector<F, C>(
         configuration: BackendConfiguration,
         shutdown: F,
-        test_support: BackendTestSupport,
+        options: BackendOptions,
+        overrides: BackendTestOverrides,
         collector: C,
     ) -> CompositionResult<Self>
     where
@@ -146,7 +149,7 @@ impl Backend {
         Self::prepare_with_snapshot_collector_factory(
             configuration,
             shutdown,
-            test_support,
+            BackendSettings::with_overrides(options, overrides),
             move |_, _, _| Ok(collector),
             || {},
             crate::server::private::PrivateServiceAssembly::empty(),
@@ -169,7 +172,10 @@ impl Backend {
         Self::prepare_with_snapshot_collector_factory(
             configuration,
             shutdown,
-            BackendTestSupport::default(),
+            BackendSettings::new(BackendOptions {
+                timing: Timing::production(),
+                simulated_startup: false,
+            }),
             move |_, _, _| Ok(collector),
             lock_attempt,
             crate::server::private::PrivateServiceAssembly::empty(),
@@ -180,7 +186,7 @@ impl Backend {
     async fn prepare_with_snapshot_collector_factory<F, C, B, A>(
         configuration: BackendConfiguration,
         shutdown: F,
-        test_support: BackendTestSupport,
+        settings: BackendSettings,
         collector_for: B,
         lock_attempt: A,
         private_services: crate::server::private::PrivateServiceAssembly,
@@ -210,7 +216,7 @@ impl Backend {
                     private_bind_address,
                     private_services,
                     shutdown,
-                    test_support,
+                    settings,
                 )
                 .await;
             }
@@ -231,16 +237,12 @@ impl Backend {
         })?;
         super::node_binding::require_full_site_manager(&configuration.site_paths.root)?;
         let current = super::open_owner_state(&configuration.site_paths)?;
-        let site = super::loading::load_site(&configuration.site_paths)?.snapshot()?;
+        let site = super::loading::load_backend_site(&configuration.site_paths)?.snapshot()?;
         let logging_retention_days = super::node_binding::validated_logging_retention_days_for(
             &configuration.site_paths.root,
             &site,
         )?;
-        let collector = collector_for(
-            &site,
-            &configuration.site_paths.root,
-            super::backend_clock(&test_support),
-        )?;
+        let collector = collector_for(&site, &configuration.site_paths.root, settings.clock())?;
         let logging = crate::logging::activate_backend_logging(
             &configuration.site_paths.root,
             logging_retention_days,
@@ -280,8 +282,8 @@ impl Backend {
                     "the manager's inference listener is not bound",
                 )
             })?;
-        let timing = super::checked_timing(&test_support)?;
-        let clock = super::backend_clock(&test_support);
+        let timing = settings.checked_timing()?;
+        let clock = settings.clock();
         // One holder of worker channels serves both forwarded inference and logs; it shares the
         // listener's live worker pins.
         let worker_channels = WorkerChannels::new(&private_configuration, timing.private);
@@ -296,7 +298,7 @@ impl Backend {
                 timing,
             },
             inference_port,
-            test_support,
+            settings,
             collector,
             Some(current),
             worker_channels,
@@ -452,7 +454,7 @@ async fn prepare_joined_node<F>(
     private_bind_address: Option<BindAddress>,
     private_services: crate::server::private::PrivateServiceAssembly,
     shutdown: F,
-    test_support: BackendTestSupport,
+    settings: BackendSettings,
 ) -> CompositionResult<Backend>
 where
     F: Future<Output = ()> + Send + 'static,
@@ -482,8 +484,8 @@ where
             error,
         )
     })?;
-    let clock = super::backend_clock(&test_support);
-    let timing = super::checked_timing(&test_support)?;
+    let clock = settings.clock();
+    let timing = settings.checked_timing()?;
     let declared_machine = folder.declared_machine().map(|machine| {
         dotcore_runtime_backends::simulated::DeclaredMachine::new(machine, Arc::clone(&clock))
     });
@@ -509,7 +511,7 @@ where
                 Box::new(system_collector(Arc::clone(&clock)))
             }),
             clock,
-            probes: super::node::capability_probes(&configuration.site_paths, &test_support),
+            probes: super::node::capability_probes(&configuration.site_paths, &settings),
         },
         control.clone(),
         Arc::new(control),
@@ -533,7 +535,7 @@ where
         dotcore_sources: configuration.dotcore_sources.clone(),
         declared_machine,
         timing,
-        test_support,
+        settings,
     };
     let manager_endpoint = private_client.endpoint().map_err(|error| {
         super::CompositionError::composition_with_source("prepare worker manager client", error)
@@ -665,94 +667,164 @@ impl ObserverTasks {
     }
 }
 
-/// Explicit concrete simulation controls used by backend integration fixtures.
-#[doc(hidden)]
-#[derive(Clone)]
-pub struct BackendTestSupport {
-    pub simulated_runtime: Option<dotcore_runtime_backends::simulated::SimulatedRuntimeTestSupport>,
-    pub simulated_inference: Option<crate::inference::simulated::SimulatedInferenceTestSupport>,
-
-    /// Every behavior duration of the composed backend; production unless a test compresses it.
+/// How a composed backend runs: its timing policy and how its simulated workloads start.
+#[derive(Clone, Copy, Debug)]
+pub struct BackendOptions {
+    /// Every behavior duration of the composed backend.
     pub timing: Timing,
 
-    /// Store paths by engine package that a node pins for development-source Nix engines
-    /// instead of evaluating its development source; empty keeps the production resolver.
-    pub local_development_store_paths: BTreeMap<String, String>,
-
-    /// Launcher binary native execution targets start their workloads with; `None` keeps the
-    /// production `dotcore-launcher` beside the server executable.
-    pub native_launcher: Option<std::path::PathBuf>,
-
-    /// Clock the composed backend reads instead of system time, such as a manual or virtual test
-    /// clock; the test keeps a clone to advance it. `None` keeps system time.
-    #[cfg(feature = "test-support")]
-    pub clock: Option<Arc<dyn Clock>>,
-
-    /// A Docker backend factory injected in place of the real local daemon factory; `None`
-    /// keeps the production factory.
-    pub docker_factory: Option<Arc<dyn dotcore_runtime_backends::docker::DockerBackendFactory>>,
-
-    /// Receives the site manager's metric recorder, so a test records metrics into the served
-    /// history as in-process writers do. `None` keeps the recorder private.
-    #[cfg(feature = "test-support")]
-    pub metric_recorder: Option<MetricRecorderSlot>,
+    /// Whether simulated workloads take representative time to start, as on a development site.
+    pub simulated_startup: bool,
 }
 
-impl BackendTestSupport {
-    /// Controls used by an ordinary development backend: representative simulated startup on
-    /// the production timing.
-    pub fn development() -> Self {
-        Self::development_on(Timing::production())
-    }
-
-    /// Representative simulated startup on `timing`.
-    fn development_on(timing: Timing) -> Self {
+impl BackendOptions {
+    /// A development backend on `timing`, whose simulated workloads start in representative
+    /// time.
+    pub fn development(timing: Timing) -> Self {
         Self {
-            simulated_runtime: Some(
-                dotcore_runtime_backends::simulated::SimulatedRuntimeTestSupport::with_stop_failures(0)
-                    .with_representative_startup(),
-            ),
             timing,
-            ..Self::default()
+            simulated_startup: true,
         }
     }
 
-    /// Controls of a backend test: the test timing on a manual clock whose wall time starts on a
-    /// whole second, so wall-aligned schedules start at a known phase.
+    /// Options of a backend test: the test timing, with simulated workloads that start at once.
     #[cfg(feature = "test-support")]
     pub fn test() -> Self {
         Self {
             timing: Timing::test(),
-            clock: Some(Arc::new(test_clock())),
-            ..Self::default()
+            simulated_startup: false,
         }
     }
 
     /// Like [`Self::test`], with the development backend's representative simulated startup.
     #[cfg(feature = "test-support")]
     pub fn test_development() -> Self {
+        Self::development(Timing::test())
+    }
+}
+
+/// Test replacements of a composed backend's parts: simulation controls, fixture launch
+/// identities, the native launcher, the Docker factory, the clock and the metric recorder. Each
+/// `None` or empty value keeps the production part.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+#[derive(Clone, Default)]
+pub struct BackendTestOverrides {
+    pub simulated_runtime: Option<dotcore_runtime_backends::simulated::SimulatedRuntimeTestSupport>,
+    pub simulated_inference: Option<crate::inference::simulated::SimulatedInferenceTestSupport>,
+
+    /// Store paths by engine package that a node pins for development-source Nix engines
+    /// instead of evaluating its development source.
+    pub local_development_store_paths: BTreeMap<String, String>,
+
+    /// Launcher binary native execution targets start their workloads with, instead of the
+    /// `dotcore-launcher` beside the server executable.
+    pub native_launcher: Option<std::path::PathBuf>,
+
+    /// Clock the composed backend reads instead of system time, such as a manual or virtual test
+    /// clock; the test keeps a clone to advance it.
+    pub clock: Option<Arc<dyn Clock>>,
+
+    /// A Docker backend factory injected in place of the real local daemon factory.
+    pub docker_factory: Option<Arc<dyn dotcore_runtime_backends::docker::DockerBackendFactory>>,
+
+    /// Receives the site manager's metric recorder, so a test records metrics into the served
+    /// history as in-process writers do.
+    pub metric_recorder: Option<MetricRecorderSlot>,
+}
+
+#[cfg(feature = "test-support")]
+impl BackendTestOverrides {
+    /// Overrides of a backend test: a manual clock whose wall time starts on a whole second, so
+    /// wall-aligned schedules start at a known phase.
+    pub fn test() -> Self {
         Self {
             clock: Some(Arc::new(test_clock())),
-            ..Self::development_on(Timing::test())
+            ..Self::default()
         }
     }
 }
 
-impl Default for BackendTestSupport {
-    /// No simulation controls, on the production timing and system time.
-    fn default() -> Self {
+/// What one backend composition runs with: its options and, in test builds, a test's overrides.
+#[derive(Clone)]
+pub(super) struct BackendSettings {
+    pub(super) options: BackendOptions,
+
+    #[cfg(feature = "test-support")]
+    pub(super) overrides: BackendTestOverrides,
+}
+
+impl BackendSettings {
+    /// Settings that run the production parts with `options`.
+    pub(super) fn new(options: BackendOptions) -> Self {
         Self {
-            simulated_runtime: None,
-            simulated_inference: None,
-            timing: Timing::production(),
-            local_development_store_paths: BTreeMap::new(),
-            native_launcher: None,
-            docker_factory: None,
+            options,
             #[cfg(feature = "test-support")]
-            clock: None,
-            #[cfg(feature = "test-support")]
-            metric_recorder: None,
+            overrides: BackendTestOverrides::default(),
         }
+    }
+
+    /// The backend's timing policy, once its relations hold, including those with the inference
+    /// listener's own bounds, so a policy that would let a live node lapse or held requests crowd
+    /// out ready models fails composition instead of misbehaving at run time.
+    pub(super) fn checked_timing(&self) -> CompositionResult<Timing> {
+        let timing = self.options.timing;
+        timing.check().map_err(|error| {
+            super::CompositionError::composition_with_source(
+                "check the backend timing policy",
+                error,
+            )
+        })?;
+        crate::server::check_hold_bounds(&timing.scheduling).map_err(|error| {
+            super::CompositionError::composition_with_source(
+                "check the backend timing policy",
+                error,
+            )
+        })?;
+        Ok(timing)
+    }
+
+    /// The clock of the composed backend: system time unless a test replaces it.
+    pub(super) fn clock(&self) -> Arc<dyn Clock> {
+        #[cfg(feature = "test-support")]
+        if let Some(clock) = &self.overrides.clock {
+            return Arc::clone(clock);
+        }
+        Arc::new(dotcore_domain::clock::SystemClock)
+    }
+
+    /// The launcher binary native workloads start with; `None` keeps the one beside the server
+    /// executable.
+    pub(super) fn native_launcher(&self) -> Option<std::path::PathBuf> {
+        #[cfg(feature = "test-support")]
+        return self.overrides.native_launcher.clone();
+        #[cfg(not(feature = "test-support"))]
+        None
+    }
+
+    /// The Docker backend factory a test injects, if any.
+    pub(super) fn docker_factory(
+        &self,
+    ) -> Option<Arc<dyn dotcore_runtime_backends::docker::DockerBackendFactory>> {
+        #[cfg(feature = "test-support")]
+        return self.overrides.docker_factory.clone();
+        #[cfg(not(feature = "test-support"))]
+        None
+    }
+
+    /// Store paths by engine package a node pins instead of evaluating its development source;
+    /// empty keeps the production resolver.
+    pub(super) fn fixed_store_paths(&self) -> BTreeMap<String, String> {
+        #[cfg(feature = "test-support")]
+        return self.overrides.local_development_store_paths.clone();
+        #[cfg(not(feature = "test-support"))]
+        BTreeMap::new()
+    }
+
+    /// Settings of a test that runs `options` with `overrides` replacing production parts.
+    #[cfg(feature = "test-support")]
+    pub(super) fn with_overrides(options: BackendOptions, overrides: BackendTestOverrides) -> Self {
+        Self { options, overrides }
     }
 }
 

@@ -3,6 +3,7 @@
 use std::fs;
 
 use dotcore::composition::SelectedModelService;
+use dotcore_catalog::OciArtifactPolicy;
 use dotcore_proto::dotcore::{
     inference::v1::{
         CreateRouteRequest, FallbackGroup, FallbackGroupSelection, InferenceRoute,
@@ -17,7 +18,7 @@ use dotcore_proto::dotcore::{
     site::v1::Site,
 };
 use dotcore_runtime_backends::simulated::SimulatedRuntimeTestSupport;
-use dotcore_site::initial::validation::{SiteInputBundleValidator, SiteInputValidationError};
+use dotcore_site::initial::validation::SiteInputValidationError;
 use tonic::{Code, Request};
 
 use crate::support;
@@ -456,12 +457,9 @@ async fn initial_site_configuration_cannot_bypass_deployment_exposure_commands()
     site.inference_routes = vec![sole_member_route("route-1", "public-model", &deployment_id)];
     write_site(&root, &site);
 
-    let error = SiteInputBundleValidator::new(
-        dotcore::model::engine::declaration_validator(),
-        dotcore::model::site_declaration_rules(),
-    )
-    .validate(&root)
-    .expect_err("initial configuration cannot author runtime records");
+    let error = dotcore::composition::site_input_validator(OciArtifactPolicy::DigestRequired)
+        .validate(&root)
+        .expect_err("initial configuration cannot author runtime records");
 
     assert!(matches!(
         error,

@@ -26,7 +26,6 @@ use dotcore_site::initial::{
         InitialApplicationRuntime, InitialInferenceRuntime, InitialSiteIdentityGenerator,
         InitialSiteIdentityKind, InitialSiteRequest,
     },
-    validation::SiteInputBundleValidator,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -80,21 +79,16 @@ async fn joined_node_folders_are_accepted_by_backend_preparation_for_all_combina
             .expect("generated initial inputs");
         let fixture = SiteFixture::new();
         let site_root = fixture.root.join("site");
-        InitialSiteInputWriter::new(SiteInputBundleValidator::new(
-            dotcore::model::engine::declaration_validator(),
-            dotcore::model::site_declaration_rules(),
+        InitialSiteInputWriter::new(dotcore::composition::site_input_validator(
+            OciArtifactPolicy::DigestRequired,
         ))
         .create(&site_root, &inputs)
         .expect("write generated initial inputs");
-        SiteInputBundleValidator::new(
-            dotcore::model::engine::declaration_validator(),
-            dotcore::model::site_declaration_rules(),
-        )
-        // Whole-catalog invariant: generated initial inputs compose with the shipped catalog.
-        .with_platform_catalog_root(workspace_root().join("catalog"))
-        .with_oci_artifact_policy(OciArtifactPolicy::Development)
-        .validate(&site_root)
-        .expect("validate generated initial inputs");
+        dotcore::composition::site_input_validator(OciArtifactPolicy::Development)
+            // Whole-catalog invariant: generated initial inputs compose with the shipped catalog.
+            .with_platform_catalog_root(workspace_root().join("catalog"))
+            .validate(&site_root)
+            .expect("validate generated initial inputs");
 
         let configuration = BackendConfiguration {
             site_paths: configuration(&site_root),

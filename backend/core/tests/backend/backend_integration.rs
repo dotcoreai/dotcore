@@ -21,7 +21,7 @@ use std::{
 
 use dotcore::{
     application::repository::CurrentApplicationRepository,
-    composition::{BackendTestSupport, catalog_service_for},
+    composition::{BackendOptions, BackendTestOverrides, catalog_service_for},
     testing::SimulatedInferenceTestSupport,
 };
 use dotcore_proto::dotcore::{
@@ -93,12 +93,15 @@ async fn simulated_download_progress_precedes_runtime_loading_through_management
 
     let root = support::temporary_fast_fixture();
     let runtime = support::simulated_model_transition_test_support();
-    let backend = support::RunningBackend::start_with_test_support(
+    let backend = support::RunningBackend::start_with_overrides(
         support::configuration(&root),
-        BackendTestSupport {
-            simulated_runtime: Some(runtime.clone()),
+        BackendOptions {
             timing: support::instant_startup_timing(),
-            ..BackendTestSupport::test()
+            ..BackendOptions::test_development()
+        },
+        BackendTestOverrides {
+            simulated_runtime: Some(runtime.clone()),
+            ..BackendTestOverrides::test()
         },
     )
     .await;
@@ -186,26 +189,28 @@ async fn node_startup_and_model_serving_continue_with_an_unreachable_docker_app_
     let site_path = root.join("site.yaml");
     let declared: Site = dotcore_proto::yaml::from_file(&site_path).expect("declared fixture site");
     let docker = Arc::new(UnreachableDockerDaemon::default());
-    let test_support = BackendTestSupport {
+    let options = BackendOptions {
         timing: support::instant_startup_timing(),
-        ..BackendTestSupport::test()
+        ..BackendOptions::test()
     };
+    let overrides = BackendTestOverrides::test();
     let factory = DockerRuntimeFactory::new(
         declared.site_id.clone(),
         root.join("artifacts"),
         root.join("applications-data"),
         root.join("workload-cache"),
-        test_support.clock.clone().expect("test clock"),
-        test_support.timing.application.docker_reconnect_interval,
+        overrides.clock.clone().expect("test clock"),
+        options.timing.application.docker_reconnect_interval,
     )
     .with_connector(docker.clone());
 
     // The whole node composes and starts although its Docker application target has no daemon.
-    let backend = support::RunningBackend::start_with_test_support(
+    let backend = support::RunningBackend::start_with_overrides(
         support::configuration(&root),
-        BackendTestSupport {
+        options,
+        BackendTestOverrides {
             docker_factory: Some(Arc::new(factory)),
-            ..test_support
+            ..overrides
         },
     )
     .await;

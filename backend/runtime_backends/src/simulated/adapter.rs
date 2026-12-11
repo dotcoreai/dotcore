@@ -1,7 +1,7 @@
 //! In-memory runtime adapter for execution-target lifecycle behavior.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     num::NonZeroU16,
     sync::{Arc, Mutex},
     time::Duration,
@@ -147,6 +147,10 @@ pub(super) struct FakeState {
     pub(super) workloads: BTreeMap<String, FakeWorkload>,
     pub(super) absence_confirmation: Option<ObservedWorkload>,
     groups: BTreeMap<String, FakeWorkloadGroup>,
+
+    /// Storage the target's workloads attached, kept until removed, as a container runtime keeps
+    /// volumes.
+    storage: BTreeSet<WorkloadStorageKey>,
 }
 
 #[derive(Debug)]
@@ -208,15 +212,26 @@ impl WorkloadGroupBackend for InMemoryRuntimeBackend {
     }
 
     fn storage_exists<'a>(&'a self, storage: &'a WorkloadStorageKey) -> RuntimeFuture<'a, bool> {
-        Box::pin(std::future::ready(Ok(self
-            .config
-            .test_support
-            .as_ref()
-            .is_some_and(|support| support.storage_exists(storage)))))
+        // Test support keeps a ledger shared by every target, which tests seed and inspect.
+        let exists = match &self.config.test_support {
+            Some(support) => support.storage_exists(storage),
+            None => self
+                .state
+                .lock()
+                .expect("simulated runtime state")
+                .storage
+                .contains(storage),
+        };
+        Box::pin(std::future::ready(Ok(exists)))
     }
 
     fn remove_storage<'a>(&'a self, storage: &'a WorkloadStorageKey) -> RuntimeFuture<'a, ()> {
         Box::pin(async move {
+            self.state
+                .lock()
+                .expect("simulated runtime state")
+                .storage
+                .remove(storage);
             if let Some(test_support) = &self.config.test_support {
                 test_support.record_group_call("remove-storage", &storage.key);
                 test_support.remove_storage(storage);
@@ -260,6 +275,13 @@ impl WorkloadGroupBackend for InMemoryRuntimeBackend {
             validate_group_platform(group, &self.config.execution_platform)?;
             self.group_transition().await;
             let mut state = self.state.lock().expect("simulated runtime state");
+            state.storage.extend(
+                group
+                    .units
+                    .values()
+                    .flat_map(|unit| &unit.storage)
+                    .map(WorkloadStorageAttachment::storage_key),
+            );
             if let Some(test_support) = &self.config.test_support {
                 let mut support = test_support
                     .state
@@ -846,6 +868,13 @@ impl RuntimeBackend for InMemoryRuntimeBackend {
             return Box::pin(std::future::ready(Err(error)));
         }
         let mut state = self.state.lock().expect("simulated runtime state");
+        state.storage.extend(
+            workload
+                .spec
+                .storage
+                .iter()
+                .map(WorkloadStorageAttachment::storage_key),
+        );
         if let Some(test_support) = &self.config.test_support {
             test_support.record_create();
             test_support.record_storage(
@@ -1040,6 +1069,11 @@ impl RuntimeBackend for InMemoryRuntimeBackend {
     }
 
     fn remove_storage<'a>(&'a self, storage: &'a WorkloadStorageKey) -> RuntimeFuture<'a, ()> {
+        self.state
+            .lock()
+            .expect("simulated runtime state")
+            .storage
+            .remove(storage);
         if let Some(test_support) = &self.config.test_support {
             test_support.remove_storage(storage);
         }

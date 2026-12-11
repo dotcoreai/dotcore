@@ -37,8 +37,8 @@ use crate::{
         metrics::{
             ATTEMPT_DECODE_RATE, ATTEMPT_DECODE_TIME, ATTEMPT_DECODE_TOKENS, ATTEMPT_DURATION,
             ATTEMPT_PREFILL_RATE, ATTEMPT_TTFT, ATTEMPTS, REQUEST_DURATION, REQUEST_FALLBACKS,
-            REQUEST_IN_FLIGHT, REQUEST_TTFT, REQUESTS, TOKENS_CACHED_PROMPT, TOKENS_COMPLETION,
-            TOKENS_PROMPT, USAGE_MISSING,
+            REQUEST_IN_FLIGHT, REQUEST_TTFT, REQUEST_WAIT, REQUESTS, TOKENS_CACHED_PROMPT,
+            TOKENS_COMPLETION, TOKENS_PROMPT, USAGE_MISSING,
         },
         peer_service::test_support::{DEPLOYMENT, Script, WORKER_NODE_ID},
         selection::TargetSelectionError,
@@ -1087,6 +1087,17 @@ async fn admission_rejections_count_with_the_route_only_once_it_is_known() {
                 0,
                 1.0
             ),
+            // A known route holds the request while its member could wake; none does.
+            distribution(
+                REQUEST_WAIT,
+                &[
+                    ("route", &router.unserved),
+                    ("request_kind", "chat"),
+                    ("outcome", "unavailable")
+                ],
+                0,
+                0.0
+            ),
             counter(
                 REQUESTS,
                 &[
@@ -2034,16 +2045,17 @@ impl MeteredRouter {
         let recorder = Arc::new(CapturingRecorder::default());
         let activity = ActivityTracker::new(Arc::new(clock.clone()));
         activity.follow_serving_targets(&targets);
-        let router = crate::router::InferenceRouter::new(targets)
-            .with_routes(routes)
-            .with_activity(activity.clone())
-            .with_peer_client(PeerInferenceClient::new(
+        let router = crate::router::InferenceRouter::new(crate::router::RouterDependencies {
+            peers: PeerInferenceClient::new(
                 dotcore_site::worker_channels::WorkerChannels::trusting_no_worker(
                     dotcore_domain::timing::Timing::test().private,
                 ),
                 node.admission(),
-            ))
-            .with_metrics(recorder.clone(), Arc::new(clock.clone()));
+            ),
+            recorder: recorder.clone(),
+            clock: Arc::new(clock.clone()),
+            ..crate::router::RouterDependencies::for_test(targets, routes, activity.clone())
+        });
         Self {
             router,
             clock,

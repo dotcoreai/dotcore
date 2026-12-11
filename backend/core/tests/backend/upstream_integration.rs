@@ -13,7 +13,7 @@ use std::{
 };
 
 use dotcore::{
-    composition::BackendTestSupport,
+    composition::{BackendOptions, BackendTestOverrides},
     testing::{ManualClock, Timing},
 };
 use dotcore_domain::timing::ModelTiming;
@@ -1544,12 +1544,15 @@ async fn generic_endpoint_restart_direct_yaml_and_permissions_use_fresh_prefligh
     };
     timing.check().expect("restart timing");
     let clock = ManualClock::new();
-    let restarted = support::RunningBackend::start_with_test_support(
+    let restarted = support::RunningBackend::start_with_overrides(
         configuration.clone(),
-        BackendTestSupport {
+        BackendOptions {
             timing,
+            ..BackendOptions::test()
+        },
+        BackendTestOverrides {
             clock: Some(Arc::new(clock.clone())),
-            ..BackendTestSupport::test()
+            ..BackendTestOverrides::test()
         },
     )
     .await;

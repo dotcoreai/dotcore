@@ -44,7 +44,7 @@ pub(crate) mod test_support;
 static ENGINE_FACADE: EngineFacade = EngineFacade;
 
 /// Returns the backend's static engine declaration validator.
-pub fn declaration_validator() -> &'static dyn dotcore_catalog::EngineDeclarationValidator {
+pub(crate) fn declaration_validator() -> &'static dyn dotcore_catalog::EngineDeclarationValidator {
     &ENGINE_FACADE
 }
 

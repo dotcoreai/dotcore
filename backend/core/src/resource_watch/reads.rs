@@ -9,7 +9,8 @@
 use std::sync::Arc;
 
 use dotcore_proto::dotcore::{
-    inference::v1::ListRoutesResponse, scheduling::v1::ListSchedulingRulesResponse,
+    application::v1::ListApplicationDeploymentsResponse, inference::v1::ListRoutesResponse,
+    model::v1::ListModelDeploymentsResponse, scheduling::v1::ListSchedulingRulesResponse,
     watch::v1::keyed_resource::Payload,
 };
 use dotcore_site::service::SiteService;
@@ -25,18 +26,14 @@ use crate::{
 /// The reads of every resource kind from their owners: the site inventory and console settings,
 /// the inference and apps controllers, the route manager, the model scheduler, and the capacity
 /// component's node memory.
-pub(crate) fn owner_reads<M, A>(
+pub(crate) fn owner_reads(
     site: Arc<SiteService>,
-    models: M,
-    applications: A,
+    models: Arc<dyn ModelLifecycleController>,
+    applications: Arc<dyn ApplicationLifecycleController>,
     routes: RouteManager,
     scheduler: ModelScheduler,
     node_memory: Arc<NodeMemoryRead>,
-) -> ResourceReads
-where
-    M: ModelLifecycleController + 'static,
-    A: ApplicationLifecycleController + 'static,
-{
+) -> ResourceReads {
     ResourceReads {
         machines: Arc::new(BlockingRead::new({
             let site = Arc::clone(&site);
@@ -93,33 +90,37 @@ impl ResourceRead for BlockingRead {
     }
 }
 
-/// Model deployments from the inference controller. Generic because the controller interface
-/// returns `impl Future` and cannot be a trait object.
-struct ModelDeploymentsRead<M>(M);
+/// Model deployments from the inference controller.
+struct ModelDeploymentsRead(Arc<dyn ModelLifecycleController>);
 
-impl<M: ModelLifecycleController> ResourceRead for ModelDeploymentsRead<M> {
+impl ResourceRead for ModelDeploymentsRead {
     fn read(&self) -> BoxFuture<'_, Result<Payload, ResourceReadError>> {
         Box::pin(async move {
             self.0
                 .list_deployments()
                 .await
-                .map(Payload::ModelDeployments)
+                .map(|deployments| {
+                    Payload::ModelDeployments(ListModelDeploymentsResponse { deployments })
+                })
                 .map_err(ResourceReadError::new)
         })
     }
 }
 
-/// Application deployments from the apps controller. Generic because the controller interface
-/// returns `impl Future` and cannot be a trait object.
-struct ApplicationDeploymentsRead<A>(A);
+/// Application deployments from the apps controller.
+struct ApplicationDeploymentsRead(Arc<dyn ApplicationLifecycleController>);
 
-impl<A: ApplicationLifecycleController> ResourceRead for ApplicationDeploymentsRead<A> {
+impl ResourceRead for ApplicationDeploymentsRead {
     fn read(&self) -> BoxFuture<'_, Result<Payload, ResourceReadError>> {
         Box::pin(async move {
             self.0
                 .list_deployments()
                 .await
-                .map(Payload::ApplicationDeployments)
+                .map(|deployments| {
+                    Payload::ApplicationDeployments(ListApplicationDeploymentsResponse {
+                        deployments,
+                    })
+                })
                 .map_err(ResourceReadError::new)
         })
     }

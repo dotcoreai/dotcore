@@ -53,12 +53,12 @@ pub fn profile_compatibility(
 /// lacks, so only full GPU launches it.
 pub fn by_context_needs_sizing(error: &anyhow::Error) -> bool {
     use crate::model::{
-        repository::ModelDeclarationRepositoryError, resolution::ModelLaunchResolutionError,
+        declaration_error::ModelDeclarationError, resolution::ModelLaunchResolutionError,
     };
 
     matches!(
-        error.downcast_ref::<ModelDeclarationRepositoryError>(),
-        Some(ModelDeclarationRepositoryError::ConfigurationRejected(rejection))
+        error.downcast_ref::<ModelDeclarationError>(),
+        Some(ModelDeclarationError::ConfigurationRejected(rejection))
             if matches!(**rejection, ModelLaunchResolutionError::ByContextNeedsSizing)
     )
 }
@@ -80,7 +80,7 @@ pub fn estimate_on_target(
         profile_id,
         configuration,
     )?;
-    Ok(crate::model::repository::estimate_on_execution_target(
+    Ok(crate::model::planner::estimate_on_execution_target(
         catalog,
         &model_id,
         profile_id,

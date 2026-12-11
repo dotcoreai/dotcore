@@ -1,29 +1,40 @@
-//! Unit-test fakes and fixtures shared by the owner and the realizer tests.
+//! Unit-test fakes and fixtures shared by the model's owner, realizer, planner and declaration
+//! repository tests.
 //!
-//! The tests build a controller from in-memory site and deployment fixtures and drive it with
-//! repository fakes that record their calls and can be armed to fail. This keeps them free of real
-//! site files, runtime backends, and model artifacts.
+//! The owner and realizer tests build a controller from in-memory site and deployment fixtures and
+//! drive it with repository fakes that record their calls and can be armed to fail, which keeps
+//! them free of real site files, runtime backends, and model artifacts. The planner and repository
+//! tests plan and create deployments on a real site file through a planning fixture.
 
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    fs,
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use anyhow::anyhow;
+use dotcore_catalog::{Catalog, OciArtifactPolicy};
 use dotcore_domain::{
     SiteNodeId, clock::SystemClock, test_support::oci::digest_reference, timing::Timing,
 };
 use dotcore_proto::dotcore::{
     catalog::v1::{
-        ModelParallelShape, OciPlatform, UpstreamModelBoundary, UpstreamModelDataEgressClass,
-        UpstreamModelLocality, UpstreamModelTemplate, UpstreamWireProtocol,
+        ModelParallelShape, OciPlatform, ParameterValue, ParameterValues, UpstreamModelBoundary,
+        UpstreamModelDataEgressClass, UpstreamModelLocality, UpstreamModelTemplate,
+        UpstreamWireProtocol, parameter_value::Value as EngineParameterValueKind,
     },
     deployment::v1::ExactPlacement,
     model::v1::{
-        CurrentModelDeployment, ModelDeploymentDeclaration, ModelDeploymentDesiredState,
+        CreateUpstreamModelDeploymentRequest, CurrentModelDeployment,
+        EstimateLocalModelResourcesResponse, ListModelProfileCompatibilityResponse,
+        LocalModelDeploymentConfiguration, ModelDeploymentDeclaration, ModelDeploymentDesiredState,
         ModelDeploymentLifecycleTransition, ModelDeploymentSnapshot, ModelDeploymentStep,
-        OpenAiCompatibleEndpointConfiguration, UpstreamModelDeploymentSnapshot,
-        UpstreamModelDesiredConfiguration, UpstreamModelInputCapabilities,
+        OpenAiCompatibleEndpointConfiguration, ResolvedLocalModelDeploymentSnapshot,
+        UpstreamModelDeploymentSnapshot, UpstreamModelDesiredConfiguration,
+        UpstreamModelInputCapabilities,
         model_deployment_snapshot::Source as ModelDeploymentSnapshotSource,
     },
     site::v1::{
@@ -33,27 +44,36 @@ use dotcore_proto::dotcore::{
 };
 use dotcore_runtime::{LoopbackEndpoint, ObservedWorkload, RuntimeBackendId, WorkloadId};
 use dotcore_site::{
-    node::target_inventory::{
-        NodeAcceleratorObservation, RuntimePlatformObservation, StaticTargetCapabilitySource,
-        TargetCapabilityReconciler, TargetCapabilitySource,
+    node::{
+        control::ManagerNodeControlCoordinator,
+        target_inventory::{
+            NodeAcceleratorObservation, RuntimePlatformObservation, StaticTargetCapabilitySource,
+            TargetCapabilityInventory, TargetCapabilityReconciler, TargetCapabilitySource,
+        },
     },
     persistence::SiteStorageError,
-    repository::{ModelSiteSnapshot, SiteRepositoryError},
-    store::InMemoryCurrentState,
+    repository::{ModelSiteSnapshot, SiteRepository, SiteRepositoryError},
+    store::{FileCurrentState, InMemoryCurrentState},
+    view::fencing::ManagerSession,
 };
 use tokio::sync::Notify;
 
 use crate::model::deployment_state::loading_state;
 use crate::model::lifecycle::ModelLifecycleError;
-use crate::model::owner::DesiredDeploymentRepository;
 use crate::model::realizer::launch::{resolved_launch, selected_target, workload_launch};
 use crate::model::realizer::{ModelRealizationInput, ModelRealizationResults};
+use crate::model::repository::ModelDeclarationRepository;
 use crate::model::{
     current_state::{
         CurrentStateError, CurrentStateMutation, CurrentStateRepository, CurrentStateSnapshot,
     },
-    repository::ModelDeclarationRepositoryError,
+    declaration_error::ModelDeclarationError,
+    domain::ModelDeploymentExposureIntent,
+    planner::{EstimateTarget, ModelPlanner, PlanningInputs},
+    repository::SiteModelDeclarationRepository,
+    sizing_scenario::SizingScenario,
 };
+use crate::{SecretGenerator, capacity::NodeWorkloads};
 
 pub(super) fn test_target_capability_source() -> Arc<dyn TargetCapabilitySource> {
     let platform = dotcore_domain::ExecutionPlatform::linux_amd64();
@@ -63,9 +83,64 @@ pub(super) fn test_target_capability_source() -> Arc<dyn TargetCapabilitySource>
             "target-one",
             platform,
         )],
-        [NodeAcceleratorObservation::nvidia("node-one", "580.173.02")],
+        [NodeAcceleratorObservation::nvidia("node-one", "580.173.02")
+            .with_device_memory("device-one", Some(34_190_917_632), None)
+            .with_host_memory(68_719_476_736, 68_719_476_736)],
     );
     Arc::new(StaticTargetCapabilitySource::new(inventory))
+}
+
+/// A node-control coordinator no node has reported to, so every node-hosted deployment reads as
+/// unavailable.
+pub(super) fn test_node_status_source() -> ManagerNodeControlCoordinator {
+    ManagerNodeControlCoordinator::on_system_clock(
+        ManagerSession::generate().expect("manager session"),
+    )
+}
+
+/// A projection of `desired` and `state` whose hosting nodes never reported.
+pub(super) fn test_projection(
+    desired: impl ModelDeclarationRepository + 'static,
+    state: impl CurrentStateRepository + 'static,
+) -> crate::model::owner::DeploymentProjection {
+    crate::model::owner::DeploymentProjection::new(
+        Arc::new(desired),
+        Arc::new(state),
+        test_node_status_source(),
+    )
+}
+
+/// What this lane's deployments in `projection` hold of each node's memory, as the site's
+/// workload source counts them on a site with no other lane.
+pub(super) fn lane_workloads(
+    projection: crate::model::owner::DeploymentProjection,
+) -> Arc<dyn crate::capacity::workloads::SiteWorkloadSource> {
+    Arc::new(LaneWorkloads(projection))
+}
+
+struct LaneWorkloads(crate::model::owner::DeploymentProjection);
+
+impl crate::capacity::workloads::SiteWorkloadSource for LaneWorkloads {
+    fn node_workloads(
+        &self,
+        inventory: Option<&TargetCapabilityInventory>,
+    ) -> Result<NodeWorkloads, crate::capacity::workloads::SiteWorkloadsError> {
+        let deployments = self
+            .0
+            .deployments()
+            .map_err(crate::capacity::workloads::SiteWorkloadsError::new)?;
+        Ok(crate::model::compatibility::node_workloads(
+            &deployments,
+            inventory,
+        ))
+    }
+}
+
+/// A planner over the simulated-site fixture catalog.
+pub(super) fn test_planner() -> crate::model::planner::ModelPlanner {
+    crate::model::planner::ModelPlanner::new(Arc::new(
+        crate::model::engine::test_support::fixture_engine_catalog(|declaration| declaration),
+    ))
 }
 
 #[derive(Clone)]
@@ -75,6 +150,7 @@ pub(super) struct TestDesired {
     pub(super) calls: Arc<Mutex<Vec<&'static str>>>,
     listener: Arc<Notify>,
     next_deployment_id: Arc<Mutex<Option<String>>>,
+    reservations: Arc<Mutex<Vec<String>>>,
     unload_hook: Arc<Mutex<Option<UnloadHook>>>,
     /// While set, reads fail as on a node that has not accepted a desired view.
     view_withheld: Arc<AtomicBool>,
@@ -111,7 +187,7 @@ impl TestFailure {
         )
     }
 
-    fn desired_error(self) -> ModelDeclarationRepositoryError {
+    fn desired_error(self) -> ModelDeclarationError {
         match self {
             Self::Failed | Self::Write => SiteRepositoryError::Storage(SiteStorageError::Storage(
                 anyhow!("injected desired write failure"),
@@ -165,6 +241,7 @@ impl TestDesired {
             calls,
             listener: Arc::new(Notify::new()),
             next_deployment_id: Arc::new(Mutex::new(None)),
+            reservations: Arc::new(Mutex::new(Vec::new())),
             unload_hook: Arc::new(Mutex::new(None)),
             view_withheld: Arc::new(AtomicBool::new(false)),
         }
@@ -239,10 +316,52 @@ impl TestDesired {
         *self.next_deployment_id.lock().expect("next deployment ID") = Some(deployment_id);
     }
 
-    fn operation(
+    /// The names of every deployment ID reserved so far, in order.
+    pub(super) fn reservations(&self) -> Vec<String> {
+        self.reservations.lock().expect("reservations").clone()
+    }
+
+    /// Declares a present fixture deployment of `model_id` on `placement`, under the next
+    /// deployment ID when one is set, as an accepted local creation.
+    pub(super) fn declare_local(
         &self,
-        call: &'static str,
-    ) -> Result<Option<TestFailure>, ModelDeclarationRepositoryError> {
+        model_id: &str,
+        placement: &ExactPlacement,
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
+        let failure = self.operation("desired load")?;
+        let mut deployment =
+            test_desired_deployment(model_id, ModelDeploymentDesiredState::Present);
+        deployment.placement = Some(placement.clone());
+        let engine = deployment
+            .snapshot
+            .as_mut()
+            .and_then(|snapshot| snapshot.source.as_mut())
+            .and_then(|source| match source {
+                ModelDeploymentSnapshotSource::Local(local) => local.engine_artifact.as_mut(),
+                ModelDeploymentSnapshotSource::Upstream(_) => None,
+            })
+            .expect("test engine artifact");
+        if let Some(deployment_id) = self
+            .next_deployment_id
+            .lock()
+            .expect("next deployment ID")
+            .take()
+        {
+            deployment.model_deployment_id = deployment_id.clone();
+            set_test_oci_reference(engine, &deployment_id);
+        }
+        self.state
+            .lock()
+            .expect("desired state")
+            .model_deployments
+            .push(deployment.clone());
+        match failure {
+            Some(failure) => Err(failure.desired_error()),
+            None => Ok(deployment),
+        }
+    }
+
+    fn operation(&self, call: &'static str) -> Result<Option<TestFailure>, ModelDeclarationError> {
         self.calls.lock().expect("calls").push(call);
         match self.failure.lock().expect("failure").take() {
             Some(failure @ (TestFailure::Failed | TestFailure::OutcomeUncertain)) => {
@@ -287,14 +406,14 @@ impl ModelRealizationResults for TestDesired {
         _realization_generation: Option<u64>,
     ) -> Result<(), ModelLifecycleError> {
         self.finalize_teardown(deployment)
-            .map_err(ModelLifecycleError::from_model_repository)
+            .map_err(ModelLifecycleError::from_declaration)
     }
 }
 
-impl DesiredDeploymentRepository for TestDesired {
+impl ModelDeclarationRepository for TestDesired {
     fn with_declared_deployment_ids(
         &self,
-        read: &mut crate::model::owner::declarations::DeclaredDeploymentIds<'_>,
+        read: &mut crate::model::repository::DeclaredDeploymentIds<'_>,
     ) -> Result<(), ModelLifecycleError> {
         let state = self.state.lock().expect("desired state");
         read(
@@ -306,80 +425,63 @@ impl DesiredDeploymentRepository for TestDesired {
         )
     }
 
-    fn estimate_local_model_resources(
+    fn reserve_deployment_id(&self, names: &[&str]) -> Result<String, ModelDeclarationError> {
+        let name = names.first().copied().unwrap_or_default().to_owned();
+        self.reservations.lock().expect("reservations").push(name);
+        Ok("deployment".to_owned())
+    }
+
+    /// Declares the fixture deployment of the resolved model in place of `deployment`, so owner
+    /// tests launch the test engine whatever the catalog resolved.
+    fn accept_local(
         &self,
-        _model_id: &str,
-        _profile_id: &str,
-        _configuration: &dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration,
-        _target: Option<crate::model::repository::EstimateTarget<'_>>,
-    ) -> Result<
-        dotcore_proto::dotcore::model::v1::EstimateLocalModelResourcesResponse,
-        ModelDeclarationRepositoryError,
-    > {
-        self.operation("desired estimate")?;
-        Ok(
-            dotcore_proto::dotcore::model::v1::EstimateLocalModelResourcesResponse {
-                hardware_class_estimates: vec![
-                    dotcore_proto::dotcore::model::v1::HardwareClassResourceEstimate {
-                        hardware_class_id: "fixture-class".to_owned(),
-                        estimates: vec![
-                            dotcore_proto::dotcore::model::v1::ScalarResourceEstimate {
-                                resource: "acceleratorMemory".to_owned(),
-                                value: 112,
-                                unit: "bytes".to_owned(),
-                            },
-                        ],
-                        derived_engine_parameter_values: None,
-                        launch_rejection: None,
-                        sizing_status: None,
-                        engine_release_choices: Vec::new(),
-                        resolved_engine_release_id: String::new(),
-                    },
-                ],
-                placement_preview: None,
-                memory_parameter_fits: Vec::new(),
-                ..Default::default()
-            },
+        deployment: ModelDeploymentDeclaration,
+        _exposure: &crate::model::domain::ModelDeploymentExposureIntent,
+        _name: Option<&str>,
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
+        let model_id = match deployment
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.source.as_ref())
+        {
+            Some(ModelDeploymentSnapshotSource::Local(local)) => local.model_id.clone(),
+            Some(ModelDeploymentSnapshotSource::Upstream(_)) | None => {
+                panic!("a local deployment resolves a local snapshot")
+            }
+        };
+        self.declare_local(
+            &model_id,
+            deployment.placement.as_ref().expect("local placement"),
         )
     }
 
-    fn load_model(
+    fn accept_upstream(
         &self,
-        model_id: &str,
-        _profile_id: &str,
-        placement: &dotcore_proto::dotcore::deployment::v1::ExactPlacement,
-        _configuration: &dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration,
+        _deployment_id: String,
+        _snapshot: ModelDeploymentSnapshot,
+        _configuration: Option<&UpstreamModelDesiredConfiguration>,
         _exposure: &crate::model::domain::ModelDeploymentExposureIntent,
         _name: Option<&str>,
-        _workloads: &crate::capacity::NodeWorkloads,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
-        let failure = self.operation("desired load")?;
-        let mut deployment =
-            test_desired_deployment(model_id, ModelDeploymentDesiredState::Present);
-        deployment.placement = Some(placement.clone());
-        let engine = deployment
-            .snapshot
-            .as_mut()
-            .and_then(|snapshot| snapshot.source.as_mut())
-            .and_then(|source| match source {
-                ModelDeploymentSnapshotSource::Local(local) => local.engine_artifact.as_mut(),
-                ModelDeploymentSnapshotSource::Upstream(_) => None,
-            })
-            .expect("test engine artifact");
-        if let Some(deployment_id) = self
-            .next_deployment_id
-            .lock()
-            .expect("next deployment ID")
-            .take()
-        {
-            deployment.model_deployment_id = deployment_id.clone();
-            set_test_oci_reference(engine, &deployment_id);
-        }
-        self.state
-            .lock()
-            .expect("desired state")
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
+        Err(ModelDeclarationError::InvalidState(
+            "Upstream model declarations are unavailable",
+        ))
+    }
+
+    fn update_metadata(
+        &self,
+        deployment_id: &str,
+        patch: &dotcore_domain::deployment::metadata::DeploymentMetadataPatch,
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
+        let failure = self.operation("desired metadata")?;
+        let mut state = self.state.lock().expect("desired state");
+        let deployment = state
             .model_deployments
-            .push(deployment.clone());
+            .iter_mut()
+            .find(|deployment| deployment.model_deployment_id == deployment_id)
+            .ok_or_else(|| ModelDeclarationError::DeploymentNotFound(deployment_id.to_owned()))?;
+        deployment.model_deployment_name = patch.display_name().to_owned();
+        let deployment = deployment.clone();
         match failure {
             Some(failure) => Err(failure.desired_error()),
             None => Ok(deployment),
@@ -390,16 +492,14 @@ impl DesiredDeploymentRepository for TestDesired {
         &self,
         deployment_id: &str,
         replacement: &UpstreamModelDesiredConfiguration,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         let failure = self.operation("desired update")?;
         let mut state = self.state.lock().expect("desired state");
         let deployment = state
             .model_deployments
             .iter_mut()
             .find(|deployment| deployment.model_deployment_id == deployment_id)
-            .ok_or_else(|| {
-                ModelDeclarationRepositoryError::DeploymentNotFound(deployment_id.to_owned())
-            })?;
+            .ok_or_else(|| ModelDeclarationError::DeploymentNotFound(deployment_id.to_owned()))?;
         deployment.upstream_desired_configuration = Some(replacement.clone());
         let deployment = deployment.clone();
         match failure {
@@ -411,7 +511,7 @@ impl DesiredDeploymentRepository for TestDesired {
     fn unload_model(
         &self,
         deployment_id: &str,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         let failure = self.operation("desired unload")?;
         if let Some(hook) = self.unload_hook.lock().expect("unload hook").take() {
             hook();
@@ -421,9 +521,7 @@ impl DesiredDeploymentRepository for TestDesired {
             .model_deployments
             .iter_mut()
             .find(|deployment| deployment.model_deployment_id == deployment_id)
-            .ok_or_else(|| {
-                ModelDeclarationRepositoryError::DeploymentNotFound(deployment_id.to_owned())
-            })?;
+            .ok_or_else(|| ModelDeclarationError::DeploymentNotFound(deployment_id.to_owned()))?;
         deployment.desired_state = ModelDeploymentDesiredState::Teardown as i32;
         let deployment = deployment.clone();
         match failure {
@@ -435,22 +533,20 @@ impl DesiredDeploymentRepository for TestDesired {
     fn pause_model(
         &self,
         deployment_id: &str,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         let failure = self.operation("desired pause")?;
         let mut state = self.state.lock().expect("desired state");
         let deployment = state
             .model_deployments
             .iter_mut()
             .find(|deployment| deployment.model_deployment_id == deployment_id)
-            .ok_or_else(|| {
-                ModelDeclarationRepositoryError::DeploymentNotFound(deployment_id.to_owned())
-            })?;
+            .ok_or_else(|| ModelDeclarationError::DeploymentNotFound(deployment_id.to_owned()))?;
         let desired = ModelDeploymentDesiredState::try_from(deployment.desired_state)
-            .map_err(|_| ModelDeclarationRepositoryError::InvalidState("invalid desired state"))?;
+            .map_err(|_| ModelDeclarationError::InvalidState("invalid desired state"))?;
         if desired != ModelDeploymentDesiredState::Present
             && desired != ModelDeploymentDesiredState::Paused
         {
-            return Err(ModelDeclarationRepositoryError::InvalidTransition {
+            return Err(ModelDeclarationError::InvalidTransition {
                 deployment_id: deployment_id.to_owned(),
                 operation: "pause",
             });
@@ -466,22 +562,20 @@ impl DesiredDeploymentRepository for TestDesired {
     fn resume_model(
         &self,
         deployment_id: &str,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         let failure = self.operation("desired resume")?;
         let mut state = self.state.lock().expect("desired state");
         let deployment = state
             .model_deployments
             .iter_mut()
             .find(|deployment| deployment.model_deployment_id == deployment_id)
-            .ok_or_else(|| {
-                ModelDeclarationRepositoryError::DeploymentNotFound(deployment_id.to_owned())
-            })?;
+            .ok_or_else(|| ModelDeclarationError::DeploymentNotFound(deployment_id.to_owned()))?;
         let desired = ModelDeploymentDesiredState::try_from(deployment.desired_state)
-            .map_err(|_| ModelDeclarationRepositoryError::InvalidState("invalid desired state"))?;
+            .map_err(|_| ModelDeclarationError::InvalidState("invalid desired state"))?;
         if desired != ModelDeploymentDesiredState::Paused
             && desired != ModelDeploymentDesiredState::Present
         {
-            return Err(ModelDeclarationRepositoryError::InvalidTransition {
+            return Err(ModelDeclarationError::InvalidTransition {
                 deployment_id: deployment_id.to_owned(),
                 operation: "resume",
             });
@@ -497,7 +591,7 @@ impl DesiredDeploymentRepository for TestDesired {
     fn finalize_teardown(
         &self,
         declaration: &ModelDeploymentDeclaration,
-    ) -> Result<(), ModelDeclarationRepositoryError> {
+    ) -> Result<(), ModelDeclarationError> {
         let failure = self.operation("desired remove")?;
         let mut state = self.state.lock().expect("desired state");
         let Some(index) = state.model_deployments.iter().position(|deployment| {
@@ -510,7 +604,7 @@ impl DesiredDeploymentRepository for TestDesired {
             || retained.desired_state != ModelDeploymentDesiredState::Teardown as i32
             || retained.placement != declaration.placement
         {
-            return Err(ModelDeclarationRepositoryError::TeardownMismatch(
+            return Err(ModelDeclarationError::TeardownMismatch(
                 declaration.model_deployment_id.clone(),
             ));
         }
@@ -941,6 +1035,280 @@ pub(super) fn set_test_oci_reference(
         )),
     );
     engine.launch_identity = format!("registry.dotcore.test/{deployment_id}@sha256:{DIGEST}");
+}
+
+/// A site's model declaration repository beside a planner, creating and planning as the owner
+/// does: every read plans on the site as it is now. Creations, previews and untargeted reads see
+/// the target capabilities the fixture holds; other reads name their own.
+pub(super) struct PlanningFixture {
+    pub(super) repository: SiteModelDeclarationRepository,
+    pub(super) planner: ModelPlanner,
+    inventory: TargetCapabilityInventory,
+    secrets: Arc<dyn SecretGenerator>,
+}
+
+/// The target a fixture's resource estimate is evaluated on: its placement, the target
+/// observations that select its hardware class and build its memory pools, and what the site's
+/// deployments hold of each node's memory.
+#[derive(Clone, Copy)]
+pub(super) struct ObservedTarget<'a> {
+    pub(super) placement: &'a ExactPlacement,
+    pub(super) inventory: &'a TargetCapabilityInventory,
+    pub(super) workloads: &'a NodeWorkloads,
+}
+
+impl PlanningFixture {
+    /// A fixture over `site` reserving lifecycle generations in `lifecycle`, planning on `catalog`
+    /// and the target capabilities of `inventory`, and generating secrets with `secrets`.
+    pub(super) fn new(
+        site: SiteRepository,
+        catalog: Arc<Catalog>,
+        inventory: TargetCapabilityInventory,
+        lifecycle: FileCurrentState,
+        secrets: Arc<dyn SecretGenerator>,
+    ) -> Self {
+        Self {
+            repository: SiteModelDeclarationRepository::new(site, lifecycle),
+            planner: ModelPlanner::new(catalog),
+            inventory,
+            secrets,
+        }
+    }
+
+    /// Creates a local deployment as the owner does: gather the planning inputs beside
+    /// `workloads`, reserve its ID, resolve it and accept it.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a creation names the selection, its placement, exposure and name, and the memory in use"
+    )]
+    pub(super) fn create(
+        &self,
+        model_id: &str,
+        profile_id: &str,
+        placement: &ExactPlacement,
+        configuration: &LocalModelDeploymentConfiguration,
+        exposure: &ModelDeploymentExposureIntent,
+        name: Option<&str>,
+        workloads: &NodeWorkloads,
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
+        let inputs = self.inputs(Some(self.inventory.clone()), workloads)?;
+        let deployment_id = self.repository.reserve_deployment_id(&[model_id])?;
+        let mut deployment = self.planner.resolve_creation(
+            &inputs,
+            model_id,
+            profile_id,
+            placement,
+            configuration,
+            self.secrets.as_ref(),
+        )?;
+        deployment.model_deployment_id = deployment_id;
+        self.repository.accept_local(deployment, exposure, name)
+    }
+
+    /// Creates an upstream deployment as the owner does: resolve its template, reserve its ID
+    /// and accept it.
+    pub(super) fn create_upstream(
+        &self,
+        request: &CreateUpstreamModelDeploymentRequest,
+        exposure: &ModelDeploymentExposureIntent,
+        name: Option<&str>,
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
+        let snapshot = self
+            .planner
+            .upstream_snapshot(&request.upstream_model_template_id)?;
+        let configuration = request.desired_configuration.as_ref();
+        let upstream_model_id =
+            configuration.map_or("", |configuration| configuration.upstream_model_id.as_str());
+        let deployment_id = self
+            .repository
+            .reserve_deployment_id(&[upstream_model_id, &request.upstream_model_template_id])?;
+        self.repository
+            .accept_upstream(deployment_id, snapshot, configuration, exposure, name)
+    }
+
+    /// Previews a local deployment beside `workloads`.
+    pub(super) fn preview(
+        &self,
+        model_id: &str,
+        profile_id: &str,
+        placement: &ExactPlacement,
+        configuration: &LocalModelDeploymentConfiguration,
+        workloads: &NodeWorkloads,
+    ) -> Result<ResolvedLocalModelDeploymentSnapshot, ModelDeclarationError> {
+        let inputs = self.inputs(Some(self.inventory.clone()), workloads)?;
+        self.planner
+            .preview(&inputs, model_id, profile_id, placement, configuration)
+    }
+
+    /// Estimates a local selection on `target`, or on every class without one.
+    pub(super) fn estimate(
+        &self,
+        model_id: &str,
+        profile_id: &str,
+        supplied: &LocalModelDeploymentConfiguration,
+        target: Option<ObservedTarget<'_>>,
+    ) -> Result<EstimateLocalModelResourcesResponse, ModelDeclarationError> {
+        let Some(target) = target else {
+            return self.planner.estimate(model_id, profile_id, supplied, None);
+        };
+        let inputs = self.inputs(Some(target.inventory.clone()), target.workloads)?;
+        self.planner.estimate(
+            model_id,
+            profile_id,
+            supplied,
+            Some(EstimateTarget {
+                placement: target.placement,
+                inputs: &inputs,
+            }),
+        )
+    }
+
+    /// Evaluates profile compatibility against `inventory` beside `workloads`.
+    pub(super) fn profile_compatibility(
+        &self,
+        model_id: Option<&str>,
+        target: Option<&ExactPlacement>,
+        scenario: Option<&SizingScenario>,
+        inventory: Option<&TargetCapabilityInventory>,
+        workloads: &NodeWorkloads,
+    ) -> Result<ListModelProfileCompatibilityResponse, ModelDeclarationError> {
+        let inputs = self.inputs(inventory.cloned(), workloads)?;
+        self.planner
+            .profile_compatibility(&inputs, model_id, target, scenario)
+    }
+
+    /// The planning inputs of one read: the site now, beside the target observations and what
+    /// `workloads` hold of each node's memory.
+    fn inputs(
+        &self,
+        inventory: Option<TargetCapabilityInventory>,
+        workloads: &NodeWorkloads,
+    ) -> Result<PlanningInputs, ModelDeclarationError> {
+        Ok(PlanningInputs {
+            site: self.repository.snapshot()?,
+            inventory,
+            deployments: Vec::new(),
+            workloads: workloads.clone(),
+        })
+    }
+}
+
+/// The owner current state beside the site file at `site_path`, opened as a site start opens it.
+pub(super) fn owner_state(site_path: &Path) -> FileCurrentState {
+    FileCurrentState::open_at_startup(site_path, &crate::test_support::site_declaration_rules())
+        .expect("owner current state")
+}
+
+pub(super) fn upstream_request(host: &str) -> CreateUpstreamModelDeploymentRequest {
+    CreateUpstreamModelDeploymentRequest {
+        upstream_model_template_id: "openai-compatible".to_owned(),
+        desired_configuration: Some(UpstreamModelDesiredConfiguration {
+            upstream_model_id: "shared-provider-model".to_owned(),
+            api_key: "test-key".to_owned(),
+            input_capabilities: Some(UpstreamModelInputCapabilities {
+                supports_text: true,
+                supports_image: false,
+            }),
+            endpoint: Some(OpenAiCompatibleEndpointConfiguration {
+                base_url: format!("https://{host}/v1"),
+                allow_insecure_http: false,
+            }),
+            boundary: Some(UpstreamModelBoundary {
+                locality: UpstreamModelLocality::PublicExternal as i32,
+                trust_domain: host.to_owned(),
+                data_egress_class: UpstreamModelDataEgressClass::PublicInternet as i32,
+            }),
+        }),
+    }
+}
+
+/// Engine parameter values for a llama.cpp deployment: the total context, the prompt cache and
+/// the parallel requests that sizing never derives.
+pub(super) fn engine_values(total_context: u64) -> ParameterValues {
+    unsigned_values(&[
+        ("total-context", total_context),
+        ("prompt-cache-memory-mib", 0),
+        ("parallel-requests", 4),
+    ])
+}
+
+pub(super) fn unsigned_values(values: &[(&str, u64)]) -> ParameterValues {
+    ParameterValues {
+        values: values
+            .iter()
+            .copied()
+            .map(|(parameter_id, value)| ParameterValue {
+                parameter_id: parameter_id.to_owned(),
+                value: Some(EngineParameterValueKind::UnsignedInteger(value)),
+            })
+            .collect(),
+    }
+}
+
+pub(super) fn fixture_target_capabilities() -> TargetCapabilityInventory {
+    crate::model::engine::test_support::execution_target_capabilities(
+        dotcore_domain::ExecutionPlatform::linux_amd64(),
+    )
+    .1
+}
+
+/// The simulated-site fixture catalog plus the OpenAI-compatible upstream template, for tests
+/// that admit both local and upstream deployments.
+pub(super) fn fixture_catalog_with_upstream_template() -> Catalog {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/simulated-site/catalog");
+    let root = tempfile::tempdir().expect("catalog root");
+    for directory in ["engine-lines", "engines", "hardware-classes", "models"] {
+        let target = root.path().join(directory);
+        fs::create_dir_all(&target).expect("catalog directory");
+        for entry in fs::read_dir(fixture.join(directory)).expect("fixture directory") {
+            let entry = entry.expect("fixture entry");
+            fs::copy(entry.path(), target.join(entry.file_name())).expect("fixture file");
+        }
+    }
+    let template = dotcore_catalog::test_support::openai_compatible_template();
+    fs::create_dir_all(root.path().join("models/upstream")).expect("template directory");
+    fs::write(
+        root.path().join("models/upstream/openai-compatible.yaml"),
+        format!(
+            "upstreamModelTemplateId: {:?}\ndisplayName: {:?}\nwireProtocol: \"UPSTREAM_WIRE_PROTOCOL_OPENAI_COMPATIBLE\"\n",
+            template.upstream_model_template_id, template.display_name
+        ),
+    )
+    .expect("upstream template fixture");
+
+    Catalog::load_with_policy(
+        root.path(),
+        OciArtifactPolicy::Development,
+        crate::model::engine::declaration_validator(),
+    )
+    .expect("fixture catalog with upstream template")
+}
+
+pub(super) fn two_node_target_capabilities() -> TargetCapabilityInventory {
+    TargetCapabilityReconciler::reconcile_now(
+        [
+            ("worker-target", "worker-node"),
+            ("manager-target", "manager-node"),
+        ],
+        [
+            RuntimePlatformObservation::available(
+                "worker-target",
+                dotcore_domain::ExecutionPlatform::linux_amd64(),
+            ),
+            RuntimePlatformObservation::available(
+                "manager-target",
+                dotcore_domain::ExecutionPlatform::linux_amd64(),
+            ),
+        ],
+        [
+            NodeAcceleratorObservation::nvidia("worker-node", "580.173.02"),
+            NodeAcceleratorObservation::nvidia("manager-node", "580.173.02"),
+        ],
+    )
+}
+
+pub(super) fn test_directory() -> tempfile::TempDir {
+    crate::test_support::canonical_tempdir().expect("fixture directory")
 }
 
 fn valid_snapshot() -> ModelDeploymentSnapshot {

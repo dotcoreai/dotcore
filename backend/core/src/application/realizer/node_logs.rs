@@ -24,12 +24,12 @@ use super::{
     launch::workload_group_launch, node::classify_application_assignment,
     realization::NodeRealizationRecords, reconciliation::with_launch_identities,
 };
-use crate::application::log_sources::{select_sources, service_sources, step_sources};
+use crate::application::log_sources::{service_sources, step_sources};
 use crate::application::{errors::ApplicationLifecycleError, route_link::InferenceRouteResolver};
 use crate::{
     deployment_logs::{
         DeploymentLogOwner, DeploymentLogOwnerFuture, OwnerLogSources, PreparationLogs,
-        PreparationOwner, WorkloadLifecycle, step_from_source_name,
+        PreparationOwner, WorkloadLifecycle, select_sources, step_from_source_name,
     },
     dispatch::application::ApplicationRuntimeMap,
     management_logs::{

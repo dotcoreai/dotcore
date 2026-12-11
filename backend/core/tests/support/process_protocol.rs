@@ -16,7 +16,7 @@ use std::{
 };
 
 use dotcore::{
-    composition::BackendTestSupport,
+    composition::{BackendOptions, BackendTestOverrides},
     testing::{ManualClock, SimulatedInferenceTestSupport, Timing},
 };
 use dotcore_domain::clock::Clock;
@@ -116,18 +116,18 @@ impl ProcessSettings {
         self.timing
     }
 
-    /// Backend controls of a development backend adjusted by these settings, reading
+    /// Options and test overrides of a development backend adjusted by these settings, reading
     /// `manual_clock` when given and system time otherwise.
     ///
     /// Simulated models keep their representative acquisition activity with zero-duration steps
     /// and zero ready and stop delays, overriding the site scenario, so lifecycle tests wait on no
     /// simulated time; tests observe intermediate transitions through the transition gates. The
     /// backend runs these settings' timing.
-    pub(super) fn test_support(&self, manual_clock: Option<ManualClock>) -> BackendTestSupport {
-        let mut runtime = BackendTestSupport::development()
-            .simulated_runtime
-            .expect("development simulated runtime")
-            .with_representative_startup()
+    pub(super) fn backend(
+        &self,
+        manual_clock: Option<ManualClock>,
+    ) -> (BackendOptions, BackendTestOverrides) {
+        let mut runtime = SimulatedRuntimeTestSupport::with_stop_failures(0)
             .with_lifecycle_delays(Duration::ZERO, Duration::ZERO);
         if let Some(port) = self.application_endpoint_port {
             runtime = runtime.with_application_endpoint_port(port);
@@ -137,9 +137,12 @@ impl ProcessSettings {
         }
         let mut timing = self.timing;
         timing.simulated.startup_step_interval = Duration::ZERO;
-        BackendTestSupport {
-            simulated_runtime: Some(runtime),
+        let options = BackendOptions {
             timing,
+            simulated_startup: true,
+        };
+        let overrides = BackendTestOverrides {
+            simulated_runtime: Some(runtime),
             simulated_inference: self
                 .held_inference_stream_events
                 .map(SimulatedInferenceTestSupport::blocked_after_stream_events),
@@ -152,7 +155,8 @@ impl ProcessSettings {
             clock: manual_clock.map(|clock| Arc::new(clock) as Arc<dyn Clock>),
             docker_factory: None,
             metric_recorder: None,
-        }
+        };
+        (options, overrides)
     }
 
     /// Answers the harness's commands on standard input for the rest of this subprocess's life,

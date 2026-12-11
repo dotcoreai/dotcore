@@ -97,11 +97,15 @@ fn per_workload_metrics_follow_the_sites_hardware_refresh_interval() {
 #[tokio::test(start_paused = true)]
 async fn a_backend_reads_its_test_manual_clock_or_else_system_time() {
     let manual = ManualClock::new();
-    let manual_choice = backend_clock(&BackendTestSupport {
-        clock: Some(Arc::new(manual.clone())),
-        ..BackendTestSupport::default()
-    });
-    let system_choice = backend_clock(&BackendTestSupport::default());
+    let manual_choice = BackendSettings::with_overrides(
+        BackendOptions::test(),
+        BackendTestOverrides {
+            clock: Some(Arc::new(manual.clone())),
+            ..BackendTestOverrides::default()
+        },
+    )
+    .clock();
+    let system_choice = BackendSettings::new(BackendOptions::test()).clock();
 
     manual.advance(std::time::Duration::from_secs(5));
 
@@ -378,7 +382,8 @@ async fn backend_composition_loads_catalog_once_for_all_capabilities() {
             &configuration,
             None,
             50052,
-            BackendTestSupport::test(),
+            BackendOptions::test(),
+            BackendTestOverrides::test(),
             default_collector(),
         )
         .await
@@ -415,19 +420,20 @@ async fn complete_composition_loads_site_once_and_retains_its_repository() {
         &configuration.site_paths,
         None,
         50052,
-        BackendTestSupport::test(),
+        BackendOptions::test(),
+        BackendTestOverrides::test(),
         default_collector(),
     )
     .await
     .expect("backend services");
-    let model = services.model_service.controller().composition_pointers();
-    let application = services
-        .application_service
-        .controller()
-        .composition_pointers();
+    let model = services.model_pointers;
+    let route_declarations = services
+        .manager
+        .route_service
+        .declaration_site_state_pointer();
 
     assert_eq!(site_load_count(&configuration.site_paths) - loads_before, 1);
-    assert_eq!(model.1, application.1);
+    assert_eq!(model.1, route_declarations);
 
     drop(services);
     fs::remove_dir_all(root).expect("test fixture cleanup");
@@ -439,16 +445,30 @@ async fn supplied_input_model_owner_composition_does_not_reload_site() {
     let inputs = complete_inputs(&configuration.site_paths, None).expect("complete inputs");
     let loads_before = site_load_count(&configuration.site_paths);
 
-    let composed = model_owner_for(
+    let projection = model_projection_for(
         &inputs,
-        Arc::new(StaticTargetCapabilitySource::new(
-            dotcore_site::node::target_inventory::TargetCapabilityInventory::empty_now(),
-        )),
+        ManagerNodeControlCoordinator::on_system_clock(
+            ManagerSession::generate().expect("manager session"),
+        ),
+    );
+    let composed = model_owner_for(
+        projection.clone(),
+        ModelOwnerDependencies {
+            target_capabilities: Arc::new(StaticTargetCapabilitySource::new(
+                dotcore_site::node::target_inventory::TargetCapabilityInventory::empty_now(),
+            )),
+            planner: crate::model::planner::ModelPlanner::new(Arc::clone(&inputs.catalog)),
+            secrets: Arc::new(crate::RandomSecretGenerator),
+            node_logs: crate::test_support::disconnected_node_logs(),
+            serving_targets: ServingTargetsPublisher::new().0,
+            site_workloads: Arc::new(controllers::ControllerWorkloads::new(projection, || {
+                Ok(Vec::new())
+            })),
+            timing: Timing::test().model,
+            clock: Arc::new(SystemClock),
+        },
         crate::management_logs::ManagementLogAdmission::new(),
-        Timing::test().model,
-        Arc::new(SystemClock),
     )
-    .await
     .expect("model owner composition");
 
     assert_eq!(site_load_count(&configuration.site_paths), loads_before);
@@ -464,7 +484,8 @@ async fn composed_model_and_application_services_share_log_admission() {
         &configuration.site_paths,
         None,
         50052,
-        BackendTestSupport::test(),
+        BackendOptions::test(),
+        BackendTestOverrides::test(),
         default_collector(),
     )
     .await
@@ -574,9 +595,10 @@ async fn upstream_only_model_declarations_skip_failing_runtime_discovery_at_star
         &configuration,
         None,
         50052,
-        BackendTestSupport {
+        BackendOptions::test(),
+        BackendTestOverrides {
             simulated_runtime: Some(runtime.clone()),
-            ..BackendTestSupport::test()
+            ..BackendTestOverrides::test()
         },
         default_collector(),
     )
@@ -933,16 +955,14 @@ async fn complete_composition_shares_catalog_site_current_state_and_route_manage
         &configuration.site_paths,
         None,
         50052,
-        BackendTestSupport::test(),
+        BackendOptions::test(),
+        BackendTestOverrides::test(),
         default_collector(),
     )
     .await
     .expect("backend services");
-    let model = services.model_service.controller().composition_pointers();
-    let application = services
-        .application_service
-        .controller()
-        .composition_pointers();
+    let model = services.model_pointers;
+    let application = services.application_controller.composition_pointers();
     let manager = &services.manager;
     let catalog = manager.catalog_service.catalog_pointer();
     let route_manager = manager.route_service.manager_pointer();
@@ -950,13 +970,11 @@ async fn complete_composition_shares_catalog_site_current_state_and_route_manage
 
     assert_eq!(model.0, catalog);
     assert_eq!(application.0, catalog);
-    assert_eq!(model.1, application.1);
     assert_eq!(model.1, route_declarations);
-    assert_eq!(model.2, application.2);
-    assert_eq!(application.3, Some(route_manager));
+    assert_eq!(application.1, Some(route_manager));
     assert_eq!(
         manager.inference_router.route_manager_pointer(),
-        Some(route_manager)
+        route_manager
     );
 
     drop(services);
@@ -972,7 +990,8 @@ async fn composition_rejects_a_non_manager_node() {
         &configuration.site_paths,
         None,
         50052,
-        BackendTestSupport::test(),
+        BackendOptions::test(),
+        BackendTestOverrides::test(),
         default_collector(),
     )
     .await
@@ -1015,6 +1034,8 @@ async fn composed_route_manager_changes_are_shared_by_route_application_and_rout
         dotcore_runtime_backends::simulated::SimulatedRuntimeTestSupport::with_stop_failures(0)
             .with_lifecycle_delays(std::time::Duration::ZERO, std::time::Duration::ZERO);
     let BackendServices {
+        model_pointers: _,
+        application_controller,
         model_service,
         application_service,
         manager,
@@ -1025,9 +1046,10 @@ async fn composed_route_manager_changes_are_shared_by_route_application_and_rout
         &configuration.site_paths,
         None,
         50052,
-        BackendTestSupport {
+        BackendOptions::test(),
+        BackendTestOverrides {
             simulated_runtime: Some(runtime),
-            ..BackendTestSupport::test()
+            ..BackendTestOverrides::test()
         },
         default_collector(),
     )
@@ -1114,9 +1136,7 @@ async fn composed_route_manager_changes_are_shared_by_route_application_and_rout
     // Router targets are projected asynchronously from node status, after the model is Ready.
     wait_for_router_models(&manager.inference_router, &["route-one"]).await;
     assert_eq!(
-        application_service
-            .controller()
-            .project_route_for_test(&created.inference_route_id),
+        application_controller.project_route_for_test(&created.inference_route_id),
         Ok(crate::application::ResolvedInferenceRoute {
             inference_route_id: created.inference_route_id.clone(),
             route_name: "route-one".to_owned(),
@@ -1175,9 +1195,7 @@ async fn composed_route_manager_changes_are_shared_by_route_application_and_rout
         vec!["route-two".to_owned()]
     );
     assert_eq!(
-        application_service
-            .controller()
-            .project_route_for_test(&replaced.inference_route_id),
+        application_controller.project_route_for_test(&replaced.inference_route_id),
         Ok(crate::application::ResolvedInferenceRoute {
             inference_route_id: replaced.inference_route_id.clone(),
             route_name: "route-two".to_owned(),
@@ -1263,9 +1281,7 @@ async fn composed_route_manager_changes_are_shared_by_route_application_and_rout
         Vec::<String>::new()
     );
     assert_eq!(
-        application_service
-            .controller()
-            .project_route_for_test(&replaced.inference_route_id),
+        application_controller.project_route_for_test(&replaced.inference_route_id),
         Err(crate::application::InferenceRouteResolutionError::Unknown)
     );
 
@@ -1322,14 +1338,14 @@ async fn isolated_service_helpers_compose_independent_roots_with_the_site_route_
         .expect("isolated application service");
     let catalog =
         catalog_service_for(&catalog_configuration.site_paths).expect("isolated catalog service");
-    let model_catalog = model.controller().composition_pointers().0;
+    let model_catalog = Arc::as_ptr(model.planner().catalog());
     let application_pointers = application.controller().composition_pointers();
 
     assert_ne!(model_catalog, application_pointers.0);
     assert_ne!(model_catalog, catalog.catalog_pointer());
     assert_ne!(application_pointers.0, catalog.catalog_pointer());
     assert!(
-        application_pointers.3.is_some(),
+        application_pointers.1.is_some(),
         "isolated application composition projects linked routes from the site's route manager"
     );
     assert_eq!(
@@ -1356,7 +1372,8 @@ async fn late_current_state_failure_preserves_typed_error_and_failure_telemetry(
             &configuration.site_paths,
             None,
             50052,
-            BackendTestSupport::test(),
+            BackendOptions::test(),
+            BackendTestOverrides::test(),
             default_collector(),
         )
         .await
@@ -1396,7 +1413,8 @@ async fn backend_composition_records_exact_success_and_early_failure_fields() {
             &configuration.site_paths,
             None,
             50052,
-            BackendTestSupport::test(),
+            BackendOptions::test(),
+            BackendTestOverrides::test(),
             default_collector(),
         )
         .await
@@ -1421,7 +1439,8 @@ async fn backend_composition_records_exact_success_and_early_failure_fields() {
             &failure_configuration.site_paths,
             None,
             50052,
-            BackendTestSupport::test(),
+            BackendOptions::test(),
+            BackendTestOverrides::test(),
             default_collector(),
         )
         .await

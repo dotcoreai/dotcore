@@ -41,6 +41,10 @@ use dotcore_runtime_backends::simulated::{
     SimulatedStartupConfig,
 };
 use dotcore_site::{
+    node::target_inventory::{
+        NodeAcceleratorObservation, RuntimePlatformObservation, StaticTargetCapabilitySource,
+        TargetCapabilityReconciler, TargetCapabilitySource,
+    },
     repository::ModelSiteSnapshot,
     store::FileNodeState,
     view::fencing::{
@@ -60,7 +64,7 @@ use tracing::{debug, info, info_span};
 use super::{
     DownloadProgressKind, DownloadProgressPublication, ModelLifecycleError,
     ObservedPreparationProgress, ReconcileOutcome, emit_observer_failure, paused_initial_state,
-    replace_stale_workload, runtime_startup_progress_state,
+    runtime_startup_progress_state,
 };
 use crate::model::realizer::launch::{resolved_launch, selected_target, workload_launch};
 use crate::model::realizer::preparation::PreparationCoordinator;
@@ -68,8 +72,6 @@ use crate::{
     dispatch::model::{RuntimeTargetMapBuilder, TargetObservation},
     model::{
         current_state::CurrentStateRepository,
-        domain::ModelDeploymentExposureIntent,
-        owner::DesiredDeploymentRepository,
         realizer::ModelRealizationInput,
         realizer::ModelRealizerInner,
         realizer::construction::ArtifactDependencies,
@@ -85,14 +87,6 @@ use crate::{
 };
 
 static TEST_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
-
-/// Returns the node realizer a test drives directly; its test input also confirms cleanup.
-fn manager_test_controller(
-    _desired: TestDesired,
-    realizer: super::super::ModelRealizer<TestDesired, TestCurrent, TestDesired>,
-) -> crate::model::realizer::test_support::TestRealizer {
-    realizer
-}
 
 #[test]
 fn startup_log_protection_selects_sensitive_environment_values() {
@@ -251,7 +245,7 @@ async fn existing_teardown_precedes_later_missing_initialization_without_replaci
             InMemoryRuntimeBackend::new(dotcore_domain::ExecutionPlatform::linux_amd64()),
         )
         .expect("simulated runtime");
-    let controller = crate::model::realizer::test_support::TestRealizer::for_test(
+    let controller = crate::model::realizer::ModelRealizer::for_test(
         desired.clone(),
         current.clone(),
         runtimes.build().expect("Runtime map"),
@@ -341,66 +335,6 @@ async fn existing_teardown_precedes_later_missing_initialization_without_replaci
 }
 
 #[tokio::test]
-async fn recovery_required_intent_never_prepares_or_mutates_runtime() {
-    let cache_root = dotcore_domain::test_support::canonical_temp_dir().join(format!(
-        "dotcore-recovery-barrier-{}-{}",
-        std::process::id(),
-        TEST_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&cache_root).expect("cache root");
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let desired = TestDesired::new(calls.clone());
-    let mut deployment =
-        test_desired_deployment("fixture-model", ModelDeploymentDesiredState::Present);
-    deployment.lifecycle_recovery_required = true;
-    desired
-        .state
-        .lock()
-        .expect("desired site")
-        .model_deployments = vec![deployment.clone()];
-    let current = TestCurrent::new(calls.clone());
-    let mut runtimes = RuntimeTargetMapBuilder::new();
-    runtimes
-        .insert(
-            "target-one",
-            RecordingRuntime {
-                calls: calls.clone(),
-                virtualized: true,
-            },
-        )
-        .expect("Runtime adapter");
-    let controller = crate::model::realizer::test_support::TestRealizer::for_test(
-        desired.clone(),
-        current.clone(),
-        runtimes.build().expect("Runtime map"),
-        Vec::new(),
-        cache_root.clone(),
-        None,
-    )
-    .expect("controller construction");
-    calls.lock().expect("calls").clear();
-
-    controller.inner.reconcile().await.expect("reconciliation");
-
-    assert!(runtime_calls(&calls).is_empty());
-    let record = current
-        .snapshot()
-        .expect("current state")
-        .model_deployments
-        .into_iter()
-        .find(|record| record.model_deployment_id == deployment.model_deployment_id)
-        .expect("recovery state");
-    assert_eq!(
-        record
-            .recovery_barrier
-            .expect("durable recovery barrier")
-            .lifecycle_generation,
-        deployment.lifecycle_generation
-    );
-    std::fs::remove_dir_all(cache_root).expect("cache cleanup");
-}
-
-#[tokio::test]
 async fn realization_failure_records_terminal_state_with_reason() {
     use dotcore_runtime::RuntimeBackendError;
 
@@ -425,7 +359,7 @@ async fn realization_failure_records_terminal_state_with_reason() {
             },
         )
         .expect("runtime adapter");
-    let controller = crate::model::realizer::test_support::TestRealizer::for_test(
+    let controller = crate::model::realizer::ModelRealizer::for_test(
         desired.clone(),
         current.clone(),
         runtimes.build().expect("runtime map"),
@@ -509,7 +443,7 @@ async fn a_target_capability_mismatch_fails_only_its_deployment() {
             InMemoryRuntimeBackend::new(dotcore_domain::ExecutionPlatform::linux_amd64()),
         )
         .expect("simulated runtime");
-    let controller = crate::model::realizer::test_support::TestRealizer::for_test(
+    let controller = crate::model::realizer::ModelRealizer::for_test(
         desired,
         current.clone(),
         runtimes.build().expect("Runtime map"),
@@ -581,7 +515,7 @@ async fn protected_launch_values_never_leave_the_node_in_a_realization_failure()
             },
         )
         .expect("runtime adapter");
-    let controller = crate::model::realizer::test_support::TestRealizer::for_test(
+    let controller = crate::model::realizer::ModelRealizer::for_test(
         TestDesired::new(calls.clone()),
         current.clone(),
         runtimes.build().expect("runtime map"),
@@ -864,6 +798,18 @@ struct ReplacingStoppedRuntime {
     stopped: ObservedWorkload,
     created: ObservedWorkload,
 }
+/// Runs one workload until it is stopped, counting the deployment's published serving targets at
+/// the stop call, then creates the replacement.
+struct ReplacingRunningRuntime {
+    calls: Arc<Mutex<Vec<&'static str>>>,
+    observation: Mutex<WorkloadObservation>,
+    created: ObservedWorkload,
+    serving_targets: crate::serving_state::LocalServingTargetsSource,
+    published_at_stop: Arc<Mutex<Vec<usize>>>,
+    // Stop calls that fail before stops succeed.
+    failing_stops: Mutex<usize>,
+}
+
 struct ReplacingMissingRuntime {
     calls: Arc<Mutex<Vec<&'static str>>>,
     created: ObservedWorkload,
@@ -883,6 +829,8 @@ struct PausedRuntime {
     calls: Arc<Mutex<Vec<&'static str>>>,
     observations: Arc<Mutex<Vec<Vec<WorkloadObservation>>>>,
     start_observation: Option<WorkloadObservation>,
+    // Results the next starts return in order, before `start_observation` answers.
+    start_results: Arc<Mutex<Vec<Result<WorkloadObservation, RuntimeBackendError>>>>,
     startup_logs: Arc<Mutex<StartupLogBehavior>>,
     backend_id: RuntimeBackendId,
 }
@@ -1250,11 +1198,15 @@ impl RuntimeBackend for PausedRuntime {
         _workload_id: &'a WorkloadId,
     ) -> RuntimeFuture<'a, WorkloadObservation> {
         self.calls.lock().expect("calls").push("start");
-        Box::pin(ready(
+        let mut start_results = self.start_results.lock().expect("start results");
+        let result = if start_results.is_empty() {
             self.start_observation
                 .clone()
-                .ok_or_else(test_runtime_error),
-        ))
+                .ok_or_else(test_runtime_error)
+        } else {
+            start_results.remove(0)
+        };
+        Box::pin(ready(result))
     }
 
     fn inspect_workload<'a>(
@@ -1412,6 +1364,71 @@ impl RuntimeBackend for ReplacingStoppedRuntime {
     }
 }
 
+impl RuntimeBackend for ReplacingRunningRuntime {
+    fn backend_id(&self) -> RuntimeBackendId {
+        RuntimeBackendId("runtime/docker".to_owned())
+    }
+
+    fn discover_workloads<'a>(&'a self) -> RuntimeFuture<'a, Vec<WorkloadObservation>> {
+        Box::pin(ready(Ok(vec![
+            self.observation.lock().expect("observation").clone(),
+        ])))
+    }
+
+    fn create_workload<'a>(
+        &'a self,
+        _workload: &'a WorkloadLaunch,
+    ) -> RuntimeFuture<'a, WorkloadObservation> {
+        self.calls.lock().expect("calls").push("create");
+        let created = WorkloadObservation::Running(self.created.clone());
+        *self.observation.lock().expect("observation") = created.clone();
+        Box::pin(ready(Ok(created)))
+    }
+
+    fn start_workload<'a>(
+        &'a self,
+        _workload_id: &'a WorkloadId,
+    ) -> RuntimeFuture<'a, WorkloadObservation> {
+        self.calls.lock().expect("calls").push("start");
+        Box::pin(ready(Err(test_runtime_error())))
+    }
+
+    fn inspect_workload<'a>(
+        &'a self,
+        _workload_id: &'a WorkloadId,
+    ) -> RuntimeFuture<'a, WorkloadObservation> {
+        Box::pin(ready(Err(test_runtime_error())))
+    }
+
+    fn stop_workload<'a>(&'a self, _workload_id: &'a WorkloadId) -> RuntimeFuture<'a, ()> {
+        self.calls.lock().expect("calls").push("stop");
+        self.published_at_stop
+            .lock()
+            .expect("published at stop")
+            .push(self.serving_targets.snapshot().targets.len());
+        let mut failing_stops = self.failing_stops.lock().expect("failing stops");
+        let failing = *failing_stops > 0;
+        *failing_stops = failing_stops.saturating_sub(1);
+        Box::pin(ready(if failing {
+            Err(RuntimeBackendError::Docker(anyhow!("daemon unreachable")))
+        } else {
+            Ok(())
+        }))
+    }
+
+    fn remove_workload<'a>(&'a self, _workload_id: &'a WorkloadId) -> RuntimeFuture<'a, ()> {
+        self.calls.lock().expect("calls").push("remove");
+        Box::pin(ready(Ok(())))
+    }
+
+    fn remove_storage<'a>(
+        &'a self,
+        _: &'a dotcore_runtime::WorkloadStorageKey,
+    ) -> RuntimeFuture<'a, ()> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+}
+
 impl RuntimeBackend for OwnedOrphanRuntime {
     fn backend_id(&self) -> RuntimeBackendId {
         RuntimeBackendId("runtime/test".to_owned())
@@ -1545,6 +1562,7 @@ async fn reconciliation_from(
                 calls: calls.clone(),
                 observations: Arc::new(Mutex::new(observations)),
                 start_observation: None,
+                start_results: Arc::default(),
                 startup_logs: Arc::new(Mutex::new(StartupLogBehavior::Unavailable)),
                 backend_id: RuntimeBackendId("runtime/test".to_owned()),
             },
@@ -1557,11 +1575,11 @@ async fn reconciliation_from(
         preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
             std::path::Path::new("/test-preparation-logs"),
         ),
-        results: desired.clone(),
+        results: Arc::new(desired.clone()),
         target_capabilities: crate::model::test_support::test_target_capability_source(),
 
-        desired,
-        state: current.clone(),
+        desired: Arc::new(desired),
+        state: Arc::new(current.clone()),
         runtimes: builder.build().expect("Runtime map"),
         engine_integrations,
         operation: Arc::new(AsyncMutex::new(())),
@@ -1664,11 +1682,11 @@ async fn reconciliation_stops_and_removes_a_valid_owned_orphan() {
         preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
             std::path::Path::new("/test-preparation-logs"),
         ),
-        results: desired.clone(),
+        results: Arc::new(desired.clone()),
         target_capabilities: crate::model::test_support::test_target_capability_source(),
 
-        desired,
-        state: TestCurrent::new(calls.clone()),
+        desired: Arc::new(desired),
+        state: Arc::new(TestCurrent::new(calls.clone())),
         runtimes: builder.build().expect("Runtime map"),
         engine_integrations: crate::model::test_support::test_engine_integrations(),
         operation: Arc::new(AsyncMutex::new(())),
@@ -1703,7 +1721,7 @@ async fn manager_pass_never_treats_changed_or_newly_declared_workloads_as_orphan
     let race = OrphanRace::new();
     let desired = TestDesired::new(Arc::new(Mutex::new(Vec::new())));
     *desired.state.lock().expect("desired site") = race.site.clone();
-    let controller = crate::model::realizer::test_support::TestRealizer::for_test(
+    let controller = crate::model::realizer::ModelRealizer::for_test(
         desired.clone(),
         TestCurrent::new(Arc::new(Mutex::new(Vec::new()))),
         race.runtimes(RuntimeTargetMapBuilder::new()),
@@ -1827,6 +1845,7 @@ async fn paused_stopped_workload_projects_paused_without_runtime_mutation() {
                     identity,
                 )]])),
                 start_observation: None,
+                start_results: Arc::default(),
                 startup_logs: Arc::new(Mutex::new(StartupLogBehavior::Unavailable)),
                 backend_id: RuntimeBackendId("runtime/test".to_owned()),
             },
@@ -1839,11 +1858,11 @@ async fn paused_stopped_workload_projects_paused_without_runtime_mutation() {
         preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
             std::path::Path::new("/test-preparation-logs"),
         ),
-        results: desired.clone(),
+        results: Arc::new(desired.clone()),
         target_capabilities: crate::model::test_support::test_target_capability_source(),
 
-        desired,
-        state: current.clone(),
+        desired: Arc::new(desired),
+        state: Arc::new(current.clone()),
         runtimes: builder.build().expect("Runtime map"),
         engine_integrations: crate::model::test_support::test_engine_integrations(),
         operation: Arc::new(AsyncMutex::new(())),
@@ -1949,7 +1968,7 @@ async fn missing_oci_preparer_follows_model_preparation_before_runtime_work() {
         )
         .expect("Runtime adapter");
     let current = TestCurrent::new(calls.clone());
-    let controller = crate::model::realizer::test_support::TestRealizer::for_test(
+    let controller = crate::model::realizer::ModelRealizer::for_test(
         desired.clone(),
         current.clone(),
         runtimes.build().expect("Runtime map"),
@@ -2054,7 +2073,7 @@ async fn nix_engine_on_a_native_target_reaches_preparation_without_an_oci_prepar
         )
         .expect("Runtime adapter");
     let current = TestCurrent::new(calls.clone());
-    let controller = crate::model::realizer::test_support::TestRealizer::for_test(
+    let controller = crate::model::realizer::ModelRealizer::for_test(
         desired.clone(),
         current.clone(),
         runtimes.build().expect("Runtime map"),
@@ -2133,6 +2152,7 @@ async fn upstream_declarations_do_not_block_local_runtime_reconciliation() {
                     identity.clone(),
                 )]])),
                 start_observation: None,
+                start_results: Arc::default(),
                 startup_logs: Arc::new(Mutex::new(StartupLogBehavior::Unavailable)),
                 backend_id: RuntimeBackendId(
                     dotcore_runtime_backends::simulated::BACKEND_ID.to_owned(),
@@ -2140,7 +2160,7 @@ async fn upstream_declarations_do_not_block_local_runtime_reconciliation() {
             },
         )
         .expect("Runtime adapter");
-    let controller = crate::model::realizer::test_support::TestRealizer::for_test(
+    let controller = crate::model::realizer::ModelRealizer::for_test(
         desired.clone(),
         current.clone(),
         builder.build().expect("Runtime map"),
@@ -2427,182 +2447,6 @@ async fn old_format_paused_record_is_stamped_with_the_reconciled_generation() {
 }
 
 #[tokio::test]
-async fn start_in_flight_from_a_newer_generation_fails_without_retry_when_older_intent_returns() {
-    let declaration = present_declaration(3);
-    let identity =
-        crate::model::test_support::expected_identity(&test_site(), &declaration, "runtime/test");
-    for observation in [
-        WorkloadObservation::Absent(identity.clone()),
-        WorkloadObservation::stopped(identity.clone()),
-    ] {
-        let mut retained = current_deployment("deployment");
-        retained.reconciled_lifecycle_generation = Some(5);
-        retained.state = Some(crate::model::deployment_state::resume_start_state(
-            &crate::model::deployment_state::resuming_state(5),
-            dotcore_proto::dotcore::model::v1::ModelDeploymentActivationPhase::StartInFlight,
-            5,
-        ));
-
-        let (reconciled, record, calls) = reconciliation_from(
-            declaration.clone(),
-            vec![vec![observation.clone()], vec![observation]],
-            Some(retained),
-            crate::model::test_support::test_engine_integrations(),
-        )
-        .await;
-        let record = record.expect("retained record");
-        let state = record.state.expect("current state");
-
-        assert!(reconciled);
-        assert!(runtime_calls(&calls).is_empty());
-        assert_eq!(record.reconciled_lifecycle_generation, Some(3));
-        assert_eq!(state.status, ModelDeploymentStatus::Failed as i32);
-        assert_eq!(state.activation, None);
-        assert_eq!(
-            state.failure.expect("failure").code,
-            "resume_start_uncertain"
-        );
-    }
-}
-
-#[tokio::test]
-async fn start_in_flight_from_an_older_generation_resumes_under_a_newer_resume() {
-    let declaration = present_declaration(5);
-    let identity =
-        crate::model::test_support::expected_identity(&test_site(), &declaration, "runtime/test");
-    for observation in [
-        WorkloadObservation::Absent(identity.clone()),
-        WorkloadObservation::stopped(identity.clone()),
-        WorkloadObservation::Running(identity.clone()),
-    ] {
-        let mut retained = current_deployment("deployment");
-        retained.reconciled_lifecycle_generation = Some(3);
-        retained.state = Some(crate::model::deployment_state::resume_start_state(
-            &crate::model::deployment_state::resuming_state(3),
-            dotcore_proto::dotcore::model::v1::ModelDeploymentActivationPhase::StartInFlight,
-            identity.correlation.reconcile_generation,
-        ));
-
-        let (reconciled, record, calls) = reconciliation_from(
-            declaration.clone(),
-            vec![vec![observation]],
-            Some(retained),
-            crate::model::test_support::test_engine_integrations(),
-        )
-        .await;
-        let record = record.expect("retained record");
-        let state = record.state.expect("current state");
-
-        assert!(reconciled);
-        assert!(runtime_calls(&calls).is_empty());
-        assert_eq!(record.reconciled_lifecycle_generation, Some(5));
-        assert_eq!(state.status, ModelDeploymentStatus::Loading as i32);
-        assert_eq!(state.status_message, "Resuming");
-        assert_eq!(state.failure, None);
-        assert_eq!(
-                state.activation,
-                Some(dotcore_proto::dotcore::model::v1::ModelDeploymentActivation {
-                    phase:
-                        dotcore_proto::dotcore::model::v1::ModelDeploymentActivationPhase::AwaitingStart
-                            as i32,
-                    workload_generation: None,
-                    lifecycle_generation: 5,
-                })
-            );
-    }
-}
-
-#[tokio::test]
-async fn failed_record_from_another_generation_is_restamped_without_retry() {
-    for retained_generation in [None, Some(5)] {
-        let mut retained = current_deployment("deployment");
-        retained.reconciled_lifecycle_generation = retained_generation;
-        retained.state = Some(failed_state("engine_startup_failed"));
-
-        let (reconciled, record, calls) = reconciliation_from(
-            present_declaration(3),
-            vec![Vec::new(), Vec::new()],
-            Some(retained),
-            crate::model::test_support::test_engine_integrations(),
-        )
-        .await;
-        let record = record.expect("retained record");
-        let state = record.state.expect("current state");
-
-        assert!(reconciled);
-        assert!(runtime_calls(&calls).is_empty());
-        assert_eq!(record.reconciled_lifecycle_generation, Some(3));
-        assert_eq!(state.status, ModelDeploymentStatus::Failed as i32);
-        assert_eq!(
-            state.failure.expect("failure").code,
-            "engine_startup_failed"
-        );
-    }
-}
-
-#[tokio::test]
-async fn newer_resume_recovers_a_failed_record_whose_pause_was_never_observed() {
-    let mut retained = current_deployment("deployment");
-    retained.reconciled_lifecycle_generation = Some(1);
-    retained.state = Some(failed_state("engine_startup_failed"));
-
-    let (reconciled, record, calls) = reconciliation_from(
-        present_declaration(3),
-        vec![Vec::new()],
-        Some(retained),
-        crate::model::test_support::test_engine_integrations(),
-    )
-    .await;
-    let record = record.expect("retained record");
-    let state = record.state.expect("current state");
-
-    assert!(reconciled);
-    assert!(runtime_calls(&calls).is_empty());
-    assert_eq!(record.reconciled_lifecycle_generation, Some(3));
-    assert_eq!(state.status, ModelDeploymentStatus::Loading as i32);
-    assert_eq!(state.status_message, "Resuming");
-    assert_eq!(state.failure, None);
-    assert_eq!(
-        state.activation,
-        Some(
-            dotcore_proto::dotcore::model::v1::ModelDeploymentActivation {
-                phase:
-                    dotcore_proto::dotcore::model::v1::ModelDeploymentActivationPhase::AwaitingStart
-                        as i32,
-                workload_generation: None,
-                lifecycle_generation: 3,
-            }
-        )
-    );
-}
-
-/// Returns the fixture deployment as recovered Present intent at an explicit Resume generation.
-fn present_declaration(
-    lifecycle_generation: u64,
-) -> dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration {
-    let mut declaration = crate::model::test_support::test_desired_deployment(
-        "model",
-        dotcore_proto::dotcore::model::v1::ModelDeploymentDesiredState::Present,
-    );
-    declaration.lifecycle_generation = lifecycle_generation;
-    declaration.lifecycle_transition =
-        dotcore_proto::dotcore::model::v1::ModelDeploymentLifecycleTransition::Resume as i32;
-    declaration
-}
-
-fn failed_state(code: &str) -> dotcore_proto::dotcore::model::v1::ModelDeploymentState {
-    let mut state = crate::model::deployment_state::loading_state();
-    state.status = ModelDeploymentStatus::Failed as i32;
-    state.status_message = "failed".to_owned();
-    state.failure = Some(dotcore_proto::dotcore::model::v1::ModelDeploymentFailure {
-        code: code.to_owned(),
-        message: "failed".to_owned(),
-        diagnostics: Vec::new(),
-    });
-    state
-}
-
-#[tokio::test]
 async fn paused_unavailable_remains_pausing_until_a_later_conclusive_observation() {
     let identity = paused_identity();
     let (reconciled, state, calls) = paused_reconciliation(
@@ -2792,6 +2636,7 @@ async fn loading_stopped_workload_records_startup_failure_without_restart() {
                     exit_status: Some(17),
                 }]])),
                 start_observation: Some(WorkloadObservation::Running(identity.clone())),
+                start_results: Arc::default(),
                 startup_logs: startup_logs.clone(),
                 backend_id: RuntimeBackendId(
                     dotcore_runtime_backends::simulated::BACKEND_ID.to_owned(),
@@ -2806,11 +2651,11 @@ async fn loading_stopped_workload_records_startup_failure_without_restart() {
         preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
             std::path::Path::new("/test-preparation-logs"),
         ),
-        results: desired.clone(),
+        results: Arc::new(desired.clone()),
         target_capabilities: crate::model::test_support::test_target_capability_source(),
 
-        desired: desired.clone(),
-        state: current.clone(),
+        desired: Arc::new(desired.clone()),
+        state: Arc::new(current.clone()),
         runtimes: builder.build().expect("Runtime map"),
         engine_integrations: crate::model::test_support::test_engine_integrations(),
         operation: Arc::new(AsyncMutex::new(())),
@@ -2832,12 +2677,9 @@ async fn loading_stopped_workload_records_startup_failure_without_restart() {
         clock: Arc::new(SystemClock),
         crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
     };
-    let controller = manager_test_controller(
-        desired.clone(),
-        super::super::ModelRealizer {
-            inner: Arc::new(inner),
-        },
-    );
+    let controller = super::super::ModelRealizer {
+        inner: Arc::new(inner),
+    };
     calls.lock().expect("calls").clear();
     // The node has seen the engine running in this generation, so a stop while loading is a crash.
     controller.inner.crashes.record_ran("deployment", 1, None);
@@ -3067,6 +2909,98 @@ async fn a_ready_engine_that_keeps_stopping_restarts_until_its_crash_budget_is_s
 }
 
 #[tokio::test]
+async fn a_crash_restart_whose_start_keeps_failing_counts_one_crash_and_keeps_retrying() {
+    let harness = CrashHarness::failing_starts();
+    harness.observe(WorkloadObservation::Running(harness.workload.clone()));
+    harness.reconcile().await;
+    assert_eq!(harness.status(), ModelDeploymentStatus::Ready as i32);
+
+    // The engine stops once after ready; every start after it fails.
+    harness.observe(harness.stopped(9));
+    for _ in 0..3 {
+        harness.reconcile().await;
+    }
+
+    // Only the stop counts as a crash: each failed start is retried, never counted, and the
+    // record shows the restart until a start succeeds.
+    assert_eq!(runtime_calls(&harness.calls), ["start", "start", "start"]);
+    assert_eq!(harness.status(), ModelDeploymentStatus::Loading as i32);
+    assert_eq!(harness.failure(), None);
+}
+
+#[tokio::test]
+async fn a_crash_restart_whose_start_fails_transiently_shows_the_start_error_until_a_start_succeeds()
+ {
+    let harness = CrashHarness::new();
+    harness.observe(WorkloadObservation::Running(harness.workload.clone()));
+    harness.reconcile().await;
+    assert_eq!(harness.status(), ModelDeploymentStatus::Ready as i32);
+
+    harness.fail_starts([
+        RuntimeBackendError::Docker(anyhow!("daemon unreachable")),
+        RuntimeBackendError::Docker(anyhow!("daemon unreachable")),
+        RuntimeBackendError::Docker(anyhow!("image layer locked")),
+    ]);
+    harness.observe(harness.stopped(9));
+    harness.reconcile().await;
+    let first_failure = harness.record_revision();
+    assert_eq!(
+        (harness.status(), harness.state().status_message),
+        (
+            ModelDeploymentStatus::Loading as i32,
+            "Starting the engine failed, retrying: Docker runtime failure: daemon unreachable"
+                .to_owned(),
+        )
+    );
+
+    // The same start error leaves the record as it is.
+    harness.reconcile().await;
+    assert_eq!(harness.record_revision(), first_failure);
+
+    // A different start error refreshes the reason.
+    harness.reconcile().await;
+    assert_eq!(harness.record_revision(), first_failure + 1);
+    assert_eq!(
+        harness.state().status_message,
+        "Starting the engine failed, retrying: Docker runtime failure: image layer locked"
+    );
+
+    // A start that succeeds clears the reason.
+    harness.reconcile().await;
+    assert_eq!(
+        runtime_calls(&harness.calls),
+        ["start", "start", "start", "start"]
+    );
+    assert_eq!(
+        (harness.status(), harness.state().status_message),
+        (ModelDeploymentStatus::Loading as i32, "Loading".to_owned())
+    );
+    assert_eq!(harness.failure(), None);
+}
+
+#[tokio::test]
+async fn a_crash_restart_whose_start_fails_definitively_records_only_the_failure() {
+    let harness = CrashHarness::new();
+    harness.observe(WorkloadObservation::Running(harness.workload.clone()));
+    harness.reconcile().await;
+    assert_eq!(harness.status(), ModelDeploymentStatus::Ready as i32);
+    let ready = harness.record_revision();
+
+    harness.fail_starts([RuntimeBackendError::ExecutionPlatformUnavailable]);
+    harness.observe(harness.stopped(9));
+    harness.reconcile().await;
+
+    // One write, straight from ready to failed.
+    assert_eq!(runtime_calls(&harness.calls), ["start"]);
+    assert_eq!(harness.record_revision(), ready + 1);
+    assert_eq!(harness.status(), ModelDeploymentStatus::Failed as i32);
+    assert_eq!(
+        harness.failure().map(|failure| failure.code),
+        Some("runtime_realization_failed".to_owned())
+    );
+}
+
+#[tokio::test]
 async fn a_node_restart_starts_the_stopped_engine_of_a_ready_deployment_without_a_failure() {
     let harness = CrashHarness::new();
 
@@ -3130,13 +3064,23 @@ async fn an_engine_seen_running_after_a_node_restart_fails_the_deployment_when_i
 struct CrashHarness {
     calls: Arc<Mutex<Vec<&'static str>>>,
     current: TestCurrent,
-    controller: crate::model::realizer::test_support::TestRealizer,
+    controller: crate::model::realizer::ModelRealizer,
     observations: Arc<Mutex<Vec<Vec<WorkloadObservation>>>>,
+    start_results: Arc<Mutex<Vec<Result<WorkloadObservation, RuntimeBackendError>>>>,
     workload: ObservedWorkload,
 }
 
 impl CrashHarness {
     fn new() -> Self {
+        Self::with_starts(true)
+    }
+
+    /// A harness whose runtime fails every engine start.
+    fn failing_starts() -> Self {
+        Self::with_starts(false)
+    }
+
+    fn with_starts(starts_succeed: bool) -> Self {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desired = TestDesired::new(calls.clone());
         let deployment = crate::model::test_support::test_desired_deployment(
@@ -3159,6 +3103,7 @@ impl CrashHarness {
         record.state.as_mut().expect("retained state").status = ModelDeploymentStatus::Ready as i32;
         current.upsert(record, None).expect("current state");
         let observations = Arc::new(Mutex::new(Vec::new()));
+        let start_results = Arc::new(Mutex::new(Vec::new()));
         let mut builder = RuntimeTargetMapBuilder::new();
         builder
             .insert(
@@ -3166,7 +3111,9 @@ impl CrashHarness {
                 PausedRuntime {
                     calls: calls.clone(),
                     observations: observations.clone(),
-                    start_observation: Some(WorkloadObservation::Starting(workload.clone())),
+                    start_observation: starts_succeed
+                        .then(|| WorkloadObservation::Starting(workload.clone())),
+                    start_results: start_results.clone(),
                     startup_logs: Arc::new(Mutex::new(StartupLogBehavior::History {
                         expected_workload_id: workload.workload_id.clone(),
                         history: dotcore_runtime::RuntimeLogHistory {
@@ -3212,8 +3159,17 @@ impl CrashHarness {
             current,
             controller,
             observations,
+            start_results,
             workload,
         }
+    }
+
+    /// Makes the next engine starts fail with `errors`, in order, before starts answer as usual.
+    fn fail_starts(&self, errors: impl IntoIterator<Item = RuntimeBackendError>) {
+        self.start_results
+            .lock()
+            .expect("start results")
+            .extend(errors.into_iter().map(Err));
     }
 
     /// Makes every later discovery report `observation` for the deployment's engine.
@@ -3267,6 +3223,531 @@ impl CrashHarness {
 
     fn failure(&self) -> Option<ModelDeploymentFailure> {
         self.state().failure
+    }
+
+    fn record_revision(&self) -> u64 {
+        self.current
+            .snapshot()
+            .expect("current state")
+            .model_deployments[0]
+            .record_revision
+    }
+}
+
+#[tokio::test]
+async fn recovery_required_withdraws_the_serving_target_before_it_writes_the_barrier() {
+    let harness = EffectHarness::serving().await;
+    harness.declare(|deployment| deployment.lifecycle_recovery_required = true);
+
+    assert_eq!(harness.reconcile().await, ["withdraw", "write Ready"]);
+    assert!(harness.record().recovery_barrier.is_some());
+}
+
+#[tokio::test]
+async fn a_generation_rebind_withdraws_the_serving_target_then_writes_then_logs() {
+    let harness = EffectHarness::serving().await;
+    let generation = harness.declaration().lifecycle_generation;
+    harness.retain(|record| {
+        record.state.as_mut().expect("retained state").activation = Some(
+            dotcore_proto::dotcore::model::v1::ModelDeploymentActivation {
+                phase: 0,
+                workload_generation: None,
+                lifecycle_generation: generation + 1,
+            },
+        );
+    });
+
+    assert_eq!(
+        harness.reconcile().await,
+        [
+            "withdraw",
+            "write Ready",
+            "log model_lifecycle_generation_rebound"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_pause_withdraws_the_serving_target_before_it_stops_the_workload() {
+    let harness = EffectHarness::serving().await;
+    harness
+        .desired
+        .transition("deployment", ModelDeploymentDesiredState::Paused);
+
+    assert_eq!(
+        harness.reconcile().await,
+        ["withdraw", "stop", "write Pausing"]
+    );
+}
+
+#[tokio::test]
+async fn a_failed_deployment_only_withdraws_its_serving_target() {
+    let harness = EffectHarness::serving().await;
+    harness.retain(|record| {
+        record.state.as_mut().expect("retained state").status =
+            ModelDeploymentStatus::Failed as i32;
+    });
+
+    assert_eq!(harness.reconcile().await, ["withdraw"]);
+}
+
+#[tokio::test]
+async fn a_recovered_resume_intent_writes_and_logs_before_the_publication_withdraws() {
+    let harness = EffectHarness::serving().await;
+    harness.retain(|record| {
+        record.state.as_mut().expect("retained state").status =
+            ModelDeploymentStatus::Paused as i32;
+    });
+
+    assert_eq!(
+        harness.reconcile().await,
+        [
+            "write Loading",
+            "log model_resume_intent_recovered",
+            "withdraw"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_capability_mismatch_writes_then_withdraws_then_logs() {
+    let mut harness = EffectHarness::serving().await;
+    harness.inner.target_capabilities = crate::model::test_support::test_target_capability_source();
+
+    assert_eq!(
+        harness.reconcile().await,
+        [
+            "write Failed",
+            "withdraw",
+            "log model_target_capability_mismatch"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_crash_restart_withdraws_logs_and_announces_one_start() {
+    let harness = EffectHarness::serving().await;
+    harness.observe(WorkloadObservation::Stopped {
+        workload: harness.workload.clone(),
+        exit_status: Some(9),
+    });
+
+    assert_eq!(
+        harness.reconcile().await,
+        [
+            "withdraw",
+            "log model_crash_restart",
+            "start",
+            "write Loading"
+        ]
+    );
+    assert_eq!(harness.announcements(), 1);
+
+    assert_eq!(harness.reconcile().await, Vec::<String>::new());
+    assert_eq!(
+        harness.announcements(),
+        0,
+        "a started workload seen starting is not announced again"
+    );
+}
+
+#[tokio::test]
+async fn a_stale_workload_is_withdrawn_stopped_and_removed_before_its_replacement_is_created() {
+    let harness = EffectHarness::serving().await;
+    let mut stale = harness.workload.clone();
+    stale.workload_id = WorkloadId("stale-workload".to_owned());
+    stale.correlation.reconcile_generation += 1;
+    harness.observe(WorkloadObservation::Running(stale));
+    harness.create(Some(WorkloadObservation::Starting(
+        harness.workload.clone(),
+    )));
+
+    assert_eq!(
+        harness.reconcile().await,
+        ["withdraw", "stop", "remove", "create", "write Loading"]
+    );
+    assert_eq!(harness.announcements(), 1);
+
+    assert_eq!(harness.reconcile().await, Vec::<String>::new());
+    assert_eq!(
+        harness.announcements(),
+        0,
+        "a created workload seen starting is not announced again"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_create_forgets_the_announcement_so_the_next_running_workload_is_announced() {
+    let harness = EffectHarness::serving().await;
+    harness.observe(WorkloadObservation::Absent(harness.workload.clone()));
+    harness.create(None);
+
+    assert_eq!(harness.reconcile().await, ["withdraw", "create"]);
+    assert_eq!(harness.announcements(), 0);
+
+    harness.observe(WorkloadObservation::Starting(harness.workload.clone()));
+    harness.reconcile().await;
+    assert_eq!(harness.announcements(), 1);
+}
+
+/// A node realizer over one present deployment whose engine runs ready and is served. Each pass
+/// reports its effects in order: runtime calls, current-state writes with their status, serving
+/// target withdrawals and publications, and the pass's pinned log events.
+struct EffectHarness {
+    desired: TestDesired,
+    current: TestCurrent,
+    inner: ModelRealizerInner,
+    observation: Arc<Mutex<WorkloadObservation>>,
+    created: Arc<Mutex<Option<WorkloadObservation>>>,
+    changes: Mutex<crate::deployment_logs::WorkloadChanges>,
+    workload: ObservedWorkload,
+}
+
+impl EffectHarness {
+    /// Builds the harness and runs the pass that serves the running engine.
+    async fn serving() -> Self {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let desired = TestDesired::new(calls.clone());
+        let mut deployment = test_desired_deployment("model", ModelDeploymentDesiredState::Present);
+        // The engine needs a newer driver than the default target reports, which only the
+        // target's capabilities decide.
+        let Some(ModelDeploymentSnapshotSource::Local(local)) = deployment
+            .snapshot
+            .as_mut()
+            .and_then(|snapshot| snapshot.source.as_mut())
+        else {
+            panic!("local snapshot");
+        };
+        local
+            .engine_artifact
+            .as_mut()
+            .expect("snapshot engine")
+            .minimum_nvidia_driver_major_version = 999;
+        let workload = crate::model::test_support::expected_identity(
+            &test_site(),
+            &deployment,
+            dotcore_runtime_backends::simulated::BACKEND_ID,
+        );
+        desired
+            .state
+            .lock()
+            .expect("desired state")
+            .model_deployments
+            .push(deployment);
+        let current = TestCurrent::new(calls);
+        current
+            .upsert(current_deployment("deployment"), None)
+            .expect("current state");
+        let observation = Arc::new(Mutex::new(WorkloadObservation::Running(workload.clone())));
+        let created = Arc::new(Mutex::new(None));
+        let mut builder = RuntimeTargetMapBuilder::new();
+        builder
+            .insert(
+                "target-one",
+                EffectRuntime {
+                    observation: observation.clone(),
+                    created: created.clone(),
+                },
+            )
+            .expect("Runtime adapter");
+        let (serving_targets_publisher, serving_targets_source) =
+            crate::serving_state::ServingTargetsPublisher::new();
+        let source = serving_targets_source.clone();
+        serving_targets_source.register_change_observer(Arc::new(move || {
+            let published = source.snapshot().targets.iter().any(
+                |target: &crate::serving_state::LocalServingTarget| {
+                    target.deployment_id.0 == "deployment"
+                },
+            );
+            effect(if published { "publish" } else { "withdraw" });
+        }));
+        let workload_lifecycle = crate::deployment_logs::WorkloadLifecycle::new();
+        let changes = Mutex::new(workload_lifecycle.subscribe("deployment"));
+        let inner = ModelRealizerInner {
+            workload_lifecycle,
+            preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
+                std::path::Path::new("/test-preparation-logs"),
+            ),
+            results: Arc::new(desired.clone()),
+            target_capabilities: capability_source("1000.0.0"),
+            desired: Arc::new(desired.clone()),
+            state: Arc::new(EffectCurrent(current.clone())),
+            runtimes: builder.build().expect("Runtime map"),
+            engine_integrations: crate::model::test_support::test_engine_integrations(),
+            operation: Arc::new(AsyncMutex::new(())),
+            reconciliation: AsyncMutex::new(()),
+            preparations: PreparationCoordinator::from_deployments(&[])
+                .expect("preparation coordinator"),
+            observer_started: Mutex::new(false),
+            wakeup: Arc::new(Notify::new()),
+            artifacts: ArtifactManager::from_parts(
+                dotcore_artifact::ModelArtifactCache::new("/test-cache".into())
+                    .expect("test cache"),
+                Some(crate::model::realizer::test_support::ready_oci_preparer()),
+            ),
+            serving_targets_publisher,
+            serving_targets_source,
+            accelerator_attribution: None,
+            shutdown: tokio_util::sync::CancellationToken::new(),
+            timing: Timing::test().model,
+            clock: Arc::new(SystemClock),
+            crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
+        };
+        let harness = Self {
+            desired,
+            current,
+            inner,
+            observation,
+            created,
+            changes,
+            workload,
+        };
+        assert_eq!(harness.reconcile().await, ["write Ready", "publish"]);
+        assert_eq!(
+            harness.announcements(),
+            1,
+            "a workload seen running is announced"
+        );
+        harness
+    }
+
+    /// Runs one pass and returns its effects in order.
+    async fn reconcile(&self) -> Vec<String> {
+        let (result, records, _) = capture_records_async(|| self.inner.reconcile()).await;
+        result.expect("reconciliation pass");
+        records
+            .iter()
+            .filter_map(|record| {
+                let Record::Event { fields, .. } = record else {
+                    return None;
+                };
+                let field = |name: &str| fields.get(name).map(|value| value.trim_matches('"'));
+                match field("event_kind")? {
+                    "test_effect" => field("effect").map(str::to_owned),
+                    kind if PINNED_EVENTS.contains(&kind) => Some(format!("log {kind}")),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
+    /// Makes every later discovery report `observation` for the deployment's engine.
+    fn observe(&self, observation: WorkloadObservation) {
+        *self.observation.lock().expect("observation") = observation;
+    }
+
+    /// Sets what the next creations return; none makes them fail.
+    fn create(&self, created: Option<WorkloadObservation>) {
+        *self.created.lock().expect("created") = created;
+    }
+
+    fn declaration(&self) -> dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration {
+        self.desired
+            .state
+            .lock()
+            .expect("desired state")
+            .model_deployments[0]
+            .clone()
+    }
+
+    /// Changes the deployment's declaration in place.
+    fn declare(
+        &self,
+        change: impl FnOnce(&mut dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration),
+    ) {
+        change(
+            &mut self
+                .desired
+                .state
+                .lock()
+                .expect("desired state")
+                .model_deployments[0],
+        );
+    }
+
+    fn record(&self) -> dotcore_proto::dotcore::model::v1::CurrentModelDeployment {
+        self.current
+            .snapshot()
+            .expect("current state")
+            .model_deployments[0]
+            .clone()
+    }
+
+    /// Changes the deployment's retained record, as another writer would.
+    fn retain(
+        &self,
+        change: impl FnOnce(&mut dotcore_proto::dotcore::model::v1::CurrentModelDeployment),
+    ) {
+        let mut record = self.record();
+        let revision = record.record_revision;
+        change(&mut record);
+        self.current
+            .upsert(record, Some(revision))
+            .expect("retained record");
+    }
+
+    /// Returns how many times the deployment's engine was announced started since the last call.
+    fn announcements(&self) -> usize {
+        published_changes(&mut self.changes.lock().expect("changes"))
+            .into_iter()
+            .filter(|change| *change == model_started())
+            .count()
+    }
+}
+
+/// Log events whose order against the pass's other effects the effect tests pin.
+const PINNED_EVENTS: [&str; 4] = [
+    "model_lifecycle_generation_rebound",
+    "model_resume_intent_recovered",
+    "model_target_capability_mismatch",
+    "model_crash_restart",
+];
+
+/// Logs one pass effect, so it is captured in order with the pass's own log events.
+fn effect(effect: &str) {
+    info!(event_kind = "test_effect", effect, "pass effect");
+}
+
+/// Builds the target capabilities of a node whose NVIDIA driver is `driver`.
+fn capability_source(driver: &str) -> Arc<dyn TargetCapabilitySource> {
+    let inventory = TargetCapabilityReconciler::reconcile_now(
+        [("target-one", "node-one")],
+        [RuntimePlatformObservation::available(
+            "target-one",
+            dotcore_domain::ExecutionPlatform::linux_amd64(),
+        )],
+        [NodeAcceleratorObservation::nvidia("node-one", driver)],
+    );
+    Arc::new(StaticTargetCapabilitySource::new(inventory))
+}
+
+/// Current state that logs each write with the status it writes.
+struct EffectCurrent(TestCurrent);
+
+impl CurrentStateRepository for EffectCurrent {
+    fn snapshot(
+        &self,
+    ) -> Result<
+        crate::model::current_state::CurrentStateSnapshot,
+        crate::model::current_state::CurrentStateError,
+    > {
+        self.0.snapshot()
+    }
+
+    fn prepare(
+        &self,
+        deployments: Vec<dotcore_proto::dotcore::model::v1::CurrentModelDeployment>,
+        expected_storage_revision: u64,
+    ) -> Result<
+        crate::model::current_state::CurrentStateMutation,
+        crate::model::current_state::CurrentStateError,
+    > {
+        self.0.prepare(deployments, expected_storage_revision)
+    }
+
+    fn upsert(
+        &self,
+        deployment: dotcore_proto::dotcore::model::v1::CurrentModelDeployment,
+        expected_record_revision: Option<u64>,
+    ) -> Result<
+        crate::model::current_state::CurrentStateMutation,
+        crate::model::current_state::CurrentStateError,
+    > {
+        let status = deployment
+            .state
+            .as_ref()
+            .and_then(|state| ModelDeploymentStatus::try_from(state.status).ok());
+        let mutation = self.0.upsert(deployment, expected_record_revision)?;
+        effect(
+            &format!("write {status:?}")
+                .replace("Some(", "")
+                .replace(')', ""),
+        );
+        Ok(mutation)
+    }
+
+    fn remove(
+        &self,
+        deployment_id: &str,
+        expected_record_revision: u64,
+    ) -> Result<
+        crate::model::current_state::CurrentStateMutation,
+        crate::model::current_state::CurrentStateError,
+    > {
+        self.0.remove(deployment_id, expected_record_revision)
+    }
+}
+
+/// A simulated runtime that logs each mutation and reports the observation and creation the
+/// harness sets; a start reports the engine starting.
+struct EffectRuntime {
+    observation: Arc<Mutex<WorkloadObservation>>,
+    created: Arc<Mutex<Option<WorkloadObservation>>>,
+}
+
+impl RuntimeBackend for EffectRuntime {
+    fn backend_id(&self) -> RuntimeBackendId {
+        RuntimeBackendId(dotcore_runtime_backends::simulated::BACKEND_ID.to_owned())
+    }
+
+    fn materialization_requirements(&self) -> dotcore_runtime::WorkloadMaterializationRequirements {
+        dotcore_runtime::WorkloadMaterializationRequirements::virtualized()
+    }
+
+    fn discover_workloads<'a>(&'a self) -> RuntimeFuture<'a, Vec<WorkloadObservation>> {
+        Box::pin(ready(Ok(vec![
+            self.observation.lock().expect("observation").clone(),
+        ])))
+    }
+
+    fn create_workload<'a>(
+        &'a self,
+        _workload: &'a WorkloadLaunch,
+    ) -> RuntimeFuture<'a, WorkloadObservation> {
+        effect("create");
+        let created = self.created.lock().expect("created").clone();
+        if let Some(created) = &created {
+            *self.observation.lock().expect("observation") = created.clone();
+        }
+        Box::pin(ready(created.ok_or_else(test_runtime_error)))
+    }
+
+    fn start_workload<'a>(
+        &'a self,
+        _workload_id: &'a WorkloadId,
+    ) -> RuntimeFuture<'a, WorkloadObservation> {
+        effect("start");
+        let mut observation = self.observation.lock().expect("observation");
+        let started = crate::model::deployment_state::observation_identity(&observation)
+            .cloned()
+            .map(WorkloadObservation::Starting)
+            .expect("started workload identity");
+        *observation = started.clone();
+        Box::pin(ready(Ok(started)))
+    }
+
+    fn inspect_workload<'a>(
+        &'a self,
+        _workload_id: &'a WorkloadId,
+    ) -> RuntimeFuture<'a, WorkloadObservation> {
+        Box::pin(ready(Err(test_runtime_error())))
+    }
+
+    fn stop_workload<'a>(&'a self, _workload_id: &'a WorkloadId) -> RuntimeFuture<'a, ()> {
+        effect("stop");
+        Box::pin(ready(Ok(())))
+    }
+
+    fn remove_workload<'a>(&'a self, _workload_id: &'a WorkloadId) -> RuntimeFuture<'a, ()> {
+        effect("remove");
+        Box::pin(ready(Ok(())))
+    }
+
+    fn remove_storage<'a>(
+        &'a self,
+        _: &'a dotcore_runtime::WorkloadStorageKey,
+    ) -> RuntimeFuture<'a, ()> {
+        Box::pin(ready(Ok(())))
     }
 }
 
@@ -3330,6 +3811,7 @@ async fn a_secret_engine_value_reaches_no_log_failure_text_telemetry_or_command(
                     exit_status: Some(17),
                 }]])),
                 start_observation: Some(WorkloadObservation::Running(identity.clone())),
+                start_results: Arc::default(),
                 startup_logs,
                 backend_id: RuntimeBackendId(
                     dotcore_runtime_backends::simulated::BACKEND_ID.to_owned(),
@@ -3486,7 +3968,7 @@ fn sweep_controller(
     current: &TestCurrent,
     runtimes: crate::dispatch::model::RuntimeTargetMap,
     artifacts: ArtifactManager,
-) -> crate::model::realizer::test_support::TestRealizer {
+) -> crate::model::realizer::ModelRealizer {
     let (serving_targets_publisher, serving_targets_source) =
         crate::serving_state::ServingTargetsPublisher::new();
     let inner = ModelRealizerInner {
@@ -3494,10 +3976,10 @@ fn sweep_controller(
         preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
             std::path::Path::new("/test-preparation-logs"),
         ),
-        results: desired.clone(),
+        results: Arc::new(desired.clone()),
         target_capabilities: crate::model::test_support::test_target_capability_source(),
-        desired: desired.clone(),
-        state: current.clone(),
+        desired: Arc::new(desired.clone()),
+        state: Arc::new(current.clone()),
         runtimes,
         engine_integrations: crate::model::test_support::test_engine_integrations(),
         operation: Arc::new(AsyncMutex::new(())),
@@ -3515,12 +3997,9 @@ fn sweep_controller(
         clock: Arc::new(SystemClock),
         crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
     };
-    manager_test_controller(
-        desired.clone(),
-        super::super::ModelRealizer {
-            inner: Arc::new(inner),
-        },
-    )
+    super::super::ModelRealizer {
+        inner: Arc::new(inner),
+    }
 }
 
 /// A runtime with no workloads whose creations fail with the queued errors, last first.
@@ -3614,25 +4093,24 @@ async fn simulated_download_precedes_runtime_creation_clears_progress_and_skips_
         )
         .expect("simulated runtime");
     let oci = Arc::new(CountingOciPreparer::default());
-    let controller =
-        crate::model::realizer::test_support::TestRealizer::for_test_with_dependencies(
-            desired.clone(),
-            current.clone(),
-            runtime_builder.build().expect("Runtime map"),
-            Vec::new(),
-            "/test-cache".into(),
-            crate::model::realizer::construction::ModelControllerDependencies {
-                target_capabilities: crate::model::test_support::test_target_capability_source(),
+    let controller = crate::model::realizer::ModelRealizer::for_test_with_dependencies(
+        desired.clone(),
+        current.clone(),
+        runtime_builder.build().expect("Runtime map"),
+        Vec::new(),
+        "/test-cache".into(),
+        crate::model::realizer::construction::ModelControllerDependencies {
+            target_capabilities: crate::model::test_support::test_target_capability_source(),
 
-                artifacts: ArtifactDependencies {
-                    oci_preparer: Some(oci.clone()),
-                    ..Default::default()
-                },
-                engine_integrations: crate::model::test_support::test_engine_integrations(),
-                accelerator_attribution: None,
+            artifacts: ArtifactDependencies {
+                oci_preparer: Some(oci.clone()),
+                ..Default::default()
             },
-        )
-        .expect("controller");
+            engine_integrations: crate::model::test_support::test_engine_integrations(),
+            accelerator_attribution: None,
+        },
+    )
+    .expect("controller");
 
     let reconciliation = tokio::spawn({
         let controller = controller.clone();
@@ -3707,21 +4185,20 @@ async fn simulated_start_without_a_download_passes_the_download_and_engine_steps
             InMemoryRuntimeBackend::with_config(SimulatedRuntimeConfig::default()),
         )
         .expect("simulated runtime");
-    let controller =
-        crate::model::realizer::test_support::TestRealizer::for_test_with_dependencies(
-            desired.clone(),
-            current.clone(),
-            runtime_builder.build().expect("Runtime map"),
-            Vec::new(),
-            "/test-cache".into(),
-            crate::model::realizer::construction::ModelControllerDependencies {
-                target_capabilities: crate::model::test_support::test_target_capability_source(),
-                artifacts: ArtifactDependencies::default(),
-                engine_integrations: crate::model::test_support::test_engine_integrations(),
-                accelerator_attribution: None,
-            },
-        )
-        .expect("controller");
+    let controller = crate::model::realizer::ModelRealizer::for_test_with_dependencies(
+        desired.clone(),
+        current.clone(),
+        runtime_builder.build().expect("Runtime map"),
+        Vec::new(),
+        "/test-cache".into(),
+        crate::model::realizer::construction::ModelControllerDependencies {
+            target_capabilities: crate::model::test_support::test_target_capability_source(),
+            artifacts: ArtifactDependencies::default(),
+            engine_integrations: crate::model::test_support::test_engine_integrations(),
+            accelerator_attribution: None,
+        },
+    )
+    .expect("controller");
 
     for _ in 0..2 {
         controller.inner.reconcile().await.expect("reconciliation");
@@ -3792,21 +4269,20 @@ async fn teardown_deletes_the_deployment_storage_that_pause_keeps_and_leaves_sha
             }),
         )
         .expect("simulated runtime");
-    let controller =
-        crate::model::realizer::test_support::TestRealizer::for_test_with_dependencies(
-            desired.clone(),
-            current.clone(),
-            runtime_builder.build().expect("Runtime map"),
-            Vec::new(),
-            "/test-cache".into(),
-            crate::model::realizer::construction::ModelControllerDependencies {
-                target_capabilities: crate::model::test_support::test_target_capability_source(),
-                artifacts: ArtifactDependencies::default(),
-                engine_integrations: crate::model::test_support::test_engine_integrations(),
-                accelerator_attribution: None,
-            },
-        )
-        .expect("controller");
+    let controller = crate::model::realizer::ModelRealizer::for_test_with_dependencies(
+        desired.clone(),
+        current.clone(),
+        runtime_builder.build().expect("Runtime map"),
+        Vec::new(),
+        "/test-cache".into(),
+        crate::model::realizer::construction::ModelControllerDependencies {
+            target_capabilities: crate::model::test_support::test_target_capability_source(),
+            artifacts: ArtifactDependencies::default(),
+            engine_integrations: crate::model::test_support::test_engine_integrations(),
+            accelerator_attribution: None,
+        },
+    )
+    .expect("controller");
     let deployment_storage = WorkloadStorageKey {
         kind: WorkloadStorageKind::Cache,
         namespace: "deployment".to_owned(),
@@ -3919,21 +4395,20 @@ async fn teardown_after_a_relaunch_that_failed_before_its_workload_deletes_only_
             }),
         )
         .expect("simulated runtime");
-    let controller =
-        crate::model::realizer::test_support::TestRealizer::for_test_with_dependencies(
-            desired.clone(),
-            current.clone(),
-            runtime_builder.build().expect("Runtime map"),
-            Vec::new(),
-            "/test-cache".into(),
-            crate::model::realizer::construction::ModelControllerDependencies {
-                target_capabilities: crate::model::test_support::test_target_capability_source(),
-                artifacts: ArtifactDependencies::default(),
-                engine_integrations: crate::model::test_support::test_engine_integrations(),
-                accelerator_attribution: None,
-            },
-        )
-        .expect("controller");
+    let controller = crate::model::realizer::ModelRealizer::for_test_with_dependencies(
+        desired.clone(),
+        current.clone(),
+        runtime_builder.build().expect("Runtime map"),
+        Vec::new(),
+        "/test-cache".into(),
+        crate::model::realizer::construction::ModelControllerDependencies {
+            target_capabilities: crate::model::test_support::test_target_capability_source(),
+            artifacts: ArtifactDependencies::default(),
+            engine_integrations: crate::model::test_support::test_engine_integrations(),
+            accelerator_attribution: None,
+        },
+    )
+    .expect("controller");
 
     controller.inner.reconcile().await.expect("reconciliation");
 
@@ -3980,22 +4455,21 @@ async fn restarted_simulated_download_clears_stale_progress_without_replaying() 
             }),
         )
         .expect("simulated runtime");
-    let controller =
-        crate::model::realizer::test_support::TestRealizer::for_test_with_dependencies(
-            desired.clone(),
-            current.clone(),
-            runtime_builder.build().expect("Runtime map"),
-            Vec::new(),
-            "/test-cache".into(),
-            crate::model::realizer::construction::ModelControllerDependencies {
-                target_capabilities: crate::model::test_support::test_target_capability_source(),
+    let controller = crate::model::realizer::ModelRealizer::for_test_with_dependencies(
+        desired.clone(),
+        current.clone(),
+        runtime_builder.build().expect("Runtime map"),
+        Vec::new(),
+        "/test-cache".into(),
+        crate::model::realizer::construction::ModelControllerDependencies {
+            target_capabilities: crate::model::test_support::test_target_capability_source(),
 
-                artifacts: ArtifactDependencies::default(),
-                engine_integrations: crate::model::test_support::test_engine_integrations(),
-                accelerator_attribution: None,
-            },
-        )
-        .expect("restarted controller");
+            artifacts: ArtifactDependencies::default(),
+            engine_integrations: crate::model::test_support::test_engine_integrations(),
+            accelerator_attribution: None,
+        },
+    )
+    .expect("restarted controller");
 
     controller
         .inner
@@ -4055,22 +4529,21 @@ async fn pausing_simulated_download_cancels_late_progress_and_resume_does_not_re
             }),
         )
         .expect("simulated runtime");
-    let controller =
-        crate::model::realizer::test_support::TestRealizer::for_test_with_dependencies(
-            desired.clone(),
-            current.clone(),
-            runtime_builder.build().expect("Runtime map"),
-            Vec::new(),
-            "/test-cache".into(),
-            crate::model::realizer::construction::ModelControllerDependencies {
-                target_capabilities: crate::model::test_support::test_target_capability_source(),
+    let controller = crate::model::realizer::ModelRealizer::for_test_with_dependencies(
+        desired.clone(),
+        current.clone(),
+        runtime_builder.build().expect("Runtime map"),
+        Vec::new(),
+        "/test-cache".into(),
+        crate::model::realizer::construction::ModelControllerDependencies {
+            target_capabilities: crate::model::test_support::test_target_capability_source(),
 
-                artifacts: ArtifactDependencies::default(),
-                engine_integrations: crate::model::test_support::test_engine_integrations(),
-                accelerator_attribution: None,
-            },
-        )
-        .expect("controller");
+            artifacts: ArtifactDependencies::default(),
+            engine_integrations: crate::model::test_support::test_engine_integrations(),
+            accelerator_attribution: None,
+        },
+    )
+    .expect("controller");
 
     let reconciliation = tokio::spawn({
         let controller = controller.clone();
@@ -4169,7 +4642,7 @@ async fn repeated_reconciliation_reuses_snapshot_identity_evidence_without_rehas
             &source_root,
             digest_count.clone(),
         );
-        let mut controller = crate::model::realizer::test_support::TestRealizer::for_test(
+        let mut controller = crate::model::realizer::ModelRealizer::for_test(
             desired.clone(),
             current.clone(),
             test_runtime_target(),
@@ -4386,7 +4859,7 @@ async fn download_progress_clears_restart_state_and_finishes_before_engine_acqui
         started: engine_started.clone(),
         release: release_engine,
     });
-    let mut controller = crate::model::realizer::test_support::TestRealizer::for_test(
+    let mut controller = crate::model::realizer::ModelRealizer::for_test(
         desired.clone(),
         current.clone(),
         test_runtime_target(),
@@ -4517,40 +4990,35 @@ async fn retained_docker_workload_restarts_after_pause_and_resume() {
         .expect("persist preparation stage");
     let (serving_targets_publisher, serving_targets_source) =
         crate::serving_state::ServingTargetsPublisher::new();
-    let reconstructed = manager_test_controller(
-        desired.clone(),
-        super::super::ModelRealizer {
-            inner: Arc::new(ModelRealizerInner {
-                workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
-                preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
-                    std::path::Path::new("/test-preparation-logs"),
-                ),
-                results: desired.clone(),
-                desired: controller.inner.desired.clone(),
-                state: current.clone(),
-                runtimes: controller.inner.runtimes.clone(),
-                target_capabilities: controller.inner.target_capabilities.clone(),
-                engine_integrations: controller.inner.engine_integrations.clone(),
-                operation: Arc::new(AsyncMutex::new(())),
-                reconciliation: AsyncMutex::new(()),
-                preparations:
-                    crate::model::realizer::preparation::PreparationCoordinator::from_deployments(
-                        &[],
-                    )
+    let reconstructed = super::super::ModelRealizer {
+        inner: Arc::new(ModelRealizerInner {
+            workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
+            preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
+                std::path::Path::new("/test-preparation-logs"),
+            ),
+            results: Arc::new(desired.clone()),
+            desired: controller.inner.desired.clone(),
+            state: Arc::new(current.clone()),
+            runtimes: controller.inner.runtimes.clone(),
+            target_capabilities: controller.inner.target_capabilities.clone(),
+            engine_integrations: controller.inner.engine_integrations.clone(),
+            operation: Arc::new(AsyncMutex::new(())),
+            reconciliation: AsyncMutex::new(()),
+            preparations:
+                crate::model::realizer::preparation::PreparationCoordinator::from_deployments(&[])
                     .expect("reconstructed preparation coordinator"),
-                observer_started: Mutex::new(false),
-                wakeup: Arc::new(Notify::new()),
-                artifacts: controller.inner.artifacts.clone(),
-                serving_targets_publisher,
-                serving_targets_source,
-                accelerator_attribution: None,
-                shutdown: tokio_util::sync::CancellationToken::new(),
-                timing: Timing::test().model,
-                clock: Arc::new(SystemClock),
-                crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
-            }),
-        },
-    );
+            observer_started: Mutex::new(false),
+            wakeup: Arc::new(Notify::new()),
+            artifacts: controller.inner.artifacts.clone(),
+            serving_targets_publisher,
+            serving_targets_source,
+            accelerator_attribution: None,
+            shutdown: tokio_util::sync::CancellationToken::new(),
+            timing: Timing::test().model,
+            clock: Arc::new(SystemClock),
+            crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
+        }),
+    };
     calls.lock().expect("calls").clear();
 
     reconstructed
@@ -4640,7 +5108,7 @@ struct PausedRetainedDockerDeployment {
     calls: Arc<Mutex<Vec<&'static str>>>,
     desired: TestDesired,
     current: TestCurrent,
-    controller: crate::model::realizer::test_support::TestRealizer,
+    controller: crate::model::realizer::ModelRealizer,
     ready_server: tokio::task::JoinHandle<()>,
 }
 
@@ -4730,6 +5198,7 @@ async fn paused_retained_docker_deployment() -> PausedRetainedDockerDeployment {
                 calls: calls.clone(),
                 observations: observations.clone(),
                 start_observation: Some(WorkloadObservation::Running(running_identity)),
+                start_results: Arc::default(),
                 startup_logs: Arc::new(Mutex::new(StartupLogBehavior::Unavailable)),
                 backend_id: RuntimeBackendId("runtime/docker".to_owned()),
             },
@@ -4741,44 +5210,39 @@ async fn paused_retained_docker_deployment() -> PausedRetainedDockerDeployment {
     current.upsert(ready, None).expect("current deployment");
     let (serving_targets_publisher, serving_targets_source) =
         crate::serving_state::ServingTargetsPublisher::new();
-    let controller = manager_test_controller(
-        desired.clone(),
-        super::super::ModelRealizer {
-            inner: Arc::new(ModelRealizerInner {
-                workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
-                preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
-                    std::path::Path::new("/test-preparation-logs"),
-                ),
-                results: desired.clone(),
-                target_capabilities: crate::model::test_support::test_target_capability_source(),
+    let controller = super::super::ModelRealizer {
+        inner: Arc::new(ModelRealizerInner {
+            workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
+            preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
+                std::path::Path::new("/test-preparation-logs"),
+            ),
+            results: Arc::new(desired.clone()),
+            target_capabilities: crate::model::test_support::test_target_capability_source(),
 
-                desired: desired.clone(),
-                state: current.clone(),
-                runtimes: builder.build().expect("Runtime map"),
-                engine_integrations,
-                operation: Arc::new(AsyncMutex::new(())),
-                reconciliation: AsyncMutex::new(()),
-                preparations:
-                    crate::model::realizer::preparation::PreparationCoordinator::from_deployments(
-                        &[],
-                    )
+            desired: Arc::new(desired.clone()),
+            state: Arc::new(current.clone()),
+            runtimes: builder.build().expect("Runtime map"),
+            engine_integrations,
+            operation: Arc::new(AsyncMutex::new(())),
+            reconciliation: AsyncMutex::new(()),
+            preparations:
+                crate::model::realizer::preparation::PreparationCoordinator::from_deployments(&[])
                     .expect("preparation coordinator"),
-                observer_started: Mutex::new(false),
-                wakeup: Arc::new(Notify::new()),
-                artifacts: ArtifactManager::from_parts(
-                    cache,
-                    Some(crate::model::realizer::test_support::ready_oci_preparer()),
-                ),
-                serving_targets_publisher,
-                serving_targets_source,
-                accelerator_attribution: None,
-                shutdown: tokio_util::sync::CancellationToken::new(),
-                timing: Timing::test().model,
-                clock: Arc::new(SystemClock),
-                crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
-            }),
-        },
-    );
+            observer_started: Mutex::new(false),
+            wakeup: Arc::new(Notify::new()),
+            artifacts: ArtifactManager::from_parts(
+                cache,
+                Some(crate::model::realizer::test_support::ready_oci_preparer()),
+            ),
+            serving_targets_publisher,
+            serving_targets_source,
+            accelerator_attribution: None,
+            shutdown: tokio_util::sync::CancellationToken::new(),
+            timing: Timing::test().model,
+            clock: Arc::new(SystemClock),
+            crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
+        }),
+    };
 
     desired.transition("deployment", ModelDeploymentDesiredState::Paused);
     controller
@@ -4932,12 +5396,12 @@ async fn omitted_docker_workload_recreation_rebinds_healthy_replacement() {
         preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
             std::path::Path::new("/test-preparation-logs"),
         ),
-        results: desired.clone(),
+        results: Arc::new(desired.clone()),
         accelerator_attribution: None,
         target_capabilities: crate::model::test_support::test_target_capability_source(),
 
-        desired,
-        state: current.clone(),
+        desired: Arc::new(desired),
+        state: Arc::new(current.clone()),
         runtimes: builder.build().expect("Runtime map"),
         engine_integrations,
         operation: Arc::new(AsyncMutex::new(())),
@@ -5034,6 +5498,7 @@ async fn retained_docker_workload_resume_recovers_from_unconfirmed_start() {
                 calls: calls.clone(),
                 observations: observations.clone(),
                 start_observation: Some(WorkloadObservation::Starting(identity.clone())),
+                start_results: Arc::default(),
                 startup_logs: Arc::new(Mutex::new(StartupLogBehavior::Unavailable)),
                 backend_id: RuntimeBackendId("runtime/docker".to_owned()),
             },
@@ -5045,43 +5510,38 @@ async fn retained_docker_workload_resume_recovers_from_unconfirmed_start() {
     current.upsert(ready, None).expect("current deployment");
     let (serving_targets_publisher, serving_targets_source) =
         crate::serving_state::ServingTargetsPublisher::new();
-    let controller = manager_test_controller(
-        desired.clone(),
-        super::super::ModelRealizer {
-            inner: Arc::new(ModelRealizerInner {
-                workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
-                preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
-                    std::path::Path::new("/test-preparation-logs"),
-                ),
-                results: desired.clone(),
-                desired: desired.clone(),
-                state: current.clone(),
-                runtimes: builder.build().expect("Runtime map"),
-                target_capabilities: crate::model::test_support::test_target_capability_source(),
-                engine_integrations: crate::model::test_support::test_engine_integrations(),
-                operation: Arc::new(AsyncMutex::new(())),
-                reconciliation: AsyncMutex::new(()),
-                preparations:
-                    crate::model::realizer::preparation::PreparationCoordinator::from_deployments(
-                        &[],
-                    )
+    let controller = super::super::ModelRealizer {
+        inner: Arc::new(ModelRealizerInner {
+            workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
+            preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
+                std::path::Path::new("/test-preparation-logs"),
+            ),
+            results: Arc::new(desired.clone()),
+            desired: Arc::new(desired.clone()),
+            state: Arc::new(current.clone()),
+            runtimes: builder.build().expect("Runtime map"),
+            target_capabilities: crate::model::test_support::test_target_capability_source(),
+            engine_integrations: crate::model::test_support::test_engine_integrations(),
+            operation: Arc::new(AsyncMutex::new(())),
+            reconciliation: AsyncMutex::new(()),
+            preparations:
+                crate::model::realizer::preparation::PreparationCoordinator::from_deployments(&[])
                     .expect("preparation coordinator"),
-                observer_started: Mutex::new(false),
-                wakeup: Arc::new(Notify::new()),
-                artifacts: ArtifactManager::from_parts(
-                    cache,
-                    Some(crate::model::realizer::test_support::ready_oci_preparer()),
-                ),
-                serving_targets_publisher,
-                serving_targets_source,
-                accelerator_attribution: None,
-                shutdown: tokio_util::sync::CancellationToken::new(),
-                timing: Timing::test().model,
-                clock: Arc::new(SystemClock),
-                crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
-            }),
-        },
-    );
+            observer_started: Mutex::new(false),
+            wakeup: Arc::new(Notify::new()),
+            artifacts: ArtifactManager::from_parts(
+                cache,
+                Some(crate::model::realizer::test_support::ready_oci_preparer()),
+            ),
+            serving_targets_publisher,
+            serving_targets_source,
+            accelerator_attribution: None,
+            shutdown: tokio_util::sync::CancellationToken::new(),
+            timing: Timing::test().model,
+            clock: Arc::new(SystemClock),
+            crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
+        }),
+    };
 
     desired.transition("deployment", ModelDeploymentDesiredState::Paused);
     controller
@@ -5139,40 +5599,35 @@ async fn retained_docker_workload_resume_recovers_from_unconfirmed_start() {
         .expect("persist preparation stage");
     let (serving_targets_publisher, serving_targets_source) =
         crate::serving_state::ServingTargetsPublisher::new();
-    let reconstructed = manager_test_controller(
-        desired.clone(),
-        super::super::ModelRealizer {
-            inner: Arc::new(ModelRealizerInner {
-                workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
-                preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
-                    std::path::Path::new("/test-preparation-logs"),
-                ),
-                results: desired.clone(),
-                desired: controller.inner.desired.clone(),
-                state: current.clone(),
-                runtimes: controller.inner.runtimes.clone(),
-                target_capabilities: controller.inner.target_capabilities.clone(),
-                engine_integrations: controller.inner.engine_integrations.clone(),
-                operation: Arc::new(AsyncMutex::new(())),
-                reconciliation: AsyncMutex::new(()),
-                preparations:
-                    crate::model::realizer::preparation::PreparationCoordinator::from_deployments(
-                        &[],
-                    )
+    let reconstructed = super::super::ModelRealizer {
+        inner: Arc::new(ModelRealizerInner {
+            workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
+            preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
+                std::path::Path::new("/test-preparation-logs"),
+            ),
+            results: Arc::new(desired.clone()),
+            desired: controller.inner.desired.clone(),
+            state: Arc::new(current.clone()),
+            runtimes: controller.inner.runtimes.clone(),
+            target_capabilities: controller.inner.target_capabilities.clone(),
+            engine_integrations: controller.inner.engine_integrations.clone(),
+            operation: Arc::new(AsyncMutex::new(())),
+            reconciliation: AsyncMutex::new(()),
+            preparations:
+                crate::model::realizer::preparation::PreparationCoordinator::from_deployments(&[])
                     .expect("reconstructed preparation coordinator"),
-                observer_started: Mutex::new(false),
-                wakeup: Arc::new(Notify::new()),
-                artifacts: controller.inner.artifacts.clone(),
-                serving_targets_publisher,
-                serving_targets_source,
-                accelerator_attribution: None,
-                shutdown: tokio_util::sync::CancellationToken::new(),
-                timing: Timing::test().model,
-                clock: Arc::new(SystemClock),
-                crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
-            }),
-        },
-    );
+            observer_started: Mutex::new(false),
+            wakeup: Arc::new(Notify::new()),
+            artifacts: controller.inner.artifacts.clone(),
+            serving_targets_publisher,
+            serving_targets_source,
+            accelerator_attribution: None,
+            shutdown: tokio_util::sync::CancellationToken::new(),
+            timing: Timing::test().model,
+            clock: Arc::new(SystemClock),
+            crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
+        }),
+    };
     calls.lock().expect("calls").clear();
 
     reconstructed
@@ -5372,41 +5827,6 @@ async fn retained_docker_workload_resume_recovers_from_unconfirmed_start() {
 }
 
 #[tokio::test]
-async fn stale_observation_is_stopped_and_removed_before_replacement() {
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let mut builder = RuntimeTargetMapBuilder::new();
-    builder
-        .insert(
-            "target-one",
-            RecordingRuntime {
-                calls: calls.clone(),
-                virtualized: false,
-            },
-        )
-        .expect("Runtime adapter");
-    let stale = TargetObservation {
-        execution_target_id: "target-one".to_owned(),
-        observation: WorkloadObservation::Running(ObservedWorkload {
-            workload_id: WorkloadId("old-workload".to_owned()),
-            correlation: WorkloadCorrelation {
-                owner_id: "deployment".to_owned(),
-                reconcile_generation: 1,
-            },
-            backend_id: RuntimeBackendId("runtime/test".to_owned()),
-            loopback_endpoints: Vec::new(),
-            services: Vec::new(),
-            host_process: None,
-        }),
-    };
-
-    replace_stale_workload(&builder.build().expect("Runtime map"), stale)
-        .await
-        .expect("stale workload replacement");
-
-    assert_eq!(calls.lock().expect("calls").as_slice(), ["stop", "remove"]);
-}
-
-#[tokio::test]
 async fn repaired_docker_artifact_recreates_a_stopped_workload_before_ready() {
     let (source_root, source) = response_server(vec![b"model".to_vec(), b"model".to_vec()]).await;
     let cache_root = dotcore_domain::test_support::canonical_temp_dir().join(format!(
@@ -5531,11 +5951,11 @@ async fn repaired_docker_artifact_recreates_a_stopped_workload_before_ready() {
         preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
             std::path::Path::new("/test-preparation-logs"),
         ),
-        results: desired.clone(),
+        results: Arc::new(desired.clone()),
         target_capabilities: crate::model::test_support::test_target_capability_source(),
 
-        desired,
-        state: current.clone(),
+        desired: Arc::new(desired),
+        state: Arc::new(current.clone()),
         runtimes: builder.build().expect("Runtime map"),
         engine_integrations,
         operation: Arc::new(AsyncMutex::new(())),
@@ -5593,6 +6013,258 @@ async fn repaired_docker_artifact_recreates_a_stopped_workload_before_ready() {
     source.abort();
     ready.abort();
     std::fs::remove_dir_all(cache_root).expect("cache cleanup");
+}
+
+#[tokio::test]
+async fn a_repair_withdraws_the_serving_target_before_it_replaces_a_running_workload() {
+    let fixture = RepairFixture::new(0).await;
+
+    assert!(matches!(
+        fixture.inner.reconcile().await,
+        Ok(ReconcileOutcome::Settled)
+    ));
+    assert_eq!(fixture.published_workloads(), ["running-workload"]);
+    fixture.corrupt_cached_model();
+
+    assert!(matches!(
+        fixture.inner.reconcile().await,
+        Ok(ReconcileOutcome::Settled)
+    ));
+    assert_eq!(
+        runtime_calls(&fixture.calls),
+        ["stop", "remove", "create"],
+        "the repaired artifacts replace the running workload"
+    );
+    assert_eq!(
+        fixture
+            .published_at_stop
+            .lock()
+            .expect("published at stop")
+            .as_slice(),
+        [0],
+        "the serving target is withdrawn before the workload it routes to is stopped"
+    );
+    assert_eq!(fixture.published_workloads(), ["replacement-workload"]);
+
+    fixture.cleanup();
+}
+
+#[tokio::test]
+async fn a_repair_whose_replacement_fails_keeps_the_target_withdrawn_until_the_replacement_runs() {
+    let fixture = RepairFixture::new(1).await;
+    assert!(matches!(
+        fixture.inner.reconcile().await,
+        Ok(ReconcileOutcome::Settled)
+    ));
+    assert_eq!(fixture.published_workloads(), ["running-workload"]);
+    fixture.corrupt_cached_model();
+
+    // The repair withdraws the target, and stopping the old engine fails transiently.
+    assert!(matches!(
+        fixture.inner.reconcile().await,
+        Ok(ReconcileOutcome::Pending)
+    ));
+    assert_eq!(runtime_calls(&fixture.calls), ["stop"]);
+    assert!(fixture.published_workloads().is_empty());
+
+    // The next pass still replaces the old engine, which runs on the replaced artifacts, and
+    // never publishes it again.
+    assert!(matches!(
+        fixture.inner.reconcile().await,
+        Ok(ReconcileOutcome::Settled)
+    ));
+    assert_eq!(fixture.published_workloads(), ["replacement-workload"]);
+    assert_eq!(
+        runtime_calls(&fixture.calls),
+        ["stop", "stop", "remove", "create"]
+    );
+    assert_eq!(
+        fixture
+            .published_at_stop
+            .lock()
+            .expect("published at stop")
+            .as_slice(),
+        [0, 0],
+        "the old engine is never published between the repair and its replacement"
+    );
+
+    fixture.cleanup();
+}
+
+/// A node realizer over one Docker deployment whose model artifact is cached and whose engine
+/// runs ready, for tests that repair the cached artifact under the running engine.
+struct RepairFixture {
+    inner: ModelRealizerInner,
+    calls: Arc<Mutex<Vec<&'static str>>>,
+    cache_path: PathBuf,
+    cache_root: PathBuf,
+    serving_targets_source: crate::serving_state::LocalServingTargetsSource,
+    published_at_stop: Arc<Mutex<Vec<usize>>>,
+    source: tokio::task::JoinHandle<()>,
+    ready: tokio::task::JoinHandle<()>,
+}
+
+impl RepairFixture {
+    /// Builds the fixture; its runtime fails the first `failing_stops` stops of the engine.
+    async fn new(failing_stops: usize) -> Self {
+        let (source_root, source) =
+            response_server(vec![b"model".to_vec(), b"model".to_vec()]).await;
+        let cache_root = dotcore_domain::test_support::canonical_temp_dir().join(format!(
+            "dotcore-reconciliation-test-{}-{}",
+            std::process::id(),
+            TEST_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&cache_root).expect("cache root");
+        let cache = ModelArtifactCache::for_test(cache_root.clone(), &source_root);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let desired = TestDesired::new(calls.clone());
+        desired.persist_present("model");
+        let deployment = {
+            let mut deployments = desired.state.lock().expect("desired deployments");
+            let deployment = deployments
+                .model_deployments
+                .first_mut()
+                .expect("desired deployment");
+            let artifact = model_file_source_mut(
+                local_model_mut(deployment.snapshot.as_mut().expect("snapshot"))
+                    .model_artifact
+                    .as_mut()
+                    .expect("artifact"),
+            );
+            artifact.provenance_digest = hex::encode(Sha256::digest(b"model"));
+            deployment.clone()
+        };
+        let mut site = test_site();
+        site.execution_targets[0].runtime_binding = Some(
+            execution_target::RuntimeBinding::ModelRuntime(ModelRuntimeBinding {
+                adapter: Some(model_runtime_binding::Adapter::DockerRuntime(
+                    dotcore_proto::dotcore::site::v1::DockerRuntimeAdapter::default(),
+                )),
+            }),
+        );
+        desired
+            .state
+            .lock()
+            .expect("desired site")
+            .execution_targets = site.execution_targets.clone();
+        let resolved = resolved_launch(&deployment).expect("resolved launch");
+        let prepared = cache
+            .prepare(&resolved.artifacts)
+            .await
+            .expect("initial cache fill");
+        let launch = workload_launch(
+            &deployment,
+            selected_target(&site, &deployment).expect("target-one"),
+            &prepared.artifacts,
+        )
+        .expect("workload launch");
+        let generation = launch.correlation.reconcile_generation;
+        let (ready_port, ready) = repeating_ready_server("model").await;
+        let workload = |workload_id: &str| ObservedWorkload {
+            workload_id: WorkloadId(workload_id.to_owned()),
+            correlation: launch.correlation.clone(),
+            backend_id: RuntimeBackendId("runtime/docker".to_owned()),
+            loopback_endpoints: vec![LoopbackEndpoint {
+                port_name: "http".to_owned(),
+                host_port: ready_port,
+            }],
+            services: vec![dotcore_runtime::WorkloadServiceBinding::loopback(
+                workload_id,
+                "http",
+                generation,
+                LoopbackEndpoint {
+                    port_name: "http".to_owned(),
+                    host_port: ready_port,
+                },
+            )],
+            host_process: None,
+        };
+        let (serving_targets_publisher, serving_targets_source) =
+            crate::serving_state::ServingTargetsPublisher::new();
+        let published_at_stop = Arc::new(Mutex::new(Vec::new()));
+        let mut builder = RuntimeTargetMapBuilder::new();
+        builder
+            .insert(
+                "target-one",
+                ReplacingRunningRuntime {
+                    calls: calls.clone(),
+                    observation: Mutex::new(WorkloadObservation::Running(workload(
+                        "running-workload",
+                    ))),
+                    created: workload("replacement-workload"),
+                    serving_targets: serving_targets_source.clone(),
+                    published_at_stop: published_at_stop.clone(),
+                    failing_stops: Mutex::new(failing_stops),
+                },
+            )
+            .expect("Runtime adapter");
+        let current = TestCurrent::new(calls.clone());
+        current
+            .upsert(current_deployment("deployment"), None)
+            .expect("current deployment");
+        let inner = ModelRealizerInner {
+            workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
+            preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
+                std::path::Path::new("/test-preparation-logs"),
+            ),
+            results: Arc::new(desired.clone()),
+            target_capabilities: crate::model::test_support::test_target_capability_source(),
+
+            desired: Arc::new(desired),
+            state: Arc::new(current.clone()),
+            runtimes: builder.build().expect("Runtime map"),
+            engine_integrations: crate::model::test_support::test_engine_integrations(),
+            operation: Arc::new(AsyncMutex::new(())),
+            reconciliation: AsyncMutex::new(()),
+            preparations:
+                crate::model::realizer::preparation::PreparationCoordinator::from_deployments(&[])
+                    .expect("preparation coordinator"),
+            observer_started: Mutex::new(false),
+            wakeup: Arc::new(Notify::new()),
+            artifacts: ArtifactManager::from_parts(
+                cache,
+                Some(crate::model::realizer::test_support::ready_oci_preparer()),
+            ),
+            serving_targets_publisher,
+            serving_targets_source: serving_targets_source.clone(),
+            accelerator_attribution: None,
+            shutdown: tokio_util::sync::CancellationToken::new(),
+            timing: Timing::test().model,
+            clock: Arc::new(SystemClock),
+            crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
+        };
+        RepairFixture {
+            inner,
+            calls,
+            cache_path: prepared.artifacts.path("model").clone(),
+            cache_root,
+            serving_targets_source,
+            published_at_stop,
+            source,
+            ready,
+        }
+    }
+
+    /// Corrupts the cached model under the running engine, so the next pass repairs it.
+    fn corrupt_cached_model(&self) {
+        std::fs::write(&self.cache_path, b"corrupt").expect("corrupt cached model");
+        self.calls.lock().expect("calls").clear();
+    }
+
+    fn published_workloads(&self) -> Vec<String> {
+        self.serving_targets_source
+            .snapshot()
+            .targets
+            .iter()
+            .map(|target| target.binding_identity.realization_id().to_owned())
+            .collect()
+    }
+
+    fn cleanup(self) {
+        self.source.abort();
+        self.ready.abort();
+        std::fs::remove_dir_all(self.cache_root).expect("cache cleanup");
+    }
 }
 
 #[tokio::test]
@@ -5668,44 +6340,39 @@ async fn preparation_failure_cancels_and_drains_other_deployments_before_returni
         .expect("Runtime adapter");
     let (serving_targets_publisher, serving_targets_source) =
         crate::serving_state::ServingTargetsPublisher::new();
-    let controller = manager_test_controller(
-        desired.clone(),
-        super::super::ModelRealizer {
-            inner: Arc::new(ModelRealizerInner {
-                workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
-                preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
-                    std::path::Path::new("/test-preparation-logs"),
-                ),
-                results: desired.clone(),
-                target_capabilities: crate::model::test_support::test_target_capability_source(),
+    let controller = super::super::ModelRealizer {
+        inner: Arc::new(ModelRealizerInner {
+            workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
+            preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
+                std::path::Path::new("/test-preparation-logs"),
+            ),
+            results: Arc::new(desired.clone()),
+            target_capabilities: crate::model::test_support::test_target_capability_source(),
 
-                desired,
-                state: TestCurrent::new(calls.clone()),
-                runtimes: builder.build().expect("Runtime map"),
-                engine_integrations: crate::model::test_support::test_engine_integrations(),
-                operation: Arc::new(AsyncMutex::new(())),
-                reconciliation: AsyncMutex::new(()),
-                preparations:
-                    crate::model::realizer::preparation::PreparationCoordinator::from_deployments(
-                        &[],
-                    )
+            desired: Arc::new(desired),
+            state: Arc::new(TestCurrent::new(calls.clone())),
+            runtimes: builder.build().expect("Runtime map"),
+            engine_integrations: crate::model::test_support::test_engine_integrations(),
+            operation: Arc::new(AsyncMutex::new(())),
+            reconciliation: AsyncMutex::new(()),
+            preparations:
+                crate::model::realizer::preparation::PreparationCoordinator::from_deployments(&[])
                     .expect("preparation coordinator"),
-                observer_started: Mutex::new(false),
-                wakeup: Arc::new(Notify::new()),
-                artifacts: ArtifactManager::from_parts(
-                    cache,
-                    Some(crate::model::realizer::test_support::ready_oci_preparer()),
-                ),
-                serving_targets_publisher,
-                serving_targets_source,
-                accelerator_attribution: None,
-                shutdown: tokio_util::sync::CancellationToken::new(),
-                timing: Timing::test().model,
-                clock: Arc::new(SystemClock),
-                crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
-            }),
-        },
-    );
+            observer_started: Mutex::new(false),
+            wakeup: Arc::new(Notify::new()),
+            artifacts: ArtifactManager::from_parts(
+                cache,
+                Some(crate::model::realizer::test_support::ready_oci_preparer()),
+            ),
+            serving_targets_publisher,
+            serving_targets_source,
+            accelerator_attribution: None,
+            shutdown: tokio_util::sync::CancellationToken::new(),
+            timing: Timing::test().model,
+            clock: Arc::new(SystemClock),
+            crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
+        }),
+    };
 
     let mut reconciliation = tokio::spawn({
         let controller = controller.clone();
@@ -5806,6 +6473,7 @@ async fn pause_intent_cancels_a_permanently_stalled_artifact_repair() {
                     identity,
                 )]])),
                 start_observation: None,
+                start_results: Arc::default(),
                 startup_logs: Arc::new(Mutex::new(StartupLogBehavior::Unavailable)),
                 backend_id: RuntimeBackendId("runtime/docker".to_owned()),
             },
@@ -5817,44 +6485,39 @@ async fn pause_intent_cancels_a_permanently_stalled_artifact_repair() {
         .expect("current deployment");
     let (serving_targets_publisher, serving_targets_source) =
         crate::serving_state::ServingTargetsPublisher::new();
-    let controller = manager_test_controller(
-        desired.clone(),
-        super::super::ModelRealizer {
-            inner: Arc::new(ModelRealizerInner {
-                workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
-                preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
-                    std::path::Path::new("/test-preparation-logs"),
-                ),
-                results: desired.clone(),
-                target_capabilities: crate::model::test_support::test_target_capability_source(),
+    let controller = super::super::ModelRealizer {
+        inner: Arc::new(ModelRealizerInner {
+            workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
+            preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
+                std::path::Path::new("/test-preparation-logs"),
+            ),
+            results: Arc::new(desired.clone()),
+            target_capabilities: crate::model::test_support::test_target_capability_source(),
 
-                desired: desired.clone(),
-                state: current.clone(),
-                runtimes: builder.build().expect("Runtime map"),
-                engine_integrations: crate::model::test_support::test_engine_integrations(),
-                operation: Arc::new(AsyncMutex::new(())),
-                reconciliation: AsyncMutex::new(()),
-                preparations:
-                    crate::model::realizer::preparation::PreparationCoordinator::from_deployments(
-                        &[],
-                    )
+            desired: Arc::new(desired.clone()),
+            state: Arc::new(current.clone()),
+            runtimes: builder.build().expect("Runtime map"),
+            engine_integrations: crate::model::test_support::test_engine_integrations(),
+            operation: Arc::new(AsyncMutex::new(())),
+            reconciliation: AsyncMutex::new(()),
+            preparations:
+                crate::model::realizer::preparation::PreparationCoordinator::from_deployments(&[])
                     .expect("preparation coordinator"),
-                observer_started: Mutex::new(false),
-                wakeup: desired.listener(),
-                artifacts: ArtifactManager::from_parts(
-                    cache,
-                    Some(crate::model::realizer::test_support::ready_oci_preparer()),
-                ),
-                serving_targets_publisher,
-                serving_targets_source,
-                accelerator_attribution: None,
-                shutdown: tokio_util::sync::CancellationToken::new(),
-                timing: Timing::test().model,
-                clock: Arc::new(SystemClock),
-                crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
-            }),
-        },
-    );
+            observer_started: Mutex::new(false),
+            wakeup: desired.listener(),
+            artifacts: ArtifactManager::from_parts(
+                cache,
+                Some(crate::model::realizer::test_support::ready_oci_preparer()),
+            ),
+            serving_targets_publisher,
+            serving_targets_source,
+            accelerator_attribution: None,
+            shutdown: tokio_util::sync::CancellationToken::new(),
+            timing: Timing::test().model,
+            clock: Arc::new(SystemClock),
+            crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
+        }),
+    };
 
     let reconciliation = tokio::spawn({
         let controller = controller.clone();
@@ -5965,44 +6628,41 @@ async fn pause_intent_is_not_undone_by_stale_final_publication_and_other_deploym
         .expect("second current state");
     let (serving_targets_publisher, serving_targets_source) =
         crate::serving_state::ServingTargetsPublisher::new();
-    let controller = manager_test_controller(
-        desired.clone(),
-        super::super::ModelRealizer {
-            inner: Arc::new(ModelRealizerInner {
-                workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
-                preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
-                    std::path::Path::new("/test-preparation-logs"),
-                ),
-                results: desired.clone(),
-                target_capabilities: crate::model::test_support::test_target_capability_source(),
+    let controller = super::super::ModelRealizer {
+        inner: Arc::new(ModelRealizerInner {
+            workload_lifecycle: crate::deployment_logs::WorkloadLifecycle::new(),
+            preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
+                std::path::Path::new("/test-preparation-logs"),
+            ),
+            results: Arc::new(desired.clone()),
+            target_capabilities: crate::model::test_support::test_target_capability_source(),
 
-                desired: desired.clone(),
-                state: current,
-                runtimes: builder.build().expect("Runtime map"),
-                engine_integrations: crate::model::test_support::test_engine_integrations(),
-                operation: Arc::new(AsyncMutex::new(())),
-                reconciliation: AsyncMutex::new(()),
-                preparations:
-                    crate::model::realizer::preparation::PreparationCoordinator::from_deployments(
-                        &[first, second],
-                    )
-                    .expect("preparation coordinator"),
-                observer_started: Mutex::new(false),
-                wakeup: Arc::new(Notify::new()),
-                artifacts: ArtifactManager::from_parts(
-                    ModelArtifactCache::new("/test-cache".into()).expect("artifact cache"),
-                    Some(crate::model::realizer::test_support::ready_oci_preparer()),
-                ),
-                serving_targets_publisher,
-                serving_targets_source,
-                accelerator_attribution: None,
-                shutdown: tokio_util::sync::CancellationToken::new(),
-                timing: Timing::test().model,
-                clock: Arc::new(SystemClock),
-                crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
-            }),
-        },
-    );
+            desired: Arc::new(desired.clone()),
+            state: Arc::new(current),
+            runtimes: builder.build().expect("Runtime map"),
+            engine_integrations: crate::model::test_support::test_engine_integrations(),
+            operation: Arc::new(AsyncMutex::new(())),
+            reconciliation: AsyncMutex::new(()),
+            preparations:
+                crate::model::realizer::preparation::PreparationCoordinator::from_deployments(&[
+                    first, second,
+                ])
+                .expect("preparation coordinator"),
+            observer_started: Mutex::new(false),
+            wakeup: Arc::new(Notify::new()),
+            artifacts: ArtifactManager::from_parts(
+                ModelArtifactCache::new("/test-cache".into()).expect("artifact cache"),
+                Some(crate::model::realizer::test_support::ready_oci_preparer()),
+            ),
+            serving_targets_publisher,
+            serving_targets_source,
+            accelerator_attribution: None,
+            shutdown: tokio_util::sync::CancellationToken::new(),
+            timing: Timing::test().model,
+            clock: Arc::new(SystemClock),
+            crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
+        }),
+    };
     let reconciliation = tokio::spawn({
         let controller = controller.clone();
         async move { controller.inner.reconcile().await }
@@ -6094,6 +6754,9 @@ async fn replacement_session_rejects_suspended_create_and_start_completions() {
         let task = tokio::spawn({
             let controller = controller.clone();
             let desired_deployment = desired_deployment.clone();
+            let target = selected_target(&site, &desired_deployment)
+                .expect("selected target")
+                .clone();
             let launch = launch.clone();
             let observation =
                 matches!(mutation, GatedMutation::Start).then_some(TargetObservation {
@@ -6105,10 +6768,18 @@ async fn replacement_session_rejects_suspended_create_and_start_completions() {
                     .inner
                     .transition_workload(
                         &desired_deployment,
+                        &target,
                         &launch,
-                        observation,
-                        false,
-                        false,
+                        super::workload_transition::workload_transition(
+                            super::workload_transition::WorkloadTransitionInput {
+                                observation,
+                                activation: None,
+                                lifecycle_generation: desired_deployment.lifecycle_generation,
+                                workload_generation: launch.correlation.reconcile_generation,
+                                artifacts_replaced: false,
+                                previously_realized: false,
+                            },
+                        ),
                         None,
                     )
                     .await
@@ -6585,10 +7256,7 @@ fn started_context_controller<'a>(
     site: dotcore_proto::dotcore::site::v1::Site,
     reads: Arc<Mutex<Vec<String>>>,
     reported: impl IntoIterator<Item = (&'a str, Option<crate::inference::ReportedContext>)>,
-) -> (
-    crate::model::realizer::test_support::TestRealizer,
-    TestCurrent,
-) {
+) -> (crate::model::realizer::ModelRealizer, TestCurrent) {
     let reported = reported
         .into_iter()
         .map(|(model_id, reported)| (model_id.to_owned(), reported))
@@ -6632,7 +7300,7 @@ fn leased_controller_for_runtime<R>(
     runtime: R,
     engine_integrations: Arc<crate::model::engine::EngineIntegrationRegistry>,
 ) -> (
-    crate::model::realizer::test_support::TestRealizer,
+    crate::model::realizer::ModelRealizer,
     AcceptedNodeViewAuthority,
     TestCurrent,
 )
@@ -6661,21 +7329,20 @@ where
     runtimes
         .insert("target-one", runtime)
         .expect("Runtime adapter");
-    let controller =
-        crate::model::realizer::test_support::TestRealizer::for_test_with_dependencies(
-            desired.clone(),
-            current.clone(),
-            runtimes.build().expect("Runtime map"),
-            Vec::new(),
-            "/session-fencing-cache".into(),
-            crate::model::realizer::construction::ModelControllerDependencies {
-                target_capabilities: crate::model::test_support::test_target_capability_source(),
-                artifacts: ArtifactDependencies::default(),
-                engine_integrations,
-                accelerator_attribution: None,
-            },
-        )
-        .expect("leased controller");
+    let controller = crate::model::realizer::ModelRealizer::for_test_with_dependencies(
+        desired.clone(),
+        current.clone(),
+        runtimes.build().expect("Runtime map"),
+        Vec::new(),
+        "/session-fencing-cache".into(),
+        crate::model::realizer::construction::ModelControllerDependencies {
+            target_capabilities: crate::model::test_support::test_target_capability_source(),
+            artifacts: ArtifactDependencies::default(),
+            engine_integrations,
+            accelerator_attribution: None,
+        },
+    )
+    .expect("leased controller");
     (controller, authority, current)
 }
 
@@ -6774,7 +7441,7 @@ async fn an_input_change_wakes_a_settled_observer_without_waiting_for_the_safety
         )
         .expect("Runtime adapter");
     let desired = TestDesired::new(calls.clone());
-    let controller = crate::model::realizer::test_support::TestRealizer::for_test(
+    let controller = crate::model::realizer::ModelRealizer::for_test(
         desired.clone(),
         TestCurrent::new(calls),
         builder.build().expect("Runtime map"),
@@ -6790,15 +7457,7 @@ async fn an_input_change_wakes_a_settled_observer_without_waiting_for_the_safety
     assert_eq!(discoveries.load(Ordering::SeqCst), 1);
 
     desired
-        .load_model(
-            "model",
-            "profile",
-            &test_placement(),
-            &crate::test_support::local_model_configuration(),
-            &ModelDeploymentExposureIntent::Hidden,
-            None,
-            &crate::capacity::NodeWorkloads::new(),
-        )
+        .declare_local("model", &test_placement())
         .expect("Load");
     desired.listener().notify_one();
     tokio::time::timeout(
@@ -6824,7 +7483,7 @@ async fn waiting_for_a_desired_view_is_logged_once_instead_of_an_error_per_pass(
                 },
             )
             .expect("Runtime adapter");
-        let controller = crate::model::realizer::test_support::TestRealizer::for_test(
+        let controller = crate::model::realizer::ModelRealizer::for_test(
             desired.clone(),
             TestCurrent::new(calls),
             runtimes.build().expect("Runtime map"),
@@ -7094,6 +7753,46 @@ async fn ready_server(model_id: &str) -> (u16, tokio::task::JoinHandle<()>) {
                 .expect("readiness response headers");
             stream
                 .write_all(&body)
+                .await
+                .expect("readiness response body");
+        }
+    });
+    (port, task)
+}
+
+/// Answers every readiness request as an engine serving `model_id`, for workloads probed on
+/// several passes.
+async fn repeating_ready_server(model_id: &str) -> (u16, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("readiness listener");
+    let port = listener.local_addr().expect("readiness address").port();
+    let models = format!(r#"{{"object":"list","data":[{{"id":"{model_id}"}}]}}"#);
+    let task = tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.expect("readiness request");
+            let mut request = [0_u8; 1024];
+            let read = stream
+                .read(&mut request)
+                .await
+                .expect("readiness request bytes");
+            let body = if String::from_utf8_lossy(&request[..read]).contains("/models") {
+                models.as_bytes()
+            } else {
+                br#"{"status":"ok"}"#.as_slice()
+            };
+            stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .expect("readiness response headers");
+            stream
+                .write_all(body)
                 .await
                 .expect("readiness response body");
         }

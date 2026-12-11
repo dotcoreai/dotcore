@@ -110,6 +110,32 @@ pub(crate) fn routed_site(deployment_ids: &[&str]) -> dotcore_proto::dotcore::si
     }
 }
 
+/// The manager's deployment log reader with no node reachable: a history read of a node-hosted
+/// deployment comes back unavailable and a follow fails.
+pub(crate) fn disconnected_node_logs() -> crate::deployment_logs::NodeDeploymentLogs {
+    use dotcore_site::{
+        node::control::ManagerNodeControlCoordinator, repository::SiteRepository,
+        view::fencing::ManagerSession, worker_channels::WorkerChannels,
+    };
+
+    let directory = canonical_tempdir().expect("site directory");
+    let path = directory.path().join("site.yaml");
+    std::fs::write(
+        &path,
+        dotcore_proto::yaml::to_string(&routed_site(&[])).expect("site YAML"),
+    )
+    .expect("write site YAML");
+    // The reader only reads the site it loaded, so the file may go with its directory.
+    let site = SiteRepository::load(&path, site_declaration_rules()).expect("site repository");
+    crate::deployment_logs::NodeDeploymentLogs::new(
+        WorkerChannels::trusting_no_worker(dotcore_domain::timing::Timing::test().private),
+        site,
+        ManagerNodeControlCoordinator::on_system_clock(
+            ManagerSession::generate().expect("manager session"),
+        ),
+    )
+}
+
 /// The owners' site declaration rules, for unit tests that load or validate a site.
 pub(crate) fn site_declaration_rules() -> SiteDeclarationRules {
     crate::model::site_declaration_rules()

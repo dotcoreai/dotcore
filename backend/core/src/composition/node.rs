@@ -58,7 +58,7 @@ use dotcore_site::{
 };
 use tracing::{info, warn};
 
-use super::{BackendTestSupport, CompositionError, runtime_adapters::RuntimeAdapterRegistry};
+use super::{BackendSettings, CompositionError, runtime_adapters::RuntimeAdapterRegistry};
 use crate::workload_metrics::{WorkloadMetricsSource, WorkloadMetricsWriter};
 
 /// Node-local inputs of one SiteNode composition.
@@ -99,7 +99,8 @@ pub(super) struct NodeInputs {
     /// Timing policy the node runs, already checked.
     pub(super) timing: Timing,
 
-    pub(super) test_support: BackendTestSupport,
+    /// Options the node runs and, in test builds, the parts a test replaces.
+    pub(super) settings: BackendSettings,
 }
 
 /// Control-plane transports of one SiteNode composition.
@@ -233,177 +234,365 @@ pub(super) async fn compose_node(
     inputs: NodeInputs,
     transports: NodeTransports,
 ) -> Result<NodeServices, CompositionError> {
-    let NodeInputs {
-        site_id,
-        node_id,
-        installed_targets,
-        incarnation,
+    let clock = inputs.settings.clock();
+    let timing = inputs.timing;
+    let (metric_forwarder, metric_forwarder_task) =
+        metric_forwarder_for(&inputs.node_id, transports.metrics, &timing, &clock)?;
+    let runtime = node_runtime_for(&inputs, &clock).await?;
+    #[cfg(test)]
+    let node_state_for_tests = runtime.state.clone();
+    let observation = inputs
+        .observation
+        .with_sampling(metric_forwarder.recorder(dotcore_site::node::metrics::HARDWARE_SOURCE));
+    let (nix, nix_root_keeper) = node_nix_for(
+        &inputs.node_store,
+        inputs.dotcore_sources,
+        &runtime.state,
+        &timing,
+        &clock,
+    );
+    let fixed_pins = FixedLaunchPins {
+        store_paths: inputs.settings.fixed_store_paths(),
+    };
+    let (model, observation) = node_model_for(
+        &inputs.installed_targets,
         observation,
-        paths,
-        node_store,
-        publication_host,
-        telemetry_sink,
-        dotcore_sources,
-        declared_machine,
-        timing,
-        test_support,
-    } = inputs;
-    let clock = super::backend_clock(&test_support);
-    // Opens its stream to the manager once the node's hardware sampler records into it.
-    let (metric_forwarder, metric_forwarder_task) = MetricForwarder::start(
-        &node_id,
-        transports.metrics,
+        NodeModelSources {
+            node_id: inputs.node_id.clone(),
+            state: runtime.state.clone(),
+            projected_input: runtime.installer.projected_input(),
+            runtimes: runtime.runtimes.clone(),
+            telemetry_sink: inputs.telemetry_sink,
+            engine_integrations: super::controllers::engine_integrations(
+                &inputs.settings,
+                Arc::clone(&clock),
+            ),
+            nix: nix.clone(),
+            nix_root_keeper,
+            preparation_logs: runtime.preparation_logs.clone(),
+            artifact_cache_root: inputs.paths.model_artifact_cache_root(),
+            fixed_pins: fixed_pins.clone(),
+            timing,
+            clock: Arc::clone(&clock),
+        },
+    )
+    .await?;
+    let (application, observation) = node_application_for(
+        &inputs.installed_targets,
+        &runtime.registry,
+        &runtime.accepted_view,
+        ApplicationRealizerSources {
+            state: runtime.state.clone(),
+            artifact_cache_root: inputs.paths.model_artifact_cache_root(),
+            nix,
+            fixed_pins,
+            preparation_logs: runtime.preparation_logs,
+            inventory: observation.inventory(),
+            timing: timing.application,
+            crash_window: timing.deployment.crash_window,
+            clock: Arc::clone(&clock),
+        },
+        inputs.publication_host,
+        observation,
+    )
+    .await?;
+    let workload_metrics = workload_metrics_writer(
+        &inputs.node_id,
+        &observation,
+        &metric_forwarder,
+        Arc::clone(&model.status) as _,
+        application.as_deref(),
+        Arc::clone(&clock),
+    );
+    let session = NodeControlSession::new(
+        inputs.site_id,
+        inputs.node_id,
+        transports.control,
+        runtime.accepted_view.clone(),
+        runtime.installer,
+        observation.control.clone(),
+        observation.inventory(),
+        runtime.state,
+        model.status,
+        application
+            .as_ref()
+            .map(|application| application.status_owner()),
+        timing.node_control,
+        clock,
+    );
+    Ok(NodeServices {
+        view: runtime.accepted_view.clone(),
+        serving_targets: model.serving_targets,
+        log_owners: crate::deployment_logs::DeploymentLogOwners {
+            model: model.logs,
+            application: application
+                .as_ref()
+                .map(|application| application.log_owner()),
+        },
+        diagnostics: crate::diagnostic::NodeDiagnosticReader::new(
+            &inputs.paths.root,
+            runtime.accepted_view,
+        ),
+        observation,
+        workload_metrics,
+        model_start: model.start,
+        application_start: application_start_for(application.clone()),
+        session,
+        lifecycle: NodeLifecycle {
+            _incarnation: inputs.incarnation,
+            _metric_forwarder: metric_forwarder_task,
+            _workload_metrics: WorkloadMetricsTask::default(),
+            _model: model.lifecycle,
+            _application: application,
+            #[cfg(test)]
+            model_runtimes: runtime.runtimes,
+            #[cfg(test)]
+            node_state: node_state_for_tests,
+        },
+    })
+}
+
+/// The node's runtime footing: the accepted view that fences its runtime actions, the installer
+/// of the desired views it receives, its node store, and its runtimes.
+struct NodeRuntime {
+    accepted_view: AcceptedNodeViewAuthority,
+    installer: NodeViewInstaller,
+    state: FileNodeState,
+
+    /// Preparation output, realization data the node keeps beside its node state.
+    preparation_logs: crate::deployment_logs::PreparationLogs,
+    registry: RuntimeAdapterRegistry,
+    runtimes: crate::dispatch::model::RuntimeTargetMap,
+}
+
+/// What the node's model realizer and the status and log readers serving it are composed from.
+struct NodeModelSources {
+    node_id: String,
+    state: FileNodeState,
+
+    /// The model owner's part of the accepted node view.
+    projected_input: dotcore_site::view::fencing::AcceptedModelOwnerInput,
+    runtimes: crate::dispatch::model::RuntimeTargetMap,
+    telemetry_sink: Option<Arc<dyn crate::telemetry::TelemetrySink>>,
+    engine_integrations: Arc<crate::model::engine::EngineIntegrationRegistry>,
+    nix: dotcore_artifact::NixSources,
+
+    /// Keeps the Nix artifacts the node pins rooted once the realizer starts.
+    nix_root_keeper: dotcore_artifact::NixRootKeeper,
+    preparation_logs: crate::deployment_logs::PreparationLogs,
+    artifact_cache_root: PathBuf,
+    fixed_pins: FixedLaunchPins,
+    timing: Timing,
+    clock: Arc<dyn Clock>,
+}
+
+/// The node's model realization: its starter, the status and logs it serves, the serving targets
+/// it publishes, and the handles that keep it alive.
+struct NodeModel {
+    start: Box<dyn FnOnce() + Send>,
+    status: Arc<crate::model::realizer::NodeModelStatus>,
+    logs: Arc<crate::model::realizer::NodeModelLogs>,
+    serving_targets: crate::serving_state::LocalServingTargetsSource,
+    lifecycle: NodeModelLifecycle,
+}
+
+/// Starts the node's metric forwarder, which opens its stream to the manager once the node's
+/// hardware sampler records into it.
+fn metric_forwarder_for(
+    node_id: &str,
+    transport: Arc<dyn MetricBucketTransport>,
+    timing: &Timing,
+    clock: &Arc<dyn Clock>,
+) -> Result<(MetricForwarder, MetricForwarderTask), CompositionError> {
+    MetricForwarder::start(
+        node_id,
+        transport,
         ForwarderConfig::default(),
         timing.metrics,
-        Arc::clone(&clock),
+        Arc::clone(clock),
     )
     .map_err(|error| {
         CompositionError::composition_with_source("start the node metric forwarder", error)
-    })?;
-    let observation = observation
-        .with_sampling(metric_forwarder.recorder(dotcore_site::node::metrics::HARDWARE_SOURCE));
+    })
+}
+
+/// Composes the node's accepted view and view installer, opens its node store, and builds the
+/// runtimes of its installed targets.
+async fn node_runtime_for(
+    inputs: &NodeInputs,
+    clock: &Arc<dyn Clock>,
+) -> Result<NodeRuntime, CompositionError> {
     let manager_session = ManagerSession::parse("0".repeat(32)).map_err(|error| {
         CompositionError::composition_with_source("prepare node manager-session discovery", error)
     })?;
     let accepted_view = AcceptedNodeViewAuthority::new(
-        site_id.clone(),
-        node_id.clone(),
-        incarnation.clone(),
+        inputs.site_id.clone(),
+        inputs.node_id.clone(),
+        inputs.incarnation.clone(),
         manager_session,
-        timing.node_control.action_lease,
+        inputs.timing.node_control.action_lease,
     )
     .map_err(|error| {
         CompositionError::composition_with_source("prepare accepted node view", error)
     })?;
     let installer = NodeViewInstaller::new(
         accepted_view.clone(),
-        &installed_targets,
+        &inputs.installed_targets,
         node_view_owner_rules(),
     );
-    let model_input = crate::model::realizer::NodeViewModelInput::new(installer.projected_input());
-    let state = FileNodeState::open(&node_store, site_id.as_str(), node_id.as_str())
+    let state = FileNodeState::open(&inputs.node_store, &inputs.site_id, &inputs.node_id)
         .map_err(super::lifecycle_current_state_error)?;
-    // Preparation output is realization data the node keeps beside its node state.
     let preparation_logs =
-        crate::deployment_logs::PreparationLogs::new(&node_store, Arc::clone(&clock));
-    #[cfg(test)]
-    let node_state_for_tests = state.clone();
-    let site_node_id = dotcore_domain::SiteNodeId::parse(&node_id).map_err(|error| {
+        crate::deployment_logs::PreparationLogs::new(&inputs.node_store, Arc::clone(clock));
+    let registry = runtime_registry_for(inputs, clock)?;
+    let runtimes = super::runtime::node_runtime_targets_for(
+        &inputs.installed_targets,
+        &registry,
+        accepted_view.clone(),
+    )
+    .await?;
+    Ok(NodeRuntime {
+        accepted_view,
+        installer,
+        state,
+        preparation_logs,
+        registry,
+        runtimes,
+    })
+}
+
+/// The node's runtime adapters: native, simulated on its declared machine, and Docker.
+fn runtime_registry_for(
+    inputs: &NodeInputs,
+    clock: &Arc<dyn Clock>,
+) -> Result<RuntimeAdapterRegistry, CompositionError> {
+    let site_node_id = dotcore_domain::SiteNodeId::parse(&inputs.node_id).map_err(|error| {
         CompositionError::composition_with_source(
             "node composition has invalid node identity",
             error,
         )
     })?;
-    let registry = super::runtime::runtime_adapter_registry_for_site_id(
-        &paths,
-        &site_id,
+    let settings = &inputs.settings;
+    super::runtime::runtime_adapter_registry_for_site_id(
+        &inputs.paths,
+        &inputs.site_id,
         &site_node_id,
-        test_support.native_launcher.as_deref(),
-        timing.native,
+        settings.native_launcher().as_deref(),
+        inputs.timing.native,
         super::runtime::SimulatedRuntimeInputs {
-            test_support: test_support.simulated_runtime.clone(),
-            machine: declared_machine,
-            timing: timing.simulated,
-            clock: Arc::clone(&clock),
+            #[cfg(feature = "test-support")]
+            test_support: settings.overrides.simulated_runtime.clone(),
+            machine: inputs.declared_machine.clone(),
+            representative_startup: settings.options.simulated_startup,
+            timing: inputs.timing.simulated,
+            clock: Arc::clone(clock),
         },
-        test_support.docker_factory.clone().unwrap_or_else(|| {
+        settings.docker_factory().unwrap_or_else(|| {
             Arc::new(super::runtime::docker_factory(
-                &paths,
-                &site_id,
-                Arc::clone(&clock),
-                timing.application.docker_reconnect_interval,
+                &inputs.paths,
+                &inputs.site_id,
+                Arc::clone(clock),
+                inputs.timing.application.docker_reconnect_interval,
             ))
         }),
-    )?;
-    let runtimes = super::runtime::node_runtime_targets_for(
-        &installed_targets,
-        &registry,
-        accepted_view.clone(),
     )
-    .await?;
-    // The node attributes accelerator memory from its reporter's own collections, so no second
-    // hardware collector runs on the node.
-    let accelerator_attribution =
-        crate::model::realizer::AcceleratorAttribution::new(observation.inventory())
-            .with_process_memory(Arc::new(runtimes.clone()))
-            .with_telemetry(telemetry_sink);
-    // Runtime-reported workload memory is read with each collection, tagged with its revision.
-    let observation =
-        observation.with_collection_reading(Arc::new(accelerator_attribution.clone()));
-    let target_capabilities = target_capability_source(
-        &installed_targets,
-        &runtimes,
-        observation.reporter.observations(),
-        timing.node_control.capability_max_age,
-        Arc::clone(&clock),
-    )
-    .await?;
+}
+
+/// The Nix sources the node pins and builds from, and the keeper of the roots it pins.
+fn node_nix_for(
+    node_store: &Path,
+    dotcore_sources: dotcore_domain::nix::DotcoreSources,
+    state: &FileNodeState,
+    timing: &Timing,
+    clock: &Arc<dyn Clock>,
+) -> (
+    dotcore_artifact::NixSources,
+    dotcore_artifact::NixRootKeeper,
+) {
     // One set of sources serves both pinning and building, so a node always builds the store
     // path it evaluated from the same development checkout. Roots sit beside the node store, so
     // resetting the site or leaving it drops them with the folder.
     let nix_roots = node_store
         .parent()
-        .unwrap_or(&node_store)
+        .unwrap_or(node_store)
         .join(dotcore_artifact::NIX_ROOTS_DIRECTORY);
     let nix = dotcore_artifact::NixSources::new(dotcore_sources).with_roots(nix_roots.clone());
-    let nix_root_keeper = dotcore_artifact::NixRootKeeper::new(
+    let keeper = dotcore_artifact::NixRootKeeper::new(
         nix_roots,
         Arc::new(NodeStorePins {
             state: state.clone(),
         }),
         timing.artifact,
-        Arc::clone(&clock),
+        Arc::clone(clock),
     );
-    let artifacts = crate::model::realizer::ArtifactDependencies {
-        oci_preparer: super::controllers::oci_preparer_for(
-            &installed_targets,
-            dotcore_artifact::DockerOciClient::connect,
-        )
-        .await?,
-        nix: nix.clone(),
-    };
-    let model_composition = crate::model::realizer::ModelControllerDependencies {
-        artifacts,
+    (nix, keeper)
+}
+
+/// Composes the node's model realization once its model targets' runtimes match their installed
+/// platforms, and returns `observation` reading its workloads' memory with each collection. Its
+/// status and logs serve at once; the realizer is built when the node starts.
+async fn node_model_for(
+    installed_targets: &[ExecutionTarget],
+    observation: NodeObservation,
+    sources: NodeModelSources,
+) -> Result<(NodeModel, NodeObservation), CompositionError> {
+    // The node attributes accelerator memory from its reporter's own collections, so no second
+    // hardware collector runs on the node.
+    let accelerator_attribution =
+        crate::model::realizer::AcceleratorAttribution::new(observation.inventory())
+            .with_process_memory(Arc::new(sources.runtimes.clone()))
+            .with_telemetry(sources.telemetry_sink);
+    // Runtime-reported workload memory is read with each collection, tagged with its revision.
+    let observation =
+        observation.with_collection_reading(Arc::new(accelerator_attribution.clone()));
+    let target_capabilities = target_capability_source(
+        installed_targets,
+        &sources.runtimes,
+        observation.reporter.observations(),
+        sources.timing.node_control.capability_max_age,
+        Arc::clone(&sources.clock),
+    )
+    .await?;
+    let model_input =
+        crate::model::realizer::NodeViewModelInput::new(sources.projected_input.clone());
+    let composition = crate::model::realizer::ModelControllerDependencies {
+        artifacts: crate::model::realizer::ArtifactDependencies {
+            oci_preparer: super::controllers::oci_preparer_for(
+                installed_targets,
+                dotcore_artifact::DockerOciClient::connect,
+            )
+            .await?,
+            nix: sources.nix.clone(),
+        },
         target_capabilities,
-        engine_integrations: super::controllers::engine_integrations(
-            test_support.simulated_inference,
-            timing.simulated,
-            Arc::clone(&clock),
-        ),
+        engine_integrations: sources.engine_integrations,
         accelerator_attribution: Some(accelerator_attribution.clone()),
     };
     // Created once at startup so status reporting reads the same view the lazily built realizer
     // publishes, before and across realizer construction.
     let (serving_targets, serving_targets_source) =
         crate::serving_state::LocalServingTargetsPublisher::new();
-    let model_lifecycle = NodeModelLifecycle::new();
-    let model_slot = Arc::clone(&model_lifecycle.realizer);
-    let model_state = state.clone();
-    let model_runtimes = runtimes.clone();
-    let model_cache =
-        super::filesystem::model_artifact_cache_path(&paths.model_artifact_cache_root())?;
+    let model_cache = super::filesystem::model_artifact_cache_path(&sources.artifact_cache_root)?;
     // Node logs resolve workloads exactly as the realizer launches them, and read as not created
     // until the realizer has discovered its workloads.
     let realizer_started = Arc::new(AtomicBool::new(false));
-    let pinned_model_input = crate::model::realizer::NodePinnedModelInput::new(
+    let pinned_input = crate::model::realizer::NodePinnedModelInput::new(
         model_input.clone(),
-        state.clone(),
-        node_id.clone(),
+        sources.state.clone(),
+        sources.node_id.clone(),
         launch_pin_resolver(
-            FixedLaunchPins {
-                store_paths: test_support.local_development_store_paths.clone(),
-            },
+            sources.fixed_pins,
             &model_cache,
-            model_composition.artifacts.oci_preparer.clone(),
-            nix.clone(),
+            composition.artifacts.oci_preparer.clone(),
+            sources.nix,
         )?,
     )
     .map_err(super::lifecycle_current_state_error)?;
     // The realizer publishes its engine workload changes to the follows the node logs serve.
-    let model_workload_lifecycle = crate::deployment_logs::WorkloadLifecycle::new();
-    let model_logs = Arc::new(crate::model::realizer::NodeModelLogs::new(
-        pinned_model_input.clone(),
-        runtimes.clone(),
+    let workload_lifecycle = crate::deployment_logs::WorkloadLifecycle::new();
+    let logs = Arc::new(crate::model::realizer::NodeModelLogs::new(
+        pinned_input.clone(),
+        sources.runtimes.clone(),
         dotcore_artifact::ArtifactManager::new(model_cache.clone(), None).map_err(|error| {
             CompositionError::composition_with_source(
                 "prepare node deployment-log artifact paths",
@@ -411,107 +600,158 @@ pub(super) async fn compose_node(
             )
         })?,
         Arc::clone(&realizer_started),
-        preparation_logs.clone(),
-        model_workload_lifecycle.clone(),
+        sources.preparation_logs.clone(),
+        workload_lifecycle.clone(),
     ));
-    let model_status = Arc::new(crate::model::realizer::NodeModelStatus::new(
-        node_id.clone(),
-        installer.projected_input(),
-        state.clone(),
+    let status = Arc::new(crate::model::realizer::NodeModelStatus::new(
+        sources.node_id,
+        sources.projected_input,
+        sources.state.clone(),
         serving_targets_source.clone(),
         accelerator_attribution,
     ));
-    let model_construction = Arc::clone(&model_lifecycle.construction);
-    let model_shutdown = model_lifecycle.shutdown.clone();
-    let model_timing = timing.model;
-    let model_crash_window = timing.deployment.crash_window;
-    let model_clock = Arc::clone(&clock);
-    let model_root_keeper = Arc::clone(&model_lifecycle.root_keeper);
-    let model_preparation_logs = preparation_logs.clone();
-    let model_start = Box::new(move || {
-        // The node keeps the Nix artifacts it pins rooted for as long as it realizes deployments.
-        let keeper = tokio::spawn(log_unexpected_loop_end(
-            "nix_root_keeper",
-            nix_root_keeper.run(),
-        ));
-        *model_root_keeper.lock().expect("node Nix root keeper lock") = Some(keeper.abort_handle());
-        let listener =
-            crate::model::realizer::ModelRealizationInput::register_change_listener(&model_input);
-        let construction = tokio::spawn(async move {
-            let retry = model_timing.construction_retry_interval;
-            let realizer = construct_with_retry(listener, Arc::clone(&model_clock), retry, || {
-                construct_model_realizer(
-                    crate::model::realizer::NodeModelRealizerDependencies {
-                        input: pinned_model_input.clone(),
-                        composition: model_composition.clone(),
-                        serving_targets: serving_targets.clone(),
-                        shutdown: model_shutdown.clone(),
-                        preparation_logs: model_preparation_logs.clone(),
-                        workload_lifecycle: model_workload_lifecycle.clone(),
-                        timing: model_timing,
-                        clock: Arc::clone(&model_clock),
-                        crash_window: model_crash_window,
-                    },
-                    model_state.clone(),
-                    model_runtimes.clone(),
-                    model_cache.clone(),
-                )
-            })
-            .await;
-            // Set before the observer can start a workload, so a follow re-resolving the workload
-            // when the realizer publishes its start always reads it.
-            realizer_started.store(true, std::sync::atomic::Ordering::Release);
-            realizer.start_observer();
-            *model_slot.lock().expect("node model lifecycle lock") = Some(realizer);
-            info!(
-                event_kind = "node_model_composition",
-                outcome = "started",
-                "Node model realizer started from an authenticated complete view"
+    let lifecycle = NodeModelLifecycle::new();
+    let start = ModelRealizerStart {
+        model_input,
+        pinned_input,
+        composition,
+        serving_targets,
+        preparation_logs: sources.preparation_logs,
+        workload_lifecycle,
+        state: sources.state,
+        runtimes: sources.runtimes,
+        model_cache,
+        nix_root_keeper: sources.nix_root_keeper,
+        realizer_started,
+        timing: sources.timing,
+        clock: sources.clock,
+    }
+    .into_starter(&lifecycle);
+    let model = NodeModel {
+        start,
+        status,
+        logs,
+        serving_targets: serving_targets_source,
+        lifecycle,
+    };
+    Ok((model, observation))
+}
+
+/// What constructing the node's model realizer takes, held until the node starts.
+struct ModelRealizerStart {
+    model_input: crate::model::realizer::NodeViewModelInput,
+    pinned_input: NodeModelInput,
+    composition: crate::model::realizer::ModelControllerDependencies,
+    serving_targets: crate::serving_state::LocalServingTargetsPublisher,
+    preparation_logs: crate::deployment_logs::PreparationLogs,
+    workload_lifecycle: crate::deployment_logs::WorkloadLifecycle,
+    state: FileNodeState,
+    runtimes: crate::dispatch::model::RuntimeTargetMap,
+    model_cache: PathBuf,
+    nix_root_keeper: dotcore_artifact::NixRootKeeper,
+
+    /// Set once the realizer has discovered its workloads, which the node logs wait for.
+    realizer_started: Arc<AtomicBool>,
+    timing: Timing,
+    clock: Arc<dyn Clock>,
+}
+
+impl ModelRealizerStart {
+    /// The node's model starter: it keeps the pinned Nix roots, then constructs the realizer,
+    /// retrying until the accepted view lets it, and starts it. Its tasks and the realizer are
+    /// held by `lifecycle`.
+    fn into_starter(self, lifecycle: &NodeModelLifecycle) -> Box<dyn FnOnce() + Send> {
+        let model_slot = Arc::clone(&lifecycle.realizer);
+        let model_construction = Arc::clone(&lifecycle.construction);
+        let model_shutdown = lifecycle.shutdown.clone();
+        let model_root_keeper = Arc::clone(&lifecycle.root_keeper);
+        Box::new(move || {
+            // The node keeps the Nix artifacts it pins rooted for as long as it realizes
+            // deployments.
+            let keeper = tokio::spawn(log_unexpected_loop_end(
+                "nix_root_keeper",
+                self.nix_root_keeper.run(),
+            ));
+            *model_root_keeper.lock().expect("node Nix root keeper lock") =
+                Some(keeper.abort_handle());
+            let listener = crate::model::realizer::ModelRealizationInput::register_change_listener(
+                &self.model_input,
             );
-        });
-        *model_construction
-            .lock()
-            .expect("node model construction lock") = Some(construction.abort_handle());
-    });
-    let application = application_realizer_for(
-        &installed_targets,
-        &registry,
-        &accepted_view,
-        ApplicationRealizerSources {
-            state: state.clone(),
-            artifact_cache_root: paths.model_artifact_cache_root(),
-            nix,
-            fixed_pins: FixedLaunchPins {
-                store_paths: test_support.local_development_store_paths.clone(),
-            },
-            preparation_logs,
-            inventory: observation.inventory(),
-            timing: timing.application,
-            crash_window: timing.deployment.crash_window,
-            clock: Arc::clone(&clock),
-        },
-        publication_host,
-    )
-    .await?
-    .map(Arc::new);
-    let application_status = application
-        .as_ref()
-        .map(|application| application.status_owner());
-    // Application group resources are read with each collection, beside the runtime-reported
-    // workload memory.
+            let construction = tokio::spawn(async move {
+                let timing = self.timing;
+                let retry = timing.model.construction_retry_interval;
+                let realizer =
+                    construct_with_retry(listener, Arc::clone(&self.clock), retry, || {
+                        construct_model_realizer(
+                            crate::model::realizer::NodeModelRealizerDependencies {
+                                input: self.pinned_input.clone(),
+                                composition: self.composition.clone(),
+                                serving_targets: self.serving_targets.clone(),
+                                shutdown: model_shutdown.clone(),
+                                preparation_logs: self.preparation_logs.clone(),
+                                workload_lifecycle: self.workload_lifecycle.clone(),
+                                timing: timing.model,
+                                clock: Arc::clone(&self.clock),
+                                crash_window: timing.deployment.crash_window,
+                            },
+                            self.state.clone(),
+                            self.runtimes.clone(),
+                            self.model_cache.clone(),
+                        )
+                    })
+                    .await;
+                // Set before the observer can start a workload, so a follow re-resolving the
+                // workload when the realizer publishes its start always reads it.
+                self.realizer_started
+                    .store(true, std::sync::atomic::Ordering::Release);
+                realizer.start_observer();
+                *model_slot.lock().expect("node model lifecycle lock") = Some(realizer);
+                info!(
+                    event_kind = "node_model_composition",
+                    outcome = "started",
+                    "Node model realizer started from an authenticated complete view"
+                );
+            });
+            *model_construction
+                .lock()
+                .expect("node model construction lock") = Some(construction.abort_handle());
+        })
+    }
+}
+
+/// Composes the node's application realizer when it has application targets, and returns
+/// `observation` reading the realizer's group resources with each collection, beside the
+/// runtime-reported workload memory.
+async fn node_application_for(
+    targets: &[ExecutionTarget],
+    runtime_adapters: &RuntimeAdapterRegistry,
+    view: &AcceptedNodeViewAuthority,
+    sources: ApplicationRealizerSources,
+    publication_host: Option<Ipv4Addr>,
+    observation: NodeObservation,
+) -> Result<
+    (
+        Option<Arc<crate::application::NodeApplicationRealizer>>,
+        NodeObservation,
+    ),
+    CompositionError,
+> {
+    let application =
+        application_realizer_for(targets, runtime_adapters, view, sources, publication_host)
+            .await?
+            .map(Arc::new);
     let observation = match &application {
         Some(application) => observation.with_collection_reading(application.resource_reading()),
         None => observation,
     };
-    let workload_metrics = workload_metrics_writer(
-        &node_id,
-        &observation,
-        &metric_forwarder,
-        Arc::clone(&model_status) as _,
-        application.as_deref(),
-        Arc::clone(&clock),
-    );
-    let application_start: Box<dyn FnOnce() + Send> = match application.clone() {
+    Ok((application, observation))
+}
+
+/// Starts the node's application realizer, when it has one.
+fn application_start_for(
+    application: Option<Arc<crate::application::NodeApplicationRealizer>>,
+) -> Box<dyn FnOnce() + Send> {
+    match application {
         Some(application) => Box::new(move || {
             application.start_observer();
             info!(
@@ -521,51 +761,7 @@ pub(super) async fn compose_node(
             );
         }),
         None => Box::new(|| {}),
-    };
-    let log_owners = crate::deployment_logs::DeploymentLogOwners {
-        model: model_logs,
-        application: application
-            .as_ref()
-            .map(|application| application.log_owner()),
-    };
-    let session = NodeControlSession::new(
-        site_id,
-        node_id,
-        transports.control,
-        accepted_view.clone(),
-        installer,
-        observation.control.clone(),
-        observation.inventory(),
-        state,
-        model_status,
-        application_status,
-        timing.node_control,
-        clock,
-    );
-    let diagnostics =
-        crate::diagnostic::NodeDiagnosticReader::new(&paths.root, accepted_view.clone());
-    Ok(NodeServices {
-        view: accepted_view,
-        serving_targets: serving_targets_source,
-        log_owners,
-        diagnostics,
-        observation,
-        workload_metrics,
-        model_start,
-        application_start,
-        session,
-        lifecycle: NodeLifecycle {
-            _incarnation: incarnation,
-            _metric_forwarder: metric_forwarder_task,
-            _workload_metrics: WorkloadMetricsTask::default(),
-            _model: model_lifecycle,
-            _application: application,
-            #[cfg(test)]
-            model_runtimes: runtimes,
-            #[cfg(test)]
-            node_state: node_state_for_tests,
-        },
-    })
+    }
 }
 
 /// The node's per-collection metrics writer task once started, aborted with the node.
@@ -636,7 +832,7 @@ pub(super) async fn compose_manager_node_observation(
     registry: NodeRegistry,
     hardware_collector: Box<dyn HardwareSnapshotSource + Send + Sync>,
     paths: &dotcore_domain::SitePaths,
-    test_support: &BackendTestSupport,
+    settings: &BackendSettings,
 ) -> Result<NodeObservation, CompositionError> {
     let observation_configuration = node_observation_configuration(site, node_id.as_str())
         .map_err(|error| {
@@ -663,8 +859,8 @@ pub(super) async fn compose_manager_node_observation(
             observation_configuration_sha256: observation_configuration_sha256.as_str().to_owned(),
             incarnation,
             hardware_collector,
-            probes: capability_probes(paths, test_support),
-            clock: super::backend_clock(test_support),
+            probes: capability_probes(paths, settings),
+            clock: settings.clock(),
         },
         control.clone(),
         Arc::new(InProcessObservationSink::new(
@@ -800,10 +996,10 @@ pub(super) struct NodeObservationInputs {
 }
 
 /// Builds the node's runtime capability probes: the local Docker daemon, and the native host
-/// checks over the site's native state root, honoring the test launcher.
+/// checks over the site's native state root, with the launcher native workloads start with.
 pub(super) fn capability_probes(
     paths: &dotcore_domain::SitePaths,
-    test_support: &BackendTestSupport,
+    settings: &BackendSettings,
 ) -> RuntimeCapabilityProbes {
     RuntimeCapabilityProbes {
         docker: Arc::new(
@@ -811,7 +1007,7 @@ pub(super) fn capability_probes(
         ),
         native: Arc::new(dotcore_runtime_backends::native::NativeProbe::new(
             dotcore_runtime_backends::native::NativeStateRoot::for_site(&paths.root),
-            test_support.native_launcher.clone(),
+            settings.native_launcher(),
         )),
     }
 }
@@ -881,7 +1077,7 @@ async fn construct_model_realizer(
     state: FileNodeState,
     runtimes: crate::dispatch::model::RuntimeTargetMap,
     cache: PathBuf,
-) -> anyhow::Result<NodeModelRealizer> {
+) -> anyhow::Result<crate::model::realizer::ModelRealizer> {
     let observations = runtimes
         .discover_workloads()
         .await
@@ -1058,17 +1254,11 @@ async fn application_realizer_for(
 type NodeModelInput =
     crate::model::realizer::NodePinnedModelInput<crate::model::realizer::NodeViewModelInput>;
 
-type NodeModelRealizer = crate::model::realizer::ModelRealizer<
-    NodeModelInput,
-    FileNodeState,
-    crate::model::realizer::DurableModelRealizationResults,
->;
-
 /// Slot holding the node model realizer once its first construction succeeds, the tasks that
 /// construct it and keep its Nix roots, aborted with the node, and the realizer's shutdown,
 /// cancelled with the node.
 struct NodeModelLifecycle {
-    realizer: Arc<Mutex<Option<NodeModelRealizer>>>,
+    realizer: Arc<Mutex<Option<crate::model::realizer::ModelRealizer>>>,
     construction: Arc<Mutex<Option<tokio::task::AbortHandle>>>,
     root_keeper: Arc<Mutex<Option<tokio::task::AbortHandle>>>,
     shutdown: tokio_util::sync::CancellationToken,
@@ -1123,6 +1313,7 @@ fn launch_pin_resolver(
 }
 
 /// Integration-fixture launch identities standing in for a node's development source, by package.
+#[derive(Clone)]
 struct FixedLaunchPins {
     store_paths: std::collections::BTreeMap<String, String>,
 }

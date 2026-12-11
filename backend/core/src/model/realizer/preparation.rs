@@ -66,6 +66,20 @@ impl PreparationCoordinator {
         (entry, true)
     }
 
+    /// Records that the deployment's engine workload was created, so artifacts its preparation
+    /// replaced earlier no longer need the workload replaced.
+    pub(super) fn settle_replacement(&self, deployment_id: &str) {
+        let entry = self
+            .entries
+            .lock()
+            .unwrap_or_else(|value| value.into_inner())
+            .get(deployment_id)
+            .cloned();
+        if let Some(entry) = entry {
+            entry.lock().replacement_pending = false;
+        }
+    }
+
     pub(super) fn is_current(&self, deployment_id: &str, incarnation: u64) -> bool {
         self.entries
             .lock()
@@ -117,6 +131,7 @@ impl PreparationEntry {
                 cancellation: CancellationToken::new(),
                 active: None,
                 prepared_generation: None,
+                replacement_pending: false,
             }),
         }
     }
@@ -203,6 +218,15 @@ impl PreparationEntry {
         }
     }
 
+    /// Records whether this preparation `replaced` cached artifacts and returns whether the
+    /// deployment's workload still awaits replacement: a replacement stays pending across
+    /// preparations until the workload is created again.
+    pub(super) fn pending_replacement(&self, replaced: bool) -> bool {
+        let mut state = self.lock();
+        state.replacement_pending |= replaced;
+        state.replacement_pending
+    }
+
     pub(super) fn cancel_active(&self) {
         self.state
             .lock()
@@ -244,6 +268,10 @@ impl PreparationEntry {
         let mut state = self.state.lock().unwrap_or_else(|value| value.into_inner());
         state.gate = PreparationGate::Retired;
         state.cancellation.cancel();
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, EntryState> {
+        self.state.lock().unwrap_or_else(|value| value.into_inner())
     }
 }
 
@@ -294,6 +322,8 @@ struct EntryState {
     cancellation: CancellationToken,
     active: Option<Arc<PreparationCompletion>>,
     prepared_generation: Option<u64>,
+    // Preparation replaced cached artifacts that the deployment's workload may still hold open.
+    replacement_pending: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

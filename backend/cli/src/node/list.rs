@@ -37,7 +37,7 @@ pub(crate) fn node_list(
     format: OutputFormat,
 ) -> anyhow::Result<()> {
     let site_dir = paths.site_dir()?;
-    let listing = list_site_nodes(&site_dir, &dotcore::model::site_declaration_rules())
+    let listing = list_site_nodes(&site_dir, &dotcore::composition::site_rules())
         .with_context(|| format!("cannot list the nodes of {}", site_dir.display()))?;
 
     if format == OutputFormat::Yaml {

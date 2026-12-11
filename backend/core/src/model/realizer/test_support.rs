@@ -34,9 +34,9 @@ use tokio::sync::Notify;
 
 use crate::model::deployment_state::loading_state;
 use crate::model::lifecycle::ModelLifecycleError;
-use crate::model::owner::DesiredDeploymentRepository;
 use crate::model::realizer::ModelRealizationInput;
 use crate::model::realizer::launch::resolved_launch;
+use crate::model::repository::ModelDeclarationRepository;
 use crate::model::test_support::{
     TestCurrent, TestDesired, set_test_oci_reference, test_desired_deployment, test_placement,
     test_site,
@@ -390,12 +390,8 @@ pub(super) enum AcquisitionOutcome {
     Failed(&'static str),
 }
 
-/// Node realizer over test input that also confirms cleanup, as the in-crate realizer tests
-/// drive it.
-pub(super) type TestRealizer = super::ModelRealizer<TestDesired, TestCurrent, TestDesired>;
-
 pub(super) struct AcquisitionControllerHarness {
-    controller: TestRealizer,
+    controller: super::ModelRealizer,
     desired: TestDesired,
     current: TestCurrent,
     acquisition: Arc<ControlledOciPreparer>,
@@ -456,7 +452,7 @@ impl AcquisitionControllerHarness {
         )
     }
 
-    pub(super) fn controller(&self) -> TestRealizer {
+    pub(super) fn controller(&self) -> super::ModelRealizer {
         self.controller.clone()
     }
 
@@ -575,15 +571,7 @@ impl AcquisitionControllerHarness {
     pub(super) fn load(&self) -> ModelDeploymentDeclaration {
         let loaded = self
             .desired
-            .load_model(
-                "fixture-model",
-                "fixture-profile",
-                &test_placement(),
-                &crate::test_support::local_model_configuration(),
-                &crate::model::domain::ModelDeploymentExposureIntent::Hidden,
-                None,
-                &crate::capacity::NodeWorkloads::new(),
-            )
+            .declare_local("fixture-model", &test_placement())
             .expect("present intent");
         self.desired.listener().notify_one();
         loaded
@@ -909,7 +897,7 @@ impl AcquisitionControllerHarness {
         builder
             .insert("target-one", AcquisitionRuntime(runtime.clone()))
             .expect("Runtime adapter");
-        let controller = TestRealizer::for_test(
+        let controller = super::ModelRealizer::for_test(
             desired.clone(),
             current.clone(),
             builder.build().expect("Runtime map"),

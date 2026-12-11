@@ -66,6 +66,7 @@ use dotcore_site::{
     store::{FileCurrentState, InMemoryCurrentState},
     view::fencing::{ActionAssignment, ManagerSession, NodeIncarnation, NodeViewProjection},
 };
+use futures_util::future::BoxFuture;
 use tokio::sync::Notify;
 
 use super::*;
@@ -82,9 +83,7 @@ use crate::application::repository::{
     CurrentApplicationRepository,
 };
 pub(super) use crate::test_support::{sequential_secret, test_secret_generator};
-use dotcore_proto::dotcore::application::v1::{
-    ApplicationDeployment, ListApplicationDeploymentsResponse, ListApplicationTargetsResponse,
-};
+use dotcore_proto::dotcore::application::v1::ApplicationDeployment;
 
 #[derive(Default)]
 pub(super) struct FailingApplicationPreparer {
@@ -572,21 +571,22 @@ impl ApplicationDeclarationRepository for TestApplicationDeclarationRepository {
         })
     }
 
-    fn with_declared_deployment_ids<T>(
+    fn with_declared_deployment_ids(
         &self,
-        read: impl FnOnce(&std::collections::BTreeSet<String>) -> T,
-    ) -> Result<T, ApplicationRepositoryError> {
+        read: &mut dyn FnMut(&std::collections::BTreeSet<String>),
+    ) -> Result<(), ApplicationRepositoryError> {
         let state = self
             .state
             .lock()
             .map_err(|_| ApplicationRepositoryError::Unavailable)?;
-        Ok(read(
+        read(
             &state
                 .1
                 .iter()
                 .map(|deployment| deployment.application_deployment_id.clone())
                 .collect(),
-        ))
+        );
+        Ok(())
     }
 }
 
@@ -872,7 +872,8 @@ pub(super) fn manager_controller(
     desired: SiteRepository,
     current: FileCurrentState,
     target_capabilities: Arc<dyn TargetCapabilitySource>,
-) -> ApplicationController<SiteRepository, FileCurrentState> {
+    node_status: ManagerNodeControlCoordinator,
+) -> ApplicationController {
     let mut local = application();
     local.application_id = "local-webui".to_owned();
     local.graph.as_mut().expect("graph").services[0].artifact = Some(local_artifact("open-webui"));
@@ -893,9 +894,19 @@ pub(super) fn manager_controller(
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status,
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("manager apps controller")
+}
+
+/// A node-control coordinator no node has reported to, so every node-hosted deployment reads as
+/// unavailable.
+pub(super) fn test_node_status_source() -> ManagerNodeControlCoordinator {
+    ManagerNodeControlCoordinator::on_system_clock(
+        ManagerSession::generate().expect("manager session"),
+    )
 }
 
 pub(super) fn node_target_capabilities() -> Arc<dyn TargetCapabilitySource> {
@@ -912,7 +923,7 @@ pub(super) fn node_target_capabilities() -> Arc<dyn TargetCapabilitySource> {
 }
 
 pub(super) async fn listed_state(
-    controller: &ApplicationController<SiteRepository, FileCurrentState>,
+    controller: &ApplicationController,
     deployment_id: &str,
 ) -> ApplicationDeploymentState {
     controller
@@ -1182,6 +1193,8 @@ where
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
         artifacts,
     )
@@ -1208,15 +1221,19 @@ where
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver,
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("Apps controller")
 }
 
 /// Owner-only apps controller over the platform catalog, for tests of owner operations alone.
-pub(super) fn owner_controller<D, S>(desired: D, current: S) -> ApplicationController<D, S>
+pub(super) fn owner_controller<S>(
+    desired: impl ApplicationDeclarationRepository + 'static,
+    current: S,
+) -> ApplicationController
 where
-    D: ApplicationDeclarationRepository + 'static,
     S: CurrentApplicationRepository + ApplicationLifecycleGenerations + 'static,
 {
     ApplicationController::new(
@@ -1228,6 +1245,8 @@ where
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("Apps controller")
@@ -1263,7 +1282,7 @@ pub(super) fn target_runtimes(
 /// owner operations and realization passes without a node view or status reports. The node
 /// records start out owning every deployment declared when the pair is built.
 pub(super) struct TestController<D, S> {
-    pub(super) owner: ApplicationController<D, S>,
+    pub(super) owner: ApplicationController,
     pub(super) realizer: Arc<ApplicationRealizer>,
     pub(super) desired: D,
     pub(super) current: S,
@@ -1395,37 +1414,28 @@ where
 {
     fn list_deployments(
         &self,
-    ) -> impl Future<Output = Result<ListApplicationDeploymentsResponse, ApplicationLifecycleError>> + Send
-    {
+    ) -> BoxFuture<'_, Result<Vec<ApplicationDeployment>, ApplicationLifecycleError>> {
         self.owner.list_deployments()
     }
 
     fn get_deployment(
         &self,
         deployment_id: String,
-    ) -> impl Future<Output = Result<ApplicationDeployment, ApplicationLifecycleError>> + Send {
+    ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
         self.owner.get_deployment(deployment_id)
-    }
-
-    fn list_targets(
-        &self,
-        application_id: String,
-    ) -> impl Future<Output = Result<ListApplicationTargetsResponse, ApplicationLifecycleError>> + Send
-    {
-        self.owner.list_targets(application_id)
     }
 
     fn create_deployment(
         &self,
         request: CreateApplicationDeploymentRequest,
-    ) -> impl Future<Output = Result<ApplicationDeployment, ApplicationLifecycleError>> + Send {
+    ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
         self.owner.create_deployment(request)
     }
 
     fn remove_deployment(
         &self,
         deployment_id: String,
-    ) -> impl Future<Output = Result<ApplicationDeployment, ApplicationLifecycleError>> + Send {
+    ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
         self.owner.remove_deployment(deployment_id)
     }
 
@@ -1433,21 +1443,21 @@ where
         &self,
         deployment_id: String,
         patch: dotcore_domain::deployment::metadata::DeploymentMetadataPatch,
-    ) -> impl Future<Output = Result<ApplicationDeployment, ApplicationLifecycleError>> + Send {
+    ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
         self.owner.update_metadata(deployment_id, patch)
     }
 
     fn pause_deployment(
         &self,
         deployment_id: String,
-    ) -> impl Future<Output = Result<ApplicationDeployment, ApplicationLifecycleError>> + Send {
+    ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
         self.owner.pause_deployment(deployment_id)
     }
 
     fn resume_deployment(
         &self,
         deployment_id: String,
-    ) -> impl Future<Output = Result<ApplicationDeployment, ApplicationLifecycleError>> + Send {
+    ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
         self.owner.resume_deployment(deployment_id)
     }
 }
@@ -2927,7 +2937,7 @@ pub(super) fn local_artifact(
 pub(super) fn controller_for_target_inventory(
     application: Application,
     inventory: TargetCapabilityInventory,
-) -> ApplicationController<TestApplicationDeclarationRepository, InMemoryCurrentState> {
+) -> ApplicationController {
     controller_for_application_and_target_source(
         application,
         TestApplicationDeclarationRepository::open(Path::new("."), "site-one")
@@ -2940,7 +2950,7 @@ pub(super) fn controller_for_application_and_target_source(
     application: Application,
     desired: TestApplicationDeclarationRepository,
     target_capabilities: Arc<dyn TargetCapabilitySource>,
-) -> ApplicationController<TestApplicationDeclarationRepository, InMemoryCurrentState> {
+) -> ApplicationController {
     ApplicationController::new(
         Arc::new(
             CatalogBuilder::new()
@@ -2955,6 +2965,8 @@ pub(super) fn controller_for_application_and_target_source(
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("Apps controller")

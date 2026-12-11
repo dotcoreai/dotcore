@@ -108,8 +108,8 @@ pub(super) async fn status_from_observation(
 /// Records the failed state `failed` builds from a deployment's retained state after its engine
 /// crashed. Returns whether it recorded it, which it does not when no state is retained or the
 /// deployment already failed.
-pub(super) fn apply_crash_failure<S: crate::model::current_state::CurrentStateRepository>(
-    state: &S,
+pub(super) fn apply_crash_failure(
+    state: &dyn crate::model::current_state::CurrentStateRepository,
     desired: &ModelDeploymentDeclaration,
     failed: impl FnOnce(&ModelDeploymentState) -> ModelDeploymentState,
 ) -> Result<bool, ModelLifecycleError> {
@@ -139,12 +139,57 @@ pub(super) fn apply_crash_failure<S: crate::model::current_state::CurrentStateRe
     Ok(true)
 }
 
-pub(super) fn apply_observation<S: crate::model::current_state::CurrentStateRepository>(
-    state: &S,
+pub(super) fn apply_observation(
+    state: &dyn crate::model::current_state::CurrentStateRepository,
     desired: &ModelDeploymentDeclaration,
     observation: &WorkloadObservation,
     lifecycle: ModelDeploymentStatus,
     execution_target: Option<&dotcore_runtime::ExecutionTarget>,
+) -> Result<(), ModelLifecycleError> {
+    apply_status(
+        state,
+        desired,
+        observation,
+        lifecycle,
+        execution_target,
+        None,
+    )
+}
+
+/// Records a deployment whose stopped `workload` failed to start again as loading, explained by
+/// the start error's `status_message`, so it shows why it is not starting while it retries.
+pub(super) fn apply_failed_start(
+    state: &dyn crate::model::current_state::CurrentStateRepository,
+    desired: &ModelDeploymentDeclaration,
+    workload: &ObservedWorkload,
+    execution_target: Option<&dotcore_runtime::ExecutionTarget>,
+    status_message: &str,
+) -> Result<(), ModelLifecycleError> {
+    apply_status(
+        state,
+        desired,
+        &WorkloadObservation::Starting(workload.clone()),
+        ModelDeploymentStatus::Loading,
+        execution_target,
+        Some(status_message),
+    )
+}
+
+/// Status message of a deployment whose engine failed to start again and is retried, naming the
+/// start error's `reason`.
+pub(super) fn failed_start_message(reason: &str) -> String {
+    format!("Starting the engine failed, retrying: {reason}")
+}
+
+/// Records the deployment's `lifecycle` status from `observation`, with `status_message` in place
+/// of the status's plain message when given. An unchanged record of the generation isn't written.
+fn apply_status(
+    state: &dyn crate::model::current_state::CurrentStateRepository,
+    desired: &ModelDeploymentDeclaration,
+    observation: &WorkloadObservation,
+    lifecycle: ModelDeploymentStatus,
+    execution_target: Option<&dotcore_runtime::ExecutionTarget>,
+    status_message: Option<&str>,
 ) -> Result<(), ModelLifecycleError> {
     let snapshot = state.snapshot().map_err(current_error)?;
     let existing = snapshot
@@ -177,12 +222,18 @@ pub(super) fn apply_observation<S: crate::model::current_state::CurrentStateRepo
         };
         advance_start_step(&mut next_state, step);
     }
+    if let Some(status_message) = status_message {
+        next_state.status_message = status_message.to_owned();
+    }
+    // A loading record also compares its message, so a start error's reason is refreshed when it
+    // changes and cleared once a start succeeds.
     if reconciled_generation(existing.as_ref(), desired)
         && prior.is_some_and(|state| {
             state.status() == lifecycle
                 && state.observed_placements == next_state.observed_placements
                 && (lifecycle != ModelDeploymentStatus::Loading
-                    || state.activation == next_state.activation)
+                    || (state.activation == next_state.activation
+                        && state.status_message == next_state.status_message))
                 && state.steps == next_state.steps
         })
     {
@@ -233,22 +284,27 @@ pub(super) fn generation_state(
 /// generation. An unconfirmed Start from newer intent the manager lost becomes an uncertain
 /// failure instead of a retry, while one superseded by a newer Resume restarts that Resume as a
 /// paused record would. Any other activation moves to the declared generation, and a failure
-/// stays terminal. Returns `None` when no rebinding applies.
-pub(super) fn record_for_declared_generation(
+/// stays terminal. Any state it builds is stamped at `now`. Returns `None` when no rebinding
+/// applies.
+pub(super) fn record_for_declared_generation_at(
     record: &CurrentModelDeployment,
     desired: &ModelDeploymentDeclaration,
+    now: Timestamp,
 ) -> Option<CurrentModelDeployment> {
+    if !needs_generation_rebind(record, desired) {
+        return None;
+    }
     let generation = desired.lifecycle_generation;
     let state = record.state.as_ref()?;
     let state = match state.activation.as_ref() {
         Some(activation) if activation.lifecycle_generation != generation => {
             if resume_phase(state) == ModelDeploymentActivationPhase::StartInFlight {
                 if activation.lifecycle_generation > generation {
-                    resume_start_uncertain_state(state)
+                    resume_start_uncertain_state_at(state, now)
                 } else {
                     // A pause and resume the node never observed separate the unconfirmed
                     // Start from the declared Resume, which waits for its own Start.
-                    resuming_state(generation)
+                    resuming_state_at(generation, now)
                 }
             } else {
                 let mut state = state.clone();
@@ -260,18 +316,31 @@ pub(super) fn record_for_declared_generation(
                 state
             }
         }
-        _ if state.status() == ModelDeploymentStatus::Failed
-            && record.reconciled_lifecycle_generation != Some(generation)
-            && !resumes_after_unobserved_pause(record, desired) =>
-        {
-            state.clone()
-        }
-        _ => return None,
+        // A failure of another generation stays terminal.
+        _ => state.clone(),
     };
     Some(CurrentModelDeployment {
         reconciled_lifecycle_generation: Some(generation),
         state: Some(state),
         ..record.clone()
+    })
+}
+
+/// Reports whether a retained record's Resume activation or failure belongs to another lifecycle
+/// generation than `desired`'s, so it must be rebound before the deployment goes on.
+pub(super) fn needs_generation_rebind(
+    record: &CurrentModelDeployment,
+    desired: &ModelDeploymentDeclaration,
+) -> bool {
+    let generation = desired.lifecycle_generation;
+    record.state.as_ref().is_some_and(|state| {
+        state
+            .activation
+            .as_ref()
+            .is_some_and(|activation| activation.lifecycle_generation != generation)
+            || (state.status() == ModelDeploymentStatus::Failed
+                && record.reconciled_lifecycle_generation != Some(generation)
+                && !resumes_after_unobserved_pause(record, desired))
     })
 }
 
@@ -333,7 +402,12 @@ pub(super) fn loading_state() -> ModelDeploymentState {
 
 /// Fresh Loading state of a local deployment whose start was just requested, on its first step.
 pub(super) fn start_requested_state() -> ModelDeploymentState {
-    let mut state = loading_state();
+    start_requested_state_at(now())
+}
+
+/// Fresh Loading state of a deployment whose start was requested at `now`.
+fn start_requested_state_at(now: Timestamp) -> ModelDeploymentState {
+    let mut state = deployment_status_state_at(ModelDeploymentStatus::Loading, None, None, now);
     advance_start_step(&mut state, ModelDeploymentStep::CheckingArtifacts);
     state
 }
@@ -356,13 +430,16 @@ pub(super) fn first_realization_pending(state: &ModelDeploymentState) -> bool {
         && state.status_message == PREPARING_MODEL_REALIZATION
 }
 
-pub(super) fn realization_startup_admitted_state(
+/// Admits the startup of a first realization still pending, stamped at `now`; `None` when
+/// `previous` isn't a first realization pending.
+pub(super) fn realization_startup_admitted_state_at(
     previous: Option<&ModelDeploymentState>,
+    now: Timestamp,
 ) -> Option<ModelDeploymentState> {
     let previous = previous.filter(|state| first_realization_pending(state))?;
     let mut state = previous.clone();
     state.status_message = STARTING_MODEL_REALIZATION.to_owned();
-    state.updated_at = Some(now());
+    state.updated_at = Some(now);
     advance_start_step(&mut state, ModelDeploymentStep::CheckingArtifacts);
     Some(state)
 }
@@ -491,7 +568,13 @@ fn bytes_progress(progress: ModelArtifactProgress) -> ModelDeploymentProgress {
 }
 
 pub(super) fn resuming_state(lifecycle_generation: u64) -> ModelDeploymentState {
-    let mut state = start_requested_state();
+    resuming_state_at(lifecycle_generation, now())
+}
+
+/// Loading state of a deployment whose Resume at `lifecycle_generation` was recorded at `now`
+/// and waits for its Start.
+pub(super) fn resuming_state_at(lifecycle_generation: u64, now: Timestamp) -> ModelDeploymentState {
+    let mut state = start_requested_state_at(now);
     state.status_message = "Resuming".to_owned();
     state.activation = Some(ModelDeploymentActivation {
         phase: ModelDeploymentActivationPhase::AwaitingStart as i32,
@@ -547,11 +630,19 @@ pub(super) fn resume_start_state(
 pub(super) fn resume_start_uncertain_state(
     previous: &ModelDeploymentState,
 ) -> ModelDeploymentState {
+    resume_start_uncertain_state_at(previous, now())
+}
+
+/// Failed state of a Resume whose Start outcome was found uncertain at `now`.
+fn resume_start_uncertain_state_at(
+    previous: &ModelDeploymentState,
+    now: Timestamp,
+) -> ModelDeploymentState {
     let mut state = previous.clone();
     state.status = ModelDeploymentStatus::Failed as i32;
     state.status_message = "Resume start outcome uncertain".to_owned();
     state.progress = None;
-    state.updated_at = Some(now());
+    state.updated_at = Some(now);
     state.activation = None;
     state.failure = Some(ModelDeploymentFailure {
         code: "resume_start_uncertain".to_owned(),
@@ -807,7 +898,16 @@ pub(super) fn deployment_status_state(
     workload: Option<&ObservedWorkload>,
     execution_target: Option<&dotcore_runtime::ExecutionTarget>,
 ) -> ModelDeploymentState {
-    let timestamp = now();
+    deployment_status_state_at(lifecycle, workload, execution_target, now())
+}
+
+/// Builds the state [`deployment_status_state`] builds, started and updated at `timestamp`.
+fn deployment_status_state_at(
+    lifecycle: ModelDeploymentStatus,
+    workload: Option<&ObservedWorkload>,
+    execution_target: Option<&dotcore_runtime::ExecutionTarget>,
+    timestamp: Timestamp,
+) -> ModelDeploymentState {
     ModelDeploymentState {
         status: lifecycle as i32,
         activation: None,
@@ -996,10 +1096,10 @@ mod tests {
         artifact_preparation_stage_state, checking_model_artifacts_state,
         configuration_with_source, current_error, deployment_status_state, desired_error,
         downloading_state, engine_image_acquisition_failed_state, engine_startup_failed_state,
-        failed_state, first_realization_pending_state, generation_state, loading_state,
+        failed_state, first_realization_pending_state, generation_state, loading_state, now,
         partial_current_error, paused_state, pausing_state, preparation_completed_state,
-        previously_realized, realization_prepared_state, realization_startup_admitted_state,
-        record_for_declared_generation, resume_recovery_required_state,
+        previously_realized, realization_prepared_state, realization_startup_admitted_state_at,
+        record_for_declared_generation_at, resume_recovery_required_state,
         resume_start_uncertain_state, resuming_state, runtime_startup_progress_state,
         start_requested_state, state_from_observation, status_from_observation, unavailable_state,
         unloading_state, verification_progress_state,
@@ -1007,7 +1107,7 @@ mod tests {
     use crate::model::lifecycle::ModelLifecycleError;
     use crate::model::{
         current_state::{CurrentStateError, CurrentStateRepository as _},
-        repository::ModelDeclarationRepositoryError,
+        declaration_error::ModelDeclarationError,
         test_support::{
             TestCurrent, current_deployment, expected_identity, expected_start_steps,
             test_desired_deployment, test_engine_integrations, test_ninfer_desired_deployment,
@@ -1570,7 +1670,10 @@ mod tests {
                 Loading,
             ),
             (
-                realization_startup_admitted_state(Some(&first_realization_pending_state())),
+                realization_startup_admitted_state_at(
+                    Some(&first_realization_pending_state()),
+                    now(),
+                ),
                 "Starting model realization",
                 Downloading,
             ),
@@ -1936,7 +2039,10 @@ mod tests {
             ),
             (
                 "startup admitted",
-                realization_startup_admitted_state(Some(&first_realization_pending_state())),
+                realization_startup_admitted_state_at(
+                    Some(&first_realization_pending_state()),
+                    now(),
+                ),
                 0,
             ),
             (
@@ -2203,7 +2309,8 @@ mod tests {
         let mut awaiting = record.clone();
         let state = awaiting.state.as_mut().expect("state");
         state.activation = resuming_state(previous_generation.lifecycle_generation).activation;
-        let rebound = record_for_declared_generation(&awaiting, &desired).expect("rebound");
+        let rebound =
+            record_for_declared_generation_at(&awaiting, &desired, now()).expect("rebound");
         assert_eq!(step(rebound.state), None);
 
         apply_observation(
@@ -2257,24 +2364,22 @@ mod tests {
         ));
 
         assert!(matches!(
-            ModelLifecycleError::from_model_repository(
-                ModelDeclarationRepositoryError::DeploymentNotFound("deployment".to_owned())
-            ),
+            ModelLifecycleError::from_declaration(ModelDeclarationError::DeploymentNotFound(
+                "deployment".to_owned()
+            )),
             ModelLifecycleError::NotFound
         ));
         assert!(matches!(
-            ModelLifecycleError::from_model_repository(
-                ModelDeclarationRepositoryError::ExecutionTargetNotFound("target-one".to_owned())
+            ModelLifecycleError::from_declaration(
+                ModelDeclarationError::ExecutionTargetNotFound("target-one".to_owned())
             ),
             ModelLifecycleError::ExecutionTargetNotFound(target_id) if target_id == "target-one"
         ));
         assert!(matches!(
-            ModelLifecycleError::from_model_repository(
-                ModelDeclarationRepositoryError::InvalidTransition {
-                    deployment_id: "deployment".to_owned(),
-                    operation: "pause",
-                }
-            ),
+            ModelLifecycleError::from_declaration(ModelDeclarationError::InvalidTransition {
+                deployment_id: "deployment".to_owned(),
+                operation: "pause",
+            }),
             ModelLifecycleError::FailedPrecondition
         ));
         assert!(matches!(

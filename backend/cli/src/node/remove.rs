@@ -13,7 +13,7 @@ use std::path::Path;
 
 use anyhow::Context;
 use clap::Args;
-use dotcore::model::engine::declaration_validator;
+use dotcore_catalog::OciArtifactPolicy;
 use dotcore_proto::{
     dotcore::site::v1::{
         ExecutionTarget, ListMachinesRequest, Machine, MachineRemovalDeployment,
@@ -25,7 +25,6 @@ use dotcore_proto::{
 };
 use dotcore_site::{
     SITE_FILE,
-    initial::validation::SiteInputBundleValidator,
     membership::{
         NodeRemoval, NodeRemovalPlan, OfflineSite, OfflineSiteError, list_site_nodes,
         looks_like_node_id, removal_plan,
@@ -90,10 +89,7 @@ fn open_stopped_site(site_dir: &Path) -> anyhow::Result<Option<OfflineSite>> {
     }
     match OfflineSite::open(
         site_dir,
-        &SiteInputBundleValidator::new(
-            declaration_validator(),
-            dotcore::model::site_declaration_rules(),
-        ),
+        &dotcore::composition::site_input_validator(OciArtifactPolicy::DigestRequired),
     ) {
         Ok(site) => Ok(Some(site)),
         Err(OfflineSiteError::SiteLocked { .. }) => Ok(None),
@@ -111,7 +107,7 @@ fn remove_from_stopped_site(
     arguments: &NodeRemoveArgs,
     format: OutputFormat,
 ) -> anyhow::Result<()> {
-    let nodes = list_site_nodes(site_dir, &dotcore::model::site_declaration_rules())
+    let nodes = list_site_nodes(site_dir, &dotcore::composition::site_rules())
         .with_context(|| {
             format!(
                 "cannot remove a node from the site at {}",

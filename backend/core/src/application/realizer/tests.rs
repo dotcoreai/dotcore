@@ -107,6 +107,8 @@ async fn application_artifact_verification_failure_fails_the_deployment_without_
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
         artifacts,
     )
@@ -1737,6 +1739,8 @@ async fn unknown_group_after_restart_is_rehydrated_before_present_or_absent_reco
                 configuration_sources: ApplicationConfigurationSources::default(),
                 inference_route_resolver: test_inference_route_resolver(),
                 secret_generator: test_secret_generator(),
+                node_status: test_node_status_source(),
+                node_logs: crate::test_support::disconnected_node_logs(),
             },
         )
         .expect("Apps controller");
@@ -1787,6 +1791,8 @@ async fn cold_absent_reconciliation_passes_stable_identity_to_runtime_cleanup() 
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("Apps controller");
@@ -1982,6 +1988,8 @@ async fn teardown_startup_allows_target_drift_and_retains_missing_runtime_for_re
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("teardown controller without configured runtime");
@@ -2064,6 +2072,8 @@ async fn teardown_retries_exact_network_only_residue_and_finalizes_records() {
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("Apps controller");
@@ -2598,6 +2608,8 @@ async fn present_completes_in_process_network_only_residue_after_failed_removal(
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("Apps controller");
@@ -2945,6 +2957,9 @@ fn changed_configuration_attachments_reject_stale_workload_observations() {
         )
         .expect("Runtime adapter");
     let runtimes = runtime_builder.build();
+    let backend = runtimes
+        .backend_id("application-target-one")
+        .expect("Runtime backend");
     let stale_observation = TargetWorkloadGroupObservation {
         execution_target_id: "application-target-one".to_owned(),
         observation: WorkloadGroupObservation::Observed(ObservedWorkloadGroup {
@@ -2981,7 +2996,7 @@ fn changed_configuration_attachments_reject_stale_workload_observations() {
             &stale_observation,
             &stale_launch,
             "application-target-one",
-            &runtimes
+            &backend
         )
         .is_some()
     );
@@ -2990,7 +3005,7 @@ fn changed_configuration_attachments_reject_stale_workload_observations() {
             &stale_observation,
             &expected_launch,
             "application-target-one",
-            &runtimes
+            &backend
         )
         .is_none()
     );
@@ -3004,7 +3019,7 @@ fn changed_configuration_attachments_reject_stale_workload_observations() {
             &other_node_observation,
             &stale_launch,
             "application-target-one",
-            &runtimes
+            &backend
         )
         .is_none()
     );
@@ -3013,7 +3028,7 @@ fn changed_configuration_attachments_reject_stale_workload_observations() {
             &other_node_observation,
             &stale_launch,
             "application-target-one",
-            &runtimes
+            &backend
         )
         .is_none()
     );
@@ -3525,7 +3540,11 @@ async fn reconciliation_relaunches_only_when_the_linked_route_name_changes() {
                 &observed,
                 &current_launch,
                 "application-target-one",
-                &controller.realizer.runtimes,
+                &controller
+                    .realizer
+                    .runtimes
+                    .backend_id("application-target-one")
+                    .expect("Runtime backend"),
             )
             .is_some(),
             !expected_calls.is_empty(),
@@ -3669,6 +3688,311 @@ async fn reconciliation_replaces_changed_completed_non_route_projection() {
             [("web", WorkloadUnitState::Running)],
             dotcore_runtime::RuntimeBackendId("runtime/paused-matrix-test".to_owned()),
         )]
+    );
+    drop(controller);
+    fs::remove_dir_all(directory).expect("test directory cleanup");
+}
+
+#[tokio::test]
+async fn present_stale_group_is_removed_then_prepared_created_and_announced_once() {
+    let original_declaration = configured_deployment(
+        ApplicationDeploymentDesiredState::Present,
+        "http://192.0.2.10:6470/v1",
+    );
+    let declaration = configured_deployment(
+        ApplicationDeploymentDesiredState::Present,
+        "http://192.0.2.11:6470/v1",
+    );
+    let original_launch = workload_group_launch(
+        &original_declaration,
+        Ipv4Addr::LOCALHOST,
+        test_inference_route_resolver().as_ref(),
+    )
+    .expect("original launch");
+    let current_launch = workload_group_launch(
+        &declaration,
+        Ipv4Addr::LOCALHOST,
+        test_inference_route_resolver().as_ref(),
+    )
+    .expect("current launch");
+    let directory = test_directory();
+    let desired = TestApplicationDeclarationRepository::open(&directory, "site-one")
+        .expect("declaration repository");
+    let current =
+        TestCurrentApplicationRepository::open(&directory, "site-one").expect("current repository");
+    desired
+        .upsert(declaration.clone(), 0)
+        .expect("desired declaration");
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let removed_groups = Arc::new(Mutex::new(Vec::new()));
+    let preparer = Arc::new(RecordingApplicationPreparer {
+        requests: Mutex::new(Vec::new()),
+        calls: Arc::clone(&calls),
+    });
+    let controller = controller_with_runtime_and_artifacts(
+        desired,
+        current.clone(),
+        PausedMatrixRuntime::with_recovery(
+            vec![group_observation(
+                &original_launch,
+                [("web", WorkloadUnitState::Running)],
+                false,
+            )],
+            group_observation(
+                &current_launch,
+                [("web", WorkloadUnitState::Running)],
+                false,
+            ),
+            Arc::clone(&calls),
+            Arc::clone(&removed_groups),
+        ),
+        dotcore_artifact::ArtifactManager::new(directory.join("artifacts"), Some(preparer))
+            .expect("artifact manager"),
+    );
+    let mut changes = controller
+        .realizer
+        .lifecycle
+        .subscribe(&declaration.application_deployment_id);
+
+    controller
+        .realizer
+        .reconcile()
+        .await
+        .expect("reconciliation");
+
+    assert_eq!(
+        *calls.lock().expect("Runtime calls"),
+        ["remove", "prepare", "create"]
+    );
+    assert_eq!(
+        *removed_groups.lock().expect("Removed workload groups"),
+        vec![observed_group(
+            &original_launch,
+            [("web", WorkloadUnitState::Running)],
+            dotcore_runtime::RuntimeBackendId("runtime/paused-matrix-test".to_owned()),
+        )]
+    );
+    assert_eq!(
+        announced_changes(&controller.realizer, &mut changes).await,
+        [started("web")]
+    );
+    drop(controller);
+    fs::remove_dir_all(directory).expect("test directory cleanup");
+}
+
+#[tokio::test]
+async fn teardown_of_a_stale_group_only_ensures_it_absent_and_never_replaces_it() {
+    let stale_launch = workload_group_launch(
+        &configured_deployment(
+            ApplicationDeploymentDesiredState::Present,
+            "http://192.0.2.10:6470/v1",
+        ),
+        Ipv4Addr::LOCALHOST,
+        test_inference_route_resolver().as_ref(),
+    )
+    .expect("stale launch");
+    let declaration = configured_deployment(
+        ApplicationDeploymentDesiredState::Teardown,
+        "http://192.0.2.11:6470/v1",
+    );
+    let directory = test_directory();
+    let desired = TestApplicationDeclarationRepository::open(&directory, "site-one")
+        .expect("declaration repository");
+    let current =
+        TestCurrentApplicationRepository::open(&directory, "site-one").expect("current repository");
+    desired
+        .upsert(declaration.clone(), 0)
+        .expect("desired declaration");
+    current
+        .upsert(
+            CurrentApplicationDeployment {
+                application_deployment_id: declaration.application_deployment_id.clone(),
+                record_revision: 0,
+                state: Some(queued_state()),
+                reconciled_lifecycle_generation: None,
+            },
+            None,
+        )
+        .expect("current deployment");
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let controller = controller_with_runtime(
+        desired.clone(),
+        current.clone(),
+        TeardownSequenceRuntime::new(
+            stale_launch.clone(),
+            vec![teardown_group_observation(
+                &stale_launch,
+                [("web", WorkloadUnitState::Running)],
+            )],
+            vec![WorkloadGroupObservation::Absent {
+                group_id: stale_launch.group_id.clone(),
+                correlation: stale_launch.correlation.clone(),
+                backend_id: dotcore_runtime::RuntimeBackendId(
+                    "runtime/teardown-sequence-test".to_owned(),
+                ),
+            }],
+            Arc::clone(&calls),
+        ),
+    );
+
+    controller
+        .realizer
+        .reconcile()
+        .await
+        .expect("teardown reconciliation");
+
+    assert_eq!(*calls.lock().expect("Runtime calls"), ["ensure-absent"]);
+    assert!(
+        desired
+            .snapshot()
+            .expect("final desired")
+            .deployments
+            .is_empty()
+    );
+    assert!(
+        current
+            .snapshot()
+            .expect("final current")
+            .deployments
+            .is_empty()
+    );
+    drop(controller);
+    fs::remove_dir_all(directory).expect("test directory cleanup");
+}
+
+#[tokio::test]
+async fn paused_route_bound_stale_group_is_replaced_then_stopped_as_pausing() {
+    let mut declaration = deployment(ApplicationDeploymentDesiredState::Paused);
+    declaration.snapshot = Some(resolved_snapshot(application_with_route_input()));
+    declaration.inference_route_id = Some("route-id".to_owned());
+    let original_launch = workload_group_launch(
+        &declaration,
+        Ipv4Addr::LOCALHOST,
+        test_inference_route_resolver().as_ref(),
+    )
+    .expect("original launch");
+    let current_launch = workload_group_launch(
+        &declaration,
+        Ipv4Addr::LOCALHOST,
+        test_inference_route_resolver_for("route-renamed").as_ref(),
+    )
+    .expect("current launch");
+    let directory = test_directory();
+    let desired = TestApplicationDeclarationRepository::open(&directory, "site-one")
+        .expect("declaration repository");
+    let current =
+        TestCurrentApplicationRepository::open(&directory, "site-one").expect("current repository");
+    desired
+        .upsert(declaration.clone(), 0)
+        .expect("desired declaration");
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let removed_groups = Arc::new(Mutex::new(Vec::new()));
+    let controller = controller_with_runtime_and_resolver(
+        desired,
+        current.clone(),
+        PausedMatrixRuntime::with_recovery(
+            vec![group_observation(
+                &original_launch,
+                [("web", WorkloadUnitState::Running)],
+                false,
+            )],
+            group_observation(
+                &current_launch,
+                [("web", WorkloadUnitState::Running)],
+                false,
+            ),
+            Arc::clone(&calls),
+            Arc::clone(&removed_groups),
+        ),
+        test_inference_route_resolver_for("route-renamed"),
+    );
+    let mut changes = controller
+        .realizer
+        .lifecycle
+        .subscribe(&declaration.application_deployment_id);
+
+    controller
+        .realizer
+        .reconcile()
+        .await
+        .expect("reconciliation");
+
+    assert_eq!(
+        *calls.lock().expect("Runtime calls"),
+        ["remove", "create", "stop"]
+    );
+    assert_eq!(
+        *removed_groups.lock().expect("Removed workload groups"),
+        vec![observed_group(
+            &original_launch,
+            [("web", WorkloadUnitState::Running)],
+            dotcore_runtime::RuntimeBackendId("runtime/paused-matrix-test".to_owned()),
+        )]
+    );
+    let state = current.snapshot().expect("current state").deployments[0]
+        .state
+        .clone()
+        .expect("replaced group state");
+    assert_suppressed(&state, ApplicationLifecycleState::Pausing);
+    assert_eq!(
+        announced_changes(&controller.realizer, &mut changes).await,
+        [started("web")]
+    );
+    drop(controller);
+    fs::remove_dir_all(directory).expect("test directory cleanup");
+}
+
+#[tokio::test]
+async fn paused_stale_replacement_forgets_the_announcement_before_its_create() {
+    let mut declaration = deployment(ApplicationDeploymentDesiredState::Paused);
+    declaration.snapshot = Some(resolved_snapshot(application_with_route_input()));
+    declaration.inference_route_id = Some("route-id".to_owned());
+    let original_launch = workload_group_launch(
+        &declaration,
+        Ipv4Addr::LOCALHOST,
+        test_inference_route_resolver().as_ref(),
+    )
+    .expect("original launch");
+    let directory = test_directory();
+    let desired = TestApplicationDeclarationRepository::open(&directory, "site-one")
+        .expect("declaration repository");
+    let current =
+        TestCurrentApplicationRepository::open(&directory, "site-one").expect("current repository");
+    desired
+        .upsert(declaration.clone(), 0)
+        .expect("desired declaration");
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    // The create fails, as when it acts and then loses its outcome.
+    let controller = controller_with_runtime_and_resolver(
+        desired,
+        current,
+        PausedMatrixRuntime::new(
+            vec![group_observation(
+                &original_launch,
+                [("web", WorkloadUnitState::Running)],
+                false,
+            )],
+            None,
+            Arc::clone(&calls),
+        ),
+        test_inference_route_resolver_for("route-renamed"),
+    );
+    let deployment_id = declaration.application_deployment_id.as_str();
+    let mut changes = controller.realizer.lifecycle.subscribe(deployment_id);
+    controller.realizer.lifecycle.running(deployment_id, "web");
+
+    controller
+        .realizer
+        .reconcile()
+        .await
+        .expect("reconciliation");
+    controller.realizer.lifecycle.running(deployment_id, "web");
+
+    assert_eq!(*calls.lock().expect("Runtime calls"), ["remove", "create"]);
+    assert_eq!(
+        announced_changes(&controller.realizer, &mut changes).await,
+        [started("web"), started("web")],
+        "a unit seen running after the failed create is announced again"
     );
     drop(controller);
     fs::remove_dir_all(directory).expect("test directory cleanup");
@@ -4320,6 +4644,8 @@ async fn invalid_persisted_oci_artifact_never_mutates_the_runtime() {
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("Apps controller");
@@ -4572,6 +4898,8 @@ async fn creation_failure_is_local_redacted_logged_retried_and_does_not_block_la
             ),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("Apps controller");
@@ -4593,7 +4921,7 @@ async fn creation_failure_is_local_redacted_logged_retried_and_does_not_block_la
         ["open-webui-1", "open-webui-2"]
     );
     let mixed = controller.list_deployments().await.expect("mixed list");
-    assert_eq!(mixed.deployments.len(), 2);
+    assert_eq!(mixed.len(), 2);
     let failed = controller
         .get_deployment(first.application_deployment_id.clone())
         .await
@@ -5065,6 +5393,8 @@ async fn reconcile_after_target_change(
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("Apps controller");
@@ -5176,4 +5506,62 @@ fn docker_application_target(devices: Vec<String>) -> ExecutionTarget {
         },
     ));
     target
+}
+
+/// The workload changes `changes` received since it subscribed, up to now. A removal published
+/// as a marker bounds the read, so it never waits for a change that will not come.
+async fn announced_changes(
+    realizer: &ApplicationRealizer,
+    changes: &mut crate::deployment_logs::WorkloadChanges,
+) -> Vec<crate::deployment_logs::WorkloadChange> {
+    realizer.lifecycle.removed("open-webui-1");
+    let mut announced = Vec::new();
+    while let Some(change) = changes.next().await {
+        match change.expect("no missed workload change") {
+            crate::deployment_logs::WorkloadChange::Removed => break,
+            change => announced.push(change),
+        }
+    }
+    announced
+}
+
+/// The announcement that one unit was created or started.
+fn started(unit: &str) -> crate::deployment_logs::WorkloadChange {
+    crate::deployment_logs::WorkloadChange::Started {
+        source_name: unit.to_owned(),
+    }
+}
+
+/// A deployment whose web service reads one configured value, `api_url`, so two values give two
+/// launches of the same group.
+fn configured_deployment(
+    desired_state: ApplicationDeploymentDesiredState,
+    api_url: &str,
+) -> ApplicationDeploymentDeclaration {
+    let mut declaration = deployment(desired_state);
+    let service = &mut declaration
+        .snapshot
+        .as_mut()
+        .expect("snapshot")
+        .graph
+        .as_mut()
+        .expect("graph")
+        .services[0];
+    service.configuration_bindings = vec![ApplicationConfigurationBinding {
+        binding_name: "api".to_owned(),
+        environment_variable: "API_URL".to_owned(),
+        source: Some(
+            application_configuration_binding::Source::ResolvedValueName(
+                "configured-api".to_owned(),
+            ),
+        ),
+        input: None,
+    }];
+    declaration.configuration_attachments = vec![ApplicationConfigurationAttachment {
+        service_name: "web".to_owned(),
+        binding_name: "api".to_owned(),
+        environment_variable: "API_URL".to_owned(),
+        value: api_url.to_owned(),
+    }];
+    declaration
 }

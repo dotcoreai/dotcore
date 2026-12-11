@@ -2,16 +2,16 @@
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, RwLock, Weak},
+    sync::{Arc, RwLock},
 };
 
 use dotcore_catalog::shared_parameters::TOTAL_CONTEXT_PARAMETER_ID;
 use dotcore_proto::dotcore::{
     deployment::v1::AcceleratorMemoryObservation,
     model::v1::{
-        ListModelDeploymentsResponse, ModelDeployment, ModelDeploymentDeclaration,
-        ModelDeploymentIntent, ModelDeploymentState, ModelDeploymentStatus, StartedContext,
-        StartedContextAdvisory, model_deployment_snapshot::Source as ModelDeploymentSource,
+        ModelDeployment, ModelDeploymentDeclaration, ModelDeploymentIntent, ModelDeploymentState,
+        ModelDeploymentStatus, StartedContext, StartedContextAdvisory,
+        model_deployment_snapshot::Source as ModelDeploymentSource,
     },
     site::v1::ExecutionTarget,
 };
@@ -27,32 +27,55 @@ use dotcore_site::{
 use crate::hardware::attribution::{node_status_unavailable, not_applicable};
 use crate::inference::memory_mode::MemoryMode;
 use crate::inference::unsigned_parameter_value;
-use crate::model::current_state::CurrentStateRepository;
 use crate::model::deployment_state::{configuration, current_error, desired_error, desired_state};
 use crate::model::lifecycle::ModelLifecycleError;
 use crate::model::realizer::accelerator_memory::deployment_scope;
 use crate::model::{
-    current_state::retain_start_steps,
+    current_state::{CurrentStateRepository, retain_start_steps},
     engine::started_context::{overcommit_message, started_overcommit},
+    repository::ModelDeclarationRepository,
 };
 
-/// Reads an inference controller's projected deployments as the list read does, without waiting
-/// for a lifecycle operation and without keeping the controller alive, so a source the controller
-/// itself holds can read it. Once the controller is gone, it reads no deployment.
+/// Projects every model deployment from its declaration, the owner's current state and the
+/// status its hosting node reported, as the list read does. It reads without waiting for a
+/// lifecycle operation, so readers outside the owner never serialize with mutations; a deployment
+/// being created or removed may be missing or still listed until the next read.
+///
+/// The owner is built over a projection and reads its declarations and current state through the
+/// same sources. Clones share one set of status observers.
 #[derive(Clone)]
 pub(crate) struct DeploymentProjection {
-    controller: Weak<dyn ProjectsDeployments>,
+    desired: Arc<dyn ModelDeclarationRepository>,
+    state: Arc<dyn CurrentStateRepository>,
+
+    /// The manager's node-control coordinator, whose accepted node statuses are the evidence
+    /// read for node-hosted deployments.
+    node_status: ManagerNodeControlCoordinator,
+
     status_changes: Arc<StatusChangeObservers>,
 }
 
 impl DeploymentProjection {
-    /// Projects the controller's deployments; a deployment being created or removed may be missing
-    /// or still listed until the next read.
-    pub(crate) fn deployments(&self) -> Result<Vec<ModelDeployment>, ModelLifecycleError> {
-        match self.controller.upgrade() {
-            Some(controller) => controller.deployments(),
-            None => Ok(Vec::new()),
+    /// A projection of the `desired` declarations and the owner's current `state`, reading node
+    /// evidence from `node_status`.
+    pub(crate) fn new(
+        desired: Arc<dyn ModelDeclarationRepository>,
+        state: Arc<dyn CurrentStateRepository>,
+        node_status: ManagerNodeControlCoordinator,
+    ) -> Self {
+        Self {
+            desired,
+            state,
+            node_status,
+            status_changes: Arc::default(),
         }
+    }
+
+    /// Projects every declared deployment.
+    pub(crate) fn deployments(&self) -> Result<Vec<ModelDeployment>, ModelLifecycleError> {
+        let desired = self.desired.declaration_snapshot().map_err(desired_error)?;
+        let current = self.state.snapshot().map_err(current_error)?;
+        project_snapshot(&desired, current.model_deployments, &self.node_status)
     }
 
     /// Registers `observer`, called each time a hosting node's report changes a deployment's
@@ -60,6 +83,41 @@ impl DeploymentProjection {
     /// the projection afterwards, never from inside the call.
     pub(crate) fn register_status_observer(&self, observer: Arc<dyn Fn() + Send + Sync>) {
         self.status_changes.register(observer);
+    }
+
+    /// Projects one deployment with the given state, as a lifecycle operation answers it.
+    pub(super) fn project_deployment(
+        &self,
+        desired: &ModelDeploymentDeclaration,
+        state: ModelDeploymentState,
+    ) -> Result<ModelDeployment, ModelLifecycleError> {
+        let site = self.desired.declaration_snapshot().map_err(desired_error)?;
+        let evidence = node_status_evidence(std::slice::from_ref(desired), &self.node_status);
+        let node = evidence.get(desired.model_deployment_id.as_str());
+        let mut deployment = desired_deployment(desired, state.clone())?;
+        deployment.accelerator_memory = accelerator_memory(
+            desired,
+            &state,
+            placed_target(&site.execution_targets, desired),
+            node,
+        );
+        project_started_context(&mut deployment, desired, node);
+        Ok(deployment)
+    }
+
+    /// The declarations this projection reads.
+    pub(super) fn declarations(&self) -> Arc<dyn ModelDeclarationRepository> {
+        Arc::clone(&self.desired)
+    }
+
+    /// The owner current state this projection reads.
+    pub(super) fn current_state(&self) -> Arc<dyn CurrentStateRepository> {
+        Arc::clone(&self.state)
+    }
+
+    /// The observers told of each status change a node's report makes.
+    pub(super) fn status_changes(&self) -> Arc<StatusChangeObservers> {
+        Arc::clone(&self.status_changes)
     }
 }
 
@@ -91,96 +149,38 @@ impl StatusChangeObservers {
     }
 }
 
-#[expect(
-    private_bounds,
-    reason = "the public selected controller alias retains private owner-specific repository ports"
-)]
-impl<D, S> crate::model::owner::InferenceController<D, S>
-where
-    D: crate::model::owner::DesiredDeploymentRepository + 'static,
-    S: CurrentStateRepository + 'static,
-{
-    /// Returns a reader of this controller's projected deployments that doesn't keep it alive.
+impl crate::model::owner::InferenceController {
+    /// Returns the projection of this controller's deployments.
     pub(crate) fn deployment_projection(&self) -> DeploymentProjection {
-        let inner: Weak<crate::model::owner::ModelOwner<D, S>> = Arc::downgrade(&self.inner);
-        DeploymentProjection {
-            controller: inner,
-            status_changes: Arc::clone(&self.inner.status_changes),
-        }
+        self.inner.projection.clone()
     }
 }
 
-/// A controller whose deployments a [`DeploymentProjection`] reads.
-trait ProjectsDeployments: Send + Sync {
-    fn deployments(&self) -> Result<Vec<ModelDeployment>, ModelLifecycleError>;
-}
-
-impl<D, S> ProjectsDeployments for crate::model::owner::ModelOwner<D, S>
-where
-    D: crate::model::owner::DesiredDeploymentRepository,
-    S: CurrentStateRepository,
-{
-    fn deployments(&self) -> Result<Vec<ModelDeployment>, ModelLifecycleError> {
-        Ok(self.public_projection()?.deployments)
-    }
-}
-
-impl<D, S> crate::model::owner::ModelOwner<D, S>
-where
-    D: crate::model::owner::DesiredDeploymentRepository,
-    S: CurrentStateRepository,
-{
+impl crate::model::owner::ModelOwner {
     /// Projects one deployment with the given state, as a lifecycle operation answers it.
     pub(super) fn project_deployment(
         &self,
         desired: &ModelDeploymentDeclaration,
         state: ModelDeploymentState,
     ) -> Result<ModelDeployment, ModelLifecycleError> {
-        let site = self.desired.declaration_snapshot().map_err(desired_error)?;
-        let remote_status = self.remote_status();
-        let evidence = node_status_evidence(std::slice::from_ref(desired), remote_status.as_ref());
-        let node = evidence.get(desired.model_deployment_id.as_str());
-        let mut deployment = desired_deployment(desired, state.clone())?;
-        deployment.accelerator_memory = accelerator_memory(
-            desired,
-            &state,
-            placed_target(&site.execution_targets, desired),
-            node,
-        );
-        project_started_context(&mut deployment, desired, node);
-        Ok(deployment)
+        self.projection.project_deployment(desired, state)
     }
 
-    pub(super) fn public_projection(
-        &self,
-    ) -> Result<ListModelDeploymentsResponse, ModelLifecycleError> {
-        let desired = self.desired.declaration_snapshot().map_err(desired_error)?;
-        let current = self.state.snapshot().map_err(current_error)?;
-        project_snapshot(
-            &desired,
-            current.model_deployments,
-            self.remote_status().as_ref(),
-        )
-    }
-
-    fn remote_status(&self) -> Option<ManagerNodeControlCoordinator> {
-        self.remote_status
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+    pub(super) fn public_projection(&self) -> Result<Vec<ModelDeployment>, ModelLifecycleError> {
+        self.projection.deployments()
     }
 }
 
 fn project_snapshot(
     desired_snapshot: &ModelSiteSnapshot,
     current: Vec<dotcore_proto::dotcore::model::v1::CurrentModelDeployment>,
-    remote_status: Option<&ManagerNodeControlCoordinator>,
-) -> Result<ListModelDeploymentsResponse, ModelLifecycleError> {
+    node_status: &ManagerNodeControlCoordinator,
+) -> Result<Vec<ModelDeployment>, ModelLifecycleError> {
     let records = current
         .into_iter()
         .map(|value| (value.model_deployment_id.clone(), value))
         .collect::<BTreeMap<_, _>>();
-    let node_evidence = node_status_evidence(&desired_snapshot.deployments, remote_status);
+    let node_evidence = node_status_evidence(&desired_snapshot.deployments, node_status);
     let deployments = desired_snapshot
         .deployments
         .iter()
@@ -231,7 +231,7 @@ fn project_snapshot(
             Ok::<_, ModelLifecycleError>(deployment)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(ListModelDeploymentsResponse { deployments })
+    Ok(deployments)
 }
 
 /// Projects one deployment's accelerator memory as its hosting node reported it.
@@ -336,11 +336,11 @@ fn placed_target<'a>(
 }
 
 /// Asks the coordinator once for the status evidence of every node-hosted deployment, keyed by
-/// deployment ID. Without a coordinator no node evidence exists, so each such deployment is
-/// Unavailable. Upstream deployments have no placement and no entry.
+/// deployment ID. A deployment whose node never reported is Unavailable. Upstream deployments
+/// have no placement and no entry.
 fn node_status_evidence<'a>(
     deployments: &'a [ModelDeploymentDeclaration],
-    remote_status: Option<&ManagerNodeControlCoordinator>,
+    node_status: &ManagerNodeControlCoordinator,
 ) -> BTreeMap<&'a str, ModelStatusEvidence> {
     let hosted = deployments
         .iter()
@@ -353,17 +353,10 @@ fn node_status_evidence<'a>(
             })
         })
         .collect::<Vec<_>>();
-    let evidence = match remote_status {
-        Some(coordinator) if !hosted.is_empty() => coordinator.model_status_evidence(&hosted),
-        _ => vec![
-            ModelStatusEvidence {
-                evidence: DeploymentStatusEvidence::Unavailable,
-                accelerator_memory: None,
-                started_context: None,
-            };
-            hosted.len()
-        ],
-    };
+    if hosted.is_empty() {
+        return BTreeMap::new();
+    }
+    let evidence = node_status.model_status_evidence(&hosted);
     hosted
         .iter()
         .map(|deployment| deployment.deployment_id)
@@ -477,7 +470,10 @@ mod tests {
     use crate::model::{
         engine::started_context::overcommit_message,
         owner::InferenceController,
-        test_support::{TestCurrent, TestDesired, current_deployment, test_desired_deployment},
+        test_support::{
+            TestCurrent, TestDesired, current_deployment, test_desired_deployment,
+            test_node_status_source,
+        },
     };
 
     #[test]
@@ -537,9 +533,9 @@ mod tests {
         let current = TestCurrent::new(calls);
         let mut retained_ready = current_deployment("remote-deployment");
         retained_ready.state.as_mut().expect("state").status = ModelDeploymentStatus::Ready as i32;
-        super::CurrentStateRepository::upsert(&current, retained_ready, None)
+        crate::model::current_state::CurrentStateRepository::upsert(&current, retained_ready, None)
             .expect("retained remote Ready state");
-        let controller = InferenceController::new(
+        let controller = InferenceController::for_test(
             desired,
             current,
             crate::model::test_support::test_target_capability_source(),
@@ -552,17 +548,10 @@ mod tests {
             .inner
             .public_projection()
             .expect("public projection");
-        assert_eq!(projected.deployments.len(), 1);
+        assert_eq!(projected.len(), 1);
+        assert_eq!(projected[0].model_deployment_id, "remote-deployment");
         assert_eq!(
-            projected.deployments[0].model_deployment_id,
-            "remote-deployment"
-        );
-        assert_eq!(
-            projected.deployments[0]
-                .state
-                .as_ref()
-                .expect("state")
-                .status,
+            projected[0].state.as_ref().expect("state").status,
             ModelDeploymentStatus::Unavailable as i32
         );
     }
@@ -586,8 +575,8 @@ mod tests {
             },
         ];
 
-        let listed = super::project_snapshot(&snapshot, records, Some(&coordinator))
-            .expect("list projection");
+        let listed =
+            super::project_snapshot(&snapshot, records, &coordinator).expect("list projection");
 
         assert_eq!(
             listed_statuses(&listed),
@@ -612,8 +601,7 @@ mod tests {
             ]
         };
         let project = |coordinator| {
-            super::project_snapshot(&snapshot, records(), Some(&coordinator))
-                .expect("list projection")
+            super::project_snapshot(&snapshot, records(), &coordinator).expect("list projection")
         };
 
         // A Connected node with no accepted status supports neither record.
@@ -651,8 +639,8 @@ mod tests {
             node_record("added", ModelDeploymentStatus::Ready, Some(1)),
         ];
 
-        let listed = super::project_snapshot(&snapshot, records, Some(&coordinator))
-            .expect("list projection");
+        let listed =
+            super::project_snapshot(&snapshot, records, &coordinator).expect("list projection");
 
         assert_eq!(
             listed_statuses(&listed),
@@ -676,7 +664,7 @@ mod tests {
         let listed = super::project_snapshot(
             &snapshot,
             vec![node_record("paused", ModelDeploymentStatus::Ready, Some(2))],
-            Some(&node_coordinator(None)),
+            &node_coordinator(None),
         )
         .expect("list projection");
 
@@ -684,7 +672,7 @@ mod tests {
             listed_statuses(&listed),
             [(ModelDeploymentStatus::Unavailable, "Unavailable")]
         );
-        let projected = &listed.deployments[0];
+        let projected = &listed[0];
         assert_eq!(projected.model_deployment_id, "paused");
         assert_eq!(
             projected.desired_state,
@@ -742,10 +730,7 @@ mod tests {
         let projected = super::project_snapshot(
             &snapshot,
             records,
-            Some(&node_coordinator(Some(&[
-                ("downloading", 2),
-                ("warming", 2),
-            ]))),
+            &node_coordinator(Some(&[("downloading", 2), ("warming", 2)])),
         )
         .expect("list projection");
 
@@ -760,7 +745,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            projected.deployments[0]
+            projected[0]
                 .state
                 .as_ref()
                 .and_then(|state| state.progress.as_ref())
@@ -792,22 +777,21 @@ mod tests {
             }),
         );
         let records = vec![node_record("ready", ModelDeploymentStatus::Ready, Some(1))];
-        let memory = |coordinator: Option<&ManagerNodeControlCoordinator>| {
+        let memory = |coordinator: &ManagerNodeControlCoordinator| {
             super::project_snapshot(&snapshot, records.clone(), coordinator)
-                .expect("list projection")
-                .deployments[0]
+                .expect("list projection")[0]
                 .accelerator_memory
                 .clone()
         };
 
         assert_eq!(
-            memory(Some(&node_coordinator(Some(&[("ready", 1)])))),
+            memory(&node_coordinator(Some(&[("ready", 1)]))),
             Some(reported_memory())
         );
         // Without current node status, memory reads as unavailable with no refresh state, never
         // as a pending refresh.
         assert_eq!(
-            memory(None),
+            memory(&test_node_status_source()),
             Some(AcceleratorMemoryObservation {
                 observed_at: None,
                 refresh: None,
@@ -863,10 +847,9 @@ mod tests {
             .iter()
             .map(|id| node_record(id, ModelDeploymentStatus::Ready, Some(1)))
             .collect::<Vec<_>>();
-        let projected = |coordinator: Option<&ManagerNodeControlCoordinator>| {
+        let projected = |coordinator: &ManagerNodeControlCoordinator| {
             super::project_snapshot(&snapshot, records.clone(), coordinator)
                 .expect("list projection")
-                .deployments
                 .into_iter()
                 .map(|deployment| {
                     (
@@ -885,7 +868,7 @@ mod tests {
             ..reported_started_context()
         };
         assert_eq!(
-            projected(Some(&node_coordinator(Some(&ids.map(|id| (id, 1)))))),
+            projected(&node_coordinator(Some(&ids.map(|id| (id, 1))))),
             [
                 (
                     Some(overcommitted),
@@ -898,7 +881,7 @@ mod tests {
                 (Some(reported_started_context()), None),
             ]
         );
-        assert_eq!(projected(None), [(None, None); 4]);
+        assert_eq!(projected(&test_node_status_source()), [(None, None); 4]);
     }
 
     /// Sets the unsigned engine parameter `parameter_id` of a snapshot to `value`.
@@ -1165,11 +1148,8 @@ mod tests {
         }
     }
 
-    fn listed_statuses(
-        listed: &super::ListModelDeploymentsResponse,
-    ) -> Vec<(ModelDeploymentStatus, &str)> {
+    fn listed_statuses(listed: &[super::ModelDeployment]) -> Vec<(ModelDeploymentStatus, &str)> {
         listed
-            .deployments
             .iter()
             .map(|deployment| {
                 let state = deployment.state.as_ref().expect("state");

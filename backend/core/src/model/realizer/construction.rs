@@ -42,20 +42,15 @@ use crate::{
     model::current_state::CurrentStateRepository,
 };
 
-fn build_realizer<D, S, R>(
+fn build_realizer(
     site: Site,
-    boundary: ModelRealizationBoundary<D, R>,
-    state: S,
+    boundary: ModelRealizationBoundary,
+    state: Arc<dyn CurrentStateRepository>,
     runtimes: RuntimeTargetMap,
     observations: Vec<TargetObservation>,
     artifact_cache_path: PathBuf,
     dependencies: ControllerDependencies,
-) -> Result<ModelRealizer<D, S, R>, ModelLifecycleError>
-where
-    D: crate::model::realizer::ModelRealizationInput + 'static,
-    S: CurrentStateRepository + 'static,
-    R: crate::model::realizer::ModelRealizationResults + 'static,
-{
+) -> Result<ModelRealizer, ModelLifecycleError> {
     let ModelRealizationBoundary {
         input: desired,
         results,
@@ -223,18 +218,12 @@ pub(super) fn missing_current_records(
     Ok(missing)
 }
 
-impl<D>
-    ModelRealizer<
-        D,
-        FileNodeState,
-        crate::model::realizer::realization::DurableModelRealizationResults,
-    >
-where
-    D: crate::model::realizer::ModelRealizationInput + 'static,
-{
+impl ModelRealizer {
     /// Constructs a node-local reconciler from projected owner input without manager repositories.
     pub(crate) fn new_node_realizer(
-        node: NodeModelRealizerDependencies<D>,
+        node: NodeModelRealizerDependencies<
+            impl crate::model::realizer::ModelRealizationInput + 'static,
+        >,
         state: FileNodeState,
         runtimes: RuntimeTargetMap,
         observations: Vec<TargetObservation>,
@@ -250,8 +239,11 @@ where
         );
         build_realizer(
             site,
-            ModelRealizationBoundary { input, results },
-            state,
+            ModelRealizationBoundary {
+                input: Arc::new(input),
+                results: Arc::new(results),
+            },
+            Arc::new(state),
             runtimes,
             observations,
             artifact_cache_path,
@@ -273,24 +265,23 @@ where
 }
 
 #[cfg(test)]
-impl<D, S> ModelRealizer<D, S, D>
-where
-    D: crate::model::realizer::ModelRealizationInput
-        + crate::model::realizer::ModelRealizationResults
-        + Clone
-        + 'static,
-    S: CurrentStateRepository + 'static,
-{
+impl ModelRealizer {
     /// Builds a node realizer whose test input also confirms cleanup, with test target
     /// capabilities and engine integrations.
-    pub(crate) fn for_test(
-        input: D,
-        state: S,
+    pub(crate) fn for_test<T>(
+        input: T,
+        state: impl CurrentStateRepository + 'static,
         runtimes: RuntimeTargetMap,
         observations: Vec<TargetObservation>,
         artifact_cache_path: PathBuf,
         oci_preparer: Option<Arc<dyn OciImagePreparer>>,
-    ) -> Result<Self, ModelLifecycleError> {
+    ) -> Result<Self, ModelLifecycleError>
+    where
+        T: crate::model::realizer::ModelRealizationInput
+            + crate::model::realizer::ModelRealizationResults
+            + Clone
+            + 'static,
+    {
         Self::for_test_with_dependencies(
             input,
             state,
@@ -310,14 +301,20 @@ where
     }
 
     /// Builds a node realizer whose test input also confirms cleanup, with explicit dependencies.
-    pub(crate) fn for_test_with_dependencies(
-        input: D,
-        state: S,
+    pub(crate) fn for_test_with_dependencies<T>(
+        input: T,
+        state: impl CurrentStateRepository + 'static,
         runtimes: RuntimeTargetMap,
         observations: Vec<TargetObservation>,
         artifact_cache_path: PathBuf,
         composition: ModelControllerDependencies,
-    ) -> Result<Self, ModelLifecycleError> {
+    ) -> Result<Self, ModelLifecycleError>
+    where
+        T: crate::model::realizer::ModelRealizationInput
+            + crate::model::realizer::ModelRealizationResults
+            + Clone
+            + 'static,
+    {
         let site = site_with_deployments(&input, &runtimes)
             .map_err(crate::model::deployment_state::desired_error)?;
         let results = input.clone();
@@ -326,8 +323,11 @@ where
             crate::deployment_logs::PreparationLogs::on_system_clock(&artifact_cache_path);
         build_realizer(
             site,
-            ModelRealizationBoundary { input, results },
-            state,
+            ModelRealizationBoundary {
+                input: Arc::new(input),
+                results: Arc::new(results),
+            },
+            Arc::new(state),
             runtimes,
             observations,
             artifact_cache_path,
@@ -356,9 +356,9 @@ pub(crate) struct ArtifactDependencies {
     pub(crate) nix: dotcore_artifact::NixSources,
 }
 
-struct ModelRealizationBoundary<D, R> {
-    input: D,
-    results: R,
+struct ModelRealizationBoundary {
+    input: Arc<dyn crate::model::realizer::ModelRealizationInput>,
+    results: Arc<dyn crate::model::realizer::ModelRealizationResults>,
 }
 
 pub(crate) struct NodeModelRealizerDependencies<D: crate::model::realizer::ModelRealizationInput> {
@@ -425,7 +425,7 @@ pub(super) fn project_local_site(mut site: Site, runtimes: &RuntimeTargetMap) ->
     site
 }
 
-pub(super) fn site_with_deployments<D: crate::model::realizer::ModelRealizationInput>(
+pub(super) fn site_with_deployments<D: crate::model::realizer::ModelRealizationInput + ?Sized>(
     desired: &D,
     runtimes: &RuntimeTargetMap,
 ) -> Result<Site, SiteRepositoryError> {
@@ -481,7 +481,7 @@ mod tests {
         dispatch::model::TargetObservation,
         model::{
             current_state::CurrentStateRepository,
-            realizer::{ModelRealizationInput, test_support::test_runtime_target},
+            realizer::test_support::test_runtime_target,
             test_support::{
                 TestCurrent, TestDesired, current_deployment, expected_identity,
                 test_desired_deployment, test_site, valid_upstream_desired_deployment,
@@ -606,7 +606,7 @@ mod tests {
         current.upsert(resume, None).expect("resume current state");
         let before = current.snapshot().expect("state before construction");
 
-        crate::model::realizer::test_support::TestRealizer::for_test(
+        crate::model::realizer::ModelRealizer::for_test(
             desired_input,
             current.clone(),
             test_runtime_target(),
@@ -674,7 +674,7 @@ mod tests {
             .extend([lost_teardown_resumed(), paused_sibling()]);
         let current = TestCurrent::new(calls.clone());
 
-        let controller = crate::model::realizer::test_support::TestRealizer::for_test(
+        let controller = crate::model::realizer::ModelRealizer::for_test(
             desired.clone(),
             current.clone(),
             recording_runtime_target(&calls),
@@ -929,23 +929,21 @@ mod tests {
             .upsert(current_deployment("deployment"), None)
             .expect("existing current deployment");
 
-        let controller =
-            crate::model::realizer::test_support::TestRealizer::for_test_with_dependencies(
-                desired.clone(),
-                current,
-                test_runtime_target(),
-                Vec::new(),
-                "/test-cache".into(),
-                crate::model::realizer::construction::ModelControllerDependencies {
-                    target_capabilities: crate::model::test_support::test_target_capability_source(
-                    ),
+        let controller = crate::model::realizer::ModelRealizer::for_test_with_dependencies(
+            desired.clone(),
+            current,
+            test_runtime_target(),
+            Vec::new(),
+            "/test-cache".into(),
+            crate::model::realizer::construction::ModelControllerDependencies {
+                target_capabilities: crate::model::test_support::test_target_capability_source(),
 
-                    artifacts: ArtifactDependencies::default(),
-                    engine_integrations: crate::model::test_support::test_engine_integrations(),
-                    accelerator_attribution: None,
-                },
-            )
-            .expect("restarted controller");
+                artifacts: ArtifactDependencies::default(),
+                engine_integrations: crate::model::test_support::test_engine_integrations(),
+                accelerator_attribution: None,
+            },
+        )
+        .expect("restarted controller");
 
         let state = controller.inner.state.snapshot().expect("current state");
         assert_eq!(
@@ -983,7 +981,7 @@ mod tests {
                 _ => unreachable!(),
             };
 
-            crate::model::realizer::test_support::TestRealizer::for_test(
+            crate::model::realizer::ModelRealizer::for_test(
                 desired.clone(),
                 current.clone(),
                 test_runtime_target(),

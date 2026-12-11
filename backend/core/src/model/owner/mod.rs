@@ -8,25 +8,28 @@ use std::sync::{Arc, Mutex};
 use dotcore_domain::{clock::Clock, timing::ModelTiming};
 #[cfg(test)]
 use dotcore_domain::{clock::SystemClock, timing::Timing};
-#[cfg(test)]
-use dotcore_site::store::FileCurrentState;
 use dotcore_site::{
     node::{control::ManagerNodeControlCoordinator, target_inventory::TargetCapabilitySource},
     repository::SiteRepository,
 };
 use tokio::sync::Mutex as AsyncMutex;
 
+#[cfg(test)]
+use crate::serving_state::ServingTargetsSource;
 use crate::{
+    SecretGenerator,
     capacity::workloads::SiteWorkloadSource,
+    deployment_logs::NodeDeploymentLogs,
     model::{
         current_state::CurrentStateRepository,
         deployment_state::{configuration, configuration_with_source, current_error},
-        lifecycle::{ModelLifecycleError, ServingTargetsSourceProvider},
+        lifecycle::ModelLifecycleError,
+        planner::ModelPlanner,
+        repository::ModelDeclarationRepository,
     },
-    serving_state::{ServingTargetsPublisher, ServingTargetsSource},
+    serving_state::ServingTargetsPublisher,
 };
 
-pub(super) mod declarations;
 pub(super) mod logs;
 mod node_targets;
 mod operations;
@@ -37,7 +40,6 @@ mod test_support;
 mod upstream_reconciliation;
 mod upstream_serving_targets;
 
-pub(crate) use declarations::DesiredDeploymentRepository;
 pub(crate) use node_targets::NodeTargetProjectorTask;
 pub(crate) use projection::DeploymentProjection;
 
@@ -51,11 +53,11 @@ pub(crate) use projection::DeploymentProjection;
 /// Cloned handles share one inner state, so lifecycle operations are serialized across all of
 /// them. Accepted desired-state mutations stay authoritative in memory and wake reconciliation
 /// even when `site.yaml` persistence reports an error.
-pub struct InferenceController<D, S> {
-    inner: Arc<ModelOwner<D, S>>,
+pub struct InferenceController {
+    inner: Arc<ModelOwner>,
 }
 
-impl<D, S> Clone for InferenceController<D, S> {
+impl Clone for InferenceController {
     fn clone(&self) -> Self {
         Self {
             inner: Arc::clone(&self.inner),
@@ -64,26 +66,36 @@ impl<D, S> Clone for InferenceController<D, S> {
 }
 
 /// Shared state of the manager-owned lifecycle authority: declarations, owner current state,
-/// the upstream reconciler, and the node-control evidence its projection reads.
-struct ModelOwner<D, S> {
-    desired: D,
-    state: S,
+/// the upstream reconciler, and the projection of its deployments.
+struct ModelOwner {
+    desired: Arc<dyn ModelDeclarationRepository>,
+    state: Arc<dyn CurrentStateRepository>,
+
+    /// Projects deployments over the same declarations and current state.
+    projection: DeploymentProjection,
+
     target_capabilities: Arc<dyn TargetCapabilitySource>,
+
+    /// Resolves each creation's catalog selection into the declaration the owner accepts.
+    planner: ModelPlanner,
+
+    /// Completes the secret engine parameter values a creation leaves missing.
+    secrets: Arc<dyn SecretGenerator>,
+
     /// Lifecycle operation fence shared with the upstream reconciler.
     operation: Arc<AsyncMutex<()>>,
     observer_started: Mutex<bool>,
+
+    /// Publishes the serving targets of every deployment this owner serves through.
     serving_targets_publisher: ServingTargetsPublisher,
-    serving_targets_source: ServingTargetsSource,
-    upstream: Arc<upstream_reconciliation::UpstreamReconciler<D, S>>,
-    remote_status: std::sync::RwLock<Option<ManagerNodeControlCoordinator>>,
-    node_logs: std::sync::RwLock<Option<crate::deployment_logs::NodeDeploymentLogs>>,
 
-    /// What every lane's deployments hold of each node's memory, once composition installs it;
-    /// until then estimates count only this controller's deployments.
-    site_workloads: std::sync::RwLock<Option<Arc<dyn SiteWorkloadSource>>>,
+    upstream: Arc<upstream_reconciliation::UpstreamReconciler>,
 
-    /// Observers told when a node's report changes a deployment's observed state.
-    status_changes: Arc<projection::StatusChangeObservers>,
+    /// The manager's reader of deployment logs on their hosting nodes.
+    node_logs: NodeDeploymentLogs,
+
+    /// What every lane's deployments hold of each node's memory.
+    site_workloads: Arc<dyn SiteWorkloadSource>,
 
     /// Timing of the stored records of node-hosted models.
     timing: ModelTiming,
@@ -93,11 +105,7 @@ struct ModelOwner<D, S> {
     clock: Arc<dyn Clock>,
 }
 
-impl<D, S> ModelOwner<D, S>
-where
-    D: DesiredDeploymentRepository,
-    S: CurrentStateRepository,
-{
+impl ModelOwner {
     /// Wakes the upstream reconciler after an accepted mutation; hosting nodes learn of it from
     /// their next desired view.
     fn notify_reconciliation(&self) {
@@ -105,23 +113,36 @@ where
     }
 }
 
-#[expect(
-    private_bounds,
-    reason = "the public selected controller alias retains private owner-specific repository ports"
-)]
-impl<D, S> InferenceController<D, S>
-where
-    D: crate::model::owner::DesiredDeploymentRepository + Clone + 'static,
-    S: CurrentStateRepository + Clone + 'static,
-{
-    /// Creates the manager-owned lifecycle authority over `desired` declarations and the owner's
-    /// current `state`, after checking that both belong to the same site.
+/// What the model owner reads and holds besides the projection it is built over.
+pub(crate) struct ModelOwnerDependencies {
+    pub(crate) target_capabilities: Arc<dyn TargetCapabilitySource>,
+
+    /// Resolves each creation's catalog selection into the declaration the owner accepts.
+    pub(crate) planner: ModelPlanner,
+
+    /// Completes the secret engine parameter values a creation leaves missing.
+    pub(crate) secrets: Arc<dyn SecretGenerator>,
+
+    /// The manager's reader of deployment logs on their hosting nodes.
+    pub(crate) node_logs: NodeDeploymentLogs,
+
+    /// Publishes the serving targets the inference router and the route manager read.
+    pub(crate) serving_targets: ServingTargetsPublisher,
+
+    /// What every lane's deployments hold of each node's memory, so estimates name application
+    /// deployments in their previews instead of counting their memory as other use.
+    pub(crate) site_workloads: Arc<dyn SiteWorkloadSource>,
+
+    pub(crate) timing: ModelTiming,
+    pub(crate) clock: Arc<dyn Clock>,
+}
+
+impl InferenceController {
+    /// Creates the manager-owned lifecycle authority over the declarations and owner current
+    /// state `projection` reads, after checking that both belong to the same site.
     pub(crate) fn new(
-        desired: D,
-        state: S,
-        target_capabilities: Arc<dyn TargetCapabilitySource>,
-        timing: ModelTiming,
-        clock: Arc<dyn Clock>,
+        projection: DeploymentProjection,
+        dependencies: ModelOwnerDependencies,
     ) -> Result<Self, ModelLifecycleError> {
         let verification_http = Arc::new(
             crate::model::upstream_verification::ReqwestVerificationHttp::new().map_err(
@@ -133,40 +154,75 @@ where
                 },
             )?,
         );
-        Self::new_with_health(
-            desired,
-            state,
-            target_capabilities,
-            health(verification_http),
-            timing,
-            clock,
+        Self::new_with_health(projection, dependencies, health(verification_http))
+    }
+
+    /// The owner over the fixture catalog's planner, the test secret generator and a coordinator
+    /// no node has reported to.
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        desired: impl ModelDeclarationRepository + 'static,
+        state: impl CurrentStateRepository + 'static,
+        target_capabilities: Arc<dyn TargetCapabilitySource>,
+        timing: ModelTiming,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, ModelLifecycleError> {
+        let projection = crate::model::test_support::test_projection(desired, state);
+        Self::new(
+            projection.clone(),
+            ModelOwnerDependencies {
+                target_capabilities,
+                planner: crate::model::test_support::test_planner(),
+                secrets: crate::test_support::test_secret_generator(),
+                node_logs: crate::test_support::disconnected_node_logs(),
+                serving_targets: ServingTargetsPublisher::new().0,
+                site_workloads: crate::model::test_support::lane_workloads(projection),
+                timing,
+                clock,
+            },
         )
     }
 
     #[cfg(test)]
     pub(crate) fn new_with_verification(
-        desired: D,
-        state: S,
+        desired: impl ModelDeclarationRepository + 'static,
+        state: impl CurrentStateRepository + 'static,
         verification_http: Arc<dyn crate::model::upstream_verification::VerificationHttp>,
     ) -> Result<Self, ModelLifecycleError> {
+        let projection = crate::model::test_support::test_projection(desired, state);
         Self::new_with_health(
-            desired,
-            state,
-            crate::model::test_support::test_target_capability_source(),
+            projection.clone(),
+            ModelOwnerDependencies {
+                target_capabilities: crate::model::test_support::test_target_capability_source(),
+                planner: crate::model::test_support::test_planner(),
+                secrets: crate::test_support::test_secret_generator(),
+                node_logs: crate::test_support::disconnected_node_logs(),
+                serving_targets: ServingTargetsPublisher::new().0,
+                site_workloads: crate::model::test_support::lane_workloads(projection),
+                timing: Timing::test().model,
+                clock: Arc::new(SystemClock),
+            },
             health(verification_http),
-            Timing::test().model,
-            Arc::new(SystemClock),
         )
     }
 
     fn new_with_health(
-        desired: D,
-        state: S,
-        target_capabilities: Arc<dyn TargetCapabilitySource>,
+        projection: DeploymentProjection,
+        dependencies: ModelOwnerDependencies,
         health: crate::model::upstream_verification::HealthDependencies,
-        timing: ModelTiming,
-        clock: Arc<dyn Clock>,
     ) -> Result<Self, ModelLifecycleError> {
+        let ModelOwnerDependencies {
+            target_capabilities,
+            planner,
+            secrets,
+            node_logs,
+            serving_targets: serving_targets_publisher,
+            site_workloads,
+            timing,
+            clock,
+        } = dependencies;
+        let desired = projection.declarations();
+        let state = projection.current_state();
         let declared_site_id = desired
             .declaration_snapshot()
             .map_err(crate::model::deployment_state::desired_error)?
@@ -177,10 +233,9 @@ where
             ));
         }
         let operation = Arc::new(AsyncMutex::new(()));
-        let (serving_targets_publisher, serving_targets_source) = ServingTargetsPublisher::new();
         let upstream = crate::model::owner::upstream_reconciliation::UpstreamReconciler::new(
-            desired.clone(),
-            state.clone(),
+            Arc::clone(&desired),
+            Arc::clone(&state),
             Arc::clone(&operation),
             serving_targets_publisher.clone(),
             health,
@@ -191,16 +246,16 @@ where
             inner: Arc::new(ModelOwner {
                 desired,
                 state,
+                projection,
                 target_capabilities,
+                planner,
+                secrets,
                 operation,
                 observer_started: std::sync::Mutex::new(false),
                 serving_targets_publisher,
-                serving_targets_source,
                 upstream: Arc::new(upstream),
-                remote_status: std::sync::RwLock::new(None),
-                node_logs: std::sync::RwLock::new(None),
-                site_workloads: std::sync::RwLock::new(None),
-                status_changes: Arc::default(),
+                node_logs,
+                site_workloads,
                 timing,
                 clock,
             }),
@@ -218,31 +273,7 @@ fn health(
     }
 }
 
-impl<D, S> InferenceController<D, S> {
-    /// Returns the complete private serving-target source for the inference router.
-    pub(crate) fn serving_targets(&self) -> ServingTargetsSource {
-        self.inner.serving_targets_source.clone()
-    }
-
-    /// Installs the manager's sole node-control coordinator as remote status freshness authority.
-    pub(crate) fn set_remote_status_source(&self, coordinator: ManagerNodeControlCoordinator) {
-        *self
-            .inner
-            .remote_status
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(coordinator);
-    }
-
-    /// Installs the source of every lane's workloads, so estimates name application deployments
-    /// in their previews instead of counting their memory as other use.
-    pub(crate) fn set_site_workloads(&self, workloads: Arc<dyn SiteWorkloadSource>) {
-        *self
-            .inner
-            .site_workloads
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(workloads);
-    }
-
+impl InferenceController {
     /// Starts publishing node-hosted deployments as node serving targets from the manager's
     /// node-control evidence and its authoritative site.
     ///
@@ -264,15 +295,7 @@ impl<D, S> InferenceController<D, S> {
     }
 }
 
-#[expect(
-    private_bounds,
-    reason = "the public selected controller alias retains private owner-specific repository ports"
-)]
-impl<D, S> InferenceController<D, S>
-where
-    D: DesiredDeploymentRepository + 'static,
-    S: CurrentStateRepository + 'static,
-{
+impl InferenceController {
     /// Starts the owner's upstream reconciler once; node-hosted deployments are reconciled by
     /// their hosting node.
     pub(crate) fn start_observer(&self) {
@@ -288,23 +311,11 @@ where
         drop(started);
         self.inner.upstream.start();
     }
-}
 
-impl<D, S> ServingTargetsSourceProvider for InferenceController<D, S>
-where
-    D: DesiredDeploymentRepository,
-    S: CurrentStateRepository,
-{
-    fn serving_targets(&self) -> ServingTargetsSource {
-        self.serving_targets()
-    }
-}
-
-#[cfg(test)]
-impl InferenceController<crate::model::repository::ModelDeclarationRepository, FileCurrentState> {
-    pub(crate) fn composition_pointers(&self) -> (*const dotcore_catalog::Catalog, usize, usize) {
-        let (catalog, site) = self.inner.desired.composition_pointers();
-        (catalog, site, self.inner.state.state_pointer())
+    /// The serving targets this owner publishes.
+    #[cfg(test)]
+    pub(crate) fn serving_targets(&self) -> ServingTargetsSource {
+        self.inner.serving_targets_publisher.source()
     }
 }
 
@@ -323,7 +334,7 @@ mod tests {
         let desired = TestDesired::new(calls.clone());
         desired.state.lock().expect("desired state").site_id = "another-site".to_owned();
 
-        let error = InferenceController::new(
+        let error = InferenceController::for_test(
             desired,
             TestCurrent::new(calls),
             crate::model::test_support::test_target_capability_source(),

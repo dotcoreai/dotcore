@@ -20,14 +20,14 @@ use crate::model::realizer::launch::{resolved_launch, selected_target, workload_
 use crate::{
     deployment_logs::{
         DeploymentLogOwner, DeploymentLogOwnerFuture, OwnerLogSources, PreparationLogs,
-        PreparationOwner, SourceSelection, WorkloadLifecycle, model_steps,
+        PreparationOwner, SourceSelection, WorkloadLifecycle, model_steps, select_sources,
     },
     dispatch::model::{RuntimeTargetError, RuntimeTargetMap},
     management_logs::{
         DeploymentLogError, DeploymentLogFollowQuery, DeploymentLogReadQuery, ProtectedLogValues,
     },
     model::{
-        log_sources::{model_source, select_sources},
+        log_sources::model_source,
         realizer::{ModelRealizationInput, construction},
     },
 };
@@ -41,8 +41,8 @@ use crate::{
 /// or while a deployment waits for its engine pin, no workload can exist, so its workload source
 /// reads as not created yet while its steps stay readable. A follow of every source also
 /// receives the workload changes the realizer publishes, so it can announce the workload again.
-pub(crate) struct NodeModelLogs<D> {
-    input: D,
+pub(crate) struct NodeModelLogs {
+    input: Arc<dyn ModelRealizationInput>,
     runtimes: RuntimeTargetMap,
     artifacts: ArtifactManager,
     realizer_started: Arc<AtomicBool>,
@@ -50,9 +50,9 @@ pub(crate) struct NodeModelLogs<D> {
     lifecycle: WorkloadLifecycle,
 }
 
-impl<D: ModelRealizationInput> NodeModelLogs<D> {
+impl NodeModelLogs {
     pub(crate) fn new(
-        input: D,
+        input: impl ModelRealizationInput + 'static,
         runtimes: RuntimeTargetMap,
         artifacts: ArtifactManager,
         realizer_started: Arc<AtomicBool>,
@@ -60,7 +60,7 @@ impl<D: ModelRealizationInput> NodeModelLogs<D> {
         lifecycle: WorkloadLifecycle,
     ) -> Self {
         Self {
-            input,
+            input: Arc::new(input),
             runtimes,
             artifacts,
             realizer_started,
@@ -75,7 +75,7 @@ impl<D: ModelRealizationInput> NodeModelLogs<D> {
         requested_sources: &[String],
     ) -> Result<NodeLogSource, DeploymentLogError> {
         let resolved = resolve_runtime_source(
-            &self.input,
+            self.input.as_ref(),
             &self.runtimes,
             &self.artifacts,
             deployment_id,
@@ -89,12 +89,12 @@ impl<D: ModelRealizationInput> NodeModelLogs<D> {
             // Without an installed view, as after a manager restart cleared it, this incarnation
             // has realized nothing yet.
             Err(DeploymentLogError::Configuration(error)) if no_installed_view(&error) => {
-                let selection = select_sources(requested_sources, &[model_source()])?;
+                let selection = select_sources(&[model_source()], requested_sources)?;
                 Ok(NodeLogSource::NotCreated(selection.sources()[0].clone()))
             }
             // An assigned deployment still waiting for its engine pin has no workload yet.
             Err(DeploymentLogError::NotFound) if self.is_withheld(deployment_id)? => {
-                let selection = select_sources(requested_sources, &[model_source()])?;
+                let selection = select_sources(&[model_source()], requested_sources)?;
                 Ok(NodeLogSource::NotCreated(selection.sources()[0].clone()))
             }
             Err(error) => Err(error),
@@ -146,7 +146,7 @@ impl<D: ModelRealizationInput> NodeModelLogs<D> {
     }
 }
 
-impl<D: ModelRealizationInput> DeploymentLogOwner for NodeModelLogs<D> {
+impl DeploymentLogOwner for NodeModelLogs {
     fn read_logs<'a>(
         &'a self,
         deployment_id: &'a str,
@@ -254,7 +254,7 @@ struct LocalSource {
 }
 
 fn resolve_runtime_source(
-    desired: &impl ModelRealizationInput,
+    desired: &dyn ModelRealizationInput,
     runtimes: &RuntimeTargetMap,
     artifacts: &ArtifactManager,
     deployment_id: &str,
@@ -268,7 +268,7 @@ fn resolve_runtime_source(
         .find(|deployment| deployment.model_deployment_id == deployment_id)
         .ok_or(DeploymentLogError::NotFound)?;
     let source = model_source();
-    select_sources(requested_sources, std::slice::from_ref(&source))?;
+    select_sources(std::slice::from_ref(&source), requested_sources)?;
     let target = selected_target(&site, deployment).map_err(DeploymentLogError::configuration)?;
     let resolved = match resolved_launch(deployment) {
         Ok(resolved) => resolved,
@@ -954,7 +954,7 @@ mod tests {
     /// the manager opens it.
     async fn node_follow_of_every_source(
         view: &AcceptedNodeViewAuthority,
-        logs: &Arc<NodeModelLogs<NodeViewModelInput>>,
+        logs: &Arc<NodeModelLogs>,
     ) -> impl futures_util::Stream<Item = Result<FollowDeploymentLogsResponse, tonic::Status>> + Unpin
     {
         let service = DeploymentLogService::new(

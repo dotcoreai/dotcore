@@ -11,13 +11,12 @@
 
 use std::fs;
 
-use dotcore::model::engine::declaration_validator;
+use dotcore_catalog::OciArtifactPolicy;
 use dotcore_proto::dotcore::site::v1::{
     MachineRemovalRefusal, MachineRemovalRefusalReason, NodeObservationState, RemoveMachineRequest,
     remove_machine_response, site_membership_service_client::SiteMembershipServiceClient,
 };
 use dotcore_site::{
-    initial::validation::SiteInputBundleValidator,
     manager_trust::{SITE_TRUST_DIRECTORY, WORKER_PIN_DIRECTORY},
     membership::{NodeRemoval, OfflineSite},
 };
@@ -82,10 +81,7 @@ async fn a_removed_worker_is_forgotten_by_the_restarted_manager_and_can_rejoin()
     let removal = {
         let site = OfflineSite::open(
             &manager_root,
-            &SiteInputBundleValidator::new(
-                declaration_validator(),
-                dotcore::model::site_declaration_rules(),
-            ),
+            &dotcore::composition::site_input_validator(OciArtifactPolicy::DigestRequired),
         )
         .expect("open the stopped site");
         let NodeRemoval::Planned(plan) = site

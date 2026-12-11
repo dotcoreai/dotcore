@@ -16,8 +16,7 @@ mod tests;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    future::Future,
-    sync::{Arc, RwLock},
+    sync::Arc,
 };
 
 use dotcore_catalog::Catalog;
@@ -26,8 +25,7 @@ use dotcore_proto::dotcore::{
     application::v1::{
         ApplicationDeployment, ApplicationDeploymentDeclaration, ApplicationDeploymentDesiredState,
         ApplicationDeploymentState, ApplicationSelectedInferenceRoute,
-        CreateApplicationDeploymentRequest, ListApplicationDeploymentsResponse,
-        ListApplicationTargetsResponse,
+        CreateApplicationDeploymentRequest,
     },
     site::v1::{ExecutionTarget as SiteExecutionTarget, Site},
 };
@@ -41,8 +39,7 @@ use dotcore_site::{
     },
     view::desired::view_rejection_message,
 };
-#[cfg(test)]
-use dotcore_site::{repository::SiteRepository, store::FileCurrentState};
+use futures_util::future::BoxFuture;
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::application::configuration_sources::ApplicationConfigurationSources;
@@ -50,7 +47,9 @@ use crate::application::deployment_state::*;
 use crate::application::errors::{
     ApplicationLifecycleError, TargetIneligibility, configuration, configuration_with_source,
 };
-use crate::application::lifecycle::ApplicationLifecycleController;
+use crate::application::lifecycle::{
+    ApplicationLifecycleController, ApplicationPlanningInputs, ApplicationTargetInputs,
+};
 use crate::application::realizer::accelerator_memory::node_hosted_projection;
 use crate::application::repository::{
     ApplicationDeclarationRepository, ApplicationLifecycleGenerations, ApplicationRepositoryError,
@@ -62,7 +61,7 @@ use crate::application::route_link::{InferenceRouteResolutionError, ResolvedInfe
 pub use logs::ApplicationDeploymentLogController;
 pub(crate) use node_view::ApplicationNodeViewSection;
 use operations::{
-    create_deployment, list_targets, pause_deployment, remove_deployment, resume_deployment,
+    create_deployment, pause_deployment, remove_deployment, resume_deployment, target_inputs,
     update_metadata,
 };
 use projection::project;
@@ -73,29 +72,31 @@ pub struct ApplicationControllerConfiguration {
     pub inference_route_resolver: Arc<dyn InferenceRouteResolver>,
     pub target_capabilities: Arc<dyn TargetCapabilitySource>,
     pub secret_generator: Arc<dyn crate::SecretGenerator>,
+
+    /// The manager's node-control coordinator, the source of node-reported status evidence.
+    pub(crate) node_status: ManagerNodeControlCoordinator,
+
+    /// The manager's reader of deployment logs on their hosting nodes.
+    pub(crate) node_logs: crate::deployment_logs::NodeDeploymentLogs,
 }
 
 /// Apps-controller lifecycle authority on the site manager: the owner of application deployment
 /// intent. It holds no runtime; the hosting node realizes each deployment and reports its status.
-pub struct ApplicationController<D, S> {
-    owner: Arc<ApplicationOwner<D, S>>,
+pub struct ApplicationController {
+    owner: Arc<ApplicationOwner>,
 }
 
 #[expect(
     private_bounds,
-    reason = "the public selected controller alias retains private owner-specific repository ports"
+    reason = "the public constructor takes the crate-private owner repository ports"
 )]
-impl<D, S> ApplicationController<D, S>
-where
-    D: ApplicationDeclarationRepository + 'static,
-    S: CurrentApplicationRepository + ApplicationLifecycleGenerations + 'static,
-{
+impl ApplicationController {
     /// Validates retained declarations against the site and prunes current records left without
     /// a declaration.
     pub fn new(
         catalog: Arc<Catalog>,
-        desired: D,
-        current: S,
+        desired: impl ApplicationDeclarationRepository + 'static,
+        current: impl CurrentApplicationRepository + ApplicationLifecycleGenerations + 'static,
         controller_configuration: ApplicationControllerConfiguration,
     ) -> Result<Self, ApplicationLifecycleError> {
         let ApplicationControllerConfiguration {
@@ -103,7 +104,11 @@ where
             inference_route_resolver,
             target_capabilities,
             secret_generator,
+            node_status,
+            node_logs,
         } = controller_configuration;
+        // One store serves both the current records and the lifecycle generations.
+        let current = Arc::new(current);
         let owner = Arc::new(ApplicationOwner {
             catalog,
             configuration_sources,
@@ -111,23 +116,15 @@ where
             target_capabilities,
             secret_generator,
             desired: Arc::new(desired),
-            current: Arc::new(current),
+            current: Arc::clone(&current) as Arc<dyn CurrentApplicationRepository>,
+            generations: current,
             operation: AsyncMutex::new(()),
-            remote_status: std::sync::RwLock::new(None),
-            node_logs: std::sync::RwLock::new(None),
+            node_status,
+            node_logs,
         });
         owner.validate_retained_deployments()?;
         owner.prune_undeclared_current_records()?;
         Ok(Self { owner })
-    }
-
-    /// Installs the manager's sole node-control coordinator as node status freshness authority.
-    pub(crate) fn set_remote_status_source(&self, coordinator: ManagerNodeControlCoordinator) {
-        *self
-            .owner
-            .remote_status
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(coordinator);
     }
 
     /// Projects every deployment as the list read does, without waiting for a lifecycle operation
@@ -135,12 +132,12 @@ where
     /// being created or removed may be missing or still listed until the next read.
     pub(crate) fn public_projection(
         &self,
-    ) -> Result<ListApplicationDeploymentsResponse, ApplicationLifecycleError> {
+    ) -> Result<Vec<ApplicationDeployment>, ApplicationLifecycleError> {
         self.owner.projection()
     }
 }
 
-impl<D, S> Clone for ApplicationController<D, S> {
+impl Clone for ApplicationController {
     fn clone(&self) -> Self {
         Self {
             owner: Arc::clone(&self.owner),
@@ -149,12 +146,10 @@ impl<D, S> Clone for ApplicationController<D, S> {
 }
 
 #[cfg(test)]
-impl ApplicationController<SiteRepository, FileCurrentState> {
-    pub(crate) fn composition_pointers(&self) -> (*const Catalog, usize, usize, Option<usize>) {
+impl ApplicationController {
+    pub(crate) fn composition_pointers(&self) -> (*const Catalog, Option<usize>) {
         (
             Arc::as_ptr(&self.owner.catalog),
-            self.owner.desired.state_pointer(),
-            self.owner.current.state_pointer(),
             self.owner
                 .inference_route_resolver
                 .composition_route_manager_pointer(),
@@ -171,102 +166,96 @@ impl ApplicationController<SiteRepository, FileCurrentState> {
     }
 }
 
-impl<D, S> ApplicationLifecycleController for ApplicationController<D, S>
-where
-    D: ApplicationDeclarationRepository + 'static,
-    S: CurrentApplicationRepository + ApplicationLifecycleGenerations + 'static,
-{
+impl ApplicationLifecycleController for ApplicationController {
     fn list_deployments(
         &self,
-    ) -> impl Future<Output = Result<ListApplicationDeploymentsResponse, ApplicationLifecycleError>> + Send
-    {
+    ) -> BoxFuture<'_, Result<Vec<ApplicationDeployment>, ApplicationLifecycleError>> {
         let owner = Arc::clone(&self.owner);
-        async move {
+        Box::pin(async move {
             let _operation = owner.operation.lock().await;
             owner.projection()
-        }
+        })
     }
 
     fn get_deployment(
         &self,
         deployment_id: String,
-    ) -> impl Future<Output = Result<ApplicationDeployment, ApplicationLifecycleError>> + Send {
+    ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
         let owner = Arc::clone(&self.owner);
-        async move {
+        Box::pin(async move {
             validate_id(&deployment_id)?;
             let _operation = owner.operation.lock().await;
-            let response = owner.projection()?;
-            response
-                .deployments
+            owner
+                .projection()?
                 .into_iter()
                 .find(|deployment| deployment.application_deployment_id == deployment_id)
                 .ok_or(ApplicationLifecycleError::NotFound)
-        }
-    }
-
-    fn list_targets(
-        &self,
-        application_id: String,
-    ) -> impl Future<Output = Result<ListApplicationTargetsResponse, ApplicationLifecycleError>> + Send
-    {
-        let owner = Arc::clone(&self.owner);
-        async move { list_targets(&owner, &application_id).await }
+        })
     }
 
     fn create_deployment(
         &self,
         request: CreateApplicationDeploymentRequest,
-    ) -> impl Future<Output = Result<ApplicationDeployment, ApplicationLifecycleError>> + Send {
+    ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
         let owner = Arc::clone(&self.owner);
-        async move {
+        Box::pin(async move {
             let _operation = owner.operation.lock().await;
             create_deployment(&owner, request).await
-        }
+        })
     }
 
     fn remove_deployment(
         &self,
         deployment_id: String,
-    ) -> impl Future<Output = Result<ApplicationDeployment, ApplicationLifecycleError>> + Send {
+    ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
         let owner = Arc::clone(&self.owner);
-        async move {
+        Box::pin(async move {
             let _operation = owner.operation.lock().await;
             remove_deployment(&owner, deployment_id)
-        }
+        })
     }
 
     fn update_metadata(
         &self,
         deployment_id: String,
         patch: dotcore_domain::deployment::metadata::DeploymentMetadataPatch,
-    ) -> impl Future<Output = Result<ApplicationDeployment, ApplicationLifecycleError>> + Send {
+    ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
         let owner = Arc::clone(&self.owner);
-        async move {
+        Box::pin(async move {
             let _operation = owner.operation.lock().await;
             update_metadata(&owner, deployment_id, patch)
-        }
+        })
     }
 
     fn pause_deployment(
         &self,
         deployment_id: String,
-    ) -> impl Future<Output = Result<ApplicationDeployment, ApplicationLifecycleError>> + Send {
+    ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
         let owner = Arc::clone(&self.owner);
-        async move {
+        Box::pin(async move {
             let _operation = owner.operation.lock().await;
             pause_deployment(&owner, deployment_id)
-        }
+        })
     }
 
     fn resume_deployment(
         &self,
         deployment_id: String,
-    ) -> impl Future<Output = Result<ApplicationDeployment, ApplicationLifecycleError>> + Send {
+    ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
         let owner = Arc::clone(&self.owner);
-        async move {
+        Box::pin(async move {
             let _operation = owner.operation.lock().await;
             resume_deployment(&owner, deployment_id)
-        }
+        })
+    }
+}
+
+impl ApplicationPlanningInputs for ApplicationController {
+    fn planning_inputs<'a>(
+        &'a self,
+        application_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<ApplicationTargetInputs>, ApplicationLifecycleError>> {
+        Box::pin(target_inputs(&self.owner, application_id))
     }
 }
 
@@ -275,36 +264,35 @@ where
 /// It is the only holder of the declaration repository: it accepts and mutates declarations,
 /// reserves each lifecycle generation before exposing intent, projects public status, and removes
 /// a declaration only through conditional teardown finalization.
-struct ApplicationOwner<D, S> {
+struct ApplicationOwner {
     catalog: Arc<Catalog>,
     configuration_sources: ApplicationConfigurationSources,
     inference_route_resolver: Arc<dyn InferenceRouteResolver>,
     target_capabilities: Arc<dyn TargetCapabilitySource>,
     secret_generator: Arc<dyn crate::SecretGenerator>,
-    desired: Arc<D>,
-    current: Arc<S>,
+    desired: Arc<dyn ApplicationDeclarationRepository>,
+    current: Arc<dyn CurrentApplicationRepository>,
+
+    /// Allocator of never-reused lifecycle generations, over the same store as `current`.
+    generations: Arc<dyn ApplicationLifecycleGenerations>,
 
     /// Serializes owner operations and projections.
     operation: AsyncMutex<()>,
 
-    /// Manager node-control authority over node status freshness, installed after composition.
-    remote_status: RwLock<Option<ManagerNodeControlCoordinator>>,
+    /// Manager node-control authority over node status freshness.
+    node_status: ManagerNodeControlCoordinator,
 
-    /// Manager reader of deployment logs on their hosting nodes, installed after composition.
-    node_logs: RwLock<Option<crate::deployment_logs::NodeDeploymentLogs>>,
+    /// Manager reader of deployment logs on their hosting nodes.
+    node_logs: crate::deployment_logs::NodeDeploymentLogs,
 }
 
-impl<D, S> ApplicationOwner<D, S>
-where
-    D: ApplicationDeclarationRepository,
-    S: CurrentApplicationRepository + ApplicationLifecycleGenerations,
-{
+impl ApplicationOwner {
     /// Reserves the next never-reused lifecycle generation for one deployment.
     fn reserve_lifecycle_generation(
         &self,
         deployment_id: &str,
     ) -> Result<u64, ApplicationLifecycleError> {
-        self.current
+        self.generations
             .reserve_lifecycle_generation(deployment_id)
             .map_err(current_error)
     }
@@ -393,7 +381,7 @@ where
     /// observation, marked stale, while its hosting node has no current status, or while that
     /// status does not list it yet and the record came from an earlier report. Unit accelerator
     /// memory comes only from the hosting node's current status, never from the record.
-    fn projection(&self) -> Result<ListApplicationDeploymentsResponse, ApplicationLifecycleError> {
+    fn projection(&self) -> Result<Vec<ApplicationDeployment>, ApplicationLifecycleError> {
         let declarations = self
             .desired
             .declaration_snapshot()
@@ -470,7 +458,7 @@ where
                 Ok(projected)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(ListApplicationDeploymentsResponse { deployments })
+        Ok(deployments)
     }
 
     /// Classifies each node-hosted deployment against its hosting node's status. Without
@@ -493,21 +481,7 @@ where
         if remote.is_empty() {
             return BTreeMap::new();
         }
-        let evidence = match self
-            .remote_status
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .as_ref()
-        {
-            Some(coordinator) => coordinator.application_status_evidence(&remote),
-            None => vec![
-                ApplicationStatusEvidence {
-                    evidence: DeploymentStatusEvidence::Unavailable,
-                    accelerator_memory: Vec::new(),
-                };
-                remote.len()
-            ],
-        };
+        let evidence = self.node_status.application_status_evidence(&remote);
         remote
             .iter()
             .map(|deployment| deployment.deployment_id)

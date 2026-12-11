@@ -52,10 +52,6 @@ impl HardwareCommand {
 
 /// Loads the master catalog folder the way the server does.
 pub(crate) fn load_catalog(catalog_dir: &Path) -> Result<Catalog> {
-    Catalog::load_with_policy(
-        catalog_dir,
-        OciArtifactPolicy::Development,
-        dotcore::model::engine::declaration_validator(),
-    )
-    .with_context(|| format!("cannot load the master catalog {}", catalog_dir.display()))
+    dotcore::composition::load_catalog(catalog_dir, None, OciArtifactPolicy::Development)
+        .with_context(|| format!("cannot load the master catalog {}", catalog_dir.display()))
 }

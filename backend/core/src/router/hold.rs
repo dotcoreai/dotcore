@@ -49,13 +49,7 @@ impl InferenceRouter {
         cancellation: &mut watch::Receiver<Option<RequestCancellationReason>>,
         meter: &mut RequestMeter,
     ) -> Admission {
-        let Some(wakes) = self.wakes() else {
-            return self
-                .admit_route(routes, route, request)
-                .map_or_else(Admission::Refused, |lease| {
-                    Admission::Admitted(Box::new(lease))
-                });
-        };
+        let wakes = self.wakes();
 
         // A route that waits for its sleeping members admits only up to the waited member's
         // group, so no later member is claimed before the hold.
@@ -234,15 +228,15 @@ impl InferenceRouter {
         lease: InferenceTargetLease,
     ) -> Admission {
         let earlier_groups = lease.fallback_group_index();
-        if earlier_groups > 0
-            && let Some(wakes) = self.wakes()
-        {
-            wakes.signals.wake_in_background(self.wake_candidates(
-                &lease.route_snapshot(),
-                &lease.route(),
-                request,
-                Some(earlier_groups),
-            ));
+        if earlier_groups > 0 {
+            self.wakes()
+                .signals
+                .wake_in_background(self.wake_candidates(
+                    &lease.route_snapshot(),
+                    &lease.route(),
+                    request,
+                    Some(earlier_groups),
+                ));
         }
         Admission::Admitted(Box::new(lease))
     }
@@ -292,7 +286,7 @@ mod tests {
             Timing::test().scheduling,
         );
         let routing = RoutingFixture::kinds();
-        let router = routing.router.clone().with_wakes(signals);
+        let router = routing.router_waking_through(signals);
         routing
             .publisher
             .replace_node_targets(vec![node_target_for_test("chat-model", &"b".repeat(64))]);
@@ -757,7 +751,7 @@ mod tests {
                     ),
                 ],
             );
-            let router = routing.router.clone().with_wakes(signals.clone());
+            let router = routing.router_waking_through(signals.clone());
             let fixture = Self {
                 routing,
                 router,

@@ -62,16 +62,18 @@ pub(crate) enum LifecycleError {
     Abandoned,
 }
 
-/// [`DeploymentLifecycle`] over the inference controller. Generic because the controller
-/// interface returns `impl Future` and cannot be a trait object.
-pub(crate) struct ControllerLifecycle<M> {
-    controller: M,
+/// [`DeploymentLifecycle`] over the inference controller.
+pub(crate) struct ControllerLifecycle {
+    controller: Arc<dyn ModelLifecycleController>,
     projection: DeploymentProjection,
 }
 
-impl<M: ModelLifecycleController> ControllerLifecycle<M> {
+impl ControllerLifecycle {
     /// Requests lifecycle changes from `controller` and reads states from its `projection`.
-    pub(crate) fn new(controller: M, projection: DeploymentProjection) -> Self {
+    pub(crate) fn new(
+        controller: Arc<dyn ModelLifecycleController>,
+        projection: DeploymentProjection,
+    ) -> Self {
         Self {
             controller,
             projection,
@@ -108,7 +110,7 @@ impl<M: ModelLifecycleController> ControllerLifecycle<M> {
     }
 }
 
-impl<M: ModelLifecycleController> DeploymentLifecycle for ControllerLifecycle<M> {
+impl DeploymentLifecycle for ControllerLifecycle {
     fn deployment_states(
         &self,
     ) -> Result<BTreeMap<ModelDeploymentId, DeploymentState>, LifecycleError> {

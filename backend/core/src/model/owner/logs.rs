@@ -10,20 +10,15 @@
 //! secret engine parameter values of local deployments, are also returned so
 //! the caller can redact them from returned log lines.
 
-use std::future::Future;
-
 use dotcore_domain::deployment::ModelDeploymentId;
 use dotcore_proto::dotcore::deployment::private::v1::DeploymentOwnerKind;
-use dotcore_runtime::{RuntimeLogSource, RuntimeLogSourceHistory};
+use dotcore_runtime::RuntimeLogSourceHistory;
+use futures_util::future::BoxFuture;
 
-use crate::model::current_state::CurrentStateRepository;
-use crate::model::log_sources::{model_source, select_sources};
-use crate::model::owner::DesiredDeploymentRepository;
+use crate::model::log_sources::model_source;
 use crate::model::owner::InferenceController;
 use crate::{
-    deployment_logs::{
-        NodeDeploymentLogs, NodeLogRequest, NodeLogSelection, model_steps, step_source,
-    },
+    deployment_logs::{LogLocation, LogSelection, model_steps, step_source},
     management_logs::{
         DeploymentLogError, DeploymentLogFollowQuery, DeploymentLogReadQuery, DeploymentLogStreams,
         ProtectedLogValues,
@@ -36,61 +31,51 @@ pub trait ModelDeploymentLogController: Send + Sync {
         &self,
         deployment_id: ModelDeploymentId,
         query: DeploymentLogReadQuery,
-    ) -> impl Future<Output = Result<Vec<RuntimeLogSourceHistory>, DeploymentLogError>> + Send;
+    ) -> BoxFuture<'_, Result<Vec<RuntimeLogSourceHistory>, DeploymentLogError>>;
 
     fn follow_deployment_logs(
         &self,
         deployment_id: ModelDeploymentId,
         query: DeploymentLogFollowQuery,
-    ) -> impl Future<Output = Result<DeploymentLogStreams, DeploymentLogError>> + Send;
+    ) -> BoxFuture<'_, Result<DeploymentLogStreams, DeploymentLogError>>;
 
     fn protected_log_values(
         &self,
         deployment_id: ModelDeploymentId,
-    ) -> impl Future<Output = Result<ProtectedLogValues, DeploymentLogError>> + Send;
+    ) -> BoxFuture<'_, Result<ProtectedLogValues, DeploymentLogError>>;
 }
 
-impl<D, S> ModelDeploymentLogController for InferenceController<D, S>
-where
-    D: DesiredDeploymentRepository + 'static,
-    S: CurrentStateRepository + 'static,
-{
+impl ModelDeploymentLogController for InferenceController {
     fn read_deployment_logs(
         &self,
         deployment_id: ModelDeploymentId,
         query: DeploymentLogReadQuery,
-    ) -> impl Future<Output = Result<Vec<RuntimeLogSourceHistory>, DeploymentLogError>> + Send {
+    ) -> BoxFuture<'_, Result<Vec<RuntimeLogSourceHistory>, DeploymentLogError>> {
         let shared = self.inner.clone();
-        async move {
+        Box::pin(async move {
             let location = locate(&shared, &deployment_id, query.source_names())?;
-            location
-                .logs
-                .read(location.request(&deployment_id), &query)
-                .await
-        }
+            location.read(&deployment_id.0, &query).await
+        })
     }
 
     fn follow_deployment_logs(
         &self,
         deployment_id: ModelDeploymentId,
         query: DeploymentLogFollowQuery,
-    ) -> impl Future<Output = Result<DeploymentLogStreams, DeploymentLogError>> + Send {
+    ) -> BoxFuture<'_, Result<DeploymentLogStreams, DeploymentLogError>> {
         let shared = self.inner.clone();
-        async move {
+        Box::pin(async move {
             let location = locate(&shared, &deployment_id, query.source_names())?;
-            location
-                .logs
-                .follow(location.request(&deployment_id), &query)
-                .await
-        }
+            location.follow(&deployment_id.0, &query).await
+        })
     }
 
     fn protected_log_values(
         &self,
         deployment_id: ModelDeploymentId,
-    ) -> impl Future<Output = Result<ProtectedLogValues, DeploymentLogError>> + Send {
+    ) -> BoxFuture<'_, Result<ProtectedLogValues, DeploymentLogError>> {
         let shared = self.inner.clone();
-        async move {
+        Box::pin(async move {
             let snapshot = shared
                 .desired
                 .declaration_snapshot()
@@ -118,65 +103,17 @@ where
                     ),
                 );
             Ok(ProtectedLogValues::new(values))
-        }
+        })
     }
 }
 
-impl<D, S> InferenceController<D, S> {
-    /// Installs the manager's reader of deployment logs on their hosting nodes.
-    pub(crate) fn set_node_log_source(&self, logs: NodeDeploymentLogs) {
-        *self
-            .inner
-            .node_logs
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(logs);
-    }
-}
-
-/// The hosting node a deployment's logs are read from, with the owner's selected sources.
-struct LogLocation {
-    logs: NodeDeploymentLogs,
-    node_id: String,
-
-    /// Every source the deployment may have.
-    known: Vec<RuntimeLogSource>,
-
-    /// The requested sources, or the workload source when the request names none.
-    sources: Vec<RuntimeLogSource>,
-
-    /// Whether the request names no source, so the node answers with every source it holds.
-    all: bool,
-}
-
-impl LogLocation {
-    fn request<'a>(&'a self, deployment_id: &'a ModelDeploymentId) -> NodeLogRequest<'a> {
-        NodeLogRequest {
-            node_id: &self.node_id,
-            owner_kind: DeploymentOwnerKind::Model,
-            deployment_id: &deployment_id.0,
-            selection: if self.all {
-                NodeLogSelection::All {
-                    known: &self.known,
-                    defaults: &self.sources,
-                }
-            } else {
-                NodeLogSelection::Named(&self.sources)
-            },
-        }
-    }
-}
-
-/// Resolves the hosting node of a declared node-hosted deployment. Upstream deployments have no
-/// runtime logs.
-fn locate<D, S>(
-    shared: &crate::model::owner::ModelOwner<D, S>,
+/// Resolves the hosting node of a declared node-hosted deployment and the sources selected among
+/// its preparation steps and workload. Upstream deployments have no runtime logs.
+fn locate(
+    shared: &crate::model::owner::ModelOwner,
     deployment_id: &ModelDeploymentId,
     requested_sources: &[String],
-) -> Result<LogLocation, DeploymentLogError>
-where
-    D: DesiredDeploymentRepository,
-    S: CurrentStateRepository,
-{
+) -> Result<LogLocation, DeploymentLogError> {
     let declared = shared
         .desired
         .model_deployments()
@@ -192,33 +129,17 @@ where
         .map(step_source)
         .chain([model_source()])
         .collect::<Vec<_>>();
-    let all = requested_sources.is_empty();
-    let sources = if all {
-        vec![model_source()]
-    } else {
-        select_sources(requested_sources, &known)?
-            .sources()
-            .to_vec()
-    };
-    let Some(logs) = shared
-        .node_logs
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
-    else {
-        return Err(DeploymentLogError::NotFound);
-    };
+    let selection = LogSelection::new(known, vec![model_source()], requested_sources)?;
     let node_id = declared
         .placement
         .map(|placement| placement.site_node_id)
         .ok_or(DeploymentLogError::NotFound)?;
-    Ok(LogLocation {
-        logs,
+    Ok(LogLocation::new(
+        shared.node_logs.clone(),
+        DeploymentOwnerKind::Model,
         node_id,
-        known,
-        sources,
-        all,
-    })
+        selection,
+    ))
 }
 
 #[cfg(test)]
@@ -255,7 +176,7 @@ mod tests {
                 upstream,
                 test_strata_desired_deployment_with_api_key("fixture-model", "local-engine-key"),
             ]);
-        let controller = InferenceController::new(
+        let controller = InferenceController::for_test(
             desired.clone(),
             TestCurrent::new(calls),
             crate::model::test_support::test_target_capability_source(),

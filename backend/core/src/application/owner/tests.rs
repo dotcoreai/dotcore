@@ -78,7 +78,10 @@ async fn public_application_metadata_update_reports_uncertain_after_memory_accep
     let current_before = current.snapshot().expect("current state before metadata");
     desired.fail_next_upsert(TestDeclarationWriteFailure::OutcomeUncertain);
     let controller = owner_controller(desired.clone(), current.clone());
+    let controller = std::sync::Arc::new(controller);
     let service = crate::application::service::ApplicationService::new(
+        controller.clone(),
+        controller.clone(),
         controller,
         crate::management_logs::ManagementLogAdmission::new(),
     );
@@ -291,7 +294,7 @@ async fn pause_persistence_fault_keeps_authoritative_intent_suppressed_and_retry
             .await
             .expect("safe list after pause fault");
         assert_suppressed(
-            listed.deployments[0].state.as_ref().expect("listed state"),
+            listed[0].state.as_ref().expect("listed state"),
             ApplicationLifecycleState::Pausing,
         );
         let fetched = controller
@@ -387,7 +390,7 @@ async fn resume_desired_persistence_faults_retry_starting_without_replaying_pres
             .await
             .expect("safe list after desired persistence fault");
         assert_suppressed(
-            listed.deployments[0].state.as_ref().expect("listed state"),
+            listed[0].state.as_ref().expect("listed state"),
             ApplicationLifecycleState::Starting,
         );
 
@@ -475,7 +478,7 @@ async fn resume_current_state_fault_retries_starting_without_returning_present_p
             .await
             .expect("safe list after current state fault");
         assert_suppressed(
-            listed.deployments[0].state.as_ref().expect("listed state"),
+            listed[0].state.as_ref().expect("listed state"),
             ApplicationLifecycleState::Starting,
         );
 
@@ -774,17 +777,11 @@ async fn list_and_get_sanitize_stale_ready_projection_for_paused_and_teardown_in
         .await
         .expect("safe deployment list");
     assert_suppressed(
-        listed.deployments[0]
-            .state
-            .as_ref()
-            .expect("paused list state"),
+        listed[0].state.as_ref().expect("paused list state"),
         ApplicationLifecycleState::Pausing,
     );
     assert_suppressed(
-        listed.deployments[1]
-            .state
-            .as_ref()
-            .expect("teardown list state"),
+        listed[1].state.as_ref().expect("teardown list state"),
         ApplicationLifecycleState::Stopping,
     );
     let fetched = controller
@@ -834,7 +831,6 @@ async fn list_omits_teardown_declaration_without_current_record() {
         .expect("list while teardown finalized");
     assert_eq!(
         listed
-            .deployments
             .iter()
             .map(|deployment| (
                 deployment.application_deployment_id.as_str(),
@@ -1258,6 +1254,8 @@ async fn created_deployment_retains_the_base_url_of_its_hosting_node() {
             ),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("manager apps controller");
@@ -1330,6 +1328,8 @@ async fn created_deployments_hold_distinct_published_ports_through_teardown_and_
             ),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("manager apps controller");
@@ -1432,6 +1432,8 @@ async fn created_deployment_snapshot_retains_the_application_notes() {
             ),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("manager apps controller");
@@ -1495,6 +1497,8 @@ async fn deployment_creation_persists_the_route_link_without_a_route_name_attach
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("Apps controller");
@@ -1573,6 +1577,8 @@ async fn route_input_uses_its_literal_without_a_route_link() {
                 InferenceRouteResolutionError::Stale,
             )),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("Apps controller");
@@ -1642,6 +1648,8 @@ async fn invalid_route_binding_identity_or_generation_rejects_without_mutation()
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("Apps controller");
@@ -1720,6 +1728,8 @@ async fn route_binding_without_projection_rejects_before_resolution_or_mutation(
                 calls: route_resolution_calls.clone(),
             }),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("Apps controller");
@@ -1791,6 +1801,8 @@ async fn route_binding_failures_reject_before_site_store_or_runtime_mutation() {
                 configuration_sources: ApplicationConfigurationSources::default(),
                 inference_route_resolver: test_inference_route_resolver_with(Err(resolution)),
                 secret_generator: test_secret_generator(),
+                node_status: test_node_status_source(),
+                node_logs: crate::test_support::disconnected_node_logs(),
             },
         )
         .expect("Apps controller");
@@ -1858,6 +1870,8 @@ async fn unavailable_configuration_source_rejects_before_desired_or_runtime_muta
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("Apps controller");
@@ -1940,6 +1954,8 @@ async fn controller_rejects_retained_declarations_without_an_eligible_target() {
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     ) {
         Ok(_) => panic!("declarations for an undeclared target must be rejected"),
@@ -1988,6 +2004,8 @@ async fn create_rejects_site_node_identity_outside_the_identifier_rule() {
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("Apps controller");
@@ -2145,6 +2163,7 @@ async fn create_accepts_a_fresh_node_target_and_rejects_ineligible_pairs_with_th
         desired.clone(),
         current,
         Arc::new(StaticTargetCapabilitySource::new(capabilities)),
+        test_node_status_source(),
     );
     let create = |application_id: &str, execution_target_id: &str| {
         controller.create_deployment(CreateApplicationDeploymentRequest {
@@ -2237,10 +2256,13 @@ async fn create_accepts_a_fresh_node_target_and_rejects_ineligible_pairs_with_th
 async fn node_that_rejects_its_view_explains_why_its_deployments_are_stale() {
     let directory = crate::test_support::canonical_tempdir().expect("Site directory");
     let (desired, current) = open_node_site_with(directory.path(), |_| {});
-    let controller =
-        manager_controller(desired.clone(), current.clone(), node_target_capabilities());
     let mut node = ConnectedWorker::new(desired.clone(), current.clone());
-    controller.set_remote_status_source(node.coordinator.clone());
+    let controller = manager_controller(
+        desired.clone(),
+        current.clone(),
+        node_target_capabilities(),
+        node.coordinator.clone(),
+    );
     let created = controller
         .create_deployment(CreateApplicationDeploymentRequest {
             application_id: "open-webui".to_owned(),
@@ -2292,10 +2314,13 @@ async fn node_that_rejects_its_view_explains_why_its_deployments_are_stale() {
 async fn node_deployments_follow_node_status_and_stay_pending_while_disconnected() {
     let directory = crate::test_support::canonical_tempdir().expect("Site directory");
     let (desired, current) = open_node_site_with(directory.path(), |_| {});
-    let controller =
-        manager_controller(desired.clone(), current.clone(), node_target_capabilities());
     let mut node = ConnectedWorker::new(desired.clone(), current.clone());
-    controller.set_remote_status_source(node.coordinator.clone());
+    let controller = manager_controller(
+        desired.clone(),
+        current.clone(),
+        node_target_capabilities(),
+        node.coordinator.clone(),
+    );
 
     let created = controller
         .create_deployment(CreateApplicationDeploymentRequest {
@@ -2350,10 +2375,13 @@ async fn node_deployments_follow_node_status_and_stay_pending_while_disconnected
     .expect("Site reload");
     let current = FileCurrentState::open(directory.path().join("site.yaml"), "site-one")
         .expect("current state reload");
-    let controller =
-        manager_controller(desired.clone(), current.clone(), node_target_capabilities());
     let mut node = ConnectedWorker::new(desired.clone(), current.clone());
-    controller.set_remote_status_source(node.coordinator.clone());
+    let controller = manager_controller(
+        desired.clone(),
+        current.clone(),
+        node_target_capabilities(),
+        node.coordinator.clone(),
+    );
     assert_eq!(node.assignments(), assignments);
     let listed = listed_state(&controller, &id).await;
     assert_eq!(
@@ -2424,11 +2452,7 @@ async fn node_deployments_follow_node_status_and_stay_pending_while_disconnected
             as i32]
     );
     assert_eq!(
-        controller
-            .list_deployments()
-            .await
-            .expect("list")
-            .deployments,
+        controller.list_deployments().await.expect("list"),
         Vec::new()
     );
     assert!(
@@ -2443,10 +2467,13 @@ async fn node_deployments_follow_node_status_and_stay_pending_while_disconnected
 async fn node_deployments_stay_stale_until_the_current_node_process_lists_them() {
     let directory = crate::test_support::canonical_tempdir().expect("site directory");
     let (desired, current) = open_node_site_with(directory.path(), |_| {});
-    let controller =
-        manager_controller(desired.clone(), current.clone(), node_target_capabilities());
     let mut node = ConnectedWorker::new(desired.clone(), current.clone());
-    controller.set_remote_status_source(node.coordinator.clone());
+    let controller = manager_controller(
+        desired.clone(),
+        current.clone(),
+        node_target_capabilities(),
+        node.coordinator.clone(),
+    );
     let id = controller
         .create_deployment(CreateApplicationDeploymentRequest {
             application_id: "open-webui".to_owned(),
@@ -2483,7 +2510,6 @@ async fn node_deployments_stay_stale_until_the_current_node_process_lists_them()
             .list_deployments()
             .await
             .expect("list")
-            .deployments
             .into_iter()
             .map(|deployment| deployment.state.expect("state"))
             .collect::<Vec<_>>(),
@@ -2511,10 +2537,13 @@ async fn node_deployments_stay_stale_until_the_current_node_process_lists_them()
 async fn unit_memory_is_read_from_current_node_status_and_unavailable_otherwise() {
     let directory = crate::test_support::canonical_tempdir().expect("site directory");
     let (desired, current) = open_node_site_with(directory.path(), |_| {});
-    let controller =
-        manager_controller(desired.clone(), current.clone(), node_target_capabilities());
     let mut node = ConnectedWorker::new(desired.clone(), current.clone());
-    controller.set_remote_status_source(node.coordinator.clone());
+    let controller = manager_controller(
+        desired.clone(),
+        current.clone(),
+        node_target_capabilities(),
+        node.coordinator.clone(),
+    );
     let id = controller
         .create_deployment(CreateApplicationDeploymentRequest {
             application_id: "open-webui".to_owned(),
@@ -2562,7 +2591,7 @@ async fn unit_memory_is_read_from_current_node_status_and_unavailable_otherwise(
             ready.service_accelerator_memory = unit(&reported(bytes));
             ready
         };
-    let listed_memory = async |controller: &ApplicationController<_, _>| {
+    let listed_memory = async |controller: &ApplicationController| {
         controller
             .get_deployment(id.clone())
             .await
@@ -2618,10 +2647,13 @@ async fn unit_memory_is_read_from_current_node_status_and_unavailable_otherwise(
     .expect("site reload");
     let current = FileCurrentState::open(directory.path().join("site.yaml"), "site-one")
         .expect("current state reload");
-    let controller =
-        manager_controller(desired.clone(), current.clone(), node_target_capabilities());
-    let mut node = ConnectedWorker::new(desired, current);
-    controller.set_remote_status_source(node.coordinator.clone());
+    let mut node = ConnectedWorker::new(desired.clone(), current.clone());
+    let controller = manager_controller(
+        desired,
+        current,
+        node_target_capabilities(),
+        node.coordinator.clone(),
+    );
     assert_eq!(
         listed_memory(&controller).await,
         unit(&node_status_unavailable)
@@ -2635,12 +2667,7 @@ async fn unit_memory_is_read_from_current_node_status_and_unavailable_otherwise(
     );
     assert_eq!(listed_memory(&controller).await, unit(&reported(3000)));
     assert_eq!(
-        controller
-            .list_deployments()
-            .await
-            .expect("list")
-            .deployments[0]
-            .service_accelerator_memory,
+        controller.list_deployments().await.expect("list")[0].service_accelerator_memory,
         unit(&reported(3000)),
         "list and get project the same memory"
     );
@@ -2775,6 +2802,8 @@ fn controller_restart_rejects_a_retained_deployment_whose_target_is_undeclared()
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     );
 
@@ -3637,6 +3666,8 @@ fn test_controller_for(
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator,
+            node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("Apps controller");

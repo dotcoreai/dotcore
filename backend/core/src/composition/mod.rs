@@ -25,9 +25,9 @@ use anyhow::anyhow;
 use dotcore_catalog::{Catalog, service::CatalogService};
 use dotcore_domain::{
     SitePaths,
-    clock::{Clock, SystemClock},
+    clock::Clock,
     hardware_observation::HardwareSnapshotSource,
-    timing::{ModelTiming, SchedulingTiming, Timing},
+    timing::{SchedulingTiming, Timing},
 };
 use dotcore_observability::{
     InMemoryMetricStore, InMemoryStoreConfig, InProcessBucketTransport, MetricBucketIngest,
@@ -61,21 +61,25 @@ use crate::{
         ApplicationConfigurationSources, ApplicationController, ApplicationControllerConfiguration,
         service::ApplicationService,
     },
-    model::{owner::InferenceController, service::ModelDeploymentService},
+    model::{
+        owner::{DeploymentProjection, InferenceController, ModelOwnerDependencies},
+        service::ModelDeploymentService,
+    },
     route_manager::{
         RouteAvailabilityTargetsSource, RouteDeclarationRepository, RouteManager, RouteService,
     },
-    router::InferenceRouter,
+    router::{InferenceRouter, RouterDependencies},
     scheduler::{ControllerLifecycle, ModelScheduler, SchedulerTask, SchedulingRuleService},
     serving_state::{
+        ServingTargetsPublisher, ServingTargetsSource,
         activity::ActivityTracker,
-        wake::{WakeInbox, wake_channel},
+        wake::{WakeInbox, WakeSignals, wake_channel},
     },
 };
-use backend::ObserverStarters;
-pub use backend::{Backend, BackendTestSupport};
+pub use backend::{Backend, BackendOptions};
+use backend::{BackendSettings, ObserverStarters};
 #[cfg(feature = "test-support")]
-pub use backend::{MetricRecorderSlot, NodeLiveness};
+pub use backend::{BackendTestOverrides, MetricRecorderSlot, NodeLiveness};
 pub use configuration::{
     BackendConfiguration, BackendConfigurationError, BackendRole, DEFAULT_INFERENCE_PORT,
     DEFAULT_MANAGEMENT_ADDR, DEFAULT_PRIVATE_PORT, DEV_SOURCE_FLAKE_ENV, FRONTEND_ORIGIN_ENV,
@@ -87,21 +91,26 @@ use controllers::default_collector;
 use controllers::system_collector;
 #[cfg(feature = "test-support")]
 pub use isolated::{IsolatedApplicationService, IsolatedModelService};
-use loading::{load_catalog, load_site};
+pub use loading::{catalog_validator, load_catalog, load_site, site_input_validator, site_rules};
+use loading::{load_backend_catalog, load_backend_site};
 use services::inference_route_resolver;
 
-pub type SelectedModelService = ModelDeploymentService<
-    InferenceController<crate::model::repository::ModelDeclarationRepository, FileCurrentState>,
->;
+pub type SelectedModelService = ModelDeploymentService;
 pub type SelectedCatalogService = CatalogService;
 pub(crate) type SelectedRouteService = RouteService;
-pub type SelectedApplicationService =
-    ApplicationService<ApplicationController<SiteRepository, FileCurrentState>>;
 
 /// Backend services built from an immutable catalog snapshot and validated site state.
 struct BackendServices {
+    /// What the model owner was composed over, for the composition tests: the catalog and the
+    /// site state.
+    #[cfg(test)]
+    model_pointers: (*const dotcore_catalog::Catalog, usize),
+
+    /// The apps controller behind the application service, for the composition tests.
+    #[cfg(test)]
+    application_controller: ApplicationController,
     model_service: SelectedModelService,
-    application_service: SelectedApplicationService,
+    application_service: ApplicationService,
     manager: ManagerBackendServices,
     observers: ObserverStarters,
     node_lifecycle: ManagerNodeControlCoordinator,
@@ -167,18 +176,19 @@ pub async fn model_service_with_sources_for(
         error_kind = field::Empty,
     );
     let result = async {
-        let test_support = BackendTestSupport::test();
-        let collector = system_collector(backend_clock(&test_support));
-        let worker_channels = WorkerChannels::trusting_no_worker(test_support.timing.private);
+        let settings =
+            BackendSettings::with_overrides(BackendOptions::test(), BackendTestOverrides::test());
+        let collector = system_collector(settings.clock());
+        let worker_channels = WorkerChannels::trusting_no_worker(settings.options.timing.private);
         let services = compose_capabilities_with_current(
             configuration,
             ManagerProcessInputs {
                 telemetry_sink: None,
                 dotcore_sources,
-                timing: checked_timing(&test_support)?,
+                timing: settings.checked_timing()?,
             },
             0,
-            test_support,
+            settings,
             collector,
             None,
             worker_channels,
@@ -207,18 +217,19 @@ pub async fn application_service_for(
         error_kind = field::Empty,
     );
     let result = async {
-        let test_support = BackendTestSupport::test();
-        let collector = system_collector(backend_clock(&test_support));
-        let worker_channels = WorkerChannels::trusting_no_worker(test_support.timing.private);
+        let settings =
+            BackendSettings::with_overrides(BackendOptions::test(), BackendTestOverrides::test());
+        let collector = system_collector(settings.clock());
+        let worker_channels = WorkerChannels::trusting_no_worker(settings.options.timing.private);
         let services = compose_capabilities_with_current(
             configuration,
             ManagerProcessInputs {
                 telemetry_sink: None,
                 dotcore_sources: Default::default(),
-                timing: checked_timing(&test_support)?,
+                timing: settings.checked_timing()?,
             },
             inference_port,
-            test_support,
+            settings,
             collector,
             None,
             worker_channels,
@@ -237,22 +248,24 @@ async fn compose_capabilities<C>(
     configuration: &SitePaths,
     telemetry_sink: Option<Arc<dyn crate::telemetry::TelemetrySink>>,
     inference_port: u16,
-    test_support: BackendTestSupport,
+    options: BackendOptions,
+    overrides: BackendTestOverrides,
     collector: C,
 ) -> CompositionResult<BackendServices>
 where
     C: HardwareSnapshotSource + Send + Sync + 'static,
 {
-    let worker_channels = WorkerChannels::trusting_no_worker(test_support.timing.private);
+    let settings = BackendSettings::with_overrides(options, overrides);
+    let worker_channels = WorkerChannels::trusting_no_worker(options.timing.private);
     compose_capabilities_with_current(
         configuration,
         ManagerProcessInputs {
             telemetry_sink,
             dotcore_sources: Default::default(),
-            timing: checked_timing(&test_support)?,
+            timing: settings.checked_timing()?,
         },
         inference_port,
-        test_support,
+        settings,
         collector,
         None,
         worker_channels,
@@ -275,7 +288,7 @@ async fn compose_capabilities_with_current<C>(
     configuration: &SitePaths,
     process: ManagerProcessInputs,
     inference_port: u16,
-    test_support: BackendTestSupport,
+    settings: BackendSettings,
     collector: C,
     current: Option<FileCurrentState>,
     worker_channels: WorkerChannels,
@@ -292,276 +305,479 @@ where
     );
     let timing = process.timing;
     let result = async {
-        let inputs = complete_inputs(configuration, current)?;
-        let log_admission = crate::management_logs::ManagementLogAdmission::new();
-        let bound_node = node_binding::node_configuration_for(&configuration.root, &inputs.site)?;
-        let manager_session = ManagerSession::generate().map_err(|error| {
-            CompositionError::composition_with_source(
-                "generate manager process lifecycle session",
-                error,
-            )
-        })?;
-        let manager_node_control = ManagerNodeControlCoordinator::new(
-            manager_session,
-            timing.node_control,
-            backend_clock(&test_support),
+        let (foundation, node_start) =
+            manager_foundation_for(configuration, current, collector, &settings, timing).await?;
+        #[cfg(test)]
+        let model_pointers = (
+            Arc::as_ptr(&foundation.inputs.catalog),
+            foundation.inputs.site_repository.state_pointer(),
         );
-        // Site-wide metric history lives with the site manager for this process's lifetime.
-        let clock = backend_clock(&test_support);
-        let metric_store = Arc::new(
-            InMemoryMetricStore::start(
-                InMemoryStoreConfig::default(),
-                metric_catalog(dotcore_site::validation::hardware_refresh_interval(
-                    &inputs.site,
-                )),
-                timing.metrics,
-                timing.watch,
-                Arc::clone(&clock),
-            )
-            .map_err(|error| {
-                CompositionError::composition_with_source("start the metric store", error)
-            })?,
-        );
-        let metric_buckets = Arc::new(MetricBucketIngest::new(
-            metric_store.ingestor(),
-            timing.metrics,
-            Arc::clone(&clock),
-        ));
-        #[cfg(feature = "test-support")]
-        if let Some(slot) = &test_support.metric_recorder {
-            slot.fill(metric_store.recorder());
-        }
-        let manager_node_registry = NodeRegistry::with_coordinator(
-            Arc::new(inputs.site_repository.clone()),
-            manager_node_control.clone(),
-        );
-        // One incarnation names the manager node's observations, views, and status.
-        let node_incarnation = NodeIncarnation::generate().map_err(|error| {
-            CompositionError::composition_with_source(
-                "generate the manager node's process incarnation",
-                error,
-            )
-        })?;
-        let declared_machine = bound_node.declared_machine.clone().map(|machine| {
-            dotcore_runtime_backends::simulated::DeclaredMachine::new(machine, Arc::clone(&clock))
-        });
-        // The manager's own node reports like any node, in process, before any owner composes,
-        // so admission reads its target capabilities from the first request served.
-        let manager_node_observation = node::compose_manager_node_observation(
-            &inputs.site,
-            &bound_node.node_id,
-            node_incarnation.clone(),
-            manager_node_registry.clone(),
-            node::hardware_collector(declared_machine.as_ref(), || Box::new(collector)),
-            configuration,
-            &test_support,
-        )
-        .await?;
-        let target_capabilities: Arc<dyn TargetCapabilitySource> = Arc::new(
-            controllers::RegistryTargetCapabilitySource::new(manager_node_registry.clone()),
-        );
-        let model_service = model_owner_for(
-            &inputs,
-            Arc::clone(&target_capabilities),
-            log_admission.clone(),
-            timing.model,
-            Arc::clone(&clock),
-        )
-        .await?;
-        let manager_host = bound_node_host(&bound_node)?;
+        let (serving_targets_publisher, serving_targets) = ServingTargetsPublisher::new();
+        let routing = routing_for(
+            &foundation.inputs.site_repository,
+            serving_targets,
+            Arc::clone(&foundation.clock),
+            timing.scheduling,
+        )?;
+        let manager_host = bound_node_host(&foundation.bound_node)?;
         let publication_host = publication_host_for(
-            &bound_node,
+            &foundation.bound_node,
             &manager_host,
             &dotcore_domain::SystemHostResolver,
         )
         .await?;
-        let routing = routing_for(
-            &inputs.site_repository,
-            &model_service,
-            Arc::clone(&clock),
-            timing.scheduling,
+        let owners = owners_for(
+            &foundation,
+            &routing,
+            serving_targets_publisher,
+            &worker_channels,
+            manager_host,
+            inference_port,
+            &timing,
         )?;
-        let application_service = application_owner_for(
-            &inputs,
-            ApplicationControllerConfiguration {
-                configuration_sources: ApplicationConfigurationSources::new(
-                    manager_host,
-                    inference_port,
-                ),
-                inference_route_resolver: inference_route_resolver(routing.route_manager.clone()),
-                target_capabilities,
-                secret_generator: Arc::new(crate::RandomSecretGenerator),
-            },
-            log_admission,
-        )?;
-        let site_service = Arc::new(SiteService::new(
-            Arc::new(inputs.site_repository.clone()),
-            Arc::new(inputs.site_repository.clone()),
-            bound_node.node_id.clone(),
-            manager_node_registry.clone(),
-        ));
-        let coordinator = manager_node_control.clone();
-        let model_controller = model_service.observer_controller();
-        model_controller.set_remote_status_source(coordinator.clone());
-        application_service
-            .observer_controller()
-            .set_remote_status_source(coordinator.clone());
-        let site_workloads: Arc<dyn crate::capacity::workloads::SiteWorkloadSource> = Arc::new(
-            controllers::ControllerWorkloads::new(model_controller.deployment_projection(), {
-                let applications = application_service.observer_controller();
-                move || Ok(applications.public_projection()?.deployments)
-            }),
-        );
-        model_controller.set_site_workloads(Arc::clone(&site_workloads));
-        let scheduler_capacity = Arc::new(crate::scheduler::SchedulerCapacityRead::new(
-            Arc::new(manager_node_registry.clone()),
-            Arc::clone(&site_workloads),
-        ));
-        let node_memory = Arc::new(crate::capacity::NodeMemoryRead::new(
-            Arc::new(manager_node_registry.clone()),
-            site_workloads,
-        ));
-        let node_targets = model_controller.start_node_targets(
-            inputs.site_repository.clone(),
-            coordinator.clone(),
-            bound_node.node_id.to_string(),
-        );
-        let desired_view_publisher = ManagerNodeViewPublisher::new(
-            inputs.site_repository.clone(),
-            coordinator.clone(),
-            Arc::new(model_controller.clone()),
-            Arc::new(crate::application::ApplicationNodeViewSection::new(
-                inference_route_resolver(routing.route_manager.clone()),
-                inputs.site_repository.clone(),
-                inputs.current.clone(),
-            )),
-        );
-        let node_control_streams = ManagerNodeControlStreams::new(
-            manager_node_registry.clone(),
-            desired_view_publisher,
-            NodeControlStreamConfiguration::default(),
-        );
-        let manager_node = node::compose_node(
-            node::NodeInputs {
-                site_id: inputs.site.site_id.clone(),
-                node_id: bound_node.node_id.to_string(),
-                installed_targets: manager_node_targets(&inputs.site, &bound_node),
-                incarnation: node_incarnation,
-                observation: manager_node_observation,
-                paths: configuration.clone(),
-                node_store: inputs.node_store.clone(),
-                publication_host: Some(publication_host),
-                telemetry_sink: process.telemetry_sink,
-                dotcore_sources: process.dotcore_sources,
-                declared_machine,
-                timing,
-                test_support,
-            },
-            node::NodeTransports {
-                control: Arc::new(InProcessNodeControlTransport::new(
-                    inputs.site.site_id.clone(),
-                    bound_node.node_id.to_string(),
-                    node_control_streams.clone(),
-                )),
-                metrics: Arc::new(InProcessBucketTransport::new(Arc::clone(&metric_buckets))),
-            },
+        let node_views = node_views_for(&foundation, &owners, &routing);
+        let manager_node = manager_node_for(
+            configuration,
+            &foundation,
+            node_start,
+            &node_views,
+            publication_host,
+            process,
+            settings,
         )
         .await?;
         let forgetting = worker_channels.clone();
-        inputs
+        foundation
+            .inputs
             .site_repository
             .register_change_observer(Arc::new(move |site| forgetting.forget_undeclared(site)));
-        let node_logs = crate::deployment_logs::NodeDeploymentLogs::new(
-            worker_channels.clone(),
-            inputs.site_repository.clone(),
-            coordinator.clone(),
-        )
-        .with_local_node(bound_node.node_id.to_string(), manager_node.log_reader());
-        let diagnostic_service = crate::diagnostic::SiteDiagnosticService::new(
-            crate::diagnostic::NodeDiagnostics::new(
-                worker_channels.clone(),
-                inputs.site_repository.clone(),
-                coordinator,
-            )
-            .with_local_node(
-                bound_node.node_id.to_string(),
-                manager_node.diagnostic_reader(),
-            ),
+        // The one construction cycle: the owners read node logs through the manager's own node,
+        // which is composed after them.
+        owners.node_logs.bind_local_node(
+            foundation.bound_node.node_id.to_string(),
+            manager_node.log_reader(),
         );
-        model_controller.set_node_log_source(node_logs.clone());
-        application_service
-            .observer_controller()
-            .set_node_log_source(node_logs);
-        let inference_router = routing
-            .inference_router
-            .with_peer_client(crate::router::adapters::peer::PeerInferenceClient::new(
-                worker_channels,
-                manager_node.exact_target_admission(),
-            ))
-            .with_metrics(metric_store.recorder(), Arc::clone(&clock));
-        let scheduler = ModelScheduler::new(
-            inputs.site_repository.clone(),
-            &model_service.serving_targets(),
-            routing.activity,
-            routing.wakes,
-            Arc::new(ControllerLifecycle::new(
-                model_controller.clone(),
-                model_controller.deployment_projection(),
-            )),
-            scheduler_capacity,
-            Arc::clone(&clock),
-            timing.scheduling,
-        )
-        .map_err(|error| {
-            CompositionError::composition_with_source("Model scheduler composition", error)
-        })?;
-        let resource_watch = crate::resource_watch::ResourceWatchHub::new(
-            manager_node_control.manager_session().as_str().to_owned(),
-            crate::resource_watch::owner_reads(
-                Arc::clone(&site_service),
-                model_controller.clone(),
-                application_service.observer_controller(),
-                routing.route_manager.clone(),
-                scheduler.clone(),
-                Arc::clone(&node_memory),
-            ),
-            clock,
-            crate::resource_watch::ResourceWatchConfig::new(timing.watch),
-        );
-        let manager = ManagerBackendServices {
-            catalog_service: CatalogService::new(Arc::clone(&inputs.catalog)),
-            route_service: routing.route_service,
-            scheduling_rule_service: SchedulingRuleService::new(scheduler.clone()),
-            scheduler_task: scheduler.start(),
-            inference_router,
-            site_service,
-            diagnostic_service,
-            metrics_service: crate::metrics::MetricsService::new(metric_store),
-            capacity_service: crate::capacity::CapacityService::new(node_memory),
-            resource_watch,
-            metric_buckets,
-            node_control_streams,
-            node_targets,
-            site_repository: inputs.site_repository.clone(),
-        };
+        let manager = manager_services_for(
+            &foundation,
+            &owners,
+            routing,
+            node_views,
+            &manager_node,
+            worker_channels,
+            &timing,
+        )?;
         let (node_starters, node_lifecycle) = manager_node.into_starters(None);
-        let observers = capture_observers(&model_service, &manager.route_service, node_starters);
-        let execution_target_count = inputs.site.execution_targets.len();
-        let services = BackendServices {
-            model_service,
-            application_service,
+        let observers = capture_observers(
+            &owners.model_controller,
+            &manager.route_service,
+            node_starters,
+        );
+        span.record(
+            "execution_target_count",
+            foundation.inputs.site.execution_targets.len(),
+        );
+        Ok(BackendServices {
+            #[cfg(test)]
+            model_pointers,
+            #[cfg(test)]
+            application_controller: owners.application_controller,
+            model_service: owners.model_service,
+            application_service: owners.application_service,
             manager,
             observers,
-            node_lifecycle: manager_node_control,
+            node_lifecycle: foundation.node_control,
             node: node_lifecycle,
-        };
-        span.record("execution_target_count", execution_target_count);
-        Ok(services)
+        })
     }
     .instrument(span.clone())
     .await;
     record_composition_result(&span, &result);
     result
+}
+
+/// The site manager's process-wide parts that its owners, its own node and its services share.
+struct ManagerFoundation {
+    inputs: CompleteCompositionInputs,
+    bound_node: BoundSiteNode,
+    node_control: ManagerNodeControlCoordinator,
+    node_registry: NodeRegistry,
+
+    /// Site-wide metric history, kept for this process's lifetime.
+    metric_store: Arc<InMemoryMetricStore>,
+
+    /// Receiver of every node's metric bucket stream.
+    metric_buckets: Arc<MetricBucketIngest>,
+    clock: Arc<dyn Clock>,
+}
+
+/// What the manager's own node is composed from: its incarnation and its observation reporter,
+/// already reporting under that incarnation.
+struct ManagerNodeStart {
+    incarnation: NodeIncarnation,
+    observation: node::NodeObservation,
+
+    /// Machine the node declares instead of its real hardware, if any.
+    declared_machine: Option<dotcore_runtime_backends::simulated::DeclaredMachine>,
+}
+
+/// The site manager's owners, each built over the dependencies composed before it.
+struct ManagerOwners {
+    /// Node deployment logs both owners read, bound to the manager's own node once it is composed.
+    node_logs: crate::deployment_logs::NodeDeploymentLogs,
+
+    /// The one join of every lane's workloads: the model owner's estimates, the scheduler's
+    /// capacity read and node memory all read it.
+    site_workloads: Arc<dyn crate::capacity::workloads::SiteWorkloadSource>,
+    application_controller: ApplicationController,
+    application_service: ApplicationService,
+    model_controller: InferenceController,
+    model_service: SelectedModelService,
+}
+
+/// The manager's projection of owner intent onto nodes: serving targets of node-hosted
+/// deployments and the control streams carrying desired views.
+struct ManagerNodeViews {
+    node_targets: crate::model::owner::NodeTargetProjectorTask,
+    control_streams: ManagerNodeControlStreams,
+}
+
+/// Loads the site inputs and composes the parts every later step shares, then starts the
+/// manager node's observation, so admission reads its target capabilities from the first request
+/// served.
+async fn manager_foundation_for<C>(
+    configuration: &SitePaths,
+    current: Option<FileCurrentState>,
+    collector: C,
+    settings: &BackendSettings,
+    timing: Timing,
+) -> CompositionResult<(ManagerFoundation, ManagerNodeStart)>
+where
+    C: HardwareSnapshotSource + Send + Sync + 'static,
+{
+    let inputs = complete_inputs(configuration, current)?;
+    let bound_node = node_binding::node_configuration_for(&configuration.root, &inputs.site)?;
+    let manager_session = ManagerSession::generate().map_err(|error| {
+        CompositionError::composition_with_source(
+            "generate manager process lifecycle session",
+            error,
+        )
+    })?;
+    let node_control =
+        ManagerNodeControlCoordinator::new(manager_session, timing.node_control, settings.clock());
+    let clock = settings.clock();
+    let metric_store = Arc::new(
+        InMemoryMetricStore::start(
+            InMemoryStoreConfig::default(),
+            metric_catalog(dotcore_site::validation::hardware_refresh_interval(
+                &inputs.site,
+            )),
+            timing.metrics,
+            timing.watch,
+            Arc::clone(&clock),
+        )
+        .map_err(|error| {
+            CompositionError::composition_with_source("start the metric store", error)
+        })?,
+    );
+    let metric_buckets = Arc::new(MetricBucketIngest::new(
+        metric_store.ingestor(),
+        timing.metrics,
+        Arc::clone(&clock),
+    ));
+    #[cfg(feature = "test-support")]
+    if let Some(slot) = &settings.overrides.metric_recorder {
+        slot.fill(metric_store.recorder());
+    }
+    let node_registry = NodeRegistry::with_coordinator(
+        Arc::new(inputs.site_repository.clone()),
+        node_control.clone(),
+    );
+    // One incarnation names the manager node's observations, views, and status.
+    let incarnation = NodeIncarnation::generate().map_err(|error| {
+        CompositionError::composition_with_source(
+            "generate the manager node's process incarnation",
+            error,
+        )
+    })?;
+    let declared_machine = bound_node.declared_machine.clone().map(|machine| {
+        dotcore_runtime_backends::simulated::DeclaredMachine::new(machine, Arc::clone(&clock))
+    });
+    // The manager's own node reports like any node, in process, before any owner composes.
+    let observation = node::compose_manager_node_observation(
+        &inputs.site,
+        &bound_node.node_id,
+        incarnation.clone(),
+        node_registry.clone(),
+        node::hardware_collector(declared_machine.as_ref(), || Box::new(collector)),
+        configuration,
+        settings,
+    )
+    .await?;
+    Ok((
+        ManagerFoundation {
+            inputs,
+            bound_node,
+            node_control,
+            node_registry,
+            metric_store,
+            metric_buckets,
+            clock,
+        },
+        ManagerNodeStart {
+            incarnation,
+            observation,
+            declared_machine,
+        },
+    ))
+}
+
+/// Composes node logs, the application owner, the model projection, the site workloads over both
+/// lanes, and the model owner, in that order: each takes what the previous ones built.
+fn owners_for(
+    foundation: &ManagerFoundation,
+    routing: &ManagerRoutingComposition,
+    serving_targets: ServingTargetsPublisher,
+    worker_channels: &WorkerChannels,
+    manager_host: dotcore_domain::SiteNodeHost,
+    inference_port: u16,
+    timing: &Timing,
+) -> CompositionResult<ManagerOwners> {
+    let inputs = &foundation.inputs;
+    let log_admission = crate::management_logs::ManagementLogAdmission::new();
+    let target_capabilities: Arc<dyn TargetCapabilitySource> = Arc::new(
+        controllers::RegistryTargetCapabilitySource::new(foundation.node_registry.clone()),
+    );
+    let node_logs = crate::deployment_logs::NodeDeploymentLogs::new(
+        worker_channels.clone(),
+        inputs.site_repository.clone(),
+        foundation.node_control.clone(),
+    );
+    let (application_controller, application_service) = application_owner_for(
+        inputs,
+        ApplicationControllerConfiguration {
+            configuration_sources: ApplicationConfigurationSources::new(
+                manager_host,
+                inference_port,
+            ),
+            inference_route_resolver: inference_route_resolver(routing.route_manager.clone()),
+            target_capabilities: Arc::clone(&target_capabilities),
+            secret_generator: Arc::new(crate::RandomSecretGenerator),
+            node_status: foundation.node_control.clone(),
+            node_logs: node_logs.clone(),
+        },
+        log_admission.clone(),
+    )?;
+    let model_projection = model_projection_for(inputs, foundation.node_control.clone());
+    let site_workloads: Arc<dyn crate::capacity::workloads::SiteWorkloadSource> = Arc::new(
+        controllers::ControllerWorkloads::new(model_projection.clone(), {
+            let applications = application_controller.clone();
+            move || applications.public_projection()
+        }),
+    );
+    let (model_controller, model_service) = model_owner_for(
+        model_projection,
+        ModelOwnerDependencies {
+            target_capabilities,
+            planner: crate::model::planner::ModelPlanner::new(Arc::clone(&inputs.catalog)),
+            secrets: Arc::new(crate::RandomSecretGenerator),
+            node_logs: node_logs.clone(),
+            serving_targets,
+            site_workloads: Arc::clone(&site_workloads),
+            timing: timing.model,
+            clock: Arc::clone(&foundation.clock),
+        },
+        log_admission,
+    )?;
+    Ok(ManagerOwners {
+        node_logs,
+        site_workloads,
+        application_controller,
+        application_service,
+        model_controller,
+        model_service,
+    })
+}
+
+/// Starts projecting node-hosted model deployments into serving targets and opens the control
+/// streams that publish each node's desired view from both owners.
+fn node_views_for(
+    foundation: &ManagerFoundation,
+    owners: &ManagerOwners,
+    routing: &ManagerRoutingComposition,
+) -> ManagerNodeViews {
+    let inputs = &foundation.inputs;
+    let node_targets = owners.model_controller.start_node_targets(
+        inputs.site_repository.clone(),
+        foundation.node_control.clone(),
+        foundation.bound_node.node_id.to_string(),
+    );
+    let desired_view_publisher = ManagerNodeViewPublisher::new(
+        inputs.site_repository.clone(),
+        foundation.node_control.clone(),
+        Arc::new(
+            owners
+                .model_controller
+                .status_acceptance(inputs.site_repository.clone(), inputs.current.clone()),
+        ),
+        Arc::new(crate::application::ApplicationNodeViewSection::new(
+            inference_route_resolver(routing.route_manager.clone()),
+            inputs.site_repository.clone(),
+            inputs.current.clone(),
+        )),
+    );
+    let control_streams = ManagerNodeControlStreams::new(
+        foundation.node_registry.clone(),
+        desired_view_publisher,
+        NodeControlStreamConfiguration::default(),
+    );
+    ManagerNodeViews {
+        node_targets,
+        control_streams,
+    }
+}
+
+/// Composes the manager's own SiteNode, which realizes its execution targets like any node and
+/// reaches the manager through in-process transports.
+async fn manager_node_for(
+    configuration: &SitePaths,
+    foundation: &ManagerFoundation,
+    start: ManagerNodeStart,
+    node_views: &ManagerNodeViews,
+    publication_host: Ipv4Addr,
+    process: ManagerProcessInputs,
+    settings: BackendSettings,
+) -> CompositionResult<node::NodeServices> {
+    let inputs = &foundation.inputs;
+    let node_id = foundation.bound_node.node_id.to_string();
+    node::compose_node(
+        node::NodeInputs {
+            site_id: inputs.site.site_id.clone(),
+            node_id: node_id.clone(),
+            installed_targets: manager_node_targets(&inputs.site, &foundation.bound_node),
+            incarnation: start.incarnation,
+            observation: start.observation,
+            paths: configuration.clone(),
+            node_store: inputs.node_store.clone(),
+            publication_host: Some(publication_host),
+            telemetry_sink: process.telemetry_sink,
+            dotcore_sources: process.dotcore_sources,
+            declared_machine: start.declared_machine,
+            timing: process.timing,
+            settings,
+        },
+        node::NodeTransports {
+            control: Arc::new(InProcessNodeControlTransport::new(
+                inputs.site.site_id.clone(),
+                node_id,
+                node_views.control_streams.clone(),
+            )),
+            metrics: Arc::new(InProcessBucketTransport::new(Arc::clone(
+                &foundation.metric_buckets,
+            ))),
+        },
+    )
+    .await
+}
+
+/// Composes the manager's public services over its owners and its own node: diagnostics, the
+/// inference router, the model scheduler, node memory and the resource watch.
+fn manager_services_for(
+    foundation: &ManagerFoundation,
+    owners: &ManagerOwners,
+    routing: ManagerRoutingComposition,
+    node_views: ManagerNodeViews,
+    manager_node: &node::NodeServices,
+    worker_channels: WorkerChannels,
+    timing: &Timing,
+) -> CompositionResult<ManagerBackendServices> {
+    let inputs = &foundation.inputs;
+    let site_service = Arc::new(SiteService::new(
+        Arc::new(inputs.site_repository.clone()),
+        Arc::new(inputs.site_repository.clone()),
+        foundation.bound_node.node_id.clone(),
+        foundation.node_registry.clone(),
+    ));
+    let scheduler_capacity = Arc::new(crate::scheduler::SchedulerCapacityRead::new(
+        Arc::new(foundation.node_registry.clone()),
+        Arc::clone(&owners.site_workloads),
+    ));
+    let node_memory = Arc::new(crate::capacity::NodeMemoryRead::new(
+        Arc::new(foundation.node_registry.clone()),
+        Arc::clone(&owners.site_workloads),
+    ));
+    let diagnostic_service = crate::diagnostic::SiteDiagnosticService::new(
+        crate::diagnostic::NodeDiagnostics::new(
+            worker_channels.clone(),
+            inputs.site_repository.clone(),
+            foundation.node_control.clone(),
+        )
+        .with_local_node(
+            foundation.bound_node.node_id.to_string(),
+            manager_node.diagnostic_reader(),
+        ),
+    );
+    let inference_router = InferenceRouter::new(RouterDependencies {
+        serving_targets: routing.serving_targets.clone(),
+        routes: routing.route_manager.clone(),
+        activity: routing.activity.clone(),
+        wakes: routing.wake_signals,
+        peers: crate::router::adapters::peer::PeerInferenceClient::new(
+            worker_channels,
+            manager_node.exact_target_admission(),
+        ),
+        recorder: foundation.metric_store.recorder(),
+        clock: Arc::clone(&foundation.clock),
+    });
+    let model_controller = &owners.model_controller;
+    let scheduler = ModelScheduler::new(
+        inputs.site_repository.clone(),
+        &routing.serving_targets,
+        routing.activity,
+        routing.wakes,
+        Arc::new(ControllerLifecycle::new(
+            Arc::new(model_controller.clone()),
+            model_controller.deployment_projection(),
+        )),
+        scheduler_capacity,
+        Arc::clone(&foundation.clock),
+        timing.scheduling,
+    )
+    .map_err(|error| {
+        CompositionError::composition_with_source("Model scheduler composition", error)
+    })?;
+    let resource_watch = crate::resource_watch::ResourceWatchHub::new(
+        foundation
+            .node_control
+            .manager_session()
+            .as_str()
+            .to_owned(),
+        crate::resource_watch::owner_reads(
+            Arc::clone(&site_service),
+            Arc::new(model_controller.clone()),
+            Arc::new(owners.application_controller.clone()),
+            routing.route_manager.clone(),
+            scheduler.clone(),
+            Arc::clone(&node_memory),
+        ),
+        Arc::clone(&foundation.clock),
+        crate::resource_watch::ResourceWatchConfig::new(timing.watch),
+    );
+    Ok(ManagerBackendServices {
+        catalog_service: CatalogService::new(Arc::clone(&inputs.catalog)),
+        route_service: routing.route_service,
+        scheduling_rule_service: SchedulingRuleService::new(scheduler.clone()),
+        scheduler_task: scheduler.start(),
+        inference_router,
+        site_service,
+        diagnostic_service,
+        metrics_service: crate::metrics::MetricsService::new(foundation.metric_store.clone()),
+        capacity_service: crate::capacity::CapacityService::new(node_memory),
+        resource_watch,
+        metric_buckets: Arc::clone(&foundation.metric_buckets),
+        node_control_streams: node_views.control_streams,
+        node_targets: node_views.node_targets,
+        site_repository: inputs.site_repository.clone(),
+    })
 }
 
 struct CompleteCompositionInputs {
@@ -575,12 +791,16 @@ struct CompleteCompositionInputs {
 }
 
 struct ManagerRoutingComposition {
+    /// Serving targets the model owner publishes, which routing and the scheduler read.
+    serving_targets: ServingTargetsSource,
     route_manager: RouteManager,
     route_service: SelectedRouteService,
-    inference_router: InferenceRouter,
 
     /// Request activity the router records and the model scheduler reads.
     activity: ActivityTracker,
+
+    /// The router's end of the wake channel.
+    wake_signals: WakeSignals,
 
     /// The model scheduler's end of the wake channel whose other end the router signals.
     wakes: WakeInbox,
@@ -592,14 +812,14 @@ fn complete_inputs(
 ) -> CompositionResult<CompleteCompositionInputs> {
     debug!(event_kind = "backend_inputs_loading", site_root = %configuration.root.display(), "loading backend catalog and site inputs");
     node_binding::require_full_site_manager(&configuration.root)?;
-    let catalog = Arc::new(load_catalog(configuration)?);
+    let catalog = Arc::new(load_backend_catalog(configuration)?);
     let current = match current {
         Some(current) => current,
         None => open_owner_state(configuration)?,
     };
     let node_store = prepare_site_node_store(&configuration.root)
         .map_err(|error| CompositionError::Composition(anyhow::Error::new(error)))?;
-    let site_repository = load_site(configuration)?;
+    let site_repository = load_backend_site(configuration)?;
     let site = site_repository.snapshot()?;
     info!(event_kind = "backend_inputs_loaded", site_id = %site.site_id, "backend catalog and site inputs loaded");
     Ok(CompleteCompositionInputs {
@@ -626,58 +846,41 @@ fn metric_catalog(refresh_interval: Duration) -> Vec<MetricDescriptor> {
     descriptors
 }
 
-/// The backend's timing policy, once its relations hold, including those with the inference
-/// listener's own bounds, so a policy that would let a live node lapse or held requests crowd out
-/// ready models fails composition instead of misbehaving at run time.
-fn checked_timing(test_support: &BackendTestSupport) -> CompositionResult<Timing> {
-    test_support.timing.check().map_err(|error| {
-        CompositionError::composition_with_source("check the backend timing policy", error)
-    })?;
-    crate::server::check_hold_bounds(&test_support.timing.scheduling).map_err(|error| {
-        CompositionError::composition_with_source("check the backend timing policy", error)
-    })?;
-    Ok(test_support.timing)
-}
-
-/// Chooses the clock of one composed backend: the test's manual clock when it supplies one,
-/// otherwise system time.
-fn backend_clock(test_support: &BackendTestSupport) -> Arc<dyn Clock> {
-    #[cfg(feature = "test-support")]
-    if let Some(clock) = &test_support.clock {
-        return Arc::clone(clock);
-    }
-    #[cfg(not(feature = "test-support"))]
-    let _ = test_support;
-    Arc::new(SystemClock)
-}
-
 /// Composes the inference controller that owns model declarations, over the site's owner current
-/// state.
-async fn model_owner_for(
-    inputs: &CompleteCompositionInputs,
-    target_capabilities: Arc<dyn TargetCapabilitySource>,
+/// state, and the model service over it; both plan with the dependencies' planner.
+fn model_owner_for(
+    projection: DeploymentProjection,
+    dependencies: ModelOwnerDependencies,
     log_admission: crate::management_logs::ManagementLogAdmission,
-    timing: ModelTiming,
-    clock: Arc<dyn Clock>,
-) -> CompositionResult<SelectedModelService> {
-    let inventory = target_capabilities.observe().await.map_err(|error| {
-        CompositionError::composition_with_source("target capability observation failed", error)
-    })?;
-    let desired = crate::model::repository::ModelDeclarationRepository::new_with_lifecycle(
-        inputs.site_repository.clone(),
-        Arc::clone(&inputs.catalog),
-        inventory,
-        inputs.current.clone(),
-        Arc::new(crate::RandomSecretGenerator),
+) -> CompositionResult<(InferenceController, SelectedModelService)> {
+    let planner = dependencies.planner.clone();
+    let controller = InferenceController::new(projection, dependencies)?;
+    let service = ModelDeploymentService::new(
+        Arc::new(controller.clone()),
+        Arc::new(controller.clone()),
+        planner,
+        Arc::new(controller.clone()),
+        log_admission,
     );
-    let controller = InferenceController::new(
-        desired,
-        inputs.current.clone(),
-        target_capabilities,
-        timing,
-        clock,
-    )?;
-    Ok(ModelDeploymentService::new(controller, log_admission))
+    Ok((controller, service))
+}
+
+/// The projection of model deployments over the site's declarations and owner current state,
+/// reading node status from `node_status`.
+fn model_projection_for(
+    inputs: &CompleteCompositionInputs,
+    node_status: ManagerNodeControlCoordinator,
+) -> DeploymentProjection {
+    DeploymentProjection::new(
+        Arc::new(
+            crate::model::repository::SiteModelDeclarationRepository::new(
+                inputs.site_repository.clone(),
+                inputs.current.clone(),
+            ),
+        ),
+        Arc::new(inputs.current.clone()),
+        node_status,
+    )
 }
 
 /// The execution targets of the manager's own SiteNode, which it realizes like any node.
@@ -692,13 +895,14 @@ fn manager_node_targets(
         .collect()
 }
 
+/// Composes the route manager, the request activity and the wake channel the inference router
+/// is later built over, around the serving targets the model owner publishes.
 fn routing_for(
     site_repository: &SiteRepository,
-    model_service: &SelectedModelService,
+    serving_targets: ServingTargetsSource,
     clock: Arc<dyn Clock>,
     timing: SchedulingTiming,
 ) -> CompositionResult<ManagerRoutingComposition> {
-    let serving_targets = model_service.serving_targets();
     let (wake_signals, wakes) = wake_channel(Arc::clone(&clock), timing);
     let route_manager = RouteManager::new(
         RouteDeclarationRepository::new(site_repository.clone()),
@@ -714,27 +918,25 @@ fn routing_for(
     }));
     let activity = ActivityTracker::new(clock);
     activity.follow_serving_targets(&serving_targets);
-    let inference_router = InferenceRouter::new(serving_targets)
-        .with_routes(route_manager.clone())
-        .with_activity(activity.clone())
-        .with_wakes(wake_signals);
     let route_service = RouteService::new(route_manager.clone());
     Ok(ManagerRoutingComposition {
+        serving_targets,
         route_manager,
         route_service,
-        inference_router,
         activity,
+        wake_signals,
         wakes,
     })
 }
 
 /// Composes the apps-controller owner of application declarations, over the site's owner current
-/// state.
+/// state, and the application service over its lifecycle and log boundaries. Composition keeps
+/// the controller handle for the site workloads and the resource watch.
 fn application_owner_for(
     inputs: &CompleteCompositionInputs,
     configuration: ApplicationControllerConfiguration,
     log_admission: crate::management_logs::ManagementLogAdmission,
-) -> CompositionResult<SelectedApplicationService> {
+) -> CompositionResult<(ApplicationController, ApplicationService)> {
     let controller = ApplicationController::new(
         Arc::clone(&inputs.catalog),
         inputs.site_repository.clone(),
@@ -742,15 +944,21 @@ fn application_owner_for(
         configuration,
     )
     .map_err(|error| CompositionError::composition_with_source("Application composition", error))?;
-    Ok(ApplicationService::new(controller, log_admission))
+    let service = ApplicationService::new(
+        Arc::new(controller.clone()),
+        Arc::new(controller.clone()),
+        Arc::new(controller.clone()),
+        log_admission,
+    );
+    Ok((controller, service))
 }
 
 fn capture_observers(
-    model_service: &SelectedModelService,
+    model_controller: &InferenceController,
     route_service: &SelectedRouteService,
     node: node::NodeStarters,
 ) -> ObserverStarters {
-    let model_observer = model_service.observer_controller();
+    let model_observer = model_controller.clone();
     let route_observer = route_service.clone();
     let node_model = node.model;
     ObserverStarters {
@@ -767,12 +975,14 @@ fn capture_observers(
 
 /// Loads the immutable catalog sources for the catalog service.
 pub fn catalog_service_for(configuration: &SitePaths) -> CompositionResult<SelectedCatalogService> {
-    Ok(CatalogService::new(Arc::new(load_catalog(configuration)?)))
+    Ok(CatalogService::new(Arc::new(load_backend_catalog(
+        configuration,
+    )?)))
 }
 
 /// Loads the complete desired site and its catalog without opening current state.
 pub fn desired_site_for(configuration: &SitePaths) -> CompositionResult<SiteRepository> {
-    let catalog = Arc::new(load_catalog(configuration)?);
+    let catalog = Arc::new(load_backend_catalog(configuration)?);
     desired_site_from_catalog(configuration, catalog)
 }
 
@@ -849,11 +1059,8 @@ pub(super) fn open_owner_state(configuration: &SitePaths) -> CompositionResult<F
         error!(event_kind = "backend_preparation_failed", error_kind = "state_layout", error = %error, "backend preparation failed");
         CompositionError::Composition(anyhow::Error::new(error))
     })?;
-    FileCurrentState::open_at_startup(
-        configuration.root.join(SITE_FILE),
-        &crate::model::site_declaration_rules(),
-    )
-    .map_err(lifecycle_current_state_error)
+    FileCurrentState::open_at_startup(configuration.root.join(SITE_FILE), &site_rules())
+        .map_err(lifecycle_current_state_error)
 }
 
 pub(super) fn lifecycle_current_state_error(
@@ -929,7 +1136,7 @@ fn desired_site_from_catalog(
     configuration: &SitePaths,
     _catalog: SharedCatalog,
 ) -> Result<SiteRepository, CompositionError> {
-    load_site(configuration)
+    load_backend_site(configuration)
 }
 
 #[cfg(test)]

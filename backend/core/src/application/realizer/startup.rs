@@ -39,18 +39,6 @@ impl StartupTracker {
         }
     }
 
-    /// Returns the state to record for one present deployment's reconciled `state`: a booting
-    /// state reads `Starting` while the deployment has not been ready in this start and boots
-    /// within the grace.
-    pub(super) fn settle(
-        &self,
-        deployment_id: &str,
-        lifecycle_generation: u64,
-        state: ApplicationDeploymentState,
-    ) -> ApplicationDeploymentState {
-        self.settle_at(deployment_id, lifecycle_generation, state, Instant::now())
-    }
-
     /// Records that this node started the deployment's group, or saw it running, in this start,
     /// so a later stop of its units is a crash.
     pub(super) fn record_ran(&self, deployment_id: &str, lifecycle_generation: u64) {
@@ -60,7 +48,11 @@ impl StartupTracker {
     /// Decides what the stopped units of a deployment's group lead to at `now`, recording a
     /// crash after ready against this start's budget. `recorded_ready` says whether the node's
     /// retained record shows the deployment ready in this start, which stands in for what a
-    /// restarted node process no longer remembers.
+    /// restarted node process no longer remembers. A restart counts the stop once: until the
+    /// restart runs the group again, a later stop is not another crash. A restart whose start
+    /// acts and then errors, such as a start whose following read fails, is not recorded as
+    /// running, so a stop before a pass sees the group running starts it again without counting
+    /// a crash.
     pub(super) fn decide_stop(
         &self,
         deployment_id: &str,
@@ -74,7 +66,11 @@ impl StartupTracker {
             ran_in_generation: start.ran,
             ready_in_generation: start.ready || recorded_ready,
         };
-        start.crashes.decide(stopped, now, self.crash_window)
+        let decision = start.crashes.decide(stopped, now, self.crash_window);
+        if decision == CrashDecision::Restart {
+            start.ran = false;
+        }
+        decision
     }
 
     /// Forgets deployments the realizer no longer reconciles.
@@ -83,7 +79,10 @@ impl StartupTracker {
             .retain(|deployment_id, _| deployment_ids.contains(deployment_id.as_str()));
     }
 
-    fn settle_at(
+    /// Returns the state to record at `now` for one present deployment's reconciled `state`: a
+    /// booting state reads `Starting` while the deployment has not been ready in this start and
+    /// boots within the grace.
+    pub(super) fn settle_at(
         &self,
         deployment_id: &str,
         lifecycle_generation: u64,
@@ -123,7 +122,8 @@ struct Start {
     booting_since: Option<Instant>,
     ready: bool,
 
-    /// Whether this node process started the group, or saw it running, in this start.
+    /// Whether this node process started the group, or saw it running, in this start, since
+    /// the last crash restart was decided.
     ran: bool,
 
     /// Crashes after ready in this start; restarts within the budget keep the same start.
@@ -303,6 +303,7 @@ mod tests {
                 tracker.decide_stop("app", 1, true, now),
                 CrashDecision::Restart
             );
+            tracker.record_ran("app", 1);
         }
         assert_eq!(
             tracker.decide_stop("app", 1, true, now),

@@ -84,7 +84,10 @@ impl CrashTracker {
     /// Decides what the stopped engine of a deployment leads to at `now`, recording a crash after
     /// ready against the generation's budget. The deployment's `retained` state of the generation
     /// stands in for what a restarted node process no longer remembers: a ready one means the
-    /// deployment was ready.
+    /// deployment was ready. A restart counts the stop once: until the restart runs the engine
+    /// again, a later stop is not another crash. A restart whose start acts and then errors, such
+    /// as a start whose following read fails, is not recorded as running, so a stop before a pass
+    /// sees the engine running starts it again without counting a crash.
     pub(super) fn decide_stop(
         &self,
         deployment_id: &str,
@@ -99,7 +102,11 @@ impl CrashTracker {
             ran_in_generation: start.ran,
             ready_in_generation: start.ready,
         };
-        start.crashes.decide(stopped, now, self.crash_window)
+        let decision = start.crashes.decide(stopped, now, self.crash_window);
+        if decision == CrashDecision::Restart {
+            start.ran = false;
+        }
+        decision
     }
 
     /// Forgets deployments the realizer no longer reconciles.
@@ -115,12 +122,7 @@ impl CrashTracker {
     }
 }
 
-impl<D, S, R> ModelRealizerInner<D, S, R>
-where
-    D: crate::model::realizer::ModelRealizationInput,
-    S: crate::model::current_state::CurrentStateRepository,
-    R: crate::model::realizer::ModelRealizationResults,
-{
+impl ModelRealizerInner {
     /// Records that this node started the deployment's engine, or saw it running, in its current
     /// lifecycle generation, given its `retained` state of the generation.
     pub(super) fn record_engine_ran(
@@ -179,7 +181,7 @@ where
     ) -> Result<bool, ModelLifecycleError> {
         let output = self.stopped_output(desired, target, workload, launch).await;
         let recorded = self.commit_status_operation(operation, binding, || {
-            apply_crash_failure(&self.state, desired, |previous| {
+            apply_crash_failure(self.state.as_ref(), desired, |previous| {
                 engine_crash_failed_state(previous, &failure, exit_status, &output)
             })
         })??;
@@ -269,7 +271,8 @@ where
 struct Start {
     lifecycle_generation: u64,
 
-    /// Whether this node process started the engine, or saw it running, in the generation.
+    /// Whether this node process started the engine, or saw it running, in the generation, since
+    /// the last crash restart was decided.
     ran: bool,
 
     /// Whether the deployment was ready in the generation.
@@ -439,10 +442,12 @@ mod tests {
             tracker.decide_stop("model", 1, Some(&loading_state()), now),
             CrashDecision::Restart
         );
+        tracker.record_ran("model", 1, Some(&loading_state()));
         assert_eq!(
             tracker.decide_stop("model", 1, Some(&loading_state()), now),
             CrashDecision::Restart
         );
+        tracker.record_ran("model", 1, Some(&loading_state()));
         assert_eq!(
             tracker.decide_stop("model", 1, Some(&loading_state()), now),
             CrashDecision::Fail(CrashFailure::CrashBudgetSpent {

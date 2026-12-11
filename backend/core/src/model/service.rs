@@ -3,12 +3,16 @@
 //! inference controller that owns the deployments.
 //!
 //! It validates and parses incoming requests, forwards lifecycle calls and
-//! deployment-log reads and follows to the controller, and maps controller
-//! errors to gRPC status codes.
+//! deployment-log reads and follows to the controller, runs previews,
+//! estimates, compatibility, recommendations and catalog support on the model
+//! planner over the inputs the controller gathers, and maps controller errors
+//! to gRPC status codes.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    future::Future,
     num::NonZeroU16,
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -44,17 +48,21 @@ use super::{
     domain::ModelDeploymentExposureIntent,
     lifecycle::{
         ModelLifecycleController, ModelLifecycleError, ModelLifecycleErrorCategory,
-        ServingTargetsSourceProvider,
+        ModelPlanningInputs, PlanningRead, record_operation_result,
     },
     log_sources::MODEL_LOG_SOURCE_NAME,
     owner::logs::ModelDeploymentLogController,
+    planner::{EstimateTarget, ModelPlanner},
     sizing_scenario::{InvalidSizingScenario, SizingScenario},
 };
 
-/// Translates model service requests to the owning inference controller.
-#[derive(Debug)]
-pub struct ModelDeploymentService<C> {
-    controller: C,
+/// Translates model service requests to the owning inference controller, and runs the planning
+/// reads on the planner over the inputs the controller gathers.
+pub struct ModelDeploymentService {
+    lifecycle: Arc<dyn ModelLifecycleController>,
+    logs: Arc<dyn ModelDeploymentLogController>,
+    planner: ModelPlanner,
+    planning_inputs: Arc<dyn ModelPlanningInputs>,
     #[allow(
         dead_code,
         reason = "the deployment-log protocol consumes its composed admission capability"
@@ -62,14 +70,21 @@ pub struct ModelDeploymentService<C> {
     log_admission: crate::management_logs::ManagementLogAdmission,
 }
 
-impl<C> ModelDeploymentService<C> {
-    /// Creates the transport-facing service around an inference controller.
+impl ModelDeploymentService {
+    /// Creates the transport-facing service around the inference controller's lifecycle and log
+    /// boundaries, the planner and the source of planning inputs.
     pub(crate) fn new(
-        controller: C,
+        lifecycle: Arc<dyn ModelLifecycleController>,
+        logs: Arc<dyn ModelDeploymentLogController>,
+        planner: ModelPlanner,
+        planning_inputs: Arc<dyn ModelPlanningInputs>,
         log_admission: crate::management_logs::ManagementLogAdmission,
     ) -> Self {
         Self {
-            controller,
+            lifecycle,
+            logs,
+            planner,
+            planning_inputs,
             log_admission,
         }
     }
@@ -83,8 +98,18 @@ impl<C> ModelDeploymentService<C> {
     }
 
     #[cfg(test)]
-    pub(crate) fn controller(&self) -> &C {
-        &self.controller
+    pub(crate) fn planner(&self) -> &ModelPlanner {
+        &self.planner
+    }
+
+    /// Runs one planning read in `span`, recording its outcome there, and translates its error.
+    async fn run_planning_read<T>(
+        span: Span,
+        read: impl Future<Output = Result<T, ModelLifecycleError>>,
+    ) -> Result<T, Status> {
+        let result = read.instrument(span.clone()).await;
+        record_operation_result(&span, &result);
+        result.map_err(Self::translate_controller_error)
     }
 
     /// Translates a controller lifecycle error to the Tonic status at the service edge.
@@ -235,38 +260,8 @@ fn bounded_display_name(name: &str) -> String {
     truncate_utf8_with_ellipsis(name, 128)
 }
 
-impl<C: ModelLifecycleController> ModelDeploymentService<C> {
-    /// Starts the controller observer that reconciles runtime state with desired deployments.
-    ///
-    /// Call this after service construction and before serving lifecycle requests.
-    pub fn start_observer(&self) {
-        self.controller.start_observer();
-    }
-
-    pub(crate) fn observer_controller(&self) -> C
-    where
-        C: Clone,
-    {
-        self.controller.clone()
-    }
-}
-
-#[expect(
-    private_bounds,
-    reason = "the public selected service exposes router sources only to backend composition"
-)]
-impl<C: ServingTargetsSourceProvider> ModelDeploymentService<C> {
-    /// Returns the controller-published private source for the inference router.
-    pub(crate) fn serving_targets(&self) -> crate::serving_state::ServingTargetsSource {
-        self.controller.serving_targets()
-    }
-}
-
 #[tonic::async_trait]
-impl<C> ModelDeploymentServiceContract for ModelDeploymentService<C>
-where
-    C: ModelLifecycleController + ModelDeploymentLogController + 'static,
-{
+impl ModelDeploymentServiceContract for ModelDeploymentService {
     async fn list_model_deployments(
         &self,
         _request: Request<ListModelDeploymentsRequest>,
@@ -280,12 +275,12 @@ where
             status = field::Empty,
         );
         let result = async {
-            self.controller
+            self.lifecycle
                 .list_deployments()
                 .await
-                .map(|response| {
-                    span.record("deployment_count", response.deployments.len());
-                    Response::new(response)
+                .map(|deployments| {
+                    span.record("deployment_count", deployments.len());
+                    Response::new(ListModelDeploymentsResponse { deployments })
                 })
                 .map_err(Self::translate_controller_error)
         }
@@ -302,12 +297,25 @@ where
         let local = request.into_inner().local.ok_or_else(|| {
             Status::invalid_argument("Local model deployment preview requires a local selection")
         })?;
-        parse_local_selection(local.clone())?;
-        let resolved_snapshot = self
-            .controller
-            .preview_local_model(local)
-            .await
-            .map_err(Self::translate_controller_error)?;
+        let (model_id, profile_id, placement, configuration) = parse_local_selection(local)?;
+        let span = info_span!(
+            "model_preview",
+            operation = "model_preview",
+            model_id = %model_id,
+            profile_id = %profile_id,
+            outcome = field::Empty,
+            error_kind = field::Empty,
+        );
+        let resolved_snapshot = Self::run_planning_read(span, async {
+            let inputs = self
+                .planning_inputs
+                .planning_inputs(PlanningRead::Preview)
+                .await?;
+            self.planner
+                .preview(&inputs, &model_id, &profile_id, &placement, &configuration)
+                .map_err(ModelLifecycleError::from_declaration)
+        })
+        .await?;
         let advisories = super::advisory::local_deployment_advisories(
             &crate::model::engine::EngineIntegrationRegistry::production(),
             &resolved_snapshot,
@@ -331,11 +339,40 @@ where
     ) -> Result<Response<EstimateLocalModelResourcesResponse>, Status> {
         let (model_id, profile_id, configuration, placement) =
             parse_resource_estimate_selection(request.into_inner())?;
-        self.controller
-            .estimate_local_model_resources(model_id, profile_id, configuration, placement)
-            .await
-            .map(Response::new)
-            .map_err(Self::translate_controller_error)
+        let span = info_span!(
+            "model_estimate_resources",
+            operation = "model_estimate_resources",
+            model_id = %model_id,
+            profile_id = %profile_id,
+            outcome = field::Empty,
+            error_kind = field::Empty,
+        );
+        Self::run_planning_read(span, async {
+            // An estimate without a target reads no observations, deployments or site state.
+            let Some(placement) = &placement else {
+                return self
+                    .planner
+                    .estimate(&model_id, &profile_id, &configuration, None)
+                    .map_err(ModelLifecycleError::from_declaration);
+            };
+            let inputs = self
+                .planning_inputs
+                .planning_inputs(PlanningRead::EstimateOnTarget)
+                .await?;
+            self.planner
+                .estimate(
+                    &model_id,
+                    &profile_id,
+                    &configuration,
+                    Some(EstimateTarget {
+                        placement,
+                        inputs: &inputs,
+                    }),
+                )
+                .map_err(ModelLifecycleError::from_declaration)
+        })
+        .await
+        .map(Response::new)
     }
 
     async fn list_model_profile_compatibility(
@@ -344,11 +381,30 @@ where
     ) -> Result<Response<ListModelProfileCompatibilityResponse>, Status> {
         let (model_id, target, scenario) =
             parse_profile_compatibility_request(request.into_inner())?;
-        self.controller
-            .list_profile_compatibility(model_id, target, scenario)
-            .await
-            .map(Response::new)
-            .map_err(Self::translate_controller_error)
+        // The console polls this read, so its span stays at debug.
+        let span = debug_span!(
+            "model_profile_compatibility",
+            operation = "model_profile_compatibility",
+            model_id = model_id.as_deref().unwrap_or_default(),
+            outcome = field::Empty,
+            error_kind = field::Empty,
+        );
+        Self::run_planning_read(span, async {
+            let inputs = self
+                .planning_inputs
+                .planning_inputs(PlanningRead::Compatibility)
+                .await?;
+            self.planner
+                .profile_compatibility(
+                    &inputs,
+                    model_id.as_deref(),
+                    target.as_ref(),
+                    scenario.as_ref(),
+                )
+                .map_err(ModelLifecycleError::from_declaration)
+        })
+        .await
+        .map(Response::new)
     }
 
     async fn list_model_recommendations(
@@ -356,22 +412,43 @@ where
         request: Request<ListModelRecommendationsRequest>,
     ) -> Result<Response<ListModelRecommendationsResponse>, Status> {
         let (use_cases, can_start_now) = parse_model_recommendations_request(request.into_inner())?;
-        self.controller
-            .list_model_recommendations(use_cases, can_start_now)
-            .await
-            .map(Response::new)
-            .map_err(Self::translate_controller_error)
+        // The console polls this read, so its span stays at debug.
+        let span = debug_span!(
+            "model_recommendations",
+            operation = "model_recommendations",
+            can_start_now,
+            outcome = field::Empty,
+            error_kind = field::Empty,
+        );
+        Self::run_planning_read(span, async {
+            let inputs = self
+                .planning_inputs
+                .planning_inputs(PlanningRead::Recommendations)
+                .await?;
+            Ok(ListModelRecommendationsResponse {
+                use_cases: self
+                    .planner
+                    .recommendations(&inputs, &use_cases, can_start_now),
+            })
+        })
+        .await
+        .map(Response::new)
     }
 
     async fn list_catalog_support(
         &self,
         _request: Request<ListCatalogSupportRequest>,
     ) -> Result<Response<ListCatalogSupportResponse>, Status> {
-        self.controller
-            .list_catalog_support()
+        // The console polls this read, so its span stays at debug.
+        let span = debug_span!(
+            "catalog_support",
+            operation = "catalog_support",
+            outcome = field::Empty,
+            error_kind = field::Empty,
+        );
+        Self::run_planning_read(span, async { Ok(self.planner.catalog_support()) })
             .await
             .map(Response::new)
-            .map_err(Self::translate_controller_error)
     }
 
     async fn create_model_deployment(
@@ -387,7 +464,7 @@ where
             CreateModelDeploymentSource::Local(local) => {
                 let (model_id, profile_id, placement, configuration) =
                     parse_local_selection(local)?;
-                self.controller
+                self.lifecycle
                     .load_model(
                         CatalogModelId(model_id),
                         profile_id,
@@ -399,7 +476,7 @@ where
                     .await
             }
             CreateModelDeploymentSource::Upstream(upstream) => {
-                self.controller
+                self.lifecycle
                     .load_upstream_model(upstream, exposure, request.model_deployment_name)
                     .await
             }
@@ -419,7 +496,7 @@ where
     ) -> Result<Response<UpdateModelDeploymentMetadataResponse>, Status> {
         let request = request.into_inner();
         let patch = parse_metadata_patch(request.metadata, request.update_mask)?;
-        self.controller
+        self.lifecycle
             .update_metadata(ModelDeploymentId(request.model_deployment_id), patch)
             .await
             .map(|deployment| {
@@ -438,7 +515,7 @@ where
         let configuration = request.upstream_desired_configuration.ok_or_else(|| {
             Status::invalid_argument("Upstream model update requires replacement configuration")
         })?;
-        self.controller
+        self.lifecycle
             .update_upstream_model(
                 ModelDeploymentId(request.model_deployment_id),
                 configuration,
@@ -466,7 +543,7 @@ where
             status = field::Empty,
         );
         let result = async {
-            self.controller
+            self.lifecycle
                 .unload_model(ModelDeploymentId(deployment_id.clone()))
                 .await
                 .map(|deployment| {
@@ -496,7 +573,7 @@ where
             status = field::Empty,
         );
         let result = async {
-            self.controller
+            self.lifecycle
                 .pause_model(ModelDeploymentId(deployment_id))
                 .await
                 .map(|deployment| {
@@ -526,7 +603,7 @@ where
             status = field::Empty,
         );
         let result = async {
-            self.controller
+            self.lifecycle
                 .resume_model(ModelDeploymentId(deployment_id))
                 .await
                 .map(|deployment| {
@@ -560,7 +637,7 @@ where
             "read_history",
         );
         let protected = self
-            .controller
+            .logs
             .protected_log_values(deployment_id.clone())
             .await
             .map_err(|error| {
@@ -571,7 +648,7 @@ where
                 )
             })?;
         let histories = self
-            .controller
+            .logs
             .read_deployment_logs(deployment_id, query)
             .await
             .map_err(|error| {
@@ -614,7 +691,7 @@ where
             "follow",
         );
         let protected = self
-            .controller
+            .logs
             .protected_log_values(deployment_id.clone())
             .await
             .map_err(|error| {
@@ -625,7 +702,7 @@ where
                 )
             })?;
         let streams = self
-            .controller
+            .logs
             .follow_deployment_logs(
                 deployment_id,
                 crate::management_logs::DeploymentLogFollowQuery::new(
@@ -1069,6 +1146,7 @@ mod tests {
         time::{Duration, UNIX_EPOCH},
     };
 
+    use dotcore_domain::test_support::tracing::{Record, capture_records_async};
     use dotcore_proto::dotcore::model::v1::{
         CreateLocalModelDeploymentRequest, CreateModelDeploymentRequest,
         CreateUpstreamModelDeploymentRequest, DirectRouteExposure,
@@ -1085,14 +1163,15 @@ mod tests {
         },
         google::protobuf::Timestamp,
     };
+    use futures_util::future::BoxFuture;
     use tonic::Code;
 
     use super::*;
-    use crate::model::ModelTeardownApplicationRouteBlocker;
+    use crate::model::{ModelTeardownApplicationRouteBlocker, planner::PlanningInputs};
 
     #[test]
     fn application_route_reference_returns_exact_actionable_failed_precondition() {
-        let status = ModelDeploymentService::<TestController>::translate_controller_error(
+        let status = ModelDeploymentService::translate_controller_error(
             ModelLifecycleError::ApplicationRouteReferences(vec![application_route_blocker(
                 "application-one",
                 "Open WebUI",
@@ -1111,7 +1190,7 @@ mod tests {
 
     #[test]
     fn route_name_taken_returns_already_exists_naming_the_route() {
-        let status = ModelDeploymentService::<TestController>::translate_controller_error(
+        let status = ModelDeploymentService::translate_controller_error(
             ModelLifecycleError::RouteNameTaken("public-model".to_owned()),
         );
 
@@ -1141,7 +1220,7 @@ mod tests {
 
     #[test]
     fn shared_route_references_return_exact_failed_precondition_naming_the_routes() {
-        let status = ModelDeploymentService::<TestController>::translate_controller_error(
+        let status = ModelDeploymentService::translate_controller_error(
             ModelLifecycleError::SharedRouteReferences(vec![
                 "chat".to_owned(),
                 "coding".to_owned(),
@@ -1158,7 +1237,7 @@ mod tests {
 
     #[test]
     fn application_route_references_return_exact_three_blockers_without_omission() {
-        let status = ModelDeploymentService::<TestController>::translate_controller_error(
+        let status = ModelDeploymentService::translate_controller_error(
             ModelLifecycleError::ApplicationRouteReferences(vec![
                 application_route_blocker("application-a", "App A", "route-a", "Route A"),
                 application_route_blocker("application-b", "App B", "route-b", "Route B"),
@@ -1176,7 +1255,7 @@ mod tests {
 
     #[test]
     fn application_route_references_report_omitted_count_after_first_three_blockers() {
-        let status = ModelDeploymentService::<TestController>::translate_controller_error(
+        let status = ModelDeploymentService::translate_controller_error(
             ModelLifecycleError::ApplicationRouteReferences(vec![
                 application_route_blocker("application-a", "App A", "route-a", "Route A"),
                 application_route_blocker("application-b", "App B", "route-b", "Route B"),
@@ -1196,7 +1275,7 @@ mod tests {
     #[test]
     fn application_route_reference_message_bounds_multibyte_names_and_preserves_recovery() {
         let long_name = "é".repeat(100);
-        let status = ModelDeploymentService::<TestController>::translate_controller_error(
+        let status = ModelDeploymentService::translate_controller_error(
             ModelLifecycleError::ApplicationRouteReferences(vec![application_route_blocker(
                 "application-one",
                 &long_name,
@@ -1225,14 +1304,13 @@ mod tests {
 
     #[test]
     fn upstream_preflight_error_returns_one_exact_plain_http_status_message_without_details() {
-        let status =
-            ModelDeploymentService::<TestController>::translate_controller_error(preflight_error(
-                "The endpoint rejected the verification request",
-                "HTTP response received",
-                "https://provider.example/v1/models",
-                Some(503),
-                Some(b"temporarily unavailable".to_vec()),
-            ));
+        let status = ModelDeploymentService::translate_controller_error(preflight_error(
+            "The endpoint rejected the verification request",
+            "HTTP response received",
+            "https://provider.example/v1/models",
+            Some(503),
+            Some(b"temporarily unavailable".to_vec()),
+        ));
 
         assert_eq!(status.code(), Code::FailedPrecondition);
         assert_eq!(
@@ -1246,14 +1324,13 @@ mod tests {
     fn plain_preflight_message_bounds_multibyte_components_and_normalizes_response_whitespace() {
         let summary = Box::leak("é".repeat(300).into_boxed_str());
         let request_url = "u".repeat(800);
-        let status =
-            ModelDeploymentService::<TestController>::translate_controller_error(preflight_error(
-                summary,
-                "HTTP response received",
-                request_url,
-                Some(503),
-                Some(b" provider\n\t temporarily   unavailable ".to_vec()),
-            ));
+        let status = ModelDeploymentService::translate_controller_error(preflight_error(
+            summary,
+            "HTTP response received",
+            request_url,
+            Some(503),
+            Some(b" provider\n\t temporarily   unavailable ".to_vec()),
+        ));
         let expected = format!(
             "Upstream endpoint preflight failed: {}…; request URL: {}…; HTTP status: 503; response: provider temporarily unavailable",
             "é".repeat(190),
@@ -1271,14 +1348,13 @@ mod tests {
     #[test]
     fn plain_preflight_message_normalizes_invalid_raw_url_control_whitespace_before_truncation() {
         let raw_request_url = format!("{} \n\r\t{}", "é".repeat(190), "é".repeat(210));
-        let status =
-            ModelDeploymentService::<TestController>::translate_controller_error(preflight_error(
-                "The endpoint configuration is invalid",
-                "The upstream endpoint URL is invalid.",
-                raw_request_url,
-                None,
-                None,
-            ));
+        let status = ModelDeploymentService::translate_controller_error(preflight_error(
+            "The endpoint configuration is invalid",
+            "The upstream endpoint URL is invalid.",
+            raw_request_url,
+            None,
+            None,
+        ));
         let expected_request_url = format!("{} {}…", "é".repeat(190), "é".repeat(192));
 
         assert_eq!(
@@ -1293,14 +1369,13 @@ mod tests {
 
     #[test]
     fn upstream_preflight_error_returns_one_exact_plain_invalid_url_message_without_details() {
-        let status =
-            ModelDeploymentService::<TestController>::translate_controller_error(preflight_error(
-                "The endpoint configuration is invalid",
-                "The upstream endpoint URL is invalid.",
-                "https://[not-an-ipv6-address",
-                None,
-                None,
-            ));
+        let status = ModelDeploymentService::translate_controller_error(preflight_error(
+            "The endpoint configuration is invalid",
+            "The upstream endpoint URL is invalid.",
+            "https://[not-an-ipv6-address",
+            None,
+            None,
+        ));
 
         assert_eq!(status.code(), Code::FailedPrecondition);
         assert_eq!(
@@ -1312,7 +1387,7 @@ mod tests {
 
     #[test]
     fn target_incompatibility_passes_its_message() {
-        let status = ModelDeploymentService::<TestController>::translate_controller_error(
+        let status = ModelDeploymentService::translate_controller_error(
             ModelLifecycleError::TargetIncompatible(Box::new(
                 crate::model::resolution::ModelLaunchResolutionError::AcceleratorDeviceCountMismatch {
                     execution_target_id: "gpu-pair".to_owned(),
@@ -1331,7 +1406,7 @@ mod tests {
 
     #[test]
     fn non_model_targets_are_invalid_arguments() {
-        let status = ModelDeploymentService::<TestController>::translate_controller_error(
+        let status = ModelDeploymentService::translate_controller_error(
             ModelLifecycleError::NotModelExecutionTarget("apps".to_owned()),
         );
 
@@ -1466,7 +1541,7 @@ mod tests {
 
     #[test]
     fn unrelated_errors_keep_the_generic_status_fallback() {
-        let status = ModelDeploymentService::<TestController>::translate_controller_error(
+        let status = ModelDeploymentService::translate_controller_error(
             ModelLifecycleError::Configuration(anyhow::anyhow!("unrelated configuration")),
         );
         assert_eq!(status.code(), Code::FailedPrecondition);
@@ -1488,9 +1563,9 @@ mod tests {
                 source: anyhow::anyhow!("sizing expression failed"),
             },
         ] {
-            let status = ModelDeploymentService::<TestController>::translate_controller_error(
-                ModelLifecycleError::from_model_repository(
-                    crate::model::repository::launch_resolution_error(error),
+            let status = ModelDeploymentService::translate_controller_error(
+                ModelLifecycleError::from_declaration(
+                    crate::model::declaration_error::launch_resolution_error(error),
                 ),
             );
 
@@ -1506,9 +1581,9 @@ mod tests {
 
     #[test]
     fn target_capability_refusals_name_their_reason() {
-        let status = ModelDeploymentService::<TestController>::translate_controller_error(
-            ModelLifecycleError::from_model_repository(
-                crate::model::repository::launch_resolution_error(
+        let status = ModelDeploymentService::translate_controller_error(
+            ModelLifecycleError::from_declaration(
+                crate::model::declaration_error::launch_resolution_error(
                     crate::model::resolution::ModelLaunchResolutionError::TargetCapability(
                         crate::hardware::selection::TargetCapabilitySelectionError::StalePlatform {
                             execution_target_id: "gpu1".to_owned(),
@@ -1529,9 +1604,9 @@ mod tests {
 
     #[test]
     fn configuration_rejections_return_their_bounded_reason_as_invalid_arguments() {
-        let status = ModelDeploymentService::<TestController>::translate_controller_error(
-            ModelLifecycleError::from_model_repository(
-                crate::model::repository::launch_resolution_error(
+        let status = ModelDeploymentService::translate_controller_error(
+            ModelLifecycleError::from_declaration(
+                crate::model::declaration_error::launch_resolution_error(
                     crate::model::resolution::ModelLaunchResolutionError::InvalidParameterValues(
                         anyhow::anyhow!("unknown engine parameter {:?}", "é".repeat(600)),
                     ),
@@ -1560,9 +1635,9 @@ mod tests {
             },
         )
         .expect_err("by context without sizing");
-        let status = ModelDeploymentService::<TestController>::translate_controller_error(
-            ModelLifecycleError::from_model_repository(
-                crate::model::repository::launch_resolution_error(refusal),
+        let status = ModelDeploymentService::translate_controller_error(
+            ModelLifecycleError::from_declaration(
+                crate::model::declaration_error::launch_resolution_error(refusal),
             ),
         );
 
@@ -1577,10 +1652,7 @@ mod tests {
 
     #[tokio::test]
     async fn create_handler_routes_upstream_source_and_exposure_to_the_controller() {
-        let service = ModelDeploymentService::new(
-            TestController::accepted(),
-            crate::management_logs::ManagementLogAdmission::new(),
-        );
+        let service = test_service(TestController::accepted());
         let response = ModelDeploymentServiceContract::create_model_deployment(
             &service,
             Request::new(CreateModelDeploymentRequest {
@@ -1605,25 +1677,21 @@ mod tests {
 
     #[tokio::test]
     async fn resource_estimate_handler_returns_only_generic_scalar_results() {
-        let service = ModelDeploymentService::new(
-            TestController::accepted(),
-            crate::management_logs::ManagementLogAdmission::new(),
-        );
+        let service = test_service(TestController::accepted());
+        let configuration = dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration {
+            model_artifact_binding_id: "fixture-artifact".to_owned(),
+            engine_parameter_values: Some(Default::default()),
+            custom_argument_tokens: Vec::new(),
+            option_overrides: Vec::new(),
+            memory_mode: None,
+            engine_release_id: String::new(),
+        };
         let response = ModelDeploymentServiceContract::estimate_local_model_resources(
             &service,
             Request::new(EstimateLocalModelResourcesRequest {
-                model_id: "model-one".to_owned(),
-                profile_id: "profile-one".to_owned(),
-                configuration: Some(
-                    dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration {
-                        model_artifact_binding_id: "binding-one".to_owned(),
-                        engine_parameter_values: Some(Default::default()),
-                        custom_argument_tokens: Vec::new(),
-                        option_overrides: Vec::new(),
-                        memory_mode: None,
-                        engine_release_id: String::new(),
-                    },
-                ),
+                model_id: "fixture-model".to_owned(),
+                profile_id: "fixture-profile".to_owned(),
+                configuration: Some(configuration.clone()),
                 placement: None,
             }),
         )
@@ -1632,22 +1700,10 @@ mod tests {
         .into_inner();
 
         assert_eq!(
-            response.hardware_class_estimates,
-            vec![
-                dotcore_proto::dotcore::model::v1::HardwareClassResourceEstimate {
-                    hardware_class_id: "fixture-class".to_owned(),
-                    estimates: vec![dotcore_proto::dotcore::model::v1::ScalarResourceEstimate {
-                        resource: "acceleratorMemory".to_owned(),
-                        value: 112,
-                        unit: "bytes".to_owned(),
-                    }],
-                    derived_engine_parameter_values: None,
-                    launch_rejection: None,
-                    sizing_status: None,
-                    engine_release_choices: Vec::new(),
-                    resolved_engine_release_id: String::new(),
-                }
-            ]
+            response,
+            test_planner()
+                .estimate("fixture-model", "fixture-profile", &configuration, None)
+                .expect("planner estimate")
         );
     }
 
@@ -1670,10 +1726,7 @@ mod tests {
                 }),
             },
         ] {
-            let service = ModelDeploymentService::new(
-                TestController::accepted(),
-                crate::management_logs::ManagementLogAdmission::new(),
-            );
+            let service = test_service(TestController::accepted());
             let error = ModelDeploymentServiceContract::estimate_local_model_resources(
                 &service,
                 Request::new(request),
@@ -1764,10 +1817,7 @@ mod tests {
 
     #[tokio::test]
     async fn create_and_estimate_handlers_accept_an_omitted_engine_configuration() {
-        let service = ModelDeploymentService::new(
-            TestController::accepted(),
-            crate::management_logs::ManagementLogAdmission::new(),
-        );
+        let service = test_service(TestController::accepted());
         let created = ModelDeploymentServiceContract::create_model_deployment(
             &service,
             Request::new(CreateModelDeploymentRequest {
@@ -1796,8 +1846,8 @@ mod tests {
         let estimated = ModelDeploymentServiceContract::estimate_local_model_resources(
             &service,
             Request::new(EstimateLocalModelResourcesRequest {
-                model_id: "model-one".to_owned(),
-                profile_id: "profile-one".to_owned(),
+                model_id: "fixture-model".to_owned(),
+                profile_id: "fixture-profile".to_owned(),
                 configuration: Some(Default::default()),
                 placement: None,
             }),
@@ -1805,19 +1855,22 @@ mod tests {
         .await
         .expect("estimate with profile defaults")
         .into_inner();
-        assert_eq!(estimated.hardware_class_estimates.len(), 1);
         assert_eq!(
-            estimated.hardware_class_estimates[0].estimates[0].value,
-            112
+            estimated,
+            test_planner()
+                .estimate(
+                    "fixture-model",
+                    "fixture-profile",
+                    &Default::default(),
+                    None
+                )
+                .expect("planner estimate")
         );
     }
 
     #[tokio::test]
     async fn create_handler_requires_source_and_exposure() {
-        let service = ModelDeploymentService::new(
-            TestController::accepted(),
-            crate::management_logs::ManagementLogAdmission::new(),
-        );
+        let service = test_service(TestController::accepted());
         let missing_source = ModelDeploymentServiceContract::create_model_deployment(
             &service,
             Request::new(CreateModelDeploymentRequest {
@@ -1894,10 +1947,7 @@ mod tests {
 
     #[tokio::test]
     async fn deployment_log_transport_validates_exact_inputs_and_maps_safe_response_values() {
-        let service = ModelDeploymentService::new(
-            TestController::accepted(),
-            crate::management_logs::ManagementLogAdmission::new(),
-        );
+        let service = test_service(TestController::accepted());
         for request in [
             ReadDeploymentLogsRequest {
                 page_size: 1,
@@ -2085,10 +2135,7 @@ mod tests {
 
     #[tokio::test]
     async fn metadata_handler_returns_the_exact_accepted_deployment() {
-        let service = ModelDeploymentService::new(
-            TestController::accepted(),
-            crate::management_logs::ManagementLogAdmission::new(),
-        );
+        let service = test_service(TestController::accepted());
         let response = ModelDeploymentServiceContract::update_model_deployment_metadata(
             &service,
             Request::new(metadata_request(Some("  exact accepted name  "))),
@@ -2141,10 +2188,7 @@ mod tests {
                 "Upstream model replacement persistence failed. The replacement remains active in memory but will be lost after restart unless persistence is repaired.",
             ),
         ] {
-            let service = ModelDeploymentService::new(
-                TestController { outcome },
-                crate::management_logs::ManagementLogAdmission::new(),
-            );
+            let service = test_service(TestController { outcome });
             let error = ModelDeploymentServiceContract::update_model_deployment_metadata(
                 &service,
                 Request::new(metadata_request(Some("requested name"))),
@@ -2232,10 +2276,7 @@ mod tests {
             },
             metadata_request(Some(" \t ")),
         ] {
-            let service = ModelDeploymentService::new(
-                TestController::accepted(),
-                crate::management_logs::ManagementLogAdmission::new(),
-            );
+            let service = test_service(TestController::accepted());
             let error = ModelDeploymentServiceContract::update_model_deployment_metadata(
                 &service,
                 Request::new(request),
@@ -2244,6 +2285,92 @@ mod tests {
             .expect_err("invalid metadata patch");
             assert_eq!(error.code(), tonic::Code::InvalidArgument);
         }
+    }
+
+    #[tokio::test]
+    async fn rejected_preview_records_one_failure_event_with_the_cause() {
+        let service = failing_inputs_service();
+
+        let (result, records, _) = capture_records_async(|| {
+            ModelDeploymentServiceContract::preview_local_model_deployment(
+                &service,
+                Request::new(PreviewLocalModelDeploymentRequest {
+                    local: Some(CreateLocalModelDeploymentRequest {
+                        model_id: "fixture-model".to_owned(),
+                        profile_id: "fixture-profile".to_owned(),
+                        placement: Some(fixture_placement()),
+                        configuration: Some(Default::default()),
+                    }),
+                }),
+            )
+        })
+        .await;
+
+        assert_eq!(
+            result.expect_err("preview fails").code(),
+            Code::FailedPrecondition
+        );
+        let failure_events = failure_events(&records);
+        assert_eq!(failure_events.len(), 1, "{records:#?}");
+        assert!(
+            matches!(
+                failure_events.as_slice(),
+                [Record::Event { level, fields }]
+                    if level.as_str() == "ERROR"
+                        && fields.get("error_kind") == Some(&"\"configuration\"".to_owned())
+                        && fields.get("error")
+                            == Some(&format!("Model lifecycle configuration failed: {INPUTS_FAILURE}"))
+            ),
+            "{failure_events:#?}"
+        );
+        assert!(records.iter().any(|record| matches!(
+            record,
+            Record::SpanClosed { name, fields }
+                if name == "model_preview"
+                    && fields.get("model_id") == Some(&"fixture-model".to_owned())
+                    && fields.get("profile_id") == Some(&"fixture-profile".to_owned())
+                    && fields.get("outcome") == Some(&"\"failed\"".to_owned())
+        )));
+    }
+
+    #[tokio::test]
+    async fn rejected_estimate_records_one_failure_event_with_the_cause() {
+        let service = failing_inputs_service();
+
+        let (result, records, _) = capture_records_async(|| {
+            ModelDeploymentServiceContract::estimate_local_model_resources(
+                &service,
+                Request::new(EstimateLocalModelResourcesRequest {
+                    model_id: "fixture-model".to_owned(),
+                    profile_id: "fixture-profile".to_owned(),
+                    configuration: Some(Default::default()),
+                    placement: Some(fixture_placement()),
+                }),
+            )
+        })
+        .await;
+
+        assert!(result.is_err());
+        let failure_events = failure_events(&records);
+        assert_eq!(failure_events.len(), 1, "{records:#?}");
+        assert!(
+            matches!(
+                failure_events.as_slice(),
+                [Record::Event { level, fields }]
+                    if level.as_str() == "ERROR"
+                        && fields.get("error_kind") == Some(&"\"configuration\"".to_owned())
+                        && fields.get("error")
+                            == Some(&format!("Model lifecycle configuration failed: {INPUTS_FAILURE}"))
+            ),
+            "{failure_events:#?}"
+        );
+        assert!(records.iter().any(|record| matches!(
+            record,
+            Record::SpanClosed { name, fields }
+                if name == "model_estimate_resources"
+                    && fields.get("model_id") == Some(&"fixture-model".to_owned())
+                    && fields.get("outcome") == Some(&"\"failed\"".to_owned())
+        )));
     }
 
     #[derive(Clone, Copy)]
@@ -2279,47 +2406,8 @@ mod tests {
     impl ModelLifecycleController for TestController {
         fn list_deployments(
             &self,
-        ) -> impl std::future::Future<
-            Output = Result<ListModelDeploymentsResponse, ModelLifecycleError>,
-        > + Send {
-            ready(Ok(ListModelDeploymentsResponse::default()))
-        }
-        fn estimate_local_model_resources(
-            &self,
-            _model_id: String,
-            _profile_id: String,
-            _configuration: dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration,
-            _placement: Option<dotcore_proto::dotcore::deployment::v1::ExactPlacement>,
-        ) -> impl std::future::Future<
-            Output = Result<
-                dotcore_proto::dotcore::model::v1::EstimateLocalModelResourcesResponse,
-                ModelLifecycleError,
-            >,
-        > + Send {
-            ready(Ok(
-                dotcore_proto::dotcore::model::v1::EstimateLocalModelResourcesResponse {
-                    hardware_class_estimates: vec![
-                        dotcore_proto::dotcore::model::v1::HardwareClassResourceEstimate {
-                            hardware_class_id: "fixture-class".to_owned(),
-                            estimates: vec![
-                                dotcore_proto::dotcore::model::v1::ScalarResourceEstimate {
-                                    resource: "acceleratorMemory".to_owned(),
-                                    value: 112,
-                                    unit: "bytes".to_owned(),
-                                },
-                            ],
-                            derived_engine_parameter_values: None,
-                            launch_rejection: None,
-                            sizing_status: None,
-                            engine_release_choices: Vec::new(),
-                            resolved_engine_release_id: String::new(),
-                        },
-                    ],
-                    placement_preview: None,
-                    memory_parameter_fits: Vec::new(),
-                    ..Default::default()
-                },
-            ))
+        ) -> BoxFuture<'_, Result<Vec<ModelDeployment>, ModelLifecycleError>> {
+            Box::pin(ready(Ok(Vec::new())))
         }
         fn load_model(
             &self,
@@ -2329,25 +2417,22 @@ mod tests {
             _configuration: dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration,
             _exposure: ModelDeploymentExposureIntent,
             _name: Option<String>,
-        ) -> impl std::future::Future<Output = Result<ModelDeployment, ModelLifecycleError>> + Send
-        {
-            ready(Ok(ModelDeployment::default()))
+        ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
+            Box::pin(ready(Ok(ModelDeployment::default())))
         }
         fn load_upstream_model(
             &self,
             _request: CreateUpstreamModelDeploymentRequest,
             _exposure: ModelDeploymentExposureIntent,
             _name: Option<String>,
-        ) -> impl std::future::Future<Output = Result<ModelDeployment, ModelLifecycleError>> + Send
-        {
-            ready(Ok(ModelDeployment::default()))
+        ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
+            Box::pin(ready(Ok(ModelDeployment::default())))
         }
         fn update_metadata(
             &self,
             deployment_id: ModelDeploymentId,
             patch: DeploymentMetadataPatch,
-        ) -> impl std::future::Future<Output = Result<ModelDeployment, ModelLifecycleError>> + Send
-        {
+        ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
             let name = patch.display_name().to_owned();
             let result = match self.outcome {
                 RenameOutcome::Accepted => Ok(ModelDeployment {
@@ -2368,36 +2453,32 @@ mod tests {
                     ModelLifecycleError::DesiredPersistence(anyhow::anyhow!("injected")),
                 ),
             };
-            ready(result)
+            Box::pin(ready(result))
         }
         fn update_upstream_model(
             &self,
             _deployment_id: ModelDeploymentId,
             _replacement: UpstreamModelDesiredConfiguration,
-        ) -> impl std::future::Future<Output = Result<ModelDeployment, ModelLifecycleError>> + Send
-        {
-            ready(Ok(ModelDeployment::default()))
+        ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
+            Box::pin(ready(Ok(ModelDeployment::default())))
         }
         fn unload_model(
             &self,
             _deployment_id: ModelDeploymentId,
-        ) -> impl std::future::Future<Output = Result<ModelDeployment, ModelLifecycleError>> + Send
-        {
-            ready(Ok(ModelDeployment::default()))
+        ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
+            Box::pin(ready(Ok(ModelDeployment::default())))
         }
         fn pause_model(
             &self,
             _deployment_id: ModelDeploymentId,
-        ) -> impl std::future::Future<Output = Result<ModelDeployment, ModelLifecycleError>> + Send
-        {
-            ready(Ok(ModelDeployment::default()))
+        ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
+            Box::pin(ready(Ok(ModelDeployment::default())))
         }
         fn resume_model(
             &self,
             _deployment_id: ModelDeploymentId,
-        ) -> impl std::future::Future<Output = Result<ModelDeployment, ModelLifecycleError>> + Send
-        {
-            ready(Ok(ModelDeployment::default()))
+        ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
+            Box::pin(ready(Ok(ModelDeployment::default())))
         }
     }
 
@@ -2408,12 +2489,13 @@ mod tests {
             &self,
             _: ModelDeploymentId,
             query: crate::management_logs::DeploymentLogReadQuery,
-        ) -> impl std::future::Future<
-            Output = Result<
+        ) -> BoxFuture<
+            '_,
+            Result<
                 Vec<dotcore_runtime::RuntimeLogSourceHistory>,
                 crate::management_logs::DeploymentLogError,
             >,
-        > + Send {
+        > {
             let limit = usize::from(query.history().maximum_entries().get());
             let entry = dotcore_runtime::RuntimeLogEntry {
                 source: dotcore_runtime::RuntimeLogSource {
@@ -2425,7 +2507,7 @@ mod tests {
                 content: b"synthetic-required-launch-secret".to_vec(),
                 truncated: false,
             };
-            ready(Ok(vec![dotcore_runtime::RuntimeLogSourceHistory {
+            Box::pin(ready(Ok(vec![dotcore_runtime::RuntimeLogSourceHistory {
                 source: dotcore_runtime::RuntimeLogSource {
                     name: "model".to_owned(),
                     label: "Model".to_owned(),
@@ -2435,36 +2517,38 @@ mod tests {
                     has_older_output: limit < SYNTHETIC_LOG_ENTRIES,
                     candidate_budget_truncated: false,
                 }),
-            }]))
+            }])))
         }
 
         fn follow_deployment_logs(
             &self,
             _: ModelDeploymentId,
             _: crate::management_logs::DeploymentLogFollowQuery,
-        ) -> impl std::future::Future<
-            Output = Result<
+        ) -> BoxFuture<
+            '_,
+            Result<
                 crate::management_logs::DeploymentLogStreams,
                 crate::management_logs::DeploymentLogError,
             >,
-        > + Send {
-            ready(Err(
+        > {
+            Box::pin(ready(Err(
                 crate::management_logs::DeploymentLogError::UnsupportedDeployment,
-            ))
+            )))
         }
 
         fn protected_log_values(
             &self,
             _: ModelDeploymentId,
-        ) -> impl std::future::Future<
-            Output = Result<
+        ) -> BoxFuture<
+            '_,
+            Result<
                 crate::management_logs::ProtectedLogValues,
                 crate::management_logs::DeploymentLogError,
             >,
-        > + Send {
-            ready(Ok(crate::management_logs::ProtectedLogValues::new([
-                "synthetic-required-launch-secret".to_owned(),
-            ])))
+        > {
+            Box::pin(ready(Ok(crate::management_logs::ProtectedLogValues::new(
+                ["synthetic-required-launch-secret".to_owned()],
+            ))))
         }
     }
 
@@ -2480,6 +2564,89 @@ mod tests {
             update_mask: Some(FieldMask {
                 paths: vec!["display_name".to_owned()],
             }),
+        }
+    }
+
+    /// Why the failing planning inputs fake fails.
+    const INPUTS_FAILURE: &str = "injected planning inputs failure";
+
+    /// The service over `controller`, planning on the fixture catalog over fixed inputs.
+    fn test_service(controller: TestController) -> ModelDeploymentService {
+        let controller = Arc::new(controller);
+        ModelDeploymentService::new(
+            controller.clone(),
+            controller,
+            test_planner(),
+            Arc::new(FixedInputs { fail: false }),
+            crate::management_logs::ManagementLogAdmission::new(),
+        )
+    }
+
+    /// The service whose planning inputs always fail to gather.
+    fn failing_inputs_service() -> ModelDeploymentService {
+        let controller = Arc::new(TestController::accepted());
+        ModelDeploymentService::new(
+            controller.clone(),
+            controller,
+            test_planner(),
+            Arc::new(FixedInputs { fail: true }),
+            crate::management_logs::ManagementLogAdmission::new(),
+        )
+    }
+
+    fn test_planner() -> ModelPlanner {
+        ModelPlanner::new(Arc::new(
+            crate::model::engine::test_support::fixture_engine_catalog(|declaration| declaration),
+        ))
+    }
+
+    fn fixture_placement() -> dotcore_proto::dotcore::deployment::v1::ExactPlacement {
+        dotcore_proto::dotcore::deployment::v1::ExactPlacement {
+            site_node_id: "node-one".to_owned(),
+            execution_target_id: "target-one".to_owned(),
+        }
+    }
+
+    fn failure_events(records: &[Record]) -> Vec<&Record> {
+        records
+            .iter()
+            .filter(|record| {
+                matches!(
+                    record,
+                    Record::Event { fields, .. }
+                        if fields.contains_key("error_kind") && fields.contains_key("error")
+                )
+            })
+            .collect()
+    }
+
+    /// Planning inputs a test fixes: an empty site without target observations, or a failure.
+    struct FixedInputs {
+        fail: bool,
+    }
+
+    impl ModelPlanningInputs for FixedInputs {
+        fn planning_inputs(
+            &self,
+            _read: PlanningRead,
+        ) -> BoxFuture<'_, Result<PlanningInputs, ModelLifecycleError>> {
+            let result = if self.fail {
+                Err(ModelLifecycleError::Configuration(anyhow::anyhow!(
+                    INPUTS_FAILURE
+                )))
+            } else {
+                Ok(PlanningInputs {
+                    site: dotcore_site::repository::ModelSiteSnapshot {
+                        site_id: "site-one".to_owned(),
+                        execution_targets: Vec::new(),
+                        deployments: Vec::new(),
+                    },
+                    inventory: None,
+                    deployments: Vec::new(),
+                    workloads: Default::default(),
+                })
+            };
+            Box::pin(ready(result))
         }
     }
 }

@@ -312,7 +312,8 @@ where
         bind_address,
         dotcore_sources,
         shutdown,
-        dotcore::composition::BackendTestSupport::test_development(),
+        dotcore::composition::BackendOptions::test_development(),
+        dotcore::composition::BackendTestOverrides::test(),
     )
     .await
 }
@@ -332,9 +333,10 @@ where
         "127.0.0.1".parse().expect("loopback bind address"),
         Default::default(),
         shutdown,
-        dotcore::composition::BackendTestSupport {
+        dotcore::composition::BackendOptions::test_development(),
+        dotcore::composition::BackendTestOverrides {
             simulated_inference: Some(simulated_inference),
-            ..dotcore::composition::BackendTestSupport::test_development()
+            ..dotcore::composition::BackendTestOverrides::test()
         },
     )
     .await
@@ -345,13 +347,14 @@ async fn prepare_backend_under<F>(
     bind_address: std::net::IpAddr,
     dotcore_sources: dotcore_domain::nix::DotcoreSources,
     shutdown: F,
-    test_support: dotcore::composition::BackendTestSupport,
+    options: dotcore::composition::BackendOptions,
+    overrides: dotcore::composition::BackendTestOverrides,
 ) -> dotcore::composition::CompositionResult<dotcore::composition::Backend>
 where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
     wait_for_site_store_release(&site_paths).await;
-    dotcore::composition::Backend::prepare_with_test_support(
+    dotcore::composition::Backend::prepare_with_overrides(
         dotcore::composition::BackendConfiguration {
             site_paths,
             telemetry_directory: None,
@@ -366,7 +369,8 @@ where
             ),
         },
         shutdown,
-        test_support,
+        options,
+        overrides,
     )
     .await
 }
@@ -385,7 +389,7 @@ where
 {
     wait_for_site_store_release(&site_paths).await;
     let loopback: std::net::IpAddr = std::net::Ipv4Addr::LOCALHOST.into();
-    dotcore::composition::Backend::prepare_with_test_support(
+    dotcore::composition::Backend::prepare_with_overrides(
         dotcore::composition::BackendConfiguration {
             site_paths,
             telemetry_directory: None,
@@ -400,7 +404,8 @@ where
             ),
         },
         shutdown,
-        dotcore::composition::BackendTestSupport::test_development(),
+        dotcore::composition::BackendOptions::test_development(),
+        dotcore::composition::BackendTestOverrides::test(),
     )
     .await
 }
@@ -412,16 +417,17 @@ fn test_private_listener() -> dotcore::composition::ManagerPrivateListener {
 }
 
 /// Prepares a manager backend on loopback with explicit test controls.
-pub async fn prepare_backend_with_test_support<F>(
+pub async fn prepare_backend_with_overrides<F>(
     site_paths: dotcore_domain::SitePaths,
     shutdown: F,
-    test_support: dotcore::composition::BackendTestSupport,
+    options: dotcore::composition::BackendOptions,
+    overrides: dotcore::composition::BackendTestOverrides,
 ) -> dotcore::composition::CompositionResult<dotcore::composition::Backend>
 where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
     wait_for_site_store_release(&site_paths).await;
-    dotcore::composition::Backend::prepare_with_test_support(
+    dotcore::composition::Backend::prepare_with_overrides(
         dotcore::composition::BackendConfiguration {
             site_paths,
             telemetry_directory: None,
@@ -438,7 +444,8 @@ where
             ),
         },
         shutdown,
-        test_support,
+        options,
+        overrides,
     )
     .await
 }
@@ -453,10 +460,11 @@ where
     F: std::future::Future<Output = ()> + Send + 'static,
     C: HardwareSnapshotSource + Send + Sync + 'static,
 {
-    prepare_backend_with_collector_and_support(
+    prepare_backend_with_collector_and_overrides(
         site_paths,
         shutdown,
-        dotcore::composition::BackendTestSupport::test_development(),
+        dotcore::composition::BackendOptions::test_development(),
+        dotcore::composition::BackendTestOverrides::test(),
         collector,
     )
     .await
@@ -464,10 +472,11 @@ where
 
 /// Prepares a manager backend on loopback with explicit test controls that collects hardware
 /// from `collector`.
-pub async fn prepare_backend_with_collector_and_support<F, C>(
+pub async fn prepare_backend_with_collector_and_overrides<F, C>(
     site_paths: dotcore_domain::SitePaths,
     shutdown: F,
-    test_support: dotcore::composition::BackendTestSupport,
+    options: dotcore::composition::BackendOptions,
+    overrides: dotcore::composition::BackendTestOverrides,
     collector: C,
 ) -> dotcore::composition::CompositionResult<dotcore::composition::Backend>
 where
@@ -492,7 +501,8 @@ where
             ),
         },
         shutdown,
-        test_support,
+        options,
+        overrides,
         collector,
     )
     .await
@@ -1892,12 +1902,13 @@ pub async fn run_external_backend_process() {
             dotcore::composition::ManagerPrivateListener::SiteDefault { port };
     }
     let manual_clock = settings.manual_clock();
-    let test_support = settings.test_support(manual_clock.clone());
-    let simulated_runtime = test_support.simulated_runtime.clone();
-    let backend = dotcore::composition::Backend::prepare_with_test_support(
+    let (options, overrides) = settings.backend(manual_clock.clone());
+    let simulated_runtime = overrides.simulated_runtime.clone();
+    let backend = dotcore::composition::Backend::prepare_with_overrides(
         configuration,
         std::future::pending(),
-        test_support,
+        options,
+        overrides,
     )
     .await
     .expect("prepare external backend");
@@ -2385,11 +2396,8 @@ where
             .expect("join runtime")
             .block_on(async move {
                 let _ = rustls::crypto::ring::default_provider().install_default();
-                let repository = dotcore_site::repository::SiteRepository::load(
-                    &manager_root.join("site.yaml"),
-                    dotcore::model::site_declaration_rules(),
-                )
-                .expect("load the manager site");
+                let repository =
+                    dotcore::composition::load_site(&manager_root).expect("load the manager site");
                 let site = repository.snapshot().expect("manager site");
                 let identity =
                     dotcore_site::manager_trust::validate_for_private_startup(&manager_root, &site)
@@ -2885,11 +2893,12 @@ impl RunningBackend {
         .await
     }
 
-    /// Starts a backend under `test_support` whose node, unless it declares a machine, reads
-    /// `collector` as its hardware.
+    /// Starts a backend running `options` with `overrides` whose node, unless it declares a
+    /// machine, reads `collector` as its hardware.
     pub async fn start_with_snapshot_collector<C>(
         site_paths: dotcore_domain::SitePaths,
-        test_support: dotcore::composition::BackendTestSupport,
+        options: dotcore::composition::BackendOptions,
+        overrides: dotcore::composition::BackendTestOverrides,
         collector: C,
     ) -> Self
     where
@@ -2920,7 +2929,8 @@ impl RunningBackend {
             async move {
                 let _ = signal.await;
             },
-            test_support,
+            options,
+            overrides,
             collector,
         )
         .await
@@ -2928,11 +2938,12 @@ impl RunningBackend {
         Self::serve(backend, shutdown).await
     }
 
-    /// Starts a simulated-runtime backend under `test_support`, such as a test's own timing and
-    /// manual clock.
-    pub async fn start_with_test_support(
+    /// Starts a simulated-runtime backend running `options` with `overrides`, such as a test's
+    /// own timing and manual clock.
+    pub async fn start_with_overrides(
         site_paths: dotcore_domain::SitePaths,
-        test_support: dotcore::composition::BackendTestSupport,
+        options: dotcore::composition::BackendOptions,
+        overrides: dotcore::composition::BackendTestOverrides,
     ) -> Self {
         Self::start_at_under(
             site_paths,
@@ -2940,7 +2951,8 @@ impl RunningBackend {
             None,
             0,
             Default::default(),
-            test_support,
+            options,
+            overrides,
         )
         .await
     }
@@ -2960,10 +2972,11 @@ impl RunningBackend {
             telemetry_directory,
             inference_port,
             dotcore_sources,
-            dotcore::composition::BackendTestSupport {
+            dotcore::composition::BackendOptions::test(),
+            dotcore::composition::BackendTestOverrides {
                 simulated_runtime: simulated_runtime_test_support,
                 simulated_inference: simulated_inference_test_support,
-                ..dotcore::composition::BackendTestSupport::test()
+                ..dotcore::composition::BackendTestOverrides::test()
             },
         )
         .await
@@ -2975,11 +2988,12 @@ impl RunningBackend {
         telemetry_directory: Option<std::path::PathBuf>,
         inference_port: u16,
         dotcore_sources: dotcore_domain::nix::DotcoreSources,
-        test_support: dotcore::composition::BackendTestSupport,
+        options: dotcore::composition::BackendOptions,
+        overrides: dotcore::composition::BackendTestOverrides,
     ) -> Self {
         let (shutdown, signal) = oneshot::channel();
         wait_for_site_store_release(&site_paths).await;
-        let backend = dotcore::composition::Backend::prepare_with_test_support(
+        let backend = dotcore::composition::Backend::prepare_with_overrides(
             dotcore::composition::BackendConfiguration {
                 site_paths,
                 telemetry_directory,
@@ -2996,7 +3010,8 @@ impl RunningBackend {
             async move {
                 let _ = signal.await;
             },
-            test_support,
+            options,
+            overrides,
         )
         .await
         .expect("prepared backend");
@@ -3189,11 +3204,11 @@ pub fn temporary_fixture() -> TemporaryFixture {
     TemporaryFixture { path: root }
 }
 
-/// Simulated models with their representative startup, no ready or stop delays, and transition
-/// gates; run it on [`instant_startup_timing`], so lifecycle tests wait on no simulated time.
+/// Simulated models with no ready or stop delays and with transition gates; run it with the
+/// representative simulated startup on [`instant_startup_timing`], so lifecycle tests wait on no
+/// simulated time.
 pub fn simulated_model_transition_test_support() -> SimulatedRuntimeTestSupport {
     SimulatedRuntimeTestSupport::with_stop_failures(0)
-        .with_representative_startup()
         .with_lifecycle_delays(Duration::ZERO, Duration::ZERO)
         .with_model_transition_gates()
 }

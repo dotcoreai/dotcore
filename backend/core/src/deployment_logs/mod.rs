@@ -13,6 +13,7 @@
 
 mod client;
 mod lifecycle;
+mod location;
 mod preparation;
 mod service;
 #[cfg(test)]
@@ -41,8 +42,10 @@ use crate::management_logs::{
     DeploymentLogError, DeploymentLogFollowQuery, DeploymentLogReadQuery, MAX_LOG_RESPONSE_BYTES,
     ProtectedLogValues, filter_entry,
 };
-pub(crate) use client::{NodeDeploymentLogs, NodeLogRequest, NodeLogSelection};
+pub(crate) use client::NodeDeploymentLogs;
+use client::{NodeLogRequest, NodeLogSelection};
 pub(crate) use lifecycle::{WorkloadChange, WorkloadChanges, WorkloadLifecycle};
+pub(crate) use location::{LogLocation, LogSelection, select_sources};
 pub(crate) use preparation::{
     PreparationLogs, PreparationOwner, SourceSelection, model_steps, service_steps,
     step_from_source_name, step_source,
