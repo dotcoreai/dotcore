@@ -17,8 +17,8 @@ use dotcore_runtime::WorkloadAssetMaterialization;
 
 use super::lifecycle_gate::RecordWrite;
 use crate::model::deployment_state::{
-    desired_state, generation_state, is_absent, realization_startup_admitted_state_at,
-    record_for_declared_generation_at,
+    desired_state, generation_state, is_absent, needs_generation_rebind,
+    realization_startup_admitted_state_at,
 };
 use crate::model::lifecycle::ModelLifecycleError;
 
@@ -60,8 +60,7 @@ pub(super) fn preparation_plan(
         return Ok(PreparationPlan::Skip);
     }
     let waits_for_reconcile = record.is_some_and(|record| {
-        // Only whether a rebind applies matters here, so the rebound record's time is unused.
-        record_for_declared_generation_at(record, desired, Timestamp::default()).is_some()
+        needs_generation_rebind(record, desired)
             || record.state.as_ref().is_some_and(|state| {
                 matches!(
                     ModelDeploymentStatus::try_from(state.status),

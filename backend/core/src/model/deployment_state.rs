@@ -240,6 +240,9 @@ pub(super) fn record_for_declared_generation_at(
     desired: &ModelDeploymentDeclaration,
     now: Timestamp,
 ) -> Option<CurrentModelDeployment> {
+    if !needs_generation_rebind(record, desired) {
+        return None;
+    }
     let generation = desired.lifecycle_generation;
     let state = record.state.as_ref()?;
     let state = match state.activation.as_ref() {
@@ -262,18 +265,31 @@ pub(super) fn record_for_declared_generation_at(
                 state
             }
         }
-        _ if state.status() == ModelDeploymentStatus::Failed
-            && record.reconciled_lifecycle_generation != Some(generation)
-            && !resumes_after_unobserved_pause(record, desired) =>
-        {
-            state.clone()
-        }
-        _ => return None,
+        // A failure of another generation stays terminal.
+        _ => state.clone(),
     };
     Some(CurrentModelDeployment {
         reconciled_lifecycle_generation: Some(generation),
         state: Some(state),
         ..record.clone()
+    })
+}
+
+/// Reports whether a retained record's Resume activation or failure belongs to another lifecycle
+/// generation than `desired`'s, so it must be rebound before the deployment goes on.
+pub(super) fn needs_generation_rebind(
+    record: &CurrentModelDeployment,
+    desired: &ModelDeploymentDeclaration,
+) -> bool {
+    let generation = desired.lifecycle_generation;
+    record.state.as_ref().is_some_and(|state| {
+        state
+            .activation
+            .as_ref()
+            .is_some_and(|activation| activation.lifecycle_generation != generation)
+            || (state.status() == ModelDeploymentStatus::Failed
+                && record.reconciled_lifecycle_generation != Some(generation)
+                && !resumes_after_unobserved_pause(record, desired))
     })
 }
 

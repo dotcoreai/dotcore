@@ -16,7 +16,7 @@ use std::{
 use dotcore_artifact::{
     ArtifactCacheError, ArtifactManager, ArtifactPreparationError, ModelArtifactPreparation,
     ModelArtifactProgress, ModelArtifactProgressObserver, ModelArtifactStage,
-    ModelArtifactStageObserver, PreparedModelArtifacts,
+    ModelArtifactStageObserver, PreparationOutput, PreparedModelArtifacts,
 };
 use dotcore_domain::{
     clock::Clock,
@@ -270,162 +270,77 @@ where
         Ok(())
     }
 
+    /// Prepares the artifacts of every declared deployment that may run, at most a few at a time,
+    /// and returns the preparations that completed for the current declaration. Progress is
+    /// written as it is observed, and a failure cancels the preparations still running before the
+    /// pass reports it.
     async fn prepare_model_artifacts(
         &self,
     ) -> Result<BTreeMap<String, PreparedDeployment>, ModelLifecycleError> {
-        const MAX_CONCURRENT_DEPLOYMENT_PREPARATIONS: usize = 2;
-
         let site = {
             let _operation = self.operation.lock().await;
             site_with_deployments(&self.desired, &self.runtimes).map_err(desired_error)?
         };
         self.sync_preparation_gates(&site.model_deployments)?;
-        let mut preparations = BTreeMap::new();
-        let mut model_tasks = tokio::task::JoinSet::new();
-        let mut acquisition_tasks = tokio::task::JoinSet::new();
-        let progress_notification = Arc::new(Notify::new());
-        let mut wakeup = PassWakeup::new(&self.wakeup);
-        let mut progress_publications = BTreeMap::new();
-        let mut active_entries = Vec::new();
-        let mut active_leases = BTreeMap::new();
-        let mut active_operations = BTreeMap::new();
-        let mut failed_downloads = Vec::new();
-        // Each deployment's preparation attempt reports all its steps through one output, so a
-        // removal of its logs mid-attempt stops every later step from writing.
-        let mut attempt_outputs = BTreeMap::new();
+        let mut run = PreparationRun::new(&self.wakeup);
+        self.run_model_preparations(&mut run, &site).await?;
+        self.settle_unfinished_downloads(&mut run).await?;
+        self.drain_engine_acquisitions(&mut run).await?;
+        run.release().await
+    }
+
+    /// Starts model preparations as slots free up and settles each as it finishes, writing due
+    /// progress and following intent changes meanwhile. No preparation starts after a failure.
+    async fn run_model_preparations(
+        &self,
+        run: &mut PreparationRun<'_>,
+        site: &dotcore_proto::dotcore::site::v1::Site,
+    ) -> Result<(), ModelLifecycleError> {
+        const MAX_CONCURRENT_DEPLOYMENT_PREPARATIONS: usize = 2;
+
         let mut planned = site.model_deployments.iter();
         let mut planning_complete = false;
-        let mut first_error = None;
-        while !planning_complete || !model_tasks.is_empty() {
-            while first_error.is_none()
-                && model_tasks.len() < MAX_CONCURRENT_DEPLOYMENT_PREPARATIONS
+        while !planning_complete || !run.model_tasks.is_empty() {
+            while run.first_error.is_none()
+                && run.model_tasks.len() < MAX_CONCURRENT_DEPLOYMENT_PREPARATIONS
                 && !planning_complete
             {
                 let Some(desired) = planned.next() else {
                     planning_complete = true;
                     break;
                 };
-                let Some((deployment_id, resolved, requirements, lease, entry)) =
-                    self.plan_preparation(&site, desired).await?
-                else {
-                    continue;
-                };
-                let ticket = lease.ticket();
-                let quiet_revalidation = entry.previously_prepared(&ticket);
-                active_entries.push(Arc::clone(&entry));
-                if !self
-                    .invalidate_stale_download_state(&deployment_id, &ticket)
-                    .await?
-                {
-                    continue;
-                }
-                let operation = {
-                    let _transition = entry.transition().await;
-                    let _controller_operation = self.operation.lock().await;
-                    self.capture_operation(
-                        &ticket.declaration,
-                        LifecycleOperationAttempt::Preparation {
-                            incarnation: ticket.incarnation,
-                            generation: ticket.generation,
-                        },
-                    )?
-                };
-                let cancellation = lease.cancellation();
-                active_leases.insert(deployment_id.clone(), lease);
-                active_operations.insert(deployment_id.clone(), operation);
-                let mut publication = DownloadProgressPublication::new(
-                    ticket.clone(),
-                    download_progress_kind(requirements),
-                    self.timing,
-                );
-                publication.quiet_revalidation = quiet_revalidation;
-                let artifact_progress = publication.observer(progress_notification.clone());
-                let artifact_stage = publication.stage_observer(progress_notification.clone());
-                let artifact_verification =
-                    publication.verification_observer(progress_notification.clone());
-                let startup_progress = publication.runtime_observer(progress_notification.clone());
-                progress_publications.insert(deployment_id.clone(), publication);
-                let artifacts = self.artifacts.clone();
-                let preparation_output = self
-                    .preparation_logs
-                    .output(PreparationOwner::Model, &deployment_id);
-                attempt_outputs.insert(deployment_id.clone(), preparation_output.clone());
-                let runtimes = self.runtimes.clone();
-                let execution_target_id = desired
-                    .placement
-                    .as_ref()
-                    .ok_or_else(|| configuration("local model deployment has no exact placement"))?
-                    .execution_target_id
-                    .clone();
-                let startup_request = WorkloadStartupRequest {
-                    owner_id: deployment_id.clone(),
-                    provenance: WorkloadRealizationProvenance::FirstActivation,
-                };
-                let parent = Span::current();
-                model_tasks.spawn(
-                    async move {
-                        let result = match requirements.host_mounts {
-                            WorkloadAssetMaterialization::Physical => artifacts
-                                .prepare_model(
-                                    &resolved.artifacts,
-                                    &cancellation,
-                                    Some(artifact_progress),
-                                    Some(artifact_stage),
-                                    Some(artifact_verification),
-                                    &preparation_output,
-                                )
-                                .await
-                                .map(|prepared| ModelPreparationResult::Physical {
-                                    prepared,
-                                    prepare_engine: requirements.executable_artifact
-                                        == WorkloadAssetMaterialization::Physical,
-                                })
-                                .map_err(ModelPreparationError::Artifact),
-                            WorkloadAssetMaterialization::ReferenceOnly => runtimes
-                                .prepare_realization(
-                                    &execution_target_id,
-                                    &startup_request,
-                                    cancellation,
-                                    Some(startup_progress),
-                                )
-                                .await
-                                .map(|()| ModelPreparationResult::ReferenceOnly)
-                                .map_err(ModelPreparationError::Runtime),
-                        };
-                        (deployment_id, resolved, ticket, result)
-                    }
-                    .instrument(parent),
-                );
+                self.start_model_preparation(run, site, desired).await?;
             }
 
-            if model_tasks.is_empty() {
+            if run.model_tasks.is_empty() {
                 break;
             }
             let now = self.clock.now();
-            let next_progress_write = progress_publications
+            let next_progress_write = run
+                .progress_publications
                 .values()
                 .filter_map(|publication| publication.next_due_write(now))
                 .min();
             let joined = tokio::select! {
                 biased;
-                joined = model_tasks.join_next() => joined,
+                joined = run.model_tasks.join_next() => joined,
                 () = wait_for_progress_write(self.clock.as_ref(), next_progress_write) => {
-                    collect_observed_download_progress(&mut progress_publications);
+                    collect_observed_download_progress(&mut run.progress_publications);
                     self.flush_due_download_progress(
-                        &mut progress_publications,
-                        &active_operations,
+                        &mut run.progress_publications,
+                        &run.active_operations,
                     ).await?;
                     continue;
                 }
-                () = progress_notification.notified() => {
-                    collect_observed_download_progress(&mut progress_publications);
+                () = run.progress_notification.notified() => {
+                    collect_observed_download_progress(&mut run.progress_publications);
                     self.flush_due_download_progress(
-                        &mut progress_publications,
-                        &active_operations,
+                        &mut run.progress_publications,
+                        &run.active_operations,
                     ).await?;
                     continue;
                 }
-                () = wakeup.notified() => {
+                () = run.wakeup.notified() => {
                     self.sync_input_preparation_gates().await?;
                     continue;
                 }
@@ -433,193 +348,356 @@ where
             let Some(joined) = joined else {
                 break;
             };
-            match joined {
-                Err(error) => {
-                    first_error = Some(ModelLifecycleError::Task(error));
-                    cancel_active_preparations(&active_entries);
-                }
-                Ok((
-                    deployment_id,
-                    resolved,
-                    ticket,
-                    Err(ModelPreparationError::Artifact(ArtifactCacheError::Cancelled)),
-                )) => {
-                    let operation = active_operations
-                        .get(&deployment_id)
-                        .expect("active preparation operation");
-                    let downloaded = self
-                        .finish_download_progress(
-                            &deployment_id,
-                            &mut progress_publications,
-                            operation,
+            self.finish_model_preparation(run, joined).await?;
+        }
+        Ok(())
+    }
+
+    /// Plans `desired`'s preparation and, when it goes ahead, captures its operation and spawns
+    /// the task that prepares its model files on the host or its realization on the runtime.
+    async fn start_model_preparation(
+        &self,
+        run: &mut PreparationRun<'_>,
+        site: &dotcore_proto::dotcore::site::v1::Site,
+        desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+    ) -> Result<(), ModelLifecycleError> {
+        let Some((deployment_id, resolved, requirements, lease, entry)) =
+            self.plan_preparation(site, desired).await?
+        else {
+            return Ok(());
+        };
+        let ticket = lease.ticket();
+        let quiet_revalidation = entry.previously_prepared(&ticket);
+        run.active_entries.push(Arc::clone(&entry));
+        if !self
+            .invalidate_stale_download_state(&deployment_id, &ticket)
+            .await?
+        {
+            return Ok(());
+        }
+        let operation = {
+            let _transition = entry.transition().await;
+            let _controller_operation = self.operation.lock().await;
+            self.capture_operation(
+                &ticket.declaration,
+                LifecycleOperationAttempt::Preparation {
+                    incarnation: ticket.incarnation,
+                    generation: ticket.generation,
+                },
+            )?
+        };
+        let cancellation = lease.cancellation();
+        run.active_leases.insert(deployment_id.clone(), lease);
+        run.active_operations
+            .insert(deployment_id.clone(), operation);
+        let mut publication = DownloadProgressPublication::new(
+            ticket.clone(),
+            download_progress_kind(requirements),
+            self.timing,
+        );
+        publication.quiet_revalidation = quiet_revalidation;
+        let artifact_progress = publication.observer(run.progress_notification.clone());
+        let artifact_stage = publication.stage_observer(run.progress_notification.clone());
+        let artifact_verification =
+            publication.verification_observer(run.progress_notification.clone());
+        let startup_progress = publication.runtime_observer(run.progress_notification.clone());
+        run.progress_publications
+            .insert(deployment_id.clone(), publication);
+        let artifacts = self.artifacts.clone();
+        let preparation_output = self
+            .preparation_logs
+            .output(PreparationOwner::Model, &deployment_id);
+        run.attempt_outputs
+            .insert(deployment_id.clone(), preparation_output.clone());
+        let runtimes = self.runtimes.clone();
+        let execution_target_id = desired
+            .placement
+            .as_ref()
+            .ok_or_else(|| configuration("local model deployment has no exact placement"))?
+            .execution_target_id
+            .clone();
+        let startup_request = WorkloadStartupRequest {
+            owner_id: deployment_id.clone(),
+            provenance: WorkloadRealizationProvenance::FirstActivation,
+        };
+        let parent = Span::current();
+        run.model_tasks.spawn(
+            async move {
+                let result = match requirements.host_mounts {
+                    WorkloadAssetMaterialization::Physical => artifacts
+                        .prepare_model(
+                            &resolved.artifacts,
+                            &cancellation,
+                            Some(artifact_progress),
+                            Some(artifact_stage),
+                            Some(artifact_verification),
+                            &preparation_output,
                         )
-                        .await?;
-                    active_leases.remove(&deployment_id);
-                    self.invalidate_stale_download_state_fenced(&deployment_id, &ticket, operation)
-                        .await?;
-                    if downloaded {
-                        debug!(event_kind = "model_artifact_download_cancelled", deployment_id = %deployment_id, "model artifact download cancelled");
-                    }
-                    drop((resolved, ticket));
-                }
-                Ok((
-                    deployment_id,
-                    resolved,
-                    ticket,
-                    Err(ModelPreparationError::Runtime(
-                        crate::dispatch::model::RuntimeTargetError::Adapter { source, .. },
-                    )),
-                )) if source.is_preparation_cancelled() => {
-                    let operation = active_operations
-                        .get(&deployment_id)
-                        .expect("active preparation operation");
-                    let downloaded = self
-                        .finish_download_progress(
-                            &deployment_id,
-                            &mut progress_publications,
-                            operation,
+                        .await
+                        .map(|prepared| ModelPreparationResult::Physical {
+                            prepared,
+                            prepare_engine: requirements.executable_artifact
+                                == WorkloadAssetMaterialization::Physical,
+                        })
+                        .map_err(ModelPreparationError::Artifact),
+                    WorkloadAssetMaterialization::ReferenceOnly => runtimes
+                        .prepare_realization(
+                            &execution_target_id,
+                            &startup_request,
+                            cancellation,
+                            Some(startup_progress),
                         )
-                        .await?;
-                    active_leases.remove(&deployment_id);
-                    self.invalidate_stale_download_state_fenced(&deployment_id, &ticket, operation)
-                        .await?;
-                    if downloaded {
-                        debug!(event_kind = "model_runtime_preparation_cancelled", deployment_id = %deployment_id, "Runtime realization preparation cancelled");
-                    }
-                    drop((resolved, ticket));
-                }
-                Ok((deployment_id, _resolved, ticket, Err(error))) => {
-                    let operation = active_operations
-                        .get(&deployment_id)
-                        .expect("active preparation operation");
-                    self.finish_download_progress(
+                        .await
+                        .map(|()| ModelPreparationResult::ReferenceOnly)
+                        .map_err(ModelPreparationError::Runtime),
+                };
+                (deployment_id, resolved, ticket, result)
+            }
+            .instrument(parent),
+        );
+        Ok(())
+    }
+
+    /// Settles one finished model preparation: a cancelled one clears its progress, a failed one
+    /// cancels every other preparation of the pass, and a completed one commits its artifacts or
+    /// goes on to acquire its engine.
+    async fn finish_model_preparation(
+        &self,
+        run: &mut PreparationRun<'_>,
+        joined: Result<ModelPreparationOutput, tokio::task::JoinError>,
+    ) -> Result<(), ModelLifecycleError> {
+        match joined {
+            Err(error) => {
+                run.first_error = Some(ModelLifecycleError::Task(error));
+                cancel_active_preparations(&run.active_entries);
+            }
+            Ok((
+                deployment_id,
+                resolved,
+                ticket,
+                Err(ModelPreparationError::Artifact(ArtifactCacheError::Cancelled)),
+            )) => {
+                let operation = run
+                    .active_operations
+                    .get(&deployment_id)
+                    .expect("active preparation operation");
+                let downloaded = self
+                    .finish_download_progress(
                         &deployment_id,
-                        &mut progress_publications,
+                        &mut run.progress_publications,
                         operation,
                     )
                     .await?;
-                    failed_downloads.push((deployment_id.clone(), ticket));
-                    match error {
-                        ModelPreparationError::Artifact(error) => {
-                            warn!(event_kind = "model_artifact_download_failed", deployment_id = %deployment_id, error = %error, "model artifact preparation failed");
-                            first_error = Some(ModelLifecycleError::Artifact(error));
-                        }
-                        ModelPreparationError::Runtime(error) => {
-                            warn!(event_kind = "model_runtime_preparation_failed", deployment_id = %deployment_id, error = %error, "Runtime realization preparation failed");
-                            first_error = Some(ModelLifecycleError::Runtime(error));
+                run.active_leases.remove(&deployment_id);
+                self.invalidate_stale_download_state_fenced(&deployment_id, &ticket, operation)
+                    .await?;
+                if downloaded {
+                    debug!(event_kind = "model_artifact_download_cancelled", deployment_id = %deployment_id, "model artifact download cancelled");
+                }
+                drop((resolved, ticket));
+            }
+            Ok((
+                deployment_id,
+                resolved,
+                ticket,
+                Err(ModelPreparationError::Runtime(
+                    crate::dispatch::model::RuntimeTargetError::Adapter { source, .. },
+                )),
+            )) if source.is_preparation_cancelled() => {
+                let operation = run
+                    .active_operations
+                    .get(&deployment_id)
+                    .expect("active preparation operation");
+                let downloaded = self
+                    .finish_download_progress(
+                        &deployment_id,
+                        &mut run.progress_publications,
+                        operation,
+                    )
+                    .await?;
+                run.active_leases.remove(&deployment_id);
+                self.invalidate_stale_download_state_fenced(&deployment_id, &ticket, operation)
+                    .await?;
+                if downloaded {
+                    debug!(event_kind = "model_runtime_preparation_cancelled", deployment_id = %deployment_id, "Runtime realization preparation cancelled");
+                }
+                drop((resolved, ticket));
+            }
+            Ok((deployment_id, _resolved, ticket, Err(error))) => {
+                let operation = run
+                    .active_operations
+                    .get(&deployment_id)
+                    .expect("active preparation operation");
+                self.finish_download_progress(
+                    &deployment_id,
+                    &mut run.progress_publications,
+                    operation,
+                )
+                .await?;
+                run.failed_downloads.push((deployment_id.clone(), ticket));
+                match error {
+                    ModelPreparationError::Artifact(error) => {
+                        warn!(event_kind = "model_artifact_download_failed", deployment_id = %deployment_id, error = %error, "model artifact preparation failed");
+                        run.first_error = Some(ModelLifecycleError::Artifact(error));
+                    }
+                    ModelPreparationError::Runtime(error) => {
+                        warn!(event_kind = "model_runtime_preparation_failed", deployment_id = %deployment_id, error = %error, "Runtime realization preparation failed");
+                        run.first_error = Some(ModelLifecycleError::Runtime(error));
+                    }
+                }
+                cancel_active_preparations(&run.active_entries);
+            }
+            Ok((deployment_id, resolved, ticket, Ok(prepared))) => {
+                let operation = run
+                    .active_operations
+                    .get(&deployment_id)
+                    .expect("active preparation operation")
+                    .clone();
+                let downloaded = self
+                    .finish_download_progress(
+                        &deployment_id,
+                        &mut run.progress_publications,
+                        &operation,
+                    )
+                    .await?;
+                if downloaded {
+                    info!(event_kind = "model_preparation_progress_completed", deployment_id = %deployment_id, "model preparation progress completed");
+                }
+                match prepared {
+                    ModelPreparationResult::Physical {
+                        prepared,
+                        prepare_engine,
+                    } => {
+                        let completed = CompletedModelPreparation {
+                            deployment_id,
+                            resolved,
+                            ticket,
+                            operation,
+                            prepared,
+                            downloaded,
+                        };
+                        if prepare_engine {
+                            self.start_engine_acquisition(run, completed).await?;
+                        } else {
+                            self.commit_virtualized_preparation(run, completed).await?;
                         }
                     }
-                    cancel_active_preparations(&active_entries);
-                }
-                Ok((deployment_id, resolved, ticket, Ok(prepared))) => {
-                    let operation = active_operations
-                        .get(&deployment_id)
-                        .expect("active preparation operation")
-                        .clone();
-                    let downloaded = self
-                        .finish_download_progress(
+                    ModelPreparationResult::ReferenceOnly => {
+                        self.finish_virtualized_realization_preparation(
                             &deployment_id,
-                            &mut progress_publications,
+                            &ticket,
                             &operation,
                         )
                         .await?;
-                    if downloaded {
-                        info!(event_kind = "model_preparation_progress_completed", deployment_id = %deployment_id, "model preparation progress completed");
-                    }
-                    match prepared {
-                        ModelPreparationResult::Physical {
-                            prepared,
-                            prepare_engine,
-                        } => {
-                            let quiet_revalidation = ticket.entry.previously_prepared(&ticket)
-                                && !downloaded
-                                && !prepared.replaced;
-                            if !prepare_engine {
-                                if self
-                                    .finish_virtualized_realization_preparation(
-                                        &deployment_id,
-                                        &ticket,
-                                        &operation,
-                                    )
-                                    .await?
-                                {
-                                    self.commit_preparation_if_current(
-                                        &deployment_id,
-                                        &ticket,
-                                        &operation,
-                                        || {
-                                            ticket.entry.mark_prepared(&ticket);
-                                            preparations.insert(
-                                                deployment_id.clone(),
-                                                PreparedDeployment { prepared },
-                                            );
-                                        },
-                                    )
-                                    .await?;
-                                }
-                                active_leases.remove(&deployment_id);
-                            } else if let Some(announce) = self
-                                .begin_engine_acquisition(
-                                    &deployment_id,
-                                    &ticket,
-                                    &operation,
-                                    quiet_revalidation,
-                                )
-                                .await?
-                            {
-                                if announce {
-                                    debug!(
-                                        event_kind = "model_preparation_complete",
-                                        deployment_id = %deployment_id,
-                                        stage = "artifact_prepared",
-                                        "model artifacts prepared; acquiring engine image",
-                                    );
-                                }
-                                let cancellation = active_leases
-                                    .get(&deployment_id)
-                                    .expect("active preparation lease")
-                                    .cancellation();
-                                let artifacts = self.artifacts.clone();
-                                let preparation_output =
-                                    attempt_outputs.remove(&deployment_id).unwrap_or_else(|| {
-                                        self.preparation_logs
-                                            .output(PreparationOwner::Model, &deployment_id)
-                                    });
-                                let parent = Span::current();
-                                acquisition_tasks.spawn(
-                                    async move {
-                                        let result = artifacts
-                                            .prepare_engine(
-                                                &resolved.engine.preparation(),
-                                                cancellation,
-                                                &preparation_output,
-                                            )
-                                            .await;
-                                        (deployment_id, ticket, prepared, announce, result)
-                                    }
-                                    .instrument(parent),
-                                );
-                            } else {
-                                active_leases.remove(&deployment_id);
-                            }
-                        }
-                        ModelPreparationResult::ReferenceOnly => {
-                            self.finish_virtualized_realization_preparation(
-                                &deployment_id,
-                                &ticket,
-                                &operation,
-                            )
-                            .await?;
-                            active_leases.remove(&deployment_id);
-                        }
+                        run.active_leases.remove(&deployment_id);
                     }
                 }
             }
         }
+        Ok(())
+    }
 
-        for (deployment_id, publication) in &progress_publications {
-            active_leases.remove(deployment_id);
-            let operation = active_operations
+    /// Commits model files a runtime realizes without a separate engine: the deployment is
+    /// recorded prepared and its artifacts kept for the pass, if its preparation is still current.
+    async fn commit_virtualized_preparation(
+        &self,
+        run: &mut PreparationRun<'_>,
+        completed: CompletedModelPreparation,
+    ) -> Result<(), ModelLifecycleError> {
+        let CompletedModelPreparation {
+            deployment_id,
+            ticket,
+            operation,
+            prepared,
+            ..
+        } = completed;
+        if self
+            .finish_virtualized_realization_preparation(&deployment_id, &ticket, &operation)
+            .await?
+        {
+            let preparations = &mut run.preparations;
+            self.commit_preparation_if_current(&deployment_id, &ticket, &operation, || {
+                ticket.entry.mark_prepared(&ticket);
+                preparations.insert(deployment_id.clone(), PreparedDeployment { prepared });
+            })
+            .await?;
+        }
+        run.active_leases.remove(&deployment_id);
+        Ok(())
+    }
+
+    /// Records that the deployment's engine is being acquired and spawns the task that acquires
+    /// it; a deployment whose preparation is no longer current releases its lease instead.
+    async fn start_engine_acquisition(
+        &self,
+        run: &mut PreparationRun<'_>,
+        completed: CompletedModelPreparation,
+    ) -> Result<(), ModelLifecycleError> {
+        let CompletedModelPreparation {
+            deployment_id,
+            resolved,
+            ticket,
+            operation,
+            prepared,
+            downloaded,
+        } = completed;
+        let quiet_revalidation =
+            ticket.entry.previously_prepared(&ticket) && !downloaded && !prepared.replaced;
+        let Some(announce) = self
+            .begin_engine_acquisition(&deployment_id, &ticket, &operation, quiet_revalidation)
+            .await?
+        else {
+            run.active_leases.remove(&deployment_id);
+            return Ok(());
+        };
+        if announce {
+            debug!(
+                event_kind = "model_preparation_complete",
+                deployment_id = %deployment_id,
+                stage = "artifact_prepared",
+                "model artifacts prepared; acquiring engine image",
+            );
+        }
+        let cancellation = run
+            .active_leases
+            .get(&deployment_id)
+            .expect("active preparation lease")
+            .cancellation();
+        let artifacts = self.artifacts.clone();
+        let preparation_output = run
+            .attempt_outputs
+            .remove(&deployment_id)
+            .unwrap_or_else(|| {
+                self.preparation_logs
+                    .output(PreparationOwner::Model, &deployment_id)
+            });
+        let parent = Span::current();
+        run.acquisition_tasks.spawn(
+            async move {
+                let result = artifacts
+                    .prepare_engine(
+                        &resolved.engine.preparation(),
+                        cancellation,
+                        &preparation_output,
+                    )
+                    .await;
+                (deployment_id, ticket, prepared, announce, result)
+            }
+            .instrument(parent),
+        );
+        Ok(())
+    }
+
+    /// Clears the progress of every download that didn't complete, once no model preparation
+    /// runs, so no record keeps showing a transfer that stopped.
+    async fn settle_unfinished_downloads(
+        &self,
+        run: &mut PreparationRun<'_>,
+    ) -> Result<(), ModelLifecycleError> {
+        for (deployment_id, publication) in &run.progress_publications {
+            run.active_leases.remove(deployment_id);
+            let operation = run
+                .active_operations
                 .get(deployment_id)
                 .expect("active preparation operation");
             self.invalidate_stale_download_state_fenced(
@@ -629,19 +707,29 @@ where
             )
             .await?;
         }
-        progress_publications.clear();
-        for (deployment_id, ticket) in failed_downloads {
-            active_leases.remove(&deployment_id);
-            let operation = active_operations
+        run.progress_publications.clear();
+        for (deployment_id, ticket) in std::mem::take(&mut run.failed_downloads) {
+            run.active_leases.remove(&deployment_id);
+            let operation = run
+                .active_operations
                 .get(&deployment_id)
                 .expect("active preparation operation");
             self.invalidate_stale_download_state_fenced(&deployment_id, &ticket, operation)
                 .await?;
         }
+        Ok(())
+    }
+
+    /// Waits for every engine acquisition of the pass and commits each result, following intent
+    /// changes meanwhile.
+    async fn drain_engine_acquisitions(
+        &self,
+        run: &mut PreparationRun<'_>,
+    ) -> Result<(), ModelLifecycleError> {
         loop {
             let joined = tokio::select! {
-                joined = acquisition_tasks.join_next() => joined,
-                () = wakeup.notified() => {
+                joined = run.acquisition_tasks.join_next() => joined,
+                () = run.wakeup.notified() => {
                     self.sync_input_preparation_gates().await?;
                     continue;
                 }
@@ -651,16 +739,18 @@ where
             };
             match joined {
                 Err(error) => {
-                    first_error.get_or_insert(ModelLifecycleError::Task(error));
-                    cancel_active_preparations(&active_entries);
+                    run.first_error
+                        .get_or_insert(ModelLifecycleError::Task(error));
+                    cancel_active_preparations(&run.active_entries);
                 }
                 Ok((deployment_id, ticket, prepared, announce, result)) => {
-                    let operation = active_operations
+                    let operation = run
+                        .active_operations
                         .get(&deployment_id)
                         .expect("active preparation operation")
                         .clone();
                     self.commit_engine_acquisition(
-                        &mut preparations,
+                        &mut run.preparations,
                         EngineAcquisitionCommit {
                             deployment_id: &deployment_id,
                             ticket: &ticket,
@@ -671,21 +761,11 @@ where
                         },
                     )
                     .await?;
-                    active_leases.remove(&deployment_id);
+                    run.active_leases.remove(&deployment_id);
                 }
             }
         }
-
-        drop(active_leases);
-        for entry in active_entries {
-            let transition = entry.transition().await;
-            entry.refresh_after_drain();
-            drop(transition);
-        }
-        if let Some(error) = first_error {
-            return Err(error);
-        }
-        Ok(preparations)
+        Ok(())
     }
 
     /// Re-reads the input after a change notification during preparation and closes the
@@ -3122,6 +3202,93 @@ fn cancel_active_preparations(entries: &[Arc<PreparationEntry>]) {
 
 struct PreparedDeployment {
     prepared: ModelArtifactPreparation,
+}
+
+/// One pass's artifact preparations: the tasks running, what each active preparation holds until
+/// it settles, the first failure, and the preparations that completed. Fields drop in declaration
+/// order, so on an early return the leases are released before the tasks are aborted.
+struct PreparationRun<'a> {
+    first_error: Option<ModelLifecycleError>,
+    attempt_outputs: BTreeMap<String, PreparationOutput>,
+    failed_downloads: Vec<(String, PreparationTicket)>,
+    active_operations: BTreeMap<String, LifecycleOperationToken>,
+    active_leases: BTreeMap<String, PreparationLease>,
+    active_entries: Vec<Arc<PreparationEntry>>,
+    progress_publications: BTreeMap<String, DownloadProgressPublication>,
+    wakeup: PassWakeup<'a>,
+    progress_notification: Arc<Notify>,
+    acquisition_tasks: tokio::task::JoinSet<EngineAcquisitionOutput>,
+    model_tasks: tokio::task::JoinSet<ModelPreparationOutput>,
+    preparations: BTreeMap<String, PreparedDeployment>,
+}
+
+impl<'a> PreparationRun<'a> {
+    fn new(wakeup: &'a Notify) -> Self {
+        Self {
+            first_error: None,
+            attempt_outputs: BTreeMap::new(),
+            failed_downloads: Vec::new(),
+            active_operations: BTreeMap::new(),
+            active_leases: BTreeMap::new(),
+            active_entries: Vec::new(),
+            progress_publications: BTreeMap::new(),
+            wakeup: PassWakeup::new(wakeup),
+            progress_notification: Arc::new(Notify::new()),
+            acquisition_tasks: tokio::task::JoinSet::new(),
+            model_tasks: tokio::task::JoinSet::new(),
+            preparations: BTreeMap::new(),
+        }
+    }
+
+    /// Releases the pass's leases, lets each preparation entry refresh once its work drained, and
+    /// returns the completed preparations, or the first failure.
+    async fn release(self) -> Result<BTreeMap<String, PreparedDeployment>, ModelLifecycleError> {
+        let Self {
+            first_error,
+            active_leases,
+            active_entries,
+            preparations,
+            ..
+        } = self;
+        drop(active_leases);
+        for entry in active_entries {
+            let transition = entry.transition().await;
+            entry.refresh_after_drain();
+            drop(transition);
+        }
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(preparations),
+        }
+    }
+}
+
+/// What a model preparation task returns: its deployment, launch, ticket and result.
+type ModelPreparationOutput = (
+    String,
+    ResolvedModelLaunch,
+    PreparationTicket,
+    Result<ModelPreparationResult, ModelPreparationError>,
+);
+
+/// What an engine acquisition task returns: its deployment, ticket, prepared model files, whether
+/// its acquisition was announced, and its result.
+type EngineAcquisitionOutput = (
+    String,
+    PreparationTicket,
+    ModelArtifactPreparation,
+    bool,
+    Result<(), ArtifactPreparationError>,
+);
+
+/// A model preparation whose files are on the host, waiting for its engine or its commit.
+struct CompletedModelPreparation {
+    deployment_id: String,
+    resolved: ResolvedModelLaunch,
+    ticket: PreparationTicket,
+    operation: LifecycleOperationToken,
+    prepared: ModelArtifactPreparation,
+    downloaded: bool,
 }
 
 struct EngineAcquisitionCommit<'a> {
