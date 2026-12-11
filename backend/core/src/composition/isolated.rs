@@ -46,9 +46,8 @@ use dotcore_site::node::{
 };
 use tonic::{Request, Response, Status};
 
-use super::{
-    BackendServices, SelectedApplicationService, SelectedModelService, backend::ObserverStarters,
-};
+use super::{BackendServices, SelectedModelService, backend::ObserverStarters};
+use crate::application::service::ApplicationService;
 
 /// Model service of a fully composed site manager, without backend transports.
 ///
@@ -221,7 +220,7 @@ impl ModelDeploymentServiceContract for IsolatedModelService {
 ///
 /// It dereferences to the selected application service and answers its management contract.
 pub struct IsolatedApplicationService {
-    service: SelectedApplicationService,
+    service: ApplicationService,
 
     /// The apps controller behind the service, for the composition tests.
     #[cfg(test)]
@@ -284,7 +283,7 @@ impl IsolatedApplicationService {
 }
 
 impl std::ops::Deref for IsolatedApplicationService {
-    type Target = SelectedApplicationService;
+    type Target = ApplicationService;
 
     fn deref(&self) -> &Self::Target {
         &self.service
@@ -294,7 +293,7 @@ impl std::ops::Deref for IsolatedApplicationService {
 #[tonic::async_trait]
 impl ApplicationDeploymentServiceContract for IsolatedApplicationService {
     type FollowDeploymentLogsStream =
-        <SelectedApplicationService as ApplicationDeploymentServiceContract>::FollowDeploymentLogsStream;
+        <ApplicationService as ApplicationDeploymentServiceContract>::FollowDeploymentLogsStream;
 
     async fn list_application_deployments(
         &self,

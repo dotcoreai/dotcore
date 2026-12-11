@@ -83,7 +83,7 @@ use crate::application::repository::{
     CurrentApplicationRepository,
 };
 pub(super) use crate::test_support::{sequential_secret, test_secret_generator};
-use dotcore_proto::dotcore::application::v1::{ApplicationDeployment, ApplicationTargetOption};
+use dotcore_proto::dotcore::application::v1::ApplicationDeployment;
 
 #[derive(Default)]
 pub(super) struct FailingApplicationPreparer {
@@ -1406,13 +1406,6 @@ where
         deployment_id: String,
     ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
         self.owner.get_deployment(deployment_id)
-    }
-
-    fn list_targets(
-        &self,
-        application_id: String,
-    ) -> BoxFuture<'_, Result<Vec<ApplicationTargetOption>, ApplicationLifecycleError>> {
-        self.owner.list_targets(application_id)
     }
 
     fn create_deployment(

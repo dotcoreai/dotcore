@@ -8,29 +8,34 @@ use std::{
 };
 
 use dotcore_proto::dotcore::application::v1::{
-    CreateApplicationDeploymentRequest, CreateApplicationDeploymentResponse,
-    FollowDeploymentLogsRequest, FollowDeploymentLogsResponse, GetApplicationDeploymentRequest,
-    GetApplicationDeploymentResponse, ListApplicationDeploymentsRequest,
-    ListApplicationDeploymentsResponse, ListApplicationTargetsRequest,
-    ListApplicationTargetsResponse, PauseDeploymentRequest, PauseDeploymentResponse,
-    ReadDeploymentLogsRequest, ReadDeploymentLogsResponse, RemoveApplicationDeploymentRequest,
-    RemoveApplicationDeploymentResponse, ResumeDeploymentRequest, ResumeDeploymentResponse,
-    UpdateApplicationDeploymentMetadataRequest, UpdateApplicationDeploymentMetadataResponse,
+    ApplicationTargetOption, CreateApplicationDeploymentRequest,
+    CreateApplicationDeploymentResponse, FollowDeploymentLogsRequest, FollowDeploymentLogsResponse,
+    GetApplicationDeploymentRequest, GetApplicationDeploymentResponse,
+    ListApplicationDeploymentsRequest, ListApplicationDeploymentsResponse,
+    ListApplicationTargetsRequest, ListApplicationTargetsResponse, PauseDeploymentRequest,
+    PauseDeploymentResponse, ReadDeploymentLogsRequest, ReadDeploymentLogsResponse,
+    RemoveApplicationDeploymentRequest, RemoveApplicationDeploymentResponse,
+    ResumeDeploymentRequest, ResumeDeploymentResponse, UpdateApplicationDeploymentMetadataRequest,
+    UpdateApplicationDeploymentMetadataResponse,
     application_deployment_service_server::ApplicationDeploymentService as ApplicationServiceContract,
 };
 use futures_util::Stream;
 use tonic::{Request, Response, Status};
+use tracing::debug;
 
 use super::{
     ApplicationDeploymentLogController, ApplicationLifecycleController, ApplicationLifecycleError,
     InferenceRouteResolutionError,
+    lifecycle::{ApplicationPlanningInputs, ApplicationTargetInputs},
+    recommend_application_targets,
 };
 
 /// Translates application service requests to the owning apps controller's lifecycle and log
-/// boundaries.
+/// boundaries, and answers the application targets read over the inputs the controller gathers.
 pub struct ApplicationService {
     lifecycle: Arc<dyn ApplicationLifecycleController>,
     logs: Arc<dyn ApplicationDeploymentLogController>,
+    planning_inputs: Arc<dyn ApplicationPlanningInputs>,
     #[allow(
         dead_code,
         reason = "the deployment-log protocol consumes its composed admission capability"
@@ -40,15 +45,17 @@ pub struct ApplicationService {
 
 impl ApplicationService {
     /// Creates the transport-facing application service around the apps controller's lifecycle
-    /// and log boundaries.
+    /// and log boundaries and the source of the targets read's inputs.
     pub(crate) fn new(
         lifecycle: Arc<dyn ApplicationLifecycleController>,
         logs: Arc<dyn ApplicationDeploymentLogController>,
+        planning_inputs: Arc<dyn ApplicationPlanningInputs>,
         log_admission: crate::management_logs::ManagementLogAdmission,
     ) -> Self {
         Self {
             lifecycle,
             logs,
+            planning_inputs,
             log_admission,
         }
     }
@@ -59,6 +66,37 @@ impl ApplicationService {
     )]
     pub(crate) fn log_admission(&self) -> crate::management_logs::ManagementLogAdmission {
         self.log_admission.clone()
+    }
+
+    /// Lists the application targets that can take a catalog application now, best first.
+    /// Unavailable target observations leave nothing to list.
+    async fn list_targets(
+        &self,
+        application_id: &str,
+    ) -> Result<Vec<ApplicationTargetOption>, ApplicationLifecycleError> {
+        let Some(ApplicationTargetInputs {
+            application,
+            execution_targets,
+            site_manager_node_id,
+            inventory,
+            deployments,
+        }) = self.planning_inputs.planning_inputs(application_id).await?
+        else {
+            return Ok(Vec::new());
+        };
+        let targets = recommend_application_targets(
+            &application,
+            &execution_targets,
+            site_manager_node_id.as_deref(),
+            &inventory,
+            &deployments,
+        );
+        debug!(
+            application_id,
+            target_count = targets.len(),
+            "listed application targets"
+        );
+        Ok(targets)
     }
 }
 
@@ -79,8 +117,7 @@ impl ApplicationServiceContract for ApplicationService {
         &self,
         request: Request<ListApplicationTargetsRequest>,
     ) -> Result<Response<ListApplicationTargetsResponse>, Status> {
-        self.lifecycle
-            .list_targets(request.into_inner().application_id)
+        self.list_targets(&request.into_inner().application_id)
             .await
             .map(|targets| Response::new(ListApplicationTargetsResponse { targets }))
             .map_err(|error| error.to_tonic_status())
@@ -531,9 +568,8 @@ mod tests {
     use anyhow::anyhow;
     use dotcore_proto::{
         dotcore::application::v1::{
-            ApplicationDeployment, ApplicationTargetOption, CreateApplicationDeploymentRequest,
-            DeploymentLogResumePosition, ReadDeploymentLogsRequest,
-            UpdateApplicationDeploymentMetadataRequest,
+            ApplicationDeployment, CreateApplicationDeploymentRequest, DeploymentLogResumePosition,
+            ReadDeploymentLogsRequest, UpdateApplicationDeploymentMetadataRequest,
         },
         google::protobuf::Timestamp,
     };
@@ -544,6 +580,7 @@ mod tests {
     use crate::application::{
         ApplicationDeploymentLogController, ApplicationLifecycleController,
         ApplicationLifecycleError, InferenceRouteResolutionError,
+        lifecycle::{ApplicationPlanningInputs, ApplicationTargetInputs},
     };
 
     #[test]
@@ -1020,14 +1057,26 @@ mod tests {
         OutcomeUncertain,
     }
 
-    /// The service over one test controller as both its lifecycle and log boundaries.
+    /// The service over one test controller as its lifecycle, log and planning-inputs boundaries.
     fn test_service(controller: TestController) -> ApplicationService {
         let controller = Arc::new(controller);
         ApplicationService::new(
             controller.clone(),
+            controller.clone(),
             controller,
             crate::management_logs::ManagementLogAdmission::new(),
         )
+    }
+
+    impl ApplicationPlanningInputs for TestController {
+        /// Gathers nothing, as when the target observations are unavailable.
+        fn planning_inputs<'a>(
+            &'a self,
+            _application_id: &'a str,
+        ) -> BoxFuture<'a, Result<Option<ApplicationTargetInputs>, ApplicationLifecycleError>>
+        {
+            Box::pin(ready(Ok(None)))
+        }
     }
 
     impl ApplicationLifecycleController for TestController {
@@ -1042,14 +1091,6 @@ mod tests {
             _deployment_id: String,
         ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
             Box::pin(ready(Ok(ApplicationDeployment::default())))
-        }
-
-        fn list_targets(
-            &self,
-            _application_id: String,
-        ) -> BoxFuture<'_, Result<Vec<ApplicationTargetOption>, ApplicationLifecycleError>>
-        {
-            Box::pin(ready(Ok(Vec::new())))
         }
 
         fn create_deployment(

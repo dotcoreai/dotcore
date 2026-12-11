@@ -24,7 +24,7 @@ use dotcore_domain::valid_id;
 use dotcore_proto::dotcore::{
     application::v1::{
         ApplicationDeployment, ApplicationDeploymentDeclaration, ApplicationDeploymentDesiredState,
-        ApplicationDeploymentState, ApplicationSelectedInferenceRoute, ApplicationTargetOption,
+        ApplicationDeploymentState, ApplicationSelectedInferenceRoute,
         CreateApplicationDeploymentRequest,
     },
     site::v1::{ExecutionTarget as SiteExecutionTarget, Site},
@@ -47,7 +47,9 @@ use crate::application::deployment_state::*;
 use crate::application::errors::{
     ApplicationLifecycleError, TargetIneligibility, configuration, configuration_with_source,
 };
-use crate::application::lifecycle::ApplicationLifecycleController;
+use crate::application::lifecycle::{
+    ApplicationLifecycleController, ApplicationPlanningInputs, ApplicationTargetInputs,
+};
 use crate::application::realizer::accelerator_memory::node_hosted_projection;
 use crate::application::repository::{
     ApplicationDeclarationRepository, ApplicationLifecycleGenerations, ApplicationRepositoryError,
@@ -59,7 +61,7 @@ use crate::application::route_link::{InferenceRouteResolutionError, ResolvedInfe
 pub use logs::ApplicationDeploymentLogController;
 pub(crate) use node_view::ApplicationNodeViewSection;
 use operations::{
-    create_deployment, list_targets, pause_deployment, remove_deployment, resume_deployment,
+    create_deployment, pause_deployment, remove_deployment, resume_deployment, target_inputs,
     update_metadata,
 };
 use projection::project;
@@ -192,14 +194,6 @@ impl ApplicationLifecycleController for ApplicationController {
         })
     }
 
-    fn list_targets(
-        &self,
-        application_id: String,
-    ) -> BoxFuture<'_, Result<Vec<ApplicationTargetOption>, ApplicationLifecycleError>> {
-        let owner = Arc::clone(&self.owner);
-        Box::pin(async move { list_targets(&owner, &application_id).await })
-    }
-
     fn create_deployment(
         &self,
         request: CreateApplicationDeploymentRequest,
@@ -254,6 +248,15 @@ impl ApplicationLifecycleController for ApplicationController {
             let _operation = owner.operation.lock().await;
             resume_deployment(&owner, deployment_id)
         })
+    }
+}
+
+impl ApplicationPlanningInputs for ApplicationController {
+    fn planning_inputs<'a>(
+        &'a self,
+        application_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<ApplicationTargetInputs>, ApplicationLifecycleError>> {
+        Box::pin(target_inputs(&self.owner, application_id))
     }
 }
 

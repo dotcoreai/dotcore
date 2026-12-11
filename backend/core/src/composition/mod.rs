@@ -94,7 +94,6 @@ use services::inference_route_resolver;
 pub type SelectedModelService = ModelDeploymentService;
 pub type SelectedCatalogService = CatalogService;
 pub(crate) type SelectedRouteService = RouteService;
-pub type SelectedApplicationService = ApplicationService;
 
 /// Backend services built from an immutable catalog snapshot and validated site state.
 struct BackendServices {
@@ -107,7 +106,7 @@ struct BackendServices {
     #[cfg(test)]
     application_controller: ApplicationController,
     model_service: SelectedModelService,
-    application_service: SelectedApplicationService,
+    application_service: ApplicationService,
     manager: ManagerBackendServices,
     observers: ObserverStarters,
     node_lifecycle: ManagerNodeControlCoordinator,
@@ -751,7 +750,7 @@ fn application_owner_for(
     inputs: &CompleteCompositionInputs,
     configuration: ApplicationControllerConfiguration,
     log_admission: crate::management_logs::ManagementLogAdmission,
-) -> CompositionResult<(ApplicationController, SelectedApplicationService)> {
+) -> CompositionResult<(ApplicationController, ApplicationService)> {
     let controller = ApplicationController::new(
         Arc::clone(&inputs.catalog),
         inputs.site_repository.clone(),
@@ -760,6 +759,7 @@ fn application_owner_for(
     )
     .map_err(|error| CompositionError::composition_with_source("Application composition", error))?;
     let service = ApplicationService::new(
+        Arc::new(controller.clone()),
         Arc::new(controller.clone()),
         Arc::new(controller.clone()),
         log_admission,

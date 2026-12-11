@@ -1,8 +1,12 @@
-//! Lifecycle interface of the application owner that the application service calls.
+//! Lifecycle interface of the application owner that the application service calls, and the
+//! port through which the service gathers what the application targets read needs.
 
-use dotcore_proto::dotcore::application::v1::{
-    ApplicationDeployment, ApplicationTargetOption, CreateApplicationDeploymentRequest,
+use dotcore_proto::dotcore::{
+    application::v1::{ApplicationDeployment, CreateApplicationDeploymentRequest},
+    catalog::v1::Application,
+    site::v1::ExecutionTarget,
 };
+use dotcore_site::node::target_inventory::TargetCapabilityInventory;
 use futures_util::future::BoxFuture;
 
 use crate::application::errors::ApplicationLifecycleError;
@@ -17,13 +21,6 @@ pub trait ApplicationLifecycleController: Send + Sync {
         &self,
         deployment_id: String,
     ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>>;
-
-    /// Lists the application targets that can take a catalog application now, best first. The
-    /// read is advisory and never waits for a lifecycle operation in progress.
-    fn list_targets(
-        &self,
-        application_id: String,
-    ) -> BoxFuture<'_, Result<Vec<ApplicationTargetOption>, ApplicationLifecycleError>>;
 
     fn create_deployment(
         &self,
@@ -50,4 +47,28 @@ pub trait ApplicationLifecycleController: Send + Sync {
         &self,
         deployment_id: String,
     ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>>;
+}
+
+/// What the application targets read needs from the application owner: the catalog application,
+/// the site's execution targets and manager node, the current target observations and the
+/// application deployments.
+pub(crate) struct ApplicationTargetInputs {
+    pub(crate) application: Application,
+    pub(crate) execution_targets: Vec<ExecutionTarget>,
+
+    /// The node of the site manager, when the site has one.
+    pub(crate) site_manager_node_id: Option<String>,
+    pub(crate) inventory: TargetCapabilityInventory,
+    pub(crate) deployments: Vec<ApplicationDeployment>,
+}
+
+/// Gathers the inputs of the application targets read from the application owner. The read is
+/// advisory and never waits for a lifecycle operation in progress.
+pub(crate) trait ApplicationPlanningInputs: Send + Sync {
+    /// Returns the inputs for the catalog application `application_id`, or `None` when the target
+    /// observations are unavailable, which leaves nothing to list.
+    fn planning_inputs<'a>(
+        &'a self,
+        application_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<ApplicationTargetInputs>, ApplicationLifecycleError>>;
 }

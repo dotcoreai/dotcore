@@ -81,6 +81,7 @@ async fn public_application_metadata_update_reports_uncertain_after_memory_accep
     let controller = std::sync::Arc::new(controller);
     let service = crate::application::service::ApplicationService::new(
         controller.clone(),
+        controller.clone(),
         controller,
         crate::management_logs::ManagementLogAdmission::new(),
     );

@@ -7,7 +7,7 @@ use dotcore_proto::dotcore::{
     application::v1::{
         ApplicationDeploymentDeclaration, ApplicationDeploymentDesiredState,
         ApplicationDeploymentState, ApplicationLifecycleState, ApplicationSecretAttachment,
-        ApplicationTargetOption, CreateApplicationDeploymentRequest, CurrentApplicationDeployment,
+        CreateApplicationDeploymentRequest, CurrentApplicationDeployment,
         ResolvedApplicationDeploymentSnapshot, ResolvedApplicationServiceSelection,
     },
     catalog::v1::application_service_artifact::Kind as ServiceArtifactKind,
@@ -15,7 +15,7 @@ use dotcore_proto::dotcore::{
     site::v1::{ExecutionTarget, Site},
 };
 use dotcore_site::node::target_inventory::CapabilityObservation;
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 
 use super::{
     ApplicationLifecycleError, ApplicationOwner, configuration, configuration_with_source,
@@ -23,8 +23,8 @@ use super::{
     validate_id,
 };
 use crate::application::{
+    lifecycle::ApplicationTargetInputs,
     published_port::{PUBLISHED_PORT_RANGE, allocate_published_port, deployment_start_offset},
-    recommendation::recommend_application_targets,
     repository::has_inference_route_projection,
 };
 
@@ -241,12 +241,13 @@ pub(super) fn resume_deployment(
     result
 }
 
-/// Lists the application targets that can take a catalog application now, best first, from the
-/// current target observations and deployments. Unavailable observations leave nothing to list.
-pub(super) async fn list_targets(
+/// Gathers what the application targets read needs: the catalog application, the site's targets
+/// and manager node, the current target observations and the deployments. Unavailable
+/// observations leave nothing to list, so they gather nothing.
+pub(super) async fn target_inputs(
     owner: &ApplicationOwner,
     application_id: &str,
-) -> Result<Vec<ApplicationTargetOption>, ApplicationLifecycleError> {
+) -> Result<Option<ApplicationTargetInputs>, ApplicationLifecycleError> {
     validate_id(application_id)?;
     let application = resolve_application(owner, application_id)?;
     let inventory = match owner.target_capabilities.observe().await {
@@ -257,29 +258,23 @@ pub(super) async fn list_targets(
                 error = %diagnostic_chain(&error),
                 "target observations are unavailable; application targets list nothing"
             );
-            return Ok(Vec::new());
+            return Ok(None);
         }
     };
     let site = owner.application_site()?;
     let deployments = owner.projection()?;
-    let manager = site
+    let site_manager_node_id = site
         .nodes
         .iter()
         .find(|node| node.site_manager.is_some())
-        .map(|node| node.node_id.as_str());
-    let targets = recommend_application_targets(
-        &application,
-        &site.execution_targets,
-        manager,
-        &inventory,
-        &deployments,
-    );
-    debug!(
-        application_id,
-        target_count = targets.len(),
-        "listed application targets"
-    );
-    Ok(targets)
+        .map(|node| node.node_id.clone());
+    Ok(Some(ApplicationTargetInputs {
+        application,
+        execution_targets: site.execution_targets,
+        site_manager_node_id,
+        inventory,
+        deployments,
+    }))
 }
 
 fn find_desired(

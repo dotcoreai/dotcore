@@ -617,7 +617,7 @@ async fn manager_node_application_logs_read_in_process_without_a_private_listene
 /// backend starts them.
 struct LocalNodeHarness {
     model_service: SelectedModelService,
-    application_service: super::SelectedApplicationService,
+    application_service: crate::application::service::ApplicationService,
     manager: ManagerBackendServices,
     coordinator: ManagerNodeControlCoordinator,
     node: NodeLifecycle,
