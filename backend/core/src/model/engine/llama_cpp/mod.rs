@@ -28,7 +28,7 @@ use dotcore_runtime::{ExecutionTarget, LoopbackEndpoint, WorkloadSpec};
 use super::{
     EngineSettings,
     definition::{CustomArgumentConflict, EngineDefinition},
-    realization::ResolvedEngineSelection,
+    option_realization::ResolvedEngineSelection,
     started_context::StartupOutput,
 };
 use crate::{
@@ -36,7 +36,7 @@ use crate::{
         EngineReadinessProbe, EngineTransportFactory, InferenceFuture, ReportedContext,
         StartedContextReadError,
     },
-    model::resolved::ResolvedModelLaunch,
+    model::engine::resolved_launch::ResolvedModelLaunch,
 };
 
 /// The llama.cpp engine.

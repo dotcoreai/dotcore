@@ -35,10 +35,8 @@ use dotcore_proto::dotcore::{
     observation::v1::AcceleratorMemoryArchitecture,
 };
 
-use crate::model::{
-    engine::speculative_draft::{self, SpeculativeDraft},
-    memory_mode::MemoryMode,
-};
+use crate::inference::memory_mode::MemoryMode;
+use crate::model::engine::speculative_draft::{self, SpeculativeDraft};
 
 /// Version of the symbolic plan; plans retained in an older format must be recreated.
 pub(super) const PLAN_FORMAT_VERSION: u32 = 3;
@@ -441,7 +439,7 @@ fn resolved_state(
         .resolved_engine_state
         .as_ref()
         .filter(|state| {
-            state.engine_kind == EngineKind::Vllm as i32
+            state.engine_kind() == EngineKind::Vllm
                 && state.semantics_version == super::realization::SEMANTICS_VERSION
         })
         .and_then(|state| state.state.as_ref())
@@ -760,7 +758,7 @@ pub(crate) enum VllmPlanError {
         outside_share_bytes: u64,
     },
     #[error(transparent)]
-    MemoryMode(#[from] crate::model::memory_mode::NoMemoryMode),
+    MemoryMode(#[from] crate::inference::memory_mode::NoMemoryMode),
 }
 
 #[cfg(test)]

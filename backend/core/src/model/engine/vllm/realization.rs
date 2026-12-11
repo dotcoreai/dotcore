@@ -30,7 +30,7 @@ use dotcore_proto::dotcore::{
     },
 };
 
-use crate::model::engine::{realization::ResolvedEngineSelection, speculative_draft};
+use crate::model::engine::{option_realization::ResolvedEngineSelection, speculative_draft};
 
 pub(crate) const SEMANTICS_VERSION: u32 = 2;
 
@@ -81,9 +81,9 @@ pub(crate) fn realize_model(
                         anyhow::anyhow!("vision option has no resolved boolean enable parameter")
                     })?;
                 if !enabled {
-                    input_capabilities
-                        .supported_modalities
-                        .retain(|value| *value != ModelInputModality::Image as i32);
+                    input_capabilities.supported_modalities.retain(|value| {
+                        ModelInputModality::try_from(*value) != Ok(ModelInputModality::Image)
+                    });
                     input_capabilities.image_input_capacity = None;
                 }
             }

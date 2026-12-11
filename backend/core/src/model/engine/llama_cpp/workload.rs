@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 
 use dotcore_artifact::{ModelArtifactSource, PreparedModelArtifacts};
 use dotcore_domain::{ExecutionPlatform, WorkloadArtifactKind};
+use dotcore_proto::dotcore::engine::v1::EngineKind;
 use dotcore_proto::dotcore::model::v1::{
     PortableModelLaunchPlan, portable_model_launch_argument_token::Value as ArgumentValue,
 };
@@ -30,8 +31,8 @@ use super::plan::{
     SPECULATIVE_DRAFT_BINDING_ID,
 };
 use crate::model::{
+    engine::resolved_launch::{ResolvedEngineSource, ResolvedModelLaunch},
     engine::split_gguf::split_gguf_entry,
-    resolved::{ResolvedEngineSource, ResolvedModelLaunch},
 };
 
 /// Executable artifact kinds a llama.cpp engine artifact can provide: a Linux CUDA image or a
@@ -112,15 +113,13 @@ fn validate_runtime_constraints(
     model: &ResolvedModelLaunch,
     target: &ExecutionTarget,
 ) -> Result<(), LlamaCppWorkloadError> {
-    if model.engine.kind
-        != dotcore_proto::dotcore::engine::v1::EngineKind::LlamaCpp as i32
+    if model.engine.kind != EngineKind::LlamaCpp
         || model
             .snapshot
             .resolved_engine_state
             .as_ref()
             .is_none_or(|state| {
-                state.engine_kind
-                    != dotcore_proto::dotcore::engine::v1::EngineKind::LlamaCpp as i32
+                state.engine_kind() != EngineKind::LlamaCpp
                     || state.semantics_version != super::realization::SEMANTICS_VERSION
                     || !matches!(
                         state.state.as_ref(),
@@ -373,7 +372,8 @@ mod tests {
 
     #[test]
     fn materialization_preserves_exact_custom_tokens_as_exec_form_argv() {
-        let mut snapshot = crate::test_support::local_model_snapshot("fixture-model");
+        let mut snapshot =
+            dotcore_domain::test_support::model::local_model_snapshot("fixture-model");
         let local = match snapshot.source.as_mut().expect("snapshot source") {
             dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(local) => {
                 local
@@ -486,7 +486,9 @@ mod tests {
             ("linux", "arm64", "apple"),
             ("linux", "riscv64", "nvidia"),
         ] {
-            let mut model = resolved(crate::test_support::local_model_snapshot("fixture-model"));
+            let mut model = resolved(dotcore_domain::test_support::model::local_model_snapshot(
+                "fixture-model",
+            ));
             model.engine.platform.operating_system = operating_system.to_owned();
             model.engine.platform.architecture = architecture.to_owned();
             model.engine.platform.accelerator = accelerator.to_owned();
@@ -510,7 +512,9 @@ mod tests {
 
     #[test]
     fn oci_engine_launches_the_image_server_on_linux_nvidia() {
-        let model = resolved(crate::test_support::local_model_snapshot("fixture-model"));
+        let model = resolved(dotcore_domain::test_support::model::local_model_snapshot(
+            "fixture-model",
+        ));
 
         let spec = workload(
             &model,
@@ -534,13 +538,14 @@ mod tests {
 
     #[test]
     fn docker_delivered_engine_launches_the_image_its_loader_store_path_names() {
-        let (_, store_path) = crate::test_support::nix::DOCKER_IMAGE_STORE_PATHS[0];
+        let (_, store_path) = crate::model::engine::test_support::nix::DOCKER_IMAGE_STORE_PATHS[0];
         for flake in [
             dotcore_domain::test_support::nix::locked_flake(),
             "self".to_owned(),
         ] {
-            let mut snapshot = crate::test_support::local_model_snapshot("fixture-model");
-            crate::test_support::nix::retain_docker_delivered_engine(
+            let mut snapshot =
+                dotcore_domain::test_support::model::local_model_snapshot("fixture-model");
+            crate::model::engine::test_support::nix::retain_docker_delivered_engine(
                 &mut snapshot,
                 &flake,
                 store_path,
@@ -575,9 +580,9 @@ mod tests {
 
     #[test]
     fn nix_engine_launches_the_declared_program_of_its_store_path_on_apple() {
-        let model = resolved(crate::test_support::nix::apple_metal_snapshot(
-            "fixture-model",
-        ));
+        let model = resolved(
+            crate::model::engine::test_support::nix::apple_metal_snapshot("fixture-model"),
+        );
         let apple_gpu = ExecutionTarget {
             managed_node_id: dotcore_domain::SiteNodeId::for_test("node"),
             accelerator_device_ids: vec!["apple-gpu-0".to_owned()],
@@ -633,9 +638,9 @@ mod tests {
 
     #[test]
     fn apple_engine_rejects_a_requirement_of_another_vendor() {
-        let mut model = resolved(crate::test_support::nix::apple_metal_snapshot(
-            "fixture-model",
-        ));
+        let mut model = resolved(
+            crate::model::engine::test_support::nix::apple_metal_snapshot("fixture-model"),
+        );
         model.hardware.accelerator_requirements[0].vendor = "nvidia".to_owned();
 
         assert_eq!(
@@ -650,7 +655,9 @@ mod tests {
 
     #[test]
     fn docker_split_model_mounts_its_directory_and_names_the_first_shard() {
-        let mut model = resolved(crate::test_support::local_model_snapshot("fixture-model"));
+        let mut model = resolved(dotcore_domain::test_support::model::local_model_snapshot(
+            "fixture-model",
+        ));
         model
             .artifacts
             .insert(MODEL_BINDING_ID.to_owned(), split_model_artifact());
@@ -699,9 +706,9 @@ mod tests {
 
     #[test]
     fn native_split_model_names_the_first_shard_under_its_host_publication() {
-        let mut model = resolved(crate::test_support::nix::apple_metal_snapshot(
-            "fixture-model",
-        ));
+        let mut model = resolved(
+            crate::model::engine::test_support::nix::apple_metal_snapshot("fixture-model"),
+        );
         model
             .artifacts
             .insert(MODEL_BINDING_ID.to_owned(), split_model_artifact());
@@ -738,7 +745,9 @@ mod tests {
 
     #[test]
     fn single_file_model_keeps_its_file_mount() {
-        let model = resolved(crate::test_support::local_model_snapshot("fixture-model"));
+        let model = resolved(dotcore_domain::test_support::model::local_model_snapshot(
+            "fixture-model",
+        ));
 
         let spec = workload(
             &model,
@@ -761,7 +770,9 @@ mod tests {
 
     #[test]
     fn split_model_rejects_an_incomplete_retained_set() {
-        let mut model = resolved(crate::test_support::local_model_snapshot("fixture-model"));
+        let mut model = resolved(dotcore_domain::test_support::model::local_model_snapshot(
+            "fixture-model",
+        ));
         let mut artifact = split_model_artifact();
         let ModelArtifactSource::HuggingFaceSnapshot { files, .. } = &mut artifact else {
             panic!("snapshot artifact");
@@ -801,7 +812,7 @@ mod tests {
     }
 
     fn translated_plan() -> PortableModelLaunchPlan {
-        let snapshot = crate::test_support::local_model_snapshot("fixture-model");
+        let snapshot = dotcore_domain::test_support::model::local_model_snapshot("fixture-model");
         let local = match snapshot.source.expect("snapshot source") {
             dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(local) => {
                 local

@@ -10,26 +10,31 @@ use dotcore_site::{repository::ApplicationRouteReference, validation::SiteDeclar
 
 mod advisory;
 pub(crate) mod compatibility;
-pub mod controller;
-pub mod domain;
+pub(crate) mod current_state;
+pub(crate) mod deployment_state;
+pub(crate) mod domain;
 pub mod engine;
-pub(crate) mod engine_pin;
-pub(crate) mod memory_mode;
+pub(crate) mod engine_artifact_selection;
+pub(crate) mod lifecycle;
+pub(crate) mod log_sources;
 mod memory_parameter_fit;
+pub(crate) mod owner;
 mod placement_preview;
+pub(crate) mod realizer;
 mod recommendation;
-pub mod repository;
+pub(crate) mod repository;
 pub mod resolution;
-pub mod resolved;
-pub(crate) mod selection;
-pub mod service;
+pub(crate) mod service;
 pub mod sizing_scenario;
-pub mod state;
-mod upstream;
+#[cfg(test)]
+pub(crate) mod test_support;
+mod upstream_verification;
 
+pub(crate) use recommendation::recommend_models;
+#[cfg(test)]
+pub(crate) use recommendation::tests::{MAC_64G, NVIDIA_X_32G, catalog as recommendation_catalog};
 pub use recommendation::{
-    IdleMachine, IdleMachineError, Recommendation, RecommendationFit, TargetRecommendation,
-    UseCaseRecommendations,
+    Recommendation, RecommendationFit, TargetRecommendation, UseCaseRecommendations,
 };
 
 /// Identifies one retained application binding that prevents model deployment teardown: the site
@@ -40,6 +45,6 @@ pub type ModelTeardownApplicationRouteBlocker = ApplicationRouteReference;
 /// and validation apply without naming the controller.
 pub fn site_declaration_rules() -> SiteDeclarationRules {
     SiteDeclarationRules {
-        validate_local_model_declaration: engine_pin::validate_node_resolved_declaration,
+        validate_local_model_declaration: engine::engine_pin::validate_node_resolved_declaration,
     }
 }

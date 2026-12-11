@@ -42,7 +42,7 @@ use dotcore_proto::dotcore::{
 };
 
 use super::{SERVICE_PORT, draft_layer_artifact_id, inkling_model_path, valid_fixed_settings};
-use crate::model::memory_mode::MemoryMode;
+use crate::inference::memory_mode::MemoryMode;
 
 pub(super) const PLAN_FORMAT_VERSION: u32 = 4;
 pub(super) const MODEL_BINDING_ID: &str = "model";
@@ -225,7 +225,7 @@ fn resolved_state(
         .resolved_engine_state
         .as_ref()
         .filter(|state| {
-            state.engine_kind == EngineKind::Strata as i32
+            state.engine_kind() == EngineKind::Strata
                 && state.semantics_version == super::realization::SEMANTICS_VERSION
         })
         .and_then(|state| state.state.as_ref())
@@ -527,7 +527,7 @@ pub(crate) enum StrataPlanError {
     )]
     CustomArgument(String),
     #[error(transparent)]
-    MemoryMode(#[from] crate::model::memory_mode::NoMemoryMode),
+    MemoryMode(#[from] crate::inference::memory_mode::NoMemoryMode),
 }
 
 #[cfg(test)]
@@ -547,7 +547,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::test_support::strata::{
+    use crate::model::engine::test_support::strata::{
         DFLASH_ARTIFACT_ID, DRAFT_LAYER_ARTIFACT_ID, EXPERT_HOST_MEMORY_MIB_PARAMETER_ID,
         EXPERT_VRAM_MIB_PARAMETER_ID, INKLING_TOKENIZER_ARTIFACT_ID, VISION_ARTIFACT_ID,
         configuration, inkling_configuration, inkling_model_snapshot, local_model_snapshot_with,

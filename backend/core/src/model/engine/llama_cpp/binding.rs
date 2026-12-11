@@ -86,8 +86,7 @@ mod tests {
 
     use super::*;
     use crate::inference::{
-        DecisionResponse, InferenceAttempt, InferenceAttemptDisposition, InferenceError,
-        InferenceResponse, inference_cancellation,
+        ChatResponse, DecisionResponse, InferenceAttempt, InferenceError, inference_cancellation,
     };
 
     const BATCH_REJECTION: &str = r#"{"error":{"code":500,"message":"input (5000 tokens) is too large to process. increase the physical batch size (current batch size: 4096)","type":"server_error"}}"#;
@@ -105,10 +104,7 @@ mod tests {
             assert!(
                 matches!(
                     attempt,
-                    InferenceAttempt::Failed {
-                        disposition: InferenceAttemptDisposition::NonRetryable,
-                        error: InferenceError::InvalidRequest(error),
-                    } if error == InvalidRequest::context_length()
+                    Err(InferenceError::InvalidRequest(error)) if error == InvalidRequest::context_length()
                 ),
                 "a {status} oversized-prompt rejection must be an invalid request"
             );
@@ -155,10 +151,7 @@ mod tests {
             assert!(
                 matches!(
                     attempt,
-                    InferenceAttempt::Failed {
-                        disposition: InferenceAttemptDisposition::NonRetryable,
-                        error: InferenceError::InvalidRequest(error),
-                    } if error == InvalidRequest::context_length()
+                    Err(InferenceError::InvalidRequest(error)) if error == InvalidRequest::context_length()
                 ),
                 "an oversized chat prompt (stream {stream}) must be an invalid request"
             );
@@ -174,8 +167,7 @@ mod tests {
         ] {
             let attempt = chat(respond(status, body), false).await;
 
-            let InferenceAttempt::Response(InferenceResponse::Passthrough(passthrough)) = attempt
-            else {
+            let Ok(ChatResponse::Passthrough(passthrough)) = attempt else {
                 panic!("a chat {status} rejection must pass through: {body}");
             };
             assert_eq!(
@@ -186,7 +178,7 @@ mod tests {
     }
 
     /// Sends one chat request through a llama.cpp binding whose engine answers `response`.
-    async fn chat(response: String, stream: bool) -> InferenceAttempt {
+    async fn chat(response: String, stream: bool) -> InferenceAttempt<ChatResponse> {
         let (port, engine) = serve(response).await;
         let invoker = LlamaCppTransportFactory.bind_loopback(port, "served".to_owned());
 
@@ -216,7 +208,7 @@ mod tests {
     }
 
     fn assert_passthrough(attempt: InferenceAttempt<DecisionResponse>, status: u16, body: &str) {
-        let InferenceAttempt::Response(DecisionResponse::Passthrough(passthrough)) = attempt else {
+        let Ok(DecisionResponse::Passthrough(passthrough)) = attempt else {
             panic!("a {status} rejection must pass through: {body}");
         };
         assert_eq!(
@@ -233,7 +225,7 @@ mod tests {
         let port = listener.local_addr().expect("engine address").port();
         let engine = tokio::spawn(async move {
             let (mut connection, _) = listener.accept().await.expect("engine connection");
-            crate::test_support::http::read_request(&mut connection).await;
+            crate::model::engine::test_support::http::read_request(&mut connection).await;
             connection
                 .write_all(response.as_bytes())
                 .await

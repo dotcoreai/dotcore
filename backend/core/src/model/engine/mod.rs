@@ -3,10 +3,12 @@
 mod context;
 mod declaration;
 mod definition;
+pub(crate) mod engine_pin;
 mod instruction_roles;
+mod option_realization;
 mod probe;
-mod realization;
 mod registry;
+pub mod resolved_launch;
 mod speculative_draft;
 mod split_gguf;
 pub(crate) mod started_context;
@@ -20,9 +22,8 @@ pub(crate) use context::{
 pub use declaration::EngineFacade;
 pub(crate) use definition::{
     CustomArgumentConflict, custom_argument_flag, unsigned_parameter_range,
-    unsigned_parameter_value,
 };
-pub(crate) use realization::{realize_model, validate_snapshot};
+pub(crate) use option_realization::{realize_model, validate_snapshot};
 pub(crate) use registry::{
     EngineIntegrationError, EngineIntegrationRegistry, EngineTransportFactories,
 };
@@ -36,6 +37,9 @@ pub(crate) mod openai_compatible_transport;
 pub(crate) mod strata;
 mod system_one_transport;
 pub(crate) mod vllm;
+
+#[cfg(test)]
+pub(crate) mod test_support;
 
 static ENGINE_FACADE: EngineFacade = EngineFacade;
 

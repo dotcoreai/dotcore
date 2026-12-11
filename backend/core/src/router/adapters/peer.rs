@@ -15,10 +15,9 @@ use std::{error::Error as _, sync::Arc};
 use dotcore_proto::dotcore::catalog::v1::InferenceRequestKind;
 use dotcore_proto::dotcore::inference::{
     private::v1::{
-        ExactServingTarget, ExactTargetFailure, ExactTargetFailureDisposition,
-        ExactTargetFailureKind, ExactTargetRejected, ExactTargetRejectionReason,
-        InvokeExactTargetRequest, InvokeExactTargetResponse, PassthroughResponse,
-        invoke_exact_target_request, invoke_exact_target_response::Frame,
+        ExactServingTarget, ExactTargetFailure, ExactTargetFailureKind, ExactTargetRejected,
+        ExactTargetRejectionReason, InvokeExactTargetRequest, InvokeExactTargetResponse,
+        PassthroughResponse, invoke_exact_target_request, invoke_exact_target_response::Frame,
         peer_inference_service_client::PeerInferenceServiceClient,
     },
     v1::ChatStreamEvent,
@@ -28,18 +27,17 @@ use tokio::sync::{mpsc, watch};
 use tonic::{Code, Status, Streaming};
 use tracing::warn;
 
-use super::{
-    AdapterAttempt, AdapterAttemptDisposition, AdapterError, AdapterResponse, UpstreamResponse,
-};
 use crate::{
-    inference::{InferenceError, InferenceRequest},
-    model::controller::serving_targets::{NodeServingTarget, NodeTransport},
+    inference::{
+        ChatResponse, DecisionResponse, InferenceAttempt, InferenceError,
+        InferencePassthroughResponse, InferenceRequest, InferenceResponse,
+        PEER_INFERENCE_MESSAGE_LIMIT_BYTES,
+    },
     router::{
         cancellation::{RequestCancellation, RequestCancellationReason},
-        peer_service::{
-            ExactTargetAdmission, PEER_INFERENCE_MESSAGE_LIMIT_BYTES, peer_invalid_request,
-        },
+        peer_service::{ExactTargetAdmission, peer_invalid_request},
     },
+    serving_state::{NodeServingTarget, NodeTransport},
 };
 
 /// Stream events buffered toward the public response writer before the worker waits for it.
@@ -74,7 +72,7 @@ pub(crate) async fn invoke(
     target: NodeServingTarget,
     request: InferenceRequest,
     cancellation: RequestCancellation,
-) -> AdapterAttempt {
+) -> InferenceAttempt {
     match target.dispatch().transport.clone() {
         NodeTransport::InProcess => {
             invoke_in_process(&client.local, &target, request, cancellation).await
@@ -94,7 +92,7 @@ async fn invoke_in_process(
     target: &NodeServingTarget,
     request: InferenceRequest,
     mut cancellation: RequestCancellation,
-) -> AdapterAttempt {
+) -> InferenceAttempt {
     let (local, lease) = match admission.admit(&exact_target(target)) {
         Ok(admitted) => admitted,
         Err(reason) => {
@@ -127,7 +125,7 @@ async fn invoke_remote(
     target: NodeServingTarget,
     request: InferenceRequest,
     mut cancellation: RequestCancellation,
-) -> AdapterAttempt {
+) -> InferenceAttempt {
     let channel = match channels.channel(
         &target.site_node_id,
         WorkerChannelPurpose::Inference,
@@ -168,9 +166,9 @@ async fn invoke_remote(
     match next_frame(&mut frames, &mut cancellation).await {
         Ok(Some(Frame::Admitted(_))) => {}
         Ok(Some(Frame::Rejected(rejected))) => return rejected_attempt(&target, rejected),
-        Ok(Some(_)) => return started(protocol_violation("worker sent output before admission")),
-        Ok(None) => return started(protocol_violation("worker ended the call before admission")),
-        Err(error) => return started(error),
+        Ok(Some(_)) => return Err(protocol_violation("worker sent output before admission")),
+        Ok(None) => return Err(protocol_violation("worker ended the call before admission")),
+        Err(error) => return Err(error),
     }
 
     // Exactly one outcome follows admission; a stream carries its remaining events after it. A
@@ -178,34 +176,37 @@ async fn invoke_remote(
     let chat = kind == InferenceRequestKind::Chat;
     match next_frame(&mut frames, &mut cancellation).await {
         Ok(Some(Frame::Completion(result))) if chat => {
-            AdapterAttempt::Response(AdapterResponse::Complete(result))
+            Ok(InferenceResponse::Chat(ChatResponse::Complete(result)))
         }
-        Ok(Some(Frame::StreamEvent(event))) if chat => AdapterAttempt::Response(
-            AdapterResponse::Stream(forward_stream(event, frames, cancellation)),
+        Ok(Some(Frame::StreamEvent(event))) if chat => Ok(InferenceResponse::Chat(
+            ChatResponse::Stream(forward_stream(event, frames, cancellation)),
+        )),
+        Ok(Some(Frame::DecisionResult(result))) if !chat => Ok(InferenceResponse::Decision(
+            DecisionResponse::Complete(result),
+        )),
+        Ok(Some(Frame::Completion(_) | Frame::StreamEvent(_) | Frame::DecisionResult(_))) => Err(
+            protocol_violation("worker answered with a result of another request kind"),
         ),
-        Ok(Some(Frame::DecisionResult(result))) if !chat => {
-            AdapterAttempt::Response(AdapterResponse::Decision(result))
-        }
-        Ok(Some(Frame::Completion(_) | Frame::StreamEvent(_) | Frame::DecisionResult(_))) => {
-            started(protocol_violation(
-                "worker answered with a result of another request kind",
-            ))
-        }
         Ok(Some(Frame::Passthrough(response))) => match passthrough(response) {
-            Ok(response) => AdapterAttempt::Response(AdapterResponse::Upstream(response)),
-            Err(error) => started(error),
+            Ok(response) if chat => {
+                Ok(InferenceResponse::Chat(ChatResponse::Passthrough(response)))
+            }
+            Ok(response) => Ok(InferenceResponse::Decision(DecisionResponse::Passthrough(
+                response,
+            ))),
+            Err(error) => Err(error),
         },
         Ok(Some(Frame::Failure(failure))) => {
-            // No output was forwarded yet, so the worker's own disposition is honored.
-            AdapterAttempt::failed(failure_disposition(&failure), failure_error(&failure))
+            // No output was forwarded yet, so the failure's kind decides whether to fall back.
+            Err(failure_error(&failure))
         }
         Ok(Some(Frame::Admitted(_) | Frame::Rejected(_))) => {
-            started(protocol_violation("worker repeated its admission outcome"))
+            Err(protocol_violation("worker repeated its admission outcome"))
         }
-        Ok(None) => started(protocol_violation(
+        Ok(None) => Err(protocol_violation(
             "worker ended the call without an outcome",
         )),
-        Err(error) => started(error),
+        Err(error) => Err(error),
     }
 }
 
@@ -215,7 +216,7 @@ fn forward_stream(
     first: ChatStreamEvent,
     mut frames: Streaming<InvokeExactTargetResponse>,
     mut cancellation: RequestCancellation,
-) -> mpsc::Receiver<Result<ChatStreamEvent, AdapterError>> {
+) -> mpsc::Receiver<Result<ChatStreamEvent, InferenceError>> {
     let (sender, receiver) = mpsc::channel(EVENT_BUFFER);
     tokio::spawn(async move {
         let mut next = Ok(Some(Frame::StreamEvent(first)));
@@ -249,10 +250,10 @@ fn forward_stream(
 async fn next_frame(
     frames: &mut Streaming<InvokeExactTargetResponse>,
     cancellation: &mut RequestCancellation,
-) -> Result<Option<Frame>, AdapterError> {
+) -> Result<Option<Frame>, InferenceError> {
     let message = tokio::select! {
         biased;
-        reason = cancellation.cancelled() => return Err(AdapterError::Cancelled(reason)),
+        reason = cancellation.cancelled() => return Err(InferenceError::Cancelled(reason)),
         message = frames.message() => message,
     };
     match message {
@@ -261,7 +262,7 @@ async fn next_frame(
             Err(protocol_violation("worker sent an empty frame"))
         }
         Ok(None) => Ok(None),
-        Err(status) => Err(AdapterError::Upstream(
+        Err(status) => Err(InferenceError::Provider(
             anyhow::Error::new(status).context("worker exact-target call was interrupted"),
         )),
     }
@@ -282,7 +283,7 @@ fn exact_target(target: &NodeServingTarget) -> ExactServingTarget {
 ///
 /// Only a failed connection or TLS handshake, or a refusal the worker issues before any
 /// handler runs, proves that no engine work started; any other loss may follow admission.
-fn call_failed(target: &NodeServingTarget, status: Status) -> AdapterAttempt {
+fn call_failed(target: &NodeServingTarget, status: Status) -> InferenceAttempt {
     let reason = match status.code() {
         Code::Unauthenticated => Some("unauthenticated"),
         Code::PermissionDenied => Some("permission_denied"),
@@ -304,7 +305,7 @@ fn call_failed(target: &NodeServingTarget, status: Status) -> AdapterAttempt {
                 code = ?status.code(),
                 "Worker exact-target call failed before any frame",
             );
-            started(AdapterError::Upstream(
+            Err(InferenceError::Provider(
                 anyhow::Error::new(status).context("worker exact-target call failed"),
             ))
         }
@@ -324,7 +325,7 @@ fn connection_failed(status: &Status) -> bool {
 
 /// Classifies a worker refusal: availability reasons may fall back, an invalid request never
 /// does, and an unknown reason fails closed.
-fn rejected_attempt(target: &NodeServingTarget, rejected: ExactTargetRejected) -> AdapterAttempt {
+fn rejected_attempt(target: &NodeServingTarget, rejected: ExactTargetRejected) -> InferenceAttempt {
     let reason = ExactTargetRejectionReason::try_from(rejected.reason)
         .unwrap_or(ExactTargetRejectionReason::Unspecified);
     match reason {
@@ -349,10 +350,7 @@ fn rejected_attempt(target: &NodeServingTarget, rejected: ExactTargetRejected) -
                 param = invalid.param.unwrap_or("unspecified"),
                 "Worker refused an invalid exact-target request",
             );
-            AdapterAttempt::failed(
-                AdapterAttemptDisposition::NonRetryable,
-                AdapterError::InvalidRequest(invalid),
-            )
+            Err(InferenceError::InvalidRequest(invalid))
         }
         ExactTargetRejectionReason::Unspecified => {
             warn!(
@@ -362,7 +360,7 @@ fn rejected_attempt(target: &NodeServingTarget, rejected: ExactTargetRejected) -
                 reason = reason.as_str_name(),
                 "Worker refused the exact target for an unknown reason",
             );
-            started(protocol_violation(
+            Err(protocol_violation(
                 "worker rejected the exact target for an unknown reason",
             ))
         }
@@ -374,7 +372,7 @@ fn refused(
     target: &NodeServingTarget,
     reason: &'static str,
     error: anyhow::Error,
-) -> AdapterAttempt {
+) -> InferenceAttempt {
     warn!(
         event_kind = "peer_inference_refused",
         deployment_id = %target.deployment_id.0,
@@ -382,16 +380,15 @@ fn refused(
         reason,
         "Worker exact-target inference refused before dispatch",
     );
-    AdapterAttempt::failed(
-        AdapterAttemptDisposition::SafeToFallback,
-        AdapterError::PreDispatchUnavailable(error),
-    )
+    Err(InferenceError::Unavailable(error))
 }
 
-fn passthrough(response: PassthroughResponse) -> Result<UpstreamResponse, AdapterError> {
+fn passthrough(
+    response: PassthroughResponse,
+) -> Result<InferencePassthroughResponse, InferenceError> {
     let status = u16::try_from(response.status)
         .map_err(|_| protocol_violation("worker passthrough status is out of range"))?;
-    Ok(UpstreamResponse {
+    Ok(InferencePassthroughResponse {
         status,
         headers: response
             .headers
@@ -402,66 +399,52 @@ fn passthrough(response: PassthroughResponse) -> Result<UpstreamResponse, Adapte
     })
 }
 
-/// Honors the worker's disposition, except that a request error never falls back.
-fn failure_disposition(failure: &ExactTargetFailure) -> AdapterAttemptDisposition {
-    if is_request_error(failure) {
-        return AdapterAttemptDisposition::NonRetryable;
-    }
-    match ExactTargetFailureDisposition::try_from(failure.disposition) {
-        Ok(ExactTargetFailureDisposition::SafeToFallback) => {
-            AdapterAttemptDisposition::SafeToFallback
-        }
-        Ok(ExactTargetFailureDisposition::NonRetryable) => AdapterAttemptDisposition::NonRetryable,
-        _ => AdapterAttemptDisposition::StartedOrAmbiguous,
-    }
-}
-
 fn is_request_error(failure: &ExactTargetFailure) -> bool {
-    failure.kind == ExactTargetFailureKind::InvalidRequest as i32
+    failure.kind() == ExactTargetFailureKind::InvalidRequest
         || failure.request_error_category.is_some()
 }
 
-fn failure_error(failure: &ExactTargetFailure) -> AdapterError {
+/// Decodes a worker failure into the one error its kind names; a request error never falls back,
+/// whatever kind the worker sent with it.
+fn failure_error(failure: &ExactTargetFailure) -> InferenceError {
     if is_request_error(failure) {
-        return AdapterError::InvalidRequest(peer_invalid_request(
+        return InferenceError::InvalidRequest(peer_invalid_request(
             failure.request_error_category,
             failure.safe_param.as_deref(),
         ));
     }
     match ExactTargetFailureKind::try_from(failure.kind) {
-        Ok(ExactTargetFailureKind::UnsupportedCapability) => AdapterError::UnsupportedCapability,
+        Ok(ExactTargetFailureKind::UnsupportedCapability) => InferenceError::UnsupportedCapability,
         Ok(ExactTargetFailureKind::ClientDisconnected) => {
-            AdapterError::Cancelled(RequestCancellationReason::ClientDisconnected)
+            InferenceError::Cancelled(RequestCancellationReason::ClientDisconnected)
         }
         Ok(ExactTargetFailureKind::RequestTimedOut) => {
-            AdapterError::Cancelled(RequestCancellationReason::RequestTimedOut)
+            InferenceError::Cancelled(RequestCancellationReason::RequestTimedOut)
         }
         Ok(ExactTargetFailureKind::RouteRevoked) => {
-            AdapterError::Cancelled(RequestCancellationReason::RouteRevoked)
+            InferenceError::Cancelled(RequestCancellationReason::RouteRevoked)
         }
-        // Reported like a local refusal, so both paths share one failure stage.
-        Ok(ExactTargetFailureKind::UnsupportedRequestKind) => AdapterError::PreDispatchUnavailable(
-            anyhow::Error::new(InferenceError::UnsupportedRequestKind),
-        ),
+        Ok(ExactTargetFailureKind::UnsupportedRequestKind) => {
+            InferenceError::UnsupportedRequestKind
+        }
+        Ok(ExactTargetFailureKind::Unavailable) => {
+            InferenceError::Unavailable(anyhow::anyhow!("worker engine attempt failed"))
+        }
         Ok(
             ExactTargetFailureKind::Provider
             | ExactTargetFailureKind::Unspecified
             | ExactTargetFailureKind::InvalidRequest,
         )
-        | Err(_) => AdapterError::upstream("worker engine attempt failed"),
+        | Err(_) => InferenceError::provider("worker engine attempt failed"),
     }
 }
 
-fn cancelled(reason: RequestCancellationReason) -> AdapterAttempt {
-    started(AdapterError::Cancelled(reason))
+fn cancelled(reason: RequestCancellationReason) -> InferenceAttempt {
+    Err(InferenceError::Cancelled(reason))
 }
 
-fn started(error: AdapterError) -> AdapterAttempt {
-    AdapterAttempt::failed(AdapterAttemptDisposition::StartedOrAmbiguous, error)
-}
-
-fn protocol_violation(message: &str) -> AdapterError {
-    AdapterError::upstream(message)
+fn protocol_violation(message: &str) -> InferenceError {
+    InferenceError::provider(message)
 }
 
 #[cfg(test)]
@@ -490,22 +473,18 @@ mod tests {
     };
 
     use super::*;
+    use dotcore_domain::deployment::ModelDeploymentId;
+
     use crate::{
-        inference::InvalidRequest,
-        model::{
-            controller::serving_targets::{
-                NodeDispatch, NodeTransport, ServingTargetsRevocationReason,
-            },
-            domain::ModelDeploymentId,
-        },
+        inference::{InferenceAttemptDisposition, InvalidRequest, test_support},
         router::{
             openai::{self, OpenAiRequest},
             peer_service::test_support::{
                 DEPLOYMENT, Fixture, GENERATION, SITE_ID, Script, WORKER_NODE_ID, completion,
                 decision_request, decision_result,
             },
-            test_fixtures,
         },
+        serving_state::{NodeDispatch, NodeTransport, ServingTargetsRevocationReason},
         test_support::private_tls::TestAuthority,
     };
 
@@ -518,7 +497,7 @@ mod tests {
 
         let attempt = peer.invoke(request.clone(), uncancelled()).await;
 
-        let AdapterAttempt::Response(AdapterResponse::Complete(result)) = attempt else {
+        let Ok(InferenceResponse::Chat(ChatResponse::Complete(result))) = attempt else {
             panic!("the worker completion must be returned");
         };
         assert_eq!(result, completion());
@@ -555,7 +534,7 @@ mod tests {
 
         let attempt = peer.invoke(stream_request(), uncancelled()).await;
 
-        let AdapterAttempt::Response(AdapterResponse::Stream(stream)) = attempt else {
+        let Ok(InferenceResponse::Chat(ChatResponse::Stream(stream))) = attempt else {
             panic!("the worker stream must be returned");
         };
         assert_eq!(
@@ -577,7 +556,7 @@ mod tests {
 
         let attempt = peer.invoke(canonical_request(), uncancelled()).await;
 
-        let AdapterAttempt::Response(AdapterResponse::Upstream(response)) = attempt else {
+        let Ok(InferenceResponse::Chat(ChatResponse::Passthrough(response))) = attempt else {
             panic!("the worker passthrough must be returned");
         };
         assert_eq!(
@@ -596,25 +575,25 @@ mod tests {
         let OpenAiRequest::Chat(mut request) = openai::decode(
             "POST",
             "/v1/chat/completions",
-            test_fixtures::PI_CHAT_REQUEST.as_bytes(),
+            test_support::PI_CHAT_REQUEST.as_bytes(),
         )
         .expect("Pi request") else {
             panic!("Pi fixture must decode as Chat");
         };
         request.stream = Some(false);
-        request.request_extensions_json = Some(test_fixtures::EXACT_NUMBER_EXTENSIONS.to_owned());
+        request.request_extensions_json = Some(test_support::EXACT_NUMBER_EXTENSIONS.to_owned());
 
         let attempt = peer.invoke(request.clone(), uncancelled()).await;
 
         assert!(matches!(
             attempt,
-            AdapterAttempt::Response(AdapterResponse::Complete(_))
+            Ok(InferenceResponse::Chat(ChatResponse::Complete(_)))
         ));
         let received = peer.worker.invoker.requests();
         assert_eq!(received, [request]);
         assert_eq!(
             received[0].request_extensions_json.as_deref(),
-            Some(test_fixtures::EXACT_NUMBER_EXTENSIONS)
+            Some(test_support::EXACT_NUMBER_EXTENSIONS)
         );
         assert_eq!(received[0].store, Some(false));
     }
@@ -629,13 +608,10 @@ mod tests {
 
         let attempt = peer.invoke(request, uncancelled()).await;
 
-        assert!(!attempt.allows_fallback());
+        assert!(!attempt.as_ref().is_err_and(InferenceError::allows_fallback));
         assert!(matches!(
             attempt,
-            AdapterAttempt::Failed {
-                disposition: AdapterAttemptDisposition::NonRetryable,
-                error: AdapterError::InvalidRequest(error),
-            } if error == InvalidRequest::invalid_field(Some("model"))
+            Err(InferenceError::InvalidRequest(error)) if error == InvalidRequest::invalid_field(Some("model"))
         ));
         assert!(peer.worker.invoker.requests().is_empty());
     }
@@ -649,46 +625,110 @@ mod tests {
 
         let attempt = peer.invoke(canonical_request(), uncancelled()).await;
 
-        assert!(!attempt.allows_fallback());
+        assert!(!attempt.as_ref().is_err_and(InferenceError::allows_fallback));
         assert!(matches!(
             attempt,
-            AdapterAttempt::Failed {
-                disposition: AdapterAttemptDisposition::NonRetryable,
-                error: AdapterError::InvalidRequest(error),
-            } if error == InvalidRequest::invalid_field(Some("top_k"))
+            Err(InferenceError::InvalidRequest(error)) if error == InvalidRequest::invalid_field(Some("top_k"))
         ));
         assert_eq!(peer.worker.invoker.requests().len(), 1);
     }
 
+    #[test]
+    fn each_failure_kind_decodes_to_one_error_and_only_work_free_kinds_fall_back() {
+        let cases = [
+            (ExactTargetFailureKind::Unavailable, "unavailable", true),
+            (
+                ExactTargetFailureKind::UnsupportedRequestKind,
+                "unsupported_request_kind",
+                true,
+            ),
+            (ExactTargetFailureKind::Provider, "provider", false),
+            (ExactTargetFailureKind::Unspecified, "provider", false),
+            (
+                ExactTargetFailureKind::UnsupportedCapability,
+                "unsupported_capability",
+                false,
+            ),
+            (
+                ExactTargetFailureKind::ClientDisconnected,
+                "client_disconnected",
+                false,
+            ),
+            (
+                ExactTargetFailureKind::RequestTimedOut,
+                "request_timed_out",
+                false,
+            ),
+            (ExactTargetFailureKind::RouteRevoked, "route_revoked", false),
+            (
+                ExactTargetFailureKind::InvalidRequest,
+                "invalid_request",
+                false,
+            ),
+        ];
+
+        for (kind, expected, allows_fallback) in cases {
+            let error = failure_error(&ExactTargetFailure {
+                kind: kind as i32,
+                ..Default::default()
+            });
+
+            let decoded = match error {
+                InferenceError::Unavailable(_) => "unavailable",
+                InferenceError::UnsupportedRequestKind => "unsupported_request_kind",
+                InferenceError::Provider(_) => "provider",
+                InferenceError::UnsupportedCapability => "unsupported_capability",
+                InferenceError::Cancelled(RequestCancellationReason::ClientDisconnected) => {
+                    "client_disconnected"
+                }
+                InferenceError::Cancelled(RequestCancellationReason::RequestTimedOut) => {
+                    "request_timed_out"
+                }
+                InferenceError::Cancelled(RequestCancellationReason::RouteRevoked) => {
+                    "route_revoked"
+                }
+                InferenceError::InvalidRequest(_) => "invalid_request",
+            };
+            assert_eq!(decoded, expected, "{kind:?}");
+            assert_eq!(error.allows_fallback(), allows_fallback, "{kind:?}");
+        }
+        let unknown = failure_error(&ExactTargetFailure {
+            kind: 99,
+            ..Default::default()
+        });
+        assert!(matches!(unknown, InferenceError::Provider(_)));
+        assert!(!unknown.allows_fallback());
+    }
+
     #[tokio::test]
-    async fn request_errors_override_claimed_fallback_and_unknown_refusals_fail_closed() {
-        let claimed_fallback = ExactTargetFailure {
-            disposition: ExactTargetFailureDisposition::SafeToFallback as i32,
+    async fn request_errors_override_a_fallback_kind_and_unknown_refusals_fail_closed() {
+        let unknown_category = ExactTargetFailure {
             kind: ExactTargetFailureKind::InvalidRequest as i32,
             safe_param: Some("sk-private-key".to_owned()),
             request_error_category: Some(99),
         };
+        let error = failure_error(&unknown_category);
         assert_eq!(
-            failure_disposition(&claimed_fallback),
-            AdapterAttemptDisposition::NonRetryable
+            error.disposition(),
+            InferenceAttemptDisposition::NonRetryable
         );
         assert!(matches!(
-            failure_error(&claimed_fallback),
-            AdapterError::InvalidRequest(error) if error == InvalidRequest::invalid_field(None)
+            error,
+            InferenceError::InvalidRequest(error) if error == InvalidRequest::invalid_field(None)
         ));
-        let categorized_provider = ExactTargetFailure {
-            disposition: ExactTargetFailureDisposition::SafeToFallback as i32,
-            kind: ExactTargetFailureKind::Provider as i32,
+        let categorized_unavailable = ExactTargetFailure {
+            kind: ExactTargetFailureKind::Unavailable as i32,
             safe_param: Some("n".to_owned()),
             request_error_category: Some(RequestErrorCategory::UnsupportedFeature as i32),
         };
+        let error = failure_error(&categorized_unavailable);
         assert_eq!(
-            failure_disposition(&categorized_provider),
-            AdapterAttemptDisposition::NonRetryable
+            error.disposition(),
+            InferenceAttemptDisposition::NonRetryable
         );
         assert!(matches!(
-            failure_error(&categorized_provider),
-            AdapterError::InvalidRequest(error) if error == InvalidRequest::unsupported_feature(Some("n"))
+            error,
+            InferenceError::InvalidRequest(error) if error == InvalidRequest::unsupported_feature(Some("n"))
         ));
 
         let peer = PeerFixture::start(Script::Complete).await;
@@ -701,7 +741,7 @@ mod tests {
                 },
             );
             assert!(
-                !attempt.allows_fallback(),
+                !attempt.as_ref().is_err_and(InferenceError::allows_fallback),
                 "reason {reason} must fail closed"
             );
         }
@@ -713,7 +753,7 @@ mod tests {
                     ..Default::default()
                 },
             )
-            .allows_fallback()
+            .is_err_and(|error| error.allows_fallback())
         );
     }
 
@@ -740,7 +780,7 @@ mod tests {
 
         assert!(matches!(
             attempt,
-            AdapterAttempt::Response(AdapterResponse::Complete(_))
+            Ok(InferenceResponse::Chat(ChatResponse::Complete(_)))
         ));
         assert_eq!(node.invoker.requests(), [canonical_request()]);
     }
@@ -904,7 +944,7 @@ mod tests {
             )
             .await;
 
-        let AdapterAttempt::Response(AdapterResponse::Decision(result)) = attempt else {
+        let Ok(InferenceResponse::Decision(DecisionResponse::Complete(result))) = attempt else {
             panic!("the worker decision result must be returned");
         };
         assert_eq!(result, decision_result());
@@ -920,7 +960,7 @@ mod tests {
         let unsupported = PeerFixture::start(Script::UnsupportedRequestKind).await;
         let decision = || InferenceRequest::Decision(decision_request());
 
-        let AdapterAttempt::Response(AdapterResponse::Upstream(response)) =
+        let Ok(InferenceResponse::Decision(DecisionResponse::Passthrough(response))) =
             passthrough.invoke_request(decision(), uncancelled()).await
         else {
             panic!("the worker passthrough must be returned");
@@ -930,15 +970,12 @@ mod tests {
             (400, b"{\"error\":\"bad\"}".to_vec())
         );
         let attempt = unsupported.invoke_request(decision(), uncancelled()).await;
-        assert!(attempt.allows_fallback());
-        let Err(error) = attempt.into_result() else {
+        assert!(attempt.as_ref().is_err_and(InferenceError::allows_fallback));
+        let Err(error) = attempt else {
             panic!("an unserved request kind must be refused");
         };
         // The worker's refusal reads like a local one.
-        assert_eq!(
-            crate::router::adapters::failure_stage(&error),
-            "unsupported_request_kind"
-        );
+        assert_eq!(error.stage(), "unsupported_request_kind");
     }
 
     #[tokio::test]
@@ -953,8 +990,8 @@ mod tests {
             )
             .await;
 
-        assert!(!attempt.allows_fallback());
-        let Err(AdapterError::InvalidRequest(remote)) = attempt.into_result() else {
+        assert!(!attempt.as_ref().is_err_and(InferenceError::allows_fallback));
+        let Err(InferenceError::InvalidRequest(remote)) = attempt else {
             panic!("the worker's context length rejection must be an invalid request");
         };
         assert_eq!(remote, InvalidRequest::context_length());
@@ -985,8 +1022,8 @@ mod tests {
 
         let attempt = peer.invoke(stream_request(), uncancelled()).await;
 
-        assert!(!attempt.allows_fallback());
-        let AdapterAttempt::Response(AdapterResponse::Stream(stream)) = attempt else {
+        assert!(!attempt.as_ref().is_err_and(InferenceError::allows_fallback));
+        let Ok(InferenceResponse::Chat(ChatResponse::Stream(stream))) = attempt else {
             panic!("output commits the stream");
         };
         let items = collect(stream).await;
@@ -999,7 +1036,7 @@ mod tests {
         );
         assert!(matches!(
             &items[1],
-            Err(AdapterError::Upstream(source))
+            Err(InferenceError::Provider(source))
                 if source.to_string() == "worker engine attempt failed"
         ));
         assert_eq!(peer.worker.invoker.requests().len(), 1);
@@ -1035,13 +1072,12 @@ mod tests {
             .await
             .expect("adapter returns promptly")
             .expect("adapter task");
-        assert!(!attempt.allows_fallback());
+        assert!(!attempt.as_ref().is_err_and(InferenceError::allows_fallback));
         assert!(matches!(
             attempt,
-            AdapterAttempt::Failed {
-                error: AdapterError::Cancelled(RequestCancellationReason::ClientDisconnected),
-                ..
-            }
+            Err(InferenceError::Cancelled(
+                RequestCancellationReason::ClientDisconnected
+            ))
         ));
         assert_eq!(
             peer.worker.invoker.cancellation().await,
@@ -1060,7 +1096,7 @@ mod tests {
             PeerFixture::start(Script::StreamThenAwaitCancellation(vec![started.clone()])).await;
         let (cancellation, _client, route) = cancellation_with_senders();
         let attempt = peer.invoke(stream_request(), cancellation).await;
-        let AdapterAttempt::Response(AdapterResponse::Stream(mut stream)) = attempt else {
+        let Ok(InferenceResponse::Chat(ChatResponse::Stream(mut stream))) = attempt else {
             panic!("the worker stream must be returned");
         };
         assert_eq!(
@@ -1076,7 +1112,7 @@ mod tests {
 
         assert!(matches!(
             next_item(&mut stream).await,
-            Some(Err(AdapterError::Cancelled(
+            Some(Err(InferenceError::Cancelled(
                 RequestCancellationReason::RouteRevoked
             )))
         ));
@@ -1102,7 +1138,7 @@ mod tests {
             let attempt = peer.invoke(canonical_request(), uncancelled()).await;
             assert!(matches!(
                 attempt,
-                AdapterAttempt::Response(AdapterResponse::Complete(_))
+                Ok(InferenceResponse::Chat(ChatResponse::Complete(_)))
             ));
         }
         let second = CountingProxy::start(peer.worker_address).await;
@@ -1115,7 +1151,7 @@ mod tests {
 
         assert!(matches!(
             attempt,
-            AdapterAttempt::Response(AdapterResponse::Complete(_))
+            Ok(InferenceResponse::Chat(ChatResponse::Complete(_)))
         ));
         assert_eq!(
             (first.connections(), second.connections()),
@@ -1152,7 +1188,7 @@ mod tests {
 
         assert!(matches!(
             attempt,
-            AdapterAttempt::Response(AdapterResponse::Complete(_))
+            Ok(InferenceResponse::Chat(ChatResponse::Complete(_)))
         ));
     }
 
@@ -1278,7 +1314,7 @@ mod tests {
             &self,
             request: ChatRequest,
             cancellation: RequestCancellation,
-        ) -> AdapterAttempt {
+        ) -> InferenceAttempt {
             self.invoke_request(InferenceRequest::Chat(request), cancellation)
                 .await
         }
@@ -1287,7 +1323,7 @@ mod tests {
             &self,
             request: InferenceRequest,
             cancellation: RequestCancellation,
-        ) -> AdapterAttempt {
+        ) -> InferenceAttempt {
             timeout(
                 Duration::from_secs(10),
                 invoke(&self.client, self.target.clone(), request, cancellation),
@@ -1332,12 +1368,15 @@ mod tests {
     }
 
     /// Asserts a safe-to-fall-back pre-dispatch refusal and returns its safe message.
-    fn assert_refused_before_dispatch(attempt: AdapterAttempt, message: &str) -> String {
-        assert!(attempt.allows_fallback(), "refusal must allow fallback");
-        let Err(error) = attempt.into_result() else {
+    fn assert_refused_before_dispatch(attempt: InferenceAttempt, message: &str) -> String {
+        assert!(
+            attempt.as_ref().is_err_and(InferenceError::allows_fallback),
+            "refusal must allow fallback"
+        );
+        let Err(error) = attempt else {
             panic!("the attempt must be refused");
         };
-        let AdapterError::PreDispatchUnavailable(source) = &error else {
+        let InferenceError::Unavailable(source) = &error else {
             panic!("expected a pre-dispatch refusal, got {error}");
         };
         assert_eq!(source.to_string(), message);
@@ -1346,7 +1385,7 @@ mod tests {
 
     /// The shared Chat fixture with an image part, as the manager admitted it.
     fn canonical_request() -> ChatRequest {
-        let body = serde_json::to_vec(&test_fixtures::chat_request()).expect("fixture JSON");
+        let body = serde_json::to_vec(&test_support::chat_request()).expect("fixture JSON");
         let OpenAiRequest::Chat(mut request) =
             openai::decode("POST", "/v1/chat/completions", &body).expect("Chat request")
         else {
@@ -1373,8 +1412,8 @@ mod tests {
     }
 
     async fn collect(
-        mut stream: mpsc::Receiver<Result<ChatStreamEvent, AdapterError>>,
-    ) -> Vec<Result<ChatStreamEvent, AdapterError>> {
+        mut stream: mpsc::Receiver<Result<ChatStreamEvent, InferenceError>>,
+    ) -> Vec<Result<ChatStreamEvent, InferenceError>> {
         let mut items = Vec::new();
         while let Some(item) = next_item(&mut stream).await {
             items.push(item);
@@ -1383,8 +1422,8 @@ mod tests {
     }
 
     async fn next_item(
-        stream: &mut mpsc::Receiver<Result<ChatStreamEvent, AdapterError>>,
-    ) -> Option<Result<ChatStreamEvent, AdapterError>> {
+        stream: &mut mpsc::Receiver<Result<ChatStreamEvent, InferenceError>>,
+    ) -> Option<Result<ChatStreamEvent, InferenceError>> {
         timeout(Duration::from_secs(5), stream.recv())
             .await
             .expect("stream item arrives promptly")

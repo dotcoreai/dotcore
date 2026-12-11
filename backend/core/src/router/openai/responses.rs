@@ -20,8 +20,8 @@ use super::{
     tool_namespaces::{self, NamespacedTool},
 };
 use crate::{
-    inference::InvalidRequest,
-    router::{images, request_controls},
+    inference::{InvalidRequest, request_controls},
+    router::images,
 };
 
 /// Decodes the supported stateless text and client-function Responses profile.
@@ -262,7 +262,7 @@ impl<'a> StreamEncoder<'a> {
         &mut self,
         event: ChatStreamEvent,
     ) -> Result<Vec<Vec<u8>>, UnexpectedChoice> {
-        if crate::router::openai_compatible_codec::stream_event_choice_index(&event)
+        if crate::inference::openai_compatible_codec::stream_event_choice_index(&event)
             .is_some_and(|index| index != 0)
         {
             return Err(UnexpectedChoice);
@@ -507,7 +507,7 @@ fn decode_input(value: &Value) -> Result<Vec<ChatMessage>, OpenAiResponse> {
                         merge_function_call_history(&mut messages, message, reasoning.take());
                     }
                     InputItem::Message(mut message) => {
-                        if message.role == ChatMessageRole::Assistant as i32 {
+                        if message.role() == ChatMessageRole::Assistant {
                             message.reasoning = reasoning.take();
                         } else {
                             reasoning = None;
@@ -545,7 +545,7 @@ fn merge_function_call_history(
 ) {
     if reasoning.is_none()
         && let Some(previous) = messages.last_mut()
-        && previous.role == ChatMessageRole::Assistant as i32
+        && previous.role() == ChatMessageRole::Assistant
         && matches!(
             previous.content,
             Some(chat_message::Content::NullContent(_))
@@ -1237,12 +1237,12 @@ mod tests {
     };
 
     use super::*;
-    use crate::router::{openai::OpenAiRequest, test_fixtures};
+    use crate::{inference::test_support, router::openai::OpenAiRequest};
 
     #[test]
     fn shared_responses_fixture_preserves_chat_translation_and_typed_sse() {
         let (request, _) =
-            decode_request(&test_fixtures::responses_request_bytes()).expect("Responses request");
+            decode_request(&test_support::responses_request_bytes()).expect("Responses request");
         assert_eq!(request.model_id, "fixture-route");
         assert_eq!(request.messages.len(), 5);
         assert_eq!(request.tools[0].name, "read_file");
@@ -1257,7 +1257,7 @@ mod tests {
         let mut sync_request = request.clone();
         sync_request.stream = Some(false);
         sync_request.include_stream_usage = None;
-        let encoded_body = crate::router::openai_compatible_codec::encode_request(&sync_request)
+        let encoded_body = crate::inference::openai_compatible_codec::encode_request(&sync_request)
             .expect("OpenAI-compatible request JSON");
         let OpenAiRequest::Chat(roundtrip_request) =
             crate::router::openai::decode("POST", "/v1/chat/completions", &encoded_body)
@@ -1267,8 +1267,8 @@ mod tests {
         };
         assert_eq!(roundtrip_request, sync_request);
 
-        let stream_events = crate::router::openai_compatible_codec::decode_sse(
-            &test_fixtures::fragmented_stream_body(),
+        let stream_events = crate::inference::openai_compatible_codec::decode_sse(
+            &test_support::fragmented_stream_body(),
         )
         .expect("fragmented Chat stream");
         let response_stream = stream(stream_events);
@@ -1739,7 +1739,7 @@ mod tests {
         let OpenAiRequest::Responses(request, namespaces) = crate::router::openai::decode(
             "POST",
             "/v1/responses",
-            &test_fixtures::codex_responses_request_bytes(),
+            &test_support::codex_responses_request_bytes(),
         )
         .expect("Codex Responses request") else {
             panic!("fixture must decode as Responses")

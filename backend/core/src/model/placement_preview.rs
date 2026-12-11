@@ -11,10 +11,8 @@ use std::time::SystemTime;
 use dotcore_proto::dotcore::capacity::v1::{MemoryPoolPreview, PlacementPreview};
 
 use crate::{
-    hardware::{
-        capacity::{PoolPreview, demand, preview},
-        selection::SelectedTargetCapabilities,
-    },
+    capacity::{PoolPreview, demand, preview},
+    hardware::selection::SelectedTargetCapabilities,
     model::resolution::ResolvedLocalModelValues,
 };
 
@@ -43,13 +41,13 @@ pub(crate) fn placement_preview(
     PlacementPreview {
         pools: preview.pools.into_iter().map(pool_preview).collect(),
         free_memory_fit: preview.free_memory_fit as i32,
-        observed_at: observed_at.map(crate::model::service::timestamp_from),
+        observed_at: observed_at.map(dotcore_proto::timestamp::timestamp_from),
     }
 }
 
 fn pool_preview(pool: PoolPreview) -> MemoryPoolPreview {
     MemoryPoolPreview {
-        pool: Some(crate::node_memory::memory_pool(pool.pool)),
+        pool: Some(crate::capacity::memory_pool(pool.pool)),
         fit_line_bytes: pool.fit_line_bytes,
         free_memory_fit: pool.free_memory_fit as i32,
         over_by_bytes: pool.over_by_bytes,

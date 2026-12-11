@@ -27,7 +27,7 @@ pub use crate::{composition::NodeLiveness, inference::simulated::SimulatedInfere
 /// Bytes a host pool of `total` bytes keeps free for the operating system and a starting
 /// workload's processes, so hardware tests load what the product would.
 pub fn host_reserve_bytes(total: u64) -> u64 {
-    crate::hardware::capacity::host_reserve_bytes(total)
+    crate::capacity::host_reserve_bytes(total)
 }
 
 /// Evaluates every profile of `models` on `targets` through the profile compatibility read, with
@@ -108,7 +108,7 @@ pub fn writer_metric_descriptors(
     descriptors.extend(dotcore_observability::forwarder_metric_descriptors());
     descriptors.extend(crate::router::metrics::router_metric_descriptors());
     descriptors
-        .extend(crate::model::controller::metrics::deployment_metric_descriptors(refresh_interval));
+        .extend(crate::model::realizer::metrics::deployment_metric_descriptors(refresh_interval));
     descriptors.extend(crate::application::application_metric_descriptors(
         refresh_interval,
     ));

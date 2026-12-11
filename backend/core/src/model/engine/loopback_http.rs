@@ -20,19 +20,9 @@ use tokio::{
 };
 
 use super::{openai_compatible_transport, system_one_transport};
-use crate::{
-    inference::{
-        DecisionResponse, EngineInvoker, InferenceAttempt, InferenceAttemptDisposition,
-        InferenceCancellation, InferenceError, InferenceFuture, InferencePassthroughResponse,
-        InvalidRequest,
-    },
-    router::{
-        adapters::{
-            AdapterAttemptDisposition, AdapterError, AdapterTransportError as TransportError,
-            UpstreamResponse, failure_disposition,
-        },
-        cancellation::RequestCancellation,
-    },
+use crate::inference::{
+    ChatResponse, DecisionResponse, EngineInvoker, InferenceAttempt, InferenceCancellation,
+    InferenceError, InferenceFuture, InvalidRequest, TransportError,
 };
 
 /// Endpoint-bound engine invoker for one local engine service.
@@ -75,11 +65,11 @@ impl EngineInvoker for LoopbackInvoker {
         &'a self,
         request: ChatRequest,
         cancellation: InferenceCancellation,
-    ) -> InferenceFuture<'a, InferenceAttempt> {
+    ) -> InferenceFuture<'a, InferenceAttempt<ChatResponse>> {
         if !self.serves(InferenceRequestKind::Chat) {
-            return Box::pin(std::future::ready(
-                InferenceAttempt::unsupported_request_kind(),
-            ));
+            return Box::pin(std::future::ready(Err(
+                InferenceError::UnsupportedRequestKind,
+            )));
         }
         Box::pin(openai_compatible_transport::attempt(
             self.port,
@@ -96,9 +86,9 @@ impl EngineInvoker for LoopbackInvoker {
         cancellation: InferenceCancellation,
     ) -> InferenceFuture<'a, InferenceAttempt<DecisionResponse>> {
         if !self.serves(InferenceRequestKind::Decision) {
-            return Box::pin(std::future::ready(
-                InferenceAttempt::unsupported_request_kind(),
-            ));
+            return Box::pin(std::future::ready(Err(
+                InferenceError::UnsupportedRequestKind,
+            )));
         }
         Box::pin(system_one_transport::attempt(
             self.port,
@@ -153,49 +143,6 @@ pub(crate) fn matches_format(message: &str, format: &str) -> bool {
     remaining.is_empty()
 }
 
-/// Converts one transport result into the engine-neutral attempt a binding returns, keeping
-/// whether its failure may fall back.
-pub(super) fn inference_attempt<R>(result: Result<R, AdapterError>) -> InferenceAttempt<R> {
-    match result {
-        Ok(response) => InferenceAttempt::Response(response),
-        Err(error) => InferenceAttempt::failed(
-            match failure_disposition(&error) {
-                AdapterAttemptDisposition::SafeToFallback => {
-                    InferenceAttemptDisposition::SafeToFallback
-                }
-                AdapterAttemptDisposition::StartedOrAmbiguous => {
-                    InferenceAttemptDisposition::StartedOrAmbiguous
-                }
-                AdapterAttemptDisposition::NonRetryable => {
-                    InferenceAttemptDisposition::NonRetryable
-                }
-            },
-            inference_error(error),
-        ),
-    }
-}
-
-/// Keeps an unsuccessful engine response unchanged for the router to pass through.
-pub(super) fn passthrough(response: UpstreamResponse) -> InferencePassthroughResponse {
-    InferencePassthroughResponse {
-        status: response.status,
-        headers: response.headers,
-        body: response.body,
-    }
-}
-
-/// The engine-neutral error of a failed transport exchange.
-pub(super) fn inference_error(error: AdapterError) -> InferenceError {
-    match error {
-        AdapterError::Cancelled(reason) => InferenceError::Cancelled(reason),
-        AdapterError::Upstream(error) | AdapterError::PreDispatchUnavailable(error) => {
-            InferenceError::Provider(error)
-        }
-        AdapterError::UnsupportedCapability => InferenceError::UnsupportedCapability,
-        AdapterError::InvalidRequest(error) => InferenceError::InvalidRequest(error),
-    }
-}
-
 /// Connects to the engine on `port` and sends one JSON `body` to `path`, accepting `accept`.
 ///
 /// A refused connection is unavailable before dispatch; any later failure may follow engine work.
@@ -204,12 +151,12 @@ pub(super) async fn post(
     path: &str,
     accept: &str,
     body: &[u8],
-    cancellation: &mut RequestCancellation,
-) -> Result<TcpStream, AdapterError> {
+    cancellation: &mut InferenceCancellation,
+) -> Result<TcpStream, InferenceError> {
     let mut stream = tokio::select! {
         biased;
-        reason = cancellation.cancelled() => return Err(AdapterError::Cancelled(reason)),
-        result = TcpStream::connect(("127.0.0.1", port)) => result.map_err(|error| AdapterError::PreDispatchUnavailable(anyhow::Error::new(TransportError::Connect(error))))?,
+        reason = cancellation.cancelled() => return Err(InferenceError::Cancelled(reason)),
+        result = TcpStream::connect(("127.0.0.1", port)) => result.map_err(|error| InferenceError::Unavailable(anyhow::Error::new(TransportError::Connect(error))))?,
     };
     let request_head = format!(
         "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nAccept: {accept}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -217,31 +164,31 @@ pub(super) async fn post(
     );
     tokio::select! {
         biased;
-        reason = cancellation.cancelled() => return Err(AdapterError::Cancelled(reason)),
+        reason = cancellation.cancelled() => return Err(InferenceError::Cancelled(reason)),
         result = stream.write_all(request_head.as_bytes()) => result.map_err(|error| upstream_transport(TransportError::Io(error)))?,
     }
     tokio::select! {
         biased;
-        reason = cancellation.cancelled() => return Err(AdapterError::Cancelled(reason)),
+        reason = cancellation.cancelled() => return Err(InferenceError::Cancelled(reason)),
         result = stream.write_all(body) => result.map_err(|error| upstream_transport(TransportError::Io(error)))?,
     }
     Ok(stream)
 }
 
 /// Wraps a transport failure after the connection as a started upstream failure.
-pub(super) fn upstream_transport(error: TransportError) -> AdapterError {
-    AdapterError::Upstream(anyhow::Error::new(error))
+pub(super) fn upstream_transport(error: TransportError) -> InferenceError {
+    InferenceError::Provider(anyhow::Error::new(error))
 }
 
 /// An engine response that breaks the HTTP or wire contract.
-pub(super) fn invalid_response(message: &'static str) -> AdapterError {
+pub(super) fn invalid_response(message: &'static str) -> InferenceError {
     upstream_transport(TransportError::InvalidResponse(anyhow!(message)))
 }
 
 pub(super) async fn read_http_response(
     stream: &mut TcpStream,
-    cancellation: &mut RequestCancellation,
-) -> Result<(u16, Vec<(String, String)>, Vec<u8>), AdapterError> {
+    cancellation: &mut InferenceCancellation,
+) -> Result<(u16, Vec<(String, String)>, Vec<u8>), InferenceError> {
     const MAX_UPSTREAM_RESPONSE_BYTES: usize = 1024 * 1024;
     let (status, headers, mut body) = read_http_head(stream, cancellation).await?;
     if transfer_encoding(&headers)?.is_some() {
@@ -259,16 +206,16 @@ pub(super) async fn read_http_response(
 
 pub(super) async fn read_remaining_body(
     stream: &mut TcpStream,
-    cancellation: &mut RequestCancellation,
+    cancellation: &mut InferenceCancellation,
     body: &mut Vec<u8>,
-) -> Result<(), AdapterError> {
+) -> Result<(), InferenceError> {
     const MAX_UPSTREAM_RESPONSE_BYTES: usize = 1024 * 1024;
     let mut buffer = [0; 8192];
     loop {
         let read = tokio::select! {
             biased;
-            reason = cancellation.cancelled() => return Err(AdapterError::Cancelled(reason)),
-            value = stream.read(&mut buffer) => value.map_err(|error| AdapterError::Upstream(error.into()))?,
+            reason = cancellation.cancelled() => return Err(InferenceError::Cancelled(reason)),
+            value = stream.read(&mut buffer) => value.map_err(|error| InferenceError::Provider(error.into()))?,
         };
         if read == 0 {
             return Ok(());
@@ -282,7 +229,9 @@ pub(super) async fn read_remaining_body(
     }
 }
 
-pub(super) fn transfer_encoding(headers: &[(String, String)]) -> Result<Option<()>, AdapterError> {
+pub(super) fn transfer_encoding(
+    headers: &[(String, String)],
+) -> Result<Option<()>, InferenceError> {
     let encodings = headers
         .iter()
         .filter(|(name, _)| name.eq_ignore_ascii_case("transfer-encoding"))
@@ -303,9 +252,9 @@ pub(super) fn transfer_encoding(headers: &[(String, String)]) -> Result<Option<(
 
 pub(super) async fn read_chunked_body(
     stream: &mut TcpStream,
-    cancellation: &mut RequestCancellation,
+    cancellation: &mut InferenceCancellation,
     encoded: Vec<u8>,
-) -> Result<Vec<u8>, AdapterError> {
+) -> Result<Vec<u8>, InferenceError> {
     let mut decoder = ChunkedBodyDecoder::new();
     let mut body = decoder.push(&encoded)?;
     loop {
@@ -315,8 +264,8 @@ pub(super) async fn read_chunked_body(
         let mut buffer = [0; 8192];
         let read = tokio::select! {
             biased;
-            reason = cancellation.cancelled() => return Err(AdapterError::Cancelled(reason)),
-            value = stream.read(&mut buffer) => value.map_err(|error| AdapterError::Upstream(error.into()))?,
+            reason = cancellation.cancelled() => return Err(InferenceError::Cancelled(reason)),
+            value = stream.read(&mut buffer) => value.map_err(|error| InferenceError::Provider(error.into()))?,
         };
         if read == 0 {
             return Err(invalid_response(
@@ -435,8 +384,8 @@ fn chunked_trailer_end(encoded: &[u8], body_start: usize) -> Option<usize> {
 
 pub(super) async fn read_http_head(
     stream: &mut TcpStream,
-    cancellation: &mut RequestCancellation,
-) -> Result<(u16, Vec<(String, String)>, Vec<u8>), AdapterError> {
+    cancellation: &mut InferenceCancellation,
+) -> Result<(u16, Vec<(String, String)>, Vec<u8>), InferenceError> {
     const MAX_UPSTREAM_HEADER_BYTES: usize = 64 * 1024;
     let mut response = Vec::new();
     loop {
@@ -458,8 +407,8 @@ pub(super) async fn read_http_head(
         let mut buffer = [0; 4096];
         let read = tokio::select! {
             biased;
-            reason = cancellation.cancelled() => return Err(AdapterError::Cancelled(reason)),
-            value = stream.read(&mut buffer) => value.map_err(|error| AdapterError::Upstream(error.into()))?,
+            reason = cancellation.cancelled() => return Err(InferenceError::Cancelled(reason)),
+            value = stream.read(&mut buffer) => value.map_err(|error| InferenceError::Provider(error.into()))?,
         };
         if read == 0 {
             return Err(invalid_response(
@@ -475,7 +424,7 @@ pub(super) async fn read_http_head(
     }
 }
 
-fn parse_upstream_header(line: &str) -> Result<(String, String), AdapterError> {
+fn parse_upstream_header(line: &str) -> Result<(String, String), InferenceError> {
     let (name, value) = line
         .split_once(':')
         .ok_or_else(|| invalid_response("engine response has a malformed HTTP header"))?;
@@ -515,7 +464,7 @@ mod tests {
     #[test]
     fn upstream_header_parser_rejects_malformed_and_injectable_fields() {
         let malformed = parse_upstream_header("missing-colon").expect_err("missing colon");
-        let AdapterError::Upstream(source) = &malformed else {
+        let InferenceError::Provider(source) = &malformed else {
             panic!("missing colon must be an upstream-policy error");
         };
         let Some(TransportError::InvalidResponse(message)) = source.downcast_ref() else {
@@ -527,7 +476,7 @@ mod tests {
         );
         assert_eq!(
             malformed.to_string(),
-            "inference adapter upstream failed: invalid adapter transport response: engine response has a malformed HTTP header"
+            "inference provider failed: invalid transport response: engine response has a malformed HTTP header"
         );
         assert!(source.chain().count() > 1);
         assert!(parse_upstream_header("bad name: value").is_err());

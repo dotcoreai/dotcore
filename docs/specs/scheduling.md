@@ -30,7 +30,7 @@ flowchart TB
   MS -.->|"wake outcomes, wakeable deployments, closes"| R
   MS -->|"pause, resume"| IC["Inference controller"]
   IC -->|"readiness, lifecycle state changes"| MS
-  IC -->|"eligible targets"| R
+  IC -->|"serving targets"| R
   MS -.->|"sleeping members"| RM["Route manager"]
   CAP["Capacity component"] -->|"fit as if members released"| MS
 ```
@@ -55,7 +55,7 @@ sequenceDiagram
   MS->>MS: Idle time reached, nothing in flight or waiting
   MS->>R: Deployment closed to new requests
   MS->>IC: Pause
-  IC->>R: Deployment no longer an eligible target
+  IC->>R: Deployment no longer a serving target
 ```
 
 The scheduler pauses a deployment once its idle rule's idle time has passed with no request.
@@ -86,7 +86,7 @@ sequenceDiagram
   R->>MS: Wake signal with the route's candidate members
   MS->>R: Wake outcome to watch, or not wakeable
   MS->>IC: Resume, once per deployment
-  IC->>R: Eligible target once ready
+  IC->>R: Serving target once ready
   R->>C: Answer, or unavailable when the wake ends without one
 ```
 
@@ -133,7 +133,7 @@ sequenceDiagram
   MS->>IC: Pause each drained member
   IC->>MS: Each member paused, failed or gone
   MS->>IC: Resume the requested member
-  IC->>R: Eligible target once ready
+  IC->>R: Serving target once ready
 ```
 
 Before a paused swap group member wakes, the scheduler pauses just enough of the group's other
@@ -230,7 +230,7 @@ requests finish.
   readiness and serving eligibility.
 - Never reads or writes other owners' records, such as deployments, routes or node views.
 - Stays off the live request path. A wake is a signal the router never waits on: a held request
-  waits only for an eligible target or the end of the wake, so neither the scheduler nor the
+  waits only for a serving target or the end of the wake, so neither the scheduler nor the
   controller is on the path.
 - Reads fit only from the capacity component, and only to choose which swap group members pause.
   Never places or moves a deployment.

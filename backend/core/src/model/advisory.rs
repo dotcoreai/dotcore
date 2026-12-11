@@ -12,10 +12,10 @@ use dotcore_proto::dotcore::model::v1::{
 };
 
 use crate::{
-    hardware::capacity::below_device_minimum,
+    capacity::below_device_minimum,
     model::{
+        engine::resolved_launch::selected_target_memory_architecture,
         engine::{EngineIntegrationError, EngineIntegrationRegistry, snapshot_context_behavior},
-        resolved::selected_target_memory_architecture,
     },
 };
 

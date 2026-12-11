@@ -2,6 +2,7 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
 };
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use dotcore_domain::test_support::tracing::{Record, capture_records};
 use dotcore_host_process::test_support::FakeProcessTable;

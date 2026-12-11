@@ -16,12 +16,12 @@ use dotcore_site::node::{
 
 use crate::{
     application::ApplicationLifecycleError,
-    hardware::{
-        capacity::NodeWorkloads,
+    capacity::{
+        NodeWorkloads,
         workloads::{SiteWorkloadSource, SiteWorkloadsError, join_lanes},
     },
     inference::simulated::{SimulatedInferenceTestSupport, SimulatedNativeProvider},
-    model::controller::DeploymentProjection,
+    model::owner::DeploymentProjection,
 };
 
 /// Execution-target capabilities of every SiteNode, read from the manager's registry of node
@@ -48,6 +48,23 @@ impl TargetCapabilitySource for RegistryTargetCapabilitySource {
         >,
     > {
         Box::pin(std::future::ready(self.registry.target_capabilities()))
+    }
+
+    fn observe_for_admission<'a>(
+        &'a self,
+        execution_target_id: &'a str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<TargetCapabilityInventory, TargetCapabilitySourceError>,
+                > + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(
+            self.registry
+                .admission_target_capabilities(execution_target_id),
+        )
     }
 }
 
@@ -127,7 +144,7 @@ pub(super) async fn oci_preparer_for<C>(
     connect: impl FnOnce() -> C,
 ) -> Result<
     Option<Arc<dyn dotcore_artifact::OciImagePreparer>>,
-    crate::model::controller::ModelLifecycleError,
+    crate::model::lifecycle::ModelLifecycleError,
 >
 where
     C: Future<Output = Result<dotcore_artifact::DockerOciClient, dotcore_artifact::OciClientError>>,
@@ -146,7 +163,7 @@ where
         return Ok(None);
     }
     let client = connect().await.map_err(|source| {
-        crate::model::controller::ModelLifecycleError::Configuration(
+        crate::model::lifecycle::ModelLifecycleError::Configuration(
             anyhow::Error::new(source).context("local Docker OCI client initialization failed"),
         )
     })?;
@@ -163,8 +180,8 @@ mod tests {
 
     #[test]
     fn manager_and_worker_engine_registry_binds_ninfer_loopback_services() {
-        let launch = crate::model::resolved::ResolvedModelLaunch::from_snapshot(
-            &crate::test_support::ninfer::local_model_snapshot("qwen3-8-27b"),
+        let launch = crate::model::engine::resolved_launch::ResolvedModelLaunch::from_snapshot(
+            &crate::model::engine::test_support::ninfer::local_model_snapshot("qwen3-8-27b"),
         )
         .expect("ninfer launch");
         let service = dotcore_runtime::WorkloadServiceBinding::loopback(

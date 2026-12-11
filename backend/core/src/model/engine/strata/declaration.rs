@@ -67,7 +67,7 @@ const INKLING_TOKENIZER_FILES: [&str; 2] = ["tokenizer.json", "chat_template.jin
 /// checks the shared parameters' fixed shape, and each release declares Strata's own bounds.
 pub(crate) fn validate_engine_release(engine: &EngineRelease) -> Vec<anyhow::Error> {
     let mut errors = Vec::new();
-    if engine.engine_kind != EngineKind::Strata as i32 {
+    if engine.engine_kind() != EngineKind::Strata {
         errors.push(anyhow::anyhow!(
             "Strata engine release has a mismatched engine kind"
         ));
@@ -104,7 +104,11 @@ pub(crate) fn validate_engine_release(engine: &EngineRelease) -> Vec<anyhow::Err
     }
     let data_folder = engine.storage_bindings.iter().any(|binding| {
         binding.mount_path == DATA_MOUNT_PATH
-            && binding.placements == [StoragePlacement::Deployment as i32]
+            && binding
+                .placements
+                .iter()
+                .map(|placement| StoragePlacement::try_from(*placement))
+                .eq([Ok(StoragePlacement::Deployment)])
     });
     if !data_folder {
         errors.push(anyhow::anyhow!(
@@ -141,7 +145,7 @@ pub(crate) fn validate_hardware_support(
                 .iter()
                 .filter(|class| {
                     class.selector.as_ref().is_some_and(|selector| {
-                        selector.memory_architecture == AcceleratorMemoryArchitecture::Unified as i32
+                        selector.memory_architecture() == AcceleratorMemoryArchitecture::Unified
                     })
                 })
                 .map(|class| {
@@ -162,11 +166,11 @@ pub(crate) fn validate_model_configuration(
     engine: &EngineRelease,
 ) -> Vec<anyhow::Error> {
     let mut errors = Vec::new();
-    if engine.engine_kind != EngineKind::Strata as i32
+    if engine.engine_kind() != EngineKind::Strata
         || configuration
             .engine_configuration
             .as_ref()
-            .is_none_or(|wrapper| wrapper.engine_kind != EngineKind::Strata as i32)
+            .is_none_or(|wrapper| wrapper.engine_kind() != EngineKind::Strata)
     {
         errors.push(anyhow::anyhow!(
             "Strata configuration has a mismatched engine wrapper or release kind"
@@ -440,7 +444,11 @@ fn validate_execution_shape(
         .execution_capabilities
         .as_ref()
         .is_some_and(|capabilities| {
-            capabilities.supported_parallel_shapes == [ModelParallelShape::One as i32]
+            capabilities
+                .supported_parallel_shapes
+                .iter()
+                .map(|shape| ModelParallelShape::try_from(*shape))
+                .eq([Ok(ModelParallelShape::One)])
         });
     if !one_target {
         errors.push(anyhow::anyhow!(
@@ -504,7 +512,7 @@ fn validate_inputs_and_options(
                         Some(Realization::Dflash(dflash)),
                     ) => {
                         speculative_count += 1;
-                        kind.method == SpeculativeDecodingMethod::Dflash as i32
+                        kind.method() == SpeculativeDecodingMethod::Dflash
                             && boolean_parameter(option, SPECULATIVE_ENABLED_PARAMETER_ID)
                             && option_files.insert(dflash.auxiliary_artifact_id.as_str())
                             && valid_option_file(
@@ -707,13 +715,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        model::{
-            memory_mode::MemoryMode,
-            resolution::{
-                ModelLaunchResolutionError, apply_profile_defaults, resolve_local_launch,
-            },
-        },
-        test_support::{
+        inference::memory_mode::MemoryMode,
+        model::engine::test_support::{
             strata::{
                 API_KEY_PARAMETER_ID, CATALOG_ENGINE, CATALOG_MODEL, DFLASH_ARTIFACT_ID,
                 DRAFT_LAYER_ARTIFACT_ID, EXPERT_HOST_MEMORY_MIB_PARAMETER_ID,
@@ -723,6 +726,9 @@ mod tests {
                 split_gguf_configuration,
             },
             unsigned_parameter_values,
+        },
+        model::resolution::{
+            ModelLaunchResolutionError, apply_profile_defaults, resolve_local_launch,
         },
     };
 
@@ -756,14 +762,16 @@ mod tests {
         assert!(configured(&inkling_configuration()));
         assert!(!configured(&configuration()));
         assert!(resolved(
-            crate::test_support::strata::inkling_model_snapshot(
+            crate::model::engine::test_support::strata::inkling_model_snapshot(
                 "fixture-inkling-pack",
                 false,
                 false
             )
         ));
         assert!(!resolved(
-            crate::test_support::strata::local_model_snapshot("fixture-strata-model")
+            crate::model::engine::test_support::strata::local_model_snapshot(
+                "fixture-strata-model"
+            )
         ));
     }
 
@@ -1558,7 +1566,7 @@ mod tests {
                 claim_while_running: false,
                 engine_margin_bytes: None,
                 whole_pool_claim: false,
-                status: crate::test_support::fitted(),
+                status: crate::model::engine::test_support::fitted(),
             })
         );
     }
@@ -1751,8 +1759,9 @@ mod tests {
     fn an_inkling_configuration_claims_its_memory_while_running_in_every_mode() {
         let catalog = load_catalog(CATALOG_ENGINE, INKLING_CATALOG_MODEL).expect("Inkling catalog");
         let model_id = CatalogModelId("fixture-inkling".to_owned());
-        let (target, inventory) =
-            crate::test_support::execution_target_capabilities(ExecutionPlatform::linux_amd64());
+        let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
+            ExecutionPlatform::linux_amd64(),
+        );
 
         // By context it asks for the engine's default context per request; in full GPU, for the
         // maximum context, which the engine lowers to what fits.
@@ -1825,8 +1834,9 @@ mod tests {
                 ..Default::default()
             },
         )?;
-        let (target, inventory) =
-            crate::test_support::execution_target_capabilities(ExecutionPlatform::linux_amd64());
+        let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
+            ExecutionPlatform::linux_amd64(),
+        );
 
         resolve_local_launch(
             catalog,

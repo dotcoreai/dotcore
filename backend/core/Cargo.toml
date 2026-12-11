@@ -75,6 +75,8 @@ dotcore-nvml = { path = "../nvml" }
 bollard = { version = "0.22.0", default-features = false, features = ["pipe"] }
 async-openai = { version = "0.43.0", default-features = false, features = ["chat-completion", "model"] }
 tempfile.workspace = true
+syn = { version = "2", features = ["full", "visit"] }
+proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 bytes = "1.11.0"
 http-body = "1.0.1"
 tokio = { workspace = true, features = ["test-util"] }

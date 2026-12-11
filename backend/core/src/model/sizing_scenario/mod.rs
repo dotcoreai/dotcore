@@ -39,17 +39,16 @@ mod context_bounds;
 pub(crate) use context_bounds::context_answers;
 use context_bounds::values_context_answers;
 
+use crate::inference::memory_mode::MemoryMode;
 use crate::{
-    hardware::{
-        capacity::{
-            Estimate, LargestTotalContext, Policy, StartingContext, StartingContextRequest,
-            combined_minimums, demand, fit, largest_total_context, starting_context, steps_within,
-        },
-        selection::SelectedTargetCapabilities,
+    capacity::{
+        Estimate, LargestTotalContext, Policy, StartingContext, StartingContextRequest,
+        combined_minimums, demand, fit, largest_total_context, starting_context, steps_within,
     },
+    hardware::selection::SelectedTargetCapabilities,
+    inference::unsigned_parameter_value,
     model::{
-        engine::{EngineContext, unsigned_parameter_range, unsigned_parameter_value},
-        memory_mode::MemoryMode,
+        engine::{EngineContext, unsigned_parameter_range},
         resolution::{
             HardwareClassResolution, ModelLaunchResolutionError, ResolvedLocalModelValues,
             apply_profile_defaults, picked_engine_release, resolve_local_values_each_class,

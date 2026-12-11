@@ -408,7 +408,7 @@ fn parse_http_headers(headers: &[u8]) -> Result<(u16, Option<usize>), anyhow::Er
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::loopback_endpoint;
+    use crate::model::engine::test_support::loopback_endpoint;
 
     async fn serve_readiness(ready_status: u16, model_id: &'static str) -> u16 {
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))

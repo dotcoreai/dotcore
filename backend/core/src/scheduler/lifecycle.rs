@@ -7,26 +7,33 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
+use dotcore_domain::deployment::ModelDeploymentId;
 use dotcore_proto::dotcore::model::v1::{ModelDeploymentDesiredState, ModelDeploymentStatus};
 use futures_util::future::BoxFuture;
 use tracing::warn;
 
-use crate::model::{
-    controller::{DeploymentProjection, ModelLifecycleController, ModelLifecycleError},
-    domain::ModelDeploymentId,
-};
+use crate::model::lifecycle::{ModelLifecycleController, ModelLifecycleError};
+use crate::model::owner::DeploymentProjection;
 
 /// Pause, resume and state reads of model deployments, as the model scheduler needs them.
 pub(crate) trait DeploymentLifecycle: Send + Sync {
     /// Reads the lifecycle state of every model deployment, by identity, without waiting for a
     /// lifecycle operation in progress.
-    fn deployment_states(&self) -> Result<BTreeMap<String, DeploymentState>, LifecycleError>;
+    fn deployment_states(
+        &self,
+    ) -> Result<BTreeMap<ModelDeploymentId, DeploymentState>, LifecycleError>;
 
     /// Asks the controller to pause one deployment.
-    fn pause<'a>(&'a self, deployment_id: &'a str) -> BoxFuture<'a, Result<(), LifecycleError>>;
+    fn pause<'a>(
+        &'a self,
+        deployment_id: &'a ModelDeploymentId,
+    ) -> BoxFuture<'a, Result<(), LifecycleError>>;
 
     /// Asks the controller to resume one paused deployment.
-    fn resume<'a>(&'a self, deployment_id: &'a str) -> BoxFuture<'a, Result<(), LifecycleError>>;
+    fn resume<'a>(
+        &'a self,
+        deployment_id: &'a ModelDeploymentId,
+    ) -> BoxFuture<'a, Result<(), LifecycleError>>;
 
     /// Registers `observer`, called each time a deployment's observed state may have changed,
     /// such as when it reports paused or failed. It only signals; states are read afterwards.
@@ -75,7 +82,7 @@ impl<M: ModelLifecycleController> ControllerLifecycle<M> {
     /// desired state in memory, only writing the site failed, so the request counts as accepted.
     fn settle(
         &self,
-        deployment_id: &str,
+        deployment_id: &ModelDeploymentId,
         requested: ModelDeploymentDesiredState,
         result: Result<(), ModelLifecycleError>,
     ) -> Result<(), LifecycleError> {
@@ -92,7 +99,7 @@ impl<M: ModelLifecycleController> ControllerLifecycle<M> {
         }
         warn!(
             event_kind = "scheduler_lifecycle_persistence_failed",
-            deployment_id,
+            deployment_id = deployment_id.0.as_str(),
             requested = requested.as_str_name(),
             error = %dotcore_domain::diagnostic::diagnostic_chain(&error),
             "model deployment lifecycle change accepted but the site was not written"
@@ -102,7 +109,9 @@ impl<M: ModelLifecycleController> ControllerLifecycle<M> {
 }
 
 impl<M: ModelLifecycleController> DeploymentLifecycle for ControllerLifecycle<M> {
-    fn deployment_states(&self) -> Result<BTreeMap<String, DeploymentState>, LifecycleError> {
+    fn deployment_states(
+        &self,
+    ) -> Result<BTreeMap<ModelDeploymentId, DeploymentState>, LifecycleError> {
         let deployments = self
             .projection
             .deployments()
@@ -117,29 +126,35 @@ impl<M: ModelLifecycleController> DeploymentLifecycle for ControllerLifecycle<M>
                     .and_then(|state| ModelDeploymentStatus::try_from(state.status).ok())
                     .unwrap_or(ModelDeploymentStatus::Unspecified);
                 (
-                    deployment.model_deployment_id,
+                    ModelDeploymentId(deployment.model_deployment_id),
                     DeploymentState { desired, status },
                 )
             })
             .collect())
     }
 
-    fn pause<'a>(&'a self, deployment_id: &'a str) -> BoxFuture<'a, Result<(), LifecycleError>> {
+    fn pause<'a>(
+        &'a self,
+        deployment_id: &'a ModelDeploymentId,
+    ) -> BoxFuture<'a, Result<(), LifecycleError>> {
         Box::pin(async move {
             let result = self
                 .controller
-                .pause_model(ModelDeploymentId(deployment_id.to_owned()))
+                .pause_model(deployment_id.clone())
                 .await
                 .map(|_| ());
             self.settle(deployment_id, ModelDeploymentDesiredState::Paused, result)
         })
     }
 
-    fn resume<'a>(&'a self, deployment_id: &'a str) -> BoxFuture<'a, Result<(), LifecycleError>> {
+    fn resume<'a>(
+        &'a self,
+        deployment_id: &'a ModelDeploymentId,
+    ) -> BoxFuture<'a, Result<(), LifecycleError>> {
         Box::pin(async move {
             let result = self
                 .controller
-                .resume_model(ModelDeploymentId(deployment_id.to_owned()))
+                .resume_model(deployment_id.clone())
                 .await
                 .map(|_| ());
             self.settle(deployment_id, ModelDeploymentDesiredState::Present, result)

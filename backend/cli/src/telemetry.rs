@@ -10,9 +10,9 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
-use dotcore::telemetry::{
-    WorkloadResourceRecords,
-    fit::{FitEquation, FitRequest, ObservedQuantity, SeriesSelection, check, fit},
+use dotcore::{
+    sizing_fit::{FitEquation, FitRequest, ObservedQuantity, SeriesSelection, check, fit},
+    telemetry::WorkloadResourceRecords,
 };
 use dotcore_catalog::{Catalog, CatalogModelId, OciArtifactPolicy};
 use serde_json::json;

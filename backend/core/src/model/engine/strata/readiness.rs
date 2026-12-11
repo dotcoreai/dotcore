@@ -169,7 +169,7 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
-    use crate::test_support::loopback_endpoint;
+    use crate::model::engine::test_support::loopback_endpoint;
 
     const LOADED: &str = r#"{"status": "ok", "max_context": 32768, "model": "qwen3-6-35b-a3b", "images": false, "api_key": false, "image_generation": false, "loaded": true, "service": "strata"}"#;
 

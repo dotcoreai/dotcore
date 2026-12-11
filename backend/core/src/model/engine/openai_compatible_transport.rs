@@ -18,20 +18,12 @@ use tracing::{Instrument, debug, debug_span, field};
 
 use super::instruction_roles;
 use super::loopback_http::{
-    self as http, ChunkedBodyDecoder, RejectionClassifier, inference_attempt, inference_error,
-    invalid_response, passthrough, read_chunked_body, read_http_head, read_http_response,
-    read_remaining_body, transfer_encoding, upstream_transport,
+    self as http, ChunkedBodyDecoder, RejectionClassifier, invalid_response, read_chunked_body,
+    read_http_head, read_http_response, read_remaining_body, transfer_encoding, upstream_transport,
 };
-use crate::{
-    inference::{InferenceAttempt, InferenceCancellation, InferenceResponse},
-    router::{
-        adapters::{
-            AdapterError, AdapterResponse, AdapterTransportError as TransportError,
-            UpstreamResponse,
-        },
-        cancellation::RequestCancellation,
-        openai_compatible_codec as codec,
-    },
+use crate::inference::{
+    ChatResponse, InferenceAttempt, InferenceCancellation, InferenceError,
+    InferencePassthroughResponse, TransportError, openai_compatible_codec as codec,
 };
 
 /// Makes one chat attempt on the engine listening on `port`, which serves the model as
@@ -42,12 +34,8 @@ pub(super) async fn attempt(
     request: ChatRequest,
     classify: Option<RejectionClassifier>,
     cancellation: InferenceCancellation,
-) -> InferenceAttempt {
-    inference_attempt(
-        invoke_loopback(port, served_model_id, request, classify, cancellation)
-            .await
-            .and_then(inference_response),
-    )
+) -> InferenceAttempt<ChatResponse> {
+    invoke_loopback(port, served_model_id, request, classify, cancellation).await
 }
 
 #[tracing::instrument(level = "debug", skip_all, fields(operation = "inference_upstream"))]
@@ -56,13 +44,13 @@ async fn invoke_loopback(
     served_model_id: &str,
     mut request: ChatRequest,
     classify: Option<RejectionClassifier>,
-    mut cancellation: RequestCancellation,
-) -> Result<AdapterResponse, AdapterError> {
+    mut cancellation: InferenceCancellation,
+) -> Result<ChatResponse, InferenceError> {
     request.messages = instruction_roles::fold(std::mem::take(&mut request.messages))
-        .map_err(AdapterError::InvalidRequest)?;
+        .map_err(InferenceError::InvalidRequest)?;
     // The engine serves its own model id; responses keep the request's public route name.
     let body = codec::encode_request_for_local_engine(&request, served_model_id)
-        .map_err(AdapterError::InvalidRequest)?;
+        .map_err(InferenceError::InvalidRequest)?;
     let mut stream = http::post(
         port,
         "/v1/chat/completions",
@@ -75,7 +63,7 @@ async fn invoke_loopback(
         return read_stream(stream, request, classify, cancellation).await;
     }
     let (status, headers, body) = read_http_response(&mut stream, &mut cancellation).await?;
-    let upstream = UpstreamResponse {
+    let upstream = InferencePassthroughResponse {
         status,
         headers,
         body,
@@ -87,52 +75,25 @@ async fn invoke_loopback(
         .map_err(|error| upstream_transport(TransportError::CompletionDecode(error)))
         .map(|mut completion| {
             completion.model_id = request.model_id;
-            AdapterResponse::Complete(completion)
+            ChatResponse::Complete(completion)
         })
 }
 
 /// Fails an unsuccessful engine answer that `classify` recognizes as an invalid request; any
 /// other passes through unchanged.
 fn unsuccessful(
-    upstream: UpstreamResponse,
+    upstream: InferencePassthroughResponse,
     classify: Option<RejectionClassifier>,
-) -> Result<AdapterResponse, AdapterError> {
+) -> Result<ChatResponse, InferenceError> {
     if let Some(invalid) = classify.and_then(|classify| classify(upstream.status, &upstream.body)) {
         debug!(
             status = upstream.status,
             category = %invalid.category,
             "Engine chat rejection classified as an invalid request"
         );
-        return Err(AdapterError::InvalidRequest(invalid));
+        return Err(InferenceError::InvalidRequest(invalid));
     }
-    Ok(AdapterResponse::Upstream(upstream))
-}
-
-/// Converts a chat transport answer into the engine-neutral response; a decision result is not a
-/// chat answer, so it fails as an invalid engine response.
-fn inference_response(response: AdapterResponse) -> Result<InferenceResponse, AdapterError> {
-    Ok(match response {
-        AdapterResponse::Complete(response) => InferenceResponse::Complete(response),
-        AdapterResponse::Decision(_) => {
-            return Err(invalid_response(
-                "chat transport answered with a decision result",
-            ));
-        }
-        AdapterResponse::Stream(mut stream) => {
-            let (sender, receiver) = mpsc::channel(8);
-            tokio::spawn(async move {
-                while let Some(event) = stream.recv().await {
-                    if sender.send(event.map_err(inference_error)).await.is_err() {
-                        return;
-                    }
-                }
-            });
-            InferenceResponse::Stream(receiver)
-        }
-        AdapterResponse::Upstream(response) => {
-            InferenceResponse::Passthrough(passthrough(response))
-        }
-    })
+    Ok(ChatResponse::Passthrough(upstream))
 }
 
 #[cfg(test)]
@@ -142,8 +103,8 @@ const TEST_SERVED_MODEL_ID: &str = "served-model";
 async fn invoke(
     port: u16,
     request: ChatRequest,
-    cancellation: RequestCancellation,
-) -> Result<AdapterResponse, AdapterError> {
+    cancellation: InferenceCancellation,
+) -> Result<ChatResponse, InferenceError> {
     invoke_loopback(port, TEST_SERVED_MODEL_ID, request, None, cancellation).await
 }
 
@@ -151,8 +112,8 @@ async fn read_stream(
     mut stream: TcpStream,
     request: ChatRequest,
     classify: Option<RejectionClassifier>,
-    mut cancellation: RequestCancellation,
-) -> Result<AdapterResponse, AdapterError> {
+    mut cancellation: InferenceCancellation,
+) -> Result<ChatResponse, InferenceError> {
     let (status, headers, pending) = read_http_head(&mut stream, &mut cancellation).await?;
     if !(200..300).contains(&status) {
         let mut pending = pending;
@@ -162,7 +123,7 @@ async fn read_stream(
             read_remaining_body(&mut stream, &mut cancellation, &mut pending).await?;
         }
         return unsuccessful(
-            UpstreamResponse {
+            InferencePassthroughResponse {
                 status,
                 headers,
                 body: pending,
@@ -203,7 +164,7 @@ async fn read_stream(
                 }
                 Err(error) => {
                     record_span.record("outcome", "failed");
-                    if matches!(error, AdapterError::Cancelled(_)) {
+                    if matches!(error, InferenceError::Cancelled(_)) {
                         let _ = sender.try_send(Err(error));
                     } else {
                         let _ = sender.send(Err(error)).await;
@@ -213,18 +174,18 @@ async fn read_stream(
         }
         .instrument(stream_span),
     );
-    Ok(AdapterResponse::Stream(receiver))
+    Ok(ChatResponse::Stream(receiver))
 }
 
 async fn forward_stream(
     stream: &mut TcpStream,
     request: &ChatRequest,
     classify: Option<RejectionClassifier>,
-    cancellation: &mut RequestCancellation,
+    cancellation: &mut InferenceCancellation,
     mut pending: Vec<u8>,
     mut chunked: Option<ChunkedBodyDecoder>,
-    sender: &mpsc::Sender<Result<ChatStreamEvent, AdapterError>>,
-) -> Result<(), AdapterError> {
+    sender: &mpsc::Sender<Result<ChatStreamEvent, InferenceError>>,
+) -> Result<(), InferenceError> {
     const MAX_UPSTREAM_STREAM_BUFFER_BYTES: usize = 1024 * 1024;
     let mut done = false;
     let mut forwarded = false;
@@ -268,7 +229,7 @@ async fn forward_stream(
                 }
                 tokio::select! {
                     biased;
-                    reason = cancellation.cancelled() => return Err(AdapterError::Cancelled(reason)),
+                    reason = cancellation.cancelled() => return Err(InferenceError::Cancelled(reason)),
                     result = sender.send(Ok(event)) => {
                         if result.is_err() {
                             return Ok(());
@@ -295,8 +256,8 @@ async fn forward_stream(
         let mut buffer = [0; 8192];
         let read = tokio::select! {
             biased;
-            reason = cancellation.cancelled() => return Err(AdapterError::Cancelled(reason)),
-            value = stream.read(&mut buffer) => value.map_err(|error| AdapterError::Upstream(error.into()))?,
+            reason = cancellation.cancelled() => return Err(InferenceError::Cancelled(reason)),
+            value = stream.read(&mut buffer) => value.map_err(|error| InferenceError::Provider(error.into()))?,
         };
         if read == 0 {
             break;
@@ -323,7 +284,7 @@ async fn forward_stream(
     };
     tokio::select! {
         biased;
-        reason = cancellation.cancelled() => return Err(AdapterError::Cancelled(reason)),
+        reason = cancellation.cancelled() => return Err(InferenceError::Cancelled(reason)),
         _ = sender.send(Ok(completed)) => {}
     }
     Ok(())
@@ -336,7 +297,7 @@ fn stream_failure(
     error: codec::StreamErrorFrame,
     forwarded: bool,
     classify: Option<RejectionClassifier>,
-) -> AdapterError {
+) -> InferenceError {
     error.log_failure(forwarded);
     if !forwarded
         && let Some(invalid) = classify.and_then(|classify| classify(error.status, &error.body))
@@ -346,7 +307,7 @@ fn stream_failure(
             category = %invalid.category,
             "Engine stream error classified as an invalid request"
         );
-        return AdapterError::InvalidRequest(invalid);
+        return InferenceError::InvalidRequest(invalid);
     }
     upstream_transport(TransportError::EngineStreamError(error))
 }
@@ -376,33 +337,27 @@ mod tests {
     use tokio::{io::AsyncWriteExt, sync::watch};
 
     use super::*;
-    use crate::inference::{InferenceAttemptDisposition, InferenceError, InvalidRequest};
-    use crate::test_support::http::read_request;
-    use crate::{
-        model::controller::serving_targets::ServingTargetsRevocationReason,
-        router::{
-            adapters::{AdapterAttempt, AdapterAttemptDisposition, failure_stage},
-            cancellation::RequestCancellationReason,
-            openai::OpenAiRequest,
-        },
+    use crate::inference::{
+        InferenceCancellationReason, InferenceError, InvalidRequest, test_support,
     };
+    use crate::model::engine::test_support::http::read_request;
 
     fn uncancelled() -> (
-        RequestCancellation,
-        watch::Sender<Option<RequestCancellationReason>>,
-        watch::Sender<Option<ServingTargetsRevocationReason>>,
+        InferenceCancellation,
+        watch::Sender<Option<InferenceCancellationReason>>,
+        watch::Sender<Option<InferenceCancellationReason>>,
     ) {
         let (client, client_receiver) = watch::channel(None);
         let (route, route_receiver) = watch::channel(None);
         (
-            RequestCancellation::new(client_receiver, route_receiver),
+            InferenceCancellation::new(client_receiver, route_receiver),
             client,
             route,
         )
     }
 
     async fn collect_events(
-        mut events: mpsc::Receiver<Result<ChatStreamEvent, AdapterError>>,
+        mut events: mpsc::Receiver<Result<ChatStreamEvent, InferenceError>>,
     ) -> Vec<ChatStreamEvent> {
         let mut collected = Vec::new();
         while let Some(event) = events.recv().await {
@@ -525,15 +480,8 @@ mod tests {
 
     #[tokio::test]
     async fn ninfer_controls_reach_the_local_engine_and_its_null_usage_stream_decodes() {
-        let OpenAiRequest::Chat(mut request) = crate::router::openai::decode(
-            "POST",
-            "/v1/chat/completions",
-            crate::router::test_fixtures::PI_CHAT_REQUEST.as_bytes(),
-        )
-        .expect("Pi request") else {
-            panic!("Pi fixture must decode as Chat")
-        };
-        let controls = crate::router::test_fixtures::PI_CHAT_EXTENSIONS;
+        let mut request = test_support::decoded_pi_chat_request();
+        let controls = test_support::PI_CHAT_EXTENSIONS;
         request.request_extensions_json = Some(format!(
             r#"{},"z_above_u64":184467440737095516160}}"#,
             &controls[..controls.len() - 1]
@@ -541,7 +489,7 @@ mod tests {
         let response: &'static [u8] = Box::leak(
             format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{}",
-                crate::router::test_fixtures::NINFER_TEXT_STREAM
+                test_support::NINFER_TEXT_STREAM
             )
             .into_bytes()
             .into_boxed_slice(),
@@ -568,7 +516,7 @@ mod tests {
         assert!(text.contains(r#""seed":18446744073709551615"#));
         assert!(text.contains(r#""z_above_u64":184467440737095516160"#));
 
-        let Ok(AdapterResponse::Stream(mut events)) = result else {
+        let Ok(ChatResponse::Stream(mut events)) = result else {
             panic!("stream response");
         };
         let mut kinds = Vec::new();
@@ -614,10 +562,7 @@ mod tests {
 
         assert!(matches!(
             attempt,
-            InferenceAttempt::Failed {
-                disposition: InferenceAttemptDisposition::NonRetryable,
-                error: InferenceError::InvalidRequest(error),
-            } if error == crate::inference::InvalidRequest::invalid_field(Some("stream"))
+            Err(InferenceError::InvalidRequest(error)) if error == crate::inference::InvalidRequest::invalid_field(Some("stream"))
         ));
     }
 
@@ -627,20 +572,16 @@ mod tests {
         let port = reserved.port();
         let (cancellation, _client, _route) = uncancelled();
 
-        let attempt = AdapterAttempt::from_result(invoke(port, request(false), cancellation).await);
+        let attempt = invoke(port, request(false), cancellation).await;
 
-        let AdapterAttempt::Failed {
-            disposition: AdapterAttemptDisposition::SafeToFallback,
-            error: AdapterError::PreDispatchUnavailable(source),
-        } = &attempt
-        else {
+        let Err(InferenceError::Unavailable(source)) = &attempt else {
             panic!("refused connection must remain a safe pre-dispatch failure");
         };
         let Some(TransportError::Connect(error)) = source.downcast_ref() else {
             panic!("refused connection must retain its transport source");
         };
         assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
-        assert!(attempt.allows_fallback());
+        assert!(attempt.as_ref().is_err_and(InferenceError::allows_fallback));
     }
 
     #[tokio::test]
@@ -652,7 +593,7 @@ mod tests {
         .await;
 
         assert_eq!(body["model"], TEST_SERVED_MODEL_ID);
-        let Ok(AdapterResponse::Complete(completion)) = result else {
+        let Ok(ChatResponse::Complete(completion)) = result else {
             panic!("completion response");
         };
         assert_eq!(completion.model_id, "requested-model");
@@ -667,7 +608,7 @@ mod tests {
         .await;
 
         assert_eq!(body["model"], TEST_SERVED_MODEL_ID);
-        let Ok(AdapterResponse::Stream(mut events)) = result else {
+        let Ok(ChatResponse::Stream(mut events)) = result else {
             panic!("stream response");
         };
         let started = events
@@ -690,7 +631,7 @@ mod tests {
         .await;
 
         assert_eq!(body["model"], TEST_SERVED_MODEL_ID);
-        let Ok(AdapterResponse::Upstream(upstream)) = result else {
+        let Ok(ChatResponse::Passthrough(upstream)) = result else {
             panic!("passthrough response");
         };
         assert_eq!(upstream.status, 404);
@@ -698,8 +639,8 @@ mod tests {
 
     #[test]
     fn non_refused_connection_failure_never_allows_fallback() {
-        let attempt = AdapterAttempt::from_result(Err(upstream_transport(
-            TransportError::Connect(io::Error::from(io::ErrorKind::TimedOut)),
+        let attempt = Err(upstream_transport(TransportError::Connect(
+            io::Error::from(io::ErrorKind::TimedOut),
         )));
 
         assert_no_fallback(&attempt);
@@ -707,8 +648,8 @@ mod tests {
 
     #[test]
     fn successful_connect_write_failure_never_allows_fallback() {
-        let attempt = AdapterAttempt::from_result(Err(upstream_transport(TransportError::Io(
-            io::Error::from(io::ErrorKind::BrokenPipe),
+        let attempt = Err(upstream_transport(TransportError::Io(io::Error::from(
+            io::ErrorKind::BrokenPipe,
         ))));
 
         assert_no_fallback(&attempt);
@@ -734,15 +675,14 @@ mod tests {
         let (cancellation, client, _route) = uncancelled();
         let invoke = tokio::spawn(invoke(port, request(false), cancellation));
         connected.wait().await;
-        client.send_replace(Some(RequestCancellationReason::RequestTimedOut));
-        let attempt = AdapterAttempt::from_result(invoke.await.expect("adapter task"));
+        client.send_replace(Some(InferenceCancellationReason::RequestTimedOut));
+        let attempt = invoke.await.expect("adapter task");
 
         assert!(matches!(
             &attempt,
-            AdapterAttempt::Failed {
-                error: AdapterError::Cancelled(RequestCancellationReason::RequestTimedOut),
-                ..
-            }
+            Err(InferenceError::Cancelled(
+                InferenceCancellationReason::RequestTimedOut
+            ))
         ));
         assert_no_fallback(&attempt);
         release.wait().await;
@@ -772,7 +712,7 @@ mod tests {
 
         assert!(matches!(
             &attempt,
-            AdapterAttempt::Response(AdapterResponse::Upstream(UpstreamResponse {
+            Ok(ChatResponse::Passthrough(InferencePassthroughResponse {
                 status: 503,
                 ..
             }))
@@ -795,10 +735,10 @@ mod tests {
                 .expect("upstream stream");
         });
         let (cancellation, _client, _route) = uncancelled();
-        let attempt = AdapterAttempt::from_result(invoke(port, request(true), cancellation).await);
+        let attempt = invoke(port, request(true), cancellation).await;
 
         assert_no_fallback(&attempt);
-        let AdapterAttempt::Response(AdapterResponse::Stream(mut events)) = attempt else {
+        let Ok(ChatResponse::Stream(mut events)) = attempt else {
             panic!("stream must begin before its malformed second event");
         };
         assert!(matches!(
@@ -821,7 +761,7 @@ mod tests {
             }
         };
         assert!(reasoning_emitted);
-        assert!(matches!(failure, AdapterError::Upstream(_)));
+        assert!(matches!(failure, InferenceError::Provider(_)));
         upstream.await.expect("upstream task");
     }
 
@@ -864,7 +804,7 @@ mod tests {
         let response = invoke(port, chat, cancellation)
             .await
             .expect("chunked stream");
-        let AdapterResponse::Stream(mut events) = response else {
+        let ChatResponse::Stream(mut events) = response else {
             panic!("stream response")
         };
         first_sent.wait().await;
@@ -950,15 +890,15 @@ mod tests {
 
         assert_eq!(events, []);
         assert!(
-            matches!(error, AdapterError::InvalidRequest(invalid) if invalid == InvalidRequest::context_length()),
+            matches!(error, InferenceError::InvalidRequest(invalid) if invalid == InvalidRequest::context_length()),
             "{error:?}"
         );
 
         let (events, error) = engine_stream_failure(refusal, None).await;
 
         assert_eq!(events, []);
-        assert!(matches!(error, AdapterError::Upstream(_)), "{error:?}");
-        assert_eq!(failure_stage(&error), "engine_error");
+        assert!(matches!(error, InferenceError::Provider(_)), "{error:?}");
+        assert_eq!(error.stage(), "engine_error");
     }
 
     #[tokio::test]
@@ -991,8 +931,8 @@ mod tests {
                 },
             ]
         );
-        assert!(matches!(error, AdapterError::Upstream(_)), "{error:?}");
-        assert_eq!(failure_stage(&error), "engine_error");
+        assert!(matches!(error, InferenceError::Provider(_)), "{error:?}");
+        assert_eq!(error.stage(), "engine_error");
         assert!(
             records.iter().any(|record| matches!(
                 record,
@@ -1020,30 +960,31 @@ mod tests {
                 invoke(9, request(false), cancellation).await
             }
         });
-        route.send_replace(Some(ServingTargetsRevocationReason::RouteRevoked));
+        route.send_replace(Some(InferenceCancellationReason::RouteRevoked));
         start.wait().await;
 
         assert!(matches!(
             invoke.await.expect("adapter task"),
-            Err(AdapterError::Cancelled(
-                RequestCancellationReason::RouteRevoked
+            Err(InferenceError::Cancelled(
+                InferenceCancellationReason::RouteRevoked
             ))
         ));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn client_cancellation_stops_a_pending_non_stream_response() {
-        assert_pending_non_stream_cancellation(RequestCancellationReason::ClientDisconnected).await;
+        assert_pending_non_stream_cancellation(InferenceCancellationReason::ClientDisconnected)
+            .await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn request_timeout_stops_a_pending_non_stream_response() {
-        assert_pending_non_stream_cancellation(RequestCancellationReason::RequestTimedOut).await;
+        assert_pending_non_stream_cancellation(InferenceCancellationReason::RequestTimedOut).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn route_revocation_stops_a_pending_non_stream_response() {
-        assert_pending_non_stream_cancellation(RequestCancellationReason::RouteRevoked).await;
+        assert_pending_non_stream_cancellation(InferenceCancellationReason::RouteRevoked).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1069,7 +1010,7 @@ mod tests {
         let response = invoke(port, request(true), cancellation)
             .await
             .expect("stream response");
-        let AdapterResponse::Stream(mut events) = response else {
+        let ChatResponse::Stream(mut events) = response else {
             panic!("stream response")
         };
         frame_sent.wait().await;
@@ -1082,7 +1023,7 @@ mod tests {
             started.event,
             Some(Event::Started(started)) if started.model_id == "requested-model"
         ));
-        route.send_replace(Some(ServingTargetsRevocationReason::RouteRevoked));
+        route.send_replace(Some(InferenceCancellationReason::RouteRevoked));
 
         let cancelled = tokio::time::timeout(std::time::Duration::from_secs(1), async {
             loop {
@@ -1095,13 +1036,13 @@ mod tests {
         .expect("stream cancellation");
         assert!(matches!(
             cancelled,
-            AdapterError::Cancelled(RequestCancellationReason::RouteRevoked)
+            InferenceError::Cancelled(InferenceCancellationReason::RouteRevoked)
         ));
         release.wait().await;
         upstream.await.expect("upstream task");
     }
 
-    async fn assert_pending_non_stream_cancellation(reason: RequestCancellationReason) {
+    async fn assert_pending_non_stream_cancellation(reason: InferenceCancellationReason) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("upstream listener");
@@ -1121,19 +1062,19 @@ mod tests {
         let invoke = tokio::spawn(invoke(port, request(false), cancellation));
         connected.wait().await;
         match reason {
-            RequestCancellationReason::ClientDisconnected => {
+            InferenceCancellationReason::ClientDisconnected => {
                 client.send_replace(Some(reason));
             }
-            RequestCancellationReason::RequestTimedOut => {
+            InferenceCancellationReason::RequestTimedOut => {
                 client.send_replace(Some(reason));
             }
-            RequestCancellationReason::RouteRevoked => {
-                route.send_replace(Some(ServingTargetsRevocationReason::RouteRevoked));
+            InferenceCancellationReason::RouteRevoked => {
+                route.send_replace(Some(InferenceCancellationReason::RouteRevoked));
             }
         }
         assert!(matches!(
             invoke.await.expect("adapter task"),
-            Err(AdapterError::Cancelled(actual)) if actual == reason
+            Err(InferenceError::Cancelled(actual)) if actual == reason
         ));
         release.wait().await;
         upstream.await.expect("upstream task");
@@ -1156,7 +1097,7 @@ mod tests {
         let response = invoke(port, chat, cancellation)
             .await
             .expect("OpenAI-compatible stream");
-        let AdapterResponse::Stream(events) = response else {
+        let ChatResponse::Stream(events) = response else {
             panic!("stream response")
         };
         let events = collect_events(events).await;
@@ -1185,7 +1126,7 @@ mod tests {
         );
     }
 
-    async fn invoke_chunked_error(status: u16, body: &[u8]) -> UpstreamResponse {
+    async fn invoke_chunked_error(status: u16, body: &[u8]) -> InferencePassthroughResponse {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("upstream listener");
@@ -1218,13 +1159,13 @@ mod tests {
             .await
             .expect("chunked upstream response");
         upstream.await.expect("upstream task");
-        let AdapterResponse::Upstream(response) = response else {
+        let ChatResponse::Passthrough(response) = response else {
             panic!("upstream pass-through response")
         };
         response
     }
 
-    async fn invalid_stream_error(body: &'static [u8], include_usage: bool) -> AdapterError {
+    async fn invalid_stream_error(body: &'static [u8], include_usage: bool) -> InferenceError {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("upstream listener");
@@ -1244,7 +1185,7 @@ mod tests {
         let response = invoke(port, chat, cancellation)
             .await
             .expect("stream response");
-        let AdapterResponse::Stream(mut events) = response else {
+        let ChatResponse::Stream(mut events) = response else {
             panic!("stream response")
         };
         let error = loop {
@@ -1258,7 +1199,7 @@ mod tests {
         error
     }
 
-    async fn invalid_chunked_stream_error(chunks: &[&[u8]]) -> AdapterError {
+    async fn invalid_chunked_stream_error(chunks: &[&[u8]]) -> InferenceError {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("upstream listener");
@@ -1284,7 +1225,7 @@ mod tests {
         let response = invoke(port, request(true), cancellation)
             .await
             .expect("stream response");
-        let AdapterResponse::Stream(mut events) = response else {
+        let ChatResponse::Stream(mut events) = response else {
             panic!("stream response")
         };
         let error = loop {
@@ -1303,7 +1244,7 @@ mod tests {
     async fn engine_stream_failure(
         body: &'static [u8],
         classify: Option<RejectionClassifier>,
-    ) -> (Vec<ChatStreamEvent>, AdapterError) {
+    ) -> (Vec<ChatStreamEvent>, InferenceError) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("upstream listener");
@@ -1327,7 +1268,7 @@ mod tests {
         )
         .await
         .expect("stream response");
-        let AdapterResponse::Stream(mut events) = response else {
+        let ChatResponse::Stream(mut events) = response else {
             panic!("stream response")
         };
         let mut forwarded = Vec::new();
@@ -1349,14 +1290,14 @@ mod tests {
             .then(InvalidRequest::context_length)
     }
 
-    fn assert_no_fallback(attempt: &AdapterAttempt) {
+    fn assert_no_fallback(attempt: &InferenceAttempt<ChatResponse>) {
         assert!(
-            !attempt.allows_fallback(),
+            !attempt.as_ref().is_err_and(InferenceError::allows_fallback),
             "a started or ambiguous adapter attempt must not try a fallback target"
         );
     }
 
-    async fn invoke_after_request(response: &'static [u8]) -> AdapterAttempt {
+    async fn invoke_after_request(response: &'static [u8]) -> InferenceAttempt<ChatResponse> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("upstream listener");
@@ -1369,7 +1310,7 @@ mod tests {
             }
         });
         let (cancellation, _client, _route) = uncancelled();
-        let attempt = AdapterAttempt::from_result(invoke(port, request(false), cancellation).await);
+        let attempt = invoke(port, request(false), cancellation).await;
         upstream.await.expect("upstream task");
         attempt
     }
@@ -1378,7 +1319,7 @@ mod tests {
     async fn invoke_capturing(
         stream: bool,
         response: &'static [u8],
-    ) -> (Result<AdapterResponse, AdapterError>, serde_json::Value) {
+    ) -> (Result<ChatResponse, InferenceError>, serde_json::Value) {
         let (result, body) = invoke_capturing_request(request(stream), response).await;
         (
             result,
@@ -1390,7 +1331,7 @@ mod tests {
     async fn invoke_capturing_request(
         request: ChatRequest,
         response: &'static [u8],
-    ) -> (Result<AdapterResponse, AdapterError>, Vec<u8>) {
+    ) -> (Result<ChatResponse, InferenceError>, Vec<u8>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("upstream listener");

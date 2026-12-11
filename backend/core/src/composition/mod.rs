@@ -61,14 +61,15 @@ use crate::{
         ApplicationConfigurationSources, ApplicationController, ApplicationControllerConfiguration,
         service::ApplicationService,
     },
-    model::{controller::InferenceController, service::ModelDeploymentService},
+    model::{owner::InferenceController, service::ModelDeploymentService},
     route_manager::{
         RouteAvailabilityTargetsSource, RouteDeclarationRepository, RouteManager, RouteService,
     },
-    router::{InferenceRouter, activity::ActivityTracker},
-    scheduler::{
-        ControllerLifecycle, ModelScheduler, SchedulerTask, SchedulingRuleService, WakeInbox,
-        wake_channel,
+    router::InferenceRouter,
+    scheduler::{ControllerLifecycle, ModelScheduler, SchedulerTask, SchedulingRuleService},
+    serving_state::{
+        activity::ActivityTracker,
+        wake::{WakeInbox, wake_channel},
     },
 };
 use backend::ObserverStarters;
@@ -123,7 +124,7 @@ struct ManagerBackendServices {
     metrics_service: crate::metrics::MetricsService,
 
     /// The capacity component's node memory read.
-    capacity_service: crate::node_memory::CapacityService,
+    capacity_service: crate::capacity::CapacityService,
 
     /// Publisher of owner reads to open resource watches, parked while nobody watches.
     resource_watch: crate::resource_watch::ResourceWatchHub,
@@ -135,7 +136,7 @@ struct ManagerBackendServices {
     node_control_streams: ManagerNodeControlStreams,
 
     /// Projection of node-hosted deployments into serving targets, stopped with this composition.
-    node_targets: crate::model::controller::NodeTargetProjectorTask,
+    node_targets: crate::model::owner::NodeTargetProjectorTask,
 
     /// The site's in-memory authority, which joins record new nodes into.
     site_repository: SiteRepository,
@@ -405,18 +406,18 @@ where
         application_service
             .observer_controller()
             .set_remote_status_source(coordinator.clone());
-        let site_workloads: Arc<dyn crate::hardware::workloads::SiteWorkloadSource> = Arc::new(
+        let site_workloads: Arc<dyn crate::capacity::workloads::SiteWorkloadSource> = Arc::new(
             controllers::ControllerWorkloads::new(model_controller.deployment_projection(), {
                 let applications = application_service.observer_controller();
                 move || Ok(applications.public_projection()?.deployments)
             }),
         );
         model_controller.set_site_workloads(Arc::clone(&site_workloads));
-        let scheduler_capacity = Arc::new(crate::node_memory::SchedulerCapacityRead::new(
+        let scheduler_capacity = Arc::new(crate::scheduler::SchedulerCapacityRead::new(
             Arc::new(manager_node_registry.clone()),
             Arc::clone(&site_workloads),
         ));
-        let node_memory = Arc::new(crate::node_memory::NodeMemoryRead::new(
+        let node_memory = Arc::new(crate::capacity::NodeMemoryRead::new(
             Arc::new(manager_node_registry.clone()),
             site_workloads,
         ));
@@ -536,7 +537,7 @@ where
             site_service,
             diagnostic_service,
             metrics_service: crate::metrics::MetricsService::new(metric_store),
-            capacity_service: crate::node_memory::CapacityService::new(node_memory),
+            capacity_service: crate::capacity::CapacityService::new(node_memory),
             resource_watch,
             metric_buckets,
             node_control_streams,
@@ -618,7 +619,7 @@ fn metric_catalog(refresh_interval: Duration) -> Vec<MetricDescriptor> {
     descriptors.extend(forwarder_metric_descriptors());
     descriptors.extend(crate::router::metrics::router_metric_descriptors());
     descriptors
-        .extend(crate::model::controller::metrics::deployment_metric_descriptors(refresh_interval));
+        .extend(crate::model::realizer::metrics::deployment_metric_descriptors(refresh_interval));
     descriptors.extend(crate::application::application_metric_descriptors(
         refresh_interval,
     ));
@@ -835,10 +836,10 @@ pub enum CompositionError {
     RuntimeBackend(#[from] dotcore_runtime::RuntimeBackendError),
 
     #[error("Backend composition inference-controller failure")]
-    Controller(#[from] crate::model::controller::ModelLifecycleError),
+    Controller(#[from] crate::model::lifecycle::ModelLifecycleError),
 
     #[error(transparent)]
-    CurrentState(#[from] crate::model::state::CurrentStateError),
+    CurrentState(#[from] crate::model::current_state::CurrentStateError),
 }
 
 /// Opens the site's owner current state for a full-site start after checking that the site keeps
@@ -856,10 +857,10 @@ pub(super) fn open_owner_state(configuration: &SitePaths) -> CompositionResult<F
 }
 
 pub(super) fn lifecycle_current_state_error(
-    error: impl Into<crate::model::state::CurrentStateError>,
+    error: impl Into<crate::model::current_state::CurrentStateError>,
 ) -> CompositionError {
     match error.into() {
-        crate::model::state::CurrentStateError::SiteInput(error) => {
+        crate::model::current_state::CurrentStateError::SiteInput(error) => {
             CompositionError::SiteRepository(error)
         }
         error => CompositionError::CurrentState(error),

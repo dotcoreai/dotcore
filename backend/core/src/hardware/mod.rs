@@ -1,15 +1,12 @@
-//! The owner-neutral hardware substrate: target capability and hardware class selection, the
-//! capacity component's memory pools and fit evaluation, and the accelerator memory attribution
-//! both workload controllers share.
+//! The owner-neutral hardware substrate: target capability and hardware class selection, and the
+//! accelerator memory attribution both workload controllers share.
 //!
 //! Callers read targets and attributed memory figures through this module, so they mean the same
 //! thing in every lane. It owns no product state and never reads either controller's records:
 //! callers pass the facts they own.
 
 pub(crate) mod attribution;
-pub(crate) mod capacity;
 pub(crate) mod selection;
-pub(crate) mod workloads;
 
 /// Whether a workload's execution target hands it accelerator devices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,14 +38,6 @@ mod tests {
             ("mod.rs", include_str!("mod.rs")),
             ("selection.rs", include_str!("selection.rs")),
             ("attribution.rs", include_str!("attribution.rs")),
-            ("capacity/mod.rs", include_str!("capacity/mod.rs")),
-            (
-                "capacity/evaluation.rs",
-                include_str!("capacity/evaluation.rs"),
-            ),
-            ("capacity/node.rs", include_str!("capacity/node.rs")),
-            ("capacity/snapshot.rs", include_str!("capacity/snapshot.rs")),
-            ("workloads.rs", include_str!("workloads.rs")),
         ] {
             let production = source
                 .split("#[cfg(test)]")

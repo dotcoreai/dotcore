@@ -73,7 +73,7 @@ impl SiteRescanService for RescanManagementService {
             .map_err(registry_status)?;
         Ok(Response::new(StartRescanResponse {
             rescan_id: started.rescan_id,
-            expires_at: Some(crate::membership::management::timestamp(started.expires_at)),
+            expires_at: Some(dotcore_proto::timestamp::timestamp_from(started.expires_at)),
         }))
     }
 
@@ -207,7 +207,7 @@ fn attempt(attempt: &RescanAttempt) -> ProtoAttemptOutcome {
                 rescan_attempt_outcome::Outcome::Failed(reason.clone())
             }
         }),
-        at: Some(crate::membership::management::timestamp(attempt.at)),
+        at: Some(dotcore_proto::timestamp::timestamp_from(attempt.at)),
     }
 }
 

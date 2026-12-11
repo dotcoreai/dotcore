@@ -29,7 +29,7 @@ use dotcore_proto::dotcore::{
     },
 };
 
-use crate::model::engine::realization::ResolvedEngineSelection;
+use crate::model::engine::option_realization::ResolvedEngineSelection;
 
 pub(crate) const SEMANTICS_VERSION: u32 = 4;
 
@@ -81,9 +81,9 @@ pub(crate) fn realize_model(
                 if enabled {
                     vision_file = Some(vision.auxiliary_artifact_id.clone());
                 } else {
-                    input_capabilities
-                        .supported_modalities
-                        .retain(|value| *value != ModelInputModality::Image as i32);
+                    input_capabilities.supported_modalities.retain(|value| {
+                        ModelInputModality::try_from(*value) != Ok(ModelInputModality::Image)
+                    });
                     input_capabilities.image_input_capacity = None;
                 }
             }
@@ -171,7 +171,7 @@ mod tests {
     use super::*;
     use dotcore_proto::dotcore::catalog::v1::model_option_parameter_value::Value;
 
-    use crate::test_support::strata::{
+    use crate::model::engine::test_support::strata::{
         DFLASH_ARTIFACT_ID, DRAFT_LAYER_ARTIFACT_ID, INKLING_TOKENIZER_ARTIFACT_ID,
         VISION_ARTIFACT_ID, configuration, inkling_configuration, inkling_options_declaration,
         model, ready_pack_configuration, split_gguf_configuration,

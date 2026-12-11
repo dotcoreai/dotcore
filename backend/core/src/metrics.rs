@@ -18,6 +18,7 @@ use dotcore_observability::{
     MetricWatch, PointValue, QueryError, QueryRange, QueryResult, Reduce, SeriesAggregate,
     WatchError, WatchEvent,
 };
+use dotcore_proto::timestamp::timestamp_from;
 use dotcore_proto::{
     dotcore::metrics::v1::{
         self as proto, ListMetricDescriptorsRequest, ListMetricDescriptorsResponse,
@@ -135,14 +136,6 @@ pub(crate) fn std_duration(duration: &ProtoDuration) -> Option<Duration> {
         .ok()
         .filter(|nanos| *nanos < 1_000_000_000)?;
     Some(Duration::new(seconds, nanos))
-}
-
-pub(crate) fn timestamp(time: SystemTime) -> Timestamp {
-    let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
-    Timestamp {
-        seconds: since.as_secs().try_into().unwrap_or(i64::MAX),
-        nanos: since.subsec_nanos() as i32,
-    }
 }
 
 pub(crate) fn system_time(timestamp: &Timestamp) -> Option<SystemTime> {
@@ -364,12 +357,12 @@ fn query_result(result: QueryResult) -> proto::MetricQueryResult {
     proto::MetricQueryResult {
         effective_step: Some(duration(result.effective_step)),
         covered_range: Some(proto::MetricTimeRange {
-            start: Some(timestamp(result.covered_start)),
-            end: Some(timestamp(result.covered_end)),
+            start: Some(timestamp_from(result.covered_start)),
+            end: Some(timestamp_from(result.covered_end)),
         }),
         incarnation: Some(proto::MetricStoreIncarnation {
             id: result.incarnation.id,
-            started_at: Some(timestamp(result.incarnation.started_at)),
+            started_at: Some(timestamp_from(result.incarnation.started_at)),
         }),
         series: result
             .series
@@ -384,7 +377,7 @@ fn query_result(result: QueryResult) -> proto::MetricQueryResult {
                     .points
                     .into_iter()
                     .map(|point| proto::MetricPoint {
-                        bucket_start: Some(timestamp(point.bucket_start)),
+                        bucket_start: Some(timestamp_from(point.bucket_start)),
                         provisional: point.provisional,
                         value: Some(match point.value {
                             PointValue::Gauge(value) => metric_point::Value::Gauge(value),

@@ -375,14 +375,6 @@ fn timestamp_to_system_time(
     Ok(UNIX_EPOCH + Duration::new(timestamp.seconds as u64, timestamp.nanos as u32))
 }
 
-fn timestamp_from(time: SystemTime) -> dotcore_proto::google::protobuf::Timestamp {
-    let duration = time.duration_since(UNIX_EPOCH).unwrap_or_default();
-    dotcore_proto::google::protobuf::Timestamp {
-        seconds: duration.as_secs().try_into().unwrap_or(i64::MAX),
-        nanos: duration.subsec_nanos() as i32,
-    }
-}
-
 fn map_history(
     history: crate::management_logs::DeploymentLogHistory,
 ) -> ReadDeploymentLogsResponse {
@@ -405,7 +397,9 @@ fn map_history(
             })
             .collect(),
         entries: history.entries.into_iter().map(map_entry).collect(),
-        next_before_timestamp: history.next_before_timestamp.map(timestamp_from),
+        next_before_timestamp: history
+            .next_before_timestamp
+            .map(dotcore_proto::timestamp::timestamp_from),
         history_state: if history.older_output_may_remain {
             DeploymentLogHistoryState::OlderOutputMayRemain as i32
         } else {
@@ -417,7 +411,7 @@ fn map_history(
             .into_iter()
             .map(|(source_name, timestamp)| DeploymentLogResumePosition {
                 source_name,
-                latest_timestamp: Some(timestamp_from(timestamp)),
+                latest_timestamp: Some(dotcore_proto::timestamp::timestamp_from(timestamp)),
             })
             .collect(),
     }
@@ -434,7 +428,7 @@ fn map_entry(
             dotcore_runtime::RuntimeLogStreamKind::Stdout => DeploymentLogStream::Stdout as i32,
             dotcore_runtime::RuntimeLogStreamKind::Stderr => DeploymentLogStream::Stderr as i32,
         },
-        timestamp: Some(timestamp_from(entry.timestamp)),
+        timestamp: Some(dotcore_proto::timestamp::timestamp_from(entry.timestamp)),
         content: entry.content,
         truncated: entry.truncated,
     }

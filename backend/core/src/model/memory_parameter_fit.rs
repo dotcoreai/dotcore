@@ -17,10 +17,8 @@ use dotcore_proto::dotcore::{
 };
 
 use crate::{
-    hardware::{
-        capacity::{EstimatePart, MemoryParameterRange, Policy, largest_fitting_value},
-        selection::SelectedTargetCapabilities,
-    },
+    capacity::{EstimatePart, MemoryParameterRange, Policy, largest_fitting_value},
+    hardware::selection::SelectedTargetCapabilities,
     model::resolution::{ResolvedLocalModelValues, apply_profile_defaults, evaluate_values},
 };
 

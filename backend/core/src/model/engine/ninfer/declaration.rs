@@ -36,9 +36,9 @@ use dotcore_proto::dotcore::{
 };
 
 use super::MAXIMUM_MTP_TOKEN_COUNT;
+use crate::inference::unsigned_parameter_value;
 use crate::model::engine::{
     declaration::{classes_outside_vendors, kv_cache_precision_option_ids},
-    definition::unsigned_parameter_value,
     release_host_cache_parameter_id,
 };
 
@@ -82,7 +82,7 @@ pub(crate) fn validate_parameter_values(values: &ParameterValues) -> Result<(), 
 /// ninfer's own bounds.
 pub(crate) fn validate_engine_release(engine: &EngineRelease) -> Vec<anyhow::Error> {
     let mut errors = Vec::new();
-    if engine.engine_kind != EngineKind::Ninfer as i32 {
+    if engine.engine_kind() != EngineKind::Ninfer {
         errors.push(anyhow::anyhow!(
             "ninfer engine release has a mismatched engine kind"
         ));
@@ -142,11 +142,11 @@ pub(crate) fn validate_model_configuration(
     engine: &EngineRelease,
 ) -> Vec<anyhow::Error> {
     let mut errors = Vec::new();
-    if engine.engine_kind != EngineKind::Ninfer as i32
+    if engine.engine_kind() != EngineKind::Ninfer
         || configuration
             .engine_configuration
             .as_ref()
-            .is_none_or(|wrapper| wrapper.engine_kind != EngineKind::Ninfer as i32)
+            .is_none_or(|wrapper| wrapper.engine_kind() != EngineKind::Ninfer)
     {
         errors.push(anyhow::anyhow!(
             "ninfer configuration has a mismatched engine wrapper or release kind"
@@ -296,7 +296,11 @@ fn validate_execution_shape(
         .execution_capabilities
         .as_ref()
         .is_some_and(|capabilities| {
-            capabilities.supported_parallel_shapes == [ModelParallelShape::One as i32]
+            capabilities
+                .supported_parallel_shapes
+                .iter()
+                .map(|shape| ModelParallelShape::try_from(*shape))
+                .eq([Ok(ModelParallelShape::One)])
         });
     if !one_target {
         errors.push(anyhow::anyhow!(
@@ -409,7 +413,7 @@ fn valid_realization(
         }
         (Some(ModelOptionKind::SpeculativeDecoding(kind)), Some(Realization::Mtp(_))) => {
             *mtp_count += 1;
-            kind.method == SpeculativeDecodingMethod::Mtp as i32
+            kind.method() == SpeculativeDecodingMethod::Mtp
                 && parameter_has_type(option, SPECULATIVE_TOKEN_COUNT_PARAMETER_ID, |kind| {
                     matches!(kind, ModelOptionParameterType::UnsignedInteger(_))
                 })
@@ -461,12 +465,12 @@ mod tests {
 
     use super::*;
     use crate::{
-        model::resolution::{
-            ModelLaunchResolutionError, apply_profile_defaults, resolve_local_launch,
-        },
-        test_support::{
+        model::engine::test_support::{
             ninfer::{configuration, model, release},
             unsigned_parameter_values,
+        },
+        model::resolution::{
+            ModelLaunchResolutionError, apply_profile_defaults, resolve_local_launch,
         },
     };
 
@@ -881,7 +885,7 @@ mod tests {
                 claim_while_running: false,
                 engine_margin_bytes: None,
                 whole_pool_claim: false,
-                status: crate::test_support::fitted(),
+                status: crate::model::engine::test_support::fitted(),
             })
         );
     }
@@ -1149,7 +1153,7 @@ profiles:
 
     /// Loads the profile-shaped engine and the given model with the shared hardware classes.
     fn catalog_with_model(model: &str) -> dotcore_catalog::Catalog {
-        crate::test_support::catalog_with_files(&[
+        crate::model::engine::test_support::catalog_with_files(&[
             ("engines/ninfer.yaml", CATALOG_ENGINE),
             ("models/ninfer-model.yaml", model),
         ])
@@ -1172,8 +1176,9 @@ profiles:
                 ..Default::default()
             },
         )?;
-        let (target, inventory) =
-            crate::test_support::execution_target_capabilities(ExecutionPlatform::linux_amd64());
+        let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
+            ExecutionPlatform::linux_amd64(),
+        );
 
         resolve_local_launch(
             catalog,

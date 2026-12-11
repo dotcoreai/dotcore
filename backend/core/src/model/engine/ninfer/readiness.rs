@@ -346,7 +346,7 @@ fn parse_http_headers(headers: &[u8]) -> Result<(u16, Option<usize>), anyhow::Er
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::loopback_endpoint;
+    use crate::model::engine::test_support::loopback_endpoint;
 
     const MODELS: &str = r#"{"object":"list","data":[{"id":"qwen3-8-27b","object":"model","owned_by":"ninfer","max_model_len":250000}]}"#;
 
@@ -510,7 +510,8 @@ ninfer_context_pool_bytes{domain=\"device\",kind=\"capacity\"} 2771177472
 ";
 
     fn snapshot() -> ResolvedLocalModelDeploymentSnapshot {
-        match crate::test_support::ninfer::local_model_snapshot("qwen3-8-27b").source {
+        match crate::model::engine::test_support::ninfer::local_model_snapshot("qwen3-8-27b").source
+        {
             Some(dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(
                 local,
             )) => local,

@@ -33,10 +33,8 @@ use dotcore_proto::{
     google::protobuf::Empty,
 };
 
-use crate::model::{
-    engine::speculative_draft::{self, SpeculativeDraft},
-    memory_mode::MemoryMode,
-};
+use crate::inference::memory_mode::MemoryMode;
+use crate::model::engine::speculative_draft::{self, SpeculativeDraft};
 
 /// Version of the symbolic plan; plans retained in an older format must be recreated.
 pub(super) const PLAN_FORMAT_VERSION: u32 = 4;
@@ -257,7 +255,7 @@ fn resolved_state(
         .resolved_engine_state
         .as_ref()
         .filter(|state| {
-            state.engine_kind == EngineKind::LlamaCpp as i32
+            state.engine_kind() == EngineKind::LlamaCpp
                 && state.semantics_version == super::realization::SEMANTICS_VERSION
         })
         .and_then(|state| state.state.as_ref())
@@ -310,7 +308,7 @@ fn validate_resolved_consistency(
                     .ok_or(LlamaCppPlanError::InvalidResolvedState)?;
                 (count > 0)
                     == fixed.speculative.as_ref().is_some_and(|settings| {
-                        settings.method == LlamaCppSpeculativeMethod::Mtp as i32
+                        settings.method() == LlamaCppSpeculativeMethod::Mtp
                             && settings.draft == mtp.draft
                             && settings.draft_maximum == count
                     })
@@ -699,7 +697,7 @@ pub(crate) enum LlamaCppPlanError {
     #[error("llama.cpp custom argument {:?} conflicts with resolved settings", crate::model::engine::custom_argument_flag(.0))]
     ConflictingCustomArgument(String),
     #[error(transparent)]
-    MemoryMode(#[from] crate::model::memory_mode::NoMemoryMode),
+    MemoryMode(#[from] crate::inference::memory_mode::NoMemoryMode),
 }
 
 #[cfg(test)]
@@ -712,7 +710,8 @@ mod tests {
 
     #[test]
     fn fixed_template_and_sampling_settings_produce_exact_arguments() {
-        let mut snapshot = crate::test_support::local_model_snapshot("fixture-model");
+        let mut snapshot =
+            dotcore_domain::test_support::model::local_model_snapshot("fixture-model");
         let local = match snapshot.source.as_mut().expect("snapshot source") {
             dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(local) => {
                 local
@@ -782,7 +781,8 @@ mod tests {
 
     #[test]
     fn empty_sampling_settings_emit_no_arguments() {
-        let mut snapshot = crate::test_support::local_model_snapshot("fixture-model");
+        let mut snapshot =
+            dotcore_domain::test_support::model::local_model_snapshot("fixture-model");
         let local = match snapshot.source.as_mut().expect("snapshot source") {
             dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(local) => {
                 local
@@ -815,7 +815,8 @@ mod tests {
 
     #[test]
     fn custom_tokens_preserve_exact_argv_semantics() {
-        let mut snapshot = crate::test_support::local_model_snapshot("fixture-model");
+        let mut snapshot =
+            dotcore_domain::test_support::model::local_model_snapshot("fixture-model");
         let local = match snapshot.source.as_mut().expect("snapshot source") {
             dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(local) => {
                 local
@@ -883,7 +884,8 @@ mod tests {
             "-lm",
             "--load-mode=mmap",
         ] {
-            let mut snapshot = crate::test_support::local_model_snapshot("fixture-model");
+            let mut snapshot =
+                dotcore_domain::test_support::model::local_model_snapshot("fixture-model");
             let local = match snapshot.source.as_mut().expect("snapshot source") {
                 dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(
                     local,
@@ -906,7 +908,8 @@ mod tests {
 
     #[test]
     fn unified_memory_translation_disables_mmap_once() {
-        let mut snapshot = crate::test_support::local_model_snapshot("fixture-model");
+        let mut snapshot =
+            dotcore_domain::test_support::model::local_model_snapshot("fixture-model");
         let local = match snapshot.source.as_mut().expect("snapshot source") {
             dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(local) => {
                 local
@@ -961,7 +964,8 @@ mod tests {
 
     #[test]
     fn prompt_cache_memory_bounds_the_host_prompt_cache() {
-        let mut snapshot = crate::test_support::local_model_snapshot("fixture-model");
+        let mut snapshot =
+            dotcore_domain::test_support::model::local_model_snapshot("fixture-model");
         let local = match snapshot.source.as_mut().expect("snapshot source") {
             dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(local) => {
                 local
@@ -1005,7 +1009,8 @@ mod tests {
 
     #[test]
     fn custom_prompt_cache_arguments_are_reserved_only_when_the_schema_owns_them() {
-        let mut snapshot = crate::test_support::local_model_snapshot("fixture-model");
+        let mut snapshot =
+            dotcore_domain::test_support::model::local_model_snapshot("fixture-model");
         let local = match snapshot.source.as_mut().expect("snapshot source") {
             dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(local) => {
                 local
@@ -1057,7 +1062,8 @@ mod tests {
 
     #[test]
     fn parallel_requests_set_the_slot_count_with_a_unified_kv_cache() {
-        let mut snapshot = crate::test_support::local_model_snapshot("fixture-model");
+        let mut snapshot =
+            dotcore_domain::test_support::model::local_model_snapshot("fixture-model");
         let local = match snapshot.source.as_mut().expect("snapshot source") {
             dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(local) => {
                 local
@@ -1085,7 +1091,8 @@ mod tests {
 
     #[test]
     fn translation_requires_parallel_requests_like_the_total_context() {
-        let mut snapshot = crate::test_support::local_model_snapshot("fixture-model");
+        let mut snapshot =
+            dotcore_domain::test_support::model::local_model_snapshot("fixture-model");
         let local = match snapshot.source.as_mut().expect("snapshot source") {
             dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(local) => {
                 local
@@ -1126,7 +1133,7 @@ mod tests {
 
     #[test]
     fn engine_defaults_launch_one_shared_total_context_without_a_per_request_cap() {
-        let snapshot = crate::test_support::local_model_snapshot("fixture-model");
+        let snapshot = dotcore_domain::test_support::model::local_model_snapshot("fixture-model");
         let Some(dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(
             local,
         )) = snapshot.source
@@ -1212,7 +1219,8 @@ mod tests {
                 )
             );
 
-            let mut snapshot = crate::test_support::local_model_snapshot("fixture-model");
+            let mut snapshot =
+                dotcore_domain::test_support::model::local_model_snapshot("fixture-model");
             let local = match snapshot.source.as_mut().expect("snapshot source") {
                 dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(
                     local,
@@ -1229,7 +1237,8 @@ mod tests {
 
     #[test]
     fn a_context_per_request_below_the_total_context_caps_each_slot() {
-        let mut snapshot = crate::test_support::local_model_snapshot("fixture-model");
+        let mut snapshot =
+            dotcore_domain::test_support::model::local_model_snapshot("fixture-model");
         let local = match snapshot.source.as_mut().expect("snapshot source") {
             dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(local) => {
                 local
@@ -1391,7 +1400,8 @@ mod tests {
                 )
             );
 
-            let mut snapshot = crate::test_support::local_model_snapshot("fixture-model");
+            let mut snapshot =
+                dotcore_domain::test_support::model::local_model_snapshot("fixture-model");
             let Some(dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(
                 local,
             )) = snapshot.source.as_mut()
@@ -1409,7 +1419,8 @@ mod tests {
 
     #[test]
     fn custom_slot_and_unified_kv_arguments_are_always_reserved() {
-        let mut snapshot = crate::test_support::local_model_snapshot("fixture-model");
+        let mut snapshot =
+            dotcore_domain::test_support::model::local_model_snapshot("fixture-model");
         let local = match snapshot.source.as_mut().expect("snapshot source") {
             dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(local) => {
                 local
@@ -1444,7 +1455,7 @@ mod tests {
 
     #[test]
     fn translation_produces_the_exact_symbolic_portable_plan() {
-        let snapshot = crate::test_support::local_model_snapshot("fixture-model");
+        let snapshot = dotcore_domain::test_support::model::local_model_snapshot("fixture-model");
         let mut local = match snapshot.source.expect("snapshot source") {
             dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(local) => {
                 local
@@ -1672,7 +1683,8 @@ mod tests {
         ];
 
         // A deployment created before the option existed keeps its cache-type arguments.
-        let mut snapshot = crate::test_support::local_model_snapshot("fixture-model");
+        let mut snapshot =
+            dotcore_domain::test_support::model::local_model_snapshot("fixture-model");
         let local = match snapshot.source.as_mut().expect("snapshot source") {
             dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(local) => {
                 local
@@ -1713,7 +1725,8 @@ mod tests {
 
     #[test]
     fn retained_plans_in_an_older_format_require_recreating_the_deployment() {
-        let mut snapshot = crate::test_support::local_model_snapshot("fixture-model");
+        let mut snapshot =
+            dotcore_domain::test_support::model::local_model_snapshot("fixture-model");
         let local = match snapshot.source.as_mut().expect("snapshot source") {
             dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(local) => {
                 local
@@ -1814,7 +1827,7 @@ mod tests {
         )
         .expect("MTP realization");
 
-        let snapshot = crate::test_support::local_model_snapshot("fixture-model");
+        let snapshot = dotcore_domain::test_support::model::local_model_snapshot("fixture-model");
         let Some(Source::Local(mut local)) = snapshot.source else {
             panic!("local snapshot");
         };
@@ -1892,7 +1905,7 @@ mod tests {
         )
         .expect("KV cache precision realization");
 
-        let snapshot = crate::test_support::local_model_snapshot("fixture-model");
+        let snapshot = dotcore_domain::test_support::model::local_model_snapshot("fixture-model");
         let Some(Source::Local(mut local)) = snapshot.source else {
             panic!("local snapshot");
         };
@@ -1911,7 +1924,7 @@ mod tests {
         context_per_request: Option<u64>,
         engine_margin_bytes: Option<u64>,
     ) -> ResolvedLocalModelDeploymentSnapshot {
-        let snapshot = crate::test_support::local_model_snapshot("fixture-model");
+        let snapshot = dotcore_domain::test_support::model::local_model_snapshot("fixture-model");
         let Some(dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(
             mut local,
         )) = snapshot.source
@@ -1971,7 +1984,7 @@ mod tests {
 
     /// Builds the fixture snapshot with the single micro-batch fixed setting on.
     fn single_micro_batch_snapshot() -> ResolvedLocalModelDeploymentSnapshot {
-        let snapshot = crate::test_support::local_model_snapshot("fixture-model");
+        let snapshot = dotcore_domain::test_support::model::local_model_snapshot("fixture-model");
         let Some(dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(
             mut local,
         )) = snapshot.source

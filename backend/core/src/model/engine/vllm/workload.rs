@@ -22,7 +22,7 @@ use dotcore_runtime::{
 use super::plan::{
     MODEL_BINDING_ID, PLAN_FORMAT_VERSION, SPECULATIVE_DRAFT_BINDING_ID, TEMPLATE_BINDING_ID,
 };
-use crate::model::resolved::ResolvedModelLaunch;
+use crate::model::engine::resolved_launch::ResolvedModelLaunch;
 
 /// Executable artifact kinds a vLLM engine artifact can provide.
 pub(super) const ARTIFACT_KINDS: &[WorkloadArtifactKind] = &[WorkloadArtifactKind::Oci];
@@ -88,8 +88,8 @@ fn validate_runtime_constraints<'a>(
         .resolved_engine_state
         .as_ref()
         .filter(|state| {
-            model.engine.kind == EngineKind::Vllm as i32
-                && state.engine_kind == EngineKind::Vllm as i32
+            model.engine.kind == EngineKind::Vllm
+                && state.engine_kind() == EngineKind::Vllm
                 && state.semantics_version == super::realization::SEMANTICS_VERSION
         })
         .and_then(|state| state.state.as_ref())
@@ -285,16 +285,17 @@ mod tests {
         const IMAGE_ID: &str =
             "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
         let mut model = ResolvedModelLaunch::from_snapshot(
-            &crate::test_support::local_model_snapshot("fixture-model"),
+            &dotcore_domain::test_support::model::local_model_snapshot("fixture-model"),
         )
         .expect("resolved launch");
-        model.engine.kind = EngineKind::Vllm as i32;
+        model.engine.kind = EngineKind::Vllm;
         model.engine.platform.operating_system = "linux".to_owned();
         model.engine.platform.architecture = "amd64".to_owned();
         model.engine.platform.accelerator = "nvidia".to_owned();
-        model.engine.source = crate::model::resolved::ResolvedEngineSource::OciImage {
-            reference: "registry.dotcore.test/fixture:dev".to_owned(),
-        };
+        model.engine.source =
+            crate::model::engine::resolved_launch::ResolvedEngineSource::OciImage {
+                reference: "registry.dotcore.test/fixture:dev".to_owned(),
+            };
         model.engine.launch_identity = IMAGE_ID.to_owned();
         model.plan = PortableModelLaunchPlan {
             format_version: PLAN_FORMAT_VERSION,
@@ -343,7 +344,8 @@ mod tests {
             .into_iter()
             .find(|release| release.engine_kind == EngineKind::Vllm as i32)
             .expect("vLLM engine release");
-        let mut snapshot = crate::test_support::local_model_snapshot("fixture-model");
+        let mut snapshot =
+            dotcore_domain::test_support::model::local_model_snapshot("fixture-model");
         let Some(dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(
             local,
         )) = snapshot.source.as_mut()
@@ -356,13 +358,14 @@ mod tests {
             .expect("engine artifact")
             .storage_bindings = release.storage_bindings;
         let mut model = ResolvedModelLaunch::from_snapshot(&snapshot).expect("resolved launch");
-        model.engine.kind = EngineKind::Vllm as i32;
+        model.engine.kind = EngineKind::Vllm;
         model.engine.platform.operating_system = "linux".to_owned();
         model.engine.platform.architecture = "amd64".to_owned();
         model.engine.platform.accelerator = "nvidia".to_owned();
-        model.engine.source = crate::model::resolved::ResolvedEngineSource::OciImage {
-            reference: "registry.dotcore.test/fixture:dev".to_owned(),
-        };
+        model.engine.source =
+            crate::model::engine::resolved_launch::ResolvedEngineSource::OciImage {
+                reference: "registry.dotcore.test/fixture:dev".to_owned(),
+            };
         model.engine.launch_identity = IMAGE_ID.to_owned();
         model.plan = PortableModelLaunchPlan {
             format_version: PLAN_FORMAT_VERSION,

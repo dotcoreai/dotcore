@@ -29,7 +29,7 @@ use super::{
         TOKENIZER_BINDING_ID, VISION_BINDING_ID,
     },
 };
-use crate::model::resolved::ResolvedModelLaunch;
+use crate::model::engine::resolved_launch::ResolvedModelLaunch;
 
 /// Executable artifact kinds a Strata engine artifact can provide.
 pub(super) const ARTIFACT_KINDS: &[WorkloadArtifactKind] = &[WorkloadArtifactKind::Oci];
@@ -103,8 +103,8 @@ fn validate_runtime_constraints(
         .resolved_engine_state
         .as_ref()
         .is_some_and(|state| {
-            model.engine.kind == EngineKind::Strata as i32
-                && state.engine_kind == EngineKind::Strata as i32
+            model.engine.kind == EngineKind::Strata
+                && state.engine_kind() == EngineKind::Strata
                 && state.semantics_version == super::realization::SEMANTICS_VERSION
                 && matches!(state.state.as_ref(), Some(State::Strata(_)))
         });
@@ -243,9 +243,10 @@ mod tests {
     #[test]
     fn workload_runs_the_wrapper_under_init_on_one_device_with_a_read_only_model_mount() {
         let mut model = resolved();
-        model.engine.source = crate::model::resolved::ResolvedEngineSource::OciImage {
-            reference: "dotcore/strata:0.2.13".to_owned(),
-        };
+        model.engine.source =
+            crate::model::engine::resolved_launch::ResolvedEngineSource::OciImage {
+                reference: "dotcore/strata:0.2.13".to_owned(),
+            };
         model.engine.launch_identity = IMAGE_ID.to_owned();
 
         let workload = workload(&model, &target(&["GPU-0"]), &prepared()).expect("workload");
@@ -303,9 +304,9 @@ mod tests {
     #[test]
     fn pack_path_mounts_the_model_folder_and_the_draft_layer() {
         let model = ResolvedModelLaunch::from_snapshot(
-            &crate::test_support::strata::local_model_snapshot_with(
+            &crate::model::engine::test_support::strata::local_model_snapshot_with(
                 "qwen3-8-flash-next",
-                &crate::test_support::strata::split_gguf_configuration(),
+                &crate::model::engine::test_support::strata::split_gguf_configuration(),
             ),
         )
         .expect("resolved Strata launch");
@@ -358,7 +359,7 @@ mod tests {
             for (vision, dflash) in [(false, false), (true, false), (false, true), (true, true)] {
                 let case = format!("{binding_id}, vision {vision}, DFlash {dflash}");
                 let launch = ResolvedModelLaunch::from_snapshot(
-                    &crate::test_support::strata::inkling_model_snapshot(
+                    &crate::model::engine::test_support::strata::inkling_model_snapshot(
                         binding_id, vision, dflash,
                     ),
                 )
@@ -469,9 +470,9 @@ mod tests {
     }
 
     fn resolved() -> ResolvedModelLaunch {
-        ResolvedModelLaunch::from_snapshot(&crate::test_support::strata::local_model_snapshot(
-            "qwen3-6-35b-a3b",
-        ))
+        ResolvedModelLaunch::from_snapshot(
+            &crate::model::engine::test_support::strata::local_model_snapshot("qwen3-6-35b-a3b"),
+        )
         .expect("resolved Strata launch")
     }
 

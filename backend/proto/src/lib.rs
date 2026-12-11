@@ -5,6 +5,7 @@
     reason = "prost and pbjson generated bindings included below emit formatting borrows"
 )]
 
+pub mod timestamp;
 pub mod yaml;
 
 /// Protobuf descriptor set generated from the contract source.

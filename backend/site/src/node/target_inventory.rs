@@ -678,6 +678,23 @@ pub trait TargetCapabilitySource: Send + Sync {
                 + '_,
         >,
     >;
+
+    /// Collects one inventory for admitting a workload on `execution_target_id`. A source that
+    /// tracks node liveness first waits a bounded time for that target's node to renew lapsed
+    /// contact; others observe as usual.
+    fn observe_for_admission<'a>(
+        &'a self,
+        _execution_target_id: &'a str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<TargetCapabilityInventory, TargetCapabilitySourceError>,
+                > + Send
+                + 'a,
+        >,
+    > {
+        self.observe()
+    }
 }
 
 /// Failure while refreshing target-attributed capability observations.

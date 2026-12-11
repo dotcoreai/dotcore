@@ -32,7 +32,7 @@ use dotcore_proto::dotcore::{
     },
 };
 
-use crate::model::memory_mode::MemoryMode;
+use crate::inference::memory_mode::MemoryMode;
 
 pub(super) const PLAN_FORMAT_VERSION: u32 = 5;
 const SERVER_BINARY: &str = "/usr/local/bin/ninfer-serve";
@@ -226,7 +226,7 @@ fn resolved_state(
         .resolved_engine_state
         .as_ref()
         .filter(|state| {
-            state.engine_kind == EngineKind::Ninfer as i32
+            state.engine_kind() == EngineKind::Ninfer
                 && state.semantics_version == super::realization::SEMANTICS_VERSION
         })
         .and_then(|state| state.state.as_ref())
@@ -510,7 +510,7 @@ pub(crate) enum NinferPlanError {
     #[error("ninfer custom argument {:?} conflicts with resolved settings", crate::model::engine::custom_argument_flag(.0))]
     ConflictingCustomArgument(String),
     #[error(transparent)]
-    MemoryMode(#[from] crate::model::memory_mode::NoMemoryMode),
+    MemoryMode(#[from] crate::inference::memory_mode::NoMemoryMode),
 }
 
 #[cfg(test)]
@@ -518,7 +518,7 @@ mod tests {
     use dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source;
 
     use super::*;
-    use crate::test_support::ninfer::{
+    use crate::model::engine::test_support::ninfer::{
         local_model_snapshot, local_model_snapshot_with, parameter_values, refresh_launch_plan,
     };
 

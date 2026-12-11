@@ -11,10 +11,10 @@
 use std::pin::Pin;
 
 use dotcore_proto::dotcore::inference::private::v1::{
-    ExactServingTarget, ExactTargetAdmitted, ExactTargetFailure, ExactTargetFailureDisposition,
-    ExactTargetFailureKind, ExactTargetRejected, ExactTargetRejectionReason,
-    InvokeExactTargetRequest, InvokeExactTargetResponse, PassthroughHeader, PassthroughResponse,
-    RequestErrorCategory, invoke_exact_target_request,
+    ExactServingTarget, ExactTargetAdmitted, ExactTargetFailure, ExactTargetFailureKind,
+    ExactTargetRejected, ExactTargetRejectionReason, InvokeExactTargetRequest,
+    InvokeExactTargetResponse, PassthroughHeader, PassthroughResponse, RequestErrorCategory,
+    invoke_exact_target_request,
     invoke_exact_target_response::Frame,
     peer_inference_service_server::{
         PeerInferenceService as PeerInferenceServiceContract, PeerInferenceServiceServer,
@@ -28,22 +28,15 @@ use tokio::sync::{mpsc, watch};
 use tonic::{Request, Response, Status};
 use tracing::{debug, warn};
 
-use super::{
-    adapters::{AdapterAttempt, AdapterAttemptDisposition, AdapterError, AdapterResponse},
-    cancellation::{RequestCancellation, RequestCancellationReason},
-    request_controls,
-};
+use super::cancellation::{RequestCancellation, RequestCancellationReason};
 use crate::{
-    inference::{InferenceError, InferenceRequest, InvalidRequest, InvalidRequestCategory},
-    model::controller::serving_targets::{
-        LocalServingTarget, LocalServingTargetsSource, ServingTargetsLease,
+    inference::{
+        ChatResponse, DecisionResponse, InferenceError, InferenceRequest, InferenceResponse,
+        InvalidRequest, InvalidRequestCategory, PEER_INFERENCE_MESSAGE_LIMIT_BYTES,
+        request_controls,
     },
+    serving_state::{LocalServingTarget, LocalServingTargetsSource, ServingTargetsLease},
 };
-
-/// Largest encoded peer inference message in either direction: a complete public request body
-/// plus room for the exact-target identity and protobuf framing.
-pub(crate) const PEER_INFERENCE_MESSAGE_LIMIT_BYTES: usize =
-    super::http::MAX_OPENAI_REQUEST_BODY_BYTES + 1024 * 1024;
 
 /// Ordered frames of one exact-target attempt as sent to the manager.
 type ExactTargetFrames =
@@ -305,7 +298,7 @@ impl AdmittedAttempt {
             }
         };
         let outcome = match attempt {
-            AdapterAttempt::Response(AdapterResponse::Stream(mut events)) => loop {
+            Ok(InferenceResponse::Chat(ChatResponse::Stream(mut events))) => loop {
                 let event = tokio::select! {
                     biased;
                     reason = cancellation.cancelled() => {
@@ -325,27 +318,18 @@ impl AdmittedAttempt {
                             break "manager_disconnected";
                         }
                     }
-                    Some(Err(error)) => {
-                        break failed(
-                            &frames,
-                            AdapterAttemptDisposition::StartedOrAmbiguous,
-                            &error,
-                        )
-                        .await;
-                    }
+                    Some(Err(error)) => break failed(&frames, &error).await,
                     None => break "stream_completed",
                 }
             },
-            AdapterAttempt::Response(response) => match cancellation.reason() {
+            Ok(response) => match cancellation.reason() {
                 Some(reason) => cancelled(&frames, reason).await,
                 None => {
                     let _ = send(&frames, response_frame(response)).await;
                     "completed"
                 }
             },
-            AdapterAttempt::Failed { disposition, error } => {
-                failed(&frames, disposition, &error).await
-            }
+            Err(error) => failed(&frames, &error).await,
         };
         debug!(
             event_kind = "peer_inference_attempt",
@@ -361,20 +345,27 @@ fn serves(local: &LocalServingTarget, target: &ExactServingTarget) -> bool {
         && local.binding_token() == target.binding_token
 }
 
-fn response_frame(response: AdapterResponse) -> Frame {
+fn response_frame(response: InferenceResponse) -> Frame {
     match response {
-        AdapterResponse::Complete(result) => Frame::Completion(result),
-        AdapterResponse::Decision(result) => Frame::DecisionResult(result),
-        AdapterResponse::Upstream(response) => Frame::Passthrough(PassthroughResponse {
-            status: u32::from(response.status),
-            headers: response
-                .headers
-                .into_iter()
-                .map(|(name, value)| PassthroughHeader { name, value })
-                .collect(),
-            body: response.body,
-        }),
-        AdapterResponse::Stream(_) => unreachable!("streams are forwarded event by event"),
+        InferenceResponse::Chat(ChatResponse::Complete(result)) => Frame::Completion(result),
+        InferenceResponse::Decision(DecisionResponse::Complete(result)) => {
+            Frame::DecisionResult(result)
+        }
+        InferenceResponse::Chat(ChatResponse::Passthrough(response))
+        | InferenceResponse::Decision(DecisionResponse::Passthrough(response)) => {
+            Frame::Passthrough(PassthroughResponse {
+                status: u32::from(response.status),
+                headers: response
+                    .headers
+                    .into_iter()
+                    .map(|(name, value)| PassthroughHeader { name, value })
+                    .collect(),
+                body: response.body,
+            })
+        }
+        InferenceResponse::Chat(ChatResponse::Stream(_)) => {
+            unreachable!("streams are forwarded event by event")
+        }
     }
 }
 
@@ -382,69 +373,46 @@ async fn cancelled(
     frames: &mpsc::Sender<Result<InvokeExactTargetResponse, Status>>,
     reason: RequestCancellationReason,
 ) -> &'static str {
-    failed(
-        frames,
-        AdapterAttemptDisposition::StartedOrAmbiguous,
-        &AdapterError::Cancelled(reason),
-    )
-    .await
+    failed(frames, &InferenceError::Cancelled(reason)).await
 }
 
 async fn failed(
     frames: &mpsc::Sender<Result<InvokeExactTargetResponse, Status>>,
-    disposition: AdapterAttemptDisposition,
-    error: &AdapterError,
+    error: &InferenceError,
 ) -> &'static str {
     let kind = match error {
-        AdapterError::Cancelled(RequestCancellationReason::ClientDisconnected) => {
+        InferenceError::Cancelled(RequestCancellationReason::ClientDisconnected) => {
             ExactTargetFailureKind::ClientDisconnected
         }
-        AdapterError::Cancelled(RequestCancellationReason::RequestTimedOut) => {
+        InferenceError::Cancelled(RequestCancellationReason::RequestTimedOut) => {
             ExactTargetFailureKind::RequestTimedOut
         }
-        AdapterError::Cancelled(RequestCancellationReason::RouteRevoked) => {
+        InferenceError::Cancelled(RequestCancellationReason::RouteRevoked) => {
             ExactTargetFailureKind::RouteRevoked
         }
-        AdapterError::PreDispatchUnavailable(source)
-            if matches!(
-                source.downcast_ref::<InferenceError>(),
-                Some(InferenceError::UnsupportedRequestKind)
-            ) =>
-        {
-            ExactTargetFailureKind::UnsupportedRequestKind
-        }
-        AdapterError::Upstream(_) | AdapterError::PreDispatchUnavailable(_) => {
-            ExactTargetFailureKind::Provider
-        }
-        AdapterError::UnsupportedCapability => ExactTargetFailureKind::UnsupportedCapability,
-        AdapterError::InvalidRequest(_) => ExactTargetFailureKind::InvalidRequest,
+        InferenceError::UnsupportedRequestKind => ExactTargetFailureKind::UnsupportedRequestKind,
+        InferenceError::Unavailable(_) => ExactTargetFailureKind::Unavailable,
+        InferenceError::Provider(_) => ExactTargetFailureKind::Provider,
+        InferenceError::UnsupportedCapability => ExactTargetFailureKind::UnsupportedCapability,
+        InferenceError::InvalidRequest(_) => ExactTargetFailureKind::InvalidRequest,
     };
     let invalid = match error {
-        AdapterError::InvalidRequest(invalid) => Some(*invalid),
+        InferenceError::InvalidRequest(invalid) => Some(*invalid),
         _ => None,
     };
-    let disposition = match disposition {
-        _ if invalid.is_some() => ExactTargetFailureDisposition::NonRetryable,
-        AdapterAttemptDisposition::SafeToFallback => ExactTargetFailureDisposition::SafeToFallback,
-        AdapterAttemptDisposition::StartedOrAmbiguous => {
-            ExactTargetFailureDisposition::StartedOrAmbiguous
-        }
-        AdapterAttemptDisposition::NonRetryable => ExactTargetFailureDisposition::NonRetryable,
-    };
-    if !matches!(error, AdapterError::Cancelled(_)) {
+    if !matches!(error, InferenceError::Cancelled(_)) {
         warn!(
             event_kind = "peer_inference_attempt",
             outcome = "failed",
-            disposition = disposition.as_str_name(),
+            disposition = ?error.disposition(),
             kind = kind.as_str_name(),
-            failure_stage = super::adapters::failure_stage(error),
+            failure_stage = error.stage(),
             "Exact-target inference attempt failed"
         );
     }
     let _ = send(
         frames,
         Frame::Failure(ExactTargetFailure {
-            disposition: disposition as i32,
             kind: kind as i32,
             safe_param: invalid.and_then(|invalid| invalid.param).map(str::to_owned),
             request_error_category: invalid
@@ -452,7 +420,7 @@ async fn failed(
         }),
     )
     .await;
-    if matches!(error, AdapterError::Cancelled(_)) {
+    if matches!(error, InferenceError::Cancelled(_)) {
         "cancelled"
     } else {
         "failed"
@@ -661,17 +629,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn engine_failure_before_output_keeps_its_safe_to_fallback_disposition() {
+    async fn engine_failure_before_output_is_reported_as_unavailable() {
         let fixture = Fixture::serving(Script::RefuseConnection);
 
         assert_eq!(
             fixture.frames(fixture.request()).await,
             [
                 Frame::Admitted(ExactTargetAdmitted {}),
-                failure(
-                    ExactTargetFailureDisposition::SafeToFallback,
-                    ExactTargetFailureKind::Provider
-                ),
+                failure(ExactTargetFailureKind::Unavailable),
             ]
         );
         assert_eq!(fixture.invoker.invoked_models().len(), 1);
@@ -703,10 +668,7 @@ mod tests {
                 .into_iter()
                 .map(|event| Frame::StreamEvent(ChatStreamEvent { event: Some(event) })),
         );
-        expected.push(failure(
-            ExactTargetFailureDisposition::StartedOrAmbiguous,
-            ExactTargetFailureKind::Provider,
-        ));
+        expected.push(failure(ExactTargetFailureKind::Provider));
         assert_eq!(fixture.frames(fixture.request()).await, expected);
     }
 
@@ -770,10 +732,7 @@ mod tests {
 
         assert_eq!(
             next_frame(&mut stream).await,
-            Some(failure(
-                ExactTargetFailureDisposition::StartedOrAmbiguous,
-                ExactTargetFailureKind::RouteRevoked
-            ))
+            Some(failure(ExactTargetFailureKind::RouteRevoked))
         );
         assert_eq!(next_frame(&mut stream).await, None);
         assert_eq!(
@@ -842,7 +801,6 @@ mod tests {
             [
                 Frame::Admitted(ExactTargetAdmitted {}),
                 Frame::Failure(ExactTargetFailure {
-                    disposition: ExactTargetFailureDisposition::NonRetryable as i32,
                     kind: ExactTargetFailureKind::InvalidRequest as i32,
                     safe_param: Some("top_k".to_owned()),
                     request_error_category: Some(RequestErrorCategory::InvalidField as i32),
@@ -890,9 +848,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn decision_failures_before_engine_work_keep_their_safe_to_fallback_disposition() {
+    async fn decision_failures_before_engine_work_keep_their_fallback_kinds() {
         for (script, kind) in [
-            (Script::RefuseConnection, ExactTargetFailureKind::Provider),
+            (
+                Script::RefuseConnection,
+                ExactTargetFailureKind::Unavailable,
+            ),
             (
                 Script::UnsupportedRequestKind,
                 ExactTargetFailureKind::UnsupportedRequestKind,
@@ -902,10 +863,7 @@ mod tests {
 
             assert_eq!(
                 fixture.frames(fixture.decision()).await,
-                [
-                    Frame::Admitted(ExactTargetAdmitted {}),
-                    failure(ExactTargetFailureDisposition::SafeToFallback, kind),
-                ]
+                [Frame::Admitted(ExactTargetAdmitted {}), failure(kind),]
             );
         }
     }
@@ -939,9 +897,8 @@ mod tests {
         })
     }
 
-    fn failure(disposition: ExactTargetFailureDisposition, kind: ExactTargetFailureKind) -> Frame {
+    fn failure(kind: ExactTargetFailureKind) -> Frame {
         Frame::Failure(ExactTargetFailure {
-            disposition: disposition as i32,
             kind: kind as i32,
             ..Default::default()
         })
@@ -959,6 +916,7 @@ pub(crate) mod test_support {
     };
 
     use dotcore_catalog::CatalogModelId;
+    use dotcore_domain::deployment::ModelDeploymentId;
     use dotcore_proto::dotcore::{
         catalog::v1::InferenceRequestKind,
         deployment::v1::ExactPlacement,
@@ -982,15 +940,12 @@ pub(crate) mod test_support {
     use super::*;
     use crate::{
         inference::{
-            DecisionResponse, EngineBinding, EngineBindingIdentity, EngineInvoker,
+            ChatResponse, DecisionResponse, EngineBinding, EngineBindingIdentity, EngineInvoker,
             EngineProbeError, EngineReadiness, EngineReadinessProbe, InferenceAttempt,
-            InferenceAttemptDisposition, InferenceCancellation, InferenceError, InferenceFuture,
-            InferencePassthroughResponse, InferenceResponse,
-        },
-        model::{
-            controller::serving_targets::LocalServingTargetsPublisher, domain::ModelDeploymentId,
+            InferenceCancellation, InferenceError, InferenceFuture, InferencePassthroughResponse,
         },
         server::private::PrivateServiceAssembly,
+        serving_state::LocalServingTargetsPublisher,
     };
 
     pub(crate) const SITE_ID: &str = "site-one";
@@ -1244,33 +1199,22 @@ pub(crate) mod test_support {
             mut cancellation: InferenceCancellation,
         ) -> InferenceAttempt<R> {
             match script {
-                Script::RefuseConnection => InferenceAttempt::failed(
-                    InferenceAttemptDisposition::SafeToFallback,
-                    InferenceError::Provider(anyhow::anyhow!("connection refused")),
-                ),
+                Script::RefuseConnection => Err(InferenceError::Unavailable(anyhow::anyhow!(
+                    "connection refused"
+                ))),
                 Script::RefuseWhenReleased(release) => {
                     release.notified().await;
-                    InferenceAttempt::failed(
-                        InferenceAttemptDisposition::SafeToFallback,
-                        InferenceError::Provider(anyhow::anyhow!("connection refused")),
-                    )
+                    Err(InferenceError::Unavailable(anyhow::anyhow!(
+                        "connection refused"
+                    )))
                 }
-                Script::UnsupportedRequestKind => InferenceAttempt::unsupported_request_kind(),
-                Script::CancelledBy(reason) => InferenceAttempt::failed(
-                    InferenceAttemptDisposition::StartedOrAmbiguous,
-                    InferenceError::Cancelled(*reason),
-                ),
-                Script::InvalidRequest(invalid) => InferenceAttempt::failed(
-                    InferenceAttemptDisposition::NonRetryable,
-                    InferenceError::InvalidRequest(*invalid),
-                ),
+                Script::UnsupportedRequestKind => Err(InferenceError::UnsupportedRequestKind),
+                Script::CancelledBy(reason) => Err(InferenceError::Cancelled(*reason)),
+                Script::InvalidRequest(invalid) => Err(InferenceError::InvalidRequest(*invalid)),
                 Script::AwaitCancellation => {
                     let reason = cancellation.cancelled().await;
                     self.cancelled.send_replace(Some(reason));
-                    InferenceAttempt::failed(
-                        InferenceAttemptDisposition::StartedOrAmbiguous,
-                        InferenceError::Cancelled(reason),
-                    )
+                    Err(InferenceError::Cancelled(reason))
                 }
                 Script::Complete
                 | Script::Passthrough
@@ -1299,27 +1243,21 @@ pub(crate) mod test_support {
             &'a self,
             request: ChatRequest,
             mut cancellation: InferenceCancellation,
-        ) -> InferenceFuture<'a, InferenceAttempt> {
+        ) -> InferenceFuture<'a, InferenceAttempt<ChatResponse>> {
             self.record(InferenceRequest::Chat(request));
             Box::pin(async move {
                 match &self.script {
-                    Script::Complete => {
-                        InferenceAttempt::Response(InferenceResponse::Complete(completion()))
+                    Script::Complete => Ok(ChatResponse::Complete(completion())),
+                    Script::Passthrough => Ok(ChatResponse::Passthrough(passthrough())),
+                    Script::Stream(events) => {
+                        Ok(ChatResponse::Stream(scripted_stream(events, None)))
                     }
-                    Script::Passthrough => {
-                        InferenceAttempt::Response(InferenceResponse::Passthrough(passthrough()))
-                    }
-                    Script::Stream(events) => InferenceAttempt::Response(
-                        InferenceResponse::Stream(scripted_stream(events, None)),
-                    ),
-                    Script::StreamThenFail(events) => {
-                        InferenceAttempt::Response(InferenceResponse::Stream(scripted_stream(
-                            events,
-                            Some(InferenceError::Provider(anyhow::anyhow!(
-                                "engine stream broke"
-                            ))),
-                        )))
-                    }
+                    Script::StreamThenFail(events) => Ok(ChatResponse::Stream(scripted_stream(
+                        events,
+                        Some(InferenceError::Provider(anyhow::anyhow!(
+                            "engine stream broke"
+                        ))),
+                    ))),
                     Script::StreamThenAwaitCancellation(events) => {
                         let (sender, receiver) = mpsc::channel(events.len() + 1);
                         for event in events {
@@ -1335,7 +1273,7 @@ pub(crate) mod test_support {
                             cancelled.send_replace(Some(reason));
                             drop(sender);
                         });
-                        InferenceAttempt::Response(InferenceResponse::Stream(receiver))
+                        Ok(ChatResponse::Stream(receiver))
                     }
                     script => self.failure(script, cancellation).await,
                 }
@@ -1350,12 +1288,8 @@ pub(crate) mod test_support {
             self.record(InferenceRequest::Decision(request));
             Box::pin(async move {
                 match &self.script {
-                    Script::Complete => {
-                        InferenceAttempt::Response(DecisionResponse::Complete(decision_result()))
-                    }
-                    Script::Passthrough => {
-                        InferenceAttempt::Response(DecisionResponse::Passthrough(passthrough()))
-                    }
+                    Script::Complete => Ok(DecisionResponse::Complete(decision_result())),
+                    Script::Passthrough => Ok(DecisionResponse::Passthrough(passthrough())),
                     script => self.failure(script, cancellation).await,
                 }
             })

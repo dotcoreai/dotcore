@@ -22,8 +22,8 @@ use dotcore_site::node::target_inventory::{
 };
 
 use super::{InvalidSizingScenario, SizingDeclarations, SizingScenario, with_scenario_values};
-use crate::{
-    model::compatibility::evaluate_profile_compatibility, test_support::unsigned_parameter_values,
+use crate::model::{
+    compatibility::evaluate_profile_compatibility, engine::test_support::unsigned_parameter_values,
 };
 
 const MIB: u64 = 1024 * 1024;
@@ -1257,7 +1257,7 @@ fn only_full_gpu_is_offered_where_a_not_sized_engine_sizes_a_parameter_itself() 
         [
             ["dedicated", "unified"].map(|hardware_class_id| HardwareClassResourceEstimate {
                 hardware_class_id: hardware_class_id.to_owned(),
-                sizing_status: crate::test_support::not_sized(),
+                sizing_status: crate::model::engine::test_support::not_sized(),
                 ..Default::default()
             })
         ]
@@ -1522,7 +1522,7 @@ fn starting_values_follow_the_context_per_request_and_parallel_requests_capped_b
 
 #[test]
 fn strata_starts_with_exactly_the_context_per_request_for_each_parallel_request() {
-    use crate::test_support::strata::{CATALOG_ENGINE, CATALOG_MODEL, load_catalog};
+    use crate::model::engine::test_support::strata::{CATALOG_ENGINE, CATALOG_MODEL, load_catalog};
     use StartingTotalContextSource::DerivedTotal;
 
     let catalog = load_catalog(CATALOG_ENGINE, CATALOG_MODEL).expect("Strata catalog");
@@ -1606,7 +1606,7 @@ fn a_total_context_the_scenario_sets_stays_put_within_the_largest_fit() {
 
 #[test]
 fn a_scenario_fits_where_a_deployment_would_start_at_its_context_per_request() {
-    use crate::test_support::strata::{CATALOG_ENGINE, CATALOG_MODEL, load_catalog};
+    use crate::model::engine::test_support::strata::{CATALOG_ENGINE, CATALOG_MODEL, load_catalog};
     use MemoryFit::{Exceeds, Fits};
 
     let now = SystemTime::now();
@@ -2026,7 +2026,7 @@ fn class_estimate<'a>(
         .collect(),
         derived_engine_parameter_values: Some(unsigned_parameter_values(derived)),
         launch_rejection: None,
-        sizing_status: crate::test_support::fitted(),
+        sizing_status: crate::model::engine::test_support::fitted(),
         engine_release_choices: Vec::new(),
         resolved_engine_release_id: String::new(),
     }
@@ -2042,7 +2042,7 @@ fn target(target_id: &str, node_id: &str) -> ExecutionTarget {
         site_node_id: node_id.to_owned(),
         platform: Some(ExecutionPlatform::linux_amd64().to_oci_platform()),
         accelerator_device_ids: vec!["0".to_owned()],
-        runtime_binding: Some(crate::test_support::docker_model_runtime_binding()),
+        runtime_binding: Some(crate::model::engine::test_support::docker_model_runtime_binding()),
     }
 }
 

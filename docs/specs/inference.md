@@ -36,7 +36,7 @@ flowchart TB
   C["Inference client"] --> API["Inference API"] --> R["Inference router"]
   IC["Inference controller"] -->|"identity, eligibility, capabilities"| RM["Route manager"]
   RM -.->|"route policy"| R
-  IC -.->|"eligible targets"| R
+  IC -.->|"serving targets"| R
   APP["Application deployment"] -.->|"links by route identity"| RM
   R -->|"in process or peer endpoint"| EIR["Hosting node: engine integration registry"]
   EIR -->|"local binding"| W["Engine workload"]
@@ -50,7 +50,8 @@ flowchart TB
 - The route manager owns routes: identity, callable names, membership, routing policy and
   availability.
 - The inference router carries live requests from the inference API. It applies the route policy to
-  the eligible targets, dispatches to a node-hosted or upstream target, and records request metrics.
+  the serving targets, dispatches to a node-hosted or upstream serving target, and records request
+  metrics.
 - The inference controller publishes the deployments a route can use ([models](models.md)).
 - The model scheduler pauses idle deployments, wakes sleeping ones and swaps members of a swap
   group ([scheduling](scheduling.md)).
@@ -67,7 +68,7 @@ sequenceDiagram
   C->>API: Request by route name
   API->>R: Internal contract
   R->>R: Resolve route, admit member
-  R->>R: Join to eligible target
+  R->>R: Join to serving target
   alt Node-hosted
     R->>N: Invoke binding
     N->>R: Answer
@@ -89,23 +90,23 @@ The router resolves the route, admits the request to an eligible member, and inv
   request. A declared kind or image input with no ready member is unavailable, unless a member is
   sleeping ([waking a sleeping route](#waking-a-sleeping-route)).
 - Decision requests are non-streaming and text-only. Upstream models serve chat only.
-- The model list shows each route's context per request: the smallest among its eligible targets,
+- The model list shows each route's context per request: the smallest among its serving targets,
   each counting the context it started with ([models](models.md#running-a-local-deployment)), else
   the value its deployment declares. A started value wins even above its declared one. With no value
-  from an eligible target, it is the smallest its members declare. The router never enforces it; the
+  from a serving target, it is the smallest its members declare. The router never enforces it; the
   engine applies its own limit.
-- The router joins the route's selected deployment identity to the controller's eligible target.
+- The router joins the route's selected deployment identity to the controller's serving target.
   Source-private dispatch data is exposed only after selection.
 - Platform-owned request semantics are validated at every entry point. Bounded engine-specific
-  generation controls travel only to the admitted target and carry no routing, endpoint, credential
-  or deployment authority. A thinking effort value is checked on the hosting node, against the
-  admitted target ([choosing a thinking effort](#choosing-a-thinking-effort)).
+  generation controls travel only to the admitted serving target and carry no routing, endpoint,
+  credential or deployment authority. A thinking effort value is checked on the hosting node,
+  against the admitted serving target ([choosing a thinking effort](#choosing-a-thinking-effort)).
 - The router invokes the hosting node's binding after route admission, in process when the node
   shares the router's process, or through the node's authenticated peer endpoint. It never sends
   inference through the runtime.
 - Bindings never cross process boundaries, and the runtime backend's identity never selects router
   behavior.
-- The site manager's router selects among eligible targets before dispatching an exact deployment to
+- The site manager's router selects among serving targets before dispatching an exact deployment to
   its hosting node. The hosting node applies its local binding and owns no route lookup
   or fallback policy.
 - The local binding chooses the request's thinking effort and writes it in its engine's form
@@ -117,7 +118,7 @@ The router resolves the route, admits the request to an eligible member, and inv
 ```mermaid
 flowchart LR
   REQ["Requested level, or no level"] --> CH["Hosting node: local binding chooses"]
-  DECL["Target's thinking declaration, from its deployment snapshot"] --> CH
+  DECL["Serving target's thinking declaration, from its deployment snapshot"] --> CH
   CH -->|"nothing, off, one of the model's levels, or on"| ENC["Engine adapter's writer"]
   ENC -->|"the engine's form"| W["Engine workload"]
 ```
@@ -125,7 +126,7 @@ flowchart LR
 Clients name a thinking effort with OpenAI's effort levels, weakest to strongest: none, minimal,
 low, medium, high, xhigh and max. Each model that thinks has its own subset under its own names, and
 each engine takes them in its own form. The hosting node's local binding turns the requested level
-into one the target model has, from the target's thinking declaration
+into one the serving target's model has, from the serving target's thinking declaration
 ([catalog](catalog.md#model-local-engine-configuration)). Its engine adapter's writer then puts that
 choice in the form its engine takes ([runtime](runtime.md#engine-integration-registry)).
 
@@ -138,18 +139,19 @@ choice in the form its engine takes ([runtime](runtime.md#engine-integration-reg
   a model on every local engine that serves it.
 - Where an engine can't force thinking on, turning thinking on leaves the template's default, so an
   on and off declaration holds there only for templates that default to on.
-- On a target with a declaration, a value that isn't a well-known level is accepted only when it is
-  one of the template's own values the declaration lists, its off value included. It is used as the
-  level or off form it names, and written like any other choice. Any other value is an invalid
-  request.
-- On a target with a declaration, a client that sets thinking through its own engine-specific
-  template settings keeps them whole: the binding sends them as given, adds no level and drops the
-  requested one. Otherwise the binding adds its choice beside the client's other template settings.
-- A target without a declaration gets the requested value unchanged, as do upstream targets. Each
-  engine or provider then owns its names.
-- The choice is made per attempt on the hosting node, so a fallback to another target chooses again
-  for that target. On a route whose members declare differently, a value one member declares may be
-  refused on another.
+- On a serving target with a declaration, a value that isn't a well-known level is accepted only
+  when it is one of the template's own values the declaration lists, its off value included. It is
+  used as the level or off form it names, and written like any other choice. Any other value is an
+  invalid request.
+- On a serving target with a declaration, a client that sets thinking through its own
+  engine-specific template settings keeps them whole: the binding sends them as given, adds no level
+  and drops the requested one. Otherwise the binding adds its choice beside the client's other
+  template settings.
+- A serving target without a declaration gets the requested value unchanged, as do upstream serving
+  targets. Each engine or provider then owns its names.
+- The choice is made per attempt on the hosting node, so a fallback to another serving target
+  chooses again for that serving target. On a route whose members declare differently, a value one
+  member declares may be refused on another.
 
 ### Waking a sleeping route
 
@@ -200,7 +202,7 @@ scheduler to wake one and holds the request until a member is ready.
   declared capabilities, in fallback order. It never reads rules or desired state: the scheduler
   picks the member to wake.
 - A wake signal never waits on the scheduler or the inference controller. A held request waits only
-  for an eligible target or the end of the wake.
+  for a serving target or the end of the wake.
 - A held request waits at most a wait limit. Waiting requests are bounded per deployment and in
   total. Past that bound a request is served by a ready member, or is unavailable at once, so held
   requests never stop ready deployments from serving.
@@ -218,44 +220,44 @@ scheduler to wake one and holds the request until a member is ready.
 
 ```mermaid
 flowchart TB
-  A["Attempt a target"] --> Q1{"Public output committed?"}
-  Q1 -->|"yes"| STAY["No change of target"]
+  A["Attempt a serving target"] --> Q1{"Public output committed?"}
+  Q1 -->|"yes"| STAY["No change of serving target"]
   Q1 -->|"no, attempt failed"| Q2{"Failure kind"}
   Q2 -->|"invalid request"| INV["No fallback"]
   Q2 -->|"other engine rejection"| KEEP["Status kept, message in safe error envelope"]
-  Q2 -->|"availability or identity refusal before dispatch"| NEXT{"Unattempted target left?"}
+  Q2 -->|"availability or identity refusal before dispatch"| NEXT{"Unattempted serving target left?"}
   Q2 -->|"engine refuses the kind before any work"| NEXT
   NEXT -->|"yes"| A
   NEXT -->|"no"| STOP["No further attempt"]
 ```
 
-- No change of target after public output commits.
+- No change of serving target after public output commits.
 - No repeat of a deployment already attempted.
 - One provider request per upstream attempt.
 - An invalid request is never eligible for fallback, wherever it's detected. Only an availability or
-  identity refusal before dispatch may move to another target.
+  identity refusal before dispatch may move to another serving target.
 - An engine adapter may classify an engine rejection it recognizes as a platform invalid request,
   answered with a platform message. Other rejections keep their status, with their message passed
   through the platform's safe error envelope.
 - An engine that doesn't serve the request kind refuses before doing any work, which is safe to fall
   back from.
 
-### Publishing a node-hosted target
+### Publishing a node-hosted serving target
 
 ```mermaid
 flowchart LR
-  EV["Fresh readiness evidence: hosting node, declared generation, this deployment"] -->|"publishes"| T["Eligible target"]
-  T -->|"evidence expires"| EXP["Target expired"]
+  EV["Fresh readiness evidence: hosting node, declared generation, this deployment"] -->|"publishes"| T["Serving target"]
+  T -->|"evidence expires"| EXP["Serving target expired"]
   T -->|"node incarnation ends"| EXP
   T -->|"contact lapses past the silence bound"| EXP
   T -->|"binding revoked"| REV["Revoked, terminal"]
   CS["Stream closed, or unrelated view change"] -.->|"no effect"| T
 ```
 
-- A node-hosted deployment becomes an eligible target only from fresh readiness evidence from its
+- A node-hosted deployment becomes a serving target only from fresh readiness evidence from its
   hosting node, for the declared deployment generation, scoped to that deployment.
-- The target expires with that evidence, with the node's incarnation, or when contact lapses past the
-  node's silence bound.
+- The serving target expires with that evidence, with the node's incarnation, or when contact lapses
+  past the node's silence bound.
 - A closed node control stream and unrelated changes to the node's view don't revoke it, so a stream
   interruption doesn't cancel requests in flight.
 - Revoking a binding is terminal.
@@ -300,8 +302,8 @@ flowchart LR
 
 - Orchestrate live inference bytes, cancellation, upstream protocol transport and transient request
   selection.
-- Apply route manager policy to the inference controller's eligible targets, and dispatch
-  node-hosted targets in process or through an authenticated peer endpoint, and upstream targets
+- Apply route manager policy to the inference controller's serving targets, and dispatch node-hosted
+  serving targets in process or through an authenticated peer endpoint, and upstream serving targets
   through upstream transport.
 - Measure request and per-attempt latency, outcome and token metrics for every public request, and
   record them through observability ([storage](storage.md#recording-metrics),
@@ -321,7 +323,7 @@ flowchart LR
 
 #### Interfaces
 
-- Receive: route policy from the route manager, and eligible targets from the inference controller.
+- Receive: route policy from the route manager, and serving targets from the inference controller.
 - Receive: wake outcomes, the wakeable deployments, and closes and reopens, from the model
   scheduler.
 - Provide: request activity, wake signals, and when a closed deployment has no admitted request
@@ -333,8 +335,8 @@ flowchart LR
   path.
 - Public route identity is preserved while source-private endpoint and credential details stay
   isolated.
-- Dispatch authority and revocation are scoped to the selected deployment. Changing one target never
-  revokes another.
+- Dispatch authority and revocation are scoped to the selected deployment. Changing one serving
+  target never revokes another.
 - Connection guidance is distinct from a live inference client, and never promises the endpoint is
   reachable.
 

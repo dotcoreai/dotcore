@@ -31,10 +31,10 @@ use dotcore_site::node::target_inventory::TargetCapabilityInventory;
 use tracing::{debug, warn};
 
 use crate::{
-    hardware::attribution::PROCESS_MEMORY_PENDING,
-    hardware::capacity::{
+    capacity::{
         Estimate, NodeWorkloads, StartingTotalContext, Workload, WorkloadKey, WorkloadPhase,
     },
+    hardware::attribution::PROCESS_MEMORY_PENDING,
     hardware::selection::{
         HardwareClassSelectionError, SelectedTargetCapabilities, TargetCapabilitySelectionError,
         select_last_observed_target_capabilities, select_target_capabilities,
@@ -44,11 +44,11 @@ use crate::{
         engine::{
             EngineIntegrationRegistry, engine_artifact_kinds, started_context::overcommit_message,
         },
+        engine_artifact_selection::{EngineArtifactSelectionError, engine_artifact_kind},
         resolution::{
             ModelLaunchResolutionError, apply_profile_defaults,
             resolve_local_launch_on_selected_target, select_profile_configuration,
         },
-        selection::{EngineArtifactSelectionError, engine_artifact_kind},
         sizing_scenario::{
             ProfileSizing, SizingScenario, TargetMemoryFit, size_profile, target_memory_fit,
         },
@@ -430,7 +430,7 @@ fn target_compatibility(checked: &CheckedTarget<'_>) -> TargetCompatibility {
         reason,
         observed_at: checked
             .observed_at
-            .map(crate::model::service::timestamp_from),
+            .map(dotcore_proto::timestamp::timestamp_from),
     }
 }
 
@@ -724,18 +724,22 @@ mod tests {
         profile_failure, reason,
     };
     use crate::{
-        model::{resolution::ModelLaunchResolutionError, selection::EngineArtifactSelectionError},
-        test_support::unsigned_parameter_values,
+        model::engine::test_support::unsigned_parameter_values,
+        model::{
+            engine_artifact_selection::EngineArtifactSelectionError,
+            resolution::ModelLaunchResolutionError,
+        },
     };
 
     #[test]
     fn local_deployments_hold_their_node_memory_by_phase_and_claim_it_until_ready() {
         use dotcore_proto::dotcore::model::v1::{ModelDeploymentStatus, model_deployment_snapshot};
 
-        use crate::hardware::capacity::{Estimate, Workload, WorkloadKey, WorkloadPhase};
+        use crate::capacity::{Estimate, Workload, WorkloadKey, WorkloadPhase};
 
-        let (target, inventory) =
-            crate::test_support::execution_target_capabilities(ExecutionPlatform::linux_amd64());
+        let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
+            ExecutionPlatform::linux_amd64(),
+        );
         let deployment = |status: ModelDeploymentStatus, attributed: Option<(&str, u64)>| {
             sized_deployment(
                 &target,
@@ -815,8 +819,9 @@ mod tests {
     fn a_deployment_resolved_as_claimed_while_running_is_claimed_while_running() {
         use dotcore_proto::dotcore::model::v1::{ModelDeploymentStatus, model_deployment_snapshot};
 
-        let (target, inventory) =
-            crate::test_support::execution_target_capabilities(ExecutionPlatform::linux_amd64());
+        let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
+            ExecutionPlatform::linux_amd64(),
+        );
         let deployment = |id: &str, claim_while_running: bool| {
             let mut deployment = sized_deployment(&target, ModelDeploymentStatus::Ready, None);
             if let Some(model_deployment_snapshot::Source::Local(local)) = deployment
@@ -841,14 +846,8 @@ mod tests {
                 .map(|workload| (workload.key.clone(), workload.claim_while_running))
                 .collect::<Vec<_>>(),
             [
-                (
-                    crate::hardware::capacity::WorkloadKey::inference("growing"),
-                    true
-                ),
-                (
-                    crate::hardware::capacity::WorkloadKey::inference("holding"),
-                    false
-                ),
+                (crate::capacity::WorkloadKey::inference("growing"), true),
+                (crate::capacity::WorkloadKey::inference("holding"), false),
             ]
         );
     }
@@ -862,14 +861,15 @@ mod tests {
             CapabilityObservation, DeviceMemoryFacts, HostMemoryFacts, NodeMemoryFacts,
         };
 
-        use crate::hardware::{
-            attribution::unavailable,
+        use crate::{
             capacity::{NodeHardware, Segment, SegmentSource, TargetCapacity, WorkloadKey},
+            hardware::attribution::unavailable,
         };
 
         const RESERVED: u64 = 512 * 1024 * 1024;
-        let (target, inventory) =
-            crate::test_support::execution_target_capabilities(ExecutionPlatform::linux_amd64());
+        let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
+            ExecutionPlatform::linux_amd64(),
+        );
         // The ready deployment's device pool when the GPU reads `used_bytes`, holding one segment.
         let pool = |memory: AcceleratorMemoryObservation, used_bytes: u64| {
             let workloads = node_workloads(
@@ -1766,7 +1766,9 @@ mod tests {
             accelerator_device_ids: (0..devices)
                 .map(|device| format!("nvidia.com/gpu={device}"))
                 .collect(),
-            runtime_binding: Some(crate::test_support::docker_model_runtime_binding()),
+            runtime_binding: Some(
+                crate::model::engine::test_support::docker_model_runtime_binding(),
+            ),
         }
     }
 
@@ -1817,7 +1819,7 @@ mod tests {
             target: Some(placement(target)),
             status: status as i32,
             reason,
-            observed_at: Some(crate::model::service::timestamp_from(observed_at)),
+            observed_at: Some(dotcore_proto::timestamp::timestamp_from(observed_at)),
         }
     }
 
@@ -1847,7 +1849,7 @@ mod tests {
                     ("total-context", 32_768),
                 ])),
                 launch_rejection: None,
-                sizing_status: crate::test_support::not_sized(),
+                sizing_status: crate::model::engine::test_support::not_sized(),
                 engine_release_choices: Vec::new(),
                 resolved_engine_release_id: String::new(),
             }],

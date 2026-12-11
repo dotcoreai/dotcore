@@ -14,7 +14,7 @@ use dotcore_domain::SiteNodeId;
 use dotcore_domain::hardware_observation::{
     AcceleratorProcessObservation, NodeHardwareObservation,
 };
-use dotcore_node_hardware::hardware::timestamp_from;
+use dotcore_proto::timestamp::timestamp_from;
 use dotcore_proto::{
     dotcore::observation::v1::{HardwareSnapshot, ObservationUnavailable},
     dotcore::site::private::v1::node_hardware_observation,

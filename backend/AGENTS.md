@@ -7,21 +7,22 @@ backend/
 ├── cli/               `dotc` executable (dotc): commands, root path options, guided prompts, terminal layout
 ├── core/              top crate (dotcore): controllers, router, dispatch, logs, server, composition
 │   ├── src/composition/    composition root: process configuration and wiring
-│   ├── src/model/          inference controller, memory parameter largest fit
-│   ├── src/application/    application controller
-│   ├── src/hardware/       owner-neutral hardware selection, attribution and the site workload source
-│   │   └── capacity/       capacity component: memory pools, occupancy, demand, fit, largest fit, starting value, placement preview, node pools
+│   ├── src/model/          model owner (`owner/`), node-local model realizer (`realizer/`), engines (`engine/`), catalog resolution (`resolution/`), shared root (lifecycle traits, deployment state, serving targets), memory parameter largest fit
+│   ├── src/application/    application owner (`owner/`), node-local application realizer (`realizer/`), shared root (lifecycle trait, errors, deployment state, log sources, configuration sources, route link), repository, service
+│   ├── src/capacity/       capacity component: memory pools, occupancy, demand, fit, largest fit, starting value, placement preview, node pools, the site workload source, the node memory read and its management service
+│   ├── src/hardware/       owner-neutral hardware selection and attribution
+│   ├── src/serving_state/  serving targets, deployment request activity, wake signals
 │   ├── src/route_manager/  inference routes
 │   ├── src/scheduler/      model scheduler: scheduling rules, automatic pauses and wakes
 │   ├── src/router/         inference request handling
 │   ├── src/dispatch/       controller runtime actions under site lifecycle fencing
-│   ├── src/inference/      engine-neutral inference contracts
+│   ├── src/inference/      engine-neutral inference contracts: requests, invocation and responses, engine bindings, wire codecs, transport errors, request controls
 │   ├── src/server/         listeners and transport assembly
 │   ├── src/{diagnostic/,deployment_logs/}, management_logs.rs, logging.rs   logs
 │   ├── src/{metrics.rs,metric_stream.rs}   observability transport: management metrics API and node metric bucket streams
 │   ├── src/resource_watch/ management resource watches: owner reads published per manager tick
-│   ├── src/node_memory/    node memory read: every node's pools with every lane's deployments, and its management service
-│   ├── src/telemetry/      workload resource records and sizing fit
+│   ├── src/telemetry/      workload resource records
+│   ├── src/sizing_fit/     sizing equation fit and check from recorded workload resource use
 │   ├── src/development/    direct development workload launch
 │   └── {src/testing.rs,tests/}   integration test binaries and their test-only entry points (see Tests)
 ├── site/              site state authority (dotcore-site): repository, site store and node store, desired views and fencing, nodes, membership, initial site, reset
@@ -57,6 +58,10 @@ backend/
 - The running server's in-memory site is the declarative authority (`docs/specs/sites.md`). Owner-scoped mutations update only their section, write `site.yaml` and notify controllers to reconcile from memory; a write failure is an error but never rolls back the in-memory mutation. Membership is the exception: it is persist-or-reject, accepted in memory only once written, because a join hands the node its identity. Never add a hidden desired-state store.
 - Retained `state.pb` holds observed and historical model and application state in owner sections, never desired declarations or deployment configuration. Owner repositories are scoped access to the shared `site.yaml` and `state.pb`, not separate files.
 - Lower crates never import higher ones (layers under Code map). Library crates stay invocation-neutral: docs and errors never name `dotc` commands or flags, and state remedies in domain terms ("reset the site"); the CLI adds command hints by matching typed errors or transport reason codes.
+- `core` modules import only lower rows of the module order. [`module_order.rs`](core/tests/backend/module_order.rs) holds the rows and enforces them; its allow list of today's violations only shrinks. A move or rename updates the rows in the same change.
+- Proto messages are the domain model: never mirror one in a Rust struct or add a mapping layer. Read enum fields through typed getters, never `as i32` comparisons, and keep RPC request and list-response envelopes in the services. The guards in `core/tests/backend/` enforce both.
+- Name a top-level `core` module after its spec component or proto package, else a glossary term. Lanes use `owner` and `realizer`; suffixes keep their repository meaning (`*Repository`, `*Store`, `*Service`).
+- No trait method defaults to an error, and a lifecycle trait carries no planning reads. Install production dependencies at construction, never through an optional slot.
 - A component's public service lives in the crate owning that component. `core` hosts the transport adapter of a proto-free crate (`observability`) and services combining several owners (`resource_watch/`), which owner crates cannot import.
 - Run blocking work outside async executors, bound its concurrency by its physical owner, and keep cancellation and partial failure observable. [`proto/AGENTS.md`](../proto/AGENTS.md) owns each operation's latency and cost contract.
 - Workload containers never use container DNS for site host names: the launch names them in `host_aliases`, and the hosting node's runtime resolves and pins them as host entries.

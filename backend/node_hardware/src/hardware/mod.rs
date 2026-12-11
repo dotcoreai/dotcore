@@ -13,7 +13,6 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use dotcore_domain::{
@@ -25,14 +24,12 @@ use dotcore_domain::{
     },
 };
 use dotcore_host_process::{HostProcessTable, ProcessLifetime, ProcessTable, process_ancestors};
-use dotcore_proto::{
-    dotcore::observation::v1::{
-        AcceleratorFacts, AcceleratorFactsSet, AcceleratorMemoryArchitecture,
-        AcceleratorObservation, AcceleratorSignal, AcceleratorVendor, HardwareSnapshot, HostFacts,
-        HostObservation, ObservationUnavailable, accelerator_observation, host_observation,
-    },
-    google::protobuf::Timestamp,
+use dotcore_proto::dotcore::observation::v1::{
+    AcceleratorFacts, AcceleratorFactsSet, AcceleratorMemoryArchitecture, AcceleratorObservation,
+    AcceleratorSignal, AcceleratorVendor, HardwareSnapshot, HostFacts, HostObservation,
+    ObservationUnavailable, accelerator_observation, host_observation,
 };
+use dotcore_proto::timestamp::timestamp_from;
 use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
 use tracing::{Span, debug, debug_span, field, warn};
 
@@ -333,26 +330,6 @@ pub enum UnavailableReason {
     NoDevice,
 
     CollectionFailed,
-}
-
-/// Converts a system time into a protobuf timestamp, saturating times outside its range.
-pub fn timestamp_from(time: SystemTime) -> Timestamp {
-    match time.duration_since(UNIX_EPOCH) {
-        Ok(duration) => Timestamp {
-            seconds: duration.as_secs().try_into().unwrap_or(i64::MAX),
-            nanos: duration
-                .subsec_nanos()
-                .try_into()
-                .expect("nanoseconds fit i32"),
-        },
-        Err(error) => {
-            let duration = error.duration();
-            Timestamp {
-                seconds: -i64::try_from(duration.as_secs()).unwrap_or(i64::MAX),
-                nanos: -i32::try_from(duration.subsec_nanos()).expect("nanoseconds fit i32"),
-            }
-        }
-    }
 }
 
 struct AcceleratorRegistration {

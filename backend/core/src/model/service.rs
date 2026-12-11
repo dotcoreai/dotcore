@@ -13,6 +13,7 @@ use std::{
 };
 
 use dotcore_catalog::CatalogModelId;
+use dotcore_domain::deployment::ModelDeploymentId;
 use dotcore_domain::deployment::metadata::{DeploymentMetadataPatch, DeploymentMetadataPatchError};
 use dotcore_domain::diagnostic::truncate_utf8_with_ellipsis;
 use dotcore_domain::inference_route::is_valid_route_name;
@@ -40,12 +41,13 @@ use tracing::{Instrument, Span, debug_span, error, field, info_span, warn};
 
 use super::{
     ModelTeardownApplicationRouteBlocker,
-    controller::{
-        MODEL_LOG_SOURCE_NAME, ModelDeploymentExposureIntent, ModelDeploymentLogController,
+    domain::ModelDeploymentExposureIntent,
+    lifecycle::{
         ModelLifecycleController, ModelLifecycleError, ModelLifecycleErrorCategory,
         ServingTargetsSourceProvider,
     },
-    domain::ModelDeploymentId,
+    log_sources::MODEL_LOG_SOURCE_NAME,
+    owner::logs::ModelDeploymentLogController,
     sizing_scenario::{InvalidSizingScenario, SizingScenario},
 };
 
@@ -107,6 +109,9 @@ impl<C> ModelDeploymentService<C> {
             },
             ModelLifecycleErrorCategory::FailedPrecondition => match error {
                 ModelLifecycleError::TargetIncompatible(error) => {
+                    Status::failed_precondition(error.to_string())
+                }
+                ModelLifecycleError::TargetCapability(error) => {
                     Status::failed_precondition(error.to_string())
                 }
                 ModelLifecycleError::ApplicationRouteReferences(references) => {
@@ -252,9 +257,7 @@ impl<C: ModelLifecycleController> ModelDeploymentService<C> {
 )]
 impl<C: ServingTargetsSourceProvider> ModelDeploymentService<C> {
     /// Returns the controller-published private source for the inference router.
-    pub(crate) fn serving_targets(
-        &self,
-    ) -> super::controller::serving_targets::ServingTargetsSource {
+    pub(crate) fn serving_targets(&self) -> crate::serving_state::ServingTargetsSource {
         self.controller.serving_targets()
     }
 }
@@ -733,14 +736,6 @@ fn timestamp_to_system_time(
     Ok(UNIX_EPOCH + Duration::new(timestamp.seconds as u64, timestamp.nanos as u32))
 }
 
-pub(crate) fn timestamp_from(time: SystemTime) -> dotcore_proto::google::protobuf::Timestamp {
-    let duration = time.duration_since(UNIX_EPOCH).unwrap_or_default();
-    dotcore_proto::google::protobuf::Timestamp {
-        seconds: duration.as_secs().try_into().unwrap_or(i64::MAX),
-        nanos: duration.subsec_nanos() as i32,
-    }
-}
-
 fn map_history(
     history: crate::management_logs::DeploymentLogHistory,
 ) -> ReadDeploymentLogsResponse {
@@ -763,7 +758,9 @@ fn map_history(
             })
             .collect(),
         entries: history.entries.into_iter().map(map_entry).collect(),
-        next_before_timestamp: history.next_before_timestamp.map(timestamp_from),
+        next_before_timestamp: history
+            .next_before_timestamp
+            .map(dotcore_proto::timestamp::timestamp_from),
         history_state: if history.older_output_may_remain {
             DeploymentLogHistoryState::OlderOutputMayRemain as i32
         } else {
@@ -775,7 +772,7 @@ fn map_history(
             .into_iter()
             .map(|(source_name, timestamp)| DeploymentLogResumePosition {
                 source_name,
-                latest_timestamp: Some(timestamp_from(timestamp)),
+                latest_timestamp: Some(dotcore_proto::timestamp::timestamp_from(timestamp)),
             })
             .collect(),
     }
@@ -792,7 +789,7 @@ fn map_entry(
             dotcore_runtime::RuntimeLogStreamKind::Stdout => DeploymentLogStream::Stdout as i32,
             dotcore_runtime::RuntimeLogStreamKind::Stderr => DeploymentLogStream::Stderr as i32,
         },
-        timestamp: Some(timestamp_from(entry.timestamp)),
+        timestamp: Some(dotcore_proto::timestamp::timestamp_from(entry.timestamp)),
         content: entry.content,
         truncated: entry.truncated,
     }
@@ -1508,6 +1505,29 @@ mod tests {
     }
 
     #[test]
+    fn target_capability_refusals_name_their_reason() {
+        let status = ModelDeploymentService::<TestController>::translate_controller_error(
+            ModelLifecycleError::from_model_repository(
+                crate::model::repository::launch_resolution_error(
+                    crate::model::resolution::ModelLaunchResolutionError::TargetCapability(
+                        crate::hardware::selection::TargetCapabilitySelectionError::StalePlatform {
+                            execution_target_id: "gpu1".to_owned(),
+                        },
+                    ),
+                ),
+            ),
+        );
+
+        assert_eq!(
+            (status.code(), status.message()),
+            (
+                Code::FailedPrecondition,
+                "execution target \"gpu1\" has a stale platform observation"
+            )
+        );
+    }
+
+    #[test]
     fn configuration_rejections_return_their_bounded_reason_as_invalid_arguments() {
         let status = ModelDeploymentService::<TestController>::translate_controller_error(
             ModelLifecycleError::from_model_repository(
@@ -1532,12 +1552,14 @@ mod tests {
 
     #[test]
     fn a_by_context_launch_without_sizing_tells_the_operator_to_deploy_in_full_gpu() {
-        let refusal = crate::model::memory_mode::MemoryMode::ByContext
-            .check_available(crate::model::memory_mode::AvailableModes {
+        let refusal = crate::model::resolution::memory_mode::check_available(
+            crate::inference::memory_mode::MemoryMode::ByContext,
+            crate::model::resolution::memory_mode::AvailableModes {
                 by_context: false,
                 full_gpu: true,
-            })
-            .expect_err("by context without sizing");
+            },
+        )
+        .expect_err("by context without sizing");
         let status = ModelDeploymentService::<TestController>::translate_controller_error(
             ModelLifecycleError::from_model_repository(
                 crate::model::repository::launch_resolution_error(refusal),

@@ -18,13 +18,13 @@ use serde_json::{Map, Value, json};
 
 use super::ToolNamespaces;
 use crate::{
-    inference::{InvalidRequest, InvalidRequestCategory},
-    router::{
-        images::{self, ImageValidationError},
+    inference::{
+        InvalidRequest, InvalidRequestCategory,
         openai_compatible_codec::{ReasoningAliasError, reasoning_alias},
         request_controls::{self, RequestExtensions},
     },
-    scheduler::WakeEnd,
+    router::images::{self, ImageValidationError},
+    serving_state::wake::WakeEnd,
 };
 
 /// Decoded public route request. It remains inside the public inference API boundary.
@@ -56,15 +56,15 @@ pub(crate) fn decode(
         }
         ("POST", "/v1/systemone") => {
             let request =
-                crate::router::systemone::decode_request(body).map_err(|error| match error {
-                    crate::router::systemone::RequestDecodeError::InvalidBody => error_response(
+                crate::inference::systemone::decode_request(body).map_err(|error| match error {
+                    crate::inference::systemone::RequestDecodeError::InvalidBody => error_response(
                         400,
                         "invalid_request_error",
                         "Request body must be a valid JSON object.",
                         None,
                         None,
                     ),
-                    crate::router::systemone::RequestDecodeError::Invalid(error) => {
+                    crate::inference::systemone::RequestDecodeError::Invalid(error) => {
                         request_error(error)
                     }
                 })?;
@@ -1131,7 +1131,7 @@ pub(crate) fn stream(events: Vec<ChatStreamEvent>) -> OpenAiResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::router::test_fixtures;
+    use crate::inference::test_support;
 
     #[test]
     fn a_hold_that_ended_with_nothing_ready_says_why_the_wait_ended() {
@@ -1157,8 +1157,8 @@ mod tests {
 
     #[test]
     fn shared_chat_fixture_preserves_public_codec_fidelity() {
-        assert_eq!(test_fixtures::CHAT_FIXTURE_VERSION, "chat-v1");
-        let body = serde_json::to_vec(&test_fixtures::chat_request()).expect("fixture JSON");
+        assert_eq!(test_support::CHAT_FIXTURE_VERSION, "chat-v1");
+        let body = serde_json::to_vec(&test_support::chat_request()).expect("fixture JSON");
         let OpenAiRequest::Chat(request) =
             decode("POST", "/v1/chat/completions", &body).expect("Chat request")
         else {
@@ -1173,19 +1173,47 @@ mod tests {
             request.messages[3].content.as_ref(),
             Some(chat_message::Content::ToolResult(_))
         ));
+        assert_eq!(request, test_support::decoded_chat_request());
+        let OpenAiRequest::Chat(minimal) = decode(
+            "POST",
+            "/v1/chat/completions",
+            br#"{"model":"route","messages":[{"role":"user","content":"hi"}]}"#,
+        )
+        .expect("minimal Chat request") else {
+            panic!("minimal request must decode as Chat")
+        };
+        assert_eq!(minimal, test_support::decoded_minimal_chat_request());
+
+        // The engine request encoding is accepted by the public decoder; a non-streamed body
+        // never carries stream options, so the client's intent is not echoed.
+        let encoded_body = crate::inference::openai_compatible_codec::encode_request(&request)
+            .expect("OpenAI-compatible request JSON");
+        let OpenAiRequest::Chat(roundtrip_request) =
+            decode("POST", "/v1/chat/completions", &encoded_body)
+                .expect("encoded request is an OpenAI API Chat request")
+        else {
+            panic!("encoded request must decode as Chat")
+        };
+        assert_eq!(
+            roundtrip_request,
+            ChatRequest {
+                include_stream_usage: None,
+                ..request
+            }
+        );
 
         let completion_body =
-            serde_json::to_vec(&test_fixtures::completion()).expect("fixture JSON");
-        let result = crate::router::openai_compatible_codec::decode_completion(&completion_body)
+            serde_json::to_vec(&test_support::completion()).expect("fixture JSON");
+        let result = crate::inference::openai_compatible_codec::decode_completion(&completion_body)
             .expect("completion fixture");
         assert_eq!(
             serde_json::from_slice::<Value>(&completion(result, "fixture-route").body)
                 .expect("completion JSON"),
-            test_fixtures::completion()
+            test_support::completion()
         );
 
-        let events = crate::router::openai_compatible_codec::decode_sse(
-            &test_fixtures::fragmented_stream_body(),
+        let events = crate::inference::openai_compatible_codec::decode_sse(
+            &test_support::fragmented_stream_body(),
         )
         .expect("fragmented Chat stream");
         let encoded = stream(events.clone());
@@ -1195,7 +1223,7 @@ mod tests {
                 .ends_with("data: [DONE]\n\n")
         );
         assert_eq!(
-            crate::router::openai_compatible_codec::decode_sse(&encoded.body)
+            crate::inference::openai_compatible_codec::decode_sse(&encoded.body)
                 .expect("Chat SSE roundtrip"),
             events
         );
@@ -1357,7 +1385,7 @@ mod tests {
             json!({"id":"chatcmpl_1","model":"model","created":1,"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":2}}),
         ] {
             assert!(
-                crate::router::openai_compatible_codec::decode_completion(
+                crate::inference::openai_compatible_codec::decode_completion(
                     &serde_json::to_vec(&completion).expect("JSON")
                 )
                 .is_err(),
@@ -1385,7 +1413,7 @@ mod tests {
                 "choices":[choice]
             });
             assert!(
-                crate::router::openai_compatible_codec::decode_completion(
+                crate::inference::openai_compatible_codec::decode_completion(
                     &serde_json::to_vec(&completion).expect("JSON")
                 )
                 .is_err(),
@@ -1419,11 +1447,13 @@ mod tests {
         let OpenAiRequest::Chat(request) = decode(
             "POST",
             "/v1/chat/completions",
-            test_fixtures::PI_CHAT_REQUEST.as_bytes(),
+            test_support::PI_CHAT_REQUEST.as_bytes(),
         )
         .expect("Pi request") else {
             panic!("Pi fixture must decode as Chat")
         };
+
+        assert_eq!(request, test_support::decoded_pi_chat_request());
 
         let text = |value: &str| Some(chat_message::Content::TextContent(value.to_owned()));
         assert_eq!(
@@ -1485,12 +1515,12 @@ mod tests {
                 }),
                 stream: Some(true),
                 include_stream_usage: Some(true),
-                request_extensions_json: Some(test_fixtures::PI_CHAT_EXTENSIONS.to_owned()),
+                request_extensions_json: Some(test_support::PI_CHAT_EXTENSIONS.to_owned()),
                 store: Some(false),
             }
         );
 
-        let xhigh = test_fixtures::PI_CHAT_REQUEST.replace(
+        let xhigh = test_support::PI_CHAT_REQUEST.replace(
             r#""reasoning_effort":"none""#,
             r#""reasoning_effort":"xhigh""#,
         );
@@ -1510,7 +1540,7 @@ mod tests {
 
     #[test]
     fn controls_keep_their_original_number_text_through_admission() {
-        let controls = test_fixtures::EXACT_NUMBER_EXTENSIONS;
+        let controls = test_support::EXACT_NUMBER_EXTENSIONS;
         let body = format!(
             r#"{{"model":"route","messages":[{{"role":"user","content":"hi"}}],{}}}"#,
             &controls[1..controls.len() - 1]
@@ -1724,6 +1754,10 @@ mod tests {
             (json!({"error":{"code":400,"type":"x"}}), generic.to_owned()),
             (json!({"error":{"message":"\n\u{7}"}}), generic.to_owned()),
             (json!({"error":{"message":7}}), generic.to_owned()),
+            (
+                json!({"error":{"message":"oMLX prefill memory guard rejected this prompt: Prefill would require ~9.1 GB peak but the prefill limit is 8.6 GB","type":"invalid_request_error","param":null,"code":null}}),
+                "oMLX prefill memory guard rejected this prompt: Prefill would require ~9.1 GB peak but the prefill limit is 8.6 GB".to_owned(),
+            ),
             (json!({"error":"plain string"}), generic.to_owned()),
         ];
         for (body, expected) in cases {

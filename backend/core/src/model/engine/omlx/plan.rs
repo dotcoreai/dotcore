@@ -131,7 +131,7 @@ fn resolved_state(
         .resolved_engine_state
         .as_ref()
         .filter(|state| {
-            state.engine_kind == EngineKind::Omlx as i32
+            state.engine_kind() == EngineKind::Omlx
                 && state.semantics_version == super::realization::SEMANTICS_VERSION
         })
         .and_then(|state| state.state.as_ref())
@@ -277,8 +277,8 @@ mod tests {
     };
 
     use super::*;
-    use crate::{
-        model::engine::definition::EngineDefinition, test_support::omlx::local_model_snapshot,
+    use crate::model::engine::{
+        definition::EngineDefinition, test_support::omlx::local_model_snapshot,
     };
 
     #[test]

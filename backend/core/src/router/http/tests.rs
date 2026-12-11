@@ -28,11 +28,10 @@ use super::{
     response::{ResponseWrite, openai_response_bytes, write_openai_response_cancellable},
     stream::{StreamWriteOutcome, write_openai_stream, write_responses_stream},
 };
+use crate::serving_state::deployment_id_for_test;
 use crate::{
-    model::controller::serving_targets::ServingTargetsRevocationReason,
+    inference::{ChatResponse, InferenceError, InferenceResponse},
     router::{
-        activity::{ActivityTracker, CloseOwner, CloseRefusal, DeploymentActivity},
-        adapters::{AdapterAttempt, AdapterError, AdapterResponse},
         cancellation::{RequestCancellation, RequestCancellationReason},
         metrics::RequestOutcome,
         metrics::{
@@ -43,6 +42,10 @@ use crate::{
         },
         peer_service::test_support::{DEPLOYMENT, Script, WORKER_NODE_ID},
         selection::TargetSelectionError,
+    },
+    serving_state::{
+        ServingTargetsRevocationReason,
+        activity::{ActivityTracker, CloseOwner, CloseRefusal, DeploymentActivity},
     },
 };
 
@@ -167,7 +170,7 @@ async fn stream_failure_before_a_valid_event_returns_a_bounded_upstream_error() 
     let (mut writer, mut client) = connected_pair().await;
     let (sender, events) = mpsc::channel(1);
     sender
-        .send(Err(AdapterError::upstream("malformed upstream stream")))
+        .send(Err(InferenceError::provider("malformed upstream stream")))
         .await
         .expect("stream receiver");
     drop(sender);
@@ -368,7 +371,7 @@ async fn stream_failure_after_the_first_valid_event_preserves_public_commitment(
         .await
         .expect("stream receiver");
     sender
-        .send(Err(AdapterError::upstream("malformed upstream stream")))
+        .send(Err(InferenceError::provider("malformed upstream stream")))
         .await
         .expect("stream receiver");
     drop(sender);
@@ -493,23 +496,23 @@ async fn a_second_responses_choice_fails_the_stream_before_or_after_commit() {
 async fn a_stream_failure_reports_the_status_the_client_received() {
     for (error, error_kind, status) in [
         (
-            AdapterError::InvalidRequest(crate::inference::InvalidRequest::request_limit(None)),
+            InferenceError::InvalidRequest(crate::inference::InvalidRequest::request_limit(None)),
             "invalid_request",
             413,
         ),
         (
-            AdapterError::InvalidRequest(crate::inference::InvalidRequest::invalid_field(Some(
+            InferenceError::InvalidRequest(crate::inference::InvalidRequest::invalid_field(Some(
                 "top_k",
             ))),
             "invalid_request",
             400,
         ),
         (
-            AdapterError::UnsupportedCapability,
+            InferenceError::UnsupportedCapability,
             "unsupported_capability",
             400,
         ),
-        (AdapterError::upstream("broken"), "upstream", 502),
+        (InferenceError::provider("broken"), "upstream", 502),
     ] {
         let (mut writer, mut client) = connected_pair().await;
         let (sender, events) = mpsc::channel(1);
@@ -1525,10 +1528,12 @@ async fn a_decision_on_a_route_serving_only_chat_is_invalid_and_never_dispatched
 #[test]
 fn a_responses_answer_with_several_choices_fails_its_attempt_as_its_stream_would() {
     let answer = |choices: usize| {
-        AdapterAttempt::Response(AdapterResponse::Complete(ChatCompletionResult {
-            choices: vec![ChatCompletionChoice::default(); choices],
-            ..Default::default()
-        }))
+        Ok(InferenceResponse::Chat(ChatResponse::Complete(
+            ChatCompletionResult {
+                choices: vec![ChatCompletionChoice::default(); choices],
+                ..Default::default()
+            },
+        )))
     };
     let namespaces = crate::router::openai::ToolNamespaces::default();
     let responses = OpenAiRoute::Chat(ChatRoute::Responses(&namespaces));
@@ -1627,19 +1632,33 @@ async fn a_streamed_request_is_in_flight_until_its_response_ends_and_finishes_at
     let ready_since = router.clock.now();
     let mut client = router.send("chat", true).await;
     let mut upstream = router.next_upstream_call().await;
-    assert_eq!(router.activity.activity(UPSTREAM_DEPLOYMENT).in_flight, 1);
+    assert_eq!(
+        router
+            .activity
+            .activity(&deployment_id_for_test(UPSTREAM_DEPLOYMENT))
+            .in_flight,
+        1
+    );
 
     router.clock.advance(Duration::from_secs(2));
     upstream.start_stream("Hi").await;
     client.read_until("Hi").await;
-    assert_eq!(router.activity.activity(UPSTREAM_DEPLOYMENT).in_flight, 1);
+    assert_eq!(
+        router
+            .activity
+            .activity(&deployment_id_for_test(UPSTREAM_DEPLOYMENT))
+            .in_flight,
+        1
+    );
     router.clock.advance(Duration::from_secs(3));
     upstream.finish_stream().await;
     client.read_to_end().await;
     router.finish(client).await;
 
     assert_eq!(
-        router.activity.activity(UPSTREAM_DEPLOYMENT),
+        router
+            .activity
+            .activity(&deployment_id_for_test(UPSTREAM_DEPLOYMENT)),
         DeploymentActivity {
             in_flight: 0,
             last_finished: Some(ready_since + Duration::from_secs(5)),
@@ -1656,17 +1675,44 @@ async fn a_fallback_moves_the_request_in_flight_from_the_refusing_member_to_the_
     let mut client = router.send("fallback", true).await;
 
     router.node.invoker.invoked.notified().await;
-    assert_eq!(router.activity.activity(DEPLOYMENT).in_flight, 1);
-    assert_eq!(router.activity.activity(UPSTREAM_DEPLOYMENT).in_flight, 0);
+    assert_eq!(
+        router
+            .activity
+            .activity(&deployment_id_for_test(DEPLOYMENT))
+            .in_flight,
+        1
+    );
+    assert_eq!(
+        router
+            .activity
+            .activity(&deployment_id_for_test(UPSTREAM_DEPLOYMENT))
+            .in_flight,
+        0
+    );
     router.clock.advance(Duration::from_secs(2));
     router.release_refusal.notify_one();
     let mut upstream = router.next_upstream_call().await;
-    assert_eq!(router.activity.activity(DEPLOYMENT).in_flight, 0);
     assert_eq!(
-        router.activity.activity(DEPLOYMENT).last_finished,
+        router
+            .activity
+            .activity(&deployment_id_for_test(DEPLOYMENT))
+            .in_flight,
+        0
+    );
+    assert_eq!(
+        router
+            .activity
+            .activity(&deployment_id_for_test(DEPLOYMENT))
+            .last_finished,
         Some(started + Duration::from_secs(2))
     );
-    assert_eq!(router.activity.activity(UPSTREAM_DEPLOYMENT).in_flight, 1);
+    assert_eq!(
+        router
+            .activity
+            .activity(&deployment_id_for_test(UPSTREAM_DEPLOYMENT))
+            .in_flight,
+        1
+    );
 
     router.clock.advance(Duration::from_secs(1));
     upstream.start_stream("Hi").await;
@@ -1674,14 +1720,19 @@ async fn a_fallback_moves_the_request_in_flight_from_the_refusing_member_to_the_
     client.read_to_end().await;
     router.finish(client).await;
 
-    let upstream_activity = router.activity.activity(UPSTREAM_DEPLOYMENT);
+    let upstream_activity = router
+        .activity
+        .activity(&deployment_id_for_test(UPSTREAM_DEPLOYMENT));
     assert_eq!(upstream_activity.in_flight, 0);
     assert_eq!(
         upstream_activity.last_finished,
         Some(started + Duration::from_secs(3))
     );
     assert_eq!(
-        router.activity.activity(DEPLOYMENT).last_finished,
+        router
+            .activity
+            .activity(&deployment_id_for_test(DEPLOYMENT))
+            .last_finished,
         Some(started + Duration::from_secs(2))
     );
 }
@@ -1694,7 +1745,13 @@ async fn a_client_cancelling_mid_stream_ends_its_request_in_flight() {
     let mut upstream = router.next_upstream_call().await;
     upstream.start_stream("Hi").await;
     client.read_until("Hi").await;
-    assert_eq!(router.activity.activity(UPSTREAM_DEPLOYMENT).in_flight, 1);
+    assert_eq!(
+        router
+            .activity
+            .activity(&deployment_id_for_test(UPSTREAM_DEPLOYMENT))
+            .in_flight,
+        1
+    );
 
     router.clock.advance(Duration::from_secs(2));
     drop(client.stream);
@@ -1704,7 +1761,9 @@ async fn a_client_cancelling_mid_stream_ends_its_request_in_flight() {
         .expect("connection task")
         .expect("connection");
 
-    let activity = router.activity.activity(UPSTREAM_DEPLOYMENT);
+    let activity = router
+        .activity
+        .activity(&deployment_id_for_test(UPSTREAM_DEPLOYMENT));
     assert_eq!(activity.in_flight, 0);
     assert_eq!(
         activity.last_finished,
@@ -1722,9 +1781,10 @@ async fn a_request_admitted_before_an_idle_close_holds_it_off_and_is_answered_in
     client.read_until("Hi").await;
 
     assert_eq!(
-        router
-            .activity
-            .close(UPSTREAM_DEPLOYMENT, CloseOwner::IdlePause),
+        router.activity.close(
+            &deployment_id_for_test(UPSTREAM_DEPLOYMENT),
+            CloseOwner::IdlePause
+        ),
         Err(CloseRefusal::InFlight)
     );
     upstream.delta(" there").await;
@@ -1735,9 +1795,10 @@ async fn a_request_admitted_before_an_idle_close_holds_it_off_and_is_answered_in
 
     assert_full_stream(&received);
     assert_eq!(
-        router
-            .activity
-            .close(UPSTREAM_DEPLOYMENT, CloseOwner::IdlePause),
+        router.activity.close(
+            &deployment_id_for_test(UPSTREAM_DEPLOYMENT),
+            CloseOwner::IdlePause
+        ),
         Ok(())
     );
 }
@@ -1752,14 +1813,23 @@ async fn a_request_admitted_before_a_swap_close_is_answered_in_full_then_drains(
 
     router
         .activity
-        .close(UPSTREAM_DEPLOYMENT, CloseOwner::Swap)
+        .close(
+            &deployment_id_for_test(UPSTREAM_DEPLOYMENT),
+            CloseOwner::Swap,
+        )
         .expect("swap close");
     let mut late = router.send("chat", false).await;
     late.read_to_end().await;
     let late_response = String::from_utf8(late.received.clone()).expect("UTF-8 response");
     router.finish(late).await;
     assert!(late_response.starts_with("HTTP/1.1 503"), "{late_response}");
-    assert_eq!(router.activity.activity(UPSTREAM_DEPLOYMENT).in_flight, 1);
+    assert_eq!(
+        router
+            .activity
+            .activity(&deployment_id_for_test(UPSTREAM_DEPLOYMENT))
+            .in_flight,
+        1
+    );
 
     upstream.delta(" there").await;
     upstream.finish_stream().await;
@@ -1771,7 +1841,13 @@ async fn a_request_admitted_before_a_swap_close_is_answered_in_full_then_drains(
     tokio::time::timeout(WAIT_DEADLINE, router.activity.drained())
         .await
         .expect("drain notification");
-    assert_eq!(router.activity.activity(UPSTREAM_DEPLOYMENT).in_flight, 0);
+    assert_eq!(
+        router
+            .activity
+            .activity(&deployment_id_for_test(UPSTREAM_DEPLOYMENT))
+            .in_flight,
+        0
+    );
 }
 
 #[tokio::test]
@@ -1779,7 +1855,10 @@ async fn a_request_arriving_after_an_idle_close_gets_the_unavailable_answer() {
     let router = MeteredRouter::start().await;
     router
         .activity
-        .close(UPSTREAM_DEPLOYMENT, CloseOwner::IdlePause)
+        .close(
+            &deployment_id_for_test(UPSTREAM_DEPLOYMENT),
+            CloseOwner::IdlePause,
+        )
         .expect("idle close");
 
     let mut client = router.send("chat", false).await;
@@ -1789,7 +1868,13 @@ async fn a_request_arriving_after_an_idle_close_gets_the_unavailable_answer() {
 
     assert!(response.starts_with("HTTP/1.1 503"), "{response}");
     assert!(response.contains("model_not_ready"), "{response}");
-    assert_eq!(router.activity.activity(UPSTREAM_DEPLOYMENT).in_flight, 0);
+    assert_eq!(
+        router
+            .activity
+            .activity(&deployment_id_for_test(UPSTREAM_DEPLOYMENT))
+            .in_flight,
+        0
+    );
 }
 
 /// Asserts `received` is a complete streamed answer carrying every delta.
@@ -1830,21 +1915,19 @@ impl MeteredRouter {
     }
 
     async fn start_scripted(script: Script, release_refusal: Arc<tokio::sync::Notify>) -> Self {
+        use dotcore_domain::deployment::ModelDeploymentId;
         use dotcore_proto::dotcore::inference::v1::{
             CreateRouteRequest, FallbackGroup, FallbackGroupSelection,
         };
 
         use crate::{
-            model::{
-                controller::serving_targets::{
-                    NodeDispatch, NodeServingTarget, NodeTransport, ServingTarget,
-                    ServingTargetsPublisher, upstream_target_for_test_with_dispatch,
-                },
-                domain::ModelDeploymentId,
-            },
             router::{
                 adapters::peer::PeerInferenceClient,
                 peer_service::test_support::{Fixture, GENERATION},
+            },
+            serving_state::{
+                NodeDispatch, NodeServingTarget, NodeTransport, ServingTarget,
+                ServingTargetsPublisher, upstream_target_for_test_with_dispatch,
             },
         };
 
@@ -1940,7 +2023,7 @@ impl MeteredRouter {
         tokio::spawn(async move {
             loop {
                 let (mut stream, _) = upstream_listener.accept().await.expect("upstream call");
-                crate::test_support::http::read_request(&mut stream).await;
+                crate::model::engine::test_support::http::read_request(&mut stream).await;
                 if calls.send(stream).await.is_err() {
                     return;
                 }
@@ -2218,7 +2301,7 @@ impl UpstreamCall {
     }
 
     async fn complete(&mut self) {
-        let body = crate::router::test_fixtures::completion().to_string();
+        let body = crate::inference::test_support::completion().to_string();
         self.write(&format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()

@@ -89,6 +89,7 @@ impl InferenceRouteResolver for RouteManagerInferenceRouteResolver {
         self.manager
             .application_binding_projection(inference_route_id)
             .map(project)
+            .ok_or(InferenceRouteResolutionError::Unknown)
     }
 }
 
@@ -197,8 +198,7 @@ mod tests {
         .expect("Site fixture");
         let site = SiteRepository::load(&path, crate::test_support::site_declaration_rules())
             .expect("validated site");
-        let (_, serving_targets) =
-            crate::model::controller::serving_targets::ServingTargetsPublisher::new();
+        let (_, serving_targets) = crate::serving_state::ServingTargetsPublisher::new();
         let routes = RouteManager::new(
             crate::route_manager::RouteDeclarationRepository::new(site),
             crate::route_manager::RouteAvailabilityTargetsSource::new(serving_targets),
@@ -273,8 +273,7 @@ mod tests {
         let site = SiteRepository::load(&path, crate::test_support::site_declaration_rules())
             .expect("validated site");
         let current = FileCurrentState::open(&path, "site-one").expect("current state");
-        let (_, serving_targets) =
-            crate::model::controller::serving_targets::ServingTargetsPublisher::new();
+        let (_, serving_targets) = crate::serving_state::ServingTargetsPublisher::new();
         let routes = RouteManager::new(
             crate::route_manager::RouteDeclarationRepository::new(site.clone()),
             crate::route_manager::RouteAvailabilityTargetsSource::new(serving_targets),

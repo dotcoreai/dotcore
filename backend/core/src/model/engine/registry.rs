@@ -32,8 +32,8 @@ use crate::{
         EngineServiceAccess, EngineServingIntegration, EngineTransportFactory, InferenceFuture,
         NativeInferenceProvider, ReportedContext, StartedContextReadError,
     },
-    model::resolved::ResolvedModelLaunch,
-    storage::{StorageBindingError, engine_placement, workload_storage},
+    model::engine::resolved_launch::ResolvedModelLaunch,
+    workload_storage::{StorageBindingError, engine_placement, workload_storage},
 };
 
 /// Engine-specific transport factories keyed without cross-engine fallback.
@@ -238,9 +238,7 @@ impl EngineIntegrationRegistry {
         artifacts: &PreparedModelArtifacts,
         deployment_key: &str,
     ) -> Result<WorkloadSpec, EngineIntegrationError> {
-        let kind = EngineKind::try_from(model.engine.kind)
-            .map_err(|_| EngineIntegrationError::InvalidEngineKind)?;
-        let definition = self.integration(kind)?.definition;
+        let definition = self.integration(model.engine.kind)?.definition;
         let mut spec = definition
             .workload(model, target, artifacts)
             .map_err(EngineIntegrationError::Operation)?;
@@ -539,7 +537,7 @@ mod tests {
     #[test]
     fn workload_rejects_an_unknown_engine_before_materialization() {
         let mut resolved = resolved_launch(Vec::new());
-        resolved.engine.kind = 0;
+        resolved.engine.kind = EngineKind::Unspecified;
 
         let error = EngineIntegrationRegistry::production()
             .materialize_workload(&resolved, &target(), &model_artifacts(), "deployment-one")
@@ -556,9 +554,10 @@ mod tests {
         const IMAGE_ID: &str =
             "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
         let mut resolved = resolved_launch(Vec::new());
-        resolved.engine.source = crate::model::resolved::ResolvedEngineSource::OciImage {
-            reference: "registry.dotcore.test/fixture:dev".to_owned(),
-        };
+        resolved.engine.source =
+            crate::model::engine::resolved_launch::ResolvedEngineSource::OciImage {
+                reference: "registry.dotcore.test/fixture:dev".to_owned(),
+            };
         resolved.engine.launch_identity = IMAGE_ID.to_owned();
 
         let workload = EngineIntegrationRegistry::production()
@@ -638,7 +637,7 @@ mod tests {
     }
 
     fn resolved_launch(storage_bindings: Vec<StorageBinding>) -> ResolvedModelLaunch {
-        let mut snapshot = crate::test_support::local_model_snapshot("fixture");
+        let mut snapshot = dotcore_domain::test_support::model::local_model_snapshot("fixture");
         let Some(dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(
             local,
         )) = snapshot.source.as_mut()

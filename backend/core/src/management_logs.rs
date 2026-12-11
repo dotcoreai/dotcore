@@ -38,7 +38,8 @@ pub(crate) const DEFAULT_LOG_PAGE_SIZE: u32 = 100;
 const MAX_CONCURRENT_MANAGEMENT_LOG_REQUESTS: usize = 8;
 pub(crate) const MAX_LOG_ENTRY_CONTENT_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_LOG_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
-const REDACTION_MARKER: &[u8] = b"[REDACTED]";
+pub(crate) const REDACTION: &str = "[REDACTED]";
+const REDACTION_MARKER: &[u8] = REDACTION.as_bytes();
 const MAX_LOG_DIAGNOSTIC_BYTES: usize = 4 * 1024;
 const MAX_LOG_DIAGNOSTIC_SOURCES: usize = 8;
 
@@ -218,38 +219,33 @@ impl fmt::Debug for ProtectedLogValues {
     }
 }
 
-/// Stands in for the value of a sensitive launch flag in recorded custom arguments.
-const MASKED_ARGUMENT_VALUE: &str = "<redacted>";
-
-/// Masks the value of every long flag whose name contains a sensitive name as whole words, in the
-/// `--flag value` and `--flag=value` forms, keeping the flag and the token order. Best effort:
-/// short aliases and secrets without a sensitive flag name are not detected.
-pub(crate) fn mask_sensitive_arguments(tokens: &[String]) -> Vec<String> {
-    let mut masked = Vec::with_capacity(tokens.len());
-    let mut mask_next = false;
-    for token in tokens {
-        if std::mem::take(&mut mask_next) && !token.starts_with("--") {
-            masked.push(MASKED_ARGUMENT_VALUE.to_owned());
-            continue;
-        }
-        let Some(flag) = token.strip_prefix("--") else {
-            masked.push(token.clone());
-            continue;
-        };
-        let (name, has_value) = match flag.split_once('=') {
-            Some((name, _)) => (name, true),
-            None => (flag, false),
-        };
-        if !dotcore_catalog::is_sensitive_name(name) {
-            masked.push(token.clone());
-        } else if has_value {
-            masked.push(format!("--{name}={MASKED_ARGUMENT_VALUE}"));
+/// Redacts absolute filesystem paths without treating URL-style `//` prefixes as paths.
+pub(crate) fn redact_filesystem_paths(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut output = String::with_capacity(value.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let starts_path = bytes[index] == b'/'
+            && bytes.get(index + 1).is_some_and(|next| *next != b'/')
+            && (index == 0
+                || !matches!(bytes[index - 1], b':' | b'/' | b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'));
+        if starts_path {
+            let end = bytes[index..]
+                .iter()
+                .position(|byte| {
+                    byte.is_ascii_whitespace()
+                        || matches!(*byte, b'"' | b'\\' | b',' | b')' | b']' | b'}')
+                })
+                .map_or(bytes.len(), |length| index + length);
+            output.push_str(REDACTION);
+            index = end;
         } else {
-            masked.push(token.clone());
-            mask_next = true;
+            let character = value[index..].chars().next().expect("valid UTF-8");
+            output.push(character);
+            index += character.len_utf8();
         }
     }
-    masked
+    output
 }
 
 /// Public-safe context attached to one internal deployment-log diagnostic.
@@ -977,9 +973,9 @@ fn encoded_history_response_bytes(
             })
             .collect(),
         entries: entries.iter().cloned().map(model_log_entry).collect(),
-        next_before_timestamp: entries
-            .first()
-            .map(|entry| protobuf_timestamp(whole_second_before(entry.timestamp))),
+        next_before_timestamp: entries.first().map(|entry| {
+            dotcore_proto::timestamp::timestamp_from(whole_second_before(entry.timestamp))
+        }),
         history_state: if older_output_may_remain {
             DeploymentLogHistoryState::OlderOutputMayRemain as i32
         } else {
@@ -990,7 +986,7 @@ fn encoded_history_response_bytes(
             .iter()
             .map(|(source_name, timestamp)| DeploymentLogResumePosition {
                 source_name: source_name.clone(),
-                latest_timestamp: Some(protobuf_timestamp(*timestamp)),
+                latest_timestamp: Some(dotcore_proto::timestamp::timestamp_from(*timestamp)),
             })
             .collect(),
     }
@@ -1009,17 +1005,9 @@ fn model_log_entry(
             RuntimeLogStreamKind::Stdout => DeploymentLogStream::Stdout as i32,
             RuntimeLogStreamKind::Stderr => DeploymentLogStream::Stderr as i32,
         },
-        timestamp: Some(protobuf_timestamp(entry.timestamp)),
+        timestamp: Some(dotcore_proto::timestamp::timestamp_from(entry.timestamp)),
         content: entry.content,
         truncated: entry.truncated,
-    }
-}
-
-fn protobuf_timestamp(time: SystemTime) -> dotcore_proto::google::protobuf::Timestamp {
-    let duration = time.duration_since(UNIX_EPOCH).unwrap_or_default();
-    dotcore_proto::google::protobuf::Timestamp {
-        seconds: duration.as_secs().try_into().unwrap_or(i64::MAX),
-        nanos: duration.subsec_nanos() as i32,
     }
 }
 
@@ -1032,38 +1020,6 @@ mod tests {
     use futures_util::StreamExt;
 
     use super::*;
-
-    #[test]
-    fn masks_the_value_after_a_sensitive_flag_and_keeps_other_tokens_in_order() {
-        let tokens = |tokens: &[&str]| tokens.iter().map(|t| (*t).to_owned()).collect::<Vec<_>>();
-        let cases = [
-            (
-                tokens(&["--api-key", "sk-1", "--seed", "7"]),
-                tokens(&["--api-key", "<redacted>", "--seed", "7"]),
-            ),
-            (
-                tokens(&["--seed", "7", "--api-key=sk-1"]),
-                tokens(&["--seed", "7", "--api-key=<redacted>"]),
-            ),
-            (
-                tokens(&["--hf-token", "x"]),
-                tokens(&["--hf-token", "<redacted>"]),
-            ),
-            (
-                tokens(&["--cache-type-k", "q8_0", "--max-num-batched-tokens", "8192"]),
-                tokens(&["--cache-type-k", "q8_0", "--max-num-batched-tokens", "8192"]),
-            ),
-            (tokens(&["--api-key"]), tokens(&["--api-key"])),
-            (
-                tokens(&["--api-key", "--seed", "7"]),
-                tokens(&["--api-key", "--seed", "7"]),
-            ),
-        ];
-
-        for (input, expected) in cases {
-            assert_eq!(mask_sensitive_arguments(&input), expected, "{input:?}");
-        }
-    }
 
     #[test]
     fn unset_page_size_takes_the_default_and_bounded_sizes_pass_through() {

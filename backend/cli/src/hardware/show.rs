@@ -8,7 +8,7 @@
 use std::fmt::Write as _;
 
 use anyhow::{Context, Result};
-use dotcore::model::IdleMachine;
+use dotcore::machine_recommendation::IdleMachine;
 use dotcore_catalog::Catalog;
 use dotcore_domain::timing::Timing;
 use dotcore_node_hardware::MachineDescription;

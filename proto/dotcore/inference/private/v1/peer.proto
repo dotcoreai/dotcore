@@ -73,7 +73,7 @@ message InvokeExactTargetResponse {
     // One unchanged unsuccessful serving-provider response.
     PassthroughResponse passthrough = 5;
 
-    // The engine attempt failed with the stated fallback disposition.
+    // The engine attempt failed; its kind decides whether the manager may fall back.
     ExactTargetFailure failure = 6;
   }
 }
@@ -137,11 +137,9 @@ message PassthroughHeader {
   string value = 2;
 }
 
-// Failure of the admitted engine attempt without provider diagnostics.
+// Failure of the admitted engine attempt without provider diagnostics; before any output frame,
+// only an unavailable target or an unsupported request kind lets the manager fall back.
 message ExactTargetFailure {
-  // Whether the manager may still fall back, honored only before any output frame.
-  ExactTargetFailureDisposition disposition = 1;
-
   // Safe failure category.
   ExactTargetFailureKind kind = 2;
 
@@ -150,21 +148,6 @@ message ExactTargetFailure {
 
   // Category of an invalid request.
   optional RequestErrorCategory request_error_category = 4;
-}
-
-// Whether a failed exact-target attempt may advance to another fallback target.
-enum ExactTargetFailureDisposition {
-  // The exact target failure disposition unspecified value.
-  EXACT_TARGET_FAILURE_DISPOSITION_UNSPECIFIED = 0;
-
-  // The engine was not reached; fallback remains safe.
-  EXACT_TARGET_FAILURE_DISPOSITION_SAFE_TO_FALLBACK = 1;
-
-  // The engine may have started work; the attempt must not be retried.
-  EXACT_TARGET_FAILURE_DISPOSITION_STARTED_OR_AMBIGUOUS = 2;
-
-  // The request itself is invalid; no target may be tried.
-  EXACT_TARGET_FAILURE_DISPOSITION_NON_RETRYABLE = 3;
 }
 
 // Safe category of a failed exact-target attempt.
@@ -192,6 +175,9 @@ enum ExactTargetFailureKind {
 
   // The engine does not serve the request's inference request kind and did no work.
   EXACT_TARGET_FAILURE_KIND_UNSUPPORTED_REQUEST_KIND = 7;
+
+  // The target was unavailable and did no work for the request.
+  EXACT_TARGET_FAILURE_KIND_UNAVAILABLE = 8;
 }
 
 // Safe category of an invalid canonical request.

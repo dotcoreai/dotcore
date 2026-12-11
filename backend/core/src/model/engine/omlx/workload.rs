@@ -21,7 +21,7 @@ use dotcore_runtime::{
 };
 
 use super::plan::{MODEL_BINDING_ID, PLAN_FORMAT_VERSION, SERVICE_NAME};
-use crate::model::resolved::{ResolvedEngineSource, ResolvedModelLaunch};
+use crate::model::engine::resolved_launch::{ResolvedEngineSource, ResolvedModelLaunch};
 
 /// Executable artifact kinds an oMLX engine artifact can provide: a Nix package for native
 /// runtimes.
@@ -74,12 +74,12 @@ fn validate_runtime_constraints(
         .resolved_engine_state
         .as_ref()
         .is_some_and(|state| {
-            state.engine_kind == EngineKind::Omlx as i32
+            state.engine_kind() == EngineKind::Omlx
                 && state.semantics_version == super::realization::SEMANTICS_VERSION
                 && matches!(state.state, Some(State::Omlx(_)))
         });
     let platform = &model.engine.platform;
-    if model.engine.kind != EngineKind::Omlx as i32
+    if model.engine.kind != EngineKind::Omlx
         || !state_matches
         || (
             platform.operating_system.as_str(),
@@ -205,7 +205,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::test_support::omlx::{STORE_PATH, local_model_snapshot};
+    use crate::model::engine::test_support::omlx::{STORE_PATH, local_model_snapshot};
 
     #[test]
     fn the_package_launcher_runs_from_the_retained_store_path_on_the_apple_gpu() {
@@ -280,7 +280,7 @@ mod tests {
         let mut nvidia = resolved();
         nvidia.engine.platform.accelerator = "nvidia".to_owned();
         let mut other_kind = resolved();
-        other_kind.engine.kind = EngineKind::LlamaCpp as i32;
+        other_kind.engine.kind = EngineKind::LlamaCpp;
 
         for (case, model) in [
             ("OCI image", image),

@@ -59,7 +59,7 @@ async fn the_metric_catalog_follows_the_naming_and_export_rules() {
 }
 
 #[test]
-fn per_collection_metrics_follow_the_sites_hardware_refresh_interval() {
+fn per_workload_metrics_follow_the_sites_hardware_refresh_interval() {
     let site = Site {
         hardware_observation: Some(HardwareObservationConfiguration {
             refresh_interval_seconds: Some(7),
@@ -1366,8 +1366,9 @@ async fn late_current_state_failure_preserves_typed_error_and_failure_telemetry(
         panic!("invalid current state must fail composition");
     };
 
-    let CompositionError::CurrentState(crate::model::state::CurrentStateError::Decode(source)) =
-        &error
+    let CompositionError::CurrentState(crate::model::current_state::CurrentStateError::Decode(
+        source,
+    )) = &error
     else {
         panic!("current-state decode error");
     };

@@ -32,7 +32,7 @@ use dotcore_runtime::{ExecutionTarget, LoopbackEndpoint, WorkloadSpec};
 use super::{
     EngineSettings,
     definition::{CustomArgumentConflict, EngineDefinition},
-    realization::ResolvedEngineSelection,
+    option_realization::ResolvedEngineSelection,
     started_context::StartupOutput,
     startup_refusal::StartupRefusal,
 };
@@ -41,7 +41,7 @@ use crate::{
         EngineReadinessProbe, EngineTransportFactory, InferenceFuture, ReportedContext,
         StartedContextReadError,
     },
-    model::resolved::ResolvedModelLaunch,
+    model::engine::resolved_launch::ResolvedModelLaunch,
 };
 #[cfg(test)]
 pub(crate) use plan::translate;
@@ -181,7 +181,7 @@ impl EngineDefinition for Omlx {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::omlx::configuration;
+    use crate::model::engine::test_support::omlx::configuration;
 
     #[test]
     fn omlx_grows_after_ready() {

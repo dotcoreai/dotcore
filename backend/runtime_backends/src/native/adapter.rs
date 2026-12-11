@@ -176,7 +176,12 @@ impl NativeRuntimeBackend {
                     states.insert(id, state);
                 }
                 state => {
-                    payloads.push((id.clone(), self.read_payload(&id).await?));
+                    // A workload removed since the scan, by an overlapping discovery or removal,
+                    // is no longer there to report.
+                    let Some(payload) = self.read_payload(&id).await? else {
+                        continue;
+                    };
+                    payloads.push((id.clone(), payload));
                     states.insert(id, state);
                 }
             }
@@ -492,7 +497,10 @@ impl NativeRuntimeBackend {
             Some(WorkloadState::Creating | WorkloadState::Interrupted) => return Ok(Some(known)),
             Some(_) => {}
         }
-        let payload = self.read_payload(id).await?;
+        let Some(payload) = self.read_payload(id).await? else {
+            self.forget(id);
+            return Ok(None);
+        };
         let evidence = OwnershipEvidence::new(&self.config, &self.state_root);
         let class = match payload {
             Ok(spec) => evidence.classify(id, Ok(&spec)),
@@ -523,15 +531,19 @@ impl NativeRuntimeBackend {
         }
     }
 
-    /// Reads a workload's verified launch specification, or the reason it cannot be trusted.
+    /// Reads a workload's verified launch specification, or the reason it cannot be trusted;
+    /// `None` once its directory is gone.
     async fn read_payload(
         &self,
         id: &str,
-    ) -> Result<Result<LaunchSpec, dotcore_launcher::supervisor::Inconsistency>, RuntimeBackendError>
-    {
+    ) -> Result<
+        Option<Result<LaunchSpec, dotcore_launcher::supervisor::Inconsistency>>,
+        RuntimeBackendError,
+    > {
         match self.supervisor.payload(id).await {
-            Ok(payload) => Ok(Ok(payload.spec)),
-            Err(SupervisorError::Inconsistent(problem)) => Ok(Err(problem)),
+            Ok(payload) => Ok(Some(Ok(payload.spec))),
+            Err(SupervisorError::Inconsistent(problem)) => Ok(Some(Err(problem))),
+            Err(SupervisorError::NotFound { .. }) => Ok(None),
             Err(error) => Err(supervisor_error(
                 format!("read native workload {id} launch record"),
                 error,
@@ -1286,6 +1298,39 @@ mod tests {
             discovered,
             [WorkloadObservation::Absent(expected_identity(&launch))]
         );
+        assert!(!directory.exists());
+    }
+
+    #[tokio::test]
+    async fn overlapping_discoveries_both_report_a_workload_one_of_them_removes() {
+        let native = Native::new("exit 0");
+        let launch = native.fixture.launch();
+        let id = workload_id(&launch.correlation);
+        native
+            .backend
+            .create_workload(&launch)
+            .await
+            .expect("create");
+        let directory = native.directory(&id);
+        wait_until(|| directory.join("exit.pb").exists()).await;
+        let launcher_file = directory.join(LAUNCHER_FILE);
+        let mut record = LauncherRecord::decode(&fs::read(&launcher_file).unwrap()).unwrap();
+        record.boot_id = "an-earlier-boot".to_owned();
+        replace_file(&launcher_file, &record.encode());
+
+        let (first, second) = tokio::join!(
+            native.backend.discover_workloads(),
+            native.backend.discover_workloads(),
+        );
+
+        let absent = [WorkloadObservation::Absent(expected_identity(&launch))];
+        for discovered in [first, second] {
+            let discovered = discovered.expect("discover");
+            assert!(
+                discovered.is_empty() || discovered == absent,
+                "{discovered:?}"
+            );
+        }
         assert!(!directory.exists());
     }
 

@@ -59,7 +59,7 @@ use dotcore_site::{
 use tracing::{info, warn};
 
 use super::{BackendTestSupport, CompositionError, runtime_adapters::RuntimeAdapterRegistry};
-use crate::collection_metrics::{CollectionMetricsSource, CollectionMetricsWriter};
+use crate::workload_metrics::{WorkloadMetricsSource, WorkloadMetricsWriter};
 
 /// Node-local inputs of one SiteNode composition.
 pub(super) struct NodeInputs {
@@ -115,11 +115,11 @@ pub(super) struct NodeTransports {
 /// Composed SiteNode, prepared but not yet started.
 pub(super) struct NodeServices {
     view: AcceptedNodeViewAuthority,
-    serving_targets: crate::model::controller::serving_targets::LocalServingTargetsSource,
+    serving_targets: crate::serving_state::LocalServingTargetsSource,
     log_owners: crate::deployment_logs::DeploymentLogOwners,
     diagnostics: crate::diagnostic::NodeDiagnosticReader,
     observation: NodeObservation,
-    collection_metrics: CollectionMetricsWriter,
+    workload_metrics: WorkloadMetricsWriter,
     model_start: Box<dyn FnOnce() + Send>,
     application_start: Box<dyn FnOnce() + Send>,
     session: NodeControlSession,
@@ -172,21 +172,20 @@ impl NodeServices {
         let reporter = observation.reporter.with_private_port(private_port);
         let reported_initial = observation.reported_initial;
         let session = self.session;
-        let collection_metrics = self.collection_metrics;
-        let collection_metrics_task = Arc::clone(&self.lifecycle._collection_metrics.0);
+        let workload_metrics = self.workload_metrics;
+        let workload_metrics_task = Arc::clone(&self.lifecycle._workload_metrics.0);
         (
             NodeStarters {
                 reporter: Box::new(move || {
                     // Records each collection the reporter publishes, including one already
                     // published by the node's first report.
                     let writer = tokio::spawn(log_unexpected_loop_end(
-                        "collection_metrics_writer",
-                        collection_metrics.run(),
+                        "workload_metrics_writer",
+                        workload_metrics.run(),
                     ));
-                    *collection_metrics_task
+                    *workload_metrics_task
                         .lock()
-                        .expect("node collection metrics writer lock") =
-                        Some(writer.abort_handle());
+                        .expect("node workload metrics writer lock") = Some(writer.abort_handle());
                     if reported_initial {
                         reporter.start_after_initial()
                     } else {
@@ -215,7 +214,7 @@ pub(super) struct NodeStarters {
 pub(super) struct NodeLifecycle {
     _incarnation: NodeIncarnation,
     _metric_forwarder: MetricForwarderTask,
-    _collection_metrics: CollectionMetricsTask,
+    _workload_metrics: WorkloadMetricsTask,
     _model: NodeModelLifecycle,
     _application: Option<Arc<crate::application::NodeApplicationRealizer>>,
 
@@ -281,8 +280,7 @@ pub(super) async fn compose_node(
         &installed_targets,
         node_view_owner_rules(),
     );
-    let model_input =
-        crate::model::controller::NodeViewModelInput::new(installer.projected_input());
+    let model_input = crate::model::realizer::NodeViewModelInput::new(installer.projected_input());
     let state = FileNodeState::open(&node_store, site_id.as_str(), node_id.as_str())
         .map_err(super::lifecycle_current_state_error)?;
     // Preparation output is realization data the node keeps beside its node state.
@@ -326,7 +324,7 @@ pub(super) async fn compose_node(
     // The node attributes accelerator memory from its reporter's own collections, so no second
     // hardware collector runs on the node.
     let accelerator_attribution =
-        crate::model::controller::AcceleratorAttribution::new(observation.inventory())
+        crate::model::realizer::AcceleratorAttribution::new(observation.inventory())
             .with_process_memory(Arc::new(runtimes.clone()))
             .with_telemetry(telemetry_sink);
     // Runtime-reported workload memory is read with each collection, tagged with its revision.
@@ -356,7 +354,7 @@ pub(super) async fn compose_node(
         timing.artifact,
         Arc::clone(&clock),
     );
-    let artifacts = crate::model::controller::ArtifactDependencies {
+    let artifacts = crate::model::realizer::ArtifactDependencies {
         oci_preparer: super::controllers::oci_preparer_for(
             &installed_targets,
             dotcore_artifact::DockerOciClient::connect,
@@ -364,7 +362,7 @@ pub(super) async fn compose_node(
         .await?,
         nix: nix.clone(),
     };
-    let model_composition = crate::model::controller::ModelControllerDependencies {
+    let model_composition = crate::model::realizer::ModelControllerDependencies {
         artifacts,
         target_capabilities,
         engine_integrations: super::controllers::engine_integrations(
@@ -377,7 +375,7 @@ pub(super) async fn compose_node(
     // Created once at startup so status reporting reads the same view the lazily built realizer
     // publishes, before and across realizer construction.
     let (serving_targets, serving_targets_source) =
-        crate::model::controller::serving_targets::LocalServingTargetsPublisher::new();
+        crate::serving_state::LocalServingTargetsPublisher::new();
     let model_lifecycle = NodeModelLifecycle::new();
     let model_slot = Arc::clone(&model_lifecycle.realizer);
     let model_state = state.clone();
@@ -387,7 +385,7 @@ pub(super) async fn compose_node(
     // Node logs resolve workloads exactly as the realizer launches them, and read as not created
     // until the realizer has discovered its workloads.
     let realizer_started = Arc::new(AtomicBool::new(false));
-    let pinned_model_input = crate::model::controller::NodePinnedModelInput::new(
+    let pinned_model_input = crate::model::realizer::NodePinnedModelInput::new(
         model_input.clone(),
         state.clone(),
         node_id.clone(),
@@ -403,7 +401,7 @@ pub(super) async fn compose_node(
     .map_err(super::lifecycle_current_state_error)?;
     // The realizer publishes its engine workload changes to the follows the node logs serve.
     let model_workload_lifecycle = crate::deployment_logs::WorkloadLifecycle::new();
-    let model_logs = Arc::new(crate::model::controller::NodeModelLogs::new(
+    let model_logs = Arc::new(crate::model::realizer::NodeModelLogs::new(
         pinned_model_input.clone(),
         runtimes.clone(),
         dotcore_artifact::ArtifactManager::new(model_cache.clone(), None).map_err(|error| {
@@ -416,7 +414,7 @@ pub(super) async fn compose_node(
         preparation_logs.clone(),
         model_workload_lifecycle.clone(),
     ));
-    let model_status = Arc::new(crate::model::controller::NodeModelStatus::new(
+    let model_status = Arc::new(crate::model::realizer::NodeModelStatus::new(
         node_id.clone(),
         installer.projected_input(),
         state.clone(),
@@ -438,12 +436,12 @@ pub(super) async fn compose_node(
         ));
         *model_root_keeper.lock().expect("node Nix root keeper lock") = Some(keeper.abort_handle());
         let listener =
-            crate::model::controller::ModelRealizationInput::register_change_listener(&model_input);
+            crate::model::realizer::ModelRealizationInput::register_change_listener(&model_input);
         let construction = tokio::spawn(async move {
             let retry = model_timing.construction_retry_interval;
             let realizer = construct_with_retry(listener, Arc::clone(&model_clock), retry, || {
                 construct_model_realizer(
-                    crate::model::controller::NodeModelRealizerDependencies {
+                    crate::model::realizer::NodeModelRealizerDependencies {
                         input: pinned_model_input.clone(),
                         composition: model_composition.clone(),
                         serving_targets: serving_targets.clone(),
@@ -505,7 +503,7 @@ pub(super) async fn compose_node(
         Some(application) => observation.with_collection_reading(application.resource_reading()),
         None => observation,
     };
-    let collection_metrics = collection_metrics_writer(
+    let workload_metrics = workload_metrics_writer(
         &node_id,
         &observation,
         &metric_forwarder,
@@ -552,14 +550,14 @@ pub(super) async fn compose_node(
         log_owners,
         diagnostics,
         observation,
-        collection_metrics,
+        workload_metrics,
         model_start,
         application_start,
         session,
         lifecycle: NodeLifecycle {
             _incarnation: incarnation,
             _metric_forwarder: metric_forwarder_task,
-            _collection_metrics: CollectionMetricsTask::default(),
+            _workload_metrics: WorkloadMetricsTask::default(),
             _model: model_lifecycle,
             _application: application,
             #[cfg(test)]
@@ -572,9 +570,9 @@ pub(super) async fn compose_node(
 
 /// The node's per-collection metrics writer task once started, aborted with the node.
 #[derive(Default)]
-struct CollectionMetricsTask(Arc<Mutex<Option<tokio::task::AbortHandle>>>);
+struct WorkloadMetricsTask(Arc<Mutex<Option<tokio::task::AbortHandle>>>);
 
-impl Drop for CollectionMetricsTask {
+impl Drop for WorkloadMetricsTask {
     fn drop(&mut self) {
         if let Some(task) = self
             .0
@@ -590,29 +588,29 @@ impl Drop for CollectionMetricsTask {
 /// The writer recording, once per collection of SiteNode `node_id`, the memory its model status
 /// and the resources its application status attribute, so their history never diverges from the
 /// current values.
-fn collection_metrics_writer(
+fn workload_metrics_writer(
     node_id: &str,
     observation: &NodeObservation,
     forwarder: &MetricForwarder,
-    models: Arc<dyn crate::model::controller::metrics::HostedAcceleratorMemory>,
+    models: Arc<dyn crate::model::realizer::metrics::HostedAcceleratorMemory>,
     applications: Option<&crate::application::NodeApplicationRealizer>,
     clock: Arc<dyn dotcore_domain::clock::Clock>,
-) -> CollectionMetricsWriter {
+) -> WorkloadMetricsWriter {
     let model_node = node_id.to_owned();
-    let mut sources = vec![CollectionMetricsSource::new(
+    let mut sources = vec![WorkloadMetricsSource::new(
         move |at| {
-            crate::model::controller::metrics::deployment_memory_records(
+            crate::model::realizer::metrics::deployment_memory_records(
                 &model_node,
                 models.as_ref(),
                 at,
             )
         },
-        forwarder.recorder(crate::model::controller::metrics::DEPLOYMENT_MEMORY_SOURCE),
+        forwarder.recorder(crate::model::realizer::metrics::DEPLOYMENT_MEMORY_SOURCE),
     )];
     if let Some(applications) = applications {
         let hosted = applications.hosted_resources();
         let application_node = node_id.to_owned();
-        sources.push(CollectionMetricsSource::new(
+        sources.push(WorkloadMetricsSource::new(
             move |at| {
                 crate::application::application_resource_records(
                     &application_node,
@@ -623,7 +621,7 @@ fn collection_metrics_writer(
             forwarder.recorder(crate::application::APPLICATION_RESOURCES_SOURCE),
         ));
     }
-    CollectionMetricsWriter::new(observation.reporter.observations(), sources, clock)
+    WorkloadMetricsWriter::new(observation.reporter.observations(), sources, clock)
 }
 
 /// Composes the observation part of the SiteNode that shares the manager process: the same
@@ -879,7 +877,7 @@ where
 
 /// Discovers runtime workloads and constructs the node model realizer from the accepted view.
 async fn construct_model_realizer(
-    node: crate::model::controller::NodeModelRealizerDependencies<NodeModelInput>,
+    node: crate::model::realizer::NodeModelRealizerDependencies<NodeModelInput>,
     state: FileNodeState,
     runtimes: crate::dispatch::model::RuntimeTargetMap,
     cache: PathBuf,
@@ -888,7 +886,7 @@ async fn construct_model_realizer(
         .discover_workloads()
         .await
         .map_err(|error| anyhow::Error::new(error).context("discover node runtime workloads"))?;
-    crate::model::controller::ModelRealizer::new_node_realizer(
+    crate::model::realizer::ModelRealizer::new_node_realizer(
         node,
         state,
         runtimes,
@@ -1058,12 +1056,12 @@ async fn application_realizer_for(
 
 /// Model realization input of a node: the installed view with this node's engine pins applied.
 type NodeModelInput =
-    crate::model::controller::NodePinnedModelInput<crate::model::controller::NodeViewModelInput>;
+    crate::model::realizer::NodePinnedModelInput<crate::model::realizer::NodeViewModelInput>;
 
-type NodeModelRealizer = crate::model::controller::ModelRealizer<
+type NodeModelRealizer = crate::model::realizer::ModelRealizer<
     NodeModelInput,
     FileNodeState,
-    crate::model::controller::DurableModelRealizationResults,
+    crate::model::realizer::DurableModelRealizationResults,
 >;
 
 /// Slot holding the node model realizer once its first construction succeeds, the tasks that
@@ -1201,7 +1199,7 @@ impl dotcore_artifact::PinnedStorePaths for NodeStorePins {
 /// The model and application rules the node installer applies to each accepted view.
 pub(super) fn node_view_owner_rules() -> NodeViewOwnerRules {
     NodeViewOwnerRules {
-        valid_model_assignment: crate::model::engine_pin::valid_node_view_assignment,
+        valid_model_assignment: crate::model::engine::engine_pin::valid_node_view_assignment,
         classify_application_assignment: crate::application::classify_application_assignment,
     }
 }
@@ -1423,7 +1421,7 @@ mod tests {
                 .capacity
                 .accelerator_pools()
                 .next()
-                .and_then(crate::hardware::capacity::Pool::free_bytes),
+                .and_then(crate::capacity::Pool::free_bytes),
             Some((32_607 - 497) * 1024 * 1024)
         );
     }

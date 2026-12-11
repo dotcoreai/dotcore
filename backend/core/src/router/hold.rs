@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use dotcore_domain::deployment::ModelDeploymentId;
 use dotcore_proto::dotcore::inference::v1::InferenceRoute;
 use tokio::sync::watch;
 use tracing::{debug, info};
@@ -18,7 +19,7 @@ use super::{
     selection::{InferenceRouter, InferenceTargetLease, RouterWakes, TargetSelectionError},
 };
 use crate::{
-    inference::InferenceRequest, route_manager::CompiledRouteSnapshot, scheduler::WakeEnd,
+    inference::InferenceRequest, route_manager::CompiledRouteSnapshot, serving_state::wake::WakeEnd,
 };
 
 /// How a request's admission ended, after any hold.
@@ -109,7 +110,7 @@ impl InferenceRouter {
     async fn hold_until_admitted(
         &self,
         wakes: &RouterWakes,
-        candidates: Vec<String>,
+        candidates: Vec<ModelDeploymentId>,
         mut held_for: Option<String>,
         request: &InferenceRequest,
         cancellation: &mut watch::Receiver<Option<RequestCancellationReason>>,
@@ -271,14 +272,17 @@ mod tests {
     use futures_util::FutureExt;
 
     use super::*;
+    use crate::serving_state::deployment_id_for_test;
     use crate::{
-        model::controller::serving_targets::node_target_for_test,
         router::{
-            activity::CloseOwner,
             metrics::{REQUEST_WAIT, RouterMetrics},
             selection::test_support::{RoutingFixture, group, request},
         },
-        scheduler::{WakeInbox, WakeSignals, wake_channel},
+        serving_state::{
+            activity::CloseOwner,
+            node_target_for_test,
+            wake::{WakeInbox, WakeSignals, wake_channel},
+        },
     };
 
     #[tokio::test]
@@ -292,10 +296,12 @@ mod tests {
         routing
             .publisher
             .replace_node_targets(vec![node_target_for_test("chat-model", &"b".repeat(64))]);
-        let admitted = routing.activity.claim_for_test("chat-model");
+        let admitted = routing
+            .activity
+            .claim_for_test(&deployment_id_for_test("chat-model"));
         routing
             .activity
-            .close("chat-model", CloseOwner::Swap)
+            .close(&deployment_id_for_test("chat-model"), CloseOwner::Swap)
             .expect("swap close");
         let mut held = HeldRequest::new("chat-only");
         let mut admission = std::pin::pin!(held.admit(&router));
@@ -305,15 +311,29 @@ mod tests {
         drop(admitted);
         routing.publisher.replace_node_targets(vec![]);
         assert!(futures_util::poll!(admission.as_mut()).is_pending());
-        assert_eq!(routing.activity.activity("chat-model").in_flight, 0);
+        assert_eq!(
+            routing
+                .activity
+                .activity(&deployment_id_for_test("chat-model"))
+                .in_flight,
+            0
+        );
 
-        routing.activity.reopen("chat-model", CloseOwner::Swap);
+        routing
+            .activity
+            .reopen(&deployment_id_for_test("chat-model"), CloseOwner::Swap);
         routing
             .publisher
             .replace_node_targets(vec![node_target_for_test("chat-model", &"b".repeat(64))]);
         let lease = admitted_lease(futures_util::poll!(admission));
         assert_eq!(lease.deployment_id(), "chat-model");
-        assert_eq!(routing.activity.activity("chat-model").in_flight, 1);
+        assert_eq!(
+            routing
+                .activity
+                .activity(&deployment_id_for_test("chat-model"))
+                .in_flight,
+            1
+        );
     }
 
     #[tokio::test]
@@ -330,7 +350,7 @@ mod tests {
         );
         assert_eq!(
             fixture.inbox.wake_next_held_for_test(),
-            Some(vec!["primary".to_owned()])
+            Some(vec![deployment_id_for_test("primary")])
         );
         assert_eq!(
             fixture.inbox.wake_next_held_for_test(),
@@ -343,7 +363,10 @@ mod tests {
         let lease = admitted_lease(futures_util::poll!(admission));
         assert_eq!(lease.deployment_id(), "primary");
         assert_eq!(fixture.in_flight(), (1, 0));
-        assert_eq!(fixture.inbox.background_for_test(), [] as [Vec<String>; 0]);
+        assert_eq!(
+            fixture.inbox.background_for_test(),
+            [] as [Vec<ModelDeploymentId>; 0]
+        );
     }
 
     #[tokio::test]
@@ -356,14 +379,16 @@ mod tests {
             assert!(futures_util::poll!(admission.as_mut()).is_pending());
             assert_eq!(
                 fixture.inbox.wake_next_held_for_test(),
-                Some(vec!["primary".to_owned()])
+                Some(vec![deployment_id_for_test("primary")])
             );
             assert!(futures_util::poll!(admission.as_mut()).is_pending());
 
             if wait_limit_passes {
                 fixture.clock.advance(timing.wait_limit);
             } else {
-                fixture.inbox.end_wake_for_test("primary", WakeEnd::Failed);
+                fixture
+                    .inbox
+                    .end_wake_for_test(&deployment_id_for_test("primary"), WakeEnd::Failed);
             }
             let lease = admitted_lease(futures_util::poll!(admission));
             assert_eq!(
@@ -376,7 +401,7 @@ mod tests {
             let background = if wait_limit_passes {
                 vec![]
             } else {
-                vec![vec!["primary".to_owned()]]
+                vec![vec![deployment_id_for_test("primary")]]
             };
             assert_eq!(fixture.inbox.background_for_test(), background);
         }
@@ -418,7 +443,7 @@ mod tests {
             },
             true,
         );
-        let _waiting = fixture.signals.wake(vec!["spare".to_owned()]);
+        let _waiting = fixture.signals.wake(vec![deployment_id_for_test("spare")]);
         let mut held = HeldRequest::new("waits");
 
         let lease = admitted_lease(futures_util::poll!(std::pin::pin!(
@@ -428,13 +453,13 @@ mod tests {
         assert_eq!(fixture.in_flight(), (0, 1));
         assert_eq!(
             fixture.inbox.wake_next_held_for_test(),
-            Some(vec!["spare".to_owned()]),
+            Some(vec![deployment_id_for_test("spare")]),
             "only the other deployment's wake was signalled for a held request"
         );
         assert_eq!(fixture.inbox.wake_next_held_for_test(), None);
         assert_eq!(
             fixture.inbox.background_for_test(),
-            [vec!["primary".to_owned()]],
+            [vec![deployment_id_for_test("primary")]],
             "the primary still wakes in the background"
         );
     }
@@ -449,7 +474,10 @@ mod tests {
         )));
         assert_eq!(lease.deployment_id(), "fallback");
         assert_eq!(fixture.inbox.wake_next_held_for_test(), None);
-        assert_eq!(fixture.inbox.background_for_test(), [] as [Vec<String>; 0]);
+        assert_eq!(
+            fixture.inbox.background_for_test(),
+            [] as [Vec<ModelDeploymentId>; 0]
+        );
     }
 
     #[tokio::test]
@@ -464,7 +492,7 @@ mod tests {
         assert_eq!(fixture.inbox.wake_next_held_for_test(), None);
         assert_eq!(
             fixture.inbox.background_for_test(),
-            [vec!["primary".to_owned()]]
+            [vec![deployment_id_for_test("primary")]]
         );
     }
 
@@ -478,7 +506,10 @@ mod tests {
         )));
         assert_eq!(lease.deployment_id(), "fallback");
         assert_eq!(fixture.inbox.wake_next_held_for_test(), None);
-        assert_eq!(fixture.inbox.background_for_test(), [] as [Vec<String>; 0]);
+        assert_eq!(
+            fixture.inbox.background_for_test(),
+            [] as [Vec<ModelDeploymentId>; 0]
+        );
     }
 
     #[tokio::test]
@@ -492,9 +523,11 @@ mod tests {
             assert!(futures_util::poll!(admission.as_mut()).is_pending());
             assert_eq!(
                 fixture.inbox.wake_next_held_for_test(),
-                Some(vec!["primary".to_owned()])
+                Some(vec![deployment_id_for_test("primary")])
             );
-            fixture.inbox.end_wake_for_test("primary", WakeEnd::Failed);
+            fixture
+                .inbox
+                .end_wake_for_test(&deployment_id_for_test("primary"), WakeEnd::Failed);
             served.push(
                 admitted_lease(futures_util::poll!(admission))
                     .deployment_id()
@@ -610,7 +643,7 @@ mod tests {
         assert!(futures_util::poll!(admission.as_mut()).is_pending());
         assert_eq!(
             fixture.inbox.wake_next_held_for_test(),
-            Some(vec!["primary".to_owned()])
+            Some(vec![deployment_id_for_test("primary")])
         );
 
         fixture.replace_route("waits", |route| {
@@ -620,7 +653,7 @@ mod tests {
         assert!(futures_util::poll!(admission.as_mut()).is_pending());
         assert_eq!(
             fixture.inbox.wake_next_held_for_test(),
-            Some(vec!["spare".to_owned()])
+            Some(vec![deployment_id_for_test("spare")])
         );
         fixture.ready(&["spare", "fallback"]);
         let lease = admitted_lease(futures_util::poll!(admission));
@@ -790,7 +823,10 @@ mod tests {
         /// Requests in flight on the primary and the fallback.
         fn in_flight(&self) -> (usize, usize) {
             let in_flight = |deployment_id| self.routing.activity.activity(deployment_id).in_flight;
-            (in_flight("primary"), in_flight("fallback"))
+            (
+                in_flight(&deployment_id_for_test("primary")),
+                in_flight(&deployment_id_for_test("fallback")),
+            )
         }
     }
 

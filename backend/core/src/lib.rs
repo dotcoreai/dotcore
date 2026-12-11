@@ -18,27 +18,30 @@ pub mod composition;
 pub mod development;
 pub(crate) mod dispatch;
 pub mod logging;
+pub mod machine_recommendation;
 pub mod model;
 pub mod server;
+pub mod sizing_fit;
 pub mod telemetry;
 
 #[cfg(feature = "test-support")]
 pub mod testing;
 
-pub(crate) mod collection_metrics;
+pub(crate) mod capacity;
 pub(crate) mod deployment_logs;
 pub(crate) mod diagnostic;
 pub(crate) mod hardware;
 pub(crate) mod management_logs;
 pub(crate) mod metric_stream;
 pub(crate) mod metrics;
-pub(crate) mod node_memory;
 pub(crate) mod resource_watch;
 pub(crate) mod route_manager;
 pub(crate) mod router;
 pub(crate) mod scheduler;
 mod secret_generator;
-pub(crate) mod storage;
+pub(crate) mod serving_state;
+pub(crate) mod workload_metrics;
+pub(crate) mod workload_storage;
 
 pub use secret_generator::{RandomSecretGenerator, SecretGenerator};
 

@@ -40,17 +40,18 @@ use dotcore_runtime::{ExecutionTarget, LoopbackEndpoint, WorkloadSpec};
 
 use super::{
     EngineSettings,
-    definition::{CustomArgumentConflict, EngineDefinition, unsigned_parameter_value},
-    realization::ResolvedEngineSelection,
+    definition::{CustomArgumentConflict, EngineDefinition},
+    option_realization::ResolvedEngineSelection,
     started_context::StartupOutput,
     thinking,
 };
 use crate::{
+    inference::unsigned_parameter_value,
     inference::{
         EngineReadinessProbe, EngineTransportFactory, InferenceFuture, ReportedContext,
         StartedContextReadError,
     },
-    model::resolved::ResolvedModelLaunch,
+    model::engine::resolved_launch::ResolvedModelLaunch,
 };
 #[cfg(test)]
 pub(crate) use plan::translate;

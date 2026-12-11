@@ -24,6 +24,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use dotcore_proto::timestamp::timestamp_from;
 use dotcore_proto::{
     dotcore::deployment::private::v1::{
         DeploymentLogEntry, DeploymentLogStream, DeploymentLogUnavailableReason,
@@ -133,7 +134,7 @@ impl<T> OwnerLogSources<T> {
 fn private_entry(entry: RuntimeLogEntry, protected: &ProtectedLogValues) -> DeploymentLogEntry {
     let entry = filter_entry(entry, protected);
     DeploymentLogEntry {
-        timestamp: Some(timestamp(entry.timestamp)),
+        timestamp: Some(timestamp_from(entry.timestamp)),
         stream: match entry.stream {
             RuntimeLogStreamKind::Stdout => DeploymentLogStream::Stdout,
             RuntimeLogStreamKind::Stderr => DeploymentLogStream::Stderr,
@@ -189,14 +190,6 @@ fn runtime_error(reason: i32) -> RuntimeBackendError {
             RuntimeBackendError::LogSourceLimitReached
         }
         _ => RuntimeBackendError::remote_log_unavailable(),
-    }
-}
-
-fn timestamp(time: SystemTime) -> Timestamp {
-    let duration = time.duration_since(UNIX_EPOCH).unwrap_or_default();
-    Timestamp {
-        seconds: duration.as_secs().try_into().unwrap_or(i64::MAX),
-        nanos: duration.subsec_nanos() as i32,
     }
 }
 

@@ -22,7 +22,7 @@ use dotcore_runtime::{
 };
 
 use super::plan::{MODEL_BINDING_ID, PLAN_FORMAT_VERSION};
-use crate::model::resolved::ResolvedModelLaunch;
+use crate::model::engine::resolved_launch::ResolvedModelLaunch;
 
 /// Executable artifact kinds a ninfer engine artifact can provide.
 pub(super) const ARTIFACT_KINDS: &[WorkloadArtifactKind] = &[WorkloadArtifactKind::Oci];
@@ -83,8 +83,8 @@ fn validate_runtime_constraints(
         .resolved_engine_state
         .as_ref()
         .is_some_and(|state| {
-            model.engine.kind == EngineKind::Ninfer as i32
-                && state.engine_kind == EngineKind::Ninfer as i32
+            model.engine.kind == EngineKind::Ninfer
+                && state.engine_kind() == EngineKind::Ninfer
                 && state.semantics_version == super::realization::SEMANTICS_VERSION
                 && matches!(state.state.as_ref(), Some(State::Ninfer(_)))
         });
@@ -213,9 +213,10 @@ mod tests {
     #[test]
     fn workload_runs_the_retained_image_on_one_device_with_a_read_only_model_mount() {
         let mut model = resolved();
-        model.engine.source = crate::model::resolved::ResolvedEngineSource::OciImage {
-            reference: "dotcore/ninfer:fixture".to_owned(),
-        };
+        model.engine.source =
+            crate::model::engine::resolved_launch::ResolvedEngineSource::OciImage {
+                reference: "dotcore/ninfer:fixture".to_owned(),
+            };
         model.engine.launch_identity = IMAGE_ID.to_owned();
 
         let workload = workload(&model, &target(&["GPU-0"]), &prepared()).expect("workload");
@@ -367,7 +368,8 @@ mod tests {
         }
         .encode_to_vec();
         assert!(legacy_bytes.len() > canonical.plan.encode_to_vec().len());
-        let mut snapshot = crate::test_support::ninfer::local_model_snapshot("qwen3-8-27b");
+        let mut snapshot =
+            crate::model::engine::test_support::ninfer::local_model_snapshot("qwen3-8-27b");
         let Some(Source::Local(local)) = snapshot.source.as_mut() else {
             panic!("local snapshot");
         };
@@ -395,9 +397,9 @@ mod tests {
     }
 
     fn resolved() -> ResolvedModelLaunch {
-        ResolvedModelLaunch::from_snapshot(&crate::test_support::ninfer::local_model_snapshot(
-            "qwen3-8-27b",
-        ))
+        ResolvedModelLaunch::from_snapshot(
+            &crate::model::engine::test_support::ninfer::local_model_snapshot("qwen3-8-27b"),
+        )
         .expect("resolved ninfer launch")
     }
 

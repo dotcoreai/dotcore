@@ -9,6 +9,7 @@ use std::{
 
 use dotcore_domain::{
     clock::{Clock, VirtualClock},
+    deployment::ModelDeploymentId,
     timing::{SchedulingTiming, Timing},
 };
 use dotcore_proto::{
@@ -39,14 +40,15 @@ use super::{
     ModelScheduler, SchedulerCapacity,
     capacity::fake::FakeCapacity,
     lifecycle::{DeploymentLifecycle, DeploymentState, LifecycleError},
-    wake::{WakeEnd, WakeHandle, WakeInbox, WakeSignals, wake_channel},
 };
 use crate::{
-    model::controller::{
-        ModelLifecycleError,
-        serving_targets::{ServingTarget, ServingTargetsPublisher, upstream_target_for_test},
+    model::lifecycle::ModelLifecycleError,
+    serving_state::{
+        ServingTarget, ServingTargetsPublisher,
+        activity::ActivityTracker,
+        upstream_target_for_test,
+        wake::{WakeEnd, WakeHandle, WakeInbox, WakeSignals, wake_channel},
     },
-    router::activity::ActivityTracker,
 };
 
 /// The upstream deployment every fixture site declares, which rules can't target.
@@ -186,8 +188,11 @@ pub(crate) fn swap_group_request(name: &str, members: &[&str]) -> CreateScheduli
 }
 
 /// The candidate members of a wake signal, in fallback order.
-pub(crate) fn candidates(deployment_ids: &[&str]) -> Vec<String> {
-    deployment_ids.iter().map(|id| (*id).to_owned()).collect()
+pub(crate) fn candidates(deployment_ids: &[&str]) -> Vec<ModelDeploymentId> {
+    deployment_ids
+        .iter()
+        .map(|id| ModelDeploymentId((*id).to_owned()))
+        .collect()
 }
 
 /// Waits for `handle` to end, as a held request does.
@@ -426,12 +431,24 @@ impl FakeLifecycle {
 }
 
 impl DeploymentLifecycle for FakeLifecycle {
-    fn deployment_states(&self) -> Result<BTreeMap<String, DeploymentState>, LifecycleError> {
-        Ok(self.states.lock().expect("states").clone())
+    fn deployment_states(
+        &self,
+    ) -> Result<BTreeMap<ModelDeploymentId, DeploymentState>, LifecycleError> {
+        Ok(self
+            .states
+            .lock()
+            .expect("states")
+            .iter()
+            .map(|(deployment_id, state)| (ModelDeploymentId(deployment_id.clone()), *state))
+            .collect())
     }
 
-    fn pause<'a>(&'a self, deployment_id: &'a str) -> BoxFuture<'a, Result<(), LifecycleError>> {
+    fn pause<'a>(
+        &'a self,
+        deployment_id: &'a ModelDeploymentId,
+    ) -> BoxFuture<'a, Result<(), LifecycleError>> {
         Box::pin(async move {
+            let deployment_id = deployment_id.as_str();
             self.pauses
                 .send_modify(|pauses| pauses.push((deployment_id.to_owned(), self.clock.now())));
             settle(&self.pauses_settle, &self.panics).await;
@@ -449,8 +466,12 @@ impl DeploymentLifecycle for FakeLifecycle {
         })
     }
 
-    fn resume<'a>(&'a self, deployment_id: &'a str) -> BoxFuture<'a, Result<(), LifecycleError>> {
+    fn resume<'a>(
+        &'a self,
+        deployment_id: &'a ModelDeploymentId,
+    ) -> BoxFuture<'a, Result<(), LifecycleError>> {
         Box::pin(async move {
+            let deployment_id = deployment_id.as_str();
             self.resumes
                 .send_modify(|resumes| resumes.push((deployment_id.to_owned(), self.clock.now())));
             settle(&self.resumes_settle, &self.panics).await;

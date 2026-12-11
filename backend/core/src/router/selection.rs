@@ -5,6 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use dotcore_domain::deployment::ModelDeploymentId;
 use dotcore_proto::dotcore::catalog::v1::InferenceRequestKind;
 use dotcore_proto::dotcore::inference::v1::{
     AvailableModel, AvailableModels, FallbackGroupSelection, InferenceRoute, SleepingMemberPolicy,
@@ -13,20 +14,19 @@ use tokio::sync::watch;
 use tracing::{debug, debug_span, field, warn};
 
 use super::{
-    activity::{ActivityClaim, ActivityTracker},
     adapters::peer::PeerInferenceClient,
     cancellation::{RequestCancellation, RequestCancellationReason},
     metrics::{RequestMeter, RouterMetrics},
 };
 use crate::{
-    inference::{InferenceRequest, InvalidRequest},
-    model::controller::serving_targets::{
+    inference::{InferenceRequest, InvalidRequest, ResolvedModelImageInputCapacity},
+    route_manager::{CompiledRouteSnapshot, RouteManager},
+    serving_state::{
         NodeServingTarget, ServingTarget, ServingTargetsLease, ServingTargetsSource,
         UpstreamServingTarget,
+        activity::{ActivityClaim, ActivityTracker},
+        wake::{WakeSignals, WakeableDeployments},
     },
-    model::resolved::ResolvedModelImageInputCapacity,
-    route_manager::{CompiledRouteSnapshot, RouteManager},
-    scheduler::{WakeSignals, WakeableDeployments},
 };
 
 type RouteCounterKey = (String, u64, usize);
@@ -374,7 +374,7 @@ impl InferenceRouter {
                 .filter(|target| {
                     activity
                         .as_ref()
-                        .is_none_or(|activity| activity.admits(&target.deployment_id().0))
+                        .is_none_or(|activity| activity.admits(target.deployment_id()))
                 })
                 .cloned()
                 .map(router_target)
@@ -484,15 +484,15 @@ impl InferenceRouter {
         route: &InferenceRoute,
         request: &InferenceRequest,
         group_limit: Option<usize>,
-    ) -> Vec<String> {
+    ) -> Vec<ModelDeploymentId> {
         let ready = self
             .source
             .snapshot()
             .targets
             .iter()
-            .map(|target| target.deployment_id().0.clone())
+            .map(|target| target.deployment_id().clone())
             .collect::<BTreeSet<_>>();
-        let admittable = |deployment_id: &str| {
+        let admittable = |deployment_id: &ModelDeploymentId| {
             ready.contains(deployment_id)
                 && self
                     .activity
@@ -507,11 +507,12 @@ impl InferenceRouter {
             .take(group_limit.unwrap_or(route.fallback_groups.len()))
             .flat_map(|group| &group.model_deployment_ids)
         {
+            let candidate = ModelDeploymentId(deployment_id.clone());
             if routes.member_declares(deployment_id, request.kind(), requires_image)
-                && !admittable(deployment_id)
-                && !candidates.contains(deployment_id)
+                && !admittable(&candidate)
+                && !candidates.contains(&candidate)
             {
-                candidates.push(deployment_id.clone());
+                candidates.push(candidate);
             }
         }
         candidates
@@ -540,7 +541,8 @@ impl InferenceRouter {
                     .model_deployment_ids
                     .iter()
                     .find(|deployment_id| {
-                        wakeable.contains(*deployment_id) && candidates.contains(*deployment_id)
+                        let member = ModelDeploymentId((*deployment_id).clone());
+                        wakeable.contains(&member) && candidates.contains(&member)
                     })
                     .map(|deployment_id| WaitedMember {
                         deployment_id: deployment_id.clone(),
@@ -571,7 +573,7 @@ impl InferenceRouter {
 /// does before any target sees it.
 pub(crate) fn validate_request(request: &InferenceRequest) -> Result<(), InvalidRequest> {
     match request {
-        InferenceRequest::Chat(request) => super::request_controls::validate(request),
+        InferenceRequest::Chat(request) => crate::inference::request_controls::validate(request),
         InferenceRequest::Decision(request) => super::decision_validation::validate(request),
     }
 }
@@ -609,7 +611,7 @@ pub(crate) enum TargetSelectionError {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RouterTarget {
-    deployment_id: String,
+    deployment_id: ModelDeploymentId,
     reconcile_generation: u64,
     target: SelectedInferenceTarget,
     lease_target: ServingTarget,
@@ -634,7 +636,7 @@ fn router_target(target: ServingTarget) -> RouterTarget {
     let request_kinds = target.request_kinds();
     match target {
         ServingTarget::Node(target) => RouterTarget {
-            deployment_id: target.deployment_id.0.clone(),
+            deployment_id: target.deployment_id.clone(),
             reconcile_generation: target.lifecycle_generation,
             image_admission: ImageAdmission::Resolved(target.image_capacity.clone()),
             request_kinds,
@@ -645,7 +647,7 @@ fn router_target(target: ServingTarget) -> RouterTarget {
             target: SelectedInferenceTarget::Peer(target),
         },
         ServingTarget::Upstream(target) => RouterTarget {
-            deployment_id: target.deployment_id.0.clone(),
+            deployment_id: target.deployment_id.clone(),
             reconcile_generation: target.reconcile_generation,
             image_admission: ImageAdmission::Upstream {
                 supports_image: target.supports_image,
@@ -674,7 +676,7 @@ fn route_context_per_request(
         .filter_map(|target| {
             target
                 .started_context_per_request
-                .or_else(|| snapshot.member_context_per_request(&target.deployment_id))
+                .or_else(|| snapshot.member_context_per_request(target.deployment_id.as_str()))
         })
         .min()
         .or_else(|| snapshot.context_per_request(&route.inference_route_id))
@@ -698,14 +700,14 @@ fn eligible_route_targets<'a>(
 fn route_has_wakeable_chat_member(
     routes: &CompiledRouteSnapshot,
     route: &InferenceRoute,
-    wakeable: &BTreeSet<String>,
+    wakeable: &BTreeSet<ModelDeploymentId>,
 ) -> bool {
     route
         .fallback_groups
         .iter()
         .flat_map(|group| &group.model_deployment_ids)
         .any(|deployment_id| {
-            wakeable.contains(deployment_id)
+            wakeable.contains(&ModelDeploymentId(deployment_id.clone()))
                 && routes.member_declares(deployment_id, InferenceRequestKind::Chat, false)
         })
 }
@@ -831,7 +833,7 @@ fn unique_ready_target<'a>(
 ) -> Option<&'a RouterTarget> {
     let mut targets = targets
         .iter()
-        .filter(|target| target.deployment_id == deployment_id);
+        .filter(|target| target.deployment_id.as_str() == deployment_id);
     let target = targets.next()?;
     targets.next().is_none().then_some(target)
 }
@@ -856,7 +858,8 @@ fn request_requires_image(request: &InferenceRequest) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use dotcore_domain::timing::Timing;
+    use crate::serving_state::deployment_id_for_test;
+    use dotcore_domain::{deployment::ModelDeploymentId, timing::Timing};
     use dotcore_proto::dotcore::inference::v1::{
         ChatContentPart, ChatImageContent, ChatImageMediaType, ChatMessage, ChatMessageRole,
         ChatRequest, DecisionRequest, FallbackGroup, chat_content_part,
@@ -868,14 +871,10 @@ mod tests {
         *,
     };
     use crate::{
-        model::{
-            controller::serving_targets::{
-                NodeDispatch, ServingTarget, ServingTargetsPublisher, node_target_for_test,
-                upstream_target_for_test,
-            },
-            domain::ModelDeploymentId,
+        serving_state::{
+            NodeDispatch, ServingTarget, ServingTargetsPublisher, activity::CloseOwner,
+            node_target_for_test, upstream_target_for_test,
         },
-        router::activity::CloseOwner,
         test_support::private_tls::TestAuthority,
     };
 
@@ -1034,7 +1033,7 @@ mod tests {
             None,
             BTreeSet::from([InferenceRequestKind::Chat]),
             NodeDispatch {
-                transport: crate::model::controller::serving_targets::NodeTransport::Remote {
+                transport: crate::serving_state::NodeTransport::Remote {
                     address: unreachable.into(),
                 },
                 ..node_target_for_test("peer", &"b".repeat(64))
@@ -1079,13 +1078,17 @@ mod tests {
         )
         .await;
 
-        assert!(attempt.allows_fallback());
-        let Err(error) = attempt.into_result() else {
+        assert!(
+            attempt
+                .as_ref()
+                .is_err_and(crate::inference::InferenceError::allows_fallback)
+        );
+        let Err(error) = attempt else {
             panic!("an unreachable worker must be refused");
         };
         assert!(matches!(
             &error,
-            crate::router::adapters::AdapterError::PreDispatchUnavailable(source)
+            crate::inference::InferenceError::Unavailable(source)
                 if source.to_string() == "worker refused or was unreachable before dispatch"
         ));
         let fallback = router
@@ -1234,7 +1237,7 @@ mod tests {
         };
         routing
             .activity
-            .close("chat-model", CloseOwner::IdlePause)
+            .close(&deployment_id_for_test("chat-model"), CloseOwner::IdlePause)
             .expect("idle close");
 
         assert_eq!(admitted("mixed").ok(), Some("decision-model".to_owned()));
@@ -1242,9 +1245,17 @@ mod tests {
             admitted("chat-only"),
             Err(TargetSelectionError::Unavailable)
         ));
-        assert_eq!(routing.activity.activity("chat-model").in_flight, 0);
+        assert_eq!(
+            routing
+                .activity
+                .activity(&deployment_id_for_test("chat-model"))
+                .in_flight,
+            0
+        );
 
-        routing.activity.reopen("chat-model", CloseOwner::IdlePause);
+        routing
+            .activity
+            .reopen(&deployment_id_for_test("chat-model"), CloseOwner::IdlePause);
         assert_eq!(admitted("chat-only").ok(), Some("chat-model".to_owned()));
     }
 
@@ -1256,12 +1267,30 @@ mod tests {
             .replace_node_targets(vec![node_target_for_test("chat-model", &"b".repeat(64))]);
 
         let lease = routing.router.admit(&request("chat-only")).expect("lease");
-        assert_eq!(routing.activity.activity("chat-model").in_flight, 1);
+        assert_eq!(
+            routing
+                .activity
+                .activity(&deployment_id_for_test("chat-model"))
+                .in_flight,
+            1
+        );
         let (_, _, claim) = lease.into_request(watch::channel(None).1);
-        assert_eq!(routing.activity.activity("chat-model").in_flight, 1);
+        assert_eq!(
+            routing
+                .activity
+                .activity(&deployment_id_for_test("chat-model"))
+                .in_flight,
+            1
+        );
         drop(claim);
 
-        assert_eq!(routing.activity.activity("chat-model").in_flight, 0);
+        assert_eq!(
+            routing
+                .activity
+                .activity(&deployment_id_for_test("chat-model"))
+                .in_flight,
+            0
+        );
     }
 
     #[test]
@@ -1295,7 +1324,7 @@ mod tests {
                 None,
                 decision_kinds(),
                 NodeDispatch {
-                    transport: crate::model::controller::serving_targets::NodeTransport::InProcess,
+                    transport: crate::serving_state::NodeTransport::InProcess,
                     manager_session: Fixture::manager_session(),
                     node_incarnation: Fixture::node_incarnation(),
                     binding_token: node.binding_token.clone(),
@@ -1342,7 +1371,11 @@ mod tests {
                 first_deployment,
                 crate::router::peer_service::test_support::DEPLOYMENT
             );
-            assert!(attempt.allows_fallback());
+            assert!(
+                attempt
+                    .as_ref()
+                    .is_err_and(crate::inference::InferenceError::allows_fallback)
+            );
             assert_eq!(
                 node.invoker.invoked_requests(),
                 std::slice::from_ref(&request)
@@ -1411,7 +1444,7 @@ mod tests {
             &BTreeSet::new(),
         )
         .expect("ready target");
-        assert_eq!(target.deployment_id, "ready");
+        assert_eq!(target.deployment_id, deployment_id_for_test("ready"));
         assert_eq!(group, 1);
     }
 
@@ -1437,7 +1470,7 @@ mod tests {
         )
         .expect("ready target");
 
-        assert_eq!(target.deployment_id, "ready");
+        assert_eq!(target.deployment_id, deployment_id_for_test("ready"));
         assert_eq!(group, 1);
         assert!(counters.is_empty());
     }
@@ -1468,6 +1501,7 @@ mod tests {
                 .expect("round-robin route admission")
                 .0
                 .deployment_id
+                .0
             })
             .collect::<Vec<_>>();
 
@@ -1498,7 +1532,7 @@ mod tests {
             &BTreeSet::new(),
         )
         .expect("initial round-robin admission");
-        assert_eq!(first.0.deployment_id, "first");
+        assert_eq!(first.0.deployment_id, deployment_id_for_test("first"));
 
         let deleted = Arc::new(CompiledRouteSnapshot::default());
         synchronize_counters(&mut counters, &deleted);
@@ -1517,7 +1551,10 @@ mod tests {
         )
         .expect("recreated round-robin admission");
 
-        assert_eq!(first_after_recreation.0.deployment_id, "first");
+        assert_eq!(
+            first_after_recreation.0.deployment_id,
+            deployment_id_for_test("first")
+        );
     }
 
     #[test]
@@ -1542,7 +1579,7 @@ mod tests {
             &attempted,
         )
         .expect("second fallback group");
-        assert_eq!(target.deployment_id, "second");
+        assert_eq!(target.deployment_id, deployment_id_for_test("second"));
         assert_eq!(group, 1);
     }
 
@@ -1567,7 +1604,10 @@ mod tests {
         )
         .expect("route member target");
 
-        assert_eq!(target.deployment_id, "upstream-deployment");
+        assert_eq!(
+            target.deployment_id,
+            deployment_id_for_test("upstream-deployment")
+        );
         assert!(
             matches!(target.target, SelectedInferenceTarget::Upstream(selected) if selected == upstream)
         );
@@ -1657,7 +1697,7 @@ mod tests {
 
     #[test]
     fn discovery_lists_a_route_with_a_wakeable_member_only_when_it_declares_chat() {
-        let (signals, _inbox) = crate::scheduler::wake_channel(
+        let (signals, _inbox) = crate::serving_state::wake::wake_channel(
             Arc::new(dotcore_domain::clock::VirtualClock::starting_at(
                 std::time::UNIX_EPOCH,
             )),
@@ -1701,11 +1741,13 @@ mod tests {
 
         routing
             .activity
-            .close("chat-model", CloseOwner::IdlePause)
+            .close(&deployment_id_for_test("chat-model"), CloseOwner::IdlePause)
             .expect("idle close");
         assert_eq!(listed(), [] as [String; 0]);
 
-        routing.activity.reopen("chat-model", CloseOwner::IdlePause);
+        routing
+            .activity
+            .reopen(&deployment_id_for_test("chat-model"), CloseOwner::IdlePause);
         assert_eq!(listed(), ["chat-only", "mixed"]);
     }
 
@@ -1798,9 +1840,8 @@ pub(super) mod test_support {
     use super::InferenceRouter;
     use crate::{
         inference::InferenceRequest,
-        model::controller::serving_targets::ServingTargetsPublisher,
         route_manager::{RouteAvailabilityTargetsSource, RouteDeclarationRepository, RouteManager},
-        router::activity::ActivityTracker,
+        serving_state::{ServingTargetsPublisher, activity::ActivityTracker},
     };
 
     /// A router over a site's model deployments and routes; no target is ready until the test
@@ -1819,14 +1860,17 @@ pub(super) mod test_support {
         pub(crate) fn kinds() -> Self {
             let mut site =
                 crate::test_support::routed_site(&["chat-model", "decision-model", "vision-model"]);
-            let vision = crate::test_support::basalt::option_values(
-                &crate::test_support::basalt::configuration(),
+            let vision = crate::model::engine::test_support::basalt::option_values(
+                &crate::model::engine::test_support::basalt::configuration(),
                 true,
                 "int8",
-                crate::test_support::basalt::Drafting::Off,
+                crate::model::engine::test_support::basalt::Drafting::Off,
             );
             site.model_deployments[2].snapshot = Some(
-                crate::test_support::basalt::local_model_snapshot_with("vision-model", &vision),
+                crate::model::engine::test_support::basalt::local_model_snapshot_with(
+                    "vision-model",
+                    &vision,
+                ),
             );
             let Some(Source::Local(local)) = site.model_deployments[1]
                 .snapshot

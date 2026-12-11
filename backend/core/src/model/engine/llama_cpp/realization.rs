@@ -24,7 +24,7 @@ use dotcore_proto::dotcore::{
     },
 };
 
-use crate::model::engine::{realization::ResolvedEngineSelection, speculative_draft};
+use crate::model::engine::{option_realization::ResolvedEngineSelection, speculative_draft};
 
 pub(super) const SEMANTICS_VERSION: u32 = 2;
 

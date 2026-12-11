@@ -25,6 +25,7 @@ use dotcore_proto::dotcore::metrics::{
     },
     v1::{self as metrics, metric_series_aggregate},
 };
+use dotcore_proto::timestamp::timestamp_from;
 use dotcore_site::private_transport::{
     AuthenticatedRoleAuthorization, PrivateNodeRole, PrivateServiceContext,
 };
@@ -35,7 +36,7 @@ use tonic::{
     transport::{Channel, Endpoint},
 };
 
-use crate::metrics::{duration, std_duration, system_time, timestamp};
+use crate::metrics::{duration, std_duration, system_time};
 
 /// Batches a worker queues toward its stream before the forwarder waits.
 const OUTBOUND_QUEUE: usize = 16;
@@ -209,7 +210,7 @@ fn batch_to_proto(batch: BucketBatch) -> proto::MetricBucketBatch {
             .buckets
             .into_iter()
             .map(|bucket| metrics::MetricBucketAggregate {
-                bucket_start: Some(timestamp(bucket.start)),
+                bucket_start: Some(timestamp_from(bucket.start)),
                 width: Some(duration(bucket.width)),
                 series: bucket
                     .series
@@ -232,7 +233,7 @@ fn series_to_proto(series: BucketSeries) -> Option<metrics::MetricSeriesAggregat
                 min: gauge.min(),
                 max: gauge.max(),
                 last: gauge.last(),
-                last_observed_at: Some(timestamp(gauge.last_observed_at())),
+                last_observed_at: Some(timestamp_from(gauge.last_observed_at())),
             })
         }
         Aggregate::Counter(counter) => {

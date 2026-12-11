@@ -30,7 +30,7 @@ use dotcore_runtime::{ExecutionTarget, LoopbackEndpoint, WorkloadSpec};
 
 use super::{
     definition::{CustomArgumentConflict, EngineDefinition},
-    realization::ResolvedEngineSelection,
+    option_realization::ResolvedEngineSelection,
     started_context::StartupOutput,
     startup_facts::StartupFactExtractor,
     startup_refusal::StartupRefusal,
@@ -40,7 +40,7 @@ use crate::{
         EngineBindingError, EngineReadinessProbe, EngineTransportFactory, InferenceFuture,
         ReportedContext, StartedContextReadError,
     },
-    model::resolved::ResolvedModelLaunch,
+    model::engine::resolved_launch::ResolvedModelLaunch,
 };
 
 /// The vLLM engine.
@@ -186,7 +186,7 @@ impl EngineDefinition for Vllm {
 
 /// Returns the readiness policy mode retained in a current-semantics vLLM engine state.
 fn readiness_mode(state: &ResolvedEngineModelState) -> Option<i32> {
-    if state.engine_kind != EngineKind::Vllm as i32
+    if state.engine_kind() != EngineKind::Vllm
         || state.semantics_version != realization::SEMANTICS_VERSION
     {
         return None;

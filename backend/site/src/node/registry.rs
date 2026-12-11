@@ -8,7 +8,7 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use dotcore_domain::{SiteNodeId, SiteNodeIdError};
-use dotcore_node_hardware::hardware::timestamp_from;
+use dotcore_proto::timestamp::timestamp_from;
 use dotcore_proto::{
     dotcore::{
         observation::v1::{
@@ -187,6 +187,31 @@ impl NodeRegistry {
             }
         }
         Ok(inventory)
+    }
+
+    /// Projects capabilities like [`Self::target_capabilities`] for admitting a workload on
+    /// `execution_target_id`. When the target's node reported but its liveness lapsed, as after
+    /// the manager itself stalled, it first waits a bounded time for the node to make contact
+    /// again, so a healthy node isn't refused before its next heartbeat lands.
+    pub async fn admission_target_capabilities(
+        &self,
+        execution_target_id: &str,
+    ) -> Result<
+        crate::node::target_inventory::TargetCapabilityInventory,
+        crate::node::target_inventory::TargetCapabilitySourceError,
+    > {
+        // A site that can't be read leaves nothing to wait for; the projection reports it.
+        let node_id = self.site.snapshot().ok().and_then(|site| {
+            let target = site
+                .execution_targets
+                .iter()
+                .find(|target| target.execution_target_id == execution_target_id)?;
+            SiteNodeId::parse(&target.site_node_id).ok()
+        });
+        if let Some(node_id) = node_id {
+            self.coordinator.wait_for_renewed_contact(&node_id).await;
+        }
+        self.target_capabilities()
     }
 
     /// Reads every site node's memory from its current report, in site order, whether or not it
@@ -583,7 +608,7 @@ mod tests {
     };
 
     use dotcore_domain::{
-        clock::{Clock, ClockSleep},
+        clock::{Clock, ClockSleep, ManualClock},
         timing::Timing,
     };
     use dotcore_proto::{
@@ -1200,6 +1225,71 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn admission_waits_for_a_lapsed_node_to_renew_contact() {
+        let site = test_site();
+        let clock = ManualClock::new();
+        let registry = controlled_registry(site.clone(), &clock);
+        registry
+            .accept(report(&site, incarnation('1'), 1))
+            .expect("node report accepted");
+        let node = NodeIncarnation::parse(incarnation('1')).expect("incarnation");
+        let stream = registry
+            .coordinator
+            .open_stream("worker-node", &node)
+            .expect("node control stream");
+
+        // A manager stall longer than the node silence lapses a healthy node's liveness.
+        clock.advance(Timing::test().node_control.node_silence + Duration::from_millis(1));
+        assert!(matches!(
+            model_target_platform(&registry.target_capabilities().expect("inventory")),
+            CapabilityObservation::Stale(_)
+        ));
+
+        let mut admission = std::pin::pin!(registry.admission_target_capabilities("model-target"));
+        assert!(poll_once(&mut admission).is_none(), "admission waits");
+        registry
+            .coordinator
+            .stream_contact("worker-node", &node, stream.epoch);
+        let inventory = admission.await.expect("inventory after renewed contact");
+        assert!(matches!(
+            model_target_platform(&inventory),
+            CapabilityObservation::Available(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn admission_refuses_a_lapsed_node_silent_past_the_wait_and_never_waits_for_an_unreported_one()
+     {
+        let site = test_site();
+        let clock = ManualClock::new();
+        let registry = controlled_registry(site.clone(), &clock);
+        registry
+            .accept(report(&site, incarnation('1'), 1))
+            .expect("node report accepted");
+
+        // The manager's own node never reported, so there is no contact to wait for.
+        let mut unreported =
+            std::pin::pin!(registry.admission_target_capabilities("manager-application"));
+        let inventory = poll_once(&mut unreported)
+            .expect("no wait for a node that never reported")
+            .expect("inventory");
+        assert!(inventory.for_target("manager-application").is_none());
+
+        clock.advance(Timing::test().node_control.node_silence + Duration::from_millis(1));
+        let wait = Timing::test().node_control.contact_renewal_wait();
+        let mut admission = std::pin::pin!(registry.admission_target_capabilities("model-target"));
+        assert!(poll_once(&mut admission).is_none(), "admission waits");
+        clock.advance(wait - Duration::from_millis(1));
+        assert!(poll_once(&mut admission).is_none(), "still within the wait");
+        clock.advance(Duration::from_millis(1));
+        let inventory = admission.await.expect("inventory after the wait");
+        assert!(matches!(
+            model_target_platform(&inventory),
+            CapabilityObservation::Stale(_)
+        ));
+    }
+
     #[test]
     fn host_facts_may_list_no_filesystem_but_each_listed_one_is_labeled() {
         let snapshot = |filesystems: Vec<FilesystemFacts>| HardwareSnapshot {
@@ -1348,6 +1438,35 @@ mod tests {
                 Arc::new(FixedWallClock),
             ),
         )
+    }
+
+    fn controlled_registry(site: Site, clock: &ManualClock) -> NodeRegistry {
+        NodeRegistry::with_coordinator(
+            Arc::new(site),
+            ManagerNodeControlCoordinator::new(
+                crate::view::fencing::ManagerSession::generate().expect("manager test session"),
+                Timing::test().node_control,
+                Arc::new(clock.clone()),
+            ),
+        )
+    }
+
+    fn model_target_platform(
+        inventory: &TargetCapabilityInventory,
+    ) -> &CapabilityObservation<dotcore_domain::ExecutionPlatform> {
+        &inventory
+            .for_target("model-target")
+            .expect("model target capabilities")
+            .platform
+    }
+
+    /// Polls `future` once, returning its output when it completed.
+    fn poll_once<F: std::future::Future + Unpin>(future: &mut F) -> Option<F::Output> {
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        match std::pin::Pin::new(future).poll(&mut context) {
+            std::task::Poll::Ready(output) => Some(output),
+            std::task::Poll::Pending => None,
+        }
     }
 
     /// GPU ID, host total and idle host use of the named `gb10` machine.

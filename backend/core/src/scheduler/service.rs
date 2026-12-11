@@ -11,7 +11,7 @@ use std::{
     time::SystemTime,
 };
 
-use dotcore_domain::{clock::Clock, timing::SchedulingTiming};
+use dotcore_domain::{clock::Clock, deployment::ModelDeploymentId, timing::SchedulingTiming};
 use dotcore_proto::dotcore::{
     model::v1::ModelDeploymentDesiredState,
     scheduling::v1::{
@@ -38,11 +38,11 @@ use super::{
     lifecycle::{DeploymentLifecycle, DeploymentState},
     policy::SchedulingPolicy,
     repository::{SchedulingRuleError, SchedulingRuleRepository},
-    wake::{WakeBoard, WakeInbox, WakeReceivers},
 };
-use crate::{
-    model::controller::serving_targets::ServingTargetsSource,
-    router::activity::{ActivityTracker, CloseOwner},
+use crate::serving_state::{
+    ServingTargetsSource,
+    activity::{ActivityTracker, CloseOwner},
+    wake::{WakeBoard, WakeInbox, WakeReceivers},
 };
 
 /// The model scheduler: owner of scheduling rules and of every automatic pause and wake
@@ -73,12 +73,13 @@ impl ModelScheduler {
         timing: SchedulingTiming,
     ) -> Result<Self, SchedulingRuleError> {
         let repository = SchedulingRuleRepository::new(site);
+        let (wakes, signals) = wakes.into_parts();
         let shared = Arc::new(SchedulerShared {
             rules: RwLock::new(Arc::new(ResolvedRules::new(repository.rules()?))),
             repository,
             activity,
-            wakes: wakes.board,
-            signals: Mutex::new(Some(wakes.receivers)),
+            wakes,
+            signals: Mutex::new(Some(signals)),
             lifecycle,
             capacity,
             started: clock.now(),
@@ -382,7 +383,7 @@ impl ResolvedRules {
 struct MemberStatusReader<'a> {
     shared: &'a SchedulerShared,
     policy: &'a SchedulingPolicy,
-    states: BTreeMap<String, DeploymentState>,
+    states: BTreeMap<ModelDeploymentId, DeploymentState>,
     now: Instant,
     wall_now: SystemTime,
 }
@@ -394,12 +395,12 @@ impl MemberStatusReader<'_> {
             members: rule
                 .model_deployment_ids
                 .iter()
-                .map(|deployment_id| self.member(deployment_id))
+                .map(|deployment_id| self.member(&ModelDeploymentId(deployment_id.clone())))
                 .collect(),
         }
     }
 
-    fn member(&self, deployment_id: &str) -> SchedulingRuleMemberStatus {
+    fn member(&self, deployment_id: &ModelDeploymentId) -> SchedulingRuleMemberStatus {
         let desired = self
             .states
             .get(deployment_id)
@@ -411,9 +412,9 @@ impl MemberStatusReader<'_> {
             .idle_time(deployment_id)
             .filter(|_| desired == ModelDeploymentDesiredState::Present)
             .and_then(|idle_time| pause_deadline(&activity, idle_time, self.shared.started))
-            .map(|deadline| crate::metrics::timestamp(self.wall_time(deadline)));
+            .map(|deadline| dotcore_proto::timestamp::timestamp_from(self.wall_time(deadline)));
         SchedulingRuleMemberStatus {
-            model_deployment_id: deployment_id.to_owned(),
+            model_deployment_id: deployment_id.0.clone(),
             sleeping: desired == ModelDeploymentDesiredState::Paused
                 && self.policy.wakes_on_request(deployment_id),
             waking: self.shared.wakes.is_waking(deployment_id),
@@ -702,7 +703,7 @@ mod tests {
             waking: false,
             waiting_requests: 0,
             pauses_at: pauses_at.map(|seconds| {
-                crate::metrics::timestamp(UNIX_EPOCH + Duration::from_secs(seconds))
+                dotcore_proto::timestamp::timestamp_from(UNIX_EPOCH + Duration::from_secs(seconds))
             }),
             draining: false,
         };

@@ -1930,7 +1930,9 @@ fn follow_request() -> FollowDeploymentLogsRequest {
         source_names: Vec::new(),
         resume_positions: vec![DeploymentLogResumePosition {
             source_name: "model".to_owned(),
-            latest_timestamp: Some(super::timestamp(UNIX_EPOCH + Duration::from_secs(10))),
+            latest_timestamp: Some(dotcore_proto::timestamp::timestamp_from(
+                UNIX_EPOCH + Duration::from_secs(10),
+            )),
         }],
     }
 }

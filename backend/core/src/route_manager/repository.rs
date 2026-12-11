@@ -304,7 +304,7 @@ fn validate_route(
                         "Model deployment {deployment_id:?} does not exist"
                     ))
                 })?;
-            if deployment.desired_state == ModelDeploymentDesiredState::Teardown as i32 {
+            if deployment.desired_state() == ModelDeploymentDesiredState::Teardown {
                 return invalid("a tearing-down model deployment cannot be routed");
             }
         }

@@ -44,7 +44,7 @@ use dotcore_proto::dotcore::{
 };
 
 use super::{SERVICE_PORT, valid_fixed_settings};
-use crate::model::memory_mode::MemoryMode;
+use crate::inference::memory_mode::MemoryMode;
 
 pub(super) const PLAN_FORMAT_VERSION: u32 = 1;
 pub(super) const MODEL_BINDING_ID: &str = "model";
@@ -312,7 +312,7 @@ fn resolved_state(
         .resolved_engine_state
         .as_ref()
         .filter(|state| {
-            state.engine_kind == EngineKind::Basalt as i32
+            state.engine_kind() == EngineKind::Basalt
                 && state.semantics_version == super::realization::SEMANTICS_VERSION
         })
         .and_then(|state| state.state.as_ref())
@@ -536,7 +536,7 @@ pub(crate) enum BasaltPlanError {
     CustomArgument(String),
 
     #[error(transparent)]
-    MemoryMode(#[from] crate::model::memory_mode::NoMemoryMode),
+    MemoryMode(#[from] crate::inference::memory_mode::NoMemoryMode),
 }
 
 #[cfg(test)]
@@ -546,7 +546,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::test_support::basalt::{
+    use crate::model::engine::test_support::basalt::{
         Drafting, EXPERT_HOST_MEMORY_MIB_PARAMETER_ID, EXPERT_SLOT_BYTES,
         EXPERT_VRAM_MIB_PARAMETER_ID, configuration, local_model_snapshot,
         local_model_snapshot_with, option_values, parameter_values, refresh_launch_plan,

@@ -24,7 +24,7 @@ use dotcore_proto::dotcore::{
         parameter_definition::ParameterType,
     },
     engine::{
-        v1::engine_model_configuration::Configuration,
+        v1::{EngineKind, engine_model_configuration::Configuration},
         vllm::v1::{
             VllmKvCacheDataType, VllmKvOffloadingBackend, VllmModelConfiguration,
             VllmReadinessMode, vllm_option_realization::Realization,
@@ -44,7 +44,7 @@ use super::plan::KV_CACHE_PRECISIONS;
 /// shared parameters' fixed shape, and each release declares vLLM's own bounds.
 pub(crate) fn validate_engine_release(engine: &EngineRelease) -> Vec<anyhow::Error> {
     let mut errors = Vec::new();
-    if engine.engine_kind != dotcore_proto::dotcore::engine::v1::EngineKind::Vllm as i32 {
+    if engine.engine_kind() != EngineKind::Vllm {
         errors.push(anyhow::anyhow!(
             "vLLM engine release has a mismatched engine kind"
         ));
@@ -96,13 +96,11 @@ pub(crate) fn validate_model_configuration(
     engine: &EngineRelease,
 ) -> Vec<anyhow::Error> {
     let mut errors = Vec::new();
-    if engine.engine_kind != dotcore_proto::dotcore::engine::v1::EngineKind::Vllm as i32
+    if engine.engine_kind() != EngineKind::Vllm
         || configuration
             .engine_configuration
             .as_ref()
-            .is_none_or(|wrapper| {
-                wrapper.engine_kind != dotcore_proto::dotcore::engine::v1::EngineKind::Vllm as i32
-            })
+            .is_none_or(|wrapper| wrapper.engine_kind() != EngineKind::Vllm)
     {
         errors.push(anyhow::anyhow!(
             "vLLM configuration has a mismatched engine wrapper or release kind"
@@ -269,7 +267,11 @@ fn validate_execution_shape(
         .execution_capabilities
         .as_ref()
         .is_some_and(|capabilities| {
-            capabilities.supported_parallel_shapes == [ModelParallelShape::One as i32]
+            capabilities
+                .supported_parallel_shapes
+                .iter()
+                .map(|shape| ModelParallelShape::try_from(*shape))
+                .eq([Ok(ModelParallelShape::One)])
         });
     if !valid {
         errors.push(anyhow::anyhow!(
@@ -383,7 +385,7 @@ fn valid_realization(
         }
         (Some(ModelOptionKind::SpeculativeDecoding(kind)), Some(Realization::Dspark(dspark))) => {
             counts.speculative += 1;
-            kind.method == SpeculativeDecodingMethod::Dspark as i32
+            kind.method() == SpeculativeDecodingMethod::Dspark
                 && dspark.speculative_token_count >= 1
                 && parameter_has_type(option, SPECULATIVE_ENABLED_PARAMETER_ID, |kind| {
                     matches!(kind, ModelOptionParameterType::Boolean(_))
@@ -397,7 +399,7 @@ fn valid_realization(
         }
         (Some(ModelOptionKind::SpeculativeDecoding(kind)), Some(Realization::Mtp(mtp))) => {
             counts.speculative += 1;
-            kind.method == SpeculativeDecodingMethod::Mtp as i32
+            kind.method() == SpeculativeDecodingMethod::Mtp
                 && valid_mtp_draft(
                     model,
                     configuration,
@@ -522,10 +524,10 @@ mod tests {
 
     use super::*;
     use crate::{
+        model::engine::test_support::unsigned_parameter_values,
         model::resolution::{
             ModelLaunchResolutionError, apply_profile_defaults, resolve_local_launch,
         },
-        test_support::unsigned_parameter_values,
     };
 
     fn release(kind: EngineKind) -> EngineRelease {
@@ -972,14 +974,14 @@ mod tests {
                 "",
             );
         let catalog = catalog_with_model(&not_sized);
-        let mode = |mode: crate::model::memory_mode::MemoryMode| Some(mode.to_proto());
+        let mode = |mode: crate::inference::memory_mode::MemoryMode| Some(mode.to_proto());
 
         assert!(matches!(
             launch_in(
                 &catalog,
                 "text",
                 &[],
-                mode(crate::model::memory_mode::MemoryMode::ByContext)
+                mode(crate::inference::memory_mode::MemoryMode::ByContext)
             ),
             Err(ModelLaunchResolutionError::ByContextNeedsSizing)
         ));
@@ -989,7 +991,7 @@ mod tests {
             &catalog,
             "text",
             &[],
-            mode(crate::model::memory_mode::MemoryMode::FullGpu),
+            mode(crate::inference::memory_mode::MemoryMode::FullGpu),
         )
         .expect("full GPU launch");
         let argv = launch_argv(&launch);
@@ -1079,7 +1081,7 @@ mod tests {
                 claim_while_running: false,
                 engine_margin_bytes: None,
                 whole_pool_claim: false,
-                status: crate::test_support::fitted(),
+                status: crate::model::engine::test_support::fitted(),
             })
         );
     }
@@ -1097,7 +1099,7 @@ mod tests {
         .render(&[], std::time::SystemTime::now())
         .expect("rendered snapshot");
         let launch_on = |devices: &[&str; 1]| {
-            let (mut target, _) = crate::test_support::execution_target_capabilities(
+            let (mut target, _) = crate::model::engine::test_support::execution_target_capabilities(
                 ExecutionPlatform::linux_amd64(),
             );
             target.accelerator_device_ids = devices.iter().map(|id| (*id).to_owned()).collect();
@@ -1439,7 +1441,7 @@ profiles:
 
     /// Loads the profile-shaped engine and the given model with the shared hardware classes.
     fn catalog_with_model(model: &str) -> dotcore_catalog::Catalog {
-        crate::test_support::catalog_with_files(&[
+        crate::model::engine::test_support::catalog_with_files(&[
             ("engines/vllm.yaml", CATALOG_ENGINE),
             ("models/vllm-model.yaml", model),
         ])
@@ -1475,8 +1477,9 @@ profiles:
                 ..Default::default()
             },
         )?;
-        let (target, inventory) =
-            crate::test_support::execution_target_capabilities(ExecutionPlatform::linux_amd64());
+        let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
+            ExecutionPlatform::linux_amd64(),
+        );
 
         resolve_local_launch(
             catalog,

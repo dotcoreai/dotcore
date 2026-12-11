@@ -6,6 +6,10 @@ use std::{
 };
 
 use dotcore_catalog::shared_parameters::CONTEXT_PER_REQUEST_PARAMETER_ID;
+use dotcore_domain::deployment::{
+    ModelDeploymentId,
+    declaration::{declared_image_support, declared_request_kinds, declared_text_support},
+};
 use dotcore_proto::dotcore::{
     catalog::v1::{InferenceRequestKind, ModelInputModality},
     inference::v1::{
@@ -16,12 +20,8 @@ use dotcore_proto::dotcore::{
     model::v1::{ModelDeploymentDeclaration, model_deployment_snapshot::Source},
 };
 
-use crate::{
-    model::controller::serving_targets::{
-        ServingTarget, ServingTargetEligibility, ServingTargetsSource, declared_image_support,
-        declared_request_kinds, declared_text_support,
-    },
-    scheduler::WakeableDeployments,
+use crate::serving_state::{
+    ServingTarget, ServingTargetEligibility, ServingTargetsSource, wake::WakeableDeployments,
 };
 
 /// One complete immutable set of compiled desired route declarations, with the request kinds,
@@ -189,7 +189,7 @@ fn declared_context_per_request(declaration: &ModelDeploymentDeclaration) -> Opt
     else {
         return None;
     };
-    crate::model::engine::unsigned_parameter_value(
+    crate::inference::unsigned_parameter_value(
         local.engine_parameter_values.as_ref()?,
         CONTEXT_PER_REQUEST_PARAMETER_ID,
     )
@@ -247,7 +247,7 @@ impl RouteAvailabilityTargetsSource {
 fn availability_for_eligible_targets(
     route: &InferenceRoute,
     targets: &[ServingTargetEligibility],
-    sleeping: &BTreeSet<String>,
+    sleeping: &BTreeSet<ModelDeploymentId>,
     routes: &CompiledRouteSnapshot,
 ) -> InferenceRouteAvailability {
     let eligible = eligible_modalities(targets);
@@ -265,7 +265,7 @@ fn availability_for_eligible_targets(
                     member_availability(
                         model_deployment_id,
                         eligible.get(model_deployment_id),
-                        sleeping.contains(model_deployment_id),
+                        sleeping.contains(&ModelDeploymentId(model_deployment_id.clone())),
                     )
                 })
                 .collect(),
@@ -333,7 +333,7 @@ fn member_availability(
 fn route_modalities(
     route: &InferenceRoute,
     eligible: &BTreeMap<String, Vec<i32>>,
-    sleeping: &BTreeSet<String>,
+    sleeping: &BTreeSet<ModelDeploymentId>,
     routes: &CompiledRouteSnapshot,
 ) -> Vec<i32> {
     let mut available = Vec::new();
@@ -344,7 +344,7 @@ fn route_modalities(
     {
         let member = match eligible.get(model_deployment_id) {
             Some(modalities) => modalities.clone(),
-            None if sleeping.contains(model_deployment_id) => {
+            None if sleeping.contains(&ModelDeploymentId(model_deployment_id.clone())) => {
                 routes.member_modalities(model_deployment_id)
             }
             None => Vec::new(),
@@ -371,6 +371,7 @@ fn modalities(supports_text: bool, supports_image: bool) -> Vec<i32> {
 
 #[cfg(test)]
 mod tests {
+    use dotcore_domain::deployment::ModelDeploymentId;
     use dotcore_proto::dotcore::{
         catalog::v1::parameter_value,
         inference::v1::{FallbackGroup, FallbackGroupSelection, InferenceRoute},
@@ -382,9 +383,8 @@ mod tests {
     use dotcore_runtime::LoopbackEndpoint;
 
     use super::*;
-    use crate::model::{
-        controller::serving_targets::ServingTargetEligibility, domain::ModelDeploymentId,
-    };
+    use crate::serving_state::ServingTargetEligibility;
+    use crate::serving_state::deployment_id_for_test;
 
     #[test]
     fn route_policy_uses_identical_ready_data_from_generic_targets_with_opaque_dispatch() {
@@ -462,7 +462,7 @@ mod tests {
                 local_deployment("stopped", 4_096),
             ],
         );
-        let sleeping = BTreeSet::from(["sleeping".to_owned(), "ready".to_owned()]);
+        let sleeping = BTreeSet::from(["sleeping", "ready"].map(deployment_id_for_test));
 
         let availability = availability_for_eligible_targets(&route, &[ready], &sleeping, &routes);
 
@@ -508,7 +508,7 @@ mod tests {
             &route,
             [local_deployment("first", 4_096), image_deployment("second")],
         );
-        let sleeping = BTreeSet::from(["first".to_owned(), "second".to_owned()]);
+        let sleeping = BTreeSet::from(["first", "second"].map(deployment_id_for_test));
 
         let availability = availability_for_eligible_targets(&route, &[], &sleeping, &routes);
 
@@ -572,7 +572,7 @@ mod tests {
             ..route("route", &[&["sleeping"]])
         };
         let routes = snapshot(&route, [local_deployment("sleeping", 4_096)]);
-        let sleeping = BTreeSet::from(["sleeping".to_owned()]);
+        let sleeping = BTreeSet::from(["sleeping"].map(deployment_id_for_test));
 
         let availability = availability_for_eligible_targets(&route, &[], &sleeping, &routes);
 
@@ -597,7 +597,7 @@ mod tests {
     fn a_sleeping_member_without_text_input_leaves_the_route_unavailable() {
         let route = route("route", &[&["images"]]);
         let routes = snapshot(&route, [image_deployment("images")]);
-        let sleeping = BTreeSet::from(["images".to_owned()]);
+        let sleeping = BTreeSet::from(["images"].map(deployment_id_for_test));
 
         let availability = availability_for_eligible_targets(&route, &[], &sleeping, &routes);
 

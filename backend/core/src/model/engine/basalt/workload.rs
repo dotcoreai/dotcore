@@ -26,7 +26,7 @@ use super::{
     plan::{MODEL_BINDING_ID, PLAN_FORMAT_VERSION},
     valid_fixed_settings,
 };
-use crate::model::resolved::ResolvedModelLaunch;
+use crate::model::engine::resolved_launch::ResolvedModelLaunch;
 
 /// Executable artifact kinds a Basalt engine artifact can provide.
 pub(super) const ARTIFACT_KINDS: &[WorkloadArtifactKind] = &[WorkloadArtifactKind::Oci];
@@ -94,8 +94,8 @@ fn validate_runtime_constraints<'a>(
         .resolved_engine_state
         .as_ref()
         .filter(|state| {
-            model.engine.kind == EngineKind::Basalt as i32
-                && state.engine_kind == EngineKind::Basalt as i32
+            model.engine.kind == EngineKind::Basalt
+                && state.engine_kind() == EngineKind::Basalt
                 && state.semantics_version == super::realization::SEMANTICS_VERSION
         })
         .and_then(|state| match state.state.as_ref() {
@@ -221,9 +221,10 @@ mod tests {
     #[test]
     fn workload_runs_the_server_under_init_on_one_device_naming_the_pack_in_its_mounted_folder() {
         let mut model = resolved();
-        model.engine.source = crate::model::resolved::ResolvedEngineSource::OciImage {
-            reference: "dotcore/basalt:84cc024".to_owned(),
-        };
+        model.engine.source =
+            crate::model::engine::resolved_launch::ResolvedEngineSource::OciImage {
+                reference: "dotcore/basalt:84cc024".to_owned(),
+            };
         model.engine.launch_identity = IMAGE_ID.to_owned();
 
         let workload = workload(&model, &target(&["GPU-0"]), &prepared()).expect("workload");
@@ -322,9 +323,9 @@ mod tests {
     }
 
     fn resolved() -> ResolvedModelLaunch {
-        ResolvedModelLaunch::from_snapshot(&crate::test_support::basalt::local_model_snapshot(
-            "qwen4-35b-a3b",
-        ))
+        ResolvedModelLaunch::from_snapshot(
+            &crate::model::engine::test_support::basalt::local_model_snapshot("qwen4-35b-a3b"),
+        )
         .expect("resolved Basalt launch")
     }
 
