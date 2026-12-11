@@ -3035,7 +3035,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_crash_restart_whose_start_keeps_failing_spends_the_budget_on_each_pass() {
+    async fn a_crash_restart_whose_start_fails_counts_one_crash_and_starts_again() {
         let fixture = NodeFixture::new(None).virtualized();
         fixture.install(1, vec![assignment(declaration("app-1", 1, Present), None)]);
         let node = fixture.realizer();
@@ -3056,6 +3056,7 @@ mod tests {
             node.reconcile_for_test().await.expect("restart pass");
         }
 
+        // Only the stop counts as a crash: each failed start is retried, never counted.
         assert_eq!(
             fixture.support.group_calls(),
             [
@@ -3063,18 +3064,18 @@ mod tests {
                 SimulatedRuntimeGroupCall::stop("app-1"),
                 SimulatedRuntimeGroupCall::start("app-1"),
                 SimulatedRuntimeGroupCall::start("app-1"),
+                SimulatedRuntimeGroupCall::start("app-1"),
             ]
         );
-        let failure = fixture
+        let state = fixture
             .current("app-1")
             .and_then(|record| record.state)
-            .and_then(|state| state.failure)
-            .expect("failed state");
-        assert_eq!(failure.code, "CrashedRepeatedly");
+            .expect("restarted state");
         assert_eq!(
-            failure.diagnostics[1],
-            "Crashes after ready: 3 within 5 seconds"
+            state.lifecycle_state,
+            ApplicationLifecycleState::Ready as i32
         );
+        assert_eq!(state.failure, None);
     }
 
     #[tokio::test]

@@ -60,7 +60,8 @@ impl StartupTracker {
     /// Decides what the stopped units of a deployment's group lead to at `now`, recording a
     /// crash after ready against this start's budget. `recorded_ready` says whether the node's
     /// retained record shows the deployment ready in this start, which stands in for what a
-    /// restarted node process no longer remembers.
+    /// restarted node process no longer remembers. A restart counts the stop once: until the
+    /// restart runs the group again, a later stop is not another crash.
     pub(super) fn decide_stop(
         &self,
         deployment_id: &str,
@@ -74,7 +75,11 @@ impl StartupTracker {
             ran_in_generation: start.ran,
             ready_in_generation: start.ready || recorded_ready,
         };
-        start.crashes.decide(stopped, now, self.crash_window)
+        let decision = start.crashes.decide(stopped, now, self.crash_window);
+        if decision == CrashDecision::Restart {
+            start.ran = false;
+        }
+        decision
     }
 
     /// Forgets deployments the realizer no longer reconciles.
@@ -123,7 +128,8 @@ struct Start {
     booting_since: Option<Instant>,
     ready: bool,
 
-    /// Whether this node process started the group, or saw it running, in this start.
+    /// Whether this node process started the group, or saw it running, in this start, since
+    /// the last crash restart was decided.
     ran: bool,
 
     /// Crashes after ready in this start; restarts within the budget keep the same start.
@@ -303,6 +309,7 @@ mod tests {
                 tracker.decide_stop("app", 1, true, now),
                 CrashDecision::Restart
             );
+            tracker.record_ran("app", 1);
         }
         assert_eq!(
             tracker.decide_stop("app", 1, true, now),

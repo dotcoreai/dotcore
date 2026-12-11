@@ -84,7 +84,8 @@ impl CrashTracker {
     /// Decides what the stopped engine of a deployment leads to at `now`, recording a crash after
     /// ready against the generation's budget. The deployment's `retained` state of the generation
     /// stands in for what a restarted node process no longer remembers: a ready one means the
-    /// deployment was ready.
+    /// deployment was ready. A restart counts the stop once: until the restart runs the engine
+    /// again, a later stop is not another crash.
     pub(super) fn decide_stop(
         &self,
         deployment_id: &str,
@@ -99,7 +100,11 @@ impl CrashTracker {
             ran_in_generation: start.ran,
             ready_in_generation: start.ready,
         };
-        start.crashes.decide(stopped, now, self.crash_window)
+        let decision = start.crashes.decide(stopped, now, self.crash_window);
+        if decision == CrashDecision::Restart {
+            start.ran = false;
+        }
+        decision
     }
 
     /// Forgets deployments the realizer no longer reconciles.
@@ -269,7 +274,8 @@ where
 struct Start {
     lifecycle_generation: u64,
 
-    /// Whether this node process started the engine, or saw it running, in the generation.
+    /// Whether this node process started the engine, or saw it running, in the generation, since
+    /// the last crash restart was decided.
     ran: bool,
 
     /// Whether the deployment was ready in the generation.
@@ -439,10 +445,12 @@ mod tests {
             tracker.decide_stop("model", 1, Some(&loading_state()), now),
             CrashDecision::Restart
         );
+        tracker.record_ran("model", 1, Some(&loading_state()));
         assert_eq!(
             tracker.decide_stop("model", 1, Some(&loading_state()), now),
             CrashDecision::Restart
         );
+        tracker.record_ran("model", 1, Some(&loading_state()));
         assert_eq!(
             tracker.decide_stop("model", 1, Some(&loading_state()), now),
             CrashDecision::Fail(CrashFailure::CrashBudgetSpent {

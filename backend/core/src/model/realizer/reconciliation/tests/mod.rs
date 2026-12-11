@@ -2903,6 +2903,25 @@ async fn a_ready_engine_that_keeps_stopping_restarts_until_its_crash_budget_is_s
 }
 
 #[tokio::test]
+async fn a_crash_restart_whose_start_keeps_failing_counts_one_crash_and_keeps_retrying() {
+    let harness = CrashHarness::failing_starts();
+    harness.observe(WorkloadObservation::Running(harness.workload.clone()));
+    harness.reconcile().await;
+    assert_eq!(harness.status(), ModelDeploymentStatus::Ready as i32);
+
+    // The engine stops once after ready; every start after it fails.
+    harness.observe(harness.stopped(9));
+    for _ in 0..3 {
+        harness.reconcile().await;
+    }
+
+    // Only the stop counts as a crash: each failed start is retried, never counted.
+    assert_eq!(runtime_calls(&harness.calls), ["start", "start", "start"]);
+    assert_eq!(harness.status(), ModelDeploymentStatus::Ready as i32);
+    assert_eq!(harness.failure(), None);
+}
+
+#[tokio::test]
 async fn a_node_restart_starts_the_stopped_engine_of_a_ready_deployment_without_a_failure() {
     let harness = CrashHarness::new();
 
@@ -2973,6 +2992,15 @@ struct CrashHarness {
 
 impl CrashHarness {
     fn new() -> Self {
+        Self::with_starts(true)
+    }
+
+    /// A harness whose runtime fails every engine start.
+    fn failing_starts() -> Self {
+        Self::with_starts(false)
+    }
+
+    fn with_starts(starts_succeed: bool) -> Self {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desired = TestDesired::new(calls.clone());
         let deployment = crate::model::test_support::test_desired_deployment(
@@ -3002,7 +3030,8 @@ impl CrashHarness {
                 PausedRuntime {
                     calls: calls.clone(),
                     observations: observations.clone(),
-                    start_observation: Some(WorkloadObservation::Starting(workload.clone())),
+                    start_observation: starts_succeed
+                        .then(|| WorkloadObservation::Starting(workload.clone())),
                     startup_logs: Arc::new(Mutex::new(StartupLogBehavior::History {
                         expected_workload_id: workload.workload_id.clone(),
                         history: dotcore_runtime::RuntimeLogHistory {
