@@ -150,11 +150,6 @@ impl FileCurrentState {
             Ok(())
         })
     }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn state_pointer(&self) -> usize {
-        self.file.state_pointer()
-    }
 }
 
 impl CurrentStateStore for FileCurrentState {

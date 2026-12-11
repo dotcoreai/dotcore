@@ -30,8 +30,6 @@ use dotcore_proto::dotcore::{
     },
     site::v1::{ExecutionTarget as SiteExecutionTarget, Site},
 };
-#[cfg(test)]
-use dotcore_site::store::FileCurrentState;
 use dotcore_site::{
     node::{
         control::{
@@ -76,24 +74,21 @@ pub struct ApplicationControllerConfiguration {
 
 /// Apps-controller lifecycle authority on the site manager: the owner of application deployment
 /// intent. It holds no runtime; the hosting node realizes each deployment and reports its status.
-pub struct ApplicationController<S> {
-    owner: Arc<ApplicationOwner<S>>,
+pub struct ApplicationController {
+    owner: Arc<ApplicationOwner>,
 }
 
 #[expect(
     private_bounds,
-    reason = "the public selected controller alias retains private owner-specific repository ports"
+    reason = "the public constructor takes the crate-private owner repository ports"
 )]
-impl<S> ApplicationController<S>
-where
-    S: CurrentApplicationRepository + ApplicationLifecycleGenerations + 'static,
-{
+impl ApplicationController {
     /// Validates retained declarations against the site and prunes current records left without
     /// a declaration.
     pub fn new(
         catalog: Arc<Catalog>,
         desired: impl ApplicationDeclarationRepository + 'static,
-        current: S,
+        current: impl CurrentApplicationRepository + ApplicationLifecycleGenerations + 'static,
         controller_configuration: ApplicationControllerConfiguration,
     ) -> Result<Self, ApplicationLifecycleError> {
         let ApplicationControllerConfiguration {
@@ -102,6 +97,8 @@ where
             target_capabilities,
             secret_generator,
         } = controller_configuration;
+        // One store serves both the current records and the lifecycle generations.
+        let current = Arc::new(current);
         let owner = Arc::new(ApplicationOwner {
             catalog,
             configuration_sources,
@@ -109,7 +106,8 @@ where
             target_capabilities,
             secret_generator,
             desired: Arc::new(desired),
-            current: Arc::new(current),
+            current: Arc::clone(&current) as Arc<dyn CurrentApplicationRepository>,
+            generations: current,
             operation: AsyncMutex::new(()),
             remote_status: std::sync::RwLock::new(None),
             node_logs: std::sync::RwLock::new(None),
@@ -138,7 +136,7 @@ where
     }
 }
 
-impl<S> Clone for ApplicationController<S> {
+impl Clone for ApplicationController {
     fn clone(&self) -> Self {
         Self {
             owner: Arc::clone(&self.owner),
@@ -147,11 +145,10 @@ impl<S> Clone for ApplicationController<S> {
 }
 
 #[cfg(test)]
-impl ApplicationController<FileCurrentState> {
-    pub(crate) fn composition_pointers(&self) -> (*const Catalog, usize, Option<usize>) {
+impl ApplicationController {
+    pub(crate) fn composition_pointers(&self) -> (*const Catalog, Option<usize>) {
         (
             Arc::as_ptr(&self.owner.catalog),
-            self.owner.current.state_pointer(),
             self.owner
                 .inference_route_resolver
                 .composition_route_manager_pointer(),
@@ -168,10 +165,7 @@ impl ApplicationController<FileCurrentState> {
     }
 }
 
-impl<S> ApplicationLifecycleController for ApplicationController<S>
-where
-    S: CurrentApplicationRepository + ApplicationLifecycleGenerations + 'static,
-{
+impl ApplicationLifecycleController for ApplicationController {
     fn list_deployments(
         &self,
     ) -> impl Future<Output = Result<Vec<ApplicationDeployment>, ApplicationLifecycleError>> + Send
@@ -270,14 +264,17 @@ where
 /// It is the only holder of the declaration repository: it accepts and mutates declarations,
 /// reserves each lifecycle generation before exposing intent, projects public status, and removes
 /// a declaration only through conditional teardown finalization.
-struct ApplicationOwner<S> {
+struct ApplicationOwner {
     catalog: Arc<Catalog>,
     configuration_sources: ApplicationConfigurationSources,
     inference_route_resolver: Arc<dyn InferenceRouteResolver>,
     target_capabilities: Arc<dyn TargetCapabilitySource>,
     secret_generator: Arc<dyn crate::SecretGenerator>,
     desired: Arc<dyn ApplicationDeclarationRepository>,
-    current: Arc<S>,
+    current: Arc<dyn CurrentApplicationRepository>,
+
+    /// Allocator of never-reused lifecycle generations, over the same store as `current`.
+    generations: Arc<dyn ApplicationLifecycleGenerations>,
 
     /// Serializes owner operations and projections.
     operation: AsyncMutex<()>,
@@ -289,16 +286,13 @@ struct ApplicationOwner<S> {
     node_logs: RwLock<Option<crate::deployment_logs::NodeDeploymentLogs>>,
 }
 
-impl<S> ApplicationOwner<S>
-where
-    S: CurrentApplicationRepository + ApplicationLifecycleGenerations,
-{
+impl ApplicationOwner {
     /// Reserves the next never-reused lifecycle generation for one deployment.
     fn reserve_lifecycle_generation(
         &self,
         deployment_id: &str,
     ) -> Result<u64, ApplicationLifecycleError> {
-        self.current
+        self.generations
             .reserve_lifecycle_generation(deployment_id)
             .map_err(current_error)
     }

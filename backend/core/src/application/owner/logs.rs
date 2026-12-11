@@ -11,7 +11,6 @@ use dotcore_runtime::{RuntimeLogSource, RuntimeLogSourceHistory};
 
 use super::{ApplicationController, ApplicationOwner};
 use crate::application::log_sources::{select_sources, service_sources, step_sources};
-use crate::application::repository::CurrentApplicationRepository;
 use crate::{
     deployment_logs::{NodeDeploymentLogs, NodeLogRequest, NodeLogSelection, step_source},
     management_logs::{
@@ -40,10 +39,7 @@ pub trait ApplicationDeploymentLogController: Send + Sync {
     ) -> impl Future<Output = Result<ProtectedLogValues, DeploymentLogError>> + Send;
 }
 
-impl<S> ApplicationDeploymentLogController for ApplicationController<S>
-where
-    S: CurrentApplicationRepository + 'static,
-{
+impl ApplicationDeploymentLogController for ApplicationController {
     fn read_deployment_logs(
         &self,
         deployment_id: String,
@@ -88,7 +84,7 @@ where
     }
 }
 
-impl<S> ApplicationController<S> {
+impl ApplicationController {
     /// Installs the manager's reader of deployment logs on their hosting nodes.
     pub(crate) fn set_node_log_source(&self, logs: NodeDeploymentLogs) {
         *self
@@ -133,14 +129,11 @@ impl LogLocation {
 }
 
 /// Resolves the node hosting a deployment and the sources selected among its services.
-fn locate<S>(
-    shared: &ApplicationOwner<S>,
+fn locate(
+    shared: &ApplicationOwner,
     deployment_id: &str,
     requested_sources: &[String],
-) -> Result<LogLocation, DeploymentLogError>
-where
-    S: CurrentApplicationRepository,
-{
+) -> Result<LogLocation, DeploymentLogError> {
     let snapshot = shared
         .desired
         .snapshot()

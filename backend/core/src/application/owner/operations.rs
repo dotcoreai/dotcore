@@ -25,19 +25,14 @@ use super::{
 use crate::application::{
     published_port::{PUBLISHED_PORT_RANGE, allocate_published_port, deployment_start_offset},
     recommendation::recommend_application_targets,
-    repository::{
-        ApplicationLifecycleGenerations, CurrentApplicationRepository,
-        has_inference_route_projection,
-    },
+    repository::has_inference_route_projection,
 };
 
 /// Validates, persists, and projects a new application deployment.
-pub(super) async fn create_deployment<S>(
-    owner: &Arc<ApplicationOwner<S>>,
+pub(super) async fn create_deployment(
+    owner: &Arc<ApplicationOwner>,
     request: CreateApplicationDeploymentRequest,
 ) -> Result<dotcore_proto::dotcore::application::v1::ApplicationDeployment, ApplicationLifecycleError>
-where
-    S: CurrentApplicationRepository + ApplicationLifecycleGenerations,
 {
     let placement = validate_request(&request)?;
     let site = owner.application_site()?;
@@ -77,12 +72,10 @@ where
 }
 
 /// Records teardown intent, persists its current state, and projects the accepted deployment.
-pub(super) fn remove_deployment<S>(
-    owner: &Arc<ApplicationOwner<S>>,
+pub(super) fn remove_deployment(
+    owner: &Arc<ApplicationOwner>,
     deployment_id: String,
 ) -> Result<dotcore_proto::dotcore::application::v1::ApplicationDeployment, ApplicationLifecycleError>
-where
-    S: CurrentApplicationRepository + ApplicationLifecycleGenerations,
 {
     validate_id(&deployment_id)?;
     let declaration_snapshot = owner.desired.snapshot().map_err(declaration_error)?;
@@ -128,13 +121,11 @@ where
 }
 
 /// Applies validated presentation metadata to one retained deployment and projects current state.
-pub(super) fn update_metadata<S>(
-    owner: &Arc<ApplicationOwner<S>>,
+pub(super) fn update_metadata(
+    owner: &Arc<ApplicationOwner>,
     deployment_id: String,
     patch: dotcore_domain::deployment::metadata::DeploymentMetadataPatch,
 ) -> Result<dotcore_proto::dotcore::application::v1::ApplicationDeployment, ApplicationLifecycleError>
-where
-    S: CurrentApplicationRepository + ApplicationLifecycleGenerations,
 {
     validate_id(&deployment_id)?;
     let snapshot = owner.desired.snapshot().map_err(declaration_error)?;
@@ -158,12 +149,10 @@ where
 }
 
 /// Persists pause intent, immediately suppresses public readiness, and wakes reconciliation.
-pub(super) fn pause_deployment<S>(
-    owner: &Arc<ApplicationOwner<S>>,
+pub(super) fn pause_deployment(
+    owner: &Arc<ApplicationOwner>,
     deployment_id: String,
 ) -> Result<dotcore_proto::dotcore::application::v1::ApplicationDeployment, ApplicationLifecycleError>
-where
-    S: CurrentApplicationRepository + ApplicationLifecycleGenerations,
 {
     validate_id(&deployment_id)?;
     let desired = find_desired(owner, &deployment_id)?;
@@ -211,12 +200,10 @@ where
 }
 
 /// Persists present intent, uses the existing starting lifecycle, and wakes reconciliation.
-pub(super) fn resume_deployment<S>(
-    owner: &Arc<ApplicationOwner<S>>,
+pub(super) fn resume_deployment(
+    owner: &Arc<ApplicationOwner>,
     deployment_id: String,
 ) -> Result<dotcore_proto::dotcore::application::v1::ApplicationDeployment, ApplicationLifecycleError>
-where
-    S: CurrentApplicationRepository + ApplicationLifecycleGenerations,
 {
     validate_id(&deployment_id)?;
     let existing = find_desired(owner, &deployment_id)?;
@@ -256,13 +243,10 @@ where
 
 /// Lists the application targets that can take a catalog application now, best first, from the
 /// current target observations and deployments. Unavailable observations leave nothing to list.
-pub(super) async fn list_targets<S>(
-    owner: &ApplicationOwner<S>,
+pub(super) async fn list_targets(
+    owner: &ApplicationOwner,
     application_id: &str,
-) -> Result<Vec<ApplicationTargetOption>, ApplicationLifecycleError>
-where
-    S: CurrentApplicationRepository + ApplicationLifecycleGenerations,
-{
+) -> Result<Vec<ApplicationTargetOption>, ApplicationLifecycleError> {
     validate_id(application_id)?;
     let application = resolve_application(owner, application_id)?;
     let inventory = match owner.target_capabilities.observe().await {
@@ -298,13 +282,10 @@ where
     Ok(targets)
 }
 
-fn find_desired<S>(
-    owner: &Arc<ApplicationOwner<S>>,
+fn find_desired(
+    owner: &Arc<ApplicationOwner>,
     deployment_id: &str,
-) -> Result<ApplicationDeploymentDeclaration, ApplicationLifecycleError>
-where
-    S: CurrentApplicationRepository + ApplicationLifecycleGenerations,
-{
+) -> Result<ApplicationDeploymentDeclaration, ApplicationLifecycleError> {
     owner
         .desired
         .snapshot()
@@ -315,12 +296,10 @@ where
         .ok_or(ApplicationLifecycleError::NotFound)
 }
 
-fn pause_existing<S>(
-    owner: &Arc<ApplicationOwner<S>>,
+fn pause_existing(
+    owner: &Arc<ApplicationOwner>,
     desired: &ApplicationDeploymentDeclaration,
 ) -> Result<dotcore_proto::dotcore::application::v1::ApplicationDeployment, ApplicationLifecycleError>
-where
-    S: CurrentApplicationRepository + ApplicationLifecycleGenerations,
 {
     let result = if pause_current_record_requires_repair(owner, desired)? {
         record_pause_intent(owner, desired)
@@ -341,12 +320,10 @@ where
     result
 }
 
-fn resume_existing<S>(
-    owner: &Arc<ApplicationOwner<S>>,
+fn resume_existing(
+    owner: &Arc<ApplicationOwner>,
     desired: &ApplicationDeploymentDeclaration,
 ) -> Result<dotcore_proto::dotcore::application::v1::ApplicationDeployment, ApplicationLifecycleError>
-where
-    S: CurrentApplicationRepository + ApplicationLifecycleGenerations,
 {
     let state = owner
         .current
@@ -379,13 +356,10 @@ where
     result
 }
 
-fn pause_current_record_requires_repair<S>(
-    owner: &Arc<ApplicationOwner<S>>,
+fn pause_current_record_requires_repair(
+    owner: &Arc<ApplicationOwner>,
     desired: &ApplicationDeploymentDeclaration,
-) -> Result<bool, ApplicationLifecycleError>
-where
-    S: CurrentApplicationRepository + ApplicationLifecycleGenerations,
-{
+) -> Result<bool, ApplicationLifecycleError> {
     let current = owner
         .current
         .snapshot()
@@ -405,16 +379,13 @@ where
     }))
 }
 
-fn record_pause_intent<S>(
-    owner: &Arc<ApplicationOwner<S>>,
+fn record_pause_intent(
+    owner: &Arc<ApplicationOwner>,
     desired: &ApplicationDeploymentDeclaration,
 ) -> Result<
     dotcore_proto::dotcore::application::v1::ApplicationDeploymentState,
     ApplicationLifecycleError,
->
-where
-    S: CurrentApplicationRepository + ApplicationLifecycleGenerations,
-{
+> {
     record_intent(
         owner,
         &desired.application_deployment_id,
@@ -423,16 +394,13 @@ where
     )
 }
 
-fn current_state<S>(
-    owner: &Arc<ApplicationOwner<S>>,
+fn current_state(
+    owner: &Arc<ApplicationOwner>,
     desired: &ApplicationDeploymentDeclaration,
 ) -> Result<
     dotcore_proto::dotcore::application::v1::ApplicationDeploymentState,
     ApplicationLifecycleError,
->
-where
-    S: CurrentApplicationRepository + ApplicationLifecycleGenerations,
-{
+> {
     owner
         .current
         .snapshot()
@@ -444,16 +412,13 @@ where
         .ok_or_else(|| configuration("Application deployment has no current-state record"))
 }
 
-fn record_starting_intent<S>(
-    owner: &Arc<ApplicationOwner<S>>,
+fn record_starting_intent(
+    owner: &Arc<ApplicationOwner>,
     desired: &ApplicationDeploymentDeclaration,
 ) -> Result<
     dotcore_proto::dotcore::application::v1::ApplicationDeploymentState,
     ApplicationLifecycleError,
->
-where
-    S: CurrentApplicationRepository + ApplicationLifecycleGenerations,
-{
+> {
     record_intent(
         owner,
         &desired.application_deployment_id,
@@ -466,15 +431,12 @@ where
 /// returns the state and whether to write it. The read and the conditional write happen under
 /// the declaration guard, the same guard node status acceptance holds, so an accepted status
 /// can never land between them; a deployment no longer declared gets no record.
-fn record_intent<S>(
-    owner: &Arc<ApplicationOwner<S>>,
+fn record_intent(
+    owner: &Arc<ApplicationOwner>,
     deployment_id: &str,
     operation: &str,
     intent: impl Fn(Option<&ApplicationDeploymentState>) -> (ApplicationDeploymentState, bool),
-) -> Result<ApplicationDeploymentState, ApplicationLifecycleError>
-where
-    S: CurrentApplicationRepository + ApplicationLifecycleGenerations,
-{
+) -> Result<ApplicationDeploymentState, ApplicationLifecycleError> {
     let mut recorded = None;
     owner
         .desired
@@ -493,16 +455,13 @@ where
 
 /// Writes the intent's state on the deployment's latest current record, inside the declaration
 /// guard, when `intent` asks for a write and `declared` still holds the deployment.
-fn record_declared_intent<S>(
-    owner: &ApplicationOwner<S>,
+fn record_declared_intent(
+    owner: &ApplicationOwner,
     declared: &BTreeSet<String>,
     deployment_id: &str,
     operation: &str,
     intent: &dyn Fn(Option<&ApplicationDeploymentState>) -> (ApplicationDeploymentState, bool),
-) -> Result<ApplicationDeploymentState, ApplicationLifecycleError>
-where
-    S: CurrentApplicationRepository + ApplicationLifecycleGenerations,
-{
+) -> Result<ApplicationDeploymentState, ApplicationLifecycleError> {
     let existing = owner
         .current
         .snapshot()
@@ -563,8 +522,8 @@ fn validate_application_route_binding(
     Ok(())
 }
 
-fn resolve_application<S>(
-    owner: &ApplicationOwner<S>,
+fn resolve_application(
+    owner: &ApplicationOwner,
     application_id: &str,
 ) -> Result<dotcore_proto::dotcore::catalog::v1::Application, ApplicationLifecycleError> {
     owner
@@ -602,18 +561,15 @@ async fn secret_attachments(
 /// tearing down. Its secret attachments are left for the caller to derive once, off the async
 /// executor. Local-development launch identities are left empty for the hosting node to pin once
 /// on its own image store.
-fn declaration<S>(
-    owner: &Arc<ApplicationOwner<S>>,
+fn declaration(
+    owner: &Arc<ApplicationOwner>,
     placement: &ExactPlacement,
     platform: &dotcore_proto::dotcore::catalog::v1::OciPlatform,
     request: CreateApplicationDeploymentRequest,
     application: dotcore_proto::dotcore::catalog::v1::Application,
     site: &Site,
     snapshot: &crate::application::repository::ApplicationDeclarationSnapshot,
-) -> Result<ApplicationDeploymentDeclaration, ApplicationLifecycleError>
-where
-    S: CurrentApplicationRepository + ApplicationLifecycleGenerations,
-{
+) -> Result<ApplicationDeploymentDeclaration, ApplicationLifecycleError> {
     let parameter_values = super::parameters::resolve_parameter_values(
         application
             .graph
@@ -688,13 +644,10 @@ where
     })
 }
 
-async fn require_fresh_matching_platform<S>(
-    owner: &ApplicationOwner<S>,
+async fn require_fresh_matching_platform(
+    owner: &ApplicationOwner,
     target: &ExecutionTarget,
-) -> Result<dotcore_proto::dotcore::catalog::v1::OciPlatform, ApplicationLifecycleError>
-where
-    S: CurrentApplicationRepository + ApplicationLifecycleGenerations,
-{
+) -> Result<dotcore_proto::dotcore::catalog::v1::OciPlatform, ApplicationLifecycleError> {
     let declared = target
         .platform
         .as_ref()
@@ -826,14 +779,11 @@ fn render_platform(platform: &dotcore_domain::ExecutionPlatform) -> String {
     )
 }
 
-fn persist_create<S>(
-    owner: &Arc<ApplicationOwner<S>>,
+fn persist_create(
+    owner: &Arc<ApplicationOwner>,
     desired: &ApplicationDeploymentDeclaration,
     revision: u64,
-) -> Result<(), ApplicationLifecycleError>
-where
-    S: CurrentApplicationRepository + ApplicationLifecycleGenerations,
-{
+) -> Result<(), ApplicationLifecycleError> {
     owner
         .desired
         .upsert(desired.clone(), revision)

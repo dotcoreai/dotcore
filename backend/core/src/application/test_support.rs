@@ -871,7 +871,7 @@ pub(super) fn manager_controller(
     desired: SiteRepository,
     current: FileCurrentState,
     target_capabilities: Arc<dyn TargetCapabilitySource>,
-) -> ApplicationController<FileCurrentState> {
+) -> ApplicationController {
     let mut local = application();
     local.application_id = "local-webui".to_owned();
     local.graph.as_mut().expect("graph").services[0].artifact = Some(local_artifact("open-webui"));
@@ -911,7 +911,7 @@ pub(super) fn node_target_capabilities() -> Arc<dyn TargetCapabilitySource> {
 }
 
 pub(super) async fn listed_state(
-    controller: &ApplicationController<FileCurrentState>,
+    controller: &ApplicationController,
     deployment_id: &str,
 ) -> ApplicationDeploymentState {
     controller
@@ -1216,7 +1216,7 @@ where
 pub(super) fn owner_controller<S>(
     desired: impl ApplicationDeclarationRepository + 'static,
     current: S,
-) -> ApplicationController<S>
+) -> ApplicationController
 where
     S: CurrentApplicationRepository + ApplicationLifecycleGenerations + 'static,
 {
@@ -1264,7 +1264,7 @@ pub(super) fn target_runtimes(
 /// owner operations and realization passes without a node view or status reports. The node
 /// records start out owning every deployment declared when the pair is built.
 pub(super) struct TestController<D, S> {
-    pub(super) owner: ApplicationController<S>,
+    pub(super) owner: ApplicationController,
     pub(super) realizer: Arc<ApplicationRealizer>,
     pub(super) desired: D,
     pub(super) current: S,
@@ -2928,7 +2928,7 @@ pub(super) fn local_artifact(
 pub(super) fn controller_for_target_inventory(
     application: Application,
     inventory: TargetCapabilityInventory,
-) -> ApplicationController<InMemoryCurrentState> {
+) -> ApplicationController {
     controller_for_application_and_target_source(
         application,
         TestApplicationDeclarationRepository::open(Path::new("."), "site-one")
@@ -2941,7 +2941,7 @@ pub(super) fn controller_for_application_and_target_source(
     application: Application,
     desired: TestApplicationDeclarationRepository,
     target_capabilities: Arc<dyn TargetCapabilitySource>,
-) -> ApplicationController<InMemoryCurrentState> {
+) -> ApplicationController {
     ApplicationController::new(
         Arc::new(
             CatalogBuilder::new()

@@ -2550,7 +2550,7 @@ async fn unit_memory_is_read_from_current_node_status_and_unavailable_otherwise(
             ready.service_accelerator_memory = unit(&reported(bytes));
             ready
         };
-    let listed_memory = async |controller: &ApplicationController<_>| {
+    let listed_memory = async |controller: &ApplicationController| {
         controller
             .get_deployment(id.clone())
             .await

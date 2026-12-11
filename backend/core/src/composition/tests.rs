@@ -950,8 +950,7 @@ async fn complete_composition_shares_catalog_site_current_state_and_route_manage
     assert_eq!(model.0, catalog);
     assert_eq!(application.0, catalog);
     assert_eq!(model.1, route_declarations);
-    assert_eq!(model.2, application.1);
-    assert_eq!(application.2, Some(route_manager));
+    assert_eq!(application.1, Some(route_manager));
     assert_eq!(
         manager.inference_router.route_manager_pointer(),
         Some(route_manager)
@@ -1328,7 +1327,7 @@ async fn isolated_service_helpers_compose_independent_roots_with_the_site_route_
     assert_ne!(model_catalog, catalog.catalog_pointer());
     assert_ne!(application_pointers.0, catalog.catalog_pointer());
     assert!(
-        application_pointers.2.is_some(),
+        application_pointers.1.is_some(),
         "isolated application composition projects linked routes from the site's route manager"
     );
     assert_eq!(

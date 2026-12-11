@@ -94,14 +94,14 @@ use services::inference_route_resolver;
 pub type SelectedModelService = ModelDeploymentService;
 pub type SelectedCatalogService = CatalogService;
 pub(crate) type SelectedRouteService = RouteService;
-pub type SelectedApplicationService = ApplicationService<ApplicationController<FileCurrentState>>;
+pub type SelectedApplicationService = ApplicationService<ApplicationController>;
 
 /// Backend services built from an immutable catalog snapshot and validated site state.
 struct BackendServices {
-    /// What the model owner was composed over, for the composition tests: the catalog, the
-    /// site state and the owner current state.
+    /// What the model owner was composed over, for the composition tests: the catalog and the
+    /// site state.
     #[cfg(test)]
-    model_pointers: (*const dotcore_catalog::Catalog, usize, usize),
+    model_pointers: (*const dotcore_catalog::Catalog, usize),
     model_service: SelectedModelService,
     application_service: SelectedApplicationService,
     manager: ManagerBackendServices,
@@ -366,7 +366,6 @@ where
         let model_pointers = (
             Arc::as_ptr(&inputs.catalog),
             inputs.site_repository.state_pointer(),
-            inputs.current.state_pointer(),
         );
         let (model_controller, model_service) = model_owner_for(
             &inputs,

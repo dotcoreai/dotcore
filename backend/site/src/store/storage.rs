@@ -83,11 +83,6 @@ impl<M: StoredCurrentState> StateFile<M> {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn state_pointer(&self) -> usize {
-        Arc::as_ptr(&self.state) as usize
-    }
-
     #[cfg(all(test, target_os = "linux"))]
     pub(super) fn lock_file(&self) -> &CurrentStateFileLock {
         &self.lock
