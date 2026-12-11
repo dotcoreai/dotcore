@@ -298,9 +298,9 @@ where
             self.controller
                 .list_deployments()
                 .await
-                .map(|response| {
-                    span.record("deployment_count", response.deployments.len());
-                    Response::new(response)
+                .map(|deployments| {
+                    span.record("deployment_count", deployments.len());
+                    Response::new(ListModelDeploymentsResponse { deployments })
                 })
                 .map_err(Self::translate_controller_error)
         }
@@ -2428,9 +2428,12 @@ mod tests {
         fn list_deployments(
             &self,
         ) -> impl std::future::Future<
-            Output = Result<ListModelDeploymentsResponse, ModelLifecycleError>,
+            Output = Result<
+                Vec<dotcore_proto::dotcore::model::v1::ModelDeployment>,
+                ModelLifecycleError,
+            >,
         > + Send {
-            ready(Ok(ListModelDeploymentsResponse::default()))
+            ready(Ok(Vec::new()))
         }
         fn load_model(
             &self,

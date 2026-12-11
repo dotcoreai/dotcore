@@ -42,10 +42,6 @@ const STANDING_EXCEPTIONS: &[(&str, &str)] = &[
 /// has one entry each, and they add up. Each count is lowered and then its entry removed as the
 /// group named above it returns domain values; never add one or raise a count.
 const ALLOWED: &[(&str, usize)] = &[
-    // removed when the returns convert: model lifecycle lists (`ListModelDeploymentsResponse`)
-    ("model/lifecycle.rs", 1),
-    ("model/owner/operations.rs", 2),
-    ("model/owner/projection.rs", 2),
     // removed when the returns convert: model planner answers (`ListModelProfileCompatibilityResponse`,
     // `ListModelRecommendationsResponse`)
     ("model/compatibility.rs", 1),

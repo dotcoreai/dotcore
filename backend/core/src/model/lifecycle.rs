@@ -8,8 +8,7 @@ use anyhow::anyhow;
 use dotcore_catalog::CatalogModelId;
 use dotcore_domain::{deployment::ModelDeploymentId, diagnostic::truncate_utf8_with_ellipsis};
 use dotcore_proto::dotcore::model::v1::{
-    CreateUpstreamModelDeploymentRequest, ListModelDeploymentsResponse, ModelDeployment,
-    UpstreamModelDesiredConfiguration,
+    CreateUpstreamModelDeploymentRequest, ModelDeployment, UpstreamModelDesiredConfiguration,
 };
 use dotcore_site::{persistence::SiteStorageError, repository::SiteRepositoryError};
 use futures_util::future::BoxFuture;
@@ -25,7 +24,7 @@ use crate::serving_state::ServingTargetsSource;
 pub trait ModelLifecycleController: Send + Sync {
     fn list_deployments(
         &self,
-    ) -> impl Future<Output = Result<ListModelDeploymentsResponse, ModelLifecycleError>> + Send;
+    ) -> impl Future<Output = Result<Vec<ModelDeployment>, ModelLifecycleError>> + Send;
 
     fn load_model(
         &self,

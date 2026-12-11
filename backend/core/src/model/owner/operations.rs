@@ -47,7 +47,7 @@ where
         &self,
     ) -> impl std::future::Future<
         Output = Result<
-            dotcore_proto::dotcore::model::v1::ListModelDeploymentsResponse,
+            Vec<dotcore_proto::dotcore::model::v1::ModelDeployment>,
             crate::model::lifecycle::ModelLifecycleError,
         >,
     > + Send {
@@ -62,8 +62,8 @@ where
         let operation_span = span.clone();
         async move {
             let result = execute_list_deployments(&inner).await;
-            if let Ok(response) = &result {
-                operation_span.record("deployment_count", response.deployments.len());
+            if let Ok(deployments) = &result {
+                operation_span.record("deployment_count", deployments.len());
             }
             record_operation_result(&operation_span, &result);
             result
@@ -309,7 +309,7 @@ where
 
 async fn execute_list_deployments<D, S>(
     inner: &ModelOwner<D, S>,
-) -> Result<dotcore_proto::dotcore::model::v1::ListModelDeploymentsResponse, ModelLifecycleError>
+) -> Result<Vec<dotcore_proto::dotcore::model::v1::ModelDeployment>, ModelLifecycleError>
 where
     D: crate::model::repository::ModelDeclarationRepository,
     S: CurrentStateRepository,
@@ -390,7 +390,7 @@ where
     D: crate::model::repository::ModelDeclarationRepository,
     S: CurrentStateRepository,
 {
-    let deployments = inner.public_projection()?.deployments;
+    let deployments = inner.public_projection()?;
     let source = inner
         .site_workloads
         .read()
@@ -416,7 +416,7 @@ where
 {
     // Deployments still starting claim their estimate, so memory they are about to take never
     // reads as free.
-    let deployments = inner.public_projection()?.deployments;
+    let deployments = inner.public_projection()?;
     // TODO: these advisory reads count only this lane's memory, while preview, estimate and
     // creation count every lane's; whether they should count every lane is an open product
     // question.

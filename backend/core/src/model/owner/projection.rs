@@ -9,9 +9,9 @@ use dotcore_catalog::shared_parameters::TOTAL_CONTEXT_PARAMETER_ID;
 use dotcore_proto::dotcore::{
     deployment::v1::AcceleratorMemoryObservation,
     model::v1::{
-        ListModelDeploymentsResponse, ModelDeployment, ModelDeploymentDeclaration,
-        ModelDeploymentIntent, ModelDeploymentState, ModelDeploymentStatus, StartedContext,
-        StartedContextAdvisory, model_deployment_snapshot::Source as ModelDeploymentSource,
+        ModelDeployment, ModelDeploymentDeclaration, ModelDeploymentIntent, ModelDeploymentState,
+        ModelDeploymentStatus, StartedContext, StartedContextAdvisory,
+        model_deployment_snapshot::Source as ModelDeploymentSource,
     },
     site::v1::ExecutionTarget,
 };
@@ -121,7 +121,7 @@ where
     S: CurrentStateRepository,
 {
     fn deployments(&self) -> Result<Vec<ModelDeployment>, ModelLifecycleError> {
-        Ok(self.public_projection()?.deployments)
+        self.public_projection()
     }
 }
 
@@ -151,9 +151,7 @@ where
         Ok(deployment)
     }
 
-    pub(super) fn public_projection(
-        &self,
-    ) -> Result<ListModelDeploymentsResponse, ModelLifecycleError> {
+    pub(super) fn public_projection(&self) -> Result<Vec<ModelDeployment>, ModelLifecycleError> {
         let desired = self.desired.declaration_snapshot().map_err(desired_error)?;
         let current = self.state.snapshot().map_err(current_error)?;
         project_snapshot(
@@ -175,7 +173,7 @@ fn project_snapshot(
     desired_snapshot: &ModelSiteSnapshot,
     current: Vec<dotcore_proto::dotcore::model::v1::CurrentModelDeployment>,
     remote_status: Option<&ManagerNodeControlCoordinator>,
-) -> Result<ListModelDeploymentsResponse, ModelLifecycleError> {
+) -> Result<Vec<ModelDeployment>, ModelLifecycleError> {
     let records = current
         .into_iter()
         .map(|value| (value.model_deployment_id.clone(), value))
@@ -231,7 +229,7 @@ fn project_snapshot(
             Ok::<_, ModelLifecycleError>(deployment)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(ListModelDeploymentsResponse { deployments })
+    Ok(deployments)
 }
 
 /// Projects one deployment's accelerator memory as its hosting node reported it.
@@ -552,17 +550,10 @@ mod tests {
             .inner
             .public_projection()
             .expect("public projection");
-        assert_eq!(projected.deployments.len(), 1);
+        assert_eq!(projected.len(), 1);
+        assert_eq!(projected[0].model_deployment_id, "remote-deployment");
         assert_eq!(
-            projected.deployments[0].model_deployment_id,
-            "remote-deployment"
-        );
-        assert_eq!(
-            projected.deployments[0]
-                .state
-                .as_ref()
-                .expect("state")
-                .status,
+            projected[0].state.as_ref().expect("state").status,
             ModelDeploymentStatus::Unavailable as i32
         );
     }
@@ -684,7 +675,7 @@ mod tests {
             listed_statuses(&listed),
             [(ModelDeploymentStatus::Unavailable, "Unavailable")]
         );
-        let projected = &listed.deployments[0];
+        let projected = &listed[0];
         assert_eq!(projected.model_deployment_id, "paused");
         assert_eq!(
             projected.desired_state,
@@ -760,7 +751,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            projected.deployments[0]
+            projected[0]
                 .state
                 .as_ref()
                 .and_then(|state| state.progress.as_ref())
@@ -794,8 +785,7 @@ mod tests {
         let records = vec![node_record("ready", ModelDeploymentStatus::Ready, Some(1))];
         let memory = |coordinator: Option<&ManagerNodeControlCoordinator>| {
             super::project_snapshot(&snapshot, records.clone(), coordinator)
-                .expect("list projection")
-                .deployments[0]
+                .expect("list projection")[0]
                 .accelerator_memory
                 .clone()
         };
@@ -866,7 +856,6 @@ mod tests {
         let projected = |coordinator: Option<&ManagerNodeControlCoordinator>| {
             super::project_snapshot(&snapshot, records.clone(), coordinator)
                 .expect("list projection")
-                .deployments
                 .into_iter()
                 .map(|deployment| {
                     (
@@ -1165,11 +1154,8 @@ mod tests {
         }
     }
 
-    fn listed_statuses(
-        listed: &super::ListModelDeploymentsResponse,
-    ) -> Vec<(ModelDeploymentStatus, &str)> {
+    fn listed_statuses(listed: &[super::ModelDeployment]) -> Vec<(ModelDeploymentStatus, &str)> {
         listed
-            .deployments
             .iter()
             .map(|deployment| {
                 let state = deployment.state.as_ref().expect("state");
