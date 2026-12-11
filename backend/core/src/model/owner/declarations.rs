@@ -267,7 +267,9 @@ impl DesiredDeploymentRepository for crate::model::repository::ModelDeclarationR
         inventory: Option<&TargetCapabilityInventory>,
         workloads: &crate::capacity::NodeWorkloads,
     ) -> Result<ListModelProfileCompatibilityResponse, ModelDeclarationRepositoryError> {
-        self.profile_compatibility(model_id, target, scenario, inventory, workloads)
+        let inputs = self.planning_inputs(inventory.cloned(), Vec::new(), workloads.clone())?;
+        self.planner()
+            .profile_compatibility(&inputs, model_id, target, scenario)
     }
 
     fn model_recommendations(
@@ -277,13 +279,17 @@ impl DesiredDeploymentRepository for crate::model::repository::ModelDeclarationR
         inventory: Option<&TargetCapabilityInventory>,
         deployments: &[ModelDeployment],
     ) -> Result<ListModelRecommendationsResponse, ModelDeclarationRepositoryError> {
-        self.model_recommendations(use_cases, can_start_now, inventory, deployments)
+        let inputs =
+            self.planning_inputs(inventory.cloned(), deployments.to_vec(), Default::default())?;
+        Ok(self
+            .planner()
+            .recommendations(&inputs, use_cases, can_start_now))
     }
 
     fn catalog_support(
         &self,
     ) -> Result<ListCatalogSupportResponse, ModelDeclarationRepositoryError> {
-        Ok(self.catalog_support())
+        Ok(self.planner().catalog_support())
     }
 
     fn load_upstream_model(

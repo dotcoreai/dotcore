@@ -9,22 +9,28 @@ use std::sync::Arc;
 
 use dotcore_catalog::{Catalog, CatalogModelId};
 use dotcore_proto::dotcore::{
-    catalog::v1::ModelParallelShape,
+    catalog::v1::{ModelParallelShape, UseCase},
     deployment::v1::ExactPlacement,
     model::v1::{
-        EstimateLocalModelResourcesResponse, LocalModelDeploymentConfiguration,
-        ModelDeploymentDeclaration, ModelDeploymentDesiredState,
-        ModelDeploymentLifecycleTransition, ModelDeploymentSnapshot,
-        ResolvedLocalModelDeploymentSnapshot,
+        EstimateLocalModelResourcesResponse, ListCatalogSupportResponse,
+        ListModelProfileCompatibilityResponse, ListModelRecommendationsResponse,
+        LocalModelDeploymentConfiguration, ModelDeployment, ModelDeploymentDeclaration,
+        ModelDeploymentDesiredState, ModelDeploymentLifecycleTransition, ModelDeploymentSnapshot,
+        ModelRecommendationFit, RecommendedModelProfile, RecommendedProfileTarget,
+        ResolvedLocalModelDeploymentSnapshot, UseCaseModelRecommendations,
         model_deployment_snapshot::Source as ModelDeploymentSnapshotSource,
     },
-    site::v1::ExecutionTarget,
+    site::v1::{ExecutionTarget, execution_target},
 };
 use dotcore_site::{
     node::target_inventory::TargetCapabilityInventory, repository::ModelSiteSnapshot,
 };
 
-use super::declaration_error::{ModelDeclarationRepositoryError, launch_resolution_error};
+use super::{
+    declaration_error::{ModelDeclarationRepositoryError, launch_resolution_error},
+    recommendation::{RecommendationFit, UseCaseRecommendations, recommend_models},
+    sizing_scenario::SizingScenario,
+};
 use crate::{
     SecretGenerator,
     capacity::NodeWorkloads,
@@ -38,11 +44,12 @@ pub(crate) struct ModelPlanner {
 }
 
 /// What one planning read sees: the site's model declarations and execution targets, the target
-/// capabilities observed for it when there are any, and what the workloads of each node hold of
-/// its memory.
+/// capabilities observed for it when there are any, this lane's deployments, and what the
+/// workloads of each node hold of its memory.
 pub(crate) struct PlanningInputs {
     pub(crate) site: ModelSiteSnapshot,
     pub(crate) inventory: Option<TargetCapabilityInventory>,
+    pub(crate) deployments: Vec<ModelDeployment>,
     pub(crate) workloads: NodeWorkloads,
 }
 
@@ -185,6 +192,94 @@ impl ModelPlanner {
         )
     }
 
+    /// Evaluates which catalog model profiles can run on which configured model execution targets
+    /// against the observed capabilities and what the workloads hold of each node's memory,
+    /// narrowed to one model and one target when given, and sizes each profile for `scenario`.
+    /// Without observations every target is unknown.
+    pub(crate) fn profile_compatibility(
+        &self,
+        inputs: &PlanningInputs,
+        model_id: Option<&str>,
+        target: Option<&ExactPlacement>,
+        scenario: Option<&SizingScenario>,
+    ) -> Result<ListModelProfileCompatibilityResponse, ModelDeclarationRepositoryError> {
+        let models = self
+            .catalog
+            .list_model_releases()
+            .into_iter()
+            .filter(|model| model_id.is_none_or(|model_id| model.model_id == model_id))
+            .collect::<Vec<_>>();
+        if let Some(model_id) = model_id
+            && models.is_empty()
+        {
+            return Err(ModelDeclarationRepositoryError::ModelNotFound(
+                model_id.to_owned(),
+            ));
+        }
+        let targets = match target {
+            Some(placement) => {
+                let target = placement_target(&inputs.site, placement)?;
+                if !is_model_target(target) {
+                    return Err(ModelDeclarationRepositoryError::NotModelExecutionTarget(
+                        target.execution_target_id.clone(),
+                    ));
+                }
+                vec![target.clone()]
+            }
+            None => model_targets(&inputs.site),
+        };
+
+        Ok(crate::model::compatibility::evaluate_profile_compatibility(
+            &self.catalog,
+            &models,
+            &targets,
+            scenario,
+            inputs.inventory.as_ref(),
+            &inputs.workloads,
+        ))
+    }
+
+    /// Ranks the catalog's recommended model profiles for each of `use_cases` on the site's
+    /// configured model execution targets against the observed capabilities and this lane's
+    /// deployments, keeping only what can start now when `can_start_now` is set. Without
+    /// observations nothing is recommended.
+    pub(crate) fn recommendations(
+        &self,
+        inputs: &PlanningInputs,
+        use_cases: &[UseCase],
+        can_start_now: bool,
+    ) -> ListModelRecommendationsResponse {
+        let recommendations = recommend_models(
+            &self.catalog,
+            &model_targets(&inputs.site),
+            inputs.inventory.as_ref(),
+            &inputs.deployments,
+            use_cases,
+            can_start_now,
+        );
+        recommendations_response(recommendations)
+    }
+
+    /// How well the catalog supports each model configuration on each hardware class, in sizing
+    /// work order, with its declared recommendation lists.
+    pub(crate) fn catalog_support(&self) -> ListCatalogSupportResponse {
+        self.catalog.list_catalog_support()
+    }
+
+    /// The snapshot an upstream deployment of the catalog's upstream model template takes.
+    pub(crate) fn upstream_snapshot(
+        &self,
+        template_id: &str,
+    ) -> Result<ModelDeploymentSnapshot, ModelDeclarationRepositoryError> {
+        crate::model::resolution::resolve_upstream_snapshot(&self.catalog, template_id).ok_or_else(
+            || {
+                ModelDeclarationRepositoryError::UpstreamModelTemplateNotFound(
+                    template_id.to_owned(),
+                )
+            },
+        )
+    }
+
     fn resolve(
         &self,
         inputs: &PlanningInputs,
@@ -251,6 +346,11 @@ impl ModelPlanner {
             lifecycle_recovery_required: false,
             node_resolved_launch_identities: Vec::new(),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn catalog(&self) -> &Arc<Catalog> {
+        &self.catalog
     }
 }
 
@@ -371,6 +471,70 @@ fn class_estimate(
         resolved_engine_release_id,
         ..resolved.into_hardware_class_estimate(estimates_apply)
     }
+}
+
+/// The wire form of ranked recommendations, in the order the recommender ranked them.
+fn recommendations_response(
+    recommendations: Vec<UseCaseRecommendations>,
+) -> ListModelRecommendationsResponse {
+    ListModelRecommendationsResponse {
+        use_cases: recommendations
+            .into_iter()
+            .map(|recommendations| UseCaseModelRecommendations {
+                use_case: recommendations.use_case.into(),
+                rows: recommendations
+                    .rows
+                    .into_iter()
+                    .map(|row| RecommendedModelProfile {
+                        model_id: row.model_id,
+                        profile_id: row.profile_id,
+                        context_tokens_per_request: row.context_tokens_per_request,
+                        targets: row
+                            .targets
+                            .into_iter()
+                            .map(|target| RecommendedProfileTarget {
+                                target: Some(target.placement),
+                                fit: match target.fit {
+                                    RecommendationFit::FitsNow => ModelRecommendationFit::FitsNow,
+                                    RecommendationFit::NeedsMemoryFreed => {
+                                        ModelRecommendationFit::NeedsMemoryFreed
+                                    }
+                                    RecommendationFit::Unknown => ModelRecommendationFit::Unknown,
+                                    RecommendationFit::Unreachable => {
+                                        ModelRecommendationFit::Unreachable
+                                    }
+                                }
+                                .into(),
+                                model_deployment_id: target.model_deployment_id,
+                                starting_total_context_tokens: target.starting_total_context_tokens,
+                                starting_context_tokens_per_request: target
+                                    .starting_context_tokens_per_request,
+                                starting_overcommit: target
+                                    .starting_overcommit
+                                    .map(crate::model::engine::started_context::overcommit_message),
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+    }
+}
+
+fn is_model_target(target: &ExecutionTarget) -> bool {
+    matches!(
+        target.runtime_binding,
+        Some(execution_target::RuntimeBinding::ModelRuntime(_))
+    )
+}
+
+/// The site's model execution targets.
+fn model_targets(site: &ModelSiteSnapshot) -> Vec<ExecutionTarget> {
+    site.execution_targets
+        .iter()
+        .filter(|target| is_model_target(target))
+        .cloned()
+        .collect()
 }
 
 /// The target capabilities `inputs` observed, which a read on `target` needs; without any, the
