@@ -48,6 +48,9 @@ use self::observation_record::{
     ObservationRecord, ObservationRecordInput, ResumeStartCheck, observation_record,
     resume_start_check,
 };
+use self::preparation_plan::{
+    PreparationPlan, StartupAdmission, preparation_plan, startup_admission,
+};
 use self::serving_target_retention::{
     LaunchRetention, SelectedLaunch, ServingTargetRetention, launch_retention,
     serving_target_retention,
@@ -62,12 +65,12 @@ use super::{
 use crate::model::current_state::CurrentStateRepository;
 use crate::model::deployment_state::{
     RegisteredObservationStatus, apply_observation, checking_model_artifacts_state, configuration,
-    current_error, desired_error, downloading_state, failed_state, generation_state, is_absent,
-    now, observation_identity, paused_state, pausing_state, previously_realized,
-    realization_prepared_state, realization_startup_admitted_state, reconciled_generation,
-    register_observation_status, resolve_observation_status, resume_matches_lifecycle,
-    resume_start_state, resume_start_uncertain_state, runtime_startup_progress_state,
-    unavailable_state, verification_progress_state,
+    current_error, desired_error, downloading_state, failed_state, generation_state, now,
+    observation_identity, paused_state, pausing_state, previously_realized,
+    realization_prepared_state, reconciled_generation, register_observation_status,
+    resolve_observation_status, resume_matches_lifecycle, resume_start_state,
+    resume_start_uncertain_state, runtime_startup_progress_state, unavailable_state,
+    verification_progress_state,
 };
 use crate::model::lifecycle::ModelLifecycleError;
 use crate::model::realizer::construction::site_with_deployments;
@@ -86,6 +89,7 @@ use crate::{
 mod crash;
 mod lifecycle_gate;
 mod observation_record;
+mod preparation_plan;
 mod serving_target_retention;
 mod workload_transition;
 
@@ -727,37 +731,14 @@ where
         )>,
         ModelLifecycleError,
     > {
-        if is_absent(desired)
-            || desired.lifecycle_recovery_required
-            || matches!(
-                crate::model::deployment_state::desired_state(desired)?,
-                dotcore_proto::dotcore::model::v1::ModelDeploymentDesiredState::Paused
-            )
-        {
-            return Ok(None);
-        }
-        if self
+        let record = self
             .state
             .snapshot()
             .map_err(current_error)?
             .model_deployments
             .into_iter()
-            .find(|record| record.model_deployment_id == desired.model_deployment_id)
-            .is_some_and(|record| {
-                // Progress from another generation is rebound by the reconcile pass first, and a
-                // paused record gets its resume activation there before preparation may replace it.
-                crate::model::deployment_state::record_for_declared_generation(&record, desired)
-                    .is_some()
-                    || record.state.is_some_and(|state| {
-                        matches!(
-                            ModelDeploymentStatus::try_from(state.status),
-                            Ok(ModelDeploymentStatus::Failed
-                                | ModelDeploymentStatus::Paused
-                                | ModelDeploymentStatus::Pausing)
-                        )
-                    })
-            })
-        {
+            .find(|record| record.model_deployment_id == desired.model_deployment_id);
+        if preparation_plan(desired, record.as_ref())? == PreparationPlan::Skip {
             return Ok(None);
         }
         let selected_target = selected_target(site, desired)?;
@@ -799,29 +780,21 @@ where
         let Some(lease) = entry.register(desired.clone()) else {
             return Ok(None);
         };
-        if requirements.host_mounts == WorkloadAssetMaterialization::ReferenceOnly {
-            let snapshot = self.state.snapshot().map_err(current_error)?;
-            let existing = snapshot
-                .model_deployments
-                .into_iter()
-                .find(|record| record.model_deployment_id == deployment_id);
-            let Some(state) = realization_startup_admitted_state(
-                generation_state(existing.as_ref(), desired).as_ref(),
-            ) else {
-                return Ok(None);
-            };
-            self.state
-                .upsert(
-                    dotcore_proto::dotcore::model::v1::CurrentModelDeployment {
-                        model_deployment_id: deployment_id.clone(),
-                        reconciled_lifecycle_generation: Some(desired.lifecycle_generation),
-                        record_revision: 0,
-                        recovery_barrier: None,
-                        state: Some(state),
-                    },
-                    existing.map(|record| record.record_revision),
-                )
-                .map_err(current_error)?;
+        let existing = self
+            .state
+            .snapshot()
+            .map_err(current_error)?
+            .model_deployments
+            .into_iter()
+            .find(|record| record.model_deployment_id == deployment_id);
+        match startup_admission(requirements.host_mounts, desired, existing.as_ref(), now()) {
+            StartupAdmission::NotNeeded => {}
+            StartupAdmission::Admit(write) => {
+                self.state
+                    .upsert(write.record, Some(write.expected_revision))
+                    .map_err(current_error)?;
+            }
+            StartupAdmission::Skip => return Ok(None),
         }
         Ok(Some((deployment_id, resolved, requirements, lease, entry)))
     }

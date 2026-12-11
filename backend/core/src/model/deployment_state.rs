@@ -233,16 +233,8 @@ pub(super) fn generation_state(
 /// generation. An unconfirmed Start from newer intent the manager lost becomes an uncertain
 /// failure instead of a retry, while one superseded by a newer Resume restarts that Resume as a
 /// paused record would. Any other activation moves to the declared generation, and a failure
-/// stays terminal. Returns `None` when no rebinding applies.
-pub(super) fn record_for_declared_generation(
-    record: &CurrentModelDeployment,
-    desired: &ModelDeploymentDeclaration,
-) -> Option<CurrentModelDeployment> {
-    record_for_declared_generation_at(record, desired, now())
-}
-
-/// Rebinds a record as [`record_for_declared_generation`] does, stamping any state it builds at
-/// `now`.
+/// stays terminal. Any state it builds is stamped at `now`. Returns `None` when no rebinding
+/// applies.
 pub(super) fn record_for_declared_generation_at(
     record: &CurrentModelDeployment,
     desired: &ModelDeploymentDeclaration,
@@ -371,13 +363,16 @@ pub(super) fn first_realization_pending(state: &ModelDeploymentState) -> bool {
         && state.status_message == PREPARING_MODEL_REALIZATION
 }
 
-pub(super) fn realization_startup_admitted_state(
+/// Admits the startup of a first realization still pending, stamped at `now`; `None` when
+/// `previous` isn't a first realization pending.
+pub(super) fn realization_startup_admitted_state_at(
     previous: Option<&ModelDeploymentState>,
+    now: Timestamp,
 ) -> Option<ModelDeploymentState> {
     let previous = previous.filter(|state| first_realization_pending(state))?;
     let mut state = previous.clone();
     state.status_message = STARTING_MODEL_REALIZATION.to_owned();
-    state.updated_at = Some(now());
+    state.updated_at = Some(now);
     advance_start_step(&mut state, ModelDeploymentStep::CheckingArtifacts);
     Some(state)
 }
@@ -1034,10 +1029,10 @@ mod tests {
         artifact_preparation_stage_state, checking_model_artifacts_state,
         configuration_with_source, current_error, deployment_status_state, desired_error,
         downloading_state, engine_image_acquisition_failed_state, engine_startup_failed_state,
-        failed_state, first_realization_pending_state, generation_state, loading_state,
+        failed_state, first_realization_pending_state, generation_state, loading_state, now,
         partial_current_error, paused_state, pausing_state, preparation_completed_state,
-        previously_realized, realization_prepared_state, realization_startup_admitted_state,
-        record_for_declared_generation, resume_recovery_required_state,
+        previously_realized, realization_prepared_state, realization_startup_admitted_state_at,
+        record_for_declared_generation_at, resume_recovery_required_state,
         resume_start_uncertain_state, resuming_state, runtime_startup_progress_state,
         start_requested_state, state_from_observation, status_from_observation, unavailable_state,
         unloading_state, verification_progress_state,
@@ -1608,7 +1603,10 @@ mod tests {
                 Loading,
             ),
             (
-                realization_startup_admitted_state(Some(&first_realization_pending_state())),
+                realization_startup_admitted_state_at(
+                    Some(&first_realization_pending_state()),
+                    now(),
+                ),
                 "Starting model realization",
                 Downloading,
             ),
@@ -1974,7 +1972,10 @@ mod tests {
             ),
             (
                 "startup admitted",
-                realization_startup_admitted_state(Some(&first_realization_pending_state())),
+                realization_startup_admitted_state_at(
+                    Some(&first_realization_pending_state()),
+                    now(),
+                ),
                 0,
             ),
             (
@@ -2241,7 +2242,8 @@ mod tests {
         let mut awaiting = record.clone();
         let state = awaiting.state.as_mut().expect("state");
         state.activation = resuming_state(previous_generation.lifecycle_generation).activation;
-        let rebound = record_for_declared_generation(&awaiting, &desired).expect("rebound");
+        let rebound =
+            record_for_declared_generation_at(&awaiting, &desired, now()).expect("rebound");
         assert_eq!(step(rebound.state), None);
 
         apply_observation(
