@@ -98,6 +98,18 @@ pub(super) fn test_node_status_source() -> ManagerNodeControlCoordinator {
     )
 }
 
+/// A projection of `desired` and `state` whose hosting nodes never reported.
+pub(super) fn test_projection(
+    desired: impl ModelDeclarationRepository + 'static,
+    state: impl CurrentStateRepository + 'static,
+) -> crate::model::owner::DeploymentProjection {
+    crate::model::owner::DeploymentProjection::new(
+        Arc::new(desired),
+        Arc::new(state),
+        test_node_status_source(),
+    )
+}
+
 /// A planner over the simulated-site fixture catalog.
 pub(super) fn test_planner() -> crate::model::planner::ModelPlanner {
     crate::model::planner::ModelPlanner::new(Arc::new(

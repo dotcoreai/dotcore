@@ -440,16 +440,18 @@ async fn supplied_input_model_owner_composition_does_not_reload_site() {
     let loads_before = site_load_count(&configuration.site_paths);
 
     let composed = model_owner_for(
-        &inputs,
+        model_projection_for(
+            &inputs,
+            ManagerNodeControlCoordinator::on_system_clock(
+                ManagerSession::generate().expect("manager session"),
+            ),
+        ),
         ModelOwnerDependencies {
             target_capabilities: Arc::new(StaticTargetCapabilitySource::new(
                 dotcore_site::node::target_inventory::TargetCapabilityInventory::empty_now(),
             )),
             planner: crate::model::planner::ModelPlanner::new(Arc::clone(&inputs.catalog)),
             secrets: Arc::new(crate::RandomSecretGenerator),
-            node_status: ManagerNodeControlCoordinator::on_system_clock(
-                ManagerSession::generate().expect("manager session"),
-            ),
             node_logs: crate::test_support::disconnected_node_logs(),
             serving_targets: ServingTargetsPublisher::new().0,
             timing: Timing::test().model,

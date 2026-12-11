@@ -72,7 +72,7 @@ impl InferenceController {
         ModelStatusAcceptance {
             site,
             current,
-            status_changes: Arc::clone(&self.inner.status_changes),
+            status_changes: self.inner.projection.status_changes(),
             timing: self.inner.timing,
             clock: Arc::clone(&self.inner.clock),
         }

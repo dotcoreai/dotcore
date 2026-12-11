@@ -66,10 +66,14 @@ impl Clone for InferenceController {
 }
 
 /// Shared state of the manager-owned lifecycle authority: declarations, owner current state,
-/// the upstream reconciler, and the node-control evidence its projection reads.
+/// the upstream reconciler, and the projection of its deployments.
 struct ModelOwner {
     desired: Arc<dyn ModelDeclarationRepository>,
     state: Arc<dyn CurrentStateRepository>,
+
+    /// Projects deployments over the same declarations and current state.
+    projection: DeploymentProjection,
+
     target_capabilities: Arc<dyn TargetCapabilitySource>,
 
     /// Resolves each creation's catalog selection into the declaration the owner accepts.
@@ -87,19 +91,12 @@ struct ModelOwner {
 
     upstream: Arc<upstream_reconciliation::UpstreamReconciler>,
 
-    /// The manager's node-control coordinator, whose accepted node statuses are the evidence the
-    /// projection reads for node-hosted deployments.
-    node_status: ManagerNodeControlCoordinator,
-
     /// The manager's reader of deployment logs on their hosting nodes.
     node_logs: NodeDeploymentLogs,
 
     /// What every lane's deployments hold of each node's memory, once composition installs it;
     /// until then estimates count only this controller's deployments.
     site_workloads: std::sync::RwLock<Option<Arc<dyn SiteWorkloadSource>>>,
-
-    /// Observers told when a node's report changes a deployment's observed state.
-    status_changes: Arc<projection::StatusChangeObservers>,
 
     /// Timing of the stored records of node-hosted models.
     timing: ModelTiming,
@@ -117,7 +114,7 @@ impl ModelOwner {
     }
 }
 
-/// What the model owner reads and holds besides its declarations and current state.
+/// What the model owner reads and holds besides the projection it is built over.
 pub(crate) struct ModelOwnerDependencies {
     pub(crate) target_capabilities: Arc<dyn TargetCapabilitySource>,
 
@@ -126,9 +123,6 @@ pub(crate) struct ModelOwnerDependencies {
 
     /// Completes the secret engine parameter values a creation leaves missing.
     pub(crate) secrets: Arc<dyn SecretGenerator>,
-
-    /// The manager's node-control coordinator, the source of node-reported status evidence.
-    pub(crate) node_status: ManagerNodeControlCoordinator,
 
     /// The manager's reader of deployment logs on their hosting nodes.
     pub(crate) node_logs: NodeDeploymentLogs,
@@ -141,11 +135,10 @@ pub(crate) struct ModelOwnerDependencies {
 }
 
 impl InferenceController {
-    /// Creates the manager-owned lifecycle authority over `desired` declarations and the owner's
-    /// current `state`, after checking that both belong to the same site.
+    /// Creates the manager-owned lifecycle authority over the declarations and owner current
+    /// state `projection` reads, after checking that both belong to the same site.
     pub(crate) fn new(
-        desired: impl ModelDeclarationRepository + 'static,
-        state: impl CurrentStateRepository + 'static,
+        projection: DeploymentProjection,
         dependencies: ModelOwnerDependencies,
     ) -> Result<Self, ModelLifecycleError> {
         let verification_http = Arc::new(
@@ -158,12 +151,7 @@ impl InferenceController {
                 },
             )?,
         );
-        Self::new_with_health(
-            Arc::new(desired),
-            Arc::new(state),
-            dependencies,
-            health(verification_http),
-        )
+        Self::new_with_health(projection, dependencies, health(verification_http))
     }
 
     /// The owner over the fixture catalog's planner, the test secret generator and a coordinator
@@ -177,13 +165,11 @@ impl InferenceController {
         clock: Arc<dyn Clock>,
     ) -> Result<Self, ModelLifecycleError> {
         Self::new(
-            desired,
-            state,
+            crate::model::test_support::test_projection(desired, state),
             ModelOwnerDependencies {
                 target_capabilities,
                 planner: crate::model::test_support::test_planner(),
                 secrets: crate::test_support::test_secret_generator(),
-                node_status: crate::model::test_support::test_node_status_source(),
                 node_logs: crate::test_support::disconnected_node_logs(),
                 serving_targets: ServingTargetsPublisher::new().0,
                 timing,
@@ -199,13 +185,11 @@ impl InferenceController {
         verification_http: Arc<dyn crate::model::upstream_verification::VerificationHttp>,
     ) -> Result<Self, ModelLifecycleError> {
         Self::new_with_health(
-            Arc::new(desired),
-            Arc::new(state),
+            crate::model::test_support::test_projection(desired, state),
             ModelOwnerDependencies {
                 target_capabilities: crate::model::test_support::test_target_capability_source(),
                 planner: crate::model::test_support::test_planner(),
                 secrets: crate::test_support::test_secret_generator(),
-                node_status: crate::model::test_support::test_node_status_source(),
                 node_logs: crate::test_support::disconnected_node_logs(),
                 serving_targets: ServingTargetsPublisher::new().0,
                 timing: Timing::test().model,
@@ -216,8 +200,7 @@ impl InferenceController {
     }
 
     fn new_with_health(
-        desired: Arc<dyn ModelDeclarationRepository>,
-        state: Arc<dyn CurrentStateRepository>,
+        projection: DeploymentProjection,
         dependencies: ModelOwnerDependencies,
         health: crate::model::upstream_verification::HealthDependencies,
     ) -> Result<Self, ModelLifecycleError> {
@@ -225,12 +208,13 @@ impl InferenceController {
             target_capabilities,
             planner,
             secrets,
-            node_status,
             node_logs,
             serving_targets: serving_targets_publisher,
             timing,
             clock,
         } = dependencies;
+        let desired = projection.declarations();
+        let state = projection.current_state();
         let declared_site_id = desired
             .declaration_snapshot()
             .map_err(crate::model::deployment_state::desired_error)?
@@ -254,6 +238,7 @@ impl InferenceController {
             inner: Arc::new(ModelOwner {
                 desired,
                 state,
+                projection,
                 target_capabilities,
                 planner,
                 secrets,
@@ -261,10 +246,8 @@ impl InferenceController {
                 observer_started: std::sync::Mutex::new(false),
                 serving_targets_publisher,
                 upstream: Arc::new(upstream),
-                node_status,
                 node_logs,
                 site_workloads: std::sync::RwLock::new(None),
-                status_changes: Arc::default(),
                 timing,
                 clock,
             }),

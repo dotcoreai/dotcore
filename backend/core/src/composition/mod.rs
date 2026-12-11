@@ -62,7 +62,7 @@ use crate::{
         service::ApplicationService,
     },
     model::{
-        owner::{InferenceController, ModelOwnerDependencies},
+        owner::{DeploymentProjection, InferenceController, ModelOwnerDependencies},
         service::ModelDeploymentService,
     },
     route_manager::{
@@ -409,13 +409,13 @@ where
             },
             log_admission.clone(),
         )?;
+        let model_projection = model_projection_for(&inputs, manager_node_control.clone());
         let (model_controller, model_service) = model_owner_for(
-            &inputs,
+            model_projection,
             ModelOwnerDependencies {
                 target_capabilities,
                 planner: crate::model::planner::ModelPlanner::new(Arc::clone(&inputs.catalog)),
                 secrets: Arc::new(crate::RandomSecretGenerator),
-                node_status: manager_node_control.clone(),
                 node_logs: node_logs.clone(),
                 serving_targets: serving_targets_publisher,
                 timing: timing.model,
@@ -676,16 +676,12 @@ fn backend_clock(test_support: &BackendTestSupport) -> Arc<dyn Clock> {
 /// Composes the inference controller that owns model declarations, over the site's owner current
 /// state, and the model service over it; both plan with the dependencies' planner.
 fn model_owner_for(
-    inputs: &CompleteCompositionInputs,
+    projection: DeploymentProjection,
     dependencies: ModelOwnerDependencies,
     log_admission: crate::management_logs::ManagementLogAdmission,
 ) -> CompositionResult<(InferenceController, SelectedModelService)> {
-    let desired = crate::model::repository::SiteModelDeclarationRepository::new(
-        inputs.site_repository.clone(),
-        inputs.current.clone(),
-    );
     let planner = dependencies.planner.clone();
-    let controller = InferenceController::new(desired, inputs.current.clone(), dependencies)?;
+    let controller = InferenceController::new(projection, dependencies)?;
     let service = ModelDeploymentService::new(
         Arc::new(controller.clone()),
         Arc::new(controller.clone()),
@@ -694,6 +690,24 @@ fn model_owner_for(
         log_admission,
     );
     Ok((controller, service))
+}
+
+/// The projection of model deployments over the site's declarations and owner current state,
+/// reading node status from `node_status`.
+fn model_projection_for(
+    inputs: &CompleteCompositionInputs,
+    node_status: ManagerNodeControlCoordinator,
+) -> DeploymentProjection {
+    DeploymentProjection::new(
+        Arc::new(
+            crate::model::repository::SiteModelDeclarationRepository::new(
+                inputs.site_repository.clone(),
+                inputs.current.clone(),
+            ),
+        ),
+        Arc::new(inputs.current.clone()),
+        node_status,
+    )
 }
 
 /// The execution targets of the manager's own SiteNode, which it realizes like any node.

@@ -2,7 +2,7 @@
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, RwLock, Weak},
+    sync::{Arc, RwLock},
 };
 
 use dotcore_catalog::shared_parameters::TOTAL_CONTEXT_PARAMETER_ID;
@@ -31,27 +31,51 @@ use crate::model::deployment_state::{configuration, current_error, desired_error
 use crate::model::lifecycle::ModelLifecycleError;
 use crate::model::realizer::accelerator_memory::deployment_scope;
 use crate::model::{
-    current_state::retain_start_steps,
+    current_state::{CurrentStateRepository, retain_start_steps},
     engine::started_context::{overcommit_message, started_overcommit},
+    repository::ModelDeclarationRepository,
 };
 
-/// Reads an inference controller's projected deployments as the list read does, without waiting
-/// for a lifecycle operation and without keeping the controller alive, so a source the controller
-/// itself holds can read it. Once the controller is gone, it reads no deployment.
+/// Projects every model deployment from its declaration, the owner's current state and the
+/// status its hosting node reported, as the list read does. It reads without waiting for a
+/// lifecycle operation, so readers outside the owner never serialize with mutations; a deployment
+/// being created or removed may be missing or still listed until the next read.
+///
+/// The owner is built over a projection and reads its declarations and current state through the
+/// same sources. Clones share one set of status observers.
 #[derive(Clone)]
 pub(crate) struct DeploymentProjection {
-    controller: Weak<dyn ProjectsDeployments>,
+    desired: Arc<dyn ModelDeclarationRepository>,
+    state: Arc<dyn CurrentStateRepository>,
+
+    /// The manager's node-control coordinator, whose accepted node statuses are the evidence
+    /// read for node-hosted deployments.
+    node_status: ManagerNodeControlCoordinator,
+
     status_changes: Arc<StatusChangeObservers>,
 }
 
 impl DeploymentProjection {
-    /// Projects the controller's deployments; a deployment being created or removed may be missing
-    /// or still listed until the next read.
-    pub(crate) fn deployments(&self) -> Result<Vec<ModelDeployment>, ModelLifecycleError> {
-        match self.controller.upgrade() {
-            Some(controller) => controller.deployments(),
-            None => Ok(Vec::new()),
+    /// A projection of the `desired` declarations and the owner's current `state`, reading node
+    /// evidence from `node_status`.
+    pub(crate) fn new(
+        desired: Arc<dyn ModelDeclarationRepository>,
+        state: Arc<dyn CurrentStateRepository>,
+        node_status: ManagerNodeControlCoordinator,
+    ) -> Self {
+        Self {
+            desired,
+            state,
+            node_status,
+            status_changes: Arc::default(),
         }
+    }
+
+    /// Projects every declared deployment.
+    pub(crate) fn deployments(&self) -> Result<Vec<ModelDeployment>, ModelLifecycleError> {
+        let desired = self.desired.declaration_snapshot().map_err(desired_error)?;
+        let current = self.state.snapshot().map_err(current_error)?;
+        project_snapshot(&desired, current.model_deployments, &self.node_status)
     }
 
     /// Registers `observer`, called each time a hosting node's report changes a deployment's
@@ -59,6 +83,41 @@ impl DeploymentProjection {
     /// the projection afterwards, never from inside the call.
     pub(crate) fn register_status_observer(&self, observer: Arc<dyn Fn() + Send + Sync>) {
         self.status_changes.register(observer);
+    }
+
+    /// Projects one deployment with the given state, as a lifecycle operation answers it.
+    pub(super) fn project_deployment(
+        &self,
+        desired: &ModelDeploymentDeclaration,
+        state: ModelDeploymentState,
+    ) -> Result<ModelDeployment, ModelLifecycleError> {
+        let site = self.desired.declaration_snapshot().map_err(desired_error)?;
+        let evidence = node_status_evidence(std::slice::from_ref(desired), &self.node_status);
+        let node = evidence.get(desired.model_deployment_id.as_str());
+        let mut deployment = desired_deployment(desired, state.clone())?;
+        deployment.accelerator_memory = accelerator_memory(
+            desired,
+            &state,
+            placed_target(&site.execution_targets, desired),
+            node,
+        );
+        project_started_context(&mut deployment, desired, node);
+        Ok(deployment)
+    }
+
+    /// The declarations this projection reads.
+    pub(super) fn declarations(&self) -> Arc<dyn ModelDeclarationRepository> {
+        Arc::clone(&self.desired)
+    }
+
+    /// The owner current state this projection reads.
+    pub(super) fn current_state(&self) -> Arc<dyn CurrentStateRepository> {
+        Arc::clone(&self.state)
+    }
+
+    /// The observers told of each status change a node's report makes.
+    pub(super) fn status_changes(&self) -> Arc<StatusChangeObservers> {
+        Arc::clone(&self.status_changes)
     }
 }
 
@@ -91,24 +150,9 @@ impl StatusChangeObservers {
 }
 
 impl crate::model::owner::InferenceController {
-    /// Returns a reader of this controller's projected deployments that doesn't keep it alive.
+    /// Returns the projection of this controller's deployments.
     pub(crate) fn deployment_projection(&self) -> DeploymentProjection {
-        let inner: Weak<crate::model::owner::ModelOwner> = Arc::downgrade(&self.inner);
-        DeploymentProjection {
-            controller: inner,
-            status_changes: Arc::clone(&self.inner.status_changes),
-        }
-    }
-}
-
-/// A controller whose deployments a [`DeploymentProjection`] reads.
-trait ProjectsDeployments: Send + Sync {
-    fn deployments(&self) -> Result<Vec<ModelDeployment>, ModelLifecycleError>;
-}
-
-impl ProjectsDeployments for crate::model::owner::ModelOwner {
-    fn deployments(&self) -> Result<Vec<ModelDeployment>, ModelLifecycleError> {
-        self.public_projection()
+        self.inner.projection.clone()
     }
 }
 
@@ -119,24 +163,11 @@ impl crate::model::owner::ModelOwner {
         desired: &ModelDeploymentDeclaration,
         state: ModelDeploymentState,
     ) -> Result<ModelDeployment, ModelLifecycleError> {
-        let site = self.desired.declaration_snapshot().map_err(desired_error)?;
-        let evidence = node_status_evidence(std::slice::from_ref(desired), &self.node_status);
-        let node = evidence.get(desired.model_deployment_id.as_str());
-        let mut deployment = desired_deployment(desired, state.clone())?;
-        deployment.accelerator_memory = accelerator_memory(
-            desired,
-            &state,
-            placed_target(&site.execution_targets, desired),
-            node,
-        );
-        project_started_context(&mut deployment, desired, node);
-        Ok(deployment)
+        self.projection.project_deployment(desired, state)
     }
 
     pub(super) fn public_projection(&self) -> Result<Vec<ModelDeployment>, ModelLifecycleError> {
-        let desired = self.desired.declaration_snapshot().map_err(desired_error)?;
-        let current = self.state.snapshot().map_err(current_error)?;
-        project_snapshot(&desired, current.model_deployments, &self.node_status)
+        self.projection.deployments()
     }
 }
 
