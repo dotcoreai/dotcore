@@ -447,6 +447,7 @@ async fn supplied_input_model_owner_composition_does_not_reload_site() {
         ManagerNodeControlCoordinator::on_system_clock(
             ManagerSession::generate().expect("manager session"),
         ),
+        crate::test_support::disconnected_node_logs(),
         crate::management_logs::ManagementLogAdmission::new(),
         Timing::test().model,
         Arc::new(SystemClock),

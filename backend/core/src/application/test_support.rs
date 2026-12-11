@@ -895,6 +895,7 @@ pub(super) fn manager_controller(
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
             node_status,
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("manager apps controller")
@@ -1193,6 +1194,7 @@ where
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
             node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
         artifacts,
     )
@@ -1220,6 +1222,7 @@ where
             inference_route_resolver,
             secret_generator: test_secret_generator(),
             node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("Apps controller")
@@ -1243,6 +1246,7 @@ where
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
             node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("Apps controller")
@@ -2962,6 +2966,7 @@ pub(super) fn controller_for_application_and_target_source(
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
             node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("Apps controller")

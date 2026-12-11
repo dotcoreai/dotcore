@@ -1255,6 +1255,7 @@ async fn created_deployment_retains_the_base_url_of_its_hosting_node() {
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
             node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("manager apps controller");
@@ -1328,6 +1329,7 @@ async fn created_deployments_hold_distinct_published_ports_through_teardown_and_
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
             node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("manager apps controller");
@@ -1431,6 +1433,7 @@ async fn created_deployment_snapshot_retains_the_application_notes() {
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
             node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("manager apps controller");
@@ -1495,6 +1498,7 @@ async fn deployment_creation_persists_the_route_link_without_a_route_name_attach
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
             node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("Apps controller");
@@ -1574,6 +1578,7 @@ async fn route_input_uses_its_literal_without_a_route_link() {
             )),
             secret_generator: test_secret_generator(),
             node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("Apps controller");
@@ -1644,6 +1649,7 @@ async fn invalid_route_binding_identity_or_generation_rejects_without_mutation()
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
             node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("Apps controller");
@@ -1723,6 +1729,7 @@ async fn route_binding_without_projection_rejects_before_resolution_or_mutation(
             }),
             secret_generator: test_secret_generator(),
             node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("Apps controller");
@@ -1795,6 +1802,7 @@ async fn route_binding_failures_reject_before_site_store_or_runtime_mutation() {
                 inference_route_resolver: test_inference_route_resolver_with(Err(resolution)),
                 secret_generator: test_secret_generator(),
                 node_status: test_node_status_source(),
+                node_logs: crate::test_support::disconnected_node_logs(),
             },
         )
         .expect("Apps controller");
@@ -1863,6 +1871,7 @@ async fn unavailable_configuration_source_rejects_before_desired_or_runtime_muta
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
             node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("Apps controller");
@@ -1946,6 +1955,7 @@ async fn controller_rejects_retained_declarations_without_an_eligible_target() {
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
             node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     ) {
         Ok(_) => panic!("declarations for an undeclared target must be rejected"),
@@ -1995,6 +2005,7 @@ async fn create_rejects_site_node_identity_outside_the_identifier_rule() {
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
             node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("Apps controller");
@@ -2792,6 +2803,7 @@ fn controller_restart_rejects_a_retained_deployment_whose_target_is_undeclared()
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
             node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     );
 
@@ -3655,6 +3667,7 @@ fn test_controller_for(
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator,
             node_status: test_node_status_source(),
+            node_logs: crate::test_support::disconnected_node_logs(),
         },
     )
     .expect("Apps controller");

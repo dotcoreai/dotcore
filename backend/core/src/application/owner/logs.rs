@@ -85,17 +85,6 @@ impl ApplicationDeploymentLogController for ApplicationController {
     }
 }
 
-impl ApplicationController {
-    /// Installs the manager's reader of deployment logs on their hosting nodes.
-    pub(crate) fn set_node_log_source(&self, logs: NodeDeploymentLogs) {
-        *self
-            .owner
-            .node_logs
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(logs);
-    }
-}
-
 /// The hosting node of a deployment, the reader that reaches it, and the selected sources.
 struct LogLocation {
     logs: NodeDeploymentLogs,
@@ -166,12 +155,7 @@ fn locate(
             .sources()
             .to_vec()
     };
-    let logs = shared
-        .node_logs
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
-        .ok_or(DeploymentLogError::NotFound)?;
+    let logs = shared.node_logs.clone();
     Ok(LogLocation {
         logs,
         node_id,
@@ -185,18 +169,13 @@ fn locate(
 mod tests {
     use std::{num::NonZeroU16, path::Path};
 
-    use dotcore_domain::timing::Timing;
     use dotcore_proto::dotcore::application::v1::ApplicationDeploymentDesiredState;
     use dotcore_runtime::RuntimeBackendError;
-    use dotcore_site::{
-        node::control::ManagerNodeControlCoordinator, private_transport::PrivateNodeRole,
-        repository::SiteRepository, store::InMemoryCurrentState, view::fencing::ManagerSession,
-        worker_channels::WorkerChannels,
-    };
+    use dotcore_site::store::InMemoryCurrentState;
 
     use super::*;
     use crate::application::test_support::{
-        TestApplicationDeclarationRepository, deployment, owner_controller, site, test_directory,
+        TestApplicationDeclarationRepository, deployment, owner_controller,
     };
 
     #[tokio::test]
@@ -218,10 +197,6 @@ mod tests {
             )
         };
 
-        let without_node_logs = controller
-            .read_deployment_logs("open-webui-1".to_owned(), query())
-            .await;
-        controller.set_node_log_source(disconnected_node_logs());
         let histories = controller
             .read_deployment_logs("open-webui-1".to_owned(), query())
             .await
@@ -251,10 +226,6 @@ mod tests {
             .await
             .expect("protected values");
 
-        assert!(matches!(
-            without_node_logs,
-            Err(DeploymentLogError::NotFound)
-        ));
         assert_eq!(
             histories
                 .iter()
@@ -274,39 +245,5 @@ mod tests {
         );
         assert!(matches!(invalid, Err(DeploymentLogError::InvalidSource)));
         assert_eq!(protected, ProtectedLogValues::default());
-    }
-
-    /// The manager's node log client with no node connected.
-    fn disconnected_node_logs() -> NodeDeploymentLogs {
-        let directory = test_directory();
-        let path = directory.join("site.yaml");
-        std::fs::write(
-            &path,
-            dotcore_proto::yaml::to_string(&site()).expect("site YAML"),
-        )
-        .expect("write site YAML");
-        let authority = crate::test_support::private_tls::TestAuthority::new();
-        let (worker_certificate, _) = authority.issue("site-one", "node-two", true);
-        NodeDeploymentLogs::new(
-            WorkerChannels::new(
-                &authority.private_configuration(
-                    "site-one",
-                    "node-one",
-                    PrivateNodeRole::Manager,
-                    authority.issue("site-one", "node-one", false),
-                    [(
-                        "node-two",
-                        PrivateNodeRole::Worker,
-                        worker_certificate.as_slice(),
-                    )],
-                ),
-                Timing::test().private,
-            ),
-            SiteRepository::load(&path, crate::test_support::site_declaration_rules())
-                .expect("Site repository"),
-            ManagerNodeControlCoordinator::on_system_clock(
-                ManagerSession::parse("a".repeat(32)).expect("session"),
-            ),
-        )
     }
 }

@@ -16,7 +16,7 @@ mod tests;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, RwLock},
+    sync::Arc,
 };
 
 use dotcore_catalog::Catalog;
@@ -74,7 +74,10 @@ pub struct ApplicationControllerConfiguration {
     pub secret_generator: Arc<dyn crate::SecretGenerator>,
 
     /// The manager's node-control coordinator, the source of node-reported status evidence.
-    pub node_status: ManagerNodeControlCoordinator,
+    pub(crate) node_status: ManagerNodeControlCoordinator,
+
+    /// The manager's reader of deployment logs on their hosting nodes.
+    pub(crate) node_logs: crate::deployment_logs::NodeDeploymentLogs,
 }
 
 /// Apps-controller lifecycle authority on the site manager: the owner of application deployment
@@ -102,6 +105,7 @@ impl ApplicationController {
             target_capabilities,
             secret_generator,
             node_status,
+            node_logs,
         } = controller_configuration;
         // One store serves both the current records and the lifecycle generations.
         let current = Arc::new(current);
@@ -116,7 +120,7 @@ impl ApplicationController {
             generations: current,
             operation: AsyncMutex::new(()),
             node_status,
-            node_logs: std::sync::RwLock::new(None),
+            node_logs,
         });
         owner.validate_retained_deployments()?;
         owner.prune_undeclared_current_records()?;
@@ -278,8 +282,8 @@ struct ApplicationOwner {
     /// Manager node-control authority over node status freshness.
     node_status: ManagerNodeControlCoordinator,
 
-    /// Manager reader of deployment logs on their hosting nodes, installed after composition.
-    node_logs: RwLock<Option<crate::deployment_logs::NodeDeploymentLogs>>,
+    /// Manager reader of deployment logs on their hosting nodes.
+    node_logs: crate::deployment_logs::NodeDeploymentLogs,
 }
 
 impl ApplicationOwner {

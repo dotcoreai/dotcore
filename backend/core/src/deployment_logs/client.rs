@@ -9,7 +9,12 @@
 //! truncated history. A follow instead fails whenever the node cannot open or keep serving it, so
 //! its caller can tell a failure from a follow that ended; dropping it stops the node's read.
 
-use std::{collections::BTreeMap, pin::Pin, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    pin::Pin,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use dotcore_domain::real_time;
 use dotcore_proto::dotcore::{
@@ -68,7 +73,10 @@ pub(crate) struct NodeDeploymentLogs {
     channels: WorkerChannels,
     site: SiteRepository,
     coordinator: ManagerNodeControlCoordinator,
-    local: Option<Arc<LocalNodeLogs>>,
+
+    /// The node sharing the manager process, bound once that node is composed; every clone
+    /// shares the binding.
+    local: Arc<OnceLock<LocalNodeLogs>>,
 }
 
 /// Deployment-log reads of the node sharing the manager process.
@@ -87,18 +95,29 @@ impl NodeDeploymentLogs {
             channels,
             site,
             coordinator,
-            local: None,
+            local: Arc::default(),
         }
     }
 
     /// Reads deployments hosted on `node_id`, the SiteNode sharing the manager process, through
-    /// its own log `reader`.
-    pub(crate) fn with_local_node(mut self, node_id: String, reader: DeploymentLogReader) -> Self {
-        self.local = Some(Arc::new(LocalNodeLogs {
+    /// its own log `reader`, in every clone.
+    ///
+    /// This is the one construction cycle of the manager: the owners hold this reader, the local
+    /// node's reader exists only once its node is composed, and that node's desired view comes
+    /// from the owners. So the reader is built before the owners and the local node bound once,
+    /// right after it is composed. A later bind is ignored.
+    pub(crate) fn bind_local_node(&self, node_id: String, reader: DeploymentLogReader) {
+        let bound = self.local.set(LocalNodeLogs {
             node_id,
             reader: Arc::new(reader),
-        }));
-        self
+        });
+        if let Err(ignored) = bound {
+            warn!(
+                event_kind = "node_deployment_log_local_node_rebound",
+                node_id = %ignored.node_id,
+                "Manager kept the first local node bound to its deployment log reader"
+            );
+        }
     }
 
     /// Reads one bounded history per selected source of a deployment hosted on `node_id`.
@@ -150,7 +169,7 @@ impl NodeDeploymentLogs {
     fn connect(&self, request: &NodeLogRequest<'_>) -> Option<NodeLogConnection> {
         if let Some(local) = self
             .local
-            .as_ref()
+            .get()
             .filter(|local| local.node_id == request.node_id)
         {
             let endpoint = self

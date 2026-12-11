@@ -17,6 +17,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use crate::{
     SecretGenerator,
     capacity::workloads::SiteWorkloadSource,
+    deployment_logs::NodeDeploymentLogs,
     model::{
         current_state::CurrentStateRepository,
         deployment_state::{configuration, configuration_with_source, current_error},
@@ -86,7 +87,8 @@ struct ModelOwner {
     /// projection reads for node-hosted deployments.
     node_status: ManagerNodeControlCoordinator,
 
-    node_logs: std::sync::RwLock<Option<crate::deployment_logs::NodeDeploymentLogs>>,
+    /// The manager's reader of deployment logs on their hosting nodes.
+    node_logs: NodeDeploymentLogs,
 
     /// What every lane's deployments hold of each node's memory, once composition installs it;
     /// until then estimates count only this controller's deployments.
@@ -123,6 +125,9 @@ pub(crate) struct ModelOwnerDependencies {
 
     /// The manager's node-control coordinator, the source of node-reported status evidence.
     pub(crate) node_status: ManagerNodeControlCoordinator,
+
+    /// The manager's reader of deployment logs on their hosting nodes.
+    pub(crate) node_logs: NodeDeploymentLogs,
 
     pub(crate) timing: ModelTiming,
     pub(crate) clock: Arc<dyn Clock>,
@@ -172,6 +177,7 @@ impl InferenceController {
                 planner: crate::model::test_support::test_planner(),
                 secrets: crate::test_support::test_secret_generator(),
                 node_status: crate::model::test_support::test_node_status_source(),
+                node_logs: crate::test_support::disconnected_node_logs(),
                 timing,
                 clock,
             },
@@ -192,6 +198,7 @@ impl InferenceController {
                 planner: crate::model::test_support::test_planner(),
                 secrets: crate::test_support::test_secret_generator(),
                 node_status: crate::model::test_support::test_node_status_source(),
+                node_logs: crate::test_support::disconnected_node_logs(),
                 timing: Timing::test().model,
                 clock: Arc::new(SystemClock),
             },
@@ -210,6 +217,7 @@ impl InferenceController {
             planner,
             secrets,
             node_status,
+            node_logs,
             timing,
             clock,
         } = dependencies;
@@ -246,7 +254,7 @@ impl InferenceController {
                 serving_targets_source,
                 upstream: Arc::new(upstream),
                 node_status,
-                node_logs: std::sync::RwLock::new(None),
+                node_logs,
                 site_workloads: std::sync::RwLock::new(None),
                 status_changes: Arc::default(),
                 timing,

@@ -115,17 +115,6 @@ impl ModelDeploymentLogController for InferenceController {
     }
 }
 
-impl InferenceController {
-    /// Installs the manager's reader of deployment logs on their hosting nodes.
-    pub(crate) fn set_node_log_source(&self, logs: NodeDeploymentLogs) {
-        *self
-            .inner
-            .node_logs
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(logs);
-    }
-}
-
 /// The hosting node a deployment's logs are read from, with the owner's selected sources.
 struct LogLocation {
     logs: NodeDeploymentLogs,
@@ -189,14 +178,7 @@ fn locate(
             .sources()
             .to_vec()
     };
-    let Some(logs) = shared
-        .node_logs
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
-    else {
-        return Err(DeploymentLogError::NotFound);
-    };
+    let logs = shared.node_logs.clone();
     let node_id = declared
         .placement
         .map(|placement| placement.site_node_id)

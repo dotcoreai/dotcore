@@ -368,6 +368,12 @@ where
         let target_capabilities: Arc<dyn TargetCapabilitySource> = Arc::new(
             controllers::RegistryTargetCapabilitySource::new(manager_node_registry.clone()),
         );
+        // Built before the owners; the local node is bound once it is composed.
+        let node_logs = crate::deployment_logs::NodeDeploymentLogs::new(
+            worker_channels.clone(),
+            inputs.site_repository.clone(),
+            manager_node_control.clone(),
+        );
         #[cfg(test)]
         let model_pointers = (
             Arc::as_ptr(&inputs.catalog),
@@ -377,6 +383,7 @@ where
             &inputs,
             Arc::clone(&target_capabilities),
             manager_node_control.clone(),
+            node_logs.clone(),
             log_admission.clone(),
             timing.model,
             Arc::clone(&clock),
@@ -405,6 +412,7 @@ where
                 target_capabilities,
                 secret_generator: Arc::new(crate::RandomSecretGenerator),
                 node_status: manager_node_control.clone(),
+                node_logs: node_logs.clone(),
             },
             log_admission,
         )?;
@@ -483,12 +491,7 @@ where
         inputs
             .site_repository
             .register_change_observer(Arc::new(move |site| forgetting.forget_undeclared(site)));
-        let node_logs = crate::deployment_logs::NodeDeploymentLogs::new(
-            worker_channels.clone(),
-            inputs.site_repository.clone(),
-            coordinator.clone(),
-        )
-        .with_local_node(bound_node.node_id.to_string(), manager_node.log_reader());
+        node_logs.bind_local_node(bound_node.node_id.to_string(), manager_node.log_reader());
         let diagnostic_service = crate::diagnostic::SiteDiagnosticService::new(
             crate::diagnostic::NodeDiagnostics::new(
                 worker_channels.clone(),
@@ -500,8 +503,6 @@ where
                 manager_node.diagnostic_reader(),
             ),
         );
-        model_controller.set_node_log_source(node_logs.clone());
-        application_controller.set_node_log_source(node_logs);
         let inference_router = routing
             .inference_router
             .with_peer_client(crate::router::adapters::peer::PeerInferenceClient::new(
@@ -671,6 +672,7 @@ fn model_owner_for(
     inputs: &CompleteCompositionInputs,
     target_capabilities: Arc<dyn TargetCapabilitySource>,
     node_status: ManagerNodeControlCoordinator,
+    node_logs: crate::deployment_logs::NodeDeploymentLogs,
     log_admission: crate::management_logs::ManagementLogAdmission,
     timing: ModelTiming,
     clock: Arc<dyn Clock>,
@@ -688,6 +690,7 @@ fn model_owner_for(
             planner: planner.clone(),
             secrets: Arc::new(crate::RandomSecretGenerator),
             node_status,
+            node_logs,
             timing,
             clock,
         },
