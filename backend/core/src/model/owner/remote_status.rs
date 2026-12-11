@@ -7,6 +7,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    sync::Arc,
     time::{Duration, SystemTime},
 };
 
@@ -50,7 +51,7 @@ use crate::model::{
     current_state::{CurrentStateError, retain_start_steps},
     engine::engine_pin::{validate_local_declaration, with_node_pins},
     lifecycle::ModelLifecycleError,
-    owner::InferenceController,
+    owner::{InferenceController, projection::StatusChangeObservers},
 };
 
 /// Stored node byte progress moves in steps of this fraction of a known total (5%).
@@ -59,12 +60,36 @@ const PROGRESS_STEPS: u64 = 20;
 /// Stored node byte progress of an unknown total moves in steps of this many bytes.
 const UNKNOWN_TOTAL_PROGRESS_STEP_BYTES: u64 = 64 * 1024 * 1024;
 
-impl ModelStatusOwner
-    for InferenceController<
-        crate::model::repository::SiteModelDeclarationRepository,
-        FileCurrentState,
-    >
-{
+impl<D> InferenceController<D> {
+    /// The acceptance of the model status nodes report over the manager's authoritative `site`
+    /// and the `current` state this owner projects from, telling this owner's status observers
+    /// of each accepted change.
+    pub(crate) fn status_acceptance(
+        &self,
+        site: SiteRepository,
+        current: FileCurrentState,
+    ) -> ModelStatusAcceptance {
+        ModelStatusAcceptance {
+            site,
+            current,
+            status_changes: Arc::clone(&self.inner.status_changes),
+            timing: self.inner.timing,
+            clock: Arc::clone(&self.inner.clock),
+        }
+    }
+}
+
+/// Manager acceptance of the model status sections nodes report, into the model owner's current
+/// state.
+pub(crate) struct ModelStatusAcceptance {
+    site: SiteRepository,
+    current: FileCurrentState,
+    status_changes: Arc<StatusChangeObservers>,
+    timing: ModelTiming,
+    clock: Arc<dyn Clock>,
+}
+
+impl ModelStatusOwner for ModelStatusAcceptance {
     fn accept_remote_status(
         &self,
         node_id: &str,
@@ -75,8 +100,8 @@ impl ModelStatusOwner
         status_sequence: u64,
     ) -> Result<Vec<ControllerStatusReceipt>, ControllerStatusError> {
         let accepted = accept_node_status(
-            self.inner.desired.site_repository(),
-            &self.inner.state,
+            &self.site,
+            &self.current,
             &NodeStatusReport {
                 node_id,
                 projection,
@@ -85,12 +110,12 @@ impl ModelStatusOwner
                 node_incarnation,
                 status_sequence,
             },
-            self.inner.timing,
-            self.inner.clock.as_ref(),
+            self.timing,
+            self.clock.as_ref(),
         )
         .map_err(ControllerStatusError::from)?;
         if accepted.records_changed {
-            self.inner.status_changes.notify();
+            self.status_changes.notify();
         }
         Ok(accepted.receipts)
     }

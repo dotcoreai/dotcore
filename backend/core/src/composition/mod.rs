@@ -93,7 +93,7 @@ use services::inference_route_resolver;
 
 pub type SelectedModelService = ModelDeploymentService;
 pub(crate) type SelectedModelController =
-    InferenceController<crate::model::repository::SiteModelDeclarationRepository, FileCurrentState>;
+    InferenceController<crate::model::repository::SiteModelDeclarationRepository>;
 pub type SelectedCatalogService = CatalogService;
 pub(crate) type SelectedRouteService = RouteService;
 pub type SelectedApplicationService =
@@ -101,9 +101,10 @@ pub type SelectedApplicationService =
 
 /// Backend services built from an immutable catalog snapshot and validated site state.
 struct BackendServices {
-    /// The model owner handle the services were built over, for the composition tests.
+    /// What the model owner was composed over, for the composition tests: the catalog, the
+    /// site state and the owner current state.
     #[cfg(test)]
-    model_controller: SelectedModelController,
+    model_pointers: (*const dotcore_catalog::Catalog, usize, usize),
     model_service: SelectedModelService,
     application_service: SelectedApplicationService,
     manager: ManagerBackendServices,
@@ -364,6 +365,12 @@ where
         let target_capabilities: Arc<dyn TargetCapabilitySource> = Arc::new(
             controllers::RegistryTargetCapabilitySource::new(manager_node_registry.clone()),
         );
+        #[cfg(test)]
+        let model_pointers = (
+            Arc::as_ptr(&inputs.catalog),
+            inputs.site_repository.state_pointer(),
+            inputs.current.state_pointer(),
+        );
         let (model_controller, model_service) = model_owner_for(
             &inputs,
             Arc::clone(&target_capabilities),
@@ -431,7 +438,10 @@ where
         let desired_view_publisher = ManagerNodeViewPublisher::new(
             inputs.site_repository.clone(),
             coordinator.clone(),
-            Arc::new(model_controller.clone()),
+            Arc::new(
+                model_controller
+                    .status_acceptance(inputs.site_repository.clone(), inputs.current.clone()),
+            ),
             Arc::new(crate::application::ApplicationNodeViewSection::new(
                 inference_route_resolver(routing.route_manager.clone()),
                 inputs.site_repository.clone(),
@@ -551,7 +561,7 @@ where
         let execution_target_count = inputs.site.execution_targets.len();
         let services = BackendServices {
             #[cfg(test)]
-            model_controller,
+            model_pointers,
             model_service,
             application_service,
             manager,

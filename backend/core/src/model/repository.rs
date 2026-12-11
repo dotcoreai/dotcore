@@ -125,10 +125,6 @@ impl SiteModelDeclarationRepository {
         }
     }
 
-    pub(crate) fn site_repository(&self) -> &SiteRepository {
-        &self.site
-    }
-
     pub(crate) fn snapshot(&self) -> Result<ModelSiteSnapshot, SiteRepositoryError> {
         self.site.model_snapshot()
     }
@@ -225,11 +221,6 @@ impl SiteModelDeclarationRepository {
                 .map_err(ModelDeclarationError::ExposureRoute),
             ModelDeploymentExposureIntent::Hidden => Ok(None),
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn state_pointer(&self) -> usize {
-        self.site.state_pointer()
     }
 }
 

@@ -62,7 +62,7 @@ impl IsolatedModelService {
     pub(super) fn new(services: BackendServices) -> Self {
         let BackendServices {
             #[cfg(test)]
-                model_controller: _,
+                model_pointers: _,
             model_service,
             application_service,
             manager,
@@ -227,7 +227,7 @@ impl IsolatedApplicationService {
     pub(super) fn new(services: BackendServices) -> Self {
         let BackendServices {
             #[cfg(test)]
-                model_controller: _,
+                model_pointers: _,
             model_service,
             application_service,
             manager,

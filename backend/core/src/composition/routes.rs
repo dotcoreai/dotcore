@@ -45,7 +45,7 @@ pub(super) fn assemble(
 ) {
     let BackendServices {
         #[cfg(test)]
-            model_controller: _,
+            model_pointers: _,
         model_service,
         application_service,
         manager,

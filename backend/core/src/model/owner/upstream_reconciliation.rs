@@ -68,7 +68,7 @@ impl UpstreamReconciler {
     /// that has no current record yet, so the owner can project it before the first probe.
     pub(super) fn new(
         desired: impl ModelDeclarationRepository + 'static,
-        state: impl CurrentStateRepository + 'static,
+        state: Arc<dyn CurrentStateRepository>,
         operation: Arc<AsyncMutex<()>>,
         serving_targets_publisher: ServingTargetsPublisher,
         health: HealthDependencies,
@@ -78,7 +78,7 @@ impl UpstreamReconciler {
         let wakeup = desired.register_change_listener();
         let reconciler = Self {
             desired: Arc::new(desired),
-            state: Arc::new(state),
+            state,
             operation,
             serving_targets_publisher,
             verification_http: health.verification_http,
@@ -1093,7 +1093,7 @@ mod tests {
     fn test_reconciler(desired: TestDesired, state: TestCurrent) -> UpstreamReconciler {
         UpstreamReconciler::new(
             desired,
-            state,
+            Arc::new(state),
             Arc::new(AsyncMutex::new(())),
             ServingTargetsPublisher::new().0,
             HealthDependencies {

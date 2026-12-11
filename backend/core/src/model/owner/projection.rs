@@ -27,7 +27,6 @@ use dotcore_site::{
 use crate::hardware::attribution::{node_status_unavailable, not_applicable};
 use crate::inference::memory_mode::MemoryMode;
 use crate::inference::unsigned_parameter_value;
-use crate::model::current_state::CurrentStateRepository;
 use crate::model::deployment_state::{configuration, current_error, desired_error, desired_state};
 use crate::model::lifecycle::ModelLifecycleError;
 use crate::model::realizer::accelerator_memory::deployment_scope;
@@ -91,14 +90,13 @@ impl StatusChangeObservers {
     }
 }
 
-impl<D, S> crate::model::owner::InferenceController<D, S>
+impl<D> crate::model::owner::InferenceController<D>
 where
     D: crate::model::repository::ModelDeclarationRepository + 'static,
-    S: CurrentStateRepository + 'static,
 {
     /// Returns a reader of this controller's projected deployments that doesn't keep it alive.
     pub(crate) fn deployment_projection(&self) -> DeploymentProjection {
-        let inner: Weak<crate::model::owner::ModelOwner<D, S>> = Arc::downgrade(&self.inner);
+        let inner: Weak<crate::model::owner::ModelOwner<D>> = Arc::downgrade(&self.inner);
         DeploymentProjection {
             controller: inner,
             status_changes: Arc::clone(&self.inner.status_changes),
@@ -111,20 +109,18 @@ trait ProjectsDeployments: Send + Sync {
     fn deployments(&self) -> Result<Vec<ModelDeployment>, ModelLifecycleError>;
 }
 
-impl<D, S> ProjectsDeployments for crate::model::owner::ModelOwner<D, S>
+impl<D> ProjectsDeployments for crate::model::owner::ModelOwner<D>
 where
     D: crate::model::repository::ModelDeclarationRepository,
-    S: CurrentStateRepository,
 {
     fn deployments(&self) -> Result<Vec<ModelDeployment>, ModelLifecycleError> {
         self.public_projection()
     }
 }
 
-impl<D, S> crate::model::owner::ModelOwner<D, S>
+impl<D> crate::model::owner::ModelOwner<D>
 where
     D: crate::model::repository::ModelDeclarationRepository,
-    S: CurrentStateRepository,
 {
     /// Projects one deployment with the given state, as a lifecycle operation answers it.
     pub(super) fn project_deployment(
@@ -531,7 +527,7 @@ mod tests {
         let current = TestCurrent::new(calls);
         let mut retained_ready = current_deployment("remote-deployment");
         retained_ready.state.as_mut().expect("state").status = ModelDeploymentStatus::Ready as i32;
-        super::CurrentStateRepository::upsert(&current, retained_ready, None)
+        crate::model::current_state::CurrentStateRepository::upsert(&current, retained_ready, None)
             .expect("retained remote Ready state");
         let controller = InferenceController::for_test(
             desired,

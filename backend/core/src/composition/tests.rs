@@ -420,7 +420,7 @@ async fn complete_composition_loads_site_once_and_retains_its_repository() {
     )
     .await
     .expect("backend services");
-    let model = services.model_controller.composition_pointers();
+    let model = services.model_pointers;
     let application = services
         .application_service
         .controller()
@@ -937,7 +937,7 @@ async fn complete_composition_shares_catalog_site_current_state_and_route_manage
     )
     .await
     .expect("backend services");
-    let model = services.model_controller.composition_pointers();
+    let model = services.model_pointers;
     let application = services
         .application_service
         .controller()
@@ -1014,7 +1014,7 @@ async fn composed_route_manager_changes_are_shared_by_route_application_and_rout
         dotcore_runtime_backends::simulated::SimulatedRuntimeTestSupport::with_stop_failures(0)
             .with_lifecycle_delays(std::time::Duration::ZERO, std::time::Duration::ZERO);
     let BackendServices {
-        model_controller: _,
+        model_pointers: _,
         model_service,
         application_service,
         manager,
