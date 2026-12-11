@@ -173,7 +173,7 @@ impl NodeKeyVerifier {
     fn new(node_key: &[u8]) -> Self {
         Self {
             node_key: node_key.to_vec(),
-            provider: Arc::new(rustls::crypto::ring::default_provider()),
+            provider: crate::tls::provider(),
             another_key: AtomicBool::new(false),
         }
     }

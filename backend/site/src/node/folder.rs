@@ -913,7 +913,7 @@ fn validate_trust(
         &CertificateDer::from(manager_certificate),
         &[],
         &roots,
-        &rustls::crypto::ring::default_provider(),
+        &crate::tls::provider(),
         UnixTime::now(),
     )
     .map_err(|_| NodeFolderValidationError::CertificateTrust { role: "manager" })

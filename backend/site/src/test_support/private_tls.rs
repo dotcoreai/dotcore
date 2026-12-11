@@ -136,7 +136,7 @@ impl MutualTlsListener {
         configuration: &PrivateServerConfiguration,
         routes: tonic::service::Routes,
     ) -> Self {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::tls::install_process_default();
         let listener = tokio::net::TcpListener::bind(configuration.bind_address)
             .await
             .expect("loopback listener");
@@ -212,13 +212,11 @@ pub async fn connect_tls(
 ) -> std::io::Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>> {
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
 
-    let builder = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .expect("TLS versions")
-    .dangerous()
-    .with_custom_certificate_verifier(verifier);
+    let builder = rustls::ClientConfig::builder_with_provider(crate::tls::provider())
+        .with_safe_default_protocol_versions()
+        .expect("TLS versions")
+        .dangerous()
+        .with_custom_certificate_verifier(verifier);
     let config = match identity {
         Some((certificate, key)) => builder
             .with_client_auth_cert(

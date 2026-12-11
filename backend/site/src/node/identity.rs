@@ -167,7 +167,7 @@ fn validate_certificate(
     roots
         .add(CertificateDer::from(anchor.to_vec()))
         .map_err(|_| LocalNodeIdentityError::CertificateTrust)?;
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = crate::tls::provider();
     let client = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider)
         .build()
         .map_err(|_| LocalNodeIdentityError::CertificateTrust)?;
@@ -178,7 +178,7 @@ fn validate_certificate(
 }
 
 fn validate_key_pair(certificate: &[u8], private_key: &[u8]) -> Result<(), LocalNodeIdentityError> {
-    let provider = rustls::crypto::ring::default_provider();
+    let provider = crate::tls::provider();
     let result = CertifiedKey::from_der(
         vec![CertificateDer::from(certificate.to_vec())],
         PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(private_key.to_vec())),

@@ -3077,7 +3077,7 @@ impl Harness {
         client_directory: tempfile::TempDir,
         options: Options,
     ) -> Self {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::tls::install_process_default();
         site_writer.set_hooks(options.after_publish, options.failing_publish);
         for fault in options.write_faults {
             site_writer.faults.push(fault);

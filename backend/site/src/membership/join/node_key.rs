@@ -4,8 +4,6 @@
 //! A declared node that joins again keeps its key and proves it holds it with a signing request
 //! bound to the one join it is made for, so a captured request is useless with another token.
 
-use std::sync::Arc;
-
 use rcgen::{Attribute, CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
 use rustls::{
     ServerConfig,
@@ -84,7 +82,7 @@ impl NodeKey {
         let certificate = CertificateParams::default()
             .self_signed(&self.key)
             .map_err(NodeKeyError::Certificate)?;
-        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        ServerConfig::builder_with_provider(crate::tls::provider())
             .with_protocol_versions(&[&rustls::version::TLS13])
             .and_then(|builder| {
                 builder.with_no_client_auth().with_single_cert(

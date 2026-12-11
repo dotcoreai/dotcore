@@ -25,6 +25,7 @@ pub mod service;
 pub mod store;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
+pub mod tls;
 pub mod validation;
 pub mod view;
 pub mod worker_channels;

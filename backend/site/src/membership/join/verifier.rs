@@ -48,7 +48,7 @@ impl JoinHostVerifier {
             manager_node_id: token.manager_node_id.clone(),
             manager_certificate_sha256: token.manager_certificate_sha256.clone(),
             site_ca_sha256: token.site_ca_sha256.clone(),
-            provider: Arc::new(rustls::crypto::ring::default_provider()),
+            provider: crate::tls::provider(),
             verified: Mutex::new(None),
         }
     }
@@ -182,9 +182,18 @@ mod tests {
         .expect("join token");
 
         let join_verifier = Arc::new(JoinHostVerifier::new(&token));
-        connect_tls(address, join_verifier.clone(), None)
+        let join_stream = connect_tls(address, join_verifier.clone(), None)
             .await
             .expect("the joining machine verifies the listener");
+        assert_eq!(
+            join_stream
+                .get_ref()
+                .1
+                .negotiated_key_exchange_group()
+                .map(|group| group.name()),
+            Some(rustls::NamedGroup::X25519MLKEM768),
+            "the join handshake negotiates the post-quantum hybrid"
+        );
         let verified = join_verifier.verified().expect("verified host");
         assert_eq!(verified.manager_certificate_der, manager.0);
         assert_eq!(verified.site_ca_der, site_ca);
