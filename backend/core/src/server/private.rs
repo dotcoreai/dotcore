@@ -301,6 +301,7 @@ mod tests {
             SiteMembership, UnpinnedConnectionLimits, is_not_a_member, pem,
         },
         test_support::private_tls::TestAuthority as SiteAuthority,
+        tls::IDENTITY_KEY_ALGORITHM,
         worker_channels::{WorkerChannelError, WorkerChannelPurpose, WorkerChannels},
     };
     use rcgen::{
@@ -666,7 +667,7 @@ mod tests {
                 KeyUsagePurpose::KeyCertSign,
                 KeyUsagePurpose::CrlSign,
             ];
-            let key = KeyPair::generate().expect("CA key");
+            let key = KeyPair::generate_for(IDENTITY_KEY_ALGORITHM).expect("CA key");
             let certificate = parameters.self_signed(&key).expect("CA certificate");
             Self {
                 certificate,
@@ -694,7 +695,10 @@ mod tests {
             parameters.not_after = OffsetDateTime::now_utc() + Duration::hours(1);
             update(&mut parameters);
             parameters
-                .signed_by(&KeyPair::generate().expect("leaf key"), &self.issuer)
+                .signed_by(
+                    &KeyPair::generate_for(IDENTITY_KEY_ALGORITHM).expect("leaf key"),
+                    &self.issuer,
+                )
                 .expect("leaf certificate")
                 .der()
                 .to_vec()

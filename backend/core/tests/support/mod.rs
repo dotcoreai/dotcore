@@ -2395,7 +2395,7 @@ where
             .build()
             .expect("join runtime")
             .block_on(async move {
-                let _ = rustls::crypto::ring::default_provider().install_default();
+                dotcore_site::tls::install_process_default();
                 let repository =
                     dotcore::composition::load_site(&manager_root).expect("load the manager site");
                 let site = repository.snapshot().expect("manager site");
@@ -2697,7 +2697,7 @@ impl SiteChainVerifier {
             .expect("Site trust anchor");
         Self {
             roots,
-            provider: Arc::new(rustls::crypto::ring::default_provider()),
+            provider: dotcore_site::tls::provider(),
         }
     }
 }

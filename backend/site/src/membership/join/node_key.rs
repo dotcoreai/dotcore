@@ -4,9 +4,7 @@
 //! A declared node that joins again keeps its key and proves it holds it with a signing request
 //! bound to the one join it is made for, so a captured request is useless with another token.
 
-use std::sync::Arc;
-
-use rcgen::{Attribute, CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
+use rcgen::{Attribute, CertificateParams, KeyPair};
 use rustls::{
     ServerConfig,
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
@@ -19,26 +17,30 @@ use x509_parser::{
 };
 
 use super::JoinSecret;
-use crate::node::folder::{CertificateFingerprint, SecretPkcs8Key};
+use crate::{
+    node::folder::{CertificateFingerprint, SecretPkcs8Key},
+    tls::IDENTITY_KEY_ALGORITHM,
+};
 
-/// An ECDSA P-256 node key held by the joining machine: freshly generated for a new node, or
+/// An ECDSA P-384 node key held by the joining machine: freshly generated for a new node, or
 /// loaded from the node folder of a node joining again.
 pub struct NodeKey {
     key: KeyPair,
 }
 
 impl NodeKey {
-    /// Generates a new P-256 key from the system random source.
+    /// Generates a new key from the system random source.
     pub fn generate() -> Result<Self, NodeKeyError> {
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(NodeKeyError::Generate)?;
+        let key = KeyPair::generate_for(IDENTITY_KEY_ALGORITHM).map_err(NodeKeyError::Generate)?;
         Ok(Self { key })
     }
 
-    /// Loads a P-256 key from its PKCS#8 DER form, as a node folder stores it.
+    /// Loads a key from its PKCS#8 DER form, as a node folder stores it. A key on another curve
+    /// is refused.
     pub fn from_pkcs8(private_key: &[u8]) -> Result<Self, NodeKeyError> {
         let key = KeyPair::from_pkcs8_der_and_sign_algo(
             &PrivatePkcs8KeyDer::from(private_key.to_vec()),
-            &PKCS_ECDSA_P256_SHA256,
+            IDENTITY_KEY_ALGORITHM,
         )
         .map_err(NodeKeyError::Load)?;
         Ok(Self { key })
@@ -84,7 +86,7 @@ impl NodeKey {
         let certificate = CertificateParams::default()
             .self_signed(&self.key)
             .map_err(NodeKeyError::Certificate)?;
-        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        ServerConfig::builder_with_provider(crate::tls::provider())
             .with_protocol_versions(&[&rustls::version::TLS13])
             .and_then(|builder| {
                 builder.with_no_client_auth().with_single_cert(
@@ -219,7 +221,7 @@ pub enum NodeKeyError {
     #[error("could not generate the node key")]
     Generate(#[source] rcgen::Error),
 
-    #[error("could not load the node key; it must be an ECDSA P-256 PKCS#8 key")]
+    #[error("could not load the node key; it must be an ECDSA P-384 PKCS#8 key")]
     Load(#[source] rcgen::Error),
 
     #[error("could not build the certificate signing request")]
@@ -247,7 +249,7 @@ const CHALLENGE_PASSWORD_OID: &[u64] = &[1, 2, 840, 113549, 1, 9, 7];
 /// Domain separation for the rejoin challenge, so the value means nothing outside a rejoin.
 const REJOIN_CHALLENGE_CONTEXT: &[u8] = b"dotcore node rejoin v1\0";
 
-/// SHA-256 over the raw public-key bytes (the uncompressed EC point for P-256).
+/// SHA-256 over the raw public-key bytes (the uncompressed EC point).
 fn key_fingerprint(public_key: &[u8]) -> CertificateFingerprint {
     CertificateFingerprint::from_bytes(Sha256::digest(public_key).into())
 }
@@ -280,11 +282,15 @@ fn der_set_of_utf8_string(value: &str) -> Vec<u8> {
 mod tests {
     use std::fs;
 
-    use rcgen::KeyPair;
+    use rcgen::{KeyPair, PKCS_ECDSA_P256_SHA256};
     use rustls::pki_types::PrivatePkcs8KeyDer;
+    use x509_parser::oid_registry::OID_NIST_EC_P384;
 
     use super::*;
-    use crate::{membership::join::JOIN_SECRET_BYTES, node::folder::write_owner_only_pkcs8};
+    use crate::{
+        membership::join::JOIN_SECRET_BYTES, node::folder::write_owner_only_pkcs8,
+        tls::certificate_key_curve,
+    };
 
     #[test]
     fn signed_leaf_certifies_the_node_key_and_no_other() {
@@ -304,6 +310,17 @@ mod tests {
         assert!(node_key.certifies(&leaf));
         assert!(!NodeKey::generate().expect("other").certifies(&leaf));
         assert!(!node_key.certifies(&trust.manager_certificate));
+        assert_eq!(certificate_key_curve(&leaf), OID_NIST_EC_P384);
+    }
+
+    #[test]
+    fn a_node_key_on_another_curve_is_refused() {
+        let p256 = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).expect("P-256 key");
+
+        assert!(matches!(
+            NodeKey::from_pkcs8(&p256.serialize_der()),
+            Err(NodeKeyError::Load(_))
+        ));
     }
 
     #[test]
@@ -331,7 +348,7 @@ mod tests {
 
         let reloaded = KeyPair::from_pkcs8_der_and_sign_algo(
             &PrivatePkcs8KeyDer::from(fs::read(&path).expect("key bytes")),
-            &PKCS_ECDSA_P256_SHA256,
+            IDENTITY_KEY_ALGORITHM,
         )
         .expect("reload");
         assert_eq!(reloaded.public_key_raw(), key.key.public_key_raw());

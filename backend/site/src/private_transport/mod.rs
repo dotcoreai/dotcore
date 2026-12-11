@@ -188,7 +188,7 @@ impl PinnedPeerVerifier {
         roots.add(CertificateDer::from(trust_anchor_der.to_vec()))?;
         Ok(Self {
             roots,
-            provider: Arc::new(rustls::crypto::ring::default_provider()),
+            provider: crate::tls::provider(),
             certificate_sha256,
             site_id: site_id.to_owned(),
             node_id: node_id.to_owned(),

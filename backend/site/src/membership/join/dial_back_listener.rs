@@ -179,7 +179,7 @@ mod tests {
         address: SocketAddr,
         versions: &[&'static rustls::SupportedProtocolVersion],
     ) -> Result<Vec<u8>, io::Error> {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = crate::tls::provider();
         let verifier = Arc::new(AnyCertificate(Arc::clone(&provider)));
         let config = ClientConfig::builder_with_provider(provider)
             .with_protocol_versions(versions)

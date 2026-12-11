@@ -7,15 +7,11 @@ use std::{fs, io, os::unix::fs::PermissionsExt, path::Path};
 use dotcore_proto::dotcore::site::v1::Site;
 use rcgen::{
     BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
-    KeyUsagePurpose, PKCS_ECDSA_P256_SHA256, SanType, SubjectPublicKeyInfo,
+    KeyUsagePurpose, SanType, SubjectPublicKeyInfo,
 };
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use time::{Duration, OffsetDateTime};
-use x509_parser::{
-    certification_request::X509CertificationRequest,
-    oid_registry::{OID_EC_P256, OID_KEY_TYPE_EC_PUBLIC_KEY},
-    prelude::FromDer,
-};
+use x509_parser::{certification_request::X509CertificationRequest, prelude::FromDer};
 
 use crate::{
     atomic,
@@ -23,6 +19,7 @@ use crate::{
         folder::{SecretPkcs8Key, certificate_identity_uri, write_owner_only_pkcs8},
         identity::LocalNodeIdentity,
     },
+    tls::{IDENTITY_KEY_ALGORITHM, is_identity_key},
 };
 
 /// Site-local directory retaining the manager's certificate authority and machine identity.
@@ -53,7 +50,7 @@ impl ManagerTrust {
         let ca_key_bytes = read_owner_file(&trust_root.join(SITE_CA_PRIVATE_KEY_FILE))?;
         let ca_key = KeyPair::from_pkcs8_der_and_sign_algo(
             &PrivatePkcs8KeyDer::from(ca_key_bytes),
-            &PKCS_ECDSA_P256_SHA256,
+            IDENTITY_KEY_ALGORITHM,
         )
         .map_err(|source| ManagerTrustError::Invalid(anyhow::Error::new(source)))?;
         let issuer = Issuer::from_ca_cert_der(&CertificateDer::from(trust_anchor.clone()), ca_key)
@@ -97,7 +94,7 @@ impl ManagerTrust {
             KeyUsagePurpose::CrlSign,
         ];
         set_validity(&mut ca_parameters, CA_VALIDITY_YEARS);
-        let ca_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
+        let ca_key = KeyPair::generate_for(IDENTITY_KEY_ALGORITHM)?;
         let ca_certificate = ca_parameters.self_signed(&ca_key)?;
         let issuer = Issuer::new(ca_parameters, ca_key);
         let (manager_certificate, manager_key) =
@@ -141,8 +138,9 @@ impl ManagerTrust {
         issue_leaf(&self.issuer, site_id, node_id)
     }
 
-    /// Signs a node's signing request like [`Self::sign_csr`], but valid only from `not_before`
-    /// to `not_after`, for tests of expired or not yet valid node certificates.
+    /// Signs the key of any well-formed signing request without checking its kind or signature,
+    /// valid only from `not_before` to `not_after`, for tests of expired, not yet valid or
+    /// otherwise refused node certificates.
     #[cfg(test)]
     pub fn sign_csr_valid_between(
         &self,
@@ -168,7 +166,8 @@ impl ManagerTrust {
 
     /// Signs the public key of a node's certificate signing request with the site CA. Every
     /// requested subject, SAN, CA flag, usage, and validity is ignored: the leaf carries only the
-    /// manager-chosen values, so the request can contribute nothing but its ECDSA P-256 key.
+    /// manager-chosen values, so the request can contribute nothing but its key, which must be on
+    /// the site's identity key curve.
     pub fn sign_csr(
         &self,
         site_id: &str,
@@ -181,15 +180,8 @@ impl ManagerTrust {
             return Err(invalid_csr("the request has trailing bytes"));
         }
         let key_info = &csr.certification_request_info.subject_pki;
-        let is_p256 = key_info.algorithm.algorithm == OID_KEY_TYPE_EC_PUBLIC_KEY
-            && key_info
-                .algorithm
-                .parameters
-                .as_ref()
-                .and_then(|parameters| parameters.as_oid().ok())
-                .is_some_and(|curve| curve == OID_EC_P256);
-        if !is_p256 {
-            return Err(invalid_csr("the request key must be ECDSA P-256"));
+        if !is_identity_key(key_info) {
+            return Err(invalid_csr("the request key must be ECDSA P-384"));
         }
         csr.verify_signature().map_err(|_| {
             invalid_csr("the request signature does not verify against its own public key")
@@ -246,7 +238,7 @@ fn issue_leaf(
     node_id: &str,
 ) -> Result<(Vec<u8>, Vec<u8>), ManagerTrustError> {
     let parameters = leaf_parameters(site_id, node_id)?;
-    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
+    let key = KeyPair::generate_for(IDENTITY_KEY_ALGORITHM)?;
     let certificate = parameters.signed_by(&key, issuer)?;
     Ok((certificate.der().to_vec(), key.serialize_der()))
 }
@@ -368,18 +360,16 @@ fn storage(operation: &str, path: &Path, source: io::Error) -> ManagerTrustError
 
 #[cfg(test)]
 mod tests {
-    use base64::{Engine, engine::general_purpose::STANDARD};
     use dotcore_proto::dotcore::site::v1::{SiteManagerRole, SiteNode};
-    use rcgen::{PKCS_ECDSA_P384_SHA384, PKCS_ED25519, PKCS_RSA_SHA256};
+    use rcgen::{PKCS_ECDSA_P256_SHA256, PKCS_ECDSA_P384_SHA384, PKCS_ED25519, PKCS_RSA_SHA256};
     use x509_parser::{
-        certificate::X509Certificate, extensions::GeneralName,
-        oid_registry::OID_X509_EXT_BASIC_CONSTRAINTS,
+        certificate::X509Certificate,
+        extensions::GeneralName,
+        oid_registry::{OID_NIST_EC_P384, OID_X509_EXT_BASIC_CONSTRAINTS},
     };
 
     use super::*;
-
-    /// RSA 2048 key in PKCS#8 form; the ring backend cannot generate RSA keys.
-    const RSA_2048_PKCS8_BASE64: &str = "MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQCzoTnhwH6LAAObCY1G/zOkzJlx53vVNMKyUz8K93K+pWzJj3nBGmvPDwtKW4+9/IG/UumknukN2CVZhK0mkm7csAtfJ8UcP2lVXkeWrY36mGNS5P3dPNTfTYUsz5c0rJBRLTX2P0kvpmCpAZEH4JaAcGXmp6wO6Lbqki30C9n/VKM0gF60dNZemISoAz9vmxA+qAGU+pE4p6R6ahPoJk7p8SjSdT11J+qdIS7tljsMiRPdKU4bIC+NFVwUUJF2Ja70+OMcBBh4BktxkoxJlWch9UixSABtjGcpSgeQeVIWiB4NGLIwdNOp9eehTl0wV6Qcm0TIysrzj9zQM5PnL2A9AgMBAAECggEAJ43y2DiCVPrjkF3112KmXV11U4zw6oWz8r8chH5xLLRyJF885Q37m+x45L6NRD1oV7g6/TZF5PfJ37C0zSfVFDEKzAEOqTX4bKU2V+JvP3WTd4M3uKIm0OY502CB8AYowEtXlNoiNEUrh0OySz0D/xPhCH23CFBryPL3/gOnFQ9QYwLNbXQHFeovVnaU/L0EjXPfSTCyPNLd9L8EZDwenTpmOTZMYBeTsEbxKKWeGsaTgJbsax0+aDbmpnzVqw01AK9Rs66VcNYhuv7DVUIP9lxBZV+z3+CEtMgRtIpwpOSL/t/IIZXHcE7s1QN4zLavITt9jSveJXMBCpcPRKSJiQKBgQDd0nNKlRJQd9XkkAGQBLJ9hyj8UgzEGJt35uaycYjmc3NyYHFC3ImpqWVcuAfRSp1Xy1VtYH4RrLtpf4/Ftk/RLajYwCdJJhkp9QX0tc6gVgCk0QRgYCmsWBk5JJkYNacNjWzt2+NeisgMKI1kxxNFHSRnyXIo3qZHWOHy4LIKlQKBgQDPTosbwTwCqIoTsZBL7znHQ/dMKguitdBjRfZESD1hDzVS71WVHJck54kdUfcdYOSDpr7sVZQdl+GEm74eco1Q7js62D7MqRmrJB51+EV3ciIjCIj2sac/ClnA1ejshltNqke9TJCfkySqdq1l+8NFlVvuFPntJO7KXg1JWGm9CQKBgQCmxggqZePMHhzxaBfUqMNtv0XgVuwELyAMSMzgEp5D7T86Giptg5P4vERaLn6qKzga/uQuhOKj9UM+cUqt8oEWGwccV3Px+jPnKLIepuZABAkd4YwxzXrneaEVJl/4JLaBaPgh6TWMKjl3crHDuCzTxLJPWdR7x9IqSDgwvCD/9QKBgEeYjr6VLA6W+qj2iClRg5joRj5NvxsAw+mlPfozIM+mmvn7ookPCLw8IsS3jCrfTcySCBpDLBZUYBSWXUDSuy+aN2aJTJcOR8ktfj+r8QHhrxx+VB8vF93Ty0+oEPuvI1VdW81q5f/Wp7Efr58rJjOf89Hz+KUIPlgxx1DvcgVRAoGBAMXFZsFwP6WWlmU4Vv1Y9OW5KOAcGZOZsWG5kgZMr16OEE93pzC9JD+VbeCCPGi+VkEWYauKYU78rH1xBUMti+lu7w1DUlgpudZNS1lgXlo/a5F1gSGtm0U3tWBppc3frkt22LMWyMSqbmSsLgNfCTQn75b1/g9cA1Vl65VkXddS";
+    use crate::tls::certificate_key_curve;
 
     /// A site directory holding only the manager trust material of a one-node site.
     struct TrustFixture {
@@ -492,7 +482,7 @@ mod tests {
     fn sign_csr_applies_only_manager_values_and_certifies_the_requested_key() {
         let (fixture, trust) = manager_trust();
         let site_id = fixture.site.site_id.as_str();
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).expect("key");
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).expect("key");
 
         let signed = trust
             .sign_csr(site_id, "node-worker", &hostile_csr(&key))
@@ -535,6 +525,50 @@ mod tests {
     }
 
     #[test]
+    fn the_site_ca_and_every_leaf_are_p384() {
+        let (fixture, trust) = manager_trust();
+        let site_id = fixture.site.site_id.as_str();
+        let signed = trust
+            .sign_csr(
+                site_id,
+                "node-worker",
+                &hostile_csr(&KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).expect("key")),
+            )
+            .expect("sign");
+        let (issued, _) = trust.issue_worker(site_id, "node-other").expect("issue");
+
+        for (label, certificate) in [
+            ("site CA", &trust.trust_anchor),
+            ("manager leaf", &trust.manager_certificate),
+            ("signed leaf", &signed),
+            ("issued leaf", &issued),
+        ] {
+            assert_eq!(
+                certificate_key_curve(certificate),
+                OID_NIST_EC_P384,
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_site_ca_key_on_another_curve_is_refused() {
+        let (fixture, _) = manager_trust();
+        let ca_key_path = fixture
+            .root
+            .join(SITE_TRUST_DIRECTORY)
+            .join(SITE_CA_PRIVATE_KEY_FILE);
+        let p256 = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).expect("P-256 key");
+        fs::write(&ca_key_path, p256.serialize_der()).expect("replace site CA key");
+
+        // The key itself is refused, before any comparison with the trust anchor.
+        assert!(matches!(
+            ManagerTrust::load(&fixture.root, &fixture.site),
+            Err(ManagerTrustError::Invalid(source)) if source.is::<rcgen::Error>()
+        ));
+    }
+
+    #[test]
     fn manager_starts_with_a_declared_host_absent_from_its_leaf() {
         let (fixture, _) = manager_trust();
         let mut site = fixture.site.clone();
@@ -553,11 +587,7 @@ mod tests {
     fn sign_csr_rejects_other_key_types_bad_signatures_and_garbage() {
         let (fixture, trust) = manager_trust();
         let site_id = fixture.site.site_id.as_str();
-        let rsa = KeyPair::from_pkcs8_der_and_sign_algo(
-            &PrivatePkcs8KeyDer::from(STANDARD.decode(RSA_2048_PKCS8_BASE64).expect("rsa base64")),
-            &PKCS_RSA_SHA256,
-        )
-        .expect("rsa key");
+        let rsa = KeyPair::generate_for(&PKCS_RSA_SHA256).expect("rsa key");
         let request = |key: &KeyPair| {
             CertificateParams::default()
                 .serialize_request(key)
@@ -565,15 +595,15 @@ mod tests {
                 .der()
                 .to_vec()
         };
-        let mut tampered = request(&KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).expect("key"));
+        let mut tampered = request(&KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).expect("key"));
         *tampered.last_mut().expect("signature byte") ^= 0xff;
-        let mut trailing = request(&KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).expect("key"));
+        let mut trailing = request(&KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).expect("key"));
         trailing.push(0);
 
         for (label, csr) in [
             (
-                "ECDSA P-384",
-                request(&KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).expect("key")),
+                "ECDSA P-256",
+                request(&KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).expect("key")),
             ),
             ("RSA", request(&rsa)),
             (

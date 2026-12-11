@@ -89,7 +89,6 @@ impl JoinConnection {
         manager_host: Option<SiteNodeHost>,
         timing: JoinTiming,
     ) -> Result<Self, NodeJoinError> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
         let manager_host = match manager_host {
             Some(host) => host,
             None => token

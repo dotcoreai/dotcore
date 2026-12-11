@@ -35,6 +35,7 @@ use crate::node::{
     },
 };
 use crate::private_transport::verify_site_server_chain;
+use crate::tls::is_identity_key;
 
 /// Name of the non-secret worker bootstrap manifest.
 pub const WORKER_MANIFEST_FILE: &str = "worker.yaml";
@@ -709,6 +710,10 @@ pub enum NodeFolderValidationError {
     #[error("node folder {role} certificate has an invalid site or node identity claim")]
     CertificateIdentity { role: &'static str },
 
+    /// A leaf certifies a key of another kind than every site identity key.
+    #[error("node folder {role} certificate key must be ECDSA P-384")]
+    CertificateKey { role: &'static str },
+
     /// The manager leaf differs from the complete pinned fingerprint.
     #[error("node folder manager certificate does not match its pinned fingerprint")]
     ManagerFingerprint,
@@ -825,6 +830,9 @@ fn map_node_identity_error(error: LocalNodeIdentityError) -> NodeFolderValidatio
         LocalNodeIdentityError::CertificateIdentity => {
             NodeFolderValidationError::CertificateIdentity { role: "worker" }
         }
+        LocalNodeIdentityError::CertificateKey => {
+            NodeFolderValidationError::CertificateKey { role: "worker" }
+        }
         LocalNodeIdentityError::CertificateTrust => {
             NodeFolderValidationError::CertificateTrust { role: "worker" }
         }
@@ -897,12 +905,15 @@ fn validate_certificate_claim(
     Ok(())
 }
 
-/// Checks that the manager leaf chains to the site trust anchor for server authentication. The
-/// manager endpoint host is not matched: the worker may reach the manager at any address.
+/// Checks that the site trust anchor and the manager leaf hold site identity keys, and that the
+/// leaf chains to the anchor for server authentication. The manager endpoint host is not
+/// matched: the worker may reach the manager at any address.
 fn validate_trust(
     trust_anchor: &[u8],
     manager_certificate: &[u8],
 ) -> Result<(), NodeFolderValidationError> {
+    validate_certificate_key("trust anchor", trust_anchor)?;
+    validate_certificate_key("manager", manager_certificate)?;
     let mut roots = RootCertStore::empty();
     roots
         .add(CertificateDer::from(trust_anchor.to_vec()))
@@ -913,10 +924,22 @@ fn validate_trust(
         &CertificateDer::from(manager_certificate),
         &[],
         &roots,
-        &rustls::crypto::ring::default_provider(),
+        &crate::tls::provider(),
         UnixTime::now(),
     )
     .map_err(|_| NodeFolderValidationError::CertificateTrust { role: "manager" })
+}
+
+fn validate_certificate_key(
+    role: &'static str,
+    certificate_der: &[u8],
+) -> Result<(), NodeFolderValidationError> {
+    let (_, certificate) = x509_parser::certificate::X509Certificate::from_der(certificate_der)
+        .map_err(|_| NodeFolderValidationError::CertificateParse { role })?;
+    if !is_identity_key(certificate.public_key()) {
+        return Err(NodeFolderValidationError::CertificateKey { role });
+    }
+    Ok(())
 }
 
 fn validate_identifier(identity: &'static str, value: &str) -> Result<(), NodeFolderContractError> {
@@ -950,7 +973,7 @@ mod tests {
     };
     use rcgen::{
         BasicConstraints, Certificate, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer,
-        KeyPair, KeyUsagePurpose, SanType,
+        KeyPair, KeyUsagePurpose, PKCS_ECDSA_P256_SHA256, SanType, SignatureAlgorithm,
     };
     use tempfile::TempDir;
     use time::{Duration, OffsetDateTime};
@@ -961,7 +984,10 @@ mod tests {
         NodeFolderValidationError, NodeFolderValidator, SecretPkcs8Key, TRUST_ANCHOR_FILE,
         WORKER_MANIFEST_FILE, certificate_identity_uri, write_owner_only_pkcs8,
     };
-    use crate::manager_trust::{SITE_CA_PRIVATE_KEY_FILE, SITE_TRUST_DIRECTORY};
+    use crate::{
+        manager_trust::{SITE_CA_PRIVATE_KEY_FILE, SITE_TRUST_DIRECTORY},
+        tls::IDENTITY_KEY_ALGORITHM,
+    };
 
     #[test]
     fn validates_complete_node_folder_and_keeps_secret_out_of_serialized_contract_and_debug() {
@@ -1381,6 +1407,38 @@ mod tests {
     }
 
     #[test]
+    fn rejects_site_identities_on_another_curve() {
+        let fixture = NodeFolderFixture::new();
+        fixture.replace_worker_identity_on(&PKCS_ECDSA_P256_SHA256);
+        assert!(matches!(
+            fixture.validate(),
+            Err(NodeFolderValidationError::CertificateKey { role: "worker" })
+        ));
+
+        let fixture = NodeFolderFixture::new();
+        let (manager, _) = fixture.authority.issue_with(
+            "site-one",
+            "manager-one",
+            true,
+            &PKCS_ECDSA_P256_SHA256,
+            |_| {},
+        );
+        fixture.install_manager_certificate(&manager);
+        assert!(matches!(
+            fixture.validate(),
+            Err(NodeFolderValidationError::CertificateKey { role: "manager" })
+        ));
+
+        let fixture = NodeFolderFixture::with_authority(TestAuthority::on(&PKCS_ECDSA_P256_SHA256));
+        assert!(matches!(
+            fixture.validate(),
+            Err(NodeFolderValidationError::CertificateKey {
+                role: "trust anchor"
+            })
+        ));
+    }
+
+    #[test]
     fn rejects_private_key_certificate_mismatch_without_disclosing_key() {
         let fixture = NodeFolderFixture::new();
         let unrelated = KeyPair::generate().expect("unrelated key").serialize_der();
@@ -1535,9 +1593,13 @@ mod tests {
 
     impl NodeFolderFixture {
         fn new() -> Self {
+            Self::with_authority(TestAuthority::new())
+        }
+
+        /// Builds a valid worker folder whose site CA is `authority`.
+        fn with_authority(authority: TestAuthority) -> Self {
             let root =
                 dotcore_domain::test_support::canonical_tempdir().expect("temporary node folder");
-            let authority = TestAuthority::new();
             let (manager_certificate, _) = authority.issue("site-one", "manager-one", true);
             let (worker_certificate, worker_key) = authority.issue("site-one", "worker-one", false);
             let trust_anchor = authority.certificate.der().to_vec();
@@ -1624,16 +1686,24 @@ mod tests {
         }
 
         fn replace_manager_certificate_with(&self, update: impl FnOnce(&mut CertificateParams)) {
-            let (certificate, _) =
-                self.authority
-                    .issue_with("site-one", "manager-one", true, update);
+            let (certificate, _) = self.authority.issue_with(
+                "site-one",
+                "manager-one",
+                true,
+                IDENTITY_KEY_ALGORITHM,
+                update,
+            );
             self.install_manager_certificate(&certificate);
         }
 
         fn replace_worker_certificate_with(&self, update: impl FnOnce(&mut CertificateParams)) {
-            let (certificate, _) =
-                self.authority
-                    .issue_with("site-one", "worker-one", false, update);
+            let (certificate, _) = self.authority.issue_with(
+                "site-one",
+                "worker-one",
+                false,
+                IDENTITY_KEY_ALGORITHM,
+                update,
+            );
             fs::write(
                 self.root
                     .path()
@@ -1642,6 +1712,21 @@ mod tests {
                 &certificate,
             )
             .expect("replace worker certificate");
+            self.rewrite_manifest(|bootstrap| {
+                bootstrap.worker_certificate_sha256 =
+                    CertificateFingerprint::for_certificate(&certificate);
+            });
+        }
+
+        /// Replaces the worker certificate, its key and its pin with a leaf on `algorithm`.
+        fn replace_worker_identity_on(&self, algorithm: &'static SignatureAlgorithm) {
+            let (certificate, key) =
+                self.authority
+                    .issue_with("site-one", "worker-one", false, algorithm, |_| {});
+            let node_trust = self.root.path().join(SITE_TRUST_DIRECTORY);
+            fs::write(node_trust.join(NODE_CERTIFICATE_FILE), &certificate)
+                .expect("replace worker certificate");
+            fs::write(node_trust.join(NODE_PRIVATE_KEY_FILE), &key).expect("replace worker key");
             self.rewrite_manifest(|bootstrap| {
                 bootstrap.worker_certificate_sha256 =
                     CertificateFingerprint::for_certificate(&certificate);
@@ -1728,6 +1813,11 @@ mod tests {
 
     impl TestAuthority {
         fn new() -> Self {
+            Self::on(IDENTITY_KEY_ALGORITHM)
+        }
+
+        /// Creates a self-signed site CA whose key uses `algorithm`.
+        fn on(algorithm: &'static SignatureAlgorithm) -> Self {
             let mut parameters = CertificateParams::new(Vec::<String>::new()).expect("CA params");
             parameters.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
             parameters.key_usages = vec![
@@ -1735,7 +1825,7 @@ mod tests {
                 KeyUsagePurpose::KeyCertSign,
                 KeyUsagePurpose::CrlSign,
             ];
-            let key = KeyPair::generate().expect("CA key");
+            let key = KeyPair::generate_for(algorithm).expect("CA key");
             let certificate = parameters.self_signed(&key).expect("CA certificate");
             Self {
                 certificate,
@@ -1744,7 +1834,7 @@ mod tests {
         }
 
         fn issue(&self, site_id: &str, node_id: &str, manager: bool) -> (Vec<u8>, Vec<u8>) {
-            self.issue_with(site_id, node_id, manager, |_| {})
+            self.issue_with(site_id, node_id, manager, IDENTITY_KEY_ALGORITHM, |_| {})
         }
 
         fn issue_with(
@@ -1752,6 +1842,7 @@ mod tests {
             site_id: &str,
             node_id: &str,
             manager: bool,
+            algorithm: &'static SignatureAlgorithm,
             update: impl FnOnce(&mut CertificateParams),
         ) -> (Vec<u8>, Vec<u8>) {
             let names = if manager {
@@ -1774,7 +1865,7 @@ mod tests {
             parameters.not_before = OffsetDateTime::now_utc() - Duration::hours(1);
             parameters.not_after = OffsetDateTime::now_utc() + Duration::hours(1);
             update(&mut parameters);
-            let key = KeyPair::generate().expect("leaf key");
+            let key = KeyPair::generate_for(algorithm).expect("leaf key");
             let certificate = parameters
                 .signed_by(&key, &self.issuer)
                 .expect("leaf certificate");

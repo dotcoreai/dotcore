@@ -10,6 +10,9 @@ fn main() -> ExitCode {
     // A shell asking for completions reads the answer on stdout, so this runs first.
     dotc::complete_shell_request();
     dotc::initialize_tracing();
+    // Libraries that build TLS configurations on their own, such as the gRPC and HTTP clients,
+    // read the process default.
+    dotcore_site::tls::install_process_default();
 
     let command = match dotc::Cli::parse_process() {
         Ok(command) => command,

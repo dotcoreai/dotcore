@@ -68,7 +68,7 @@ impl PrivateConnections {
         configuration: &PrivateServerConfiguration,
         limits: UnpinnedConnectionLimits,
     ) -> anyhow::Result<Arc<Self>> {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = crate::tls::provider();
         let trust_anchor = CertificateDer::from(configuration.trust_anchor_der.clone());
         let mut roots = RootCertStore::empty();
         roots
@@ -566,6 +566,15 @@ mod tests {
         let mut pinned = Vec::new();
         for _ in 0..3 {
             let client = fixture.connect(address, true).await;
+            assert_eq!(
+                client
+                    .get_ref()
+                    .1
+                    .negotiated_key_exchange_group()
+                    .map(|group| group.name()),
+                Some(rustls::NamedGroup::X25519MLKEM768),
+                "node links negotiate the post-quantum hybrid"
+            );
             let server = next().await;
             assert_eq!(
                 server.connect_info().peer_certificate(),
