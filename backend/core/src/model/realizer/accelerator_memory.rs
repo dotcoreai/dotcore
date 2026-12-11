@@ -107,7 +107,7 @@ impl AcceleratorAttribution {
 
     /// Starts resource telemetry for a ready realization unless it is already sampled.
     /// The realization is built only when telemetry is recorded and the generation is new.
-    pub(in crate::model) fn ready(
+    pub(super) fn ready(
         &self,
         deployment_id: &str,
         generation: u64,
@@ -164,7 +164,7 @@ impl AcceleratorAttribution {
     /// Records the observed workload's process identity, and reads its process memory with every
     /// collection while it runs, when `target`'s runtime reports it. Without a target, a reading
     /// already taken continues but none starts.
-    pub(in crate::model) fn observe(
+    pub(super) fn observe(
         &self,
         deployment_id: &str,
         target: Option<&ExecutionTarget>,
@@ -228,7 +228,7 @@ impl AcceleratorAttribution {
         }
     }
 
-    pub(in crate::model) fn forget(&self, deployment_id: &str) {
+    pub(super) fn forget(&self, deployment_id: &str) {
         self.view.runtime_memory().forget(deployment_id);
         self.view
             .processes
@@ -1152,7 +1152,7 @@ pub(in crate::model) mod tests {
     }
 
     /// Projects one Ready deployment of `target()` with the given identities.
-    pub(in crate::model) fn project_for_test(
+    pub(in crate::model::realizer) fn project_for_test(
         collection: &HardwareCollection,
         identities: &BTreeSet<HostProcessIdentity>,
     ) -> AcceleratorMemoryObservation {
@@ -1868,7 +1868,7 @@ pub(in crate::model) mod tests {
         }
     }
 
-    pub(in crate::model) fn identity(
+    pub(in crate::model::realizer) fn identity(
         node_id: &str,
         process_id: u32,
         process_start_token: u64,
@@ -1880,7 +1880,7 @@ pub(in crate::model) mod tests {
         }
     }
 
-    pub(in crate::model) fn workload(
+    pub(in crate::model::realizer) fn workload(
         node_id: &str,
         workload_id: &str,
         process_id: u32,
@@ -1899,7 +1899,7 @@ pub(in crate::model) mod tests {
         }
     }
 
-    pub(in crate::model) fn observed_processes(
+    pub(in crate::model::realizer) fn observed_processes(
         processes: Vec<ObservedAcceleratorProcess>,
     ) -> AcceleratorProcessObservation {
         AcceleratorProcessObservation::Observed(vec![AcceleratorVendorProcessObservation {
@@ -1908,7 +1908,7 @@ pub(in crate::model) mod tests {
         }])
     }
 
-    pub(in crate::model) fn process(
+    pub(in crate::model::realizer) fn process(
         device_id: &str,
         process_id: u32,
         process_start_token: u64,
@@ -1983,7 +1983,7 @@ pub(in crate::model) mod tests {
         ))
     }
 
-    pub(in crate::model) fn timestamp(seconds: i64) -> Timestamp {
+    pub(in crate::model::realizer) fn timestamp(seconds: i64) -> Timestamp {
         Timestamp { seconds, nanos: 0 }
     }
 }

@@ -26,15 +26,15 @@ use crate::{
     serving_state::{ServingTargetsPublisher, ServingTargetsSource},
 };
 
-pub(in crate::model) mod declarations;
-pub(in crate::model) mod logs;
-pub(in crate::model) mod node_targets;
+pub(super) mod declarations;
+pub(super) mod logs;
+mod node_targets;
 mod operations;
-pub(in crate::model) mod projection;
-pub(in crate::model) mod remote_status;
+mod projection;
+mod remote_status;
 #[cfg(test)]
-pub(in crate::model) mod test_support;
-pub(in crate::model) mod upstream_reconciliation;
+mod test_support;
+mod upstream_reconciliation;
 mod upstream_serving_targets;
 
 pub(crate) use declarations::DesiredDeploymentRepository;
@@ -52,8 +52,7 @@ pub(crate) use projection::DeploymentProjection;
 /// them. Accepted desired-state mutations stay authoritative in memory and wake reconciliation
 /// even when `site.yaml` persistence reports an error.
 pub struct InferenceController<D, S> {
-    // TODO: make this field private once model/controller/ is gone
-    pub(in crate::model) inner: Arc<ModelOwner<D, S>>,
+    inner: Arc<ModelOwner<D, S>>,
 }
 
 impl<D, S> Clone for InferenceController<D, S> {
@@ -66,34 +65,32 @@ impl<D, S> Clone for InferenceController<D, S> {
 
 /// Shared state of the manager-owned lifecycle authority: declarations, owner current state,
 /// the upstream reconciler, and the node-control evidence its projection reads.
-pub(in crate::model) struct ModelOwner<D, S> {
-    // TODO: make these fields private once model/controller/ is gone
-    pub(in crate::model) desired: D,
-    pub(in crate::model) state: S,
-    pub(in crate::model) target_capabilities: Arc<dyn TargetCapabilitySource>,
+struct ModelOwner<D, S> {
+    desired: D,
+    state: S,
+    target_capabilities: Arc<dyn TargetCapabilitySource>,
     /// Lifecycle operation fence shared with the upstream reconciler.
-    pub(in crate::model) operation: Arc<AsyncMutex<()>>,
-    pub(in crate::model) observer_started: Mutex<bool>,
-    pub(in crate::model) serving_targets_publisher: ServingTargetsPublisher,
-    pub(in crate::model) serving_targets_source: ServingTargetsSource,
-    pub(in crate::model) upstream: Arc<upstream_reconciliation::UpstreamReconciler<D, S>>,
-    pub(in crate::model) remote_status: std::sync::RwLock<Option<ManagerNodeControlCoordinator>>,
-    pub(in crate::model) node_logs:
-        std::sync::RwLock<Option<crate::deployment_logs::NodeDeploymentLogs>>,
+    operation: Arc<AsyncMutex<()>>,
+    observer_started: Mutex<bool>,
+    serving_targets_publisher: ServingTargetsPublisher,
+    serving_targets_source: ServingTargetsSource,
+    upstream: Arc<upstream_reconciliation::UpstreamReconciler<D, S>>,
+    remote_status: std::sync::RwLock<Option<ManagerNodeControlCoordinator>>,
+    node_logs: std::sync::RwLock<Option<crate::deployment_logs::NodeDeploymentLogs>>,
 
     /// What every lane's deployments hold of each node's memory, once composition installs it;
     /// until then estimates count only this controller's deployments.
-    pub(in crate::model) site_workloads: std::sync::RwLock<Option<Arc<dyn SiteWorkloadSource>>>,
+    site_workloads: std::sync::RwLock<Option<Arc<dyn SiteWorkloadSource>>>,
 
     /// Observers told when a node's report changes a deployment's observed state.
-    pub(in crate::model) status_changes: Arc<projection::StatusChangeObservers>,
+    status_changes: Arc<projection::StatusChangeObservers>,
 
     /// Timing of the stored records of node-hosted models.
-    pub(in crate::model) timing: ModelTiming,
+    timing: ModelTiming,
 
     /// Backend clock whose wall time stamps node-hosted records and judges target observations
     /// fresh.
-    pub(in crate::model) clock: Arc<dyn Clock>,
+    clock: Arc<dyn Clock>,
 }
 
 impl<D, S> ModelOwner<D, S>
@@ -103,7 +100,7 @@ where
 {
     /// Wakes the upstream reconciler after an accepted mutation; hosting nodes learn of it from
     /// their next desired view.
-    pub(in crate::model) fn notify_reconciliation(&self) {
+    fn notify_reconciliation(&self) {
         self.upstream.wake();
     }
 }

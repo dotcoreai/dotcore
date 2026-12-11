@@ -9,14 +9,14 @@ pub(crate) const MODEL_LOG_SOURCE_NAME: &str = "model";
 
 pub(crate) const MODEL_LOG_SOURCE_LABEL: &str = "Model";
 
-pub(in crate::model) fn model_source() -> RuntimeLogSource {
+pub(super) fn model_source() -> RuntimeLogSource {
     RuntimeLogSource {
         name: MODEL_LOG_SOURCE_NAME.to_owned(),
         label: MODEL_LOG_SOURCE_LABEL.to_owned(),
     }
 }
 
-pub(in crate::model) fn select_sources(
+pub(super) fn select_sources(
     requested: &[String],
     declared: &[RuntimeLogSource],
 ) -> Result<RuntimeLogSourceSelection, DeploymentLogError> {

@@ -119,7 +119,7 @@ where
     S: CurrentStateRepository,
     R: crate::model::realizer::ModelRealizationResults,
 {
-    pub(in crate::model) async fn reconcile_absent(
+    pub(super) async fn reconcile_absent(
         &self,
         site: &Site,
         desired: &ModelDeploymentDeclaration,
@@ -506,7 +506,7 @@ where
     R: crate::model::realizer::ModelRealizationResults,
 {
     /// Removes local operational state and returns exact cleanup evidence to the manager owner.
-    pub(in crate::model) fn finalize_absent(
+    pub(super) fn finalize_absent(
         &self,
         desired: &ModelDeploymentDeclaration,
         realization_generation: Option<u64>,

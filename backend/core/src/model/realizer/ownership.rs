@@ -21,7 +21,7 @@ use crate::model::realizer::launch::{
     execution_target, resolved_launch, selected_target, workload_launch,
 };
 
-pub(in crate::model) fn validate_desired(
+pub(super) fn validate_desired(
     site: &Site,
     runtimes: &RuntimeTargetMap,
 ) -> Result<(), ModelLifecycleError> {
@@ -40,7 +40,7 @@ pub(in crate::model) fn validate_desired(
     Ok(())
 }
 
-pub(in crate::model) fn validate_observations(
+pub(super) fn validate_observations(
     site: &Site,
     runtimes: &RuntimeTargetMap,
     observations: &[TargetObservation],
@@ -117,7 +117,7 @@ fn validate_discovered_observation(
     Ok(())
 }
 
-pub(in crate::model) fn validate_action_observation(
+pub(super) fn validate_action_observation(
     site: &Site,
     runtimes: &RuntimeTargetMap,
     artifacts: &ArtifactManager,

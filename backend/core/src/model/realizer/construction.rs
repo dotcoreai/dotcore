@@ -128,7 +128,7 @@ where
     Ok(realizer)
 }
 
-pub(in crate::model) fn missing_current_records(
+pub(super) fn missing_current_records(
     site: &Site,
     current: &[CurrentModelDeployment],
     observations: &[TargetObservation],
@@ -425,7 +425,7 @@ pub(super) fn project_local_site(mut site: Site, runtimes: &RuntimeTargetMap) ->
     site
 }
 
-pub(in crate::model) fn site_with_deployments<D: crate::model::realizer::ModelRealizationInput>(
+pub(super) fn site_with_deployments<D: crate::model::realizer::ModelRealizationInput>(
     desired: &D,
     runtimes: &RuntimeTargetMap,
 ) -> Result<Site, SiteRepositoryError> {
@@ -442,7 +442,7 @@ pub(in crate::model) fn site_with_deployments<D: crate::model::realizer::ModelRe
 }
 
 /// Validates desired deployments and discovered observations before controller construction.
-pub(in crate::model) fn validate_runtime_inputs(
+pub(super) fn validate_runtime_inputs(
     site: &Site,
     runtimes: &RuntimeTargetMap,
     observations: &[TargetObservation],

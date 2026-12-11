@@ -49,7 +49,7 @@ use crate::serving_state::{ServingTarget, ServingTargetsPublisher};
 /// It reads the owner's authoritative declarations, writes the owner's current state, and shares
 /// the owner's lifecycle operation fence, so a declaration mutation and a stale probe result or
 /// publication can never interleave.
-pub(in crate::model) struct UpstreamReconciler<D, S> {
+pub(super) struct UpstreamReconciler<D, S> {
     desired: D,
     state: S,
     operation: Arc<AsyncMutex<()>>,
@@ -70,7 +70,7 @@ where
 {
     /// Creates the reconciler and records a Loading state for every declared upstream deployment
     /// that has no current record yet, so the owner can project it before the first probe.
-    pub(in crate::model) fn new(
+    pub(super) fn new(
         desired: D,
         state: S,
         operation: Arc<AsyncMutex<()>>,
@@ -126,13 +126,13 @@ where
     }
 
     /// Wakes the reconciliation loop after an owner mutation.
-    pub(in crate::model) fn wake(&self) {
+    pub(super) fn wake(&self) {
         self.wakeup.notify_one();
     }
 
     /// Cancels an in-flight probe so its result is never recorded for a replaced or withdrawn
     /// declaration.
-    pub(in crate::model) async fn cancel_health(&self, deployment_id: &str) {
+    pub(super) async fn cancel_health(&self, deployment_id: &str) {
         if let Some(entry) = self.upstream_health.lock().await.get(deployment_id) {
             entry.cancellation.cancel();
         }
@@ -140,7 +140,7 @@ where
 
     /// Sends one owner preflight request through the same verification client as health probes;
     /// dropping the reconciler cancels it.
-    pub(in crate::model) async fn verify(
+    pub(super) async fn verify(
         &self,
         request: VerificationRequest,
     ) -> Result<VerificationObservation, VerificationTransportError> {
@@ -544,7 +544,7 @@ where
 {
     /// Starts the loop that reconciles after each owner mutation or site change and otherwise
     /// wakes for the next due probe. The loop stops once the reconciler is dropped.
-    pub(in crate::model) fn start(self: &Arc<Self>) {
+    pub(super) fn start(self: &Arc<Self>) {
         let observer = run_observer(
             Arc::downgrade(self),
             Arc::clone(&self.wakeup),

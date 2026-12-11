@@ -65,7 +65,7 @@ impl DeploymentProjection {
 
 /// Observers told when a node's report changed a deployment's observed state.
 #[derive(Default)]
-pub(in crate::model) struct StatusChangeObservers {
+pub(super) struct StatusChangeObservers {
     observers: RwLock<Vec<Arc<dyn Fn() + Send + Sync>>>,
 }
 
@@ -79,7 +79,7 @@ impl StatusChangeObservers {
 
     /// Tells every observer; called while the node's report is being accepted, so observers must
     /// not read state from inside the call.
-    pub(in crate::model) fn notify(&self) {
+    pub(super) fn notify(&self) {
         let observers = self
             .observers
             .read()
@@ -131,7 +131,7 @@ where
     S: CurrentStateRepository,
 {
     /// Projects one deployment with the given state, as a lifecycle operation answers it.
-    pub(in crate::model) fn project_deployment(
+    pub(super) fn project_deployment(
         &self,
         desired: &ModelDeploymentDeclaration,
         state: ModelDeploymentState,
@@ -151,7 +151,7 @@ where
         Ok(deployment)
     }
 
-    pub(in crate::model) fn public_projection(
+    pub(super) fn public_projection(
         &self,
     ) -> Result<ListModelDeploymentsResponse, ModelLifecycleError> {
         let desired = self.desired.declaration_snapshot().map_err(desired_error)?;

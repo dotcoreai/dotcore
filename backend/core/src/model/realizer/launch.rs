@@ -79,7 +79,7 @@ pub(in crate::model) fn selected_target<'a>(
     Ok(target)
 }
 
-pub(in crate::model) fn execution_target(
+pub(super) fn execution_target(
     site_target: &SiteExecutionTarget,
 ) -> Result<ExecutionTarget, ModelLifecycleError> {
     Ok(ExecutionTarget {

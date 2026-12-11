@@ -386,7 +386,7 @@ fn validate_complete_status(
 /// generation and reads as Loading without start steps, and a Ready record without a Ready
 /// binding reads as Unavailable. Start steps the manager cannot read are dropped while the rest
 /// of the status is kept.
-pub(in crate::model) fn current_record(
+pub(super) fn current_record(
     status: &PrivateModelDeploymentStatus,
 ) -> Result<CurrentModelDeployment, ModelLifecycleError> {
     let lifecycle = ModelLifecycleObservation::try_from(status.lifecycle).map_err(|_| {

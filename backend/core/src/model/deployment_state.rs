@@ -21,7 +21,7 @@ use crate::{
     },
 };
 
-pub(in crate::model) enum RegisteredObservationStatus {
+pub(super) enum RegisteredObservationStatus {
     Immediate(ModelDeploymentStatus),
     Bound {
         binding: EngineBinding,
@@ -29,7 +29,7 @@ pub(in crate::model) enum RegisteredObservationStatus {
     },
 }
 
-pub(in crate::model) fn register_observation_status(
+pub(super) fn register_observation_status(
     engine_integrations: &EngineIntegrationRegistry,
     desired: &ModelDeploymentDeclaration,
     observation: &WorkloadObservation,
@@ -63,7 +63,7 @@ pub(in crate::model) fn register_observation_status(
     Ok(RegisteredObservationStatus::Immediate(lifecycle))
 }
 
-pub(in crate::model) async fn resolve_observation_status(
+pub(super) async fn resolve_observation_status(
     registered: RegisteredObservationStatus,
 ) -> Result<(ModelDeploymentStatus, Option<EngineBinding>), ModelLifecycleError> {
     let RegisteredObservationStatus::Bound {
@@ -108,9 +108,7 @@ pub(super) async fn status_from_observation(
 /// Records the failed state `failed` builds from a deployment's retained state after its engine
 /// crashed. Returns whether it recorded it, which it does not when no state is retained or the
 /// deployment already failed.
-pub(in crate::model) fn apply_crash_failure<
-    S: crate::model::current_state::CurrentStateRepository,
->(
+pub(super) fn apply_crash_failure<S: crate::model::current_state::CurrentStateRepository>(
     state: &S,
     desired: &ModelDeploymentDeclaration,
     failed: impl FnOnce(&ModelDeploymentState) -> ModelDeploymentState,
@@ -141,9 +139,7 @@ pub(in crate::model) fn apply_crash_failure<
     Ok(true)
 }
 
-pub(in crate::model) fn apply_observation<
-    S: crate::model::current_state::CurrentStateRepository,
->(
+pub(super) fn apply_observation<S: crate::model::current_state::CurrentStateRepository>(
     state: &S,
     desired: &ModelDeploymentDeclaration,
     observation: &WorkloadObservation,
@@ -210,7 +206,7 @@ pub(in crate::model) fn apply_observation<
 /// Reports whether a retained record already reflects the declaration's lifecycle generation, so
 /// an unchanged status may skip its write. A record from another generation, or one written
 /// before generations were recorded, must be rewritten to carry the current generation.
-pub(in crate::model) fn reconciled_generation(
+pub(super) fn reconciled_generation(
     record: Option<&CurrentModelDeployment>,
     desired: &ModelDeploymentDeclaration,
 ) -> bool {
@@ -222,7 +218,7 @@ pub(in crate::model) fn reconciled_generation(
 /// The record's state as a start of the declaration's lifecycle generation continues it. Start
 /// steps recorded for another generation belong to an earlier start, such as one before a pause
 /// and resume this node never observed, so they are dropped and the next step begins a fresh list.
-pub(in crate::model) fn generation_state(
+pub(super) fn generation_state(
     record: Option<&CurrentModelDeployment>,
     desired: &ModelDeploymentDeclaration,
 ) -> Option<ModelDeploymentState> {
@@ -238,7 +234,7 @@ pub(in crate::model) fn generation_state(
 /// failure instead of a retry, while one superseded by a newer Resume restarts that Resume as a
 /// paused record would. Any other activation moves to the declared generation, and a failure
 /// stays terminal. Returns `None` when no rebinding applies.
-pub(in crate::model) fn record_for_declared_generation(
+pub(super) fn record_for_declared_generation(
     record: &CurrentModelDeployment,
     desired: &ModelDeploymentDeclaration,
 ) -> Option<CurrentModelDeployment> {
@@ -281,7 +277,7 @@ pub(in crate::model) fn record_for_declared_generation(
 
 /// Reports whether an explicit Resume at a newer generation follows a failure whose pause was
 /// never observed, so the failed record resumes as a paused one would.
-pub(in crate::model) fn resumes_after_unobserved_pause(
+pub(super) fn resumes_after_unobserved_pause(
     record: &CurrentModelDeployment,
     desired: &ModelDeploymentDeclaration,
 ) -> bool {
@@ -293,7 +289,7 @@ pub(in crate::model) fn resumes_after_unobserved_pause(
 }
 
 /// Plain message shown for a public status when no more specific progress message applies.
-pub(in crate::model) fn status_message(status: ModelDeploymentStatus) -> &'static str {
+pub(super) fn status_message(status: ModelDeploymentStatus) -> &'static str {
     match status {
         ModelDeploymentStatus::Queued => "Queued",
         ModelDeploymentStatus::Preparing => "Preparing",
@@ -331,18 +327,18 @@ const PREPARATION_MESSAGES: [&str; 7] = [
     STARTING_MODEL_REALIZATION,
 ];
 
-pub(in crate::model) fn loading_state() -> ModelDeploymentState {
+pub(super) fn loading_state() -> ModelDeploymentState {
     deployment_status_state(ModelDeploymentStatus::Loading, None, None)
 }
 
 /// Fresh Loading state of a local deployment whose start was just requested, on its first step.
-pub(in crate::model) fn start_requested_state() -> ModelDeploymentState {
+pub(super) fn start_requested_state() -> ModelDeploymentState {
     let mut state = loading_state();
     advance_start_step(&mut state, ModelDeploymentStep::CheckingArtifacts);
     state
 }
 
-pub(in crate::model) fn first_realization_pending_state() -> ModelDeploymentState {
+pub(super) fn first_realization_pending_state() -> ModelDeploymentState {
     let mut state = download_progress_state(
         None,
         ModelArtifactProgress {
@@ -360,7 +356,7 @@ pub(super) fn first_realization_pending(state: &ModelDeploymentState) -> bool {
         && state.status_message == PREPARING_MODEL_REALIZATION
 }
 
-pub(in crate::model) fn realization_startup_admitted_state(
+pub(super) fn realization_startup_admitted_state(
     previous: Option<&ModelDeploymentState>,
 ) -> Option<ModelDeploymentState> {
     let previous = previous.filter(|state| first_realization_pending(state))?;
@@ -371,7 +367,7 @@ pub(in crate::model) fn realization_startup_admitted_state(
     Some(state)
 }
 
-pub(in crate::model) fn checking_model_artifacts_state(
+pub(super) fn checking_model_artifacts_state(
     previous: Option<&ModelDeploymentState>,
 ) -> Option<ModelDeploymentState> {
     let previous = previous?;
@@ -389,7 +385,7 @@ pub(in crate::model) fn checking_model_artifacts_state(
     Some(state)
 }
 
-pub(in crate::model) fn artifact_preparation_stage_state(
+pub(super) fn artifact_preparation_stage_state(
     previous: Option<&ModelDeploymentState>,
     stage: ModelArtifactStage,
 ) -> Option<ModelDeploymentState> {
@@ -429,7 +425,7 @@ pub(in crate::model) fn artifact_preparation_stage_state(
 /// concurrently, so one reused artifact must not hide another still hashing: progress also
 /// applies while reusing, and shows the deployment verifying again. Any other state is left as
 /// is, as is a prepared deployment, whose quiet revalidation never shows the verify stage.
-pub(in crate::model) fn verification_progress_state(
+pub(super) fn verification_progress_state(
     previous: Option<&ModelDeploymentState>,
     progress: ModelArtifactProgress,
 ) -> Option<ModelDeploymentState> {
@@ -448,7 +444,7 @@ pub(in crate::model) fn verification_progress_state(
     Some(state)
 }
 
-pub(in crate::model) fn downloading_state(
+pub(super) fn downloading_state(
     previous: Option<&ModelDeploymentState>,
     progress: ModelArtifactProgress,
 ) -> ModelDeploymentState {
@@ -457,7 +453,7 @@ pub(in crate::model) fn downloading_state(
     state
 }
 
-pub(in crate::model) fn runtime_startup_progress_state(
+pub(super) fn runtime_startup_progress_state(
     previous: Option<&ModelDeploymentState>,
     progress: ModelArtifactProgress,
     status_message: &str,
@@ -494,7 +490,7 @@ fn bytes_progress(progress: ModelArtifactProgress) -> ModelDeploymentProgress {
     }
 }
 
-pub(in crate::model) fn resuming_state(lifecycle_generation: u64) -> ModelDeploymentState {
+pub(super) fn resuming_state(lifecycle_generation: u64) -> ModelDeploymentState {
     let mut state = start_requested_state();
     state.status_message = "Resuming".to_owned();
     state.activation = Some(ModelDeploymentActivation {
@@ -505,9 +501,7 @@ pub(in crate::model) fn resuming_state(lifecycle_generation: u64) -> ModelDeploy
     state
 }
 
-pub(in crate::model) fn resume_phase(
-    state: &ModelDeploymentState,
-) -> ModelDeploymentActivationPhase {
+pub(super) fn resume_phase(state: &ModelDeploymentState) -> ModelDeploymentActivationPhase {
     state
         .activation
         .as_ref()
@@ -515,16 +509,13 @@ pub(in crate::model) fn resume_phase(
         .unwrap_or(ModelDeploymentActivationPhase::Unspecified)
 }
 
-pub(in crate::model) fn resume_matches_generation(
-    state: &ModelDeploymentState,
-    generation: u64,
-) -> bool {
+pub(super) fn resume_matches_generation(state: &ModelDeploymentState, generation: u64) -> bool {
     state
         .activation
         .as_ref()
         .is_some_and(|activation| activation.workload_generation == Some(generation))
 }
-pub(in crate::model) fn resume_matches_lifecycle(
+pub(super) fn resume_matches_lifecycle(
     state: &ModelDeploymentState,
     lifecycle_generation: u64,
 ) -> bool {
@@ -533,7 +524,7 @@ pub(in crate::model) fn resume_matches_lifecycle(
     })
 }
 
-pub(in crate::model) fn resume_start_state(
+pub(super) fn resume_start_state(
     previous: &ModelDeploymentState,
     phase: ModelDeploymentActivationPhase,
     generation: u64,
@@ -553,7 +544,7 @@ pub(in crate::model) fn resume_start_state(
     state
 }
 
-pub(in crate::model) fn resume_start_uncertain_state(
+pub(super) fn resume_start_uncertain_state(
     previous: &ModelDeploymentState,
 ) -> ModelDeploymentState {
     let mut state = previous.clone();
@@ -573,7 +564,7 @@ pub(in crate::model) fn resume_start_uncertain_state(
 /// Terminal state for a Resume that has neither retained operational state nor an observed
 /// workload, such as a teardown the manager lost and recovered as older Present intent. Nothing
 /// identifies what to resume, so the deployment waits for an explicit lifecycle change.
-pub(in crate::model) fn resume_recovery_required_state() -> ModelDeploymentState {
+pub(super) fn resume_recovery_required_state() -> ModelDeploymentState {
     failed_state(
         None,
         "Recovery required",
@@ -585,7 +576,7 @@ pub(in crate::model) fn resume_recovery_required_state() -> ModelDeploymentState
     )
 }
 
-pub(in crate::model) fn previously_realized(state: &ModelDeploymentState) -> bool {
+pub(super) fn previously_realized(state: &ModelDeploymentState) -> bool {
     matches!(
         ModelDeploymentStatus::try_from(state.status),
         Ok(ModelDeploymentStatus::WarmingUp
@@ -597,7 +588,7 @@ pub(in crate::model) fn previously_realized(state: &ModelDeploymentState) -> boo
         && state.status_message == "Resuming")
 }
 
-pub(in crate::model) fn realization_prepared_state(
+pub(super) fn realization_prepared_state(
     previous: Option<&ModelDeploymentState>,
 ) -> ModelDeploymentState {
     let mut state = previous.cloned().unwrap_or_else(loading_state);
@@ -610,7 +601,7 @@ pub(in crate::model) fn realization_prepared_state(
     state
 }
 
-pub(in crate::model) fn acquiring_engine_image_state(
+pub(super) fn acquiring_engine_image_state(
     previous: Option<&ModelDeploymentState>,
 ) -> Option<ModelDeploymentState> {
     if previous.is_some_and(|state| {
@@ -631,7 +622,7 @@ pub(in crate::model) fn acquiring_engine_image_state(
 /// Replaces a leftover preparation message with the generic Loading one once preparation has
 /// finished. Only a Loading record still showing a preparation message is rewritten, so a Ready
 /// record is never downgraded when preparation re-runs on a later pass.
-pub(in crate::model) fn preparation_completed_state(
+pub(super) fn preparation_completed_state(
     previous: Option<&ModelDeploymentState>,
 ) -> Option<ModelDeploymentState> {
     let previous = previous.filter(|state| {
@@ -641,7 +632,7 @@ pub(in crate::model) fn preparation_completed_state(
     Some(realization_prepared_state(Some(previous)))
 }
 
-pub(in crate::model) fn engine_image_acquisition_failed_state(
+pub(super) fn engine_image_acquisition_failed_state(
     previous: Option<&ModelDeploymentState>,
     diagnostics: Vec<String>,
 ) -> ModelDeploymentState {
@@ -661,9 +652,7 @@ pub(in crate::model) fn engine_image_acquisition_failed_state(
 
 /// Diagnostics of a failed engine artifact preparation: the stage and output tail of a Docker
 /// image build that failed, its newest output kept, and none for other failures.
-pub(in crate::model) fn engine_image_acquisition_diagnostics(
-    output_tail: Option<&str>,
-) -> Vec<String> {
+pub(super) fn engine_image_acquisition_diagnostics(output_tail: Option<&str>) -> Vec<String> {
     output_tail
         .map(|output| {
             failure_diagnostics(
@@ -677,7 +666,7 @@ pub(in crate::model) fn engine_image_acquisition_diagnostics(
 /// Failed state of an engine that stopped during startup. The engine's own refusal, when it
 /// reported one, gives the failure its code and explanation; otherwise the engine arguments are
 /// the likely cause.
-pub(in crate::model) fn engine_startup_failed_state(
+pub(super) fn engine_startup_failed_state(
     previous: &ModelDeploymentState,
     refusal: Option<&StartupRefusal>,
     diagnostics: Vec<String>,
@@ -753,9 +742,7 @@ fn gib(bytes: u64) -> f64 {
     bytes as f64 / (1_u64 << 30) as f64
 }
 
-pub(in crate::model) fn unloading_state(
-    previous: Option<&ModelDeploymentState>,
-) -> ModelDeploymentState {
+pub(super) fn unloading_state(previous: Option<&ModelDeploymentState>) -> ModelDeploymentState {
     let mut state = previous.cloned().unwrap_or_else(loading_state);
     state.status = ModelDeploymentStatus::Unloading as i32;
     state.status_message = status_message(ModelDeploymentStatus::Unloading).to_owned();
@@ -766,9 +753,7 @@ pub(in crate::model) fn unloading_state(
     state
 }
 
-pub(in crate::model) fn pausing_state(
-    previous: Option<&ModelDeploymentState>,
-) -> ModelDeploymentState {
+pub(super) fn pausing_state(previous: Option<&ModelDeploymentState>) -> ModelDeploymentState {
     let mut state = previous.cloned().unwrap_or_else(loading_state);
     state.status = ModelDeploymentStatus::Pausing as i32;
     state.status_message = status_message(ModelDeploymentStatus::Pausing).to_owned();
@@ -779,9 +764,7 @@ pub(in crate::model) fn pausing_state(
     state
 }
 
-pub(in crate::model) fn paused_state(
-    previous: Option<&ModelDeploymentState>,
-) -> ModelDeploymentState {
+pub(super) fn paused_state(previous: Option<&ModelDeploymentState>) -> ModelDeploymentState {
     let mut state = previous.cloned().unwrap_or_else(loading_state);
     state.status = ModelDeploymentStatus::Paused as i32;
     state.status_message = status_message(ModelDeploymentStatus::Paused).to_owned();
@@ -792,9 +775,7 @@ pub(in crate::model) fn paused_state(
     state
 }
 
-pub(in crate::model) fn unavailable_state(
-    previous: Option<&ModelDeploymentState>,
-) -> ModelDeploymentState {
+pub(super) fn unavailable_state(previous: Option<&ModelDeploymentState>) -> ModelDeploymentState {
     let mut state = previous.cloned().unwrap_or_else(loading_state);
     state.status = ModelDeploymentStatus::Unavailable as i32;
     state.status_message = status_message(ModelDeploymentStatus::Unavailable).to_owned();
@@ -805,7 +786,7 @@ pub(in crate::model) fn unavailable_state(
     state
 }
 
-pub(in crate::model) fn failed_state(
+pub(super) fn failed_state(
     previous: Option<&ModelDeploymentState>,
     status_message: &str,
     failure: ModelDeploymentFailure,
@@ -821,7 +802,7 @@ pub(in crate::model) fn failed_state(
     state
 }
 
-pub(in crate::model) fn deployment_status_state(
+pub(super) fn deployment_status_state(
     lifecycle: ModelDeploymentStatus,
     workload: Option<&ObservedWorkload>,
     execution_target: Option<&dotcore_runtime::ExecutionTarget>,
@@ -868,7 +849,7 @@ pub(super) fn state_from_observation(
     Some(state)
 }
 
-pub(in crate::model) fn desired_state(
+pub(super) fn desired_state(
     desired: &ModelDeploymentDeclaration,
 ) -> Result<ModelDeploymentDesiredState, ModelLifecycleError> {
     match ModelDeploymentDesiredState::try_from(desired.desired_state) {
@@ -885,7 +866,7 @@ pub(in crate::model) fn desired_state(
     }
 }
 
-pub(in crate::model) fn is_absent(desired: &ModelDeploymentDeclaration) -> bool {
+pub(super) fn is_absent(desired: &ModelDeploymentDeclaration) -> bool {
     matches!(
         desired_state(desired),
         Ok(ModelDeploymentDesiredState::Teardown)
@@ -909,9 +890,7 @@ pub(super) fn observed_placement(
     })
 }
 
-pub(in crate::model) fn observation_identity(
-    observation: &WorkloadObservation,
-) -> Option<&ObservedWorkload> {
+pub(super) fn observation_identity(observation: &WorkloadObservation) -> Option<&ObservedWorkload> {
     match observation {
         WorkloadObservation::Starting(value)
         | WorkloadObservation::Running(value)
@@ -950,7 +929,7 @@ fn advance_start_step(state: &mut ModelDeploymentState, step: ModelDeploymentSte
     });
 }
 
-pub(in crate::model) fn validate_id(value: &str) -> Result<(), ModelLifecycleError> {
+pub(super) fn validate_id(value: &str) -> Result<(), ModelLifecycleError> {
     if !valid_id(value) {
         Err(ModelLifecycleError::InvalidArgument)
     } else {
@@ -968,15 +947,15 @@ pub(super) fn now() -> Timestamp {
     }
 }
 
-pub(in crate::model) fn desired_error(error: SiteRepositoryError) -> ModelLifecycleError {
+pub(super) fn desired_error(error: SiteRepositoryError) -> ModelLifecycleError {
     ModelLifecycleError::SiteRepository(error)
 }
 
-pub(in crate::model) fn current_error(error: CurrentStateError) -> ModelLifecycleError {
+pub(super) fn current_error(error: CurrentStateError) -> ModelLifecycleError {
     ModelLifecycleError::from_current_state(error)
 }
 
-pub(in crate::model) fn partial_current_error(
+pub(super) fn partial_current_error(
     operation: &str,
     error: CurrentStateError,
 ) -> ModelLifecycleError {
@@ -985,20 +964,18 @@ pub(in crate::model) fn partial_current_error(
     )))
 }
 
-pub(in crate::model) fn configuration(message: impl Into<String>) -> ModelLifecycleError {
+pub(super) fn configuration(message: impl Into<String>) -> ModelLifecycleError {
     ModelLifecycleError::configuration(message)
 }
 
-pub(in crate::model) fn configuration_with_source(
+pub(super) fn configuration_with_source(
     message: impl Into<String>,
     source: impl std::error::Error + Send + Sync + 'static,
 ) -> ModelLifecycleError {
     ModelLifecycleError::Configuration(anyhow::Error::new(source).context(message.into()))
 }
 
-pub(in crate::model) fn catalog_configuration(
-    error: dotcore_catalog::CatalogError,
-) -> ModelLifecycleError {
+pub(super) fn catalog_configuration(error: dotcore_catalog::CatalogError) -> ModelLifecycleError {
     ModelLifecycleError::CatalogConfiguration(error)
 }
 

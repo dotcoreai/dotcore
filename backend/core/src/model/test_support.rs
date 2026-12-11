@@ -55,7 +55,7 @@ use crate::model::{
     repository::ModelDeclarationRepositoryError,
 };
 
-pub(in crate::model) fn test_target_capability_source() -> Arc<dyn TargetCapabilitySource> {
+pub(super) fn test_target_capability_source() -> Arc<dyn TargetCapabilitySource> {
     let platform = dotcore_domain::ExecutionPlatform::linux_amd64();
     let inventory = TargetCapabilityReconciler::reconcile_now(
         [("target-one", "node-one")],
@@ -69,8 +69,8 @@ pub(in crate::model) fn test_target_capability_source() -> Arc<dyn TargetCapabil
 }
 
 #[derive(Clone)]
-pub(in crate::model) struct TestDesired {
-    pub(in crate::model) state: Arc<Mutex<Site>>,
+pub(super) struct TestDesired {
+    pub(super) state: Arc<Mutex<Site>>,
     failure: Arc<Mutex<Option<TestFailure>>>,
     pub(super) calls: Arc<Mutex<Vec<&'static str>>>,
     listener: Arc<Notify>,
@@ -84,15 +84,15 @@ pub(in crate::model) struct TestDesired {
 type UnloadHook = Box<dyn FnOnce() + Send>;
 
 #[derive(Clone)]
-pub(in crate::model) struct TestCurrent {
-    pub(in crate::model) state: InMemoryCurrentState,
+pub(super) struct TestCurrent {
+    pub(super) state: InMemoryCurrentState,
     failure: Arc<Mutex<Option<TestFailure>>>,
     pub(super) calls: Arc<Mutex<Vec<&'static str>>>,
     writes: Arc<Mutex<Vec<CurrentModelDeployment>>>,
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::model) enum TestFailure {
+pub(super) enum TestFailure {
     Failed,
 
     OutcomeUncertain,
@@ -154,7 +154,7 @@ impl TestFailure {
 }
 
 impl TestDesired {
-    pub(in crate::model) fn new(calls: Arc<Mutex<Vec<&'static str>>>) -> Self {
+    pub(super) fn new(calls: Arc<Mutex<Vec<&'static str>>>) -> Self {
         Self {
             state: Arc::new(Mutex::new(Site {
                 site_id: "site-one".to_owned(),
@@ -170,21 +170,21 @@ impl TestDesired {
         }
     }
 
-    pub(in crate::model) fn fail_next(&self, failure: TestFailure) {
+    pub(super) fn fail_next(&self, failure: TestFailure) {
         *self.failure.lock().expect("failure") = Some(failure);
     }
 
     /// Makes reads fail as on a node without an accepted desired view until `withheld` is cleared.
-    pub(in crate::model) fn withhold_view(&self, withheld: bool) {
+    pub(super) fn withhold_view(&self, withheld: bool) {
         self.view_withheld.store(withheld, Ordering::SeqCst);
     }
 
     /// Runs `hook` inside the next desired unload, before the unload applies.
-    pub(in crate::model) fn before_next_unload(&self, hook: impl FnOnce() + Send + 'static) {
+    pub(super) fn before_next_unload(&self, hook: impl FnOnce() + Send + 'static) {
         *self.unload_hook.lock().expect("unload hook") = Some(Box::new(hook));
     }
 
-    pub(in crate::model) fn persist_present(&self, model_id: &str) {
+    pub(super) fn persist_present(&self, model_id: &str) {
         self.state
             .lock()
             .expect("desired state")
@@ -196,7 +196,7 @@ impl TestDesired {
     }
 
     /// Declares one deployment as given.
-    pub(in crate::model) fn persist(&self, deployment: ModelDeploymentDeclaration) {
+    pub(super) fn persist(&self, deployment: ModelDeploymentDeclaration) {
         self.state
             .lock()
             .expect("desired state")
@@ -204,14 +204,14 @@ impl TestDesired {
             .push(deployment);
     }
 
-    pub(in crate::model) fn listener(&self) -> Arc<Notify> {
+    pub(super) fn listener(&self) -> Arc<Notify> {
         Arc::clone(&self.listener)
     }
 
     /// Applies a lifecycle transition as the site repository does, with a new lifecycle
     /// generation, the transition, and the desired state, then wakes the realizer reading this
     /// input as an installed view carrying the change does.
-    pub(in crate::model) fn transition(
+    pub(super) fn transition(
         &self,
         deployment_id: &str,
         desired_state: ModelDeploymentDesiredState,
@@ -523,7 +523,7 @@ impl DesiredDeploymentRepository for TestDesired {
 }
 
 impl TestCurrent {
-    pub(in crate::model) fn new(calls: Arc<Mutex<Vec<&'static str>>>) -> Self {
+    pub(super) fn new(calls: Arc<Mutex<Vec<&'static str>>>) -> Self {
         Self {
             state: InMemoryCurrentState::new("site-one").expect("current state"),
             failure: Arc::new(Mutex::new(None)),
@@ -535,7 +535,7 @@ impl TestCurrent {
     /// The current start step each committed write left on a deployment's record, with
     /// consecutive repeats collapsed; `None` is a record without steps. Every reported list must
     /// be the fixed list of model start steps.
-    pub(in crate::model) fn start_step_history(&self, deployment_id: &str) -> Vec<Option<u32>> {
+    pub(super) fn start_step_history(&self, deployment_id: &str) -> Vec<Option<u32>> {
         let mut history = Vec::new();
         for record in self.writes.lock().expect("writes").iter() {
             if record.model_deployment_id != deployment_id {
@@ -572,7 +572,7 @@ impl TestCurrent {
         }
     }
 
-    pub(in crate::model) fn fail_next(&self, failure: TestFailure) {
+    pub(super) fn fail_next(&self, failure: TestFailure) {
         *self.failure.lock().expect("failure") = Some(failure);
     }
 
@@ -627,7 +627,7 @@ impl CurrentStateRepository for TestCurrent {
     }
 }
 
-pub(in crate::model) fn test_site() -> Site {
+pub(super) fn test_site() -> Site {
     Site {
         site_id: "site-one".to_owned(),
         deployment_identity_allocator: Some(
@@ -661,14 +661,14 @@ pub(in crate::model) fn test_site() -> Site {
     }
 }
 
-pub(in crate::model) fn test_placement() -> ExactPlacement {
+pub(super) fn test_placement() -> ExactPlacement {
     ExactPlacement {
         site_node_id: "node-one".to_owned(),
         execution_target_id: "target-one".to_owned(),
     }
 }
 
-pub(in crate::model) fn test_desired_deployment(
+pub(super) fn test_desired_deployment(
     model_id: &str,
     desired_state: ModelDeploymentDesiredState,
 ) -> ModelDeploymentDeclaration {
@@ -726,9 +726,7 @@ pub(in crate::model) fn test_desired_deployment(
 }
 
 /// Returns a present deployment of the in-code ninfer fixture serving `model_id`.
-pub(in crate::model) fn test_ninfer_desired_deployment(
-    model_id: &str,
-) -> ModelDeploymentDeclaration {
+pub(super) fn test_ninfer_desired_deployment(model_id: &str) -> ModelDeploymentDeclaration {
     ModelDeploymentDeclaration {
         snapshot: Some(crate::model::engine::test_support::ninfer::local_model_snapshot(model_id)),
         ..test_desired_deployment(model_id, ModelDeploymentDesiredState::Present)
@@ -736,9 +734,7 @@ pub(in crate::model) fn test_ninfer_desired_deployment(
 }
 
 /// Returns a present deployment of the in-code Strata fixture serving `model_id`.
-pub(in crate::model) fn test_strata_desired_deployment(
-    model_id: &str,
-) -> ModelDeploymentDeclaration {
+pub(super) fn test_strata_desired_deployment(model_id: &str) -> ModelDeploymentDeclaration {
     ModelDeploymentDeclaration {
         snapshot: Some(crate::model::engine::test_support::strata::local_model_snapshot(model_id)),
         ..test_desired_deployment(model_id, ModelDeploymentDesiredState::Present)
@@ -747,7 +743,7 @@ pub(in crate::model) fn test_strata_desired_deployment(
 
 /// Returns a present deployment of the in-code Strata fixture whose engine declares a secret API
 /// key, retained as `api_key`.
-pub(in crate::model) fn test_strata_desired_deployment_with_api_key(
+pub(super) fn test_strata_desired_deployment_with_api_key(
     model_id: &str,
     api_key: &str,
 ) -> ModelDeploymentDeclaration {
@@ -761,7 +757,7 @@ pub(in crate::model) fn test_strata_desired_deployment_with_api_key(
     }
 }
 
-pub(in crate::model) fn valid_upstream_desired_deployment() -> ModelDeploymentDeclaration {
+pub(super) fn valid_upstream_desired_deployment() -> ModelDeploymentDeclaration {
     ModelDeploymentDeclaration {
         model_deployment_id: "upstream-deployment".to_owned(),
         snapshot: Some(ModelDeploymentSnapshot {
@@ -797,7 +793,7 @@ pub(in crate::model) fn valid_upstream_desired_deployment() -> ModelDeploymentDe
     }
 }
 
-pub(in crate::model) fn expected_identity(
+pub(super) fn expected_identity(
     site: &Site,
     desired: &ModelDeploymentDeclaration,
     backend_id: &str,
@@ -828,8 +824,7 @@ pub(in crate::model) fn expected_identity(
     }
 }
 
-pub(in crate::model) fn test_engine_integrations()
--> Arc<crate::model::engine::EngineIntegrationRegistry> {
+pub(super) fn test_engine_integrations() -> Arc<crate::model::engine::EngineIntegrationRegistry> {
     Arc::new(
         crate::model::engine::EngineIntegrationRegistry::with_native_provider_and_transports(
             Arc::new(crate::inference::simulated::SimulatedNativeProvider::new(
@@ -902,7 +897,7 @@ pub(crate) fn test_engine_binding_for_values(
 }
 
 /// The steps every model start reports, in order.
-pub(in crate::model) fn expected_start_steps() -> Vec<i32> {
+pub(super) fn expected_start_steps() -> Vec<i32> {
     [
         ModelDeploymentStep::CheckingArtifacts,
         ModelDeploymentStep::DownloadingArtifacts,
@@ -914,7 +909,7 @@ pub(in crate::model) fn expected_start_steps() -> Vec<i32> {
     .to_vec()
 }
 
-pub(in crate::model) fn current_deployment(id: &str) -> CurrentModelDeployment {
+pub(super) fn current_deployment(id: &str) -> CurrentModelDeployment {
     CurrentModelDeployment {
         model_deployment_id: id.to_owned(),
         reconciled_lifecycle_generation: None,
@@ -924,7 +919,7 @@ pub(in crate::model) fn current_deployment(id: &str) -> CurrentModelDeployment {
     }
 }
 
-pub(in crate::model) fn assert_result(
+pub(super) fn assert_result(
     failure: TestFailure,
     result: Result<impl std::fmt::Debug, ModelLifecycleError>,
 ) {
@@ -932,7 +927,7 @@ pub(in crate::model) fn assert_result(
 }
 
 /// Gives one deployment its own digest-pinned engine image and matching launch identity.
-pub(in crate::model) fn set_test_oci_reference(
+pub(super) fn set_test_oci_reference(
     engine: &mut dotcore_proto::dotcore::model::v1::ResolvedEngineArtifact,
     deployment_id: &str,
 ) {
@@ -948,6 +943,6 @@ pub(in crate::model) fn set_test_oci_reference(
     engine.launch_identity = format!("registry.dotcore.test/{deployment_id}@sha256:{DIGEST}");
 }
 
-pub(in crate::model) fn valid_snapshot() -> ModelDeploymentSnapshot {
+fn valid_snapshot() -> ModelDeploymentSnapshot {
     crate::test_support::local_model_snapshot("fixture-model")
 }

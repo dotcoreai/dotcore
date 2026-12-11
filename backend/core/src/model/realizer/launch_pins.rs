@@ -258,7 +258,7 @@ where
     /// generation. The pass stops early,
     /// recording nothing for the deployment in flight, when the realizer shuts down or the
     /// node's desired view changes.
-    pub(in crate::model) async fn pin_withheld_engines(&self) -> Result<(), ModelLifecycleError> {
+    pub(super) async fn pin_withheld_engines(&self) -> Result<(), ModelLifecycleError> {
         let Some(pinning) = self.desired.launch_pinning() else {
             return Ok(());
         };

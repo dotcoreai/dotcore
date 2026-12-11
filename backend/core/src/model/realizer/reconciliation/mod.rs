@@ -73,7 +73,7 @@ use crate::{
 
 mod crash;
 
-pub(in crate::model) use crash::CrashTracker;
+pub(super) use crash::CrashTracker;
 
 impl<D, S, R> ModelRealizerInner<D, S, R>
 where
@@ -81,9 +81,7 @@ where
     S: CurrentStateRepository,
     R: crate::model::realizer::ModelRealizationResults,
 {
-    pub(in crate::model) async fn reconcile(
-        &self,
-    ) -> Result<ReconcileOutcome, ModelLifecycleError> {
+    pub(super) async fn reconcile(&self) -> Result<ReconcileOutcome, ModelLifecycleError> {
         let span = tracing::debug_span!(
             "model_reconcile",
             operation = "model_reconcile",
@@ -1143,7 +1141,7 @@ where
         Ok(())
     }
 
-    pub(in crate::model) fn capture_operation(
+    pub(super) fn capture_operation(
         &self,
         deployment: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
         attempt: LifecycleOperationAttempt,
@@ -1153,7 +1151,7 @@ where
             .map_err(ModelLifecycleError::Runtime)
     }
 
-    pub(in crate::model) fn commit_operation<T>(
+    pub(super) fn commit_operation<T>(
         &self,
         token: &LifecycleOperationToken,
         commit: impl FnOnce() -> T,
@@ -1180,7 +1178,7 @@ where
         }
     }
 
-    pub(in crate::model) fn authorize_deployment_action(
+    pub(super) fn authorize_deployment_action(
         &self,
         deployment: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
     ) -> Result<RuntimeActionPermit, ModelLifecycleError> {
@@ -3204,7 +3202,7 @@ fn paused_observation(
     }
 }
 
-pub(in crate::model) fn paused_initial_state(
+pub(super) fn paused_initial_state(
     site: &dotcore_proto::dotcore::site::v1::Site,
     artifacts: &ArtifactManager,
     desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
@@ -3397,13 +3395,13 @@ fn realization_failure_reason(error: &ModelLifecycleError) -> String {
 /// A wait on the observer's wakeup from inside a pass. A wakeup the pass consumes is raised again
 /// once the wait is dropped, so the observer runs another pass for the change instead of waiting
 /// for the safety scan.
-pub(in crate::model) struct PassWakeup<'a> {
+pub(super) struct PassWakeup<'a> {
     wakeup: &'a Notify,
     consumed: bool,
 }
 
 impl<'a> PassWakeup<'a> {
-    pub(in crate::model) fn new(wakeup: &'a Notify) -> Self {
+    pub(super) fn new(wakeup: &'a Notify) -> Self {
         Self {
             wakeup,
             consumed: false,
@@ -3411,7 +3409,7 @@ impl<'a> PassWakeup<'a> {
     }
 
     /// Waits for the next wakeup and keeps it to raise again.
-    pub(in crate::model) async fn notified(&mut self) {
+    pub(super) async fn notified(&mut self) {
         self.wakeup.notified().await;
         self.consumed = true;
     }
