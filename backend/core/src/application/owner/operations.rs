@@ -6,8 +6,8 @@ use dotcore_domain::{SiteNodeId, diagnostic::diagnostic_chain};
 use dotcore_proto::dotcore::{
     application::v1::{
         ApplicationDeploymentDeclaration, ApplicationDeploymentDesiredState,
-        ApplicationLifecycleState, ApplicationSecretAttachment, CreateApplicationDeploymentRequest,
-        CurrentApplicationDeployment, ListApplicationTargetsResponse,
+        ApplicationLifecycleState, ApplicationSecretAttachment, ApplicationTargetOption,
+        CreateApplicationDeploymentRequest, CurrentApplicationDeployment,
         ResolvedApplicationDeploymentSnapshot, ResolvedApplicationServiceSelection,
     },
     catalog::v1::application_service_artifact::Kind as ServiceArtifactKind,
@@ -264,7 +264,7 @@ where
 pub(super) async fn list_targets<D, S>(
     owner: &ApplicationOwner<D, S>,
     application_id: &str,
-) -> Result<ListApplicationTargetsResponse, ApplicationLifecycleError>
+) -> Result<Vec<ApplicationTargetOption>, ApplicationLifecycleError>
 where
     D: ApplicationDeclarationRepository,
     S: CurrentApplicationRepository + ApplicationLifecycleGenerations,
@@ -279,11 +279,11 @@ where
                 error = %diagnostic_chain(&error),
                 "target observations are unavailable; application targets list nothing"
             );
-            return Ok(ListApplicationTargetsResponse::default());
+            return Ok(Vec::new());
         }
     };
     let site = owner.application_site()?;
-    let deployments = owner.projection()?.deployments;
+    let deployments = owner.projection()?;
     let manager = site
         .nodes
         .iter()
@@ -301,7 +301,7 @@ where
         target_count = targets.len(),
         "listed application targets"
     );
-    Ok(ListApplicationTargetsResponse { targets })
+    Ok(targets)
 }
 
 fn find_desired<D, S>(

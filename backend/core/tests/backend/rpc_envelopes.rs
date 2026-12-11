@@ -21,11 +21,11 @@ use std::{
 use syn::visit::{self, Visit};
 
 use crate::source_scan::{
-    allow_list_problems, is_test_file, is_test_impl_item, is_test_item, macro_expressions,
-    relative_path, source_files, source_root, test_gated_modules,
+    is_test_file, is_test_impl_item, is_test_item, macro_expressions, relative_path, source_files,
+    source_root, test_gated_modules,
 };
 
-/// Envelopes that may cross the service, each with its reason. Not allow entries: they stay.
+/// Envelopes that may cross the service, each with its reason.
 const STANDING_EXCEPTIONS: &[(&str, &str)] = &[
     (
         "ListCatalogSupportResponse",
@@ -43,49 +43,37 @@ const STANDING_EXCEPTIONS: &[(&str, &str)] = &[
     ),
 ];
 
-/// Today's uses as (file under `core/src`, how many it holds); a file split between groups
-/// has one entry each, and they add up. Each count is lowered and then its entry removed as the
-/// group named above it returns domain values; never add one or raise a count.
-const ALLOWED: &[(&str, usize)] = &[
-    // removed when the returns convert: application lifecycle (`ListApplicationDeploymentsResponse`,
-    // `ListApplicationTargetsResponse`)
-    ("application/lifecycle.rs", 2),
-    ("application/owner/mod.rs", 4),
-    ("application/owner/operations.rs", 1),
-];
-
 #[test]
 fn rpc_envelopes_stop_at_the_service() {
     let envelopes = rpc_envelopes(&proto_root());
     let src = source_root();
     let gated = test_gated_modules(&src);
-    let mut found: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut found = Vec::new();
     for file in source_files(&src) {
         let relative = relative_path(&src, &file);
         if !is_below_service(&relative) || is_test_file(&relative, &gated) {
             continue;
         }
         let source = fs::read_to_string(&file).expect("module source");
-        let uses = envelope_uses(&relative, &source, &envelopes);
-        if !uses.is_empty() {
-            let locations = uses.iter().map(|envelope_use| {
-                format!(
-                    "{relative}:{}: `{}` uses `{}`",
-                    envelope_use.line, envelope_use.item, envelope_use.envelope
-                )
-            });
-            found.insert(relative.clone(), locations.collect());
-        }
+        found.extend(
+            envelope_uses(&relative, &source, &envelopes)
+                .iter()
+                .map(|envelope_use| {
+                    format!(
+                        "{relative}:{}: `{}` uses `{}`",
+                        envelope_use.line, envelope_use.item, envelope_use.envelope
+                    )
+                }),
+        );
     }
 
-    let problems = allow_list_problems(&found, ALLOWED);
     assert!(
-        problems.is_empty(),
+        found.is_empty(),
         "RPC envelopes used below the service. Take typed arguments and return the messages \
          themselves (`Vec<ModelDeployment>`), and let the service build the envelope; a \
-         creation payload passed through whole goes in STANDING_EXCEPTIONS with its reason. A \
-         stale entry is lowered or removed from ALLOWED.\n{}",
-        problems.join("\n")
+         creation payload passed through whole or a multi-field answer message goes in \
+         STANDING_EXCEPTIONS with its reason.\n{}",
+        found.join("\n")
     );
 }
 

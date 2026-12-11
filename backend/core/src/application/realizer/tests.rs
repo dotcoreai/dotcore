@@ -4905,7 +4905,7 @@ async fn creation_failure_is_local_redacted_logged_retried_and_does_not_block_la
         ["open-webui-1", "open-webui-2"]
     );
     let mixed = controller.list_deployments().await.expect("mixed list");
-    assert_eq!(mixed.deployments.len(), 2);
+    assert_eq!(mixed.len(), 2);
     let failed = controller
         .get_deployment(first.application_deployment_id.clone())
         .await

@@ -83,7 +83,7 @@ where
         self.controller
             .list_deployments()
             .await
-            .map(Response::new)
+            .map(|deployments| Response::new(ListApplicationDeploymentsResponse { deployments }))
             .map_err(|error| error.to_tonic_status())
     }
 
@@ -94,7 +94,7 @@ where
         self.controller
             .list_targets(request.into_inner().application_id)
             .await
-            .map(Response::new)
+            .map(|targets| Response::new(ListApplicationTargetsResponse { targets }))
             .map_err(|error| error.to_tonic_status())
     }
 
@@ -542,9 +542,9 @@ mod tests {
     use anyhow::anyhow;
     use dotcore_proto::{
         dotcore::application::v1::{
-            ApplicationDeployment, CreateApplicationDeploymentRequest, DeploymentLogResumePosition,
-            ListApplicationDeploymentsResponse, ListApplicationTargetsResponse,
-            ReadDeploymentLogsRequest, UpdateApplicationDeploymentMetadataRequest,
+            ApplicationDeployment, ApplicationTargetOption, CreateApplicationDeploymentRequest,
+            DeploymentLogResumePosition, ReadDeploymentLogsRequest,
+            UpdateApplicationDeploymentMetadataRequest,
         },
         google::protobuf::Timestamp,
     };
@@ -1055,9 +1055,9 @@ mod tests {
         fn list_deployments(
             &self,
         ) -> impl std::future::Future<
-            Output = Result<ListApplicationDeploymentsResponse, ApplicationLifecycleError>,
+            Output = Result<Vec<ApplicationDeployment>, ApplicationLifecycleError>,
         > + Send {
-            ready(Ok(ListApplicationDeploymentsResponse::default()))
+            ready(Ok(Vec::new()))
         }
 
         fn get_deployment(
@@ -1073,9 +1073,9 @@ mod tests {
             &self,
             _application_id: String,
         ) -> impl std::future::Future<
-            Output = Result<ListApplicationTargetsResponse, ApplicationLifecycleError>,
+            Output = Result<Vec<ApplicationTargetOption>, ApplicationLifecycleError>,
         > + Send {
-            ready(Ok(ListApplicationTargetsResponse::default()))
+            ready(Ok(Vec::new()))
         }
 
         fn create_deployment(

@@ -291,7 +291,7 @@ async fn pause_persistence_fault_keeps_authoritative_intent_suppressed_and_retry
             .await
             .expect("safe list after pause fault");
         assert_suppressed(
-            listed.deployments[0].state.as_ref().expect("listed state"),
+            listed[0].state.as_ref().expect("listed state"),
             ApplicationLifecycleState::Pausing,
         );
         let fetched = controller
@@ -387,7 +387,7 @@ async fn resume_desired_persistence_faults_retry_starting_without_replaying_pres
             .await
             .expect("safe list after desired persistence fault");
         assert_suppressed(
-            listed.deployments[0].state.as_ref().expect("listed state"),
+            listed[0].state.as_ref().expect("listed state"),
             ApplicationLifecycleState::Starting,
         );
 
@@ -475,7 +475,7 @@ async fn resume_current_state_fault_retries_starting_without_returning_present_p
             .await
             .expect("safe list after current state fault");
         assert_suppressed(
-            listed.deployments[0].state.as_ref().expect("listed state"),
+            listed[0].state.as_ref().expect("listed state"),
             ApplicationLifecycleState::Starting,
         );
 
@@ -774,17 +774,11 @@ async fn list_and_get_sanitize_stale_ready_projection_for_paused_and_teardown_in
         .await
         .expect("safe deployment list");
     assert_suppressed(
-        listed.deployments[0]
-            .state
-            .as_ref()
-            .expect("paused list state"),
+        listed[0].state.as_ref().expect("paused list state"),
         ApplicationLifecycleState::Pausing,
     );
     assert_suppressed(
-        listed.deployments[1]
-            .state
-            .as_ref()
-            .expect("teardown list state"),
+        listed[1].state.as_ref().expect("teardown list state"),
         ApplicationLifecycleState::Stopping,
     );
     let fetched = controller
@@ -834,7 +828,6 @@ async fn list_omits_teardown_declaration_without_current_record() {
         .expect("list while teardown finalized");
     assert_eq!(
         listed
-            .deployments
             .iter()
             .map(|deployment| (
                 deployment.application_deployment_id.as_str(),
@@ -2424,11 +2417,7 @@ async fn node_deployments_follow_node_status_and_stay_pending_while_disconnected
             as i32]
     );
     assert_eq!(
-        controller
-            .list_deployments()
-            .await
-            .expect("list")
-            .deployments,
+        controller.list_deployments().await.expect("list"),
         Vec::new()
     );
     assert!(
@@ -2483,7 +2472,6 @@ async fn node_deployments_stay_stale_until_the_current_node_process_lists_them()
             .list_deployments()
             .await
             .expect("list")
-            .deployments
             .into_iter()
             .map(|deployment| deployment.state.expect("state"))
             .collect::<Vec<_>>(),
@@ -2635,12 +2623,7 @@ async fn unit_memory_is_read_from_current_node_status_and_unavailable_otherwise(
     );
     assert_eq!(listed_memory(&controller).await, unit(&reported(3000)));
     assert_eq!(
-        controller
-            .list_deployments()
-            .await
-            .expect("list")
-            .deployments[0]
-            .service_accelerator_memory,
+        controller.list_deployments().await.expect("list")[0].service_accelerator_memory,
         unit(&reported(3000)),
         "list and get project the same memory"
     );

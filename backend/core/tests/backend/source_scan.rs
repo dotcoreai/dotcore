@@ -1,51 +1,17 @@
 //! Shared helpers for the source contract tests that scan `core/src`: walking its files, telling
-//! test code apart from production code, reading macro arguments and checking per-file allow
-//! lists.
+//! test code apart from production code, and reading macro
+//! arguments.
 //!
 //! Test code is a test support file, a file of a module declared under a plain `#[cfg(test)]`,
 //! or an item gated by one.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
 };
 
 use syn::{parse::Parser, punctuated::Punctuated};
-
-#[test]
-fn allow_entries_hold_the_exact_counts() {
-    let found = BTreeMap::from([
-        (
-            "listed.rs".to_string(),
-            vec!["listed.rs:4".to_string(), "listed.rs:9".to_string()],
-        ),
-        (
-            "unlisted.rs".to_string(),
-            vec!["unlisted.rs:12".to_string()],
-        ),
-    ]);
-
-    assert_eq!(
-        allow_list_problems(&found, &[("listed.rs", 1), ("gone.rs", 2)]),
-        vec![
-            "listed.rs: 2 found, 1 allowed\n    listed.rs:4\n    listed.rs:9",
-            "unlisted.rs: 1 found, 0 allowed\n    unlisted.rs:12",
-            "stale allow entry: gone.rs holds 0, not 2; lower or remove its entry",
-        ]
-    );
-    assert_eq!(
-        allow_list_problems(&found, &[("listed.rs", 3), ("unlisted.rs", 1)]),
-        vec!["stale allow entry: listed.rs holds 2, not 3; lower or remove its entry"]
-    );
-    assert_eq!(
-        allow_list_problems(
-            &found,
-            &[("listed.rs", 1), ("unlisted.rs", 1), ("listed.rs", 1)]
-        ),
-        Vec::<String>::new()
-    );
-}
 
 #[test]
 fn test_files_are_support_files_and_files_of_test_gated_modules() {
@@ -76,44 +42,6 @@ fn test_files_are_support_files_and_files_of_test_gated_modules() {
             "testing.rs",
         ]
     );
-}
-
-/// Problems with the violations `found` per file, each a location, against the `allowed` count
-/// per file, summed when a file has several entries: a file holding more than its count, with
-/// every location since any may be the new one, and a count above what its file holds, so each
-/// fix lowers its entry.
-pub fn allow_list_problems(
-    found: &BTreeMap<String, Vec<String>>,
-    allowed: &[(&str, usize)],
-) -> Vec<String> {
-    let mut allowed_counts: BTreeMap<&str, usize> = BTreeMap::new();
-    for (file, count) in allowed {
-        *allowed_counts.entry(file).or_default() += count;
-    }
-
-    let mut problems = Vec::new();
-    for (file, locations) in found {
-        let allowed = allowed_counts
-            .get(file.as_str())
-            .copied()
-            .unwrap_or_default();
-        if locations.len() > allowed {
-            problems.push(format!(
-                "{file}: {} found, {allowed} allowed\n    {}",
-                locations.len(),
-                locations.join("\n    ")
-            ));
-        }
-    }
-    for (file, count) in allowed_counts {
-        let held = found.get(file).map_or(0, Vec::len);
-        if held < count {
-            problems.push(format!(
-                "stale allow entry: {file} holds {held}, not {count}; lower or remove its entry"
-            ));
-        }
-    }
-    problems
 }
 
 /// The `core` crate's `src` folder.

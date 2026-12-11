@@ -25,9 +25,8 @@ use dotcore_domain::valid_id;
 use dotcore_proto::dotcore::{
     application::v1::{
         ApplicationDeployment, ApplicationDeploymentDeclaration, ApplicationDeploymentDesiredState,
-        ApplicationDeploymentState, ApplicationSelectedInferenceRoute,
-        CreateApplicationDeploymentRequest, ListApplicationDeploymentsResponse,
-        ListApplicationTargetsResponse,
+        ApplicationDeploymentState, ApplicationSelectedInferenceRoute, ApplicationTargetOption,
+        CreateApplicationDeploymentRequest,
     },
     site::v1::{ExecutionTarget as SiteExecutionTarget, Site},
 };
@@ -135,7 +134,7 @@ where
     /// being created or removed may be missing or still listed until the next read.
     pub(crate) fn public_projection(
         &self,
-    ) -> Result<ListApplicationDeploymentsResponse, ApplicationLifecycleError> {
+    ) -> Result<Vec<ApplicationDeployment>, ApplicationLifecycleError> {
         self.owner.projection()
     }
 }
@@ -178,7 +177,7 @@ where
 {
     fn list_deployments(
         &self,
-    ) -> impl Future<Output = Result<ListApplicationDeploymentsResponse, ApplicationLifecycleError>> + Send
+    ) -> impl Future<Output = Result<Vec<ApplicationDeployment>, ApplicationLifecycleError>> + Send
     {
         let owner = Arc::clone(&self.owner);
         async move {
@@ -195,9 +194,8 @@ where
         async move {
             validate_id(&deployment_id)?;
             let _operation = owner.operation.lock().await;
-            let response = owner.projection()?;
-            response
-                .deployments
+            owner
+                .projection()?
                 .into_iter()
                 .find(|deployment| deployment.application_deployment_id == deployment_id)
                 .ok_or(ApplicationLifecycleError::NotFound)
@@ -207,7 +205,7 @@ where
     fn list_targets(
         &self,
         application_id: String,
-    ) -> impl Future<Output = Result<ListApplicationTargetsResponse, ApplicationLifecycleError>> + Send
+    ) -> impl Future<Output = Result<Vec<ApplicationTargetOption>, ApplicationLifecycleError>> + Send
     {
         let owner = Arc::clone(&self.owner);
         async move { list_targets(&owner, &application_id).await }
@@ -393,7 +391,7 @@ where
     /// observation, marked stale, while its hosting node has no current status, or while that
     /// status does not list it yet and the record came from an earlier report. Unit accelerator
     /// memory comes only from the hosting node's current status, never from the record.
-    fn projection(&self) -> Result<ListApplicationDeploymentsResponse, ApplicationLifecycleError> {
+    fn projection(&self) -> Result<Vec<ApplicationDeployment>, ApplicationLifecycleError> {
         let declarations = self
             .desired
             .declaration_snapshot()
@@ -470,7 +468,7 @@ where
                 Ok(projected)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(ListApplicationDeploymentsResponse { deployments })
+        Ok(deployments)
     }
 
     /// Classifies each node-hosted deployment against its hosting node's status. Without

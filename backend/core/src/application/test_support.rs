@@ -82,9 +82,7 @@ use crate::application::repository::{
     CurrentApplicationRepository,
 };
 pub(super) use crate::test_support::{sequential_secret, test_secret_generator};
-use dotcore_proto::dotcore::application::v1::{
-    ApplicationDeployment, ListApplicationDeploymentsResponse, ListApplicationTargetsResponse,
-};
+use dotcore_proto::dotcore::application::v1::{ApplicationDeployment, ApplicationTargetOption};
 
 #[derive(Default)]
 pub(super) struct FailingApplicationPreparer {
@@ -1395,7 +1393,7 @@ where
 {
     fn list_deployments(
         &self,
-    ) -> impl Future<Output = Result<ListApplicationDeploymentsResponse, ApplicationLifecycleError>> + Send
+    ) -> impl Future<Output = Result<Vec<ApplicationDeployment>, ApplicationLifecycleError>> + Send
     {
         self.owner.list_deployments()
     }
@@ -1410,7 +1408,7 @@ where
     fn list_targets(
         &self,
         application_id: String,
-    ) -> impl Future<Output = Result<ListApplicationTargetsResponse, ApplicationLifecycleError>> + Send
+    ) -> impl Future<Output = Result<Vec<ApplicationTargetOption>, ApplicationLifecycleError>> + Send
     {
         self.owner.list_targets(application_id)
     }

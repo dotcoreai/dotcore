@@ -3,8 +3,7 @@
 use std::future::Future;
 
 use dotcore_proto::dotcore::application::v1::{
-    ApplicationDeployment, CreateApplicationDeploymentRequest, ListApplicationDeploymentsResponse,
-    ListApplicationTargetsResponse,
+    ApplicationDeployment, ApplicationTargetOption, CreateApplicationDeploymentRequest,
 };
 
 use crate::application::errors::ApplicationLifecycleError;
@@ -13,7 +12,7 @@ use crate::application::errors::ApplicationLifecycleError;
 pub trait ApplicationLifecycleController: Send + Sync {
     fn list_deployments(
         &self,
-    ) -> impl Future<Output = Result<ListApplicationDeploymentsResponse, ApplicationLifecycleError>> + Send;
+    ) -> impl Future<Output = Result<Vec<ApplicationDeployment>, ApplicationLifecycleError>> + Send;
 
     fn get_deployment(
         &self,
@@ -25,7 +24,7 @@ pub trait ApplicationLifecycleController: Send + Sync {
     fn list_targets(
         &self,
         application_id: String,
-    ) -> impl Future<Output = Result<ListApplicationTargetsResponse, ApplicationLifecycleError>> + Send;
+    ) -> impl Future<Output = Result<Vec<ApplicationTargetOption>, ApplicationLifecycleError>> + Send;
 
     fn create_deployment(
         &self,

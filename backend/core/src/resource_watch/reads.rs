@@ -9,8 +9,9 @@
 use std::sync::Arc;
 
 use dotcore_proto::dotcore::{
-    inference::v1::ListRoutesResponse, model::v1::ListModelDeploymentsResponse,
-    scheduling::v1::ListSchedulingRulesResponse, watch::v1::keyed_resource::Payload,
+    application::v1::ListApplicationDeploymentsResponse, inference::v1::ListRoutesResponse,
+    model::v1::ListModelDeploymentsResponse, scheduling::v1::ListSchedulingRulesResponse,
+    watch::v1::keyed_resource::Payload,
 };
 use dotcore_site::service::SiteService;
 use futures_util::future::BoxFuture;
@@ -121,7 +122,11 @@ impl<A: ApplicationLifecycleController> ResourceRead for ApplicationDeploymentsR
             self.0
                 .list_deployments()
                 .await
-                .map(Payload::ApplicationDeployments)
+                .map(|deployments| {
+                    Payload::ApplicationDeployments(ListApplicationDeploymentsResponse {
+                        deployments,
+                    })
+                })
                 .map_err(ResourceReadError::new)
         })
     }

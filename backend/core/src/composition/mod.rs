@@ -409,7 +409,7 @@ where
         let site_workloads: Arc<dyn crate::capacity::workloads::SiteWorkloadSource> = Arc::new(
             controllers::ControllerWorkloads::new(model_controller.deployment_projection(), {
                 let applications = application_service.observer_controller();
-                move || Ok(applications.public_projection()?.deployments)
+                move || applications.public_projection()
             }),
         );
         model_controller.set_site_workloads(Arc::clone(&site_workloads));
