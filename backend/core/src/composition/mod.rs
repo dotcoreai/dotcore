@@ -94,7 +94,7 @@ use services::inference_route_resolver;
 pub type SelectedModelService = ModelDeploymentService;
 pub type SelectedCatalogService = CatalogService;
 pub(crate) type SelectedRouteService = RouteService;
-pub type SelectedApplicationService = ApplicationService<ApplicationController>;
+pub type SelectedApplicationService = ApplicationService;
 
 /// Backend services built from an immutable catalog snapshot and validated site state.
 struct BackendServices {
@@ -102,6 +102,10 @@ struct BackendServices {
     /// site state.
     #[cfg(test)]
     model_pointers: (*const dotcore_catalog::Catalog, usize),
+
+    /// The apps controller behind the application service, for the composition tests.
+    #[cfg(test)]
+    application_controller: ApplicationController,
     model_service: SelectedModelService,
     application_service: SelectedApplicationService,
     manager: ManagerBackendServices,
@@ -387,7 +391,7 @@ where
             Arc::clone(&clock),
             timing.scheduling,
         )?;
-        let application_service = application_owner_for(
+        let (application_controller, application_service) = application_owner_for(
             &inputs,
             ApplicationControllerConfiguration {
                 configuration_sources: ApplicationConfigurationSources::new(
@@ -408,12 +412,10 @@ where
         ));
         let coordinator = manager_node_control.clone();
         model_controller.set_remote_status_source(coordinator.clone());
-        application_service
-            .observer_controller()
-            .set_remote_status_source(coordinator.clone());
+        application_controller.set_remote_status_source(coordinator.clone());
         let site_workloads: Arc<dyn crate::capacity::workloads::SiteWorkloadSource> = Arc::new(
             controllers::ControllerWorkloads::new(model_controller.deployment_projection(), {
-                let applications = application_service.observer_controller();
+                let applications = application_controller.clone();
                 move || applications.public_projection()
             }),
         );
@@ -497,9 +499,7 @@ where
             ),
         );
         model_controller.set_node_log_source(node_logs.clone());
-        application_service
-            .observer_controller()
-            .set_node_log_source(node_logs);
+        application_controller.set_node_log_source(node_logs);
         let inference_router = routing
             .inference_router
             .with_peer_client(crate::router::adapters::peer::PeerInferenceClient::new(
@@ -528,7 +528,7 @@ where
             crate::resource_watch::owner_reads(
                 Arc::clone(&site_service),
                 Arc::new(model_controller.clone()),
-                application_service.observer_controller(),
+                Arc::new(application_controller.clone()),
                 routing.route_manager.clone(),
                 scheduler.clone(),
                 Arc::clone(&node_memory),
@@ -558,6 +558,8 @@ where
         let services = BackendServices {
             #[cfg(test)]
             model_pointers,
+            #[cfg(test)]
+            application_controller,
             model_service,
             application_service,
             manager,
@@ -743,12 +745,13 @@ fn routing_for(
 }
 
 /// Composes the apps-controller owner of application declarations, over the site's owner current
-/// state.
+/// state, and the application service over its lifecycle and log boundaries. Composition keeps
+/// the controller handle to wire node status, node logs, site workloads and the resource watch.
 fn application_owner_for(
     inputs: &CompleteCompositionInputs,
     configuration: ApplicationControllerConfiguration,
     log_admission: crate::management_logs::ManagementLogAdmission,
-) -> CompositionResult<SelectedApplicationService> {
+) -> CompositionResult<(ApplicationController, SelectedApplicationService)> {
     let controller = ApplicationController::new(
         Arc::clone(&inputs.catalog),
         inputs.site_repository.clone(),
@@ -756,7 +759,12 @@ fn application_owner_for(
         configuration,
     )
     .map_err(|error| CompositionError::composition_with_source("Application composition", error))?;
-    Ok(ApplicationService::new(controller, log_admission))
+    let service = ApplicationService::new(
+        Arc::new(controller.clone()),
+        Arc::new(controller.clone()),
+        log_admission,
+    );
+    Ok((controller, service))
 }
 
 fn capture_observers(

@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU16,
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -25,10 +26,11 @@ use super::{
     InferenceRouteResolutionError,
 };
 
-/// Translates application service requests to the owning apps controller.
-#[derive(Debug)]
-pub struct ApplicationService<C: ApplicationLifecycleController> {
-    controller: C,
+/// Translates application service requests to the owning apps controller's lifecycle and log
+/// boundaries.
+pub struct ApplicationService {
+    lifecycle: Arc<dyn ApplicationLifecycleController>,
+    logs: Arc<dyn ApplicationDeploymentLogController>,
     #[allow(
         dead_code,
         reason = "the deployment-log protocol consumes its composed admission capability"
@@ -36,14 +38,17 @@ pub struct ApplicationService<C: ApplicationLifecycleController> {
     log_admission: crate::management_logs::ManagementLogAdmission,
 }
 
-impl<C: ApplicationLifecycleController> ApplicationService<C> {
-    /// Creates the transport-facing application service around one apps controller.
+impl ApplicationService {
+    /// Creates the transport-facing application service around the apps controller's lifecycle
+    /// and log boundaries.
     pub(crate) fn new(
-        controller: C,
+        lifecycle: Arc<dyn ApplicationLifecycleController>,
+        logs: Arc<dyn ApplicationDeploymentLogController>,
         log_admission: crate::management_logs::ManagementLogAdmission,
     ) -> Self {
         Self {
-            controller,
+            lifecycle,
+            logs,
             log_admission,
         }
     }
@@ -55,32 +60,15 @@ impl<C: ApplicationLifecycleController> ApplicationService<C> {
     pub(crate) fn log_admission(&self) -> crate::management_logs::ManagementLogAdmission {
         self.log_admission.clone()
     }
-
-    #[cfg(test)]
-    pub(crate) fn controller(&self) -> &C {
-        &self.controller
-    }
-}
-
-impl<C: ApplicationLifecycleController> ApplicationService<C> {
-    pub(crate) fn observer_controller(&self) -> C
-    where
-        C: Clone,
-    {
-        self.controller.clone()
-    }
 }
 
 #[tonic::async_trait]
-impl<C> ApplicationServiceContract for ApplicationService<C>
-where
-    C: ApplicationLifecycleController + ApplicationDeploymentLogController + 'static,
-{
+impl ApplicationServiceContract for ApplicationService {
     async fn list_application_deployments(
         &self,
         _request: Request<ListApplicationDeploymentsRequest>,
     ) -> Result<Response<ListApplicationDeploymentsResponse>, Status> {
-        self.controller
+        self.lifecycle
             .list_deployments()
             .await
             .map(|deployments| Response::new(ListApplicationDeploymentsResponse { deployments }))
@@ -91,7 +79,7 @@ where
         &self,
         request: Request<ListApplicationTargetsRequest>,
     ) -> Result<Response<ListApplicationTargetsResponse>, Status> {
-        self.controller
+        self.lifecycle
             .list_targets(request.into_inner().application_id)
             .await
             .map(|targets| Response::new(ListApplicationTargetsResponse { targets }))
@@ -102,7 +90,7 @@ where
         &self,
         request: Request<GetApplicationDeploymentRequest>,
     ) -> Result<Response<GetApplicationDeploymentResponse>, Status> {
-        self.controller
+        self.lifecycle
             .get_deployment(request.into_inner().application_deployment_id)
             .await
             .map(|deployment| {
@@ -117,7 +105,7 @@ where
         &self,
         request: Request<CreateApplicationDeploymentRequest>,
     ) -> Result<Response<CreateApplicationDeploymentResponse>, Status> {
-        self.controller
+        self.lifecycle
             .create_deployment(request.into_inner())
             .await
             .map(|deployment| {
@@ -132,7 +120,7 @@ where
         &self,
         request: Request<RemoveApplicationDeploymentRequest>,
     ) -> Result<Response<RemoveApplicationDeploymentResponse>, Status> {
-        self.controller
+        self.lifecycle
             .remove_deployment(request.into_inner().application_deployment_id)
             .await
             .map(|deployment| {
@@ -149,7 +137,7 @@ where
     ) -> Result<Response<UpdateApplicationDeploymentMetadataResponse>, Status> {
         let request = request.into_inner();
         let patch = parse_metadata_patch(request.metadata, request.update_mask)?;
-        self.controller
+        self.lifecycle
             .update_metadata(request.application_deployment_id, patch)
             .await
             .map(|deployment| {
@@ -164,7 +152,7 @@ where
         &self,
         request: Request<PauseDeploymentRequest>,
     ) -> Result<Response<PauseDeploymentResponse>, Status> {
-        self.controller
+        self.lifecycle
             .pause_deployment(request.into_inner().application_deployment_id)
             .await
             .map(|deployment| {
@@ -179,7 +167,7 @@ where
         &self,
         request: Request<ResumeDeploymentRequest>,
     ) -> Result<Response<ResumeDeploymentResponse>, Status> {
-        self.controller
+        self.lifecycle
             .resume_deployment(request.into_inner().application_deployment_id)
             .await
             .map(|deployment| {
@@ -207,7 +195,7 @@ where
             "read_history",
         );
         let protected = self
-            .controller
+            .logs
             .protected_log_values(request.application_deployment_id.clone())
             .await
             .map_err(|error| {
@@ -218,7 +206,7 @@ where
                 )
             })?;
         let histories = self
-            .controller
+            .logs
             .read_deployment_logs(request.application_deployment_id, query)
             .await
             .map_err(|error| {
@@ -260,7 +248,7 @@ where
             "follow",
         );
         let protected = self
-            .controller
+            .logs
             .protected_log_values(request.application_deployment_id.clone())
             .await
             .map_err(|error| {
@@ -271,7 +259,7 @@ where
                 )
             })?;
         let streams = self
-            .controller
+            .logs
             .follow_deployment_logs(
                 request.application_deployment_id,
                 crate::management_logs::DeploymentLogFollowQuery::new(
@@ -536,6 +524,7 @@ mod tests {
     use std::{
         backtrace::BacktraceStatus,
         future::ready,
+        sync::Arc,
         time::{Duration, UNIX_EPOCH},
     };
 
@@ -623,10 +612,7 @@ mod tests {
 
     #[tokio::test]
     async fn deployment_log_page_size_defaults_when_unset_and_bounds_the_entries() {
-        let service = ApplicationService::new(
-            TestController::accepted(),
-            crate::management_logs::ManagementLogAdmission::new(),
-        );
+        let service = test_service(TestController::accepted());
         for (page_size, expected) in [(0, 100), (200, 150)] {
             let response = ApplicationServiceContract::read_deployment_logs(
                 &service,
@@ -645,10 +631,7 @@ mod tests {
 
     #[tokio::test]
     async fn deployment_log_history_remains_available_when_follow_admission_is_exhausted() {
-        let service = ApplicationService::new(
-            TestController::accepted(),
-            crate::management_logs::ManagementLogAdmission::new(),
-        );
+        let service = test_service(TestController::accepted());
         let admission = service.log_admission();
         let permits = (0..8)
             .map(|_| admission.try_acquire().expect("admission permit"))
@@ -671,10 +654,7 @@ mod tests {
 
     #[tokio::test]
     async fn deployment_log_handler_filters_application_values_and_maps_entries() {
-        let service = ApplicationService::new(
-            TestController::accepted(),
-            crate::management_logs::ManagementLogAdmission::new(),
-        );
+        let service = test_service(TestController::accepted());
         let response = ApplicationServiceContract::read_deployment_logs(
             &service,
             Request::new(ReadDeploymentLogsRequest {
@@ -837,10 +817,7 @@ mod tests {
 
     #[tokio::test]
     async fn pause_and_resume_handlers_return_controller_deployments() {
-        let service = ApplicationService::new(
-            TestController::accepted(),
-            crate::management_logs::ManagementLogAdmission::new(),
-        );
+        let service = test_service(TestController::accepted());
         let paused = ApplicationServiceContract::pause_deployment(
             &service,
             Request::new(
@@ -893,10 +870,7 @@ mod tests {
 
     #[tokio::test]
     async fn metadata_handler_returns_the_exact_accepted_deployment() {
-        let service = ApplicationService::new(
-            TestController::accepted(),
-            crate::management_logs::ManagementLogAdmission::new(),
-        );
+        let service = test_service(TestController::accepted());
         let response = ApplicationServiceContract::update_application_deployment_metadata(
             &service,
             Request::new(UpdateApplicationDeploymentMetadataRequest {
@@ -954,10 +928,7 @@ mod tests {
                 "Application lifecycle outcome is uncertain. Retry the operation or inspect current state.",
             ),
         ] {
-            let service = ApplicationService::new(
-                TestController { outcome },
-                crate::management_logs::ManagementLogAdmission::new(),
-            );
+            let service = test_service(TestController { outcome });
             let error = ApplicationServiceContract::update_application_deployment_metadata(
                 &service,
                 Request::new(UpdateApplicationDeploymentMetadataRequest {
@@ -1010,10 +981,7 @@ mod tests {
             },
         ];
         for request in requests {
-            let service = ApplicationService::new(
-                TestController::accepted(),
-                crate::management_logs::ManagementLogAdmission::new(),
-            );
+            let service = test_service(TestController::accepted());
             let error = ApplicationServiceContract::update_application_deployment_metadata(
                 &service,
                 Request::new(request),
@@ -1050,6 +1018,16 @@ mod tests {
         PersistenceFailure,
 
         OutcomeUncertain,
+    }
+
+    /// The service over one test controller as both its lifecycle and log boundaries.
+    fn test_service(controller: TestController) -> ApplicationService {
+        let controller = Arc::new(controller);
+        ApplicationService::new(
+            controller.clone(),
+            controller,
+            crate::management_logs::ManagementLogAdmission::new(),
+        )
     }
 
     impl ApplicationLifecycleController for TestController {

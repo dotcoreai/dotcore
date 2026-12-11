@@ -938,10 +938,7 @@ async fn complete_composition_shares_catalog_site_current_state_and_route_manage
     .await
     .expect("backend services");
     let model = services.model_pointers;
-    let application = services
-        .application_service
-        .controller()
-        .composition_pointers();
+    let application = services.application_controller.composition_pointers();
     let manager = &services.manager;
     let catalog = manager.catalog_service.catalog_pointer();
     let route_manager = manager.route_service.manager_pointer();
@@ -1013,6 +1010,7 @@ async fn composed_route_manager_changes_are_shared_by_route_application_and_rout
             .with_lifecycle_delays(std::time::Duration::ZERO, std::time::Duration::ZERO);
     let BackendServices {
         model_pointers: _,
+        application_controller,
         model_service,
         application_service,
         manager,
@@ -1112,9 +1110,7 @@ async fn composed_route_manager_changes_are_shared_by_route_application_and_rout
     // Router targets are projected asynchronously from node status, after the model is Ready.
     wait_for_router_models(&manager.inference_router, &["route-one"]).await;
     assert_eq!(
-        application_service
-            .controller()
-            .project_route_for_test(&created.inference_route_id),
+        application_controller.project_route_for_test(&created.inference_route_id),
         Ok(crate::application::ResolvedInferenceRoute {
             inference_route_id: created.inference_route_id.clone(),
             route_name: "route-one".to_owned(),
@@ -1173,9 +1169,7 @@ async fn composed_route_manager_changes_are_shared_by_route_application_and_rout
         vec!["route-two".to_owned()]
     );
     assert_eq!(
-        application_service
-            .controller()
-            .project_route_for_test(&replaced.inference_route_id),
+        application_controller.project_route_for_test(&replaced.inference_route_id),
         Ok(crate::application::ResolvedInferenceRoute {
             inference_route_id: replaced.inference_route_id.clone(),
             route_name: "route-two".to_owned(),
@@ -1261,9 +1255,7 @@ async fn composed_route_manager_changes_are_shared_by_route_application_and_rout
         Vec::<String>::new()
     );
     assert_eq!(
-        application_service
-            .controller()
-            .project_route_for_test(&replaced.inference_route_id),
+        application_controller.project_route_for_test(&replaced.inference_route_id),
         Err(crate::application::InferenceRouteResolutionError::Unknown)
     );
 

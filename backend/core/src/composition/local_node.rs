@@ -628,6 +628,7 @@ impl LocalNodeHarness {
     async fn start(site: &LocalNodeSite, test_support: BackendTestSupport) -> Self {
         let BackendServices {
             model_pointers: _,
+            application_controller: _,
             model_service,
             application_service,
             manager,

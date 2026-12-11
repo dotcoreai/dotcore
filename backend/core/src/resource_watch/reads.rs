@@ -26,17 +26,14 @@ use crate::{
 /// The reads of every resource kind from their owners: the site inventory and console settings,
 /// the inference and apps controllers, the route manager, the model scheduler, and the capacity
 /// component's node memory.
-pub(crate) fn owner_reads<A>(
+pub(crate) fn owner_reads(
     site: Arc<SiteService>,
     models: Arc<dyn ModelLifecycleController>,
-    applications: A,
+    applications: Arc<dyn ApplicationLifecycleController>,
     routes: RouteManager,
     scheduler: ModelScheduler,
     node_memory: Arc<NodeMemoryRead>,
-) -> ResourceReads
-where
-    A: ApplicationLifecycleController + 'static,
-{
+) -> ResourceReads {
     ResourceReads {
         machines: Arc::new(BlockingRead::new({
             let site = Arc::clone(&site);
@@ -110,11 +107,10 @@ impl ResourceRead for ModelDeploymentsRead {
     }
 }
 
-/// Application deployments from the apps controller. Generic because the controller interface
-/// returns `impl Future` and cannot be a trait object.
-struct ApplicationDeploymentsRead<A>(A);
+/// Application deployments from the apps controller.
+struct ApplicationDeploymentsRead(Arc<dyn ApplicationLifecycleController>);
 
-impl<A: ApplicationLifecycleController> ResourceRead for ApplicationDeploymentsRead<A> {
+impl ResourceRead for ApplicationDeploymentsRead {
     fn read(&self) -> BoxFuture<'_, Result<Payload, ResourceReadError>> {
         Box::pin(async move {
             self.0

@@ -63,6 +63,8 @@ impl IsolatedModelService {
         let BackendServices {
             #[cfg(test)]
                 model_pointers: _,
+            #[cfg(test)]
+                application_controller: _,
             model_service,
             application_service,
             manager,
@@ -220,6 +222,10 @@ impl ModelDeploymentServiceContract for IsolatedModelService {
 /// It dereferences to the selected application service and answers its management contract.
 pub struct IsolatedApplicationService {
     service: SelectedApplicationService,
+
+    /// The apps controller behind the service, for the composition tests.
+    #[cfg(test)]
+    controller: crate::application::ApplicationController,
     manager: IsolatedManager,
 }
 
@@ -228,6 +234,8 @@ impl IsolatedApplicationService {
         let BackendServices {
             #[cfg(test)]
                 model_pointers: _,
+            #[cfg(test)]
+            application_controller,
             model_service,
             application_service,
             manager,
@@ -245,6 +253,8 @@ impl IsolatedApplicationService {
         } = observers;
         Self {
             service: application_service,
+            #[cfg(test)]
+            controller: application_controller,
             manager: IsolatedManager::new(
                 IsolatedStarters {
                     realizer: application,
@@ -265,6 +275,11 @@ impl IsolatedApplicationService {
     /// application realizer.
     pub fn start_observer(&self) {
         self.manager.start();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn controller(&self) -> &crate::application::ApplicationController {
+        &self.controller
     }
 }
 

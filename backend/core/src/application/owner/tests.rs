@@ -78,7 +78,9 @@ async fn public_application_metadata_update_reports_uncertain_after_memory_accep
     let current_before = current.snapshot().expect("current state before metadata");
     desired.fail_next_upsert(TestDeclarationWriteFailure::OutcomeUncertain);
     let controller = owner_controller(desired.clone(), current.clone());
+    let controller = std::sync::Arc::new(controller);
     let service = crate::application::service::ApplicationService::new(
+        controller.clone(),
         controller,
         crate::management_logs::ManagementLogAdmission::new(),
     );
