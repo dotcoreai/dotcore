@@ -1322,6 +1322,36 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_state_write_after_the_lease_lapses_mid_pass_is_refused() {
+        let fixture = NodeFixture::new(None)
+            .virtualized()
+            .lapsing_the_lease_on_creation();
+        fixture.install(1, vec![assignment(declaration("app-1", 1, Present), None)]);
+        let node = fixture.realizer();
+
+        node.reconcile_for_test()
+            .await
+            .expect("pass that loses its lease");
+
+        assert_eq!(
+            fixture.support.group_calls(),
+            [SimulatedRuntimeGroupCall::create("app-1")]
+        );
+        assert_eq!(
+            fixture.current("app-1"),
+            None,
+            "the pass records nothing once its lease lapsed"
+        );
+
+        fixture.install(2, vec![assignment(declaration("app-1", 1, Present), None)]);
+        node.reconcile_for_test().await.expect("renewed pass");
+        assert_eq!(
+            lifecycle_of(&fixture, "app-1"),
+            ApplicationLifecycleState::Ready
+        );
+    }
+
     #[tokio::test]
     async fn local_development_pin_is_resolved_once_and_reused_through_pause_resume_and_restart() {
         let images = FakeImageStore::new([(DEV_TAG, FIRST_IMAGE)]);
@@ -3233,6 +3263,9 @@ mod tests {
         /// Group creations that act, then report a failure, as when their outcome is lost.
         lost_creations: Arc<std::sync::atomic::AtomicUsize>,
 
+        /// Whether each group creation lets the view lease lapse once it has acted.
+        lapsing_creations: Arc<std::sync::atomic::AtomicBool>,
+
         /// Pin resolver used instead of the artifact manager's.
         launch_pins: Option<Arc<dyn super::LaunchPinResolver>>,
 
@@ -3267,6 +3300,7 @@ mod tests {
                 artifacts: None,
                 output: None,
                 lost_creations: Arc::default(),
+                lapsing_creations: Arc::default(),
                 launch_pins: None,
                 virtualized: false,
             }
@@ -3304,6 +3338,13 @@ mod tests {
         fn losing_creations(self, count: usize) -> Self {
             self.lost_creations
                 .store(count, std::sync::atomic::Ordering::SeqCst);
+            self
+        }
+
+        /// Makes each group creation let the view lease lapse once it has acted.
+        fn lapsing_the_lease_on_creation(self) -> Self {
+            self.lapsing_creations
+                .store(true, std::sync::atomic::Ordering::SeqCst);
             self
         }
 
@@ -3353,6 +3394,7 @@ mod tests {
                 self.output.clone(),
                 Arc::clone(&self.lost_creations),
                 self.virtualized,
+                Arc::clone(&self.lapsing_creations),
             )
         }
 
@@ -3969,6 +4011,7 @@ mod tests {
         Option<Arc<ContainerOutput>>,
         Arc<std::sync::atomic::AtomicUsize>,
         bool,
+        Arc<std::sync::atomic::AtomicBool>,
     );
 
     impl WorkloadGroupBackend for SharedRuntime {
@@ -4024,6 +4067,9 @@ mod tests {
         ) -> RuntimeFuture<'a, WorkloadGroupObservation> {
             Box::pin(async move {
                 let observation = self.0.create_workload_group(group).await?;
+                if self.4.load(std::sync::atomic::Ordering::SeqCst) {
+                    tokio::time::advance(LEASE + Duration::from_secs(1)).await;
+                }
                 let lost = self
                     .2
                     .try_update(

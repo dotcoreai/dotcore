@@ -3923,6 +3923,62 @@ async fn paused_route_bound_stale_group_is_replaced_then_stopped_as_pausing() {
     fs::remove_dir_all(directory).expect("test directory cleanup");
 }
 
+#[tokio::test]
+async fn paused_stale_replacement_forgets_the_announcement_before_its_create() {
+    let mut declaration = deployment(ApplicationDeploymentDesiredState::Paused);
+    declaration.snapshot = Some(resolved_snapshot(application_with_route_input()));
+    declaration.inference_route_id = Some("route-id".to_owned());
+    let original_launch = workload_group_launch(
+        &declaration,
+        Ipv4Addr::LOCALHOST,
+        test_inference_route_resolver().as_ref(),
+    )
+    .expect("original launch");
+    let directory = test_directory();
+    let desired = TestApplicationDeclarationRepository::open(&directory, "site-one")
+        .expect("declaration repository");
+    let current =
+        TestCurrentApplicationRepository::open(&directory, "site-one").expect("current repository");
+    desired
+        .upsert(declaration.clone(), 0)
+        .expect("desired declaration");
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    // The create fails, as when it acts and then loses its outcome.
+    let controller = controller_with_runtime_and_resolver(
+        desired,
+        current,
+        PausedMatrixRuntime::new(
+            vec![group_observation(
+                &original_launch,
+                [("web", WorkloadUnitState::Running)],
+                false,
+            )],
+            None,
+            Arc::clone(&calls),
+        ),
+        test_inference_route_resolver_for("route-renamed"),
+    );
+    let deployment_id = declaration.application_deployment_id.as_str();
+    let mut changes = controller.realizer.lifecycle.subscribe(deployment_id);
+    controller.realizer.lifecycle.running(deployment_id, "web");
+
+    controller
+        .realizer
+        .reconcile()
+        .await
+        .expect("reconciliation");
+    controller.realizer.lifecycle.running(deployment_id, "web");
+
+    assert_eq!(*calls.lock().expect("Runtime calls"), ["remove", "create"]);
+    assert_eq!(
+        announced_changes(&controller.realizer, &mut changes).await,
+        [started("web"), started("web")],
+        "a unit seen running after the failed create is announced again"
+    );
+    drop(controller);
+    fs::remove_dir_all(directory).expect("test directory cleanup");
+}
+
 #[test]
 fn unresolvable_linked_route_fails_launch_without_substituting_another_route() {
     let mut selected = deployment(ApplicationDeploymentDesiredState::Present);

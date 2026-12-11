@@ -196,7 +196,7 @@ impl ApplicationRealizer {
                 ))),
             };
             let pass = self.settle_startup(&deployment, pass)?;
-            if matches!(&pass, DeploymentPass::Reconciled(result)
+            if matches!(&pass, DeploymentPass::Reconciled { result, .. }
                 if result.as_ref().as_ref().is_ok_and(awaits_readiness))
             {
                 reconciliation = ReconcileOutcome::Pending;
@@ -216,16 +216,19 @@ impl ApplicationRealizer {
         if desired_state(deployment)? != ApplicationDeploymentDesiredState::Present {
             return Ok(pass);
         }
-        let DeploymentPass::Reconciled(result) = pass else {
+        let DeploymentPass::Reconciled { result, operation } = pass else {
             return Ok(pass);
         };
-        Ok(DeploymentPass::reconciled((*result).map(|state| {
-            self.startup.settle(
-                &deployment.application_deployment_id,
-                deployment.lifecycle_generation,
-                state,
-            )
-        })))
+        Ok(DeploymentPass::Reconciled {
+            result: Box::new((*result).map(|state| {
+                self.startup.settle(
+                    &deployment.application_deployment_id,
+                    deployment.lifecycle_generation,
+                    state,
+                )
+            })),
+            operation,
+        })
     }
 
     /// Reconciles one retained deployment under one captured lifecycle operation; a refused
@@ -259,7 +262,7 @@ impl ApplicationRealizer {
             .await
         {
             Ok(effective) => effective,
-            Err(failure) => return DeploymentPass::reconciled(Err(failure)),
+            Err(failure) => return DeploymentPass::reconciled_under(Err(failure), &token),
         };
         let launch = match crate::application::realizer::launch::workload_group_launch(
             &effective,
@@ -268,15 +271,16 @@ impl ApplicationRealizer {
         ) {
             Ok(launch) => launch,
             Err(source) => {
-                return DeploymentPass::reconciled(Err(deployment_failure(
-                    "launch-preparation",
-                    source,
-                )));
+                return DeploymentPass::reconciled_under(
+                    Err(deployment_failure("launch-preparation", source)),
+                    &token,
+                );
             }
         };
         self.track_resources(&effective, &launch);
-        DeploymentPass::reconciled(
+        DeploymentPass::reconciled_under(
             reconcile_deployment(self, &effective, &launch, &token, record, observations).await,
+            &token,
         )
     }
 
@@ -514,9 +518,10 @@ impl ApplicationRealizer {
         ) else {
             return DeploymentPass::Frozen;
         };
-        DeploymentPass::reconciled(
+        DeploymentPass::reconciled_under(
             self.remove_deployment_infrastructure(deployment, &token)
                 .await,
+            &token,
         )
     }
 
@@ -573,20 +578,22 @@ impl ApplicationRealizer {
             .map_err(|source| deployment_failure("runtime-cleanup", source))
     }
 
-    /// Publishes one deployment's pass outcome: its state, and the view it reconciled. A frozen or settled deployment publishes nothing.
+    /// Publishes one deployment's pass outcome: its state, and the view it reconciled. A frozen or
+    /// settled deployment publishes nothing, and neither does one whose lifecycle operation the
+    /// node view lease no longer admits.
     fn publish_pass(
         &self,
         deployment: &ApplicationDeploymentDeclaration,
         record: &PassRecord<'_>,
         pass: DeploymentPass,
     ) -> Result<(), ApplicationLifecycleError> {
-        let result = match pass {
+        let (result, operation) = match pass {
             DeploymentPass::Settled => return Ok(()),
             DeploymentPass::Frozen => {
                 debug!(event_kind = "application_reconciliation_frozen", deployment_id = %deployment.application_deployment_id, "Application runtime actions are frozen until the node view lease is renewed");
                 return Ok(());
             }
-            DeploymentPass::Reconciled(result) => *result,
+            DeploymentPass::Reconciled { result, operation } => (*result, operation),
         };
         if let Err(failure) = &result
             && failure.action_refused()
@@ -594,8 +601,27 @@ impl ApplicationRealizer {
             debug!(event_kind = "application_reconciliation_frozen", deployment_id = %deployment.application_deployment_id, failure_stage = failure.stage, "Application runtime action was refused by the node view lease; state is kept");
             return Ok(());
         }
-        self.publish_reconciliation(deployment, record.get().as_ref(), result)?;
-        self.mark_reconciled(deployment, record);
+        // A pass that ended before it captured its operation captures one for its state write.
+        let operation = match operation.map_or_else(
+            || {
+                self.runtimes.capture_operation(
+                    record.assignment,
+                    LifecycleOperationAttempt::Runtime {
+                        reconcile_generation: deployment.lifecycle_generation,
+                    },
+                )
+            },
+            Ok,
+        ) {
+            Ok(operation) => operation,
+            Err(_) => {
+                debug!(event_kind = "application_reconciliation_frozen", deployment_id = %deployment.application_deployment_id, "Application state write is frozen until the node view lease is renewed");
+                return Ok(());
+            }
+        };
+        if self.publish_reconciliation(deployment, record.get().as_ref(), result, &operation)? {
+            self.mark_reconciled(deployment, record);
+        }
         Ok(())
     }
 
@@ -615,12 +641,15 @@ impl ApplicationRealizer {
         }
     }
 
+    /// Records one deployment's reconciled state under `operation` and logs its transition.
+    /// Returns whether it published, which it does not when the node view lease refuses the write.
     fn publish_reconciliation(
         &self,
         deployment: &ApplicationDeploymentDeclaration,
         existing: Option<&CurrentApplicationDeployment>,
         reconciliation: Result<ApplicationDeploymentState, DeploymentReconcileFailure>,
-    ) -> Result<(), ApplicationLifecycleError> {
+        operation: &LifecycleOperationToken,
+    ) -> Result<bool, ApplicationLifecycleError> {
         let previous = existing.and_then(|record| record.state.as_ref());
         let mut next = reconciliation.unwrap_or_else(|failure| {
             let error = redacted_debug(&failure.source, deployment);
@@ -653,7 +682,10 @@ impl ApplicationRealizer {
         {
             Some(settled) => {
                 next = settled;
-                self.write_current(deployment, next.clone(), existing)?;
+                if !self.write_current(operation, deployment, next.clone(), existing)? {
+                    debug!(event_kind = "application_reconciliation_frozen", deployment_id = %deployment.application_deployment_id, "Application state write was refused by the node view lease; state is kept");
+                    return Ok(false);
+                }
             }
             None => {
                 debug!(
@@ -683,7 +715,7 @@ impl ApplicationRealizer {
         if teardown_complete {
             self.results.confirm_cleanup(deployment)?;
         }
-        Ok(())
+        Ok(true)
     }
 
     async fn reconcile_observation(
@@ -930,6 +962,7 @@ impl ApplicationRealizer {
             }
             ApplicationDeploymentDesiredState::Paused => {
                 self.prepare_application_artifacts(desired).await?;
+                self.forget_announced(desired, launch);
                 let observation = self
                     .runtimes
                     .create_workload_group(token, execution_target_id, launch)
@@ -1448,14 +1481,17 @@ impl ApplicationRealizer {
         ))
     }
 
+    /// Writes the deployment's current state under `operation`, so a node whose lease lapsed
+    /// writes nothing. Returns whether the lease admitted the write.
     fn write_current(
         &self,
+        operation: &LifecycleOperationToken,
         deployment: &ApplicationDeploymentDeclaration,
         state: ApplicationDeploymentState,
         existing: Option<&CurrentApplicationDeployment>,
-    ) -> Result<(), ApplicationLifecycleError> {
-        self.current
-            .upsert(
+    ) -> Result<bool, ApplicationLifecycleError> {
+        let Ok(written) = self.runtimes.commit_operation(operation, || {
+            self.current.upsert(
                 CurrentApplicationDeployment {
                     application_deployment_id: deployment.application_deployment_id.clone(),
                     record_revision: 0,
@@ -1464,8 +1500,11 @@ impl ApplicationRealizer {
                 },
                 existing.map(|record| record.record_revision),
             )
-            .map_err(current_error)?;
-        Ok(())
+        }) else {
+            return Ok(false);
+        };
+        written.map_err(current_error)?;
+        Ok(true)
     }
 }
 
@@ -1523,8 +1562,12 @@ pub(super) async fn reconcile_deployment(
 
 /// Outcome of reconciling one deployment within a pass.
 pub(super) enum DeploymentPass {
-    /// Reconciliation produced a state or a deployment failure.
-    Reconciled(Box<Result<ApplicationDeploymentState, DeploymentReconcileFailure>>),
+    /// Reconciliation produced a state or a deployment failure, under the lifecycle operation it
+    /// captured, if it got that far.
+    Reconciled {
+        result: Box<Result<ApplicationDeploymentState, DeploymentReconcileFailure>>,
+        operation: Option<LifecycleOperationToken>,
+    },
 
     /// The node view lease refused the deployment's runtime actions; its state stays unchanged.
     Frozen,
@@ -1534,8 +1577,23 @@ pub(super) enum DeploymentPass {
 }
 
 impl DeploymentPass {
+    /// A pass that ended before it captured its lifecycle operation.
     fn reconciled(result: Result<ApplicationDeploymentState, DeploymentReconcileFailure>) -> Self {
-        Self::Reconciled(Box::new(result))
+        Self::Reconciled {
+            result: Box::new(result),
+            operation: None,
+        }
+    }
+
+    /// A pass that ended under its captured lifecycle `operation`.
+    fn reconciled_under(
+        result: Result<ApplicationDeploymentState, DeploymentReconcileFailure>,
+        operation: &LifecycleOperationToken,
+    ) -> Self {
+        Self::Reconciled {
+            result: Box::new(result),
+            operation: Some(operation.clone()),
+        }
     }
 }
 
