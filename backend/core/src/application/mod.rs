@@ -2,6 +2,8 @@
 
 mod binding;
 mod controller;
+mod deployment_state;
+mod log_sources;
 mod published_port;
 mod realizer;
 mod recommendation;

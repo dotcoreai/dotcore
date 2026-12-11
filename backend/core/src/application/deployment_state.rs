@@ -1,12 +1,22 @@
 //! Apps-controller state values and repository error mappings.
 
+use std::time::SystemTime;
+
 use dotcore_domain::real_time;
-use dotcore_proto::dotcore::application::v1::{
-    ApplicationDeploymentStep, ApplicationDeploymentSteps,
+use dotcore_proto::{
+    dotcore::application::v1::{
+        ApplicationDeploymentDeclaration, ApplicationDeploymentDesiredState,
+        ApplicationDeploymentFailure, ApplicationDeploymentState, ApplicationDeploymentStep,
+        ApplicationDeploymentSteps, ApplicationEndpoint, ApplicationLifecycleState,
+        ApplicationReadinessState, ApplicationServiceLifecycleState, ApplicationServiceObservation,
+    },
+    google::protobuf::Timestamp,
 };
 use dotcore_runtime::{ObservedWorkloadGroup, WorkloadGroupLaunch};
 
-use super::*;
+use crate::application::controller::{ApplicationLifecycleError, errors::configuration};
+use crate::application::repository::ApplicationRepositoryError;
+
 use crate::application::realizer::readiness::{
     ENDPOINT_NOT_ASSIGNED_STAGE, ENDPOINT_NOT_READY_STAGE, GROUP_NOT_RUNNING_STAGE,
 };
@@ -127,23 +137,24 @@ pub(in crate::application) fn unavailable_state(
 
 pub(in crate::application) fn deployment_failure_state(
     stage: &'static str,
-    failure: Option<super::errors::DeploymentFailureCode>,
+    failure: Option<crate::application::controller::errors::DeploymentFailureCode>,
 ) -> ApplicationDeploymentState {
     let mut state = unavailable_state(stage, None);
-    state.failure = failure.map(super::errors::DeploymentFailureCode::summary);
+    state.failure =
+        failure.map(crate::application::controller::errors::DeploymentFailureCode::summary);
     state
 }
 
 /// State of a failed reconciliation: `Failed` with its diagnosed summary when its failure is
 /// terminal, and otherwise `Unavailable` with its summary, so the next pass retries it.
 pub(in crate::application) fn reconcile_failure_state(
-    failure: &super::errors::DeploymentReconcileFailure,
+    failure: &crate::application::controller::errors::DeploymentReconcileFailure,
 ) -> ApplicationDeploymentState {
     match failure.summary() {
         Some(summary)
-            if failure
-                .failure
-                .is_some_and(super::errors::DeploymentFailureCode::is_terminal) =>
+            if failure.failure.is_some_and(
+                crate::application::controller::errors::DeploymentFailureCode::is_terminal,
+            ) =>
         {
             failed_state(failure.stage, summary)
         }
@@ -172,7 +183,7 @@ pub(in crate::application) fn failed_state(
 /// named a stable cause and the generic creation failure otherwise.
 pub(in crate::application) fn workload_creation_failure_state(
     group: &WorkloadGroupLaunch,
-    failure: Option<super::errors::DeploymentFailureCode>,
+    failure: Option<crate::application::controller::errors::DeploymentFailureCode>,
 ) -> ApplicationDeploymentState {
     let mut state = state(
         ApplicationLifecycleState::Starting,
@@ -240,10 +251,12 @@ pub(in crate::application) fn desired_state(
 pub(super) fn declaration_error(error: ApplicationRepositoryError) -> ApplicationLifecycleError {
     match error {
         error @ (ApplicationRepositoryError::OutcomeUncertain { .. }
-        | ApplicationRepositoryError::Poisoned) => super::outcome_uncertain_with_source(
-            "Application desired state persistence outcome is uncertain",
-            error,
-        ),
+        | ApplicationRepositoryError::Poisoned) => {
+            crate::application::controller::errors::outcome_uncertain_with_source(
+                "Application desired state persistence outcome is uncertain",
+                error,
+            )
+        }
         ApplicationRepositoryError::NotFound => ApplicationLifecycleError::NotFound,
         ApplicationRepositoryError::InvalidName(_) => ApplicationLifecycleError::InvalidName,
         ApplicationRepositoryError::AlreadyExists
@@ -252,9 +265,10 @@ pub(super) fn declaration_error(error: ApplicationRepositoryError) -> Applicatio
         | ApplicationRepositoryError::TeardownMismatch => {
             ApplicationLifecycleError::FailedPrecondition
         }
-        error => {
-            super::configuration_with_source("Application desired state persistence failed", error)
-        }
+        error => crate::application::controller::errors::configuration_with_source(
+            "Application desired state persistence failed",
+            error,
+        ),
     }
 }
 
@@ -263,13 +277,16 @@ pub(in crate::application) fn current_error(
 ) -> ApplicationLifecycleError {
     match error {
         error @ (ApplicationRepositoryError::OutcomeUncertain { .. }
-        | ApplicationRepositoryError::Poisoned) => super::outcome_uncertain_with_source(
-            "Application current state persistence outcome is uncertain",
+        | ApplicationRepositoryError::Poisoned) => {
+            crate::application::controller::errors::outcome_uncertain_with_source(
+                "Application current state persistence outcome is uncertain",
+                error,
+            )
+        }
+        error => crate::application::controller::errors::configuration_with_source(
+            "Application current state persistence failed",
             error,
         ),
-        error => {
-            super::configuration_with_source("Application current state persistence failed", error)
-        }
     }
 }
 
@@ -277,7 +294,7 @@ pub(super) fn partial_current_error(
     operation: &str,
     error: ApplicationRepositoryError,
 ) -> ApplicationLifecycleError {
-    super::outcome_uncertain_with_source(
+    crate::application::controller::errors::outcome_uncertain_with_source(
         format!(
             "{operation} accepted application desired state but could not persist current state; retry the operation"
         ),

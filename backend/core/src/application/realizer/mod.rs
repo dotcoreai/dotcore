@@ -13,6 +13,7 @@ mod crash;
 pub(in crate::application) mod launch;
 pub(in crate::application) mod metrics;
 pub(in crate::application) mod node;
+pub(in crate::application) mod node_logs;
 pub(in crate::application) mod observation;
 pub(in crate::application) mod readiness;
 pub(in crate::application) mod realization;

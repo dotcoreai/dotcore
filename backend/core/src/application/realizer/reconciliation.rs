@@ -42,12 +42,12 @@ use crate::application::controller::errors::{
 };
 use crate::application::controller::{
     errors::{configuration, configuration_with_source},
-    state::{
-        current_error, desired_state, paused_state, pausing_state, preparing_state,
-        reconcile_failure_state, settled_state, stopped_state, unavailable_state, with_start_steps,
-        workload_creation_failure_state,
-    },
     validate_retained_target,
+};
+use crate::application::deployment_state::{
+    current_error, desired_state, paused_state, pausing_state, preparing_state,
+    reconcile_failure_state, settled_state, stopped_state, unavailable_state, with_start_steps,
+    workload_creation_failure_state,
 };
 use crate::deployment_logs::PreparationOwner;
 use crate::dispatch::application::{ApplicationRuntimeError, TargetWorkloadGroupObservation};
@@ -1725,8 +1725,7 @@ fn redacted_debug(
     error: &dyn std::fmt::Debug,
     deployment: &ApplicationDeploymentDeclaration,
 ) -> String {
-    crate::application::controller::logs::deployment_protected_values(deployment)
-        .redact(&format!("{error:?}"))
+    super::node_logs::deployment_protected_values(deployment).redact(&format!("{error:?}"))
 }
 
 #[cfg(test)]

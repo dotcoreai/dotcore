@@ -161,7 +161,7 @@ impl DeploymentReconcileFailure {
     }
 
     /// The failure summary of a coded failure, with its diagnostics.
-    pub(super) fn summary(
+    pub(in crate::application) fn summary(
         &self,
     ) -> Option<dotcore_proto::dotcore::application::v1::ApplicationDeploymentFailure> {
         self.failure.map(|failure| {
@@ -246,7 +246,7 @@ impl DeploymentFailureCode {
     }
 
     /// Failure summary recorded on the deployment state.
-    pub(super) fn summary(
+    pub(in crate::application) fn summary(
         self,
     ) -> dotcore_proto::dotcore::application::v1::ApplicationDeploymentFailure {
         dotcore_proto::dotcore::application::v1::ApplicationDeploymentFailure {

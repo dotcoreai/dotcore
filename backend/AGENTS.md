@@ -8,7 +8,7 @@ backend/
 ├── core/              top crate (dotcore): controllers, router, dispatch, logs, server, composition
 │   ├── src/composition/    composition root: process configuration and wiring
 │   ├── src/model/          model owner (`owner/`), node-local model realizer (`realizer/`), engines (`engine/`), catalog resolution (`resolution/`), shared root (lifecycle traits, deployment state, serving targets), memory parameter largest fit
-│   ├── src/application/    application controller (`controller/`: owner and shared code), node-local application realizer (`realizer/`: reconcile pass, node composition, launch, resources, metrics)
+│   ├── src/application/    application controller (`controller/`: owner and shared code), node-local application realizer (`realizer/`: reconcile pass, node composition, launch, node logs, resources, metrics), shared root (deployment state, log sources)
 │   ├── src/capacity/       capacity component: memory pools, occupancy, demand, fit, largest fit, starting value, placement preview, node pools, the site workload source, the node memory read and its management service
 │   ├── src/hardware/       owner-neutral hardware selection and attribution
 │   ├── src/serving_state/  serving targets, deployment request activity, wake signals

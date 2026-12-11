@@ -16,32 +16,19 @@ mod parameters;
 mod projection;
 mod remote_status;
 mod route_link;
-pub(in crate::application) mod state;
 pub(in crate::application) mod status_text;
 
-use std::{
-    collections::BTreeSet,
-    future::Future,
-    num::NonZeroU16,
-    sync::Arc,
-    time::{Duration, SystemTime},
-};
+use std::{collections::BTreeSet, future::Future, num::NonZeroU16, sync::Arc, time::Duration};
 
 use dotcore_catalog::Catalog;
 use dotcore_domain::{SiteNodeHost, valid_id};
-use dotcore_proto::{
-    dotcore::{
-        application::v1::{
-            ApplicationDeployment, ApplicationDeploymentDeclaration,
-            ApplicationDeploymentDesiredState, ApplicationDeploymentFailure,
-            ApplicationDeploymentState, ApplicationEndpoint, ApplicationLifecycleState,
-            ApplicationReadinessState, ApplicationServiceLifecycleState,
-            ApplicationServiceObservation, CreateApplicationDeploymentRequest,
-            ListApplicationDeploymentsResponse, ListApplicationTargetsResponse,
-        },
-        site::v1::{ExecutionTarget as SiteExecutionTarget, Site},
+use dotcore_proto::dotcore::{
+    application::v1::{
+        ApplicationDeployment, ApplicationDeploymentDeclaration,
+        CreateApplicationDeploymentRequest, ListApplicationDeploymentsResponse,
+        ListApplicationTargetsResponse,
     },
-    google::protobuf::Timestamp,
+    site::v1::{ExecutionTarget as SiteExecutionTarget, Site},
 };
 use dotcore_site::node::{
     control::ManagerNodeControlCoordinator, target_inventory::TargetCapabilitySource,
@@ -53,8 +40,13 @@ use tokio::sync::Mutex as AsyncMutex;
 #[cfg(test)]
 use crate::application::realizer::ApplicationRealizer;
 #[cfg(test)]
+use dotcore_proto::{
+    dotcore::application::v1::ApplicationDeploymentFailure, google::protobuf::Timestamp,
+};
+#[cfg(test)]
 use std::collections::BTreeMap;
 
+use crate::application::deployment_state::*;
 pub(crate) use crate::application::realizer::metrics::{
     APPLICATION_RESOURCES_SOURCE, application_metric_descriptors, application_resource_records,
 };
@@ -63,16 +55,18 @@ use crate::application::realizer::node::ReconciledAssignments;
 pub(crate) use crate::application::realizer::node::{
     NodeApplicationComposition, NodeApplicationRealizer, classify_application_assignment,
 };
+#[cfg(test)]
 use crate::application::realizer::realization::NodeRealizationRecords;
+#[cfg(test)]
+use crate::application::repository::ApplicationRepositoryError;
 use crate::application::repository::{
-    ApplicationDeclarationRepository, ApplicationLifecycleGenerations, ApplicationRepositoryError,
-    CurrentApplicationRepository,
+    ApplicationDeclarationRepository, ApplicationLifecycleGenerations, CurrentApplicationRepository,
 };
 pub use errors::{
     ApplicationLifecycleError, ParameterRejection, RetainedTargetMismatch, StorageChoiceRejection,
     TargetIneligibility,
 };
-use errors::{configuration, configuration_with_source, outcome_uncertain_with_source};
+use errors::{configuration, configuration_with_source};
 pub use logs::ApplicationDeploymentLogController;
 pub(crate) use node_view::ApplicationNodeViewSection;
 use operations::{
@@ -84,7 +78,6 @@ use projection::project;
 pub use route_link::{
     InferenceRouteResolutionError, InferenceRouteResolver, ResolvedInferenceRoute,
 };
-use state::*;
 
 /// Longest one readiness probe of an application deployment may take.
 pub(in crate::application) const READINESS_TIMEOUT: Duration = Duration::from_secs(3);

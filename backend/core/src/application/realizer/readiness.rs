@@ -28,8 +28,8 @@ use tracing::debug;
 use crate::application::controller::{
     ApplicationLifecycleError, READINESS_TIMEOUT,
     errors::{configuration, configuration_with_source},
-    state::{queued_state, ready_state, unavailable_state},
 };
+use crate::application::deployment_state::{queued_state, ready_state, unavailable_state};
 
 /// Stage recorded while some of a deployment's workload units are not running yet.
 pub(in crate::application) const GROUP_NOT_RUNNING_STAGE: &str = "Application group is not running";

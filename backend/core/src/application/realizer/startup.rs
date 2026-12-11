@@ -21,7 +21,7 @@ use dotcore_proto::dotcore::application::v1::{
 use tokio::time::Instant;
 
 use super::readiness::awaits_readiness;
-use crate::application::controller::state::booting_state;
+use crate::application::deployment_state::booting_state;
 
 /// Tracks the current start of each deployment a realizer reconciles.
 pub(in crate::application) struct StartupTracker {
@@ -165,7 +165,7 @@ mod tests {
 
     use super::*;
     use crate::application::{
-        controller::state::{deployment_failure_state, unavailable_state},
+        deployment_state::{deployment_failure_state, unavailable_state},
         realizer::readiness::{ENDPOINT_NOT_READY_STAGE, GROUP_NOT_RUNNING_STAGE},
     };
 

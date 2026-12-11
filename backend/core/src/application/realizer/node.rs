@@ -62,6 +62,7 @@ use tracing::warn;
 use super::{
     accelerator_memory::GroupAcceleratorAttribution,
     metrics::{HostedApplication, HostedApplicationResources, HostedService},
+    node_logs::NodeApplicationLogs,
     realization::{
         ApplicationRealizationInput, ApplicationRealizationResults, ApplicationRealizationSnapshot,
         NodeRealizationRecords, RealizedView,
@@ -72,7 +73,6 @@ use crate::application::controller::{
     ApplicationLifecycleError, InferenceRouteResolutionError, InferenceRouteResolver,
     ResolvedInferenceRoute,
     errors::{configuration, outcome_uncertain_with_source},
-    logs::NodeApplicationLogs,
 };
 use crate::application::realizer::{ApplicationRealizer, NodeRealization, RealizerDependencies};
 use crate::{
@@ -2018,9 +2018,9 @@ mod tests {
                 CurrentApplicationDeployment {
                     application_deployment_id: "app-1".to_owned(),
                     record_revision: 0,
-                    state: Some(crate::application::controller::state::with_start_steps(
+                    state: Some(crate::application::deployment_state::with_start_steps(
                         None,
-                        crate::application::controller::state::preparing_state(None),
+                        crate::application::deployment_state::preparing_state(None),
                     )),
                     reconciled_lifecycle_generation: Some(1),
                 },
@@ -2239,8 +2239,8 @@ mod tests {
     #[tokio::test]
     async fn uncertain_start_of_a_newer_generation_fails_only_its_deployment() {
         for retained in [
-            crate::application::controller::state::starting_state(None),
-            crate::application::controller::state::preparing_state(None),
+            crate::application::deployment_state::starting_state(None),
+            crate::application::deployment_state::preparing_state(None),
         ] {
             uncertain_start_fails_only_its_deployment(retained).await;
         }
