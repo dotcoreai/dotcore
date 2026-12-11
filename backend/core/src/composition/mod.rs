@@ -404,6 +404,7 @@ where
                 inference_route_resolver: inference_route_resolver(routing.route_manager.clone()),
                 target_capabilities,
                 secret_generator: Arc::new(crate::RandomSecretGenerator),
+                node_status: manager_node_control.clone(),
             },
             log_admission,
         )?;
@@ -414,7 +415,6 @@ where
             manager_node_registry.clone(),
         ));
         let coordinator = manager_node_control.clone();
-        application_controller.set_remote_status_source(coordinator.clone());
         let site_workloads: Arc<dyn crate::capacity::workloads::SiteWorkloadSource> = Arc::new(
             controllers::ControllerWorkloads::new(model_controller.deployment_projection(), {
                 let applications = application_controller.clone();

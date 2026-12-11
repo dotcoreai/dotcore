@@ -72,6 +72,9 @@ pub struct ApplicationControllerConfiguration {
     pub inference_route_resolver: Arc<dyn InferenceRouteResolver>,
     pub target_capabilities: Arc<dyn TargetCapabilitySource>,
     pub secret_generator: Arc<dyn crate::SecretGenerator>,
+
+    /// The manager's node-control coordinator, the source of node-reported status evidence.
+    pub node_status: ManagerNodeControlCoordinator,
 }
 
 /// Apps-controller lifecycle authority on the site manager: the owner of application deployment
@@ -98,6 +101,7 @@ impl ApplicationController {
             inference_route_resolver,
             target_capabilities,
             secret_generator,
+            node_status,
         } = controller_configuration;
         // One store serves both the current records and the lifecycle generations.
         let current = Arc::new(current);
@@ -111,21 +115,12 @@ impl ApplicationController {
             current: Arc::clone(&current) as Arc<dyn CurrentApplicationRepository>,
             generations: current,
             operation: AsyncMutex::new(()),
-            remote_status: std::sync::RwLock::new(None),
+            node_status,
             node_logs: std::sync::RwLock::new(None),
         });
         owner.validate_retained_deployments()?;
         owner.prune_undeclared_current_records()?;
         Ok(Self { owner })
-    }
-
-    /// Installs the manager's sole node-control coordinator as node status freshness authority.
-    pub(crate) fn set_remote_status_source(&self, coordinator: ManagerNodeControlCoordinator) {
-        *self
-            .owner
-            .remote_status
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(coordinator);
     }
 
     /// Projects every deployment as the list read does, without waiting for a lifecycle operation
@@ -280,8 +275,8 @@ struct ApplicationOwner {
     /// Serializes owner operations and projections.
     operation: AsyncMutex<()>,
 
-    /// Manager node-control authority over node status freshness, installed after composition.
-    remote_status: RwLock<Option<ManagerNodeControlCoordinator>>,
+    /// Manager node-control authority over node status freshness.
+    node_status: ManagerNodeControlCoordinator,
 
     /// Manager reader of deployment logs on their hosting nodes, installed after composition.
     node_logs: RwLock<Option<crate::deployment_logs::NodeDeploymentLogs>>,
@@ -482,21 +477,7 @@ impl ApplicationOwner {
         if remote.is_empty() {
             return BTreeMap::new();
         }
-        let evidence = match self
-            .remote_status
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .as_ref()
-        {
-            Some(coordinator) => coordinator.application_status_evidence(&remote),
-            None => vec![
-                ApplicationStatusEvidence {
-                    evidence: DeploymentStatusEvidence::Unavailable,
-                    accelerator_memory: Vec::new(),
-                };
-                remote.len()
-            ],
-        };
+        let evidence = self.node_status.application_status_evidence(&remote);
         remote
             .iter()
             .map(|deployment| deployment.deployment_id)

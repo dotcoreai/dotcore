@@ -1254,6 +1254,7 @@ async fn created_deployment_retains_the_base_url_of_its_hosting_node() {
             ),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
         },
     )
     .expect("manager apps controller");
@@ -1326,6 +1327,7 @@ async fn created_deployments_hold_distinct_published_ports_through_teardown_and_
             ),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
         },
     )
     .expect("manager apps controller");
@@ -1428,6 +1430,7 @@ async fn created_deployment_snapshot_retains_the_application_notes() {
             ),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
         },
     )
     .expect("manager apps controller");
@@ -1491,6 +1494,7 @@ async fn deployment_creation_persists_the_route_link_without_a_route_name_attach
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
         },
     )
     .expect("Apps controller");
@@ -1569,6 +1573,7 @@ async fn route_input_uses_its_literal_without_a_route_link() {
                 InferenceRouteResolutionError::Stale,
             )),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
         },
     )
     .expect("Apps controller");
@@ -1638,6 +1643,7 @@ async fn invalid_route_binding_identity_or_generation_rejects_without_mutation()
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
         },
     )
     .expect("Apps controller");
@@ -1716,6 +1722,7 @@ async fn route_binding_without_projection_rejects_before_resolution_or_mutation(
                 calls: route_resolution_calls.clone(),
             }),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
         },
     )
     .expect("Apps controller");
@@ -1787,6 +1794,7 @@ async fn route_binding_failures_reject_before_site_store_or_runtime_mutation() {
                 configuration_sources: ApplicationConfigurationSources::default(),
                 inference_route_resolver: test_inference_route_resolver_with(Err(resolution)),
                 secret_generator: test_secret_generator(),
+                node_status: test_node_status_source(),
             },
         )
         .expect("Apps controller");
@@ -1854,6 +1862,7 @@ async fn unavailable_configuration_source_rejects_before_desired_or_runtime_muta
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
         },
     )
     .expect("Apps controller");
@@ -1936,6 +1945,7 @@ async fn controller_rejects_retained_declarations_without_an_eligible_target() {
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
         },
     ) {
         Ok(_) => panic!("declarations for an undeclared target must be rejected"),
@@ -1984,6 +1994,7 @@ async fn create_rejects_site_node_identity_outside_the_identifier_rule() {
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
         },
     )
     .expect("Apps controller");
@@ -2141,6 +2152,7 @@ async fn create_accepts_a_fresh_node_target_and_rejects_ineligible_pairs_with_th
         desired.clone(),
         current,
         Arc::new(StaticTargetCapabilitySource::new(capabilities)),
+        test_node_status_source(),
     );
     let create = |application_id: &str, execution_target_id: &str| {
         controller.create_deployment(CreateApplicationDeploymentRequest {
@@ -2233,10 +2245,13 @@ async fn create_accepts_a_fresh_node_target_and_rejects_ineligible_pairs_with_th
 async fn node_that_rejects_its_view_explains_why_its_deployments_are_stale() {
     let directory = crate::test_support::canonical_tempdir().expect("Site directory");
     let (desired, current) = open_node_site_with(directory.path(), |_| {});
-    let controller =
-        manager_controller(desired.clone(), current.clone(), node_target_capabilities());
     let mut node = ConnectedWorker::new(desired.clone(), current.clone());
-    controller.set_remote_status_source(node.coordinator.clone());
+    let controller = manager_controller(
+        desired.clone(),
+        current.clone(),
+        node_target_capabilities(),
+        node.coordinator.clone(),
+    );
     let created = controller
         .create_deployment(CreateApplicationDeploymentRequest {
             application_id: "open-webui".to_owned(),
@@ -2288,10 +2303,13 @@ async fn node_that_rejects_its_view_explains_why_its_deployments_are_stale() {
 async fn node_deployments_follow_node_status_and_stay_pending_while_disconnected() {
     let directory = crate::test_support::canonical_tempdir().expect("Site directory");
     let (desired, current) = open_node_site_with(directory.path(), |_| {});
-    let controller =
-        manager_controller(desired.clone(), current.clone(), node_target_capabilities());
     let mut node = ConnectedWorker::new(desired.clone(), current.clone());
-    controller.set_remote_status_source(node.coordinator.clone());
+    let controller = manager_controller(
+        desired.clone(),
+        current.clone(),
+        node_target_capabilities(),
+        node.coordinator.clone(),
+    );
 
     let created = controller
         .create_deployment(CreateApplicationDeploymentRequest {
@@ -2346,10 +2364,13 @@ async fn node_deployments_follow_node_status_and_stay_pending_while_disconnected
     .expect("Site reload");
     let current = FileCurrentState::open(directory.path().join("site.yaml"), "site-one")
         .expect("current state reload");
-    let controller =
-        manager_controller(desired.clone(), current.clone(), node_target_capabilities());
     let mut node = ConnectedWorker::new(desired.clone(), current.clone());
-    controller.set_remote_status_source(node.coordinator.clone());
+    let controller = manager_controller(
+        desired.clone(),
+        current.clone(),
+        node_target_capabilities(),
+        node.coordinator.clone(),
+    );
     assert_eq!(node.assignments(), assignments);
     let listed = listed_state(&controller, &id).await;
     assert_eq!(
@@ -2435,10 +2456,13 @@ async fn node_deployments_follow_node_status_and_stay_pending_while_disconnected
 async fn node_deployments_stay_stale_until_the_current_node_process_lists_them() {
     let directory = crate::test_support::canonical_tempdir().expect("site directory");
     let (desired, current) = open_node_site_with(directory.path(), |_| {});
-    let controller =
-        manager_controller(desired.clone(), current.clone(), node_target_capabilities());
     let mut node = ConnectedWorker::new(desired.clone(), current.clone());
-    controller.set_remote_status_source(node.coordinator.clone());
+    let controller = manager_controller(
+        desired.clone(),
+        current.clone(),
+        node_target_capabilities(),
+        node.coordinator.clone(),
+    );
     let id = controller
         .create_deployment(CreateApplicationDeploymentRequest {
             application_id: "open-webui".to_owned(),
@@ -2502,10 +2526,13 @@ async fn node_deployments_stay_stale_until_the_current_node_process_lists_them()
 async fn unit_memory_is_read_from_current_node_status_and_unavailable_otherwise() {
     let directory = crate::test_support::canonical_tempdir().expect("site directory");
     let (desired, current) = open_node_site_with(directory.path(), |_| {});
-    let controller =
-        manager_controller(desired.clone(), current.clone(), node_target_capabilities());
     let mut node = ConnectedWorker::new(desired.clone(), current.clone());
-    controller.set_remote_status_source(node.coordinator.clone());
+    let controller = manager_controller(
+        desired.clone(),
+        current.clone(),
+        node_target_capabilities(),
+        node.coordinator.clone(),
+    );
     let id = controller
         .create_deployment(CreateApplicationDeploymentRequest {
             application_id: "open-webui".to_owned(),
@@ -2609,10 +2636,13 @@ async fn unit_memory_is_read_from_current_node_status_and_unavailable_otherwise(
     .expect("site reload");
     let current = FileCurrentState::open(directory.path().join("site.yaml"), "site-one")
         .expect("current state reload");
-    let controller =
-        manager_controller(desired.clone(), current.clone(), node_target_capabilities());
-    let mut node = ConnectedWorker::new(desired, current);
-    controller.set_remote_status_source(node.coordinator.clone());
+    let mut node = ConnectedWorker::new(desired.clone(), current.clone());
+    let controller = manager_controller(
+        desired,
+        current,
+        node_target_capabilities(),
+        node.coordinator.clone(),
+    );
     assert_eq!(
         listed_memory(&controller).await,
         unit(&node_status_unavailable)
@@ -2761,6 +2791,7 @@ fn controller_restart_rejects_a_retained_deployment_whose_target_is_undeclared()
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
         },
     );
 
@@ -3623,6 +3654,7 @@ fn test_controller_for(
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator,
+            node_status: test_node_status_source(),
         },
     )
     .expect("Apps controller");

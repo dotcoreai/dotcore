@@ -107,6 +107,7 @@ async fn application_artifact_verification_failure_fails_the_deployment_without_
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
         },
         artifacts,
     )
@@ -1737,6 +1738,7 @@ async fn unknown_group_after_restart_is_rehydrated_before_present_or_absent_reco
                 configuration_sources: ApplicationConfigurationSources::default(),
                 inference_route_resolver: test_inference_route_resolver(),
                 secret_generator: test_secret_generator(),
+                node_status: test_node_status_source(),
             },
         )
         .expect("Apps controller");
@@ -1787,6 +1789,7 @@ async fn cold_absent_reconciliation_passes_stable_identity_to_runtime_cleanup() 
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
         },
     )
     .expect("Apps controller");
@@ -1982,6 +1985,7 @@ async fn teardown_startup_allows_target_drift_and_retains_missing_runtime_for_re
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
         },
     )
     .expect("teardown controller without configured runtime");
@@ -2064,6 +2068,7 @@ async fn teardown_retries_exact_network_only_residue_and_finalizes_records() {
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
         },
     )
     .expect("Apps controller");
@@ -2598,6 +2603,7 @@ async fn present_completes_in_process_network_only_residue_after_failed_removal(
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
         },
     )
     .expect("Apps controller");
@@ -4632,6 +4638,7 @@ async fn invalid_persisted_oci_artifact_never_mutates_the_runtime() {
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
         },
     )
     .expect("Apps controller");
@@ -4884,6 +4891,7 @@ async fn creation_failure_is_local_redacted_logged_retried_and_does_not_block_la
             ),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
         },
     )
     .expect("Apps controller");
@@ -5377,6 +5385,7 @@ async fn reconcile_after_target_change(
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
         },
     )
     .expect("Apps controller");

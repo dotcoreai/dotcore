@@ -872,6 +872,7 @@ pub(super) fn manager_controller(
     desired: SiteRepository,
     current: FileCurrentState,
     target_capabilities: Arc<dyn TargetCapabilitySource>,
+    node_status: ManagerNodeControlCoordinator,
 ) -> ApplicationController {
     let mut local = application();
     local.application_id = "local-webui".to_owned();
@@ -893,9 +894,18 @@ pub(super) fn manager_controller(
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status,
         },
     )
     .expect("manager apps controller")
+}
+
+/// A node-control coordinator no node has reported to, so every node-hosted deployment reads as
+/// unavailable.
+pub(super) fn test_node_status_source() -> ManagerNodeControlCoordinator {
+    ManagerNodeControlCoordinator::on_system_clock(
+        ManagerSession::generate().expect("manager session"),
+    )
 }
 
 pub(super) fn node_target_capabilities() -> Arc<dyn TargetCapabilitySource> {
@@ -1182,6 +1192,7 @@ where
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
         },
         artifacts,
     )
@@ -1208,6 +1219,7 @@ where
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver,
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
         },
     )
     .expect("Apps controller")
@@ -1230,6 +1242,7 @@ where
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
         },
     )
     .expect("Apps controller")
@@ -2948,6 +2961,7 @@ pub(super) fn controller_for_application_and_target_source(
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
             secret_generator: test_secret_generator(),
+            node_status: test_node_status_source(),
         },
     )
     .expect("Apps controller")
