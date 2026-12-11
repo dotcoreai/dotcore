@@ -32,16 +32,16 @@ use super::{
 use crate::route_manager::RouteDeclarationRepository;
 
 #[derive(Clone)]
-pub struct ModelDeclarationRepository {
+pub struct SiteModelDeclarationRepository {
     site: SiteRepository,
     routes: RouteDeclarationRepository,
     lifecycle: FileCurrentState,
 }
 
-impl ModelDeclarationRepository {
+impl SiteModelDeclarationRepository {
     /// Creates the repository over the site, reserving lifecycle generations in the owner's
     /// current state.
-    pub(crate) fn with_lifecycle(site: SiteRepository, lifecycle: FileCurrentState) -> Self {
+    pub(crate) fn new(site: SiteRepository, lifecycle: FileCurrentState) -> Self {
         Self {
             routes: RouteDeclarationRepository::new(site.clone()),
             site,
@@ -486,7 +486,7 @@ mod tests {
     use prost::Message;
 
     use super::{
-        ModelDeclarationRepository, ModelDeclarationRepositoryError, retain_existing_api_key,
+        ModelDeclarationRepositoryError, SiteModelDeclarationRepository, retain_existing_api_key,
         transition_desired_state, unload_acceptance_error,
     };
     use crate::model::{
@@ -703,7 +703,7 @@ mod tests {
 
         let failing_site = SiteRepository::load_with_mutation_failure_for_test(&site_path)
             .expect("failure-injected site");
-        let failing = ModelDeclarationRepository::with_lifecycle(failing_site, current.clone());
+        let failing = SiteModelDeclarationRepository::new(failing_site, current.clone());
         assert!(failing.pause_model(&created.model_deployment_id).is_err());
         assert!(failing.resume_model(&created.model_deployment_id).is_err());
         drop(failing);
@@ -785,7 +785,7 @@ mod tests {
         let failing_site = SiteRepository::load_with_mutation_failure_for_test(&site_path)
             .expect("failure-injected site");
         assert!(matches!(
-            ModelDeclarationRepository::with_lifecycle(failing_site.clone(), current.clone(),)
+            SiteModelDeclarationRepository::new(failing_site.clone(), current.clone(),)
                 .pause_model(&created.model_deployment_id),
             Err(ModelDeclarationRepositoryError::Site(
                 SiteRepositoryError::Storage(SiteStorageError::Storage(_))
@@ -811,7 +811,7 @@ mod tests {
                 .lifecycle_generation,
             1
         );
-        let restarted = ModelDeclarationRepository::with_lifecycle(restarted_site, reopened);
+        let restarted = SiteModelDeclarationRepository::new(restarted_site, reopened);
         let teardown = restarted
             .unload_model(&created.model_deployment_id)
             .expect("accepted teardown");
@@ -971,9 +971,9 @@ mod tests {
             None
         );
         for operation in [
-            ModelDeclarationRepository::pause_model,
-            ModelDeclarationRepository::resume_model,
-            ModelDeclarationRepository::unload_model,
+            SiteModelDeclarationRepository::pause_model,
+            SiteModelDeclarationRepository::resume_model,
+            SiteModelDeclarationRepository::unload_model,
         ] {
             assert!(matches!(
                 operation(repository, &deployment_id),

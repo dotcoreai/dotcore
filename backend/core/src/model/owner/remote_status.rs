@@ -60,7 +60,10 @@ const PROGRESS_STEPS: u64 = 20;
 const UNKNOWN_TOTAL_PROGRESS_STEP_BYTES: u64 = 64 * 1024 * 1024;
 
 impl ModelStatusOwner
-    for InferenceController<crate::model::repository::ModelDeclarationRepository, FileCurrentState>
+    for InferenceController<
+        crate::model::repository::SiteModelDeclarationRepository,
+        FileCurrentState,
+    >
 {
     fn accept_remote_status(
         &self,

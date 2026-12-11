@@ -92,7 +92,7 @@ use loading::{load_backend_catalog, load_backend_site};
 use services::inference_route_resolver;
 
 pub type SelectedModelService = ModelDeploymentService<
-    InferenceController<crate::model::repository::ModelDeclarationRepository, FileCurrentState>,
+    InferenceController<crate::model::repository::SiteModelDeclarationRepository, FileCurrentState>,
 >;
 pub type SelectedCatalogService = CatalogService;
 pub(crate) type SelectedRouteService = RouteService;
@@ -660,7 +660,7 @@ fn model_owner_for(
     timing: ModelTiming,
     clock: Arc<dyn Clock>,
 ) -> CompositionResult<SelectedModelService> {
-    let desired = crate::model::repository::ModelDeclarationRepository::with_lifecycle(
+    let desired = crate::model::repository::SiteModelDeclarationRepository::new(
         inputs.site_repository.clone(),
         inputs.current.clone(),
     );

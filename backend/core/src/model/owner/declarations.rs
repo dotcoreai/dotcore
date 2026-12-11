@@ -99,7 +99,7 @@ pub(crate) trait DesiredDeploymentRepository: ModelRealizationInput {
     ) -> Result<(), ModelDeclarationRepositoryError>;
 }
 
-impl ModelRealizationInput for crate::model::repository::ModelDeclarationRepository {
+impl ModelRealizationInput for crate::model::repository::SiteModelDeclarationRepository {
     fn declaration_snapshot(&self) -> Result<ModelSiteSnapshot, SiteRepositoryError> {
         self.snapshot()
     }
@@ -113,7 +113,7 @@ impl ModelRealizationInput for crate::model::repository::ModelDeclarationReposit
     }
 }
 
-impl DesiredDeploymentRepository for crate::model::repository::ModelDeclarationRepository {
+impl DesiredDeploymentRepository for crate::model::repository::SiteModelDeclarationRepository {
     fn with_declared_deployment_ids(
         &self,
         read: &mut DeclaredDeploymentIds<'_>,

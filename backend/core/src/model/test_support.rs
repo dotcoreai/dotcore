@@ -66,7 +66,7 @@ use crate::model::{
     declaration_error::ModelDeclarationRepositoryError,
     domain::ModelDeploymentExposureIntent,
     planner::{EstimateTarget, ModelPlanner, PlanningInputs},
-    repository::ModelDeclarationRepository,
+    repository::SiteModelDeclarationRepository,
     sizing_scenario::SizingScenario,
 };
 use crate::{SecretGenerator, capacity::NodeWorkloads};
@@ -985,7 +985,7 @@ pub(super) fn set_test_oci_reference(
 /// does: every read plans on the site as it is now. Creations, previews and untargeted reads see
 /// the target capabilities the fixture holds; other reads name their own.
 pub(super) struct PlanningFixture {
-    pub(super) repository: ModelDeclarationRepository,
+    pub(super) repository: SiteModelDeclarationRepository,
     pub(super) planner: ModelPlanner,
     inventory: TargetCapabilityInventory,
     secrets: Arc<dyn SecretGenerator>,
@@ -1012,7 +1012,7 @@ impl PlanningFixture {
         secrets: Arc<dyn SecretGenerator>,
     ) -> Self {
         Self {
-            repository: ModelDeclarationRepository::with_lifecycle(site, lifecycle),
+            repository: SiteModelDeclarationRepository::new(site, lifecycle),
             planner: ModelPlanner::new(catalog),
             inventory,
             secrets,

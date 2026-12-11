@@ -344,7 +344,9 @@ where
 }
 
 #[cfg(test)]
-impl InferenceController<crate::model::repository::ModelDeclarationRepository, FileCurrentState> {
+impl
+    InferenceController<crate::model::repository::SiteModelDeclarationRepository, FileCurrentState>
+{
     pub(crate) fn composition_pointers(&self) -> (*const dotcore_catalog::Catalog, usize, usize) {
         (
             Arc::as_ptr(self.inner.planner.catalog()),
