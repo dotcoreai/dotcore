@@ -297,8 +297,8 @@ in the same change that adds, removes or renames a folder it lists.
   on NVIDIA unified GPUs.
 - **occupancy**: what is in use in a memory pool: measured use per deployment, other use, and
   claims. A **claim** is a starting model deployment's estimate, counted until it reports measured
-  use, or for its whole life when it is claimed while running (full GPU, growing engines); advisory,
-  never a reservation.
+  use, or while its process is loaded when it is claimed while running (full GPU, growing engines);
+  advisory, never a reservation.
 - **demand**: a configuration's estimated bytes per memory pool on one target.
 - **placement preview**: the capacity component's answer for one configuration on one target: each
   pool's occupancy with the demand and the fit line.

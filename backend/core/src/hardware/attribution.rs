@@ -40,6 +40,9 @@ use super::AcceleratorPresence;
 /// was recorded has measured it. Capacity keeps such a workload's claim while it lasts.
 pub(crate) const PROCESS_MEMORY_PENDING: &str = "WORKLOAD_PROCESS_MEMORY_PENDING";
 
+/// Reason a workload's memory has no reading: no current status from its hosting node covers it.
+const NODE_STATUS_UNAVAILABLE: &str = "NODE_STATUS_UNAVAILABLE";
+
 /// Where accelerator memory attribution applies to one workload: its hosting node and how that
 /// node attributes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -141,7 +144,7 @@ pub(crate) fn unavailable(code: &str, message: &str) -> AcceleratorMemoryObserva
 /// memory.
 pub(crate) fn node_status_unavailable() -> AcceleratorMemoryObservation {
     unavailable(
-        "NODE_STATUS_UNAVAILABLE",
+        NODE_STATUS_UNAVAILABLE,
         "The hosting node has not reported current status for this deployment.",
     )
 }

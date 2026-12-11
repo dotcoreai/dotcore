@@ -157,8 +157,9 @@ members to make room for it.
   for its idle rule counts as released.
 - A chosen member is closed to new requests, its admitted requests finish, then it pauses.
 - The scheduler records whether an idle pause or a swap closed a member. Only that one reopens it.
-- The requested member resumes only once every member paused for it has stopped: it reports paused
-  or failed, or is gone. A refused pause ends the wait for that member, and the wake goes on.
+- The requested member resumes only once every member paused for it has stopped: its node confirms
+  it paused, removed, or failed in a way that ended its process, even if the node goes silent
+  after. A refused pause ends the wait for that member, and the wake goes on.
 - A member a running swap closed stays committed to it. A request for it is held and wakes it after
   that swap, never beside the member swapped in.
 - One swap runs per node at a time. Other wakes on that node wait their turn, and each is planned

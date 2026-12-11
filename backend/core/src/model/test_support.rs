@@ -127,7 +127,7 @@ impl crate::capacity::workloads::SiteWorkloadSource for LaneWorkloads {
     ) -> Result<NodeWorkloads, crate::capacity::workloads::SiteWorkloadsError> {
         let deployments = self
             .0
-            .deployments()
+            .projected()
             .map_err(crate::capacity::workloads::SiteWorkloadsError::new)?;
         Ok(crate::model::compatibility::node_workloads(
             &deployments,
@@ -1309,6 +1309,79 @@ pub(super) fn two_node_target_capabilities() -> TargetCapabilityInventory {
 
 pub(super) fn test_directory() -> tempfile::TempDir {
     crate::test_support::canonical_tempdir().expect("fixture directory")
+}
+
+/// The claimed bytes and segments of `GPU-0`'s pool, of 32 GiB with `used_bytes` in use, holding
+/// only `deployment`, placed on `target` of `inventory`.
+pub(super) fn device_pool(
+    target: &dotcore_proto::dotcore::site::v1::ExecutionTarget,
+    inventory: &TargetCapabilityInventory,
+    deployment: crate::model::memory_evidence::ProjectedDeployment,
+    used_bytes: u64,
+) -> (Option<u64>, Vec<crate::capacity::Segment>) {
+    use dotcore_site::node::target_inventory::{
+        CapabilityObservation, DeviceMemoryFacts, HostMemoryFacts, NodeMemoryFacts,
+    };
+
+    use crate::capacity::{NodeHardware, TargetCapacity};
+
+    const GIB: u64 = 1 << 30;
+    let workloads = crate::model::compatibility::node_workloads(&[deployment], Some(inventory));
+    let hardware = NodeHardware::observed(&CapabilityObservation::Available(NodeMemoryFacts {
+        devices: vec![DeviceMemoryFacts {
+            device_id: "GPU-0".to_owned(),
+            model: String::new(),
+            vendor_index: Some(0),
+            total_bytes: Some(32 * GIB),
+            used_bytes: Some(used_bytes),
+            working_set_limit_bytes: None,
+        }],
+        host: Some(HostMemoryFacts {
+            total_bytes: 64 * GIB,
+            available_bytes: 60 * GIB,
+        }),
+    }));
+    let capacity = TargetCapacity::for_target(
+        dotcore_domain::MemoryArchitecture::Dedicated,
+        &hardware,
+        Some(&["GPU-0".to_owned()]),
+    )
+    .with_workloads(
+        workloads
+            .get(&target.site_node_id)
+            .map_or(&[], Vec::as_slice),
+    );
+    let pool = capacity
+        .accelerator_pools()
+        .next()
+        .expect("device pool")
+        .occupancy
+        .clone();
+    (pool.claimed_bytes(), pool.workloads)
+}
+
+/// Accelerator memory `node` attributes on its `GPU-0`.
+pub(super) fn attributed_memory(
+    node: &str,
+    bytes: u64,
+) -> dotcore_proto::dotcore::deployment::v1::AcceleratorMemoryObservation {
+    use dotcore_proto::dotcore::deployment::v1::{
+        AcceleratorMemoryDeviceUsage, AcceleratorMemoryObservation, AcceleratorMemoryUsageSet,
+        accelerator_memory_observation,
+    };
+
+    AcceleratorMemoryObservation {
+        result: Some(accelerator_memory_observation::Result::Available(
+            AcceleratorMemoryUsageSet {
+                devices: vec![AcceleratorMemoryDeviceUsage {
+                    managed_node_id: node.to_owned(),
+                    device_id: "GPU-0".to_owned(),
+                    used_memory_bytes: bytes,
+                }],
+            },
+        )),
+        ..Default::default()
+    }
 }
 
 fn valid_snapshot() -> ModelDeploymentSnapshot {

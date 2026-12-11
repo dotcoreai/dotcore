@@ -32,6 +32,7 @@ use crate::model::lifecycle::{
     ModelLifecycleController, ModelLifecycleError, ModelPlanningInputs, PlanningRead,
     record_operation_result,
 };
+use crate::model::memory_evidence::ProjectedDeployment;
 use crate::model::owner::ModelOwner;
 use crate::model::planner::PlanningInputs;
 use dotcore_domain::deployment::ModelDeploymentId;
@@ -348,7 +349,7 @@ fn site_planning_inputs(
     inner: &ModelOwner,
     inventory: TargetCapabilityInventory,
 ) -> Result<PlanningInputs, ModelLifecycleError> {
-    let deployments = inner.public_projection()?;
+    let deployments = inner.projected_deployments()?;
     let workloads = estimate_workloads(inner.site_workloads.as_ref(), &inventory, || {
         Ok(deployments.clone())
     })?;
@@ -367,7 +368,7 @@ fn lane_planning_inputs(
 ) -> Result<PlanningInputs, ModelLifecycleError> {
     // Deployments still starting claim their estimate, so memory they are about to take never
     // reads as free.
-    let deployments = inner.public_projection()?;
+    let deployments = inner.projected_deployments()?;
     // TODO: these advisory reads count only this lane's memory, while preview, estimate and
     // creation count every lane's; whether they should count every lane is an open product
     // question.
@@ -395,7 +396,7 @@ fn planning_site(inner: &ModelOwner) -> Result<ModelSiteSnapshot, ModelLifecycle
 fn estimate_workloads(
     site_workloads: &dyn crate::capacity::workloads::SiteWorkloadSource,
     inventory: &TargetCapabilityInventory,
-    deployments: impl FnOnce() -> Result<Vec<ModelDeployment>, ModelLifecycleError>,
+    deployments: impl FnOnce() -> Result<Vec<ProjectedDeployment>, ModelLifecycleError>,
 ) -> Result<crate::capacity::NodeWorkloads, ModelLifecycleError> {
     match site_workloads.node_workloads(Some(inventory)) {
         Ok(workloads) => return Ok(workloads),

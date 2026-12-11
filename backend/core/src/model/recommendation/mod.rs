@@ -26,8 +26,7 @@ use dotcore_proto::dotcore::{
     },
     deployment::v1::{ExactPlacement, MemoryFit},
     model::v1::{
-        ModelCompatibilityStatus, ModelDeployment, SizingScenarioUnsupportedReason,
-        model_deployment_snapshot,
+        ModelCompatibilityStatus, SizingScenarioUnsupportedReason, model_deployment_snapshot,
     },
     site::v1::ExecutionTarget,
 };
@@ -35,16 +34,17 @@ use dotcore_site::node::target_inventory::TargetCapabilityInventory;
 use tracing::{debug, warn};
 
 use crate::{
-    capacity::{StartingContext, WorkloadPhase},
+    capacity::StartingContext,
     hardware::selection::{
         HardwareClassSelectionError, SelectedTargetCapabilities, select_hardware_class,
     },
     model::{
         compatibility::{
             CheckedTarget, ProfileEvaluation, ProfileRequest, StaleTargets, check_targets,
-            evaluate_profile, node_workloads, workload_phase,
+            evaluate_profile, node_workloads,
         },
         engine::EngineIntegrationRegistry,
+        memory_evidence::ProjectedDeployment,
         sizing_scenario::{
             ProfileSizing, SizingScenario, default_context_per_request, size_profile,
             smallest_total_serving,
@@ -129,7 +129,7 @@ pub(crate) fn recommend_models(
     catalog: &Catalog,
     targets: &[ExecutionTarget],
     inventory: Option<&TargetCapabilityInventory>,
-    deployments: &[ModelDeployment],
+    deployments: &[ProjectedDeployment],
     use_cases: &[UseCase],
     can_start_now: bool,
 ) -> Vec<UseCaseRecommendations> {
@@ -174,7 +174,7 @@ impl Recommender<'_> {
         &mut self,
         use_case: UseCase,
         checked: &[CheckedTarget<'_>],
-        deployments: &[ModelDeployment],
+        deployments: &[ProjectedDeployment],
     ) -> Vec<Recommendation> {
         let declarations = self.declarations;
         let lists = declarations.lists(use_case);
@@ -399,17 +399,18 @@ fn target_fit(
     Some((fit, running.fit.starting_context))
 }
 
-/// The first running or starting model deployment of the entry's model and profile placed at
-/// `placement`, whatever its context per request. It shares the memory accounting's lifecycle
-/// phases, so failed, paused, unavailable and unloading deployments don't count.
+/// The first model deployment running the entry's model and profile at `placement`, whatever its
+/// context per request: one that should run and holds memory there, by the same node evidence as
+/// the memory accounting. Paused, failed and removed deployments don't run it, nor do ones being
+/// paused or removed, though they may still hold memory until their node confirms it.
 fn deployment_id(
-    deployments: &[ModelDeployment],
+    deployments: &[ProjectedDeployment],
     placement: &ExactPlacement,
     entry: &ModelRecommendation,
 ) -> Option<String> {
     deployments
         .iter()
-        .find(|deployment| {
+        .find(|ProjectedDeployment { deployment, memory }| {
             let placed = deployment
                 .intent
                 .as_ref()
@@ -420,13 +421,9 @@ fn deployment_id(
                 Some(model_deployment_snapshot::Source::Local(local))
                     if local.model_id == entry.model_id && local.profile_id == entry.profile_id
             );
-            let active = matches!(
-                workload_phase(deployment),
-                Some(WorkloadPhase::Starting | WorkloadPhase::Ready)
-            );
-            placed && same_profile && active
+            placed && same_profile && memory.is_some_and(|evidence| evidence.runs())
         })
-        .map(|deployment| deployment.model_deployment_id.clone())
+        .map(|projected| projected.deployment.model_deployment_id.clone())
 }
 
 /// Orders merged rows by best declared position, then higher intelligence score, then model id,

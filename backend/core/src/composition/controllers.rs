@@ -99,7 +99,7 @@ impl SiteWorkloadSource for ControllerWorkloads {
         &self,
         inventory: Option<&TargetCapabilityInventory>,
     ) -> Result<NodeWorkloads, SiteWorkloadsError> {
-        let models = self.models.deployments().map_err(SiteWorkloadsError::new)?;
+        let models = self.models.projected().map_err(SiteWorkloadsError::new)?;
         let applications = (self.applications)().map_err(SiteWorkloadsError::new)?;
         Ok(join_lanes([
             crate::model::compatibility::node_workloads(&models, inventory),

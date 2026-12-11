@@ -11,8 +11,8 @@
 use dotcore_domain::{diagnostic::diagnostic_chain, timing::ReconcileOutcome};
 use dotcore_proto::dotcore::{
     model::v1::{
-        CurrentModelDeployment, ModelDeploymentDeclaration, ModelDeploymentFailure,
-        ModelDeploymentStatus, model_deployment_snapshot,
+        CurrentModelDeployment, ModelDeploymentDeclaration, ModelDeploymentStatus,
+        model_deployment_snapshot,
     },
     site::v1::Site,
 };
@@ -21,7 +21,9 @@ use dotcore_site::view::fencing::{LifecycleOperationAttempt, LifecycleOperationT
 use tracing::{Instrument, Span, error, field, info_span};
 
 use super::{ModelRealizerInner, ownership::validate_teardown_observation};
-use crate::model::deployment_state::{current_error, observation_identity, unloading_state};
+use crate::model::deployment_state::{
+    current_error, observation_identity, teardown_failed_state, unloading_state,
+};
 use crate::model::lifecycle::ModelLifecycleError;
 use crate::{
     dispatch::model::{RuntimeTargetMap, TargetObservation},
@@ -473,14 +475,7 @@ pub(super) fn record_teardown_failure(
         .model_deployments
         .into_iter()
         .find(|record| record.model_deployment_id == desired.model_deployment_id);
-    let mut next = unloading_state(existing.as_ref().and_then(|record| record.state.as_ref()));
-    next.status = ModelDeploymentStatus::Failed as i32;
-    next.status_message = "teardown failed".to_owned();
-    next.failure = Some(ModelDeploymentFailure {
-        code: "runtime_teardown_failed".to_owned(),
-        message: "Runtime teardown failed. Retry the unload or inspect runtime state.".to_owned(),
-        diagnostics: Vec::new(),
-    });
+    let next = teardown_failed_state(existing.as_ref().and_then(|record| record.state.as_ref()));
     state
         .upsert(
             CurrentModelDeployment {

@@ -152,8 +152,8 @@ mod tests {
             },
             model::v1::{
                 ModelDeployment, ModelDeploymentIntent, ModelDeploymentSnapshot,
-                ModelDeploymentState, ModelDeploymentStatus, ResolvedLocalModelDeploymentSnapshot,
-                ResolvedSelectedTarget, ResolvedSizing, model_deployment_snapshot,
+                ResolvedLocalModelDeploymentSnapshot, ResolvedSelectedTarget, ResolvedSizing,
+                model_deployment_snapshot,
             },
             observation::v1::AcceleratorMemoryArchitecture,
         },
@@ -169,6 +169,9 @@ mod tests {
     use crate::capacity::{
         NodeWorkloads,
         workloads::{SiteWorkloadSource, SiteWorkloadsError, join_lanes},
+    };
+    use crate::model::memory_evidence::{
+        MemoryEvidence, NodeReport, Process, ProjectedDeployment, Reading,
     };
 
     const MIB: u64 = 1024 * 1024;
@@ -188,7 +191,7 @@ mod tests {
             ],
             vec![model(
                 "model",
-                ModelDeploymentStatus::Ready,
+                Process::Loaded,
                 "model-target",
                 Some(10 * GIB),
             )],
@@ -226,12 +229,7 @@ mod tests {
     {
         let read = read(
             vec![reading("worker-node", &[on_gpu(2 * GIB)])],
-            vec![model(
-                "removed",
-                ModelDeploymentStatus::Loading,
-                "removed-target",
-                None,
-            )],
+            vec![model("removed", Process::Starting, "removed-target", None)],
             vec![application(
                 "orphan",
                 "removed-app-target",
@@ -271,7 +269,7 @@ mod tests {
             )],
             vec![model(
                 "model",
-                ModelDeploymentStatus::Ready,
+                Process::Loaded,
                 "model-target",
                 Some(10 * GIB),
             )],
@@ -329,7 +327,7 @@ mod tests {
             vec![reading("worker-node", &[on_gpu(10 * GIB), on_gpu(2 * GIB)])],
             vec![model(
                 "model",
-                ModelDeploymentStatus::Ready,
+                Process::Loaded,
                 "model-target",
                 Some(10 * GIB),
             )],
@@ -422,7 +420,7 @@ mod tests {
             ],
             vec![model(
                 "model",
-                ModelDeploymentStatus::Loading,
+                Process::Starting,
                 "model-target",
                 Some(4 * GIB),
             )],
@@ -442,7 +440,7 @@ mod tests {
     /// are on the worker node's GPU.
     fn read(
         readings: Vec<NodeMemoryObservation>,
-        models: Vec<ModelDeployment>,
+        models: Vec<ProjectedDeployment>,
         applications: Vec<ApplicationDeployment>,
     ) -> NodeMemoryRead {
         read_with_readings(readings, models, applications).0
@@ -451,7 +449,7 @@ mod tests {
     /// [`read`] with the readings it reads, whose target observations a test can make fail.
     fn read_with_readings(
         readings: Vec<NodeMemoryObservation>,
-        models: Vec<ModelDeployment>,
+        models: Vec<ProjectedDeployment>,
         applications: Vec<ApplicationDeployment>,
     ) -> (NodeMemoryRead, Arc<FixedReadings>) {
         let snapshot = render(&[]);
@@ -577,14 +575,14 @@ mod tests {
     }
 
     /// A local model deployment on the worker node's `target`, estimated at 10 GiB of GPU memory
-    /// and 1 GiB of host memory, with `attributed` GPU memory.
+    /// and 1 GiB of host memory, whose node reports its `process` with `attributed` GPU memory.
     fn model(
         id: &str,
-        status: ModelDeploymentStatus,
+        process: Process,
         target: &str,
         attributed: Option<u64>,
-    ) -> ModelDeployment {
-        ModelDeployment {
+    ) -> ProjectedDeployment {
+        let deployment = ModelDeployment {
             model_deployment_id: id.to_owned(),
             intent: Some(ModelDeploymentIntent {
                 placement: Some(placement(target)),
@@ -607,15 +605,26 @@ mod tests {
                     },
                 )),
             }),
-            state: Some(ModelDeploymentState {
-                status: status as i32,
-                ..Default::default()
-            }),
             accelerator_memory: attributed.map(|bytes| AcceleratorMemoryObservation {
                 result: Some(available(bytes)),
                 ..Default::default()
             }),
             ..Default::default()
+        };
+        ProjectedDeployment {
+            deployment,
+            memory: Some(MemoryEvidence {
+                should_run: true,
+                confirmed_stop: false,
+                report: Some(NodeReport {
+                    process,
+                    reading: if attributed.is_some() {
+                        Reading::Measured
+                    } else {
+                        Reading::NotMeasurable
+                    },
+                }),
+            }),
         }
     }
 
@@ -686,7 +695,7 @@ mod tests {
 
     /// Fixed deployments of both lanes, answered through each lane's builder.
     struct FixedWorkloads {
-        models: Vec<ModelDeployment>,
+        models: Vec<ProjectedDeployment>,
         applications: Vec<ApplicationDeployment>,
     }
 

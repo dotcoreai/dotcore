@@ -18,6 +18,7 @@ pub mod engine;
 pub(crate) mod engine_artifact_selection;
 pub(crate) mod lifecycle;
 pub(crate) mod log_sources;
+pub(crate) mod memory_evidence;
 mod memory_parameter_fit;
 pub(crate) mod owner;
 mod placement_preview;

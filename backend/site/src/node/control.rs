@@ -14,8 +14,7 @@ use dotcore_domain::{SiteNodeId, clock::Clock, timing::NodeControlTiming};
 use dotcore_proto::{
     dotcore::{
         application::v1::ApplicationServiceAcceleratorMemory,
-        deployment::v1::AcceleratorMemoryObservation,
-        model::{private::v1::ModelDeploymentStatus, v1::StartedContext},
+        model::private::v1::ModelDeploymentStatus,
         site::private::v1::{
             DesiredViewRejectionCode, NodeControllerStatus, NodeControllerStatusAcceptance,
             NodeDesiredView, NodeObservation, NodeObservationAcceptance, NodeObservationSnapshot,
@@ -601,8 +600,8 @@ impl ManagerNodeControlCoordinator {
     }
 
     /// Classifies the public status evidence of node-hosted model deployments in one
-    /// coordinator pass, returning one result per requested deployment in request order, with the
-    /// accelerator memory and started context a Current status reports.
+    /// coordinator pass, returning one result per requested deployment in request order, with what
+    /// a Current status reports of its declared generation.
     ///
     /// The lock is released before this returns. Callers pass owned snapshots and hold neither
     /// the site nor the current-state guard.
@@ -618,23 +617,11 @@ impl ManagerNodeControlCoordinator {
                     reported.model_deployment_id == deployment.deployment_id
                         && reported.lifecycle_generation == deployment.lifecycle_generation
                 })
-                .map(|reported| {
-                    (
-                        reported.accelerator_memory.clone(),
-                        reported.started_context,
-                    )
-                }),
+                .cloned(),
             controller_status_section::Payload::Application(_) => None,
         })
         .into_iter()
-        .map(|(evidence, reported)| {
-            let (accelerator_memory, started_context) = reported.unwrap_or_default();
-            ModelStatusEvidence {
-                evidence,
-                accelerator_memory,
-                started_context,
-            }
-        })
+        .map(|(evidence, report)| ModelStatusEvidence { evidence, report })
         .collect()
     }
 
@@ -863,13 +850,15 @@ pub struct NodeDeploymentReference<'a> {
     pub lifecycle_generation: u64,
 }
 
-/// Status evidence of one node-hosted model deployment, with the accelerator memory and the
-/// started context its hosting node reports; both are present only with Current evidence.
+/// Status evidence of one node-hosted model deployment, with what its hosting node's current
+/// status reports of it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelStatusEvidence {
     pub evidence: DeploymentStatusEvidence,
-    pub accelerator_memory: Option<AcceleratorMemoryObservation>,
-    pub started_context: Option<StartedContext>,
+
+    /// The node's report of the deployment's declared generation, present only with Current
+    /// evidence. It never outlives the status that carries it.
+    pub report: Option<ModelDeploymentStatus>,
 }
 
 /// Status evidence of one node-hosted application deployment and the per-unit accelerator
@@ -1436,9 +1425,13 @@ mod tests {
             application::private::v1::{
                 ApplicationControllerStatusSection, ApplicationDeploymentStatus,
             },
-            model::private::v1::{
-                ModelBindingReadiness, ModelControllerStatusSection, ModelDeploymentStatus,
-                ModelLifecycleObservation,
+            deployment::v1::AcceleratorMemoryObservation,
+            model::{
+                private::v1::{
+                    ModelBindingReadiness, ModelControllerStatusSection, ModelDeploymentStatus,
+                    ModelLifecycleObservation,
+                },
+                v1::StartedContext,
             },
             site::{
                 private::v1::{
@@ -1772,20 +1765,13 @@ mod tests {
             [
                 (
                     DeploymentStatusEvidence::Current,
-                    Some(reported_memory()),
-                    Some(reported_context())
+                    Some(model_report("model-one", 7))
                 ),
-                (DeploymentStatusEvidence::AcknowledgementPending, None, None),
-                (DeploymentStatusEvidence::AcknowledgementPending, None, None),
-                (DeploymentStatusEvidence::Unavailable, None, None),
+                (DeploymentStatusEvidence::AcknowledgementPending, None),
+                (DeploymentStatusEvidence::AcknowledgementPending, None),
+                (DeploymentStatusEvidence::Unavailable, None),
             ]
-            .map(|(evidence, accelerator_memory, started_context)| {
-                ModelStatusEvidence {
-                    evidence,
-                    accelerator_memory,
-                    started_context,
-                }
-            })
+            .map(|(evidence, report)| ModelStatusEvidence { evidence, report })
         );
     }
 
@@ -2912,20 +2898,25 @@ mod tests {
             sections: vec![ControllerStatusSection {
                 payload: Some(controller_status_section::Payload::Model(
                     ModelControllerStatusSection {
-                        deployments: vec![ModelDeploymentStatus {
-                            model_deployment_id: deployment_id.to_owned(),
-                            lifecycle_generation,
-                            lifecycle: ModelLifecycleObservation::Ready as i32,
-                            binding_readiness: ModelBindingReadiness::Ready as i32,
-                            state_revision: 1,
-                            accelerator_memory: Some(reported_memory()),
-                            started_context: Some(reported_context()),
-                            ..Default::default()
-                        }],
+                        deployments: vec![model_report(deployment_id, lifecycle_generation)],
                         cleanup_evidence: Vec::new(),
                     },
                 )),
             }],
+        }
+    }
+
+    /// A ready deployment generation as every model status of these tests reports it.
+    fn model_report(deployment_id: &str, lifecycle_generation: u64) -> ModelDeploymentStatus {
+        ModelDeploymentStatus {
+            model_deployment_id: deployment_id.to_owned(),
+            lifecycle_generation,
+            lifecycle: ModelLifecycleObservation::Ready as i32,
+            binding_readiness: ModelBindingReadiness::Ready as i32,
+            state_revision: 1,
+            accelerator_memory: Some(reported_memory()),
+            started_context: Some(reported_context()),
+            ..Default::default()
         }
     }
 

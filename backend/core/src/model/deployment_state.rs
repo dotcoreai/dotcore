@@ -873,6 +873,21 @@ pub(super) fn unloading_state(previous: Option<&ModelDeploymentState>) -> ModelD
     state
 }
 
+/// Failed state of a teardown the runtime could not finish, so the workload may still run.
+pub(super) fn teardown_failed_state(
+    previous: Option<&ModelDeploymentState>,
+) -> ModelDeploymentState {
+    let mut state = unloading_state(previous);
+    state.status = ModelDeploymentStatus::Failed as i32;
+    state.status_message = "teardown failed".to_owned();
+    state.failure = Some(ModelDeploymentFailure {
+        code: "runtime_teardown_failed".to_owned(),
+        message: "Runtime teardown failed. Retry the unload or inspect runtime state.".to_owned(),
+        diagnostics: Vec::new(),
+    });
+    state
+}
+
 pub(super) fn pausing_state(previous: Option<&ModelDeploymentState>) -> ModelDeploymentState {
     let mut state = previous.cloned().unwrap_or_else(loading_state);
     state.status = ModelDeploymentStatus::Pausing as i32;
@@ -920,6 +935,25 @@ pub(super) fn failed_state(
     state.updated_at = Some(now());
     state.failure = Some(failure);
     state
+}
+
+/// Whether a deployment that failed with `failure` has no workload process left: its engine
+/// stopped during startup or crashed for good, or it never ran. Any other failure, such as a
+/// teardown the runtime could not finish, a start whose outcome is uncertain, or an engine left
+/// running unserved, may leave the process running.
+pub(super) fn failure_stops_workload(failure: Option<&ModelDeploymentFailure>) -> bool {
+    failure.is_some_and(|failure| {
+        matches!(
+            failure.code.as_str(),
+            "engine_startup_failed"
+                | "engine_insufficient_memory"
+                | "engine_unsupported_operating_system"
+                | "engine_crashed_repeatedly"
+                | "engine_image_acquisition_failed"
+                | "runtime_realization_failed"
+                | "resume_recovery_required"
+        )
+    })
 }
 
 pub(super) fn deployment_status_state(

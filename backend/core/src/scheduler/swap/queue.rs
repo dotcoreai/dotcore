@@ -13,7 +13,7 @@ use std::{
 };
 
 use dotcore_domain::deployment::ModelDeploymentId;
-use dotcore_proto::dotcore::model::v1::{ModelDeploymentDesiredState, ModelDeploymentStatus};
+use dotcore_proto::dotcore::model::v1::ModelDeploymentDesiredState;
 use tokio::{sync::watch, time::Instant};
 use tracing::{debug, info, warn};
 
@@ -404,7 +404,7 @@ enum MemberPhase {
 }
 
 /// Why a swap ended.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum SwapEnd {
     /// The wake it made room for ended: ready, failed, refused or withdrawn.
     WakeEnded,
@@ -412,8 +412,9 @@ enum SwapEnd {
     /// The member it made room for was torn down first.
     Withdrawn,
 
-    /// Its earliest held request's deadline passed before the resume.
-    Deadline,
+    /// Its earliest held request's deadline passed before the resume, with the members whose
+    /// memory it still waited for.
+    Deadline { blocking: Vec<ModelDeploymentId> },
 
     /// The member it made room for needed none any more: it was resumed by hand or left its
     /// swap group.
@@ -454,7 +455,9 @@ impl Swap {
             .is_some_and(|deadline| deadline <= context.now)
         {
             context.wakes.end(&self.deployment_id, WakeEnd::WaitLimit);
-            return Some(SwapEnd::Deadline);
+            return Some(SwapEnd::Deadline {
+                blocking: self.blocking(context),
+            });
         }
         if let Some(end) = self.stop_making_room(context, actions) {
             return Some(end);
@@ -480,10 +483,10 @@ impl Swap {
             .members
             .values()
             .all(|phase| *phase == MemberPhase::Done);
-        let released = self.releasing.iter().all(|member| {
-            let state = context.states.get(member);
-            stopped(state) || (!context.pausing.contains(member) && running_by_intent(state))
-        });
+        let released = self
+            .releasing
+            .iter()
+            .all(|member| released(member, context));
         if members_stopped && released {
             self.resumed_at = Some(context.now);
             info!(
@@ -494,6 +497,21 @@ impl Swap {
             actions.push(SwapAction::Resume(self.deployment_id.clone()));
         }
         None
+    }
+
+    /// The members whose memory the swap still waits for: closed ones not stopped yet, and
+    /// pausing ones not released yet.
+    fn blocking(&self, context: &SwapContext<'_>) -> Vec<ModelDeploymentId> {
+        let closed = self
+            .members
+            .iter()
+            .filter(|(_, phase)| **phase != MemberPhase::Done)
+            .map(|(member, _)| member);
+        let pausing = self
+            .releasing
+            .iter()
+            .filter(|member| !released(member, context));
+        closed.chain(pausing).cloned().collect()
     }
 
     /// Ends the swap once the requested member needs no room: it was resumed by hand, or it left
@@ -542,17 +560,18 @@ impl Swap {
                 activity.reopen(member, CloseOwner::Swap);
             }
         }
-        let outcome = match end {
-            SwapEnd::WakeEnded => "wake_ended",
-            SwapEnd::Withdrawn => "withdrawn",
-            SwapEnd::Deadline => "deadline",
-            SwapEnd::Unneeded => "unneeded",
+        let (outcome, blocking) = match end {
+            SwapEnd::WakeEnded => ("wake_ended", Vec::new()),
+            SwapEnd::Withdrawn => ("withdrawn", Vec::new()),
+            SwapEnd::Deadline { blocking } => ("deadline", blocking),
+            SwapEnd::Unneeded => ("unneeded", Vec::new()),
         };
         info!(
             event_kind = "scheduler_swap_ended",
             deployment_id = self.deployment_id.as_str(),
             node_id = node,
             outcome,
+            blocking = ?blocking.iter().map(ModelDeploymentId::as_str).collect::<Vec<_>>(),
             "swap ended; the members it closed are open again"
         );
     }
@@ -715,15 +734,18 @@ fn role(
     MemberRole::Kept
 }
 
-/// Whether a deployment no longer holds memory a swap waits for: paused by intent and reported
-/// paused, failed, or gone.
+/// Whether a pausing member no longer holds memory the swap waits for: stopped, or resumed by
+/// hand once its pause settled.
+fn released(member: &ModelDeploymentId, context: &SwapContext<'_>) -> bool {
+    let state = context.states.get(member);
+    stopped(state) || (!context.pausing.contains(member) && running_by_intent(state))
+}
+
+/// Whether a deployment no longer holds memory a swap waits for: its node confirmed its process
+/// stopped, or its removal, which ends the deployment. A confirmation stays true when the node
+/// goes silent.
 fn stopped(state: Option<&DeploymentState>) -> bool {
-    gone(state)
-        || state.is_some_and(|state| match state.status {
-            ModelDeploymentStatus::Failed => true,
-            ModelDeploymentStatus::Paused => state.desired == ModelDeploymentDesiredState::Paused,
-            _ => false,
-        })
+    state.is_none_or(|state| state.stopped)
 }
 
 /// Whether a deployment is torn down or no longer exists.
@@ -739,9 +761,13 @@ fn running_by_intent(state: Option<&DeploymentState>) -> bool {
 mod tests {
     use std::{collections::BTreeSet, time::Duration};
 
-    use dotcore_domain::timing::Timing;
-    use dotcore_proto::dotcore::scheduling::v1::{
-        DeleteSchedulingRuleRequest, SchedulingRuleMemberStatus,
+    use dotcore_domain::{
+        test_support::tracing::{Record, capture_records_async},
+        timing::Timing,
+    };
+    use dotcore_proto::dotcore::{
+        model::v1::ModelDeploymentStatus,
+        scheduling::v1::{DeleteSchedulingRuleRequest, SchedulingRuleMemberStatus},
     };
 
     use super::*;
@@ -1085,8 +1111,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_member_that_fails_or_is_torn_down_while_pausing_never_holds_the_swap() {
+    async fn a_member_that_fails_or_whose_removal_is_confirmed_while_pausing_never_holds_the_swap()
+    {
         let fixture = on_one_gpu(0, &[("wanted", 8)], &[("failing", 4), ("removed", 4)]);
+        let recheck = Timing::test().scheduling.recheck_interval;
         fixture.lifecycle.report_paused(false);
         let started = fixture.now();
         let scheduler = group(&fixture, &["wanted", "failing", "removed"]);
@@ -1097,6 +1125,21 @@ mod tests {
             ["failing", "removed"]
         );
 
+        // A removal its node hasn't confirmed still holds the member's memory.
+        fixture
+            .lifecycle
+            .set_all(["removed"], ModelDeploymentDesiredState::Teardown);
+        fixture
+            .lifecycle
+            .set_status("failing", ModelDeploymentStatus::Failed);
+        let first = fixture.clock.advance_to_next_wake_within(recheck).await;
+        // The next recheck is only planned once the decision at the first one is complete.
+        let second = fixture.clock.advance_to_next_wake_within(recheck).await;
+        assert_eq!(first, started + recheck);
+        assert_eq!(second, started + 2 * recheck);
+        assert_eq!(fixture.lifecycle.resumes(), []);
+
+        // The node confirms the removal, which ends the deployment.
         fixture.lifecycle.remove("removed");
         fixture
             .lifecycle
@@ -1104,10 +1147,72 @@ mod tests {
 
         assert_eq!(
             fixture.lifecycle.until_resumes(1).await,
+            [("wanted".to_owned(), second)]
+        );
+        fixture.ready(&["wanted"]);
+        assert_eq!(join(waiter).await, WakeEnd::Ready);
+    }
+
+    #[tokio::test]
+    async fn a_confirmed_pause_releases_its_member_after_its_node_goes_silent() {
+        let fixture = on_one_gpu(0, &[("wanted", 4)], &[("running", 4)]);
+        fixture.lifecycle.report_paused(false);
+        let started = fixture.now();
+        let scheduler = group(&fixture, &["wanted", "running"]);
+        let _task = scheduler.start();
+        let waiter = wait_in_background(fixture.signals.wake(candidates(&["wanted"])));
+        assert_eq!(names(fixture.lifecycle.until_pauses(1).await), ["running"]);
+        until_member(&scheduler, "wanted", |member| member.waking).await;
+
+        // The node confirms the pause, then goes silent before the swap reads it.
+        fixture
+            .lifecycle
+            .set_status("running", ModelDeploymentStatus::Paused);
+        fixture.lifecycle.silence("running");
+
+        assert_eq!(
+            fixture.lifecycle.until_resumes(1).await,
             [("wanted".to_owned(), started)]
         );
         fixture.ready(&["wanted"]);
         assert_eq!(join(waiter).await, WakeEnd::Ready);
+    }
+
+    #[tokio::test]
+    async fn a_removal_its_silent_node_never_confirms_holds_the_swap_until_the_deadline() {
+        let ((), records, _) = capture_records_async(|| async {
+            let fixture = on_one_gpu(0, &[("wanted", 4)], &[("removed", 4)]);
+            fixture.lifecycle.report_paused(false);
+            let scheduler = group(&fixture, &["wanted", "removed"]);
+            let _task = scheduler.start();
+            let waiter = wait_in_background(fixture.signals.wake(candidates(&["wanted"])));
+            assert_eq!(names(fixture.lifecycle.until_pauses(1).await), ["removed"]);
+            until_member(&scheduler, "wanted", |member| member.waking).await;
+
+            fixture
+                .lifecycle
+                .set_all(["removed"], ModelDeploymentDesiredState::Teardown);
+            fixture.lifecycle.silence("removed");
+            fixture.clock.advance(Timing::test().scheduling.wait_limit);
+
+            assert_eq!(join(waiter).await, WakeEnd::WaitLimit);
+            assert_eq!(fixture.lifecycle.resumes(), []);
+        })
+        .await;
+
+        let ended = records
+            .iter()
+            .filter_map(|record| match record {
+                Record::Event { fields, .. }
+                    if fields.get("event_kind").map(String::as_str)
+                        == Some("\"scheduler_swap_ended\"") =>
+                {
+                    Some((fields["outcome"].as_str(), fields["blocking"].as_str()))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(ended, [("\"deadline\"", "[\"removed\"]")]);
     }
 
     #[tokio::test]
