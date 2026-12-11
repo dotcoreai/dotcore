@@ -149,6 +149,14 @@ mod tests {
                 PreparationPlan::Skip,
             ),
             (
+                "blocked for recovery",
+                declaration(ModelDeploymentDesiredState::Present, |desired| {
+                    desired.lifecycle_recovery_required = true;
+                }),
+                Some(&loading),
+                PreparationPlan::Skip,
+            ),
+            (
                 "recovery before an unspecified desired state",
                 declaration(ModelDeploymentDesiredState::Unspecified, |desired| {
                     desired.lifecycle_recovery_required = true;

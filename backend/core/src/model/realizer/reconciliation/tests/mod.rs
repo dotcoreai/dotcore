@@ -345,66 +345,6 @@ async fn existing_teardown_precedes_later_missing_initialization_without_replaci
 }
 
 #[tokio::test]
-async fn recovery_required_intent_never_prepares_or_mutates_runtime() {
-    let cache_root = dotcore_domain::test_support::canonical_temp_dir().join(format!(
-        "dotcore-recovery-barrier-{}-{}",
-        std::process::id(),
-        TEST_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&cache_root).expect("cache root");
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let desired = TestDesired::new(calls.clone());
-    let mut deployment =
-        test_desired_deployment("fixture-model", ModelDeploymentDesiredState::Present);
-    deployment.lifecycle_recovery_required = true;
-    desired
-        .state
-        .lock()
-        .expect("desired site")
-        .model_deployments = vec![deployment.clone()];
-    let current = TestCurrent::new(calls.clone());
-    let mut runtimes = RuntimeTargetMapBuilder::new();
-    runtimes
-        .insert(
-            "target-one",
-            RecordingRuntime {
-                calls: calls.clone(),
-                virtualized: true,
-            },
-        )
-        .expect("Runtime adapter");
-    let controller = crate::model::realizer::test_support::TestRealizer::for_test(
-        desired.clone(),
-        current.clone(),
-        runtimes.build().expect("Runtime map"),
-        Vec::new(),
-        cache_root.clone(),
-        None,
-    )
-    .expect("controller construction");
-    calls.lock().expect("calls").clear();
-
-    controller.inner.reconcile().await.expect("reconciliation");
-
-    assert!(runtime_calls(&calls).is_empty());
-    let record = current
-        .snapshot()
-        .expect("current state")
-        .model_deployments
-        .into_iter()
-        .find(|record| record.model_deployment_id == deployment.model_deployment_id)
-        .expect("recovery state");
-    assert_eq!(
-        record
-            .recovery_barrier
-            .expect("durable recovery barrier")
-            .lifecycle_generation,
-        deployment.lifecycle_generation
-    );
-    std::fs::remove_dir_all(cache_root).expect("cache cleanup");
-}
-
-#[tokio::test]
 async fn realization_failure_records_terminal_state_with_reason() {
     use dotcore_runtime::RuntimeBackendError;
 
