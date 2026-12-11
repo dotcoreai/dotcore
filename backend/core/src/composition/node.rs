@@ -881,7 +881,7 @@ async fn construct_model_realizer(
     state: FileNodeState,
     runtimes: crate::dispatch::model::RuntimeTargetMap,
     cache: PathBuf,
-) -> anyhow::Result<NodeModelRealizer> {
+) -> anyhow::Result<crate::model::realizer::ModelRealizer> {
     let observations = runtimes
         .discover_workloads()
         .await
@@ -1058,14 +1058,11 @@ async fn application_realizer_for(
 type NodeModelInput =
     crate::model::realizer::NodePinnedModelInput<crate::model::realizer::NodeViewModelInput>;
 
-type NodeModelRealizer =
-    crate::model::realizer::ModelRealizer<crate::model::realizer::DurableModelRealizationResults>;
-
 /// Slot holding the node model realizer once its first construction succeeds, the tasks that
 /// construct it and keep its Nix roots, aborted with the node, and the realizer's shutdown,
 /// cancelled with the node.
 struct NodeModelLifecycle {
-    realizer: Arc<Mutex<Option<NodeModelRealizer>>>,
+    realizer: Arc<Mutex<Option<crate::model::realizer::ModelRealizer>>>,
     construction: Arc<Mutex<Option<tokio::task::AbortHandle>>>,
     root_keeper: Arc<Mutex<Option<tokio::task::AbortHandle>>>,
     shutdown: tokio_util::sync::CancellationToken,

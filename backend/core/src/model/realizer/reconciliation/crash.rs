@@ -122,10 +122,7 @@ impl CrashTracker {
     }
 }
 
-impl<R> ModelRealizerInner<R>
-where
-    R: crate::model::realizer::ModelRealizationResults,
-{
+impl ModelRealizerInner {
     /// Records that this node started the deployment's engine, or saw it running, in its current
     /// lifecycle generation, given its `retained` state of the generation.
     pub(super) fn record_engine_ran(

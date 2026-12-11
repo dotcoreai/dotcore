@@ -246,10 +246,7 @@ impl NodeLaunchPinning {
     }
 }
 
-impl<R> ModelRealizerInner<R>
-where
-    R: crate::model::realizer::ModelRealizationResults,
-{
+impl ModelRealizerInner {
     /// Resolves the engine of every withheld deployment once and retains its pin before the
     /// deployment reaches reconciliation. An engine that cannot be pinned, or a launch that does
     /// not resolve, fails only its own deployment, and is retried only for a later lifecycle
@@ -1589,7 +1586,7 @@ mod tests {
     }
 
     async fn reconcile_until(
-        realizer: &NodeRealizer,
+        realizer: &ModelRealizer,
         node: &Node,
         status: ModelDeploymentStatus,
     ) -> ModelDeploymentState {
@@ -1597,7 +1594,7 @@ mod tests {
     }
 
     async fn reconcile_until_of(
-        realizer: &NodeRealizer,
+        realizer: &ModelRealizer,
         node: &Node,
         deployment_id: &str,
         status: ModelDeploymentStatus,
@@ -1619,9 +1616,6 @@ mod tests {
             node.state_of(deployment_id)
         );
     }
-
-    type NodeRealizer =
-        ModelRealizer<crate::model::realizer::realization::DurableModelRealizationResults>;
 
     /// One node with a retained state file and a simulated runtime that records the image
     /// of every workload it creates; both survive realizer restarts.
@@ -1666,7 +1660,7 @@ mod tests {
             }
         }
 
-        fn realizer(&self, images: &TestPins) -> NodeRealizer {
+        fn realizer(&self, images: &TestPins) -> ModelRealizer {
             self.realizer_for(self.pinned_input(images))
         }
 
@@ -1680,7 +1674,7 @@ mod tests {
             .expect("pinned input")
         }
 
-        fn realizer_for(&self, input: NodePinnedModelInput<ProjectedTestInput>) -> NodeRealizer {
+        fn realizer_for(&self, input: NodePinnedModelInput<ProjectedTestInput>) -> ModelRealizer {
             ModelRealizer::new_node_realizer(
                 NodeModelRealizerDependencies {
                     input,

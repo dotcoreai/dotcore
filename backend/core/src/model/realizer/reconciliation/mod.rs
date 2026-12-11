@@ -92,10 +92,7 @@ mod workload_transition;
 
 pub(super) use crash::CrashTracker;
 
-impl<R> ModelRealizerInner<R>
-where
-    R: crate::model::realizer::ModelRealizationResults,
-{
+impl ModelRealizerInner {
     pub(super) async fn reconcile(&self) -> Result<ReconcileOutcome, ModelLifecycleError> {
         let span = tracing::debug_span!(
             "model_reconcile",
@@ -3639,10 +3636,7 @@ impl From<WorkloadObservation> for TransitionedWorkload {
     }
 }
 
-impl<R> super::ModelRealizer<R>
-where
-    R: crate::model::realizer::ModelRealizationResults + 'static,
-{
+impl super::ModelRealizer {
     /// Starts the observer that reconciles desired deployments with runtime observations.
     pub(crate) fn start_observer(&self) {
         let mut started = self

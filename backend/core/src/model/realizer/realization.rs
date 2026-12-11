@@ -20,14 +20,14 @@ use crate::model::realizer::ModelRealizationResults;
 /// transaction, and once confirmed tells the deployment's log follows it is removed. A log
 /// removal failure is reported but never blocks the confirmation.
 #[derive(Clone)]
-pub(crate) struct DurableModelRealizationResults {
+pub(super) struct DurableModelRealizationResults {
     state: FileNodeState,
     preparation_logs: PreparationLogs,
     workload_lifecycle: WorkloadLifecycle,
 }
 
 impl DurableModelRealizationResults {
-    pub(crate) fn new(
+    pub(super) fn new(
         state: FileNodeState,
         preparation_logs: PreparationLogs,
         workload_lifecycle: WorkloadLifecycle,

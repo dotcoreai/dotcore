@@ -113,10 +113,7 @@ impl TeardownError {
         )
     }
 }
-impl<R> ModelRealizerInner<R>
-where
-    R: crate::model::realizer::ModelRealizationResults,
-{
+impl ModelRealizerInner {
     pub(super) async fn reconcile_absent(
         &self,
         site: &Site,
@@ -499,10 +496,7 @@ pub(super) fn record_teardown_failure(
     Ok(())
 }
 
-impl<R> ModelRealizerInner<R>
-where
-    R: crate::model::realizer::ModelRealizationResults,
-{
+impl ModelRealizerInner {
     /// Removes local operational state and returns exact cleanup evidence to the manager owner.
     pub(super) fn finalize_absent(
         &self,
@@ -1142,9 +1136,7 @@ mod tests {
         current: &FileNodeState,
         calls: &Arc<Mutex<Vec<&'static str>>>,
         workload_lifecycle: &WorkloadLifecycle,
-    ) -> crate::model::realizer::ModelRealizer<
-        crate::model::realizer::realization::DurableModelRealizationResults,
-    > {
+    ) -> crate::model::realizer::ModelRealizer {
         let projection =
             NodeViewProjection::for_site_node(site, "node-one").expect("node projection");
         let workload = teardown_workload_identity();
@@ -1417,7 +1409,7 @@ mod tests {
         desired: TestDesired,
         current: TestCurrent,
         _calls: Arc<Mutex<Vec<&'static str>>>,
-    ) -> ModelRealizerInner<TestDesired> {
+    ) -> ModelRealizerInner {
         let (serving_targets_publisher, serving_targets_source) =
             crate::serving_state::ServingTargetsPublisher::new();
         ModelRealizerInner {
@@ -1425,7 +1417,7 @@ mod tests {
             preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
                 std::path::Path::new("/test-preparation-logs"),
             ),
-            results: desired.clone(),
+            results: Arc::new(desired.clone()),
             target_capabilities: crate::model::test_support::test_target_capability_source(),
 
             desired: Arc::new(desired),
