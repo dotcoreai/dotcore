@@ -44,7 +44,7 @@ use crate::application::{
 };
 use crate::workload_storage::{deployment_storage, workload_storage};
 
-pub(super) fn workload_group_launch(
+pub(in crate::application) fn workload_group_launch(
     desired: &ApplicationDeploymentDeclaration,
     publication_host: Ipv4Addr,
     inference_route_resolver: &dyn InferenceRouteResolver,
@@ -80,7 +80,9 @@ pub(super) fn deployment_site_node_id(
 
 /// Returns the data storage placed with one application deployment alone: its launch attaches
 /// deployment-placed bindings under this key and its teardown removes it.
-pub(super) fn deployment_data(desired: &ApplicationDeploymentDeclaration) -> WorkloadStorageKey {
+pub(in crate::application) fn deployment_data(
+    desired: &ApplicationDeploymentDeclaration,
+) -> WorkloadStorageKey {
     deployment_storage(WorkloadStorageKind::Data, &deployment_storage_key(desired))
 }
 

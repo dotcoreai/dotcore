@@ -68,9 +68,9 @@ use super::{
     logs::NodeApplicationLogs,
     metrics::{HostedApplication, HostedApplicationResources, HostedService},
     outcome_uncertain_with_source,
-    realizer::{ApplicationRealizer, NodeRealization, RealizerDependencies},
     resources::GroupResourceAttribution,
 };
+use crate::application::realizer::{ApplicationRealizer, NodeRealization, RealizerDependencies};
 use crate::{
     application::repository::CurrentApplicationRepository,
     deployment_logs::{PreparationLogs, PreparationOwner, WorkloadLifecycle},
@@ -430,12 +430,12 @@ impl ApplicationRealizationResults for DurableNodeRecords {
 /// The assignment and installed view each deployment last reconciled, so status reports the
 /// view revision only while the installed assignment is still the one reconciled.
 #[derive(Clone, Default)]
-pub(super) struct ReconciledAssignments {
+pub(in crate::application) struct ReconciledAssignments {
     reconciled: Arc<Mutex<BTreeMap<String, (ActionAssignment, RealizedView)>>>,
 }
 
 impl ReconciledAssignments {
-    pub(super) fn record(
+    pub(in crate::application) fn record(
         &self,
         deployment_id: &str,
         assignment: &ActionAssignment,

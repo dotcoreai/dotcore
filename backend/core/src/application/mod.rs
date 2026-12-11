@@ -3,6 +3,7 @@
 mod binding;
 mod controller;
 mod published_port;
+mod realizer;
 mod recommendation;
 pub mod repository;
 mod secret_form;

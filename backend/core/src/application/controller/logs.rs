@@ -25,8 +25,8 @@ use dotcore_site::view::fencing::AcceptedApplicationOwnerInput;
 use super::{
     ApplicationController, ApplicationLifecycleError, ApplicationOwner, InferenceRouteResolver,
     NodeRealizationRecords, classify_application_assignment, launch::workload_group_launch,
-    reconciliation::with_launch_identities,
 };
+use crate::application::realizer::reconciliation::with_launch_identities;
 use crate::application::repository::{
     ApplicationDeclarationRepository, CurrentApplicationRepository,
 };
@@ -572,7 +572,7 @@ fn step_sources(services: &[RuntimeLogSource]) -> Vec<PreparationStep> {
 ///
 /// Credentials reach an application only as secret parameters or secret attachments, so every
 /// other launch value is shown as is.
-pub(super) fn deployment_protected_values(
+pub(in crate::application) fn deployment_protected_values(
     deployment: &ApplicationDeploymentDeclaration,
 ) -> ProtectedLogValues {
     ProtectedLogValues::new(

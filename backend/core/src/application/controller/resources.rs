@@ -45,7 +45,7 @@ pub(crate) struct ServiceHostResources {
 /// Clones share the same groups and readings, so the realizer that tracks groups, the collection
 /// that reads them and the status that projects them use one view.
 #[derive(Clone)]
-pub(super) struct GroupResourceAttribution {
+pub(in crate::application) struct GroupResourceAttribution {
     inventory: Arc<dyn HardwareInventorySource>,
     port: Arc<dyn GroupResourcesPort>,
     state: Arc<Mutex<ResourceState>>,
@@ -65,7 +65,7 @@ impl GroupResourceAttribution {
 
     /// Reads the deployment's group, as `launch` on `execution_target_id`, with every collection
     /// from now on. A different launch than the one already read starts its units afresh.
-    pub(super) fn track(
+    pub(in crate::application) fn track(
         &self,
         deployment_id: &str,
         execution_target_id: &str,
@@ -84,12 +84,12 @@ impl GroupResourceAttribution {
     }
 
     /// Stops reading the deployment's group and drops every reading of it.
-    pub(super) fn forget(&self, deployment_id: &str) {
+    pub(in crate::application) fn forget(&self, deployment_id: &str) {
         self.state().forget(deployment_id);
     }
 
     /// Keeps reading exactly the deployments still assigned this pass.
-    pub(super) fn retain(&self, retained: &BTreeSet<&str>) {
+    pub(in crate::application) fn retain(&self, retained: &BTreeSet<&str>) {
         let mut state = self.state();
         let dropped = state
             .tracked

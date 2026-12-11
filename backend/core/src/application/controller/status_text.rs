@@ -13,9 +13,9 @@ use dotcore_proto::dotcore::application::{
     v1::{ApplicationDeploymentFailure, ApplicationDeploymentState},
 };
 
-use super::{
-    errors::DeploymentFailureCode,
-    readiness::{ENDPOINT_NOT_ASSIGNED_STAGE, ENDPOINT_NOT_READY_STAGE, GROUP_NOT_RUNNING_STAGE},
+use super::errors::DeploymentFailureCode;
+use crate::application::realizer::readiness::{
+    ENDPOINT_NOT_ASSIGNED_STAGE, ENDPOINT_NOT_READY_STAGE, GROUP_NOT_RUNNING_STAGE,
 };
 
 /// Failure code recorded when runtime workload group creation fails.

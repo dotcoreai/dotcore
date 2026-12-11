@@ -28,10 +28,6 @@ use dotcore_site::{
 use tracing::{debug, error, info, warn};
 
 use super::crash::failed_state_of_generation;
-use super::errors::{
-    DeploymentFailureCode, DeploymentReconcileFailure, RetainedTargetMismatch,
-    coded_deployment_failure, deployment_failure, diagnosed_deployment_failure,
-};
 use super::observation::{
     ExactOwnedObservation, exact_owned_observation, group_has_absent_unit,
     group_has_active_or_unavailable_unit, group_has_stopped_unit, group_has_stopping_unit,
@@ -39,13 +35,37 @@ use super::observation::{
 };
 use super::readiness::{EndpointProbe, awaits_readiness};
 use super::*;
+use crate::application::controller::errors::{
+    DeploymentFailureCode, DeploymentReconcileFailure, RetainedTargetMismatch,
+    coded_deployment_failure, deployment_failure, diagnosed_deployment_failure,
+};
+use crate::application::controller::{
+    errors::{configuration, configuration_with_source},
+    realization::{ApplicationRealizationSnapshot, RealizedView},
+    state::{
+        current_error, desired_state, paused_state, pausing_state, preparing_state,
+        reconcile_failure_state, settled_state, stopped_state, unavailable_state, with_start_steps,
+        workload_creation_failure_state,
+    },
+    validate_retained_target,
+};
 use crate::deployment_logs::PreparationOwner;
 use crate::dispatch::application::{ApplicationRuntimeError, TargetWorkloadGroupObservation};
+use dotcore_proto::dotcore::{
+    application::v1::{
+        ApplicationDeploymentDeclaration, ApplicationDeploymentDesiredState,
+        ApplicationDeploymentState, ApplicationLifecycleState, CurrentApplicationDeployment,
+    },
+    site::v1::Site,
+};
+use std::collections::BTreeMap;
 
 impl ApplicationRealizer {
     /// Runs one serialized pass and reports whether any deployment still awaits its primary
     /// endpoint, so the observer probes again soon.
-    pub(super) async fn reconcile(&self) -> Result<ReconcileOutcome, ApplicationLifecycleError> {
+    pub(in crate::application) async fn reconcile(
+        &self,
+    ) -> Result<ReconcileOutcome, ApplicationLifecycleError> {
         let _operation = self.coordination.operation.lock().await;
         let cancellation = self.shutdown.child_token();
         *self
@@ -245,7 +265,7 @@ impl ApplicationRealizer {
             Ok(effective) => effective,
             Err(failure) => return DeploymentPass::reconciled(Err(failure)),
         };
-        let launch = match super::launch::workload_group_launch(
+        let launch = match crate::application::controller::launch::workload_group_launch(
             &effective,
             self.publication_host,
             self.inference_route_resolver.as_ref(),
@@ -352,7 +372,7 @@ impl ApplicationRealizer {
                     .runtimes
                     .storage_exists(
                         execution_target_id,
-                        &super::launch::deployment_data(deployment),
+                        &crate::application::controller::launch::deployment_data(deployment),
                     )
                     .await
                     .map_err(|source| deployment_failure("runtime-ownership", source))?
@@ -536,7 +556,7 @@ impl ApplicationRealizer {
                     token,
                     &placement.execution_target_id,
                     &deployment.application_deployment_id,
-                    &super::launch::deployment_data(deployment),
+                    &crate::application::controller::launch::deployment_data(deployment),
                 )
                 .await
                 .map_err(|source| deployment_failure("runtime-cleanup", source))?;
@@ -1561,7 +1581,7 @@ impl<'a> PassRecord<'a> {
 }
 
 /// Returns `deployment` with each empty launch identity replaced by its node pin.
-pub(super) fn with_launch_identities(
+pub(in crate::application) fn with_launch_identities(
     deployment: &ApplicationDeploymentDeclaration,
     pins: &[NodeResolvedLaunchIdentity],
 ) -> ApplicationDeploymentDeclaration {
@@ -1705,7 +1725,8 @@ fn redacted_debug(
     error: &dyn std::fmt::Debug,
     deployment: &ApplicationDeploymentDeclaration,
 ) -> String {
-    super::logs::deployment_protected_values(deployment).redact(&format!("{error:?}"))
+    crate::application::controller::logs::deployment_protected_values(deployment)
+        .redact(&format!("{error:?}"))
 }
 
 #[cfg(test)]

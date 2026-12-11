@@ -20,10 +20,11 @@ use dotcore_proto::dotcore::application::v1::{
 };
 use tokio::time::Instant;
 
-use super::{booting_state, readiness::awaits_readiness};
+use super::readiness::awaits_readiness;
+use crate::application::controller::state::booting_state;
 
 /// Tracks the current start of each deployment a realizer reconciles.
-pub(super) struct StartupTracker {
+pub(in crate::application) struct StartupTracker {
     grace: Duration,
     crash_window: Duration,
     starts: Mutex<BTreeMap<String, Start>>,
@@ -163,10 +164,9 @@ mod tests {
     use dotcore_proto::dotcore::application::v1::{ApplicationEndpoint, ApplicationReadinessState};
 
     use super::*;
-    use crate::application::controller::{
-        deployment_failure_state,
-        readiness::{ENDPOINT_NOT_READY_STAGE, GROUP_NOT_RUNNING_STAGE},
-        unavailable_state,
+    use crate::application::{
+        controller::state::{deployment_failure_state, unavailable_state},
+        realizer::readiness::{ENDPOINT_NOT_READY_STAGE, GROUP_NOT_RUNNING_STAGE},
     };
 
     const GRACE: Duration = Duration::from_secs(60);

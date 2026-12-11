@@ -7,32 +7,26 @@
 //! realizer over its installed node view and reports typed status instead of writing owner
 //! state.
 
-mod accelerator_memory;
-mod crash;
-mod errors;
-mod launch;
-mod logs;
+pub(in crate::application) mod accelerator_memory;
+pub(in crate::application) mod errors;
+pub(in crate::application) mod launch;
+pub(in crate::application) mod logs;
 mod metrics;
-mod node;
+pub(in crate::application) mod node;
 mod node_view;
-mod observation;
 mod operations;
 mod owner;
 mod parameters;
 mod projection;
-mod readiness;
-mod realization;
-mod realizer;
-mod reconciliation;
+pub(in crate::application) mod realization;
 mod remote_status;
-mod resources;
+pub(in crate::application) mod resources;
 mod route_link;
-mod startup;
-mod state;
+pub(in crate::application) mod state;
 mod status_text;
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     future::Future,
     num::NonZeroU16,
     sync::Arc,
@@ -49,8 +43,7 @@ use dotcore_proto::{
             ApplicationDeploymentState, ApplicationEndpoint, ApplicationLifecycleState,
             ApplicationReadinessState, ApplicationServiceLifecycleState,
             ApplicationServiceObservation, CreateApplicationDeploymentRequest,
-            CurrentApplicationDeployment, ListApplicationDeploymentsResponse,
-            ListApplicationTargetsResponse,
+            ListApplicationDeploymentsResponse, ListApplicationTargetsResponse,
         },
         site::v1::{ExecutionTarget as SiteExecutionTarget, Site},
     },
@@ -62,6 +55,11 @@ use dotcore_site::node::{
 #[cfg(test)]
 use dotcore_site::{repository::SiteRepository, store::FileCurrentState};
 use tokio::sync::Mutex as AsyncMutex;
+
+#[cfg(test)]
+use crate::application::realizer::ApplicationRealizer;
+#[cfg(test)]
+use std::collections::BTreeMap;
 
 use crate::application::repository::{
     ApplicationDeclarationRepository, ApplicationLifecycleGenerations, ApplicationRepositoryError,
@@ -76,6 +74,7 @@ pub use logs::ApplicationDeploymentLogController;
 pub(crate) use metrics::{
     APPLICATION_RESOURCES_SOURCE, application_metric_descriptors, application_resource_records,
 };
+#[cfg(test)]
 use node::ReconciledAssignments;
 pub(crate) use node::{
     NodeApplicationComposition, NodeApplicationRealizer, classify_application_assignment,
@@ -91,14 +90,13 @@ use realization::{
     ApplicationRealizationInput, ApplicationRealizationResults, ApplicationRealizationSnapshot,
     NodeRealizationRecords, RealizedView,
 };
-use realizer::ApplicationRealizer;
 pub use route_link::{
     InferenceRouteResolutionError, InferenceRouteResolver, ResolvedInferenceRoute,
 };
 use state::*;
 
 /// Longest one readiness probe of an application deployment may take.
-const READINESS_TIMEOUT: Duration = Duration::from_secs(3);
+pub(in crate::application) const READINESS_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Name catalog applications resolve for the OpenAI-compatible base URL of the site inference
 /// listener.
@@ -453,7 +451,7 @@ fn eligible_target<'a>(
 /// Rechecks a deployment's retained target facts against the current site before any launch is
 /// compiled: the target must still exist on the placement's node with the retained platform and,
 /// unless simulated, the retained whole accelerator device set.
-fn validate_retained_target(
+pub(in crate::application) fn validate_retained_target(
     deployment: &ApplicationDeploymentDeclaration,
     site: &Site,
 ) -> Result<(), ApplicationLifecycleError> {

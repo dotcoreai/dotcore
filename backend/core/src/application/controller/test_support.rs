@@ -1318,7 +1318,7 @@ where
                 current,
                 records: Arc::clone(&records),
             }),
-            super::realizer::RealizerDependencies {
+            crate::application::realizer::RealizerDependencies {
                 runtimes,
                 publication_host: Ipv4Addr::LOCALHOST,
                 launch_pins: artifact_manager.clone().map(|artifacts| {
@@ -1337,7 +1337,7 @@ where
                 timing: Timing::test().application,
                 crash_window: Timing::test().deployment.crash_window,
                 clock: Arc::new(SystemClock),
-                node: super::realizer::NodeRealization {
+                node: crate::application::realizer::NodeRealization {
                     records,
                     reconciled: ReconciledAssignments::default(),
                 },

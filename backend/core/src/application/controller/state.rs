@@ -6,12 +6,12 @@ use dotcore_proto::dotcore::application::v1::{
 };
 use dotcore_runtime::{ObservedWorkloadGroup, WorkloadGroupLaunch};
 
-use super::readiness::{
+use super::*;
+use crate::application::realizer::readiness::{
     ENDPOINT_NOT_ASSIGNED_STAGE, ENDPOINT_NOT_READY_STAGE, GROUP_NOT_RUNNING_STAGE,
 };
-use super::*;
 
-pub(super) fn queued_state() -> ApplicationDeploymentState {
+pub(in crate::application) fn queued_state() -> ApplicationDeploymentState {
     state(
         ApplicationLifecycleState::Queued,
         ApplicationReadinessState::NotReady,
@@ -46,7 +46,7 @@ pub(super) fn starting_state(
 
 /// State recorded while a starting deployment's image is prepared on its node. It keeps the
 /// deployment's history but no failure, readiness, services or endpoint of an earlier start.
-pub(super) fn preparing_state(
+pub(in crate::application) fn preparing_state(
     previous: Option<&ApplicationDeploymentState>,
 ) -> ApplicationDeploymentState {
     let mut state = previous.cloned().unwrap_or_else(queued_state);
@@ -62,7 +62,9 @@ pub(super) fn preparing_state(
 
 /// Rebuilds a booting deployment's state as `Starting`. It keeps the stage, which names what the
 /// deployment waits for, but publishes no endpoint until the deployment is ready.
-pub(super) fn booting_state(mut state: ApplicationDeploymentState) -> ApplicationDeploymentState {
+pub(in crate::application) fn booting_state(
+    mut state: ApplicationDeploymentState,
+) -> ApplicationDeploymentState {
     state.lifecycle_state = ApplicationLifecycleState::Starting as i32;
     state.readiness_state = ApplicationReadinessState::NotReady as i32;
     state.services.clear();
@@ -70,7 +72,7 @@ pub(super) fn booting_state(mut state: ApplicationDeploymentState) -> Applicatio
     state
 }
 
-pub(super) fn pausing_state(
+pub(in crate::application) fn pausing_state(
     previous: Option<&ApplicationDeploymentState>,
 ) -> ApplicationDeploymentState {
     let mut state = previous.cloned().unwrap_or_else(queued_state);
@@ -83,7 +85,7 @@ pub(super) fn pausing_state(
     state
 }
 
-pub(super) fn paused_state(
+pub(in crate::application) fn paused_state(
     previous: Option<&ApplicationDeploymentState>,
 ) -> ApplicationDeploymentState {
     let mut state = previous.cloned().unwrap_or_else(pausing_state_default);
@@ -100,7 +102,7 @@ fn pausing_state_default() -> ApplicationDeploymentState {
     pausing_state(None)
 }
 
-pub(super) fn stopped_state() -> ApplicationDeploymentState {
+pub(in crate::application) fn stopped_state() -> ApplicationDeploymentState {
     state(
         ApplicationLifecycleState::Stopped,
         ApplicationReadinessState::NotReady,
@@ -110,7 +112,7 @@ pub(super) fn stopped_state() -> ApplicationDeploymentState {
     )
 }
 
-pub(super) fn unavailable_state(
+pub(in crate::application) fn unavailable_state(
     stage: &str,
     endpoint: Option<ApplicationEndpoint>,
 ) -> ApplicationDeploymentState {
@@ -123,7 +125,7 @@ pub(super) fn unavailable_state(
     )
 }
 
-pub(super) fn deployment_failure_state(
+pub(in crate::application) fn deployment_failure_state(
     stage: &'static str,
     failure: Option<super::errors::DeploymentFailureCode>,
 ) -> ApplicationDeploymentState {
@@ -134,7 +136,7 @@ pub(super) fn deployment_failure_state(
 
 /// State of a failed reconciliation: `Failed` with its diagnosed summary when its failure is
 /// terminal, and otherwise `Unavailable` with its summary, so the next pass retries it.
-pub(super) fn reconcile_failure_state(
+pub(in crate::application) fn reconcile_failure_state(
     failure: &super::errors::DeploymentReconcileFailure,
 ) -> ApplicationDeploymentState {
     match failure.summary() {
@@ -151,7 +153,7 @@ pub(super) fn reconcile_failure_state(
 
 /// Failed state of a deployment at `stage`, such as a group whose units stopped on their own or
 /// an image that failed to build; nothing of it runs and `failure` says why.
-pub(super) fn failed_state(
+pub(in crate::application) fn failed_state(
     stage: &str,
     failure: ApplicationDeploymentFailure,
 ) -> ApplicationDeploymentState {
@@ -168,7 +170,7 @@ pub(super) fn failed_state(
 
 /// Starting state after a failed workload-group creation, carrying `failure` when the runtime
 /// named a stable cause and the generic creation failure otherwise.
-pub(super) fn workload_creation_failure_state(
+pub(in crate::application) fn workload_creation_failure_state(
     group: &WorkloadGroupLaunch,
     failure: Option<super::errors::DeploymentFailureCode>,
 ) -> ApplicationDeploymentState {
@@ -198,7 +200,7 @@ pub(super) fn workload_creation_failure_state(
     state
 }
 
-pub(super) fn ready_state(
+pub(in crate::application) fn ready_state(
     group: &ObservedWorkloadGroup,
     endpoint: ApplicationEndpoint,
 ) -> ApplicationDeploymentState {
@@ -220,7 +222,7 @@ pub(super) fn ready_state(
     )
 }
 
-pub(super) fn desired_state(
+pub(in crate::application) fn desired_state(
     deployment: &ApplicationDeploymentDeclaration,
 ) -> Result<ApplicationDeploymentDesiredState, ApplicationLifecycleError> {
     match ApplicationDeploymentDesiredState::try_from(deployment.desired_state) {
@@ -256,7 +258,9 @@ pub(super) fn declaration_error(error: ApplicationRepositoryError) -> Applicatio
     }
 }
 
-pub(super) fn current_error(error: ApplicationRepositoryError) -> ApplicationLifecycleError {
+pub(in crate::application) fn current_error(
+    error: ApplicationRepositoryError,
+) -> ApplicationLifecycleError {
     match error {
         error @ (ApplicationRepositoryError::OutcomeUncertain { .. }
         | ApplicationRepositoryError::Poisoned) => super::outcome_uncertain_with_source(
@@ -284,7 +288,7 @@ pub(super) fn partial_current_error(
 /// Settles a rebuilt state against the retained one. Returns `None` when the rebuilt state equals
 /// the retained one apart from timestamps, so the retained record stays untouched. Otherwise
 /// returns the rebuilt state stamped with a fresh `updated_at` and the retained `started_at`.
-pub(super) fn settled_state(
+pub(in crate::application) fn settled_state(
     previous: Option<&ApplicationDeploymentState>,
     mut next: ApplicationDeploymentState,
 ) -> Option<ApplicationDeploymentState> {
@@ -308,7 +312,7 @@ pub(super) fn settled_state(
 /// deployment that prepares or starts without a failure reports every step of a start and the one
 /// its stage stands for; any other state reports none. `previous` holds the steps already
 /// recorded in this start, so the current step never moves back, as when a unit restarts.
-pub(super) fn with_start_steps(
+pub(in crate::application) fn with_start_steps(
     previous: Option<&ApplicationDeploymentSteps>,
     mut state: ApplicationDeploymentState,
 ) -> ApplicationDeploymentState {
@@ -400,10 +404,10 @@ mod tests {
         unavailable_state, with_start_steps,
     };
     use crate::application::controller::errors::DeploymentFailureCode;
-    use crate::application::controller::readiness::{
+    use crate::application::controller::test_support::start_steps;
+    use crate::application::realizer::readiness::{
         ENDPOINT_NOT_ASSIGNED_STAGE, ENDPOINT_NOT_READY_STAGE, GROUP_NOT_RUNNING_STAGE,
     };
-    use crate::application::controller::test_support::start_steps;
 
     #[test]
     fn pause_states_clear_public_readiness_and_endpoint_while_preserving_history() {

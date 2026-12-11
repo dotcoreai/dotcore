@@ -51,14 +51,14 @@ use tokio::{io::AsyncWriteExt, sync::Notify};
 
 use super::launch::{configuration_attachments, secret_attachments};
 use super::launch::{deployment_data, workload_group_launch};
-use super::observation::{exact_owned_observation, stale_owned_group};
-use super::readiness::{
+use super::test_support::*;
+use super::*;
+use crate::application::realizer::observation::{exact_owned_observation, stale_owned_group};
+use crate::application::realizer::readiness::{
     ENDPOINT_NOT_ASSIGNED_STAGE, ENDPOINT_NOT_READY_STAGE, GROUP_NOT_RUNNING_STAGE,
     awaits_readiness, primary_endpoint_ready,
 };
-use super::realizer::wait_for_observer_wakeup;
-use super::test_support::*;
-use super::*;
+use crate::application::realizer::wait_for_observer_wakeup;
 use crate::dispatch::application::{ApplicationRuntimeError, TargetWorkloadGroupObservation};
 
 #[tokio::test]
