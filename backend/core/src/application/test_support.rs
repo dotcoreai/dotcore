@@ -69,10 +69,22 @@ use dotcore_site::{
 use tokio::sync::Notify;
 
 use super::*;
+use crate::application::deployment_state::*;
+use crate::application::lifecycle::ApplicationLifecycleController;
 use crate::application::realizer::realization::{
     ApplicationRealizationInput, ApplicationRealizationResults, ApplicationRealizationSnapshot,
 };
+use crate::application::realizer::{
+    ApplicationRealizer, node::ReconciledAssignments, realization::NodeRealizationRecords,
+};
+use crate::application::repository::{
+    ApplicationDeclarationRepository, ApplicationLifecycleGenerations, ApplicationRepositoryError,
+    CurrentApplicationRepository,
+};
 pub(super) use crate::test_support::{sequential_secret, test_secret_generator};
+use dotcore_proto::dotcore::application::v1::{
+    ApplicationDeployment, ListApplicationDeploymentsResponse, ListApplicationTargetsResponse,
+};
 
 #[derive(Default)]
 pub(super) struct FailingApplicationPreparer {
@@ -2403,7 +2415,7 @@ impl dotcore_runtime::WorkloadGroupBackend for SelectiveCreateRuntime {
 }
 
 /// Every step of an application start, on the step at index `current`.
-pub(in crate::application) fn start_steps(current: u32) -> ApplicationDeploymentSteps {
+pub(super) fn start_steps(current: u32) -> ApplicationDeploymentSteps {
     ApplicationDeploymentSteps {
         steps: vec![
             ApplicationDeploymentStep::PreparingImage as i32,
@@ -2878,7 +2890,7 @@ pub(super) fn route_configuration_binding(
     }
 }
 
-pub(in crate::application) fn deployment(
+pub(super) fn deployment(
     desired_state: ApplicationDeploymentDesiredState,
 ) -> ApplicationDeploymentDeclaration {
     ApplicationDeploymentDeclaration {
@@ -2948,7 +2960,7 @@ pub(super) fn controller_for_application_and_target_source(
     .expect("Apps controller")
 }
 
-pub(in crate::application) fn resolved_snapshot(
+pub(super) fn resolved_snapshot(
     application: Application,
 ) -> dotcore_proto::dotcore::application::v1::ResolvedApplicationDeploymentSnapshot {
     resolve_target_snapshot(&application, &site(), "application-target-one")
@@ -2974,7 +2986,7 @@ pub(super) fn resolve_target_snapshot(
         .platform
         .as_ref()
         .ok_or(ApplicationLifecycleError::FailedPrecondition)?;
-    super::operations::resolve_snapshot(
+    super::owner::operations::resolve_snapshot(
         application,
         site,
         &ExactPlacement {
@@ -3011,7 +3023,7 @@ pub(super) fn synchronize_service_selections(deployment: &mut ApplicationDeploym
         .collect();
 }
 
-pub(in crate::application) fn application_with_route_input() -> Application {
+pub(super) fn application_with_route_input() -> Application {
     let mut application = application();
     application.graph.as_mut().expect("graph").services[0].configuration_bindings =
         vec![route_configuration_binding(
@@ -3225,7 +3237,7 @@ pub(super) fn application_with_login_switch() -> Application {
 }
 
 /// A basic secret parameter generated at 32 characters and accepted from 12.
-pub(in crate::application) fn secret_parameter(
+pub(super) fn secret_parameter(
     id: &str,
 ) -> dotcore_proto::dotcore::catalog::v1::ParameterDefinition {
     use dotcore_proto::dotcore::catalog::v1::{
@@ -3327,7 +3339,7 @@ pub(super) fn exact_placement() -> ExactPlacement {
     }
 }
 
-pub(in crate::application) fn application_execution_target() -> ExecutionTarget {
+pub(super) fn application_execution_target() -> ExecutionTarget {
     ExecutionTarget {
         execution_target_id: "application-target-one".to_owned(),
         display_name: "application-target-one".to_owned(),

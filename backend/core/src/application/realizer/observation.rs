@@ -7,7 +7,7 @@ use dotcore_runtime::{
 use crate::dispatch::application::{ApplicationRuntimeMap, TargetWorkloadGroupObservation};
 
 /// Ownership-safe runtime evidence classified by expected unit coverage and configuration freshness.
-pub(in crate::application) enum ExactOwnedObservation<'a> {
+pub(super) enum ExactOwnedObservation<'a> {
     Complete {
         group: &'a ObservedWorkloadGroup,
         stale: bool,
@@ -19,7 +19,7 @@ pub(in crate::application) enum ExactOwnedObservation<'a> {
     Absent,
 }
 
-pub(in crate::application) fn exact_owned_observation<'a>(
+pub(super) fn exact_owned_observation<'a>(
     candidate: &'a TargetWorkloadGroupObservation,
     launch: &WorkloadGroupLaunch,
     execution_target_id: &str,
@@ -72,7 +72,7 @@ fn exact_owned_group<'a>(
 }
 
 /// Returns an exact-owned retained group whose launch projection is older than the desired launch.
-pub(in crate::application) fn stale_owned_group<'a>(
+pub(super) fn stale_owned_group<'a>(
     candidate: &'a TargetWorkloadGroupObservation,
     launch: &WorkloadGroupLaunch,
     execution_target_id: &str,

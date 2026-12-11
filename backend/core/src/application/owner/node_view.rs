@@ -25,10 +25,8 @@ use dotcore_site::{
 };
 use tracing::warn;
 
-use super::{
-    InferenceRouteResolutionError, InferenceRouteResolver,
-    remote_status::{ApplicationStatusReport, accept_application_status},
-};
+use super::remote_status::{ApplicationStatusReport, accept_application_status};
+use crate::application::route_link::{InferenceRouteResolutionError, InferenceRouteResolver};
 
 /// Manager apps-controller owner of node application sections and of the application status
 /// those nodes report.
@@ -136,15 +134,13 @@ mod tests {
         view::desired::ApplicationNodeViewOwner as _,
     };
 
-    use super::super::{
-        InferenceRouteResolutionError, ResolvedInferenceRoute,
-        test_support::{
-            application_execution_target, application_with_route_input, deployment, resolved_route,
-            resolved_snapshot, test_inference_route_resolver_with,
-        },
-    };
     use super::ApplicationNodeViewSection;
     use crate::application::classify_application_assignment;
+    use crate::application::route_link::{InferenceRouteResolutionError, ResolvedInferenceRoute};
+    use crate::application::test_support::{
+        application_execution_target, application_with_route_input, deployment, resolved_route,
+        resolved_snapshot, test_inference_route_resolver_with,
+    };
 
     #[test]
     fn linked_routes_project_their_current_name_or_an_explicit_unknown_marker() {
@@ -281,8 +277,10 @@ mod tests {
         let path = directory.path().join("site.yaml");
         std::fs::write(
             &path,
-            dotcore_proto::yaml::to_string(&super::super::test_support::node_site(Vec::new()))
-                .expect("site YAML"),
+            dotcore_proto::yaml::to_string(
+                &crate::application::test_support::node_site(Vec::new()),
+            )
+            .expect("site YAML"),
         )
         .expect("Site fixture");
         ApplicationNodeViewSection::new(

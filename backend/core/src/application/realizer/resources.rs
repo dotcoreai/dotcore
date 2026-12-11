@@ -65,7 +65,7 @@ impl GroupResourceAttribution {
 
     /// Reads the deployment's group, as `launch` on `execution_target_id`, with every collection
     /// from now on. A different launch than the one already read starts its units afresh.
-    pub(in crate::application) fn track(
+    pub(super) fn track(
         &self,
         deployment_id: &str,
         execution_target_id: &str,
@@ -84,12 +84,12 @@ impl GroupResourceAttribution {
     }
 
     /// Stops reading the deployment's group and drops every reading of it.
-    pub(in crate::application) fn forget(&self, deployment_id: &str) {
+    pub(super) fn forget(&self, deployment_id: &str) {
         self.state().forget(deployment_id);
     }
 
     /// Keeps reading exactly the deployments still assigned this pass.
-    pub(in crate::application) fn retain(&self, retained: &BTreeSet<&str>) {
+    pub(super) fn retain(&self, retained: &BTreeSet<&str>) {
         let mut state = self.state();
         let dropped = state
             .tracked

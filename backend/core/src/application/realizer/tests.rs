@@ -49,17 +49,26 @@ use dotcore_runtime::{
 use dotcore_site::store::InMemoryCurrentState;
 use tokio::{io::AsyncWriteExt, sync::Notify};
 
-use super::test_support::*;
 use super::*;
+use crate::application::ApplicationLifecycleController;
+use crate::application::deployment_state::*;
 use crate::application::realizer::launch::{configuration_attachments, secret_attachments};
 use crate::application::realizer::launch::{deployment_data, workload_group_launch};
 use crate::application::realizer::observation::{exact_owned_observation, stale_owned_group};
-use crate::application::realizer::readiness::{
-    ENDPOINT_NOT_ASSIGNED_STAGE, ENDPOINT_NOT_READY_STAGE, GROUP_NOT_RUNNING_STAGE,
-    awaits_readiness, primary_endpoint_ready,
-};
+use crate::application::realizer::readiness::{awaits_readiness, primary_endpoint_ready};
+use crate::application::realizer::reconciliation::validate_retained_target;
 use crate::application::realizer::wait_for_observer_wakeup;
+use crate::application::repository::{
+    ApplicationDeclarationRepository, CurrentApplicationRepository,
+};
+use crate::application::test_support::*;
+use crate::application::{
+    ApplicationConfigurationSources, ApplicationControllerConfiguration,
+    InferenceRouteResolutionError, RetainedTargetMismatch,
+};
 use crate::dispatch::application::{ApplicationRuntimeError, TargetWorkloadGroupObservation};
+use dotcore_proto::dotcore::{application::v1::ApplicationDeploymentFailure, site::v1::Site};
+use std::collections::BTreeMap;
 
 #[tokio::test]
 async fn application_artifact_verification_failure_fails_the_deployment_without_runtime_creation() {

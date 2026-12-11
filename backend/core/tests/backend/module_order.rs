@@ -1,10 +1,11 @@
-//! Source contract that the top-level modules of `core`, and the modules inside `model`, keep
-//! their declared order: a module's production code imports only modules in strictly lower rows.
+//! Source contract that the top-level modules of `core`, and the modules inside the `model` and
+//! `application` lanes, keep their declared order: a module's production code imports only
+//! modules in strictly lower rows.
 //! Test code is exempt, except under `inference/` and `model/engine/`, which must stay movable
 //! into their own crates and so keep the order in their tests too. Test-only modules take a row
 //! like any other, so those tests can't reach shared test support placed above them. An import
-//! through a name that `lib.rs` or `model/mod.rs` re-exports counts against the module that holds
-//! the item.
+//! through a name that `lib.rs` or a lane's `mod.rs` re-exports counts against the module that
+//! holds the item.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -70,6 +71,26 @@ const MODEL_ROWS: &[&[&str]] = &[
     &["service", "test_support"],
 ];
 
+/// Rows inside `application`, one module per row, lowest first.
+const APPLICATION_ROWS: &[&[&str]] = &[
+    &["binding"],
+    &["secret_form"],
+    &["published_port"],
+    &["route_link"],
+    &["errors"],
+    &["log_sources"],
+    &["configuration_sources"],
+    &["repository"],
+    &["recommendation"],
+    &["workloads"],
+    &["deployment_state"],
+    &["status_text"],
+    &["lifecycle"],
+    &["realizer"],
+    &["owner"],
+    &["service", "test_support"],
+];
+
 /// Today's upward imports between `model` modules, as (importing file under `core/src`, imported
 /// module). Each entry goes away once the move named above it lands, or is kept for the reason it
 /// names; never add one.
@@ -94,7 +115,7 @@ fn top_level_modules_import_only_lower_rows() {
         TOP_LEVEL_ROWS,
         &[],
         &declared_modules(&src.join("lib.rs")),
-        &module_imports(&src, 0, &roots(&src)),
+        &module_imports(&src, None, &roots(&src)),
     );
 }
 
@@ -107,7 +128,20 @@ fn model_modules_import_only_lower_rows() {
         MODEL_ROWS,
         MODEL_ALLOWED,
         &declared_modules(&src.join("model/mod.rs")),
-        &module_imports(&src, 1, &roots(&src)),
+        &module_imports(&src, Some("model"), &roots(&src)),
+    );
+}
+
+#[test]
+fn application_modules_import_only_lower_rows() {
+    let src = source_root();
+    check_rows(
+        "APPLICATION_ROWS",
+        "no allow list",
+        APPLICATION_ROWS,
+        &[],
+        &declared_modules(&src.join("application/mod.rs")),
+        &module_imports(&src, Some("application"), &roots(&src)),
     );
 }
 
@@ -345,10 +379,11 @@ fn check_rows(
     assert_eq!(problems, Vec::<String>::new());
 }
 
-/// Production imports at module `depth` (0 for top-level modules, 1 for the modules inside
-/// `model`): each file's owning module at that depth and the module it imports at that depth,
-/// after resolving re-exports through `roots`. Fails on a path no root resolves.
-fn module_imports(src: &Path, depth: usize, roots: &[RootNames]) -> Vec<Import> {
+/// Production imports between top-level modules, or between the modules inside `lane`: each
+/// file's owning module at that level and the module it imports at that level, after resolving
+/// re-exports through `roots`. Fails on a path no root resolves.
+fn module_imports(src: &Path, lane: Option<&str>, roots: &[RootNames]) -> Vec<Import> {
+    let depth = usize::from(lane.is_some());
     let mut found = BTreeSet::new();
     let mut unresolved = BTreeSet::new();
     let gated = test_gated_modules(src);
@@ -359,7 +394,7 @@ fn module_imports(src: &Path, depth: usize, roots: &[RootNames]) -> Vec<Import> 
             continue;
         }
         let module = module_path(&relative);
-        if module.len() <= depth || (depth == 1 && module[0] != "model") {
+        if module.len() <= depth || lane.is_some_and(|lane| module[0] != lane) {
             continue;
         }
         let source = fs::read_to_string(&file).expect("module source");
@@ -371,12 +406,9 @@ fn module_imports(src: &Path, depth: usize, roots: &[RootNames]) -> Vec<Import> 
                     continue;
                 }
             };
-            let imported = match depth {
-                0 => path.first(),
-                _ => path
-                    .first()
-                    .filter(|first| *first == "model")
-                    .and(path.get(1)),
+            let imported = match lane {
+                None => path.first(),
+                Some(lane) => path.first().filter(|first| *first == lane).and(path.get(1)),
             };
             if let Some(imported) = imported {
                 found.insert((relative.clone(), module[depth].clone(), imported.clone()));
@@ -387,7 +419,7 @@ fn module_imports(src: &Path, depth: usize, roots: &[RootNames]) -> Vec<Import> 
         unresolved,
         BTreeSet::new(),
         "imports the module order can't place: declare the module, or re-export the item by \
-         name (no glob) from lib.rs or model/mod.rs"
+         name (no glob) from lib.rs or the lane's mod.rs"
     );
     found
         .into_iter()
@@ -425,12 +457,13 @@ fn declared_modules(path: &Path) -> Vec<String> {
         .collect()
 }
 
-/// The root files whose names an import may go through, outermost first: `lib.rs` and
-/// `model/mod.rs`.
+/// The root files whose names an import may go through, outermost first: `lib.rs` and each
+/// lane's `mod.rs`.
 fn roots(src: &Path) -> Vec<RootNames> {
     [
         ("lib.rs", Vec::new()),
         ("model/mod.rs", vec!["model".to_string()]),
+        ("application/mod.rs", vec!["application".to_string()]),
     ]
     .into_iter()
     .map(|(file, prefix)| {

@@ -14,8 +14,8 @@ use dotcore_proto::dotcore::catalog::v1::{
     ApplicationGraph, ParameterValue, parameter_definition::ParameterType, parameter_value::Value,
 };
 
-use super::errors::{ApplicationLifecycleError, ParameterRejection, configuration};
 use crate::SecretGenerator;
+use crate::application::errors::{ApplicationLifecycleError, ParameterRejection, configuration};
 
 /// Resolves the parameter values of a new deployment from the operator's `supplied` overrides,
 /// the graph's declared defaults, and a generated value for each secret left out. Only enabled

@@ -55,9 +55,9 @@ const ALLOWED: &[(&str, usize)] = &[
     ("model/repository.rs", 3),
     // removed when the returns convert: application lifecycle (`ListApplicationDeploymentsResponse`,
     // `ListApplicationTargetsResponse`)
-    ("application/controller/mod.rs", 5),
-    ("application/controller/operations.rs", 1),
-    ("application/controller/owner.rs", 1),
+    ("application/lifecycle.rs", 2),
+    ("application/owner/mod.rs", 4),
+    ("application/owner/operations.rs", 1),
 ];
 
 #[test]

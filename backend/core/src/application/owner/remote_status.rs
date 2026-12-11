@@ -35,10 +35,11 @@ use dotcore_site::{
 };
 use tracing::{debug, info, warn};
 
-use super::{settled_state, status_text};
+use super::settled_state;
 use crate::application::repository::{
     ApplicationRepositoryError, CurrentApplicationRepository, validate_declaration,
 };
+use crate::application::status_text;
 
 /// Stage recorded while the node has not reported the current launch of a deployment.
 const RECONCILING_STAGE: &str = "reconciling";
@@ -613,12 +614,12 @@ mod tests {
         },
     };
 
-    use super::super::test_support::{
-        WORKER_HOST, application_execution_target, deployment, open_node_site_with, start_steps,
-    };
     use super::{ApplicationStatusReport, accept_application_status};
     use crate::application::repository::{
         ApplicationDeclarationRepository, CurrentApplicationRepository,
+    };
+    use crate::application::test_support::{
+        WORKER_HOST, application_execution_target, deployment, open_node_site_with, start_steps,
     };
 
     const IMAGE: &str = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";

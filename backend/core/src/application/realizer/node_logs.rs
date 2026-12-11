@@ -24,8 +24,8 @@ use super::{
     launch::workload_group_launch, node::classify_application_assignment,
     realization::NodeRealizationRecords, reconciliation::with_launch_identities,
 };
-use crate::application::controller::{ApplicationLifecycleError, InferenceRouteResolver};
 use crate::application::log_sources::{select_sources, service_sources, step_sources};
+use crate::application::{errors::ApplicationLifecycleError, route_link::InferenceRouteResolver};
 use crate::{
     deployment_logs::{
         DeploymentLogOwner, DeploymentLogOwnerFuture, OwnerLogSources, PreparationLogs,
@@ -58,7 +58,7 @@ pub(crate) struct NodeApplicationLogs {
 }
 
 impl NodeApplicationLogs {
-    pub(in crate::application) fn new(
+    pub(super) fn new(
         input: AcceptedApplicationOwnerInput,
         records: Arc<dyn NodeRealizationRecords>,
         routes: Arc<dyn InferenceRouteResolver>,
@@ -371,7 +371,7 @@ fn step_owner_is_application(step: &PreparationStep) -> bool {
 ///
 /// Credentials reach an application only as secret parameters or secret attachments, so every
 /// other launch value is shown as is.
-pub(in crate::application) fn deployment_protected_values(
+pub(super) fn deployment_protected_values(
     deployment: &ApplicationDeploymentDeclaration,
 ) -> ProtectedLogValues {
     ProtectedLogValues::new(

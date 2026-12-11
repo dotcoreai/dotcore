@@ -25,9 +25,9 @@ use dotcore_runtime::{
 use dotcore_site::view::fencing::LifecycleOperationToken;
 use tracing::{debug, info, warn};
 
-use super::{ApplicationRealizer, readiness::GROUP_NOT_RUNNING_STAGE};
-use crate::application::controller::errors::{DeploymentReconcileFailure, deployment_failure};
-use crate::application::deployment_state::failed_state;
+use super::ApplicationRealizer;
+use crate::application::deployment_state::{GROUP_NOT_RUNNING_STAGE, failed_state};
+use crate::application::errors::{DeploymentReconcileFailure, deployment_failure};
 use crate::application::realizer::node_logs::deployment_protected_values;
 use crate::management_logs::{MAX_FAILURE_OUTPUT_LINES, failure_output_tail};
 use dotcore_proto::dotcore::application::v1::CurrentApplicationDeployment;

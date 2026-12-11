@@ -143,17 +143,17 @@ pub enum TargetIneligibility {
 
 /// One deployment's failed reconciliation: the stage it failed in, its stable failure code when it
 /// has one, the diagnostics its failure summary shows, and the error behind it.
-pub(in crate::application) struct DeploymentReconcileFailure {
-    pub(in crate::application) stage: &'static str,
-    pub(in crate::application) failure: Option<DeploymentFailureCode>,
+pub(super) struct DeploymentReconcileFailure {
+    pub(super) stage: &'static str,
+    pub(super) failure: Option<DeploymentFailureCode>,
     pub(super) diagnostics: Vec<String>,
-    pub(in crate::application) source: Box<dyn std::error::Error + Send + Sync>,
+    pub(super) source: Box<dyn std::error::Error + Send + Sync>,
 }
 
 impl DeploymentReconcileFailure {
     /// Reports whether the node view lease refused a runtime action, so the deployment's
     /// observed state stays as it was instead of becoming a failure.
-    pub(in crate::application) fn action_refused(&self) -> bool {
+    pub(super) fn action_refused(&self) -> bool {
         matches!(
             self.source.downcast_ref(),
             Some(crate::dispatch::application::ApplicationRuntimeError::ActionRejected)
@@ -161,7 +161,7 @@ impl DeploymentReconcileFailure {
     }
 
     /// The failure summary of a coded failure, with its diagnostics.
-    pub(in crate::application) fn summary(
+    pub(super) fn summary(
         &self,
     ) -> Option<dotcore_proto::dotcore::application::v1::ApplicationDeploymentFailure> {
         self.failure.map(|failure| {
@@ -175,7 +175,7 @@ impl DeploymentReconcileFailure {
 
 /// Stable failure categories a realizer records on one deployment's state, beyond its stage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::application) enum DeploymentFailureCode {
+pub(super) enum DeploymentFailureCode {
     /// Retained node state or unowned application data needs an explicit pause and resume.
     RecoveryRequired,
 
@@ -201,7 +201,7 @@ pub(in crate::application) enum DeploymentFailureCode {
 
 impl DeploymentFailureCode {
     /// Stable code stored in the deployment failure summary.
-    pub(in crate::application) fn code(self) -> &'static str {
+    pub(super) fn code(self) -> &'static str {
         match self {
             Self::RecoveryRequired => "RecoveryRequired",
             Self::LaunchIdentityUnresolved => "LaunchIdentityUnresolved",
@@ -215,7 +215,7 @@ impl DeploymentFailureCode {
 
     /// Whether the failure fails the deployment until it is paused and resumed or deployed
     /// again, instead of being retried on the next pass.
-    pub(in crate::application) fn is_terminal(self) -> bool {
+    pub(super) fn is_terminal(self) -> bool {
         matches!(self, Self::ImageBuildFailed | Self::ImageIdentityMismatch)
     }
 
@@ -246,7 +246,7 @@ impl DeploymentFailureCode {
     }
 
     /// Failure summary recorded on the deployment state.
-    pub(in crate::application) fn summary(
+    pub(super) fn summary(
         self,
     ) -> dotcore_proto::dotcore::application::v1::ApplicationDeploymentFailure {
         dotcore_proto::dotcore::application::v1::ApplicationDeploymentFailure {
@@ -257,27 +257,25 @@ impl DeploymentFailureCode {
     }
 }
 
-pub(in crate::application) fn configuration(
-    message: impl Into<String>,
-) -> ApplicationLifecycleError {
+pub(super) fn configuration(message: impl Into<String>) -> ApplicationLifecycleError {
     ApplicationLifecycleError::Configuration(anyhow::anyhow!(message.into()))
 }
 
-pub(in crate::application) fn configuration_with_source(
+pub(super) fn configuration_with_source(
     context: impl Into<String>,
     source: impl std::error::Error + Send + Sync + 'static,
 ) -> ApplicationLifecycleError {
     ApplicationLifecycleError::Configuration(anyhow::Error::new(source).context(context.into()))
 }
 
-pub(in crate::application) fn outcome_uncertain_with_source(
+pub(super) fn outcome_uncertain_with_source(
     context: impl Into<String>,
     source: impl std::error::Error + Send + Sync + 'static,
 ) -> ApplicationLifecycleError {
     ApplicationLifecycleError::OutcomeUncertain(anyhow::Error::new(source).context(context.into()))
 }
 
-pub(in crate::application) fn deployment_failure(
+pub(super) fn deployment_failure(
     stage: &'static str,
     source: impl std::error::Error + Send + Sync + 'static,
 ) -> DeploymentReconcileFailure {
@@ -289,7 +287,7 @@ pub(in crate::application) fn deployment_failure(
     }
 }
 
-pub(in crate::application) fn coded_deployment_failure(
+pub(super) fn coded_deployment_failure(
     stage: &'static str,
     failure: DeploymentFailureCode,
     source: impl std::error::Error + Send + Sync + 'static,
@@ -303,7 +301,7 @@ pub(in crate::application) fn coded_deployment_failure(
 }
 
 /// A coded failure whose summary shows `diagnostics`.
-pub(in crate::application) fn diagnosed_deployment_failure(
+pub(super) fn diagnosed_deployment_failure(
     stage: &'static str,
     failure: DeploymentFailureCode,
     diagnostics: Vec<String>,

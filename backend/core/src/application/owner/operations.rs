@@ -742,7 +742,7 @@ where
 /// Resolves the immutable snapshot of a deployment on `placement`: digest-pinned services keep
 /// their digest reference, while local-development and Docker-delivered Nix services keep an empty
 /// launch identity that the hosting node pins.
-pub(super) fn resolve_snapshot(
+pub(in crate::application) fn resolve_snapshot(
     application: &dotcore_proto::dotcore::catalog::v1::Application,
     site: &Site,
     placement: &ExactPlacement,

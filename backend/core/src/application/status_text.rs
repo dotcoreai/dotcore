@@ -14,7 +14,7 @@ use dotcore_proto::dotcore::application::{
 };
 
 use super::errors::DeploymentFailureCode;
-use crate::application::realizer::readiness::{
+use crate::application::deployment_state::{
     ENDPOINT_NOT_ASSIGNED_STAGE, ENDPOINT_NOT_READY_STAGE, GROUP_NOT_RUNNING_STAGE,
 };
 
@@ -128,7 +128,7 @@ const STAGE_TEXT: [(ApplicationStatusStage, &str); 33] = [
 ];
 
 /// Maps the realizer's recorded stage text to its typed stage; unknown text is unspecified.
-pub(in crate::application) fn status_stage(stage: &str) -> ApplicationStatusStage {
+pub(super) fn status_stage(stage: &str) -> ApplicationStatusStage {
     STAGE_TEXT
         .iter()
         .find(|(_, text)| *text == stage)
@@ -144,7 +144,7 @@ pub(super) fn stage_text(stage: ApplicationStatusStage) -> Option<&'static str> 
 }
 
 /// Maps the recorded failure summary to its stable failure code.
-pub(in crate::application) fn status_failure_code(
+pub(super) fn status_failure_code(
     state: &ApplicationDeploymentState,
 ) -> ApplicationStatusFailureCode {
     let code = state.failure.as_ref().map(|failure| failure.code.as_str());

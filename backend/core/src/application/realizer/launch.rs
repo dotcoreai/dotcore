@@ -34,14 +34,16 @@ use dotcore_runtime::{
 };
 use tracing::debug;
 
-use crate::application::controller::{
-    ApplicationConfigurationSources, ApplicationLifecycleError, InferenceRouteResolver,
-    ResolvedInferenceRoute, StorageChoiceRejection,
-    errors::{configuration, configuration_with_source},
-};
 use crate::application::{
     binding::{configuration_binding_enabled, enabled_parameters, secret_binding_enabled},
     secret_form::bcrypt_hash,
+};
+use crate::application::{
+    configuration_sources::ApplicationConfigurationSources,
+    errors::{
+        ApplicationLifecycleError, StorageChoiceRejection, configuration, configuration_with_source,
+    },
+    route_link::{InferenceRouteResolver, ResolvedInferenceRoute},
 };
 use crate::workload_storage::{deployment_storage, workload_storage};
 
@@ -81,9 +83,7 @@ pub(super) fn deployment_site_node_id(
 
 /// Returns the data storage placed with one application deployment alone: its launch attaches
 /// deployment-placed bindings under this key and its teardown removes it.
-pub(in crate::application) fn deployment_data(
-    desired: &ApplicationDeploymentDeclaration,
-) -> WorkloadStorageKey {
+pub(super) fn deployment_data(desired: &ApplicationDeploymentDeclaration) -> WorkloadStorageKey {
     deployment_storage(WorkloadStorageKind::Data, &deployment_storage_key(desired))
 }
 

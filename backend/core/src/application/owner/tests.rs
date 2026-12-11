@@ -48,9 +48,21 @@ use dotcore_site::{
 };
 use tonic::Request;
 
-use super::test_support::*;
 use super::*;
+use crate::application::ApplicationLifecycleController;
+use crate::application::deployment_state::*;
 use crate::application::realizer::launch::workload_group_launch;
+use crate::application::repository::{
+    ApplicationDeclarationRepository, ApplicationLifecycleGenerations, ApplicationRepositoryError,
+    CurrentApplicationRepository,
+};
+use crate::application::test_support::*;
+use crate::application::{
+    ApplicationConfigurationSources, ApplicationControllerConfiguration,
+    InferenceRouteResolutionError, ParameterRejection,
+};
+use dotcore_proto::google::protobuf::Timestamp;
+use std::collections::BTreeMap;
 
 #[tokio::test]
 async fn public_application_metadata_update_reports_uncertain_after_memory_acceptance() {

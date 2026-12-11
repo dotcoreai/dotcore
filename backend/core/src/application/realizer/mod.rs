@@ -8,18 +8,27 @@
 //! ownership evidence, once-resolved launch identities, and the view each deployment last
 //! reconciled, and tracks whether each booting deployment is still starting.
 
-pub(in crate::application) mod accelerator_memory;
+pub(super) mod accelerator_memory;
 mod crash;
-pub(in crate::application) mod launch;
-pub(in crate::application) mod metrics;
-pub(in crate::application) mod node;
-pub(in crate::application) mod node_logs;
-pub(in crate::application) mod observation;
-pub(in crate::application) mod readiness;
-pub(in crate::application) mod realization;
-pub(in crate::application) mod reconciliation;
-pub(in crate::application) mod resources;
+pub(super) mod launch;
+mod metrics;
+pub(super) mod node;
+mod node_logs;
+mod observation;
+mod readiness;
+pub(super) mod realization;
+mod reconciliation;
+mod resources;
 mod startup;
+#[cfg(test)]
+mod tests;
+
+pub(crate) use metrics::{
+    APPLICATION_RESOURCES_SOURCE, application_metric_descriptors, application_resource_records,
+};
+pub(crate) use node::{
+    NodeApplicationComposition, NodeApplicationRealizer, classify_application_assignment,
+};
 
 use std::{
     net::Ipv4Addr,
@@ -35,7 +44,7 @@ use dotcore_domain::{
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tracing::{debug, info, warn};
 
-use crate::application::controller::{ApplicationLifecycleError, InferenceRouteResolver};
+use crate::application::{errors::ApplicationLifecycleError, route_link::InferenceRouteResolver};
 use crate::{
     application::repository::CurrentApplicationRepository,
     deployment_logs::{PreparationLogs, WorkloadLifecycle},
@@ -53,26 +62,26 @@ use startup::StartupTracker;
 /// of assigned deployments, and reports completed teardown through its results port. It holds no
 /// declaration repository, so it cannot write or delete declarations.
 pub(crate) struct ApplicationRealizer {
-    pub(super) input: Arc<dyn ApplicationRealizationInput>,
-    pub(super) current: Arc<dyn CurrentApplicationRepository>,
-    pub(super) results: Arc<dyn ApplicationRealizationResults>,
-    pub(super) runtimes: ApplicationRuntimeMap,
-    pub(super) publication_host: Ipv4Addr,
-    pub(super) launch_pins: Option<Arc<dyn LaunchPinResolver>>,
-    pub(super) artifact_manager: Option<dotcore_artifact::ArtifactManager>,
-    pub(super) preparation_logs: PreparationLogs,
-    pub(super) lifecycle: WorkloadLifecycle,
-    pub(super) inference_route_resolver: Arc<dyn InferenceRouteResolver>,
-    pub(super) coordination: RealizerCoordination,
-    pub(super) node: NodeRealization,
-    pub(super) accelerator_attribution: Option<accelerator_memory::GroupAcceleratorAttribution>,
-    pub(super) resource_attribution: Option<resources::GroupResourceAttribution>,
-    pub(super) startup: StartupTracker,
-    pub(super) active_reconciliation: Mutex<Option<tokio_util::sync::CancellationToken>>,
-    pub(super) shutdown: tokio_util::sync::CancellationToken,
+    input: Arc<dyn ApplicationRealizationInput>,
+    current: Arc<dyn CurrentApplicationRepository>,
+    results: Arc<dyn ApplicationRealizationResults>,
+    runtimes: ApplicationRuntimeMap,
+    publication_host: Ipv4Addr,
+    launch_pins: Option<Arc<dyn LaunchPinResolver>>,
+    artifact_manager: Option<dotcore_artifact::ArtifactManager>,
+    preparation_logs: PreparationLogs,
+    lifecycle: WorkloadLifecycle,
+    inference_route_resolver: Arc<dyn InferenceRouteResolver>,
+    coordination: RealizerCoordination,
+    node: NodeRealization,
+    accelerator_attribution: Option<accelerator_memory::GroupAcceleratorAttribution>,
+    resource_attribution: Option<resources::GroupResourceAttribution>,
+    startup: StartupTracker,
+    active_reconciliation: Mutex<Option<tokio_util::sync::CancellationToken>>,
+    shutdown: tokio_util::sync::CancellationToken,
     observer_started: Mutex<bool>,
     reconcile: ReconcileSchedule,
-    pub(super) clock: Arc<dyn Clock>,
+    clock: Arc<dyn Clock>,
 }
 
 /// Node realization state: durable node records and the view each deployment last reconciled.
@@ -118,9 +127,9 @@ pub(super) struct RealizerDependencies {
 }
 
 /// Serialization of one realizer's reconciliation passes and the wakeup that schedules the next.
-pub(super) struct RealizerCoordination {
-    pub(super) operation: AsyncMutex<()>,
-    pub(super) wakeup: Arc<Notify>,
+struct RealizerCoordination {
+    operation: AsyncMutex<()>,
+    wakeup: Arc<Notify>,
 }
 
 impl ApplicationRealizer {
@@ -247,7 +256,7 @@ fn record_observer_reconciliation(
 }
 
 /// Waits for the next intent change or `delay` on `clock`, and returns whether intent changed.
-pub(super) async fn wait_for_observer_wakeup(
+async fn wait_for_observer_wakeup(
     desired_wakeup: &Notify,
     clock: &dyn Clock,
     delay: Duration,

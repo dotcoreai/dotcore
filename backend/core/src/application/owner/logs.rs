@@ -205,7 +205,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::application::controller::test_support::{
+    use crate::application::test_support::{
         TestApplicationDeclarationRepository, deployment, owner_controller, site, test_directory,
     };
 

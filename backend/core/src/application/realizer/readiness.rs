@@ -9,6 +9,7 @@
 use std::{
     io::ErrorKind,
     net::{Ipv4Addr, SocketAddr},
+    time::Duration,
 };
 
 use dotcore_domain::real_time;
@@ -25,22 +26,16 @@ use dotcore_runtime::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::debug;
 
-use crate::application::controller::{
-    ApplicationLifecycleError, READINESS_TIMEOUT,
-    errors::{configuration, configuration_with_source},
+use crate::application::deployment_state::{
+    ENDPOINT_NOT_ASSIGNED_STAGE, ENDPOINT_NOT_READY_STAGE, GROUP_NOT_RUNNING_STAGE, queued_state,
+    ready_state, unavailable_state,
 };
-use crate::application::deployment_state::{queued_state, ready_state, unavailable_state};
+use crate::application::errors::{
+    ApplicationLifecycleError, configuration, configuration_with_source,
+};
 
-/// Stage recorded while some of a deployment's workload units are not running yet.
-pub(in crate::application) const GROUP_NOT_RUNNING_STAGE: &str = "Application group is not running";
-
-/// Stage recorded while a running deployment has no primary endpoint on the configured host yet.
-pub(in crate::application) const ENDPOINT_NOT_ASSIGNED_STAGE: &str =
-    "Application primary endpoint is not assigned on the configured host";
-
-/// Stage recorded while a running deployment's primary endpoint does not answer its check yet.
-pub(in crate::application) const ENDPOINT_NOT_READY_STAGE: &str =
-    "Application primary endpoint is not ready";
+/// Longest one readiness probe of an application deployment may take.
+const READINESS_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Stages of a deployment whose workload group exists but does not serve yet: its units start,
 /// its endpoint is published, then its endpoint answers.
@@ -122,7 +117,7 @@ pub(super) async fn state_from_group(
 /// Whether a reconciled state waits for its workload group to boot, so the realizer probes it
 /// again soon instead of at its settled cadence. A recorded failure, such as a failed creation,
 /// keeps the settled cadence.
-pub(in crate::application) fn awaits_readiness(state: &ApplicationDeploymentState) -> bool {
+pub(super) fn awaits_readiness(state: &ApplicationDeploymentState) -> bool {
     matches!(
         ApplicationLifecycleState::try_from(state.lifecycle_state),
         Ok(ApplicationLifecycleState::Starting | ApplicationLifecycleState::Unavailable)
@@ -130,7 +125,7 @@ pub(in crate::application) fn awaits_readiness(state: &ApplicationDeploymentStat
         && BOOT_STAGES.contains(&state.stage.as_str())
 }
 
-pub(in crate::application) async fn primary_endpoint_ready(
+pub(super) async fn primary_endpoint_ready(
     desired: &ApplicationDeploymentDeclaration,
     url: &str,
 ) -> Result<bool, ApplicationLifecycleError> {

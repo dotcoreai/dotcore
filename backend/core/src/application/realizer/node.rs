@@ -69,12 +69,11 @@ use super::{
     },
     resources::GroupResourceAttribution,
 };
-use crate::application::controller::{
-    ApplicationLifecycleError, InferenceRouteResolutionError, InferenceRouteResolver,
-    ResolvedInferenceRoute,
-    errors::{configuration, outcome_uncertain_with_source},
-};
 use crate::application::realizer::{ApplicationRealizer, NodeRealization, RealizerDependencies};
+use crate::application::{
+    errors::{ApplicationLifecycleError, configuration, outcome_uncertain_with_source},
+    route_link::{InferenceRouteResolutionError, InferenceRouteResolver, ResolvedInferenceRoute},
+};
 use crate::{
     application::repository::CurrentApplicationRepository,
     deployment_logs::{PreparationLogs, PreparationOwner, WorkloadLifecycle},
@@ -439,7 +438,7 @@ pub(in crate::application) struct ReconciledAssignments {
 }
 
 impl ReconciledAssignments {
-    pub(in crate::application) fn record(
+    pub(super) fn record(
         &self,
         deployment_id: &str,
         assignment: &ActionAssignment,
@@ -735,11 +734,9 @@ impl NodeApplicationStatus {
         };
         status.state_revision = record.record_revision;
         status.lifecycle = lifecycle as i32;
-        status.stage =
-            crate::application::controller::status_text::status_stage(&state.stage) as i32;
+        status.stage = crate::application::status_text::status_stage(&state.stage) as i32;
         status.readiness = state.readiness_state;
-        status.failure_code =
-            crate::application::controller::status_text::status_failure_code(state) as i32;
+        status.failure_code = crate::application::status_text::status_failure_code(state) as i32;
         // A failed deployment carries its recorded summary, cut to the sizes the manager accepts.
         status.failure = state
             .failure
@@ -899,7 +896,7 @@ fn node_records_error(error: StoreError) -> ApplicationLifecycleError {
                 error,
             )
         }
-        error => crate::application::controller::errors::configuration_with_source(
+        error => crate::application::errors::configuration_with_source(
             "Application node records failed",
             error,
         ),
@@ -1012,11 +1009,11 @@ mod tests {
     use super::{NodeApplicationComposition, NodeApplicationRealizer, service_accelerator_memory};
     use crate::{
         application::{
-            controller::test_support::{
+            repository::CurrentApplicationRepository as _,
+            test_support::{
                 application_execution_target, application_with_route_input, deployment,
                 resolved_snapshot, secret_parameter, start_steps,
             },
-            repository::CurrentApplicationRepository as _,
         },
         deployment_logs::{
             DeploymentLogOwners, DeploymentLogReader, OwnerLogSources, PreparationOwner,

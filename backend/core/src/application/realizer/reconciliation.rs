@@ -36,21 +36,19 @@ use super::observation::{
 use super::readiness::{EndpointProbe, awaits_readiness};
 use super::realization::{ApplicationRealizationSnapshot, RealizedView};
 use super::*;
-use crate::application::controller::errors::{
-    DeploymentFailureCode, DeploymentReconcileFailure, RetainedTargetMismatch,
-    coded_deployment_failure, deployment_failure, diagnosed_deployment_failure,
-};
-use crate::application::controller::{
-    errors::{configuration, configuration_with_source},
-    validate_retained_target,
-};
 use crate::application::deployment_state::{
     current_error, desired_state, paused_state, pausing_state, preparing_state,
     reconcile_failure_state, settled_state, stopped_state, unavailable_state, with_start_steps,
     workload_creation_failure_state,
 };
+use crate::application::errors::{
+    DeploymentFailureCode, DeploymentReconcileFailure, RetainedTargetMismatch,
+    coded_deployment_failure, deployment_failure, diagnosed_deployment_failure,
+};
+use crate::application::errors::{configuration, configuration_with_source};
 use crate::deployment_logs::PreparationOwner;
 use crate::dispatch::application::{ApplicationRuntimeError, TargetWorkloadGroupObservation};
+use dotcore_proto::dotcore::site::v1::ExecutionTarget as SiteExecutionTarget;
 use dotcore_proto::dotcore::{
     application::v1::{
         ApplicationDeploymentDeclaration, ApplicationDeploymentDesiredState,
@@ -63,9 +61,7 @@ use std::collections::BTreeMap;
 impl ApplicationRealizer {
     /// Runs one serialized pass and reports whether any deployment still awaits its primary
     /// endpoint, so the observer probes again soon.
-    pub(in crate::application) async fn reconcile(
-        &self,
-    ) -> Result<ReconcileOutcome, ApplicationLifecycleError> {
+    pub(super) async fn reconcile(&self) -> Result<ReconcileOutcome, ApplicationLifecycleError> {
         let _operation = self.coordination.operation.lock().await;
         let cancellation = self.shutdown.child_token();
         *self
@@ -1581,7 +1577,7 @@ impl<'a> PassRecord<'a> {
 }
 
 /// Returns `deployment` with each empty launch identity replaced by its node pin.
-pub(in crate::application) fn with_launch_identities(
+pub(super) fn with_launch_identities(
     deployment: &ApplicationDeploymentDeclaration,
     pins: &[NodeResolvedLaunchIdentity],
 ) -> ApplicationDeploymentDeclaration {
@@ -1726,6 +1722,67 @@ fn redacted_debug(
     deployment: &ApplicationDeploymentDeclaration,
 ) -> String {
     super::node_logs::deployment_protected_values(deployment).redact(&format!("{error:?}"))
+}
+
+/// Rechecks a deployment's retained target facts against the current site before any launch is
+/// compiled: the target must still exist on the placement's node with the retained platform and,
+/// unless simulated, the retained whole accelerator device set.
+pub(super) fn validate_retained_target(
+    deployment: &ApplicationDeploymentDeclaration,
+    site: &Site,
+) -> Result<(), ApplicationLifecycleError> {
+    let incompatible = |mismatch| ApplicationLifecycleError::RetainedTargetIncompatible(mismatch);
+    let placement = deployment
+        .placement
+        .as_ref()
+        .ok_or_else(|| incompatible(RetainedTargetMismatch::Placement))?;
+    let snapshot = deployment
+        .snapshot
+        .as_ref()
+        .ok_or_else(|| incompatible(RetainedTargetMismatch::Placement))?;
+    let target = site
+        .execution_targets
+        .iter()
+        .find(|target| target.execution_target_id == placement.execution_target_id)
+        .filter(|target| target.site_node_id == placement.site_node_id)
+        .ok_or_else(|| incompatible(RetainedTargetMismatch::Placement))?;
+    if snapshot.placement.as_ref() != Some(placement) {
+        return Err(incompatible(RetainedTargetMismatch::Placement));
+    }
+    if target.platform.as_ref() != snapshot.platform.as_ref() {
+        return Err(incompatible(RetainedTargetMismatch::Platform));
+    }
+    if !retained_devices_match(target, &snapshot.accelerator_device_ids) {
+        return Err(incompatible(RetainedTargetMismatch::Devices));
+    }
+    Ok(())
+}
+
+/// Returns whether a target's configured accelerator devices are the set the deployment retains.
+/// A simulated target simulates its accelerators, so it always matches.
+fn retained_devices_match(target: &SiteExecutionTarget, retained: &[String]) -> bool {
+    is_simulated_application_target(target)
+        || retained.iter().collect::<BTreeSet<_>>()
+            == target
+                .accelerator_device_ids
+                .iter()
+                .collect::<BTreeSet<_>>()
+}
+
+/// Returns whether a target's runtime binding is a simulated application runtime.
+fn is_simulated_application_target(target: &SiteExecutionTarget) -> bool {
+    matches!(
+        &target.runtime_binding,
+        Some(
+            dotcore_proto::dotcore::site::v1::execution_target::RuntimeBinding::ApplicationRuntime(
+                dotcore_proto::dotcore::site::v1::ApplicationRuntimeBinding {
+                    adapter: Some(
+                        dotcore_proto::dotcore::site::v1::application_runtime_binding::Adapter::SimulatedRuntime(_)
+                    ),
+                }
+            )
+        )
+    )
 }
 
 #[cfg(test)]

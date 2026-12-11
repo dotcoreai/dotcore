@@ -46,11 +46,7 @@ pub(in crate::application) struct GroupAcceleratorAttribution {
 impl GroupAcceleratorAttribution {
     /// Records the observed host-process identities of one group's units; an observation
     /// without safe units clears every identity it cannot name.
-    pub(in crate::application) fn observe(
-        &self,
-        deployment_id: &str,
-        observation: &WorkloadGroupObservation,
-    ) {
+    pub(super) fn observe(&self, deployment_id: &str, observation: &WorkloadGroupObservation) {
         let units = match observation {
             WorkloadGroupObservation::Observed(group)
             | WorkloadGroupObservation::StaleConfiguration { group, .. } => &group.units,
@@ -80,7 +76,7 @@ impl GroupAcceleratorAttribution {
     }
 
     /// Drops every observed identity of one deployment.
-    pub(in crate::application) fn forget(&self, deployment_id: &str) {
+    pub(super) fn forget(&self, deployment_id: &str) {
         self.identities
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -88,7 +84,7 @@ impl GroupAcceleratorAttribution {
     }
 
     /// Retains exactly the deployments still assigned this pass, dropping every other view.
-    pub(in crate::application) fn retain(&self, retained: &BTreeSet<&str>) {
+    pub(super) fn retain(&self, retained: &BTreeSet<&str>) {
         let mut identities = self
             .identities
             .lock()
