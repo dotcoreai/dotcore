@@ -520,6 +520,8 @@ fn validate_id(value: &str) -> Result<(), ApplicationLifecycleError> {
 }
 
 #[cfg(test)]
-mod test_support;
+mod owner_tests;
 #[cfg(test)]
-mod tests;
+mod realizer_tests;
+#[cfg(test)]
+mod test_support;

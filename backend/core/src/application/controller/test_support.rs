@@ -37,8 +37,8 @@ use dotcore_proto::dotcore::{
         ApplicationEndpointProtocol, ApplicationGraph, ApplicationHttpReadiness,
         ApplicationInferenceRouteInput, ApplicationInferenceRouteProjection,
         ApplicationPrimaryEndpoint, ApplicationService, ApplicationServicePort,
-        ApplicationServiceReadiness, application_configuration_binding,
-        application_service_readiness,
+        ApplicationServiceReadiness, ParameterValue, application_configuration_binding,
+        application_service_readiness, parameter_value,
     },
     deployment::v1::{ArtifactPreparationPolicy, ExactPlacement},
     site::v1::{
@@ -3387,4 +3387,11 @@ pub(super) fn test_directory() -> std::path::PathBuf {
     crate::test_support::canonical_tempdir()
         .expect("test directory")
         .keep()
+}
+
+pub(super) fn string_parameter(id: &str, value: &str) -> ParameterValue {
+    ParameterValue {
+        parameter_id: id.to_owned(),
+        value: Some(parameter_value::Value::String(value.to_owned())),
+    }
 }
