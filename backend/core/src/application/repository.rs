@@ -106,12 +106,10 @@ pub(crate) trait ApplicationDeclarationRepository: Send + Sync {
 
     fn update_metadata(
         &self,
-        _deployment_id: &str,
-        _patch: &dotcore_domain::deployment::metadata::DeploymentMetadataPatch,
-        _expected_storage_revision: u64,
-    ) -> Result<ApplicationRepositoryMutation, ApplicationRepositoryError> {
-        Err(ApplicationRepositoryError::Unavailable)
-    }
+        deployment_id: &str,
+        patch: &dotcore_domain::deployment::metadata::DeploymentMetadataPatch,
+        expected_storage_revision: u64,
+    ) -> Result<ApplicationRepositoryMutation, ApplicationRepositoryError>;
 
     fn declaration_snapshot(&self) -> Result<ApplicationSiteSnapshot, ApplicationRepositoryError>;
 
