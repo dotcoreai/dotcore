@@ -27,7 +27,7 @@ use dotcore_domain::{
     SitePaths,
     clock::{Clock, SystemClock},
     hardware_observation::HardwareSnapshotSource,
-    timing::{ModelTiming, SchedulingTiming, Timing},
+    timing::{SchedulingTiming, Timing},
 };
 use dotcore_observability::{
     InMemoryMetricStore, InMemoryStoreConfig, InProcessBucketTransport, MetricBucketIngest,
@@ -71,6 +71,7 @@ use crate::{
     router::InferenceRouter,
     scheduler::{ControllerLifecycle, ModelScheduler, SchedulerTask, SchedulingRuleService},
     serving_state::{
+        ServingTargetsPublisher, ServingTargetsSource,
         activity::ActivityTracker,
         wake::{WakeInbox, wake_channel},
     },
@@ -379,14 +380,12 @@ where
             Arc::as_ptr(&inputs.catalog),
             inputs.site_repository.state_pointer(),
         );
-        let (model_controller, model_service) = model_owner_for(
-            &inputs,
-            Arc::clone(&target_capabilities),
-            manager_node_control.clone(),
-            node_logs.clone(),
-            log_admission.clone(),
-            timing.model,
+        let (serving_targets_publisher, serving_targets) = ServingTargetsPublisher::new();
+        let routing = routing_for(
+            &inputs.site_repository,
+            &serving_targets,
             Arc::clone(&clock),
+            timing.scheduling,
         )?;
         let manager_host = bound_node_host(&bound_node)?;
         let publication_host = publication_host_for(
@@ -395,12 +394,6 @@ where
             &dotcore_domain::SystemHostResolver,
         )
         .await?;
-        let routing = routing_for(
-            &inputs.site_repository,
-            &model_controller,
-            Arc::clone(&clock),
-            timing.scheduling,
-        )?;
         let (application_controller, application_service) = application_owner_for(
             &inputs,
             ApplicationControllerConfiguration {
@@ -409,10 +402,24 @@ where
                     inference_port,
                 ),
                 inference_route_resolver: inference_route_resolver(routing.route_manager.clone()),
-                target_capabilities,
+                target_capabilities: Arc::clone(&target_capabilities),
                 secret_generator: Arc::new(crate::RandomSecretGenerator),
                 node_status: manager_node_control.clone(),
                 node_logs: node_logs.clone(),
+            },
+            log_admission.clone(),
+        )?;
+        let (model_controller, model_service) = model_owner_for(
+            &inputs,
+            ModelOwnerDependencies {
+                target_capabilities,
+                planner: crate::model::planner::ModelPlanner::new(Arc::clone(&inputs.catalog)),
+                secrets: Arc::new(crate::RandomSecretGenerator),
+                node_status: manager_node_control.clone(),
+                node_logs: node_logs.clone(),
+                serving_targets: serving_targets_publisher,
+                timing: timing.model,
+                clock: Arc::clone(&clock),
             },
             log_admission,
         )?;
@@ -512,7 +519,7 @@ where
             .with_metrics(metric_store.recorder(), Arc::clone(&clock));
         let scheduler = ModelScheduler::new(
             inputs.site_repository.clone(),
-            &model_controller.serving_targets(),
+            &serving_targets,
             routing.activity,
             routing.wakes,
             Arc::new(ControllerLifecycle::new(
@@ -667,34 +674,18 @@ fn backend_clock(test_support: &BackendTestSupport) -> Arc<dyn Clock> {
 }
 
 /// Composes the inference controller that owns model declarations, over the site's owner current
-/// state, and the model service over it.
+/// state, and the model service over it; both plan with the dependencies' planner.
 fn model_owner_for(
     inputs: &CompleteCompositionInputs,
-    target_capabilities: Arc<dyn TargetCapabilitySource>,
-    node_status: ManagerNodeControlCoordinator,
-    node_logs: crate::deployment_logs::NodeDeploymentLogs,
+    dependencies: ModelOwnerDependencies,
     log_admission: crate::management_logs::ManagementLogAdmission,
-    timing: ModelTiming,
-    clock: Arc<dyn Clock>,
 ) -> CompositionResult<(InferenceController, SelectedModelService)> {
     let desired = crate::model::repository::SiteModelDeclarationRepository::new(
         inputs.site_repository.clone(),
         inputs.current.clone(),
     );
-    let planner = crate::model::planner::ModelPlanner::new(Arc::clone(&inputs.catalog));
-    let controller = InferenceController::new(
-        desired,
-        inputs.current.clone(),
-        ModelOwnerDependencies {
-            target_capabilities,
-            planner: planner.clone(),
-            secrets: Arc::new(crate::RandomSecretGenerator),
-            node_status,
-            node_logs,
-            timing,
-            clock,
-        },
-    )?;
+    let planner = dependencies.planner.clone();
+    let controller = InferenceController::new(desired, inputs.current.clone(), dependencies)?;
     let service = ModelDeploymentService::new(
         Arc::new(controller.clone()),
         Arc::new(controller.clone()),
@@ -717,13 +708,14 @@ fn manager_node_targets(
         .collect()
 }
 
+/// Composes the route manager, the request activity, the wake channel and the inference router
+/// over the serving targets the model owner publishes.
 fn routing_for(
     site_repository: &SiteRepository,
-    model_controller: &InferenceController,
+    serving_targets: &ServingTargetsSource,
     clock: Arc<dyn Clock>,
     timing: SchedulingTiming,
 ) -> CompositionResult<ManagerRoutingComposition> {
-    let serving_targets = model_controller.serving_targets();
     let (wake_signals, wakes) = wake_channel(Arc::clone(&clock), timing);
     let route_manager = RouteManager::new(
         RouteDeclarationRepository::new(site_repository.clone()),
@@ -738,8 +730,8 @@ fn routing_for(
         target_change_manager.observe_serving_target_change();
     }));
     let activity = ActivityTracker::new(clock);
-    activity.follow_serving_targets(&serving_targets);
-    let inference_router = InferenceRouter::new(serving_targets)
+    activity.follow_serving_targets(serving_targets);
+    let inference_router = InferenceRouter::new(serving_targets.clone())
         .with_routes(route_manager.clone())
         .with_activity(activity.clone())
         .with_wakes(wake_signals);
@@ -755,7 +747,7 @@ fn routing_for(
 
 /// Composes the apps-controller owner of application declarations, over the site's owner current
 /// state, and the application service over its lifecycle and log boundaries. Composition keeps
-/// the controller handle to wire node status, node logs, site workloads and the resource watch.
+/// the controller handle for the site workloads and the resource watch.
 fn application_owner_for(
     inputs: &CompleteCompositionInputs,
     configuration: ApplicationControllerConfiguration,

@@ -441,16 +441,21 @@ async fn supplied_input_model_owner_composition_does_not_reload_site() {
 
     let composed = model_owner_for(
         &inputs,
-        Arc::new(StaticTargetCapabilitySource::new(
-            dotcore_site::node::target_inventory::TargetCapabilityInventory::empty_now(),
-        )),
-        ManagerNodeControlCoordinator::on_system_clock(
-            ManagerSession::generate().expect("manager session"),
-        ),
-        crate::test_support::disconnected_node_logs(),
+        ModelOwnerDependencies {
+            target_capabilities: Arc::new(StaticTargetCapabilitySource::new(
+                dotcore_site::node::target_inventory::TargetCapabilityInventory::empty_now(),
+            )),
+            planner: crate::model::planner::ModelPlanner::new(Arc::clone(&inputs.catalog)),
+            secrets: Arc::new(crate::RandomSecretGenerator),
+            node_status: ManagerNodeControlCoordinator::on_system_clock(
+                ManagerSession::generate().expect("manager session"),
+            ),
+            node_logs: crate::test_support::disconnected_node_logs(),
+            serving_targets: ServingTargetsPublisher::new().0,
+            timing: Timing::test().model,
+            clock: Arc::new(SystemClock),
+        },
         crate::management_logs::ManagementLogAdmission::new(),
-        Timing::test().model,
-        Arc::new(SystemClock),
     )
     .expect("model owner composition");
 

@@ -14,6 +14,8 @@ use dotcore_site::{
 };
 use tokio::sync::Mutex as AsyncMutex;
 
+#[cfg(test)]
+use crate::serving_state::ServingTargetsSource;
 use crate::{
     SecretGenerator,
     capacity::workloads::SiteWorkloadSource,
@@ -25,7 +27,7 @@ use crate::{
         planner::ModelPlanner,
         repository::ModelDeclarationRepository,
     },
-    serving_state::{ServingTargetsPublisher, ServingTargetsSource},
+    serving_state::ServingTargetsPublisher,
 };
 
 pub(super) mod logs;
@@ -79,8 +81,10 @@ struct ModelOwner {
     /// Lifecycle operation fence shared with the upstream reconciler.
     operation: Arc<AsyncMutex<()>>,
     observer_started: Mutex<bool>,
+
+    /// Publishes the serving targets of every deployment this owner serves through.
     serving_targets_publisher: ServingTargetsPublisher,
-    serving_targets_source: ServingTargetsSource,
+
     upstream: Arc<upstream_reconciliation::UpstreamReconciler>,
 
     /// The manager's node-control coordinator, whose accepted node statuses are the evidence the
@@ -128,6 +132,9 @@ pub(crate) struct ModelOwnerDependencies {
 
     /// The manager's reader of deployment logs on their hosting nodes.
     pub(crate) node_logs: NodeDeploymentLogs,
+
+    /// Publishes the serving targets the inference router and the route manager read.
+    pub(crate) serving_targets: ServingTargetsPublisher,
 
     pub(crate) timing: ModelTiming,
     pub(crate) clock: Arc<dyn Clock>,
@@ -178,6 +185,7 @@ impl InferenceController {
                 secrets: crate::test_support::test_secret_generator(),
                 node_status: crate::model::test_support::test_node_status_source(),
                 node_logs: crate::test_support::disconnected_node_logs(),
+                serving_targets: ServingTargetsPublisher::new().0,
                 timing,
                 clock,
             },
@@ -199,6 +207,7 @@ impl InferenceController {
                 secrets: crate::test_support::test_secret_generator(),
                 node_status: crate::model::test_support::test_node_status_source(),
                 node_logs: crate::test_support::disconnected_node_logs(),
+                serving_targets: ServingTargetsPublisher::new().0,
                 timing: Timing::test().model,
                 clock: Arc::new(SystemClock),
             },
@@ -218,6 +227,7 @@ impl InferenceController {
             secrets,
             node_status,
             node_logs,
+            serving_targets: serving_targets_publisher,
             timing,
             clock,
         } = dependencies;
@@ -231,7 +241,6 @@ impl InferenceController {
             ));
         }
         let operation = Arc::new(AsyncMutex::new(()));
-        let (serving_targets_publisher, serving_targets_source) = ServingTargetsPublisher::new();
         let upstream = crate::model::owner::upstream_reconciliation::UpstreamReconciler::new(
             Arc::clone(&desired),
             Arc::clone(&state),
@@ -251,7 +260,6 @@ impl InferenceController {
                 operation,
                 observer_started: std::sync::Mutex::new(false),
                 serving_targets_publisher,
-                serving_targets_source,
                 upstream: Arc::new(upstream),
                 node_status,
                 node_logs,
@@ -275,11 +283,6 @@ fn health(
 }
 
 impl InferenceController {
-    /// Returns the complete private serving-target source for the inference router.
-    pub(crate) fn serving_targets(&self) -> ServingTargetsSource {
-        self.inner.serving_targets_source.clone()
-    }
-
     /// Installs the source of every lane's workloads, so estimates name application deployments
     /// in their previews instead of counting their memory as other use.
     pub(crate) fn set_site_workloads(&self, workloads: Arc<dyn SiteWorkloadSource>) {
@@ -326,6 +329,12 @@ impl InferenceController {
         *started = true;
         drop(started);
         self.inner.upstream.start();
+    }
+
+    /// The serving targets this owner publishes.
+    #[cfg(test)]
+    pub(crate) fn serving_targets(&self) -> ServingTargetsSource {
+        self.inner.serving_targets_publisher.source()
     }
 }
 
