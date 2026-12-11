@@ -616,6 +616,8 @@ where
             let preparations = &mut run.preparations;
             self.commit_preparation_if_current(&deployment_id, &ticket, &operation, || {
                 ticket.entry.mark_prepared(&ticket);
+                let mut prepared = prepared;
+                prepared.replaced = ticket.entry.pending_replacement(prepared.replaced);
                 preparations.insert(deployment_id.clone(), PreparedDeployment { prepared });
             })
             .await?;
@@ -1138,11 +1140,12 @@ where
                             commit.operation,
                             || {
                                 commit.ticket.entry.mark_prepared(commit.ticket);
+                                let mut prepared = commit.prepared;
+                                prepared.replaced =
+                                    commit.ticket.entry.pending_replacement(prepared.replaced);
                                 preparations.insert(
                                     commit.deployment_id.to_owned(),
-                                    PreparedDeployment {
-                                        prepared: commit.prepared,
-                                    },
+                                    PreparedDeployment { prepared },
                                 );
                             },
                         )
@@ -2626,7 +2629,8 @@ where
     }
 
     /// Creates the deployment's engine workload on its placed target under `operation` and
-    /// announces it started.
+    /// announces it started. The created workload runs on the current artifacts, so a replacement
+    /// its preparation reported is no longer pending.
     async fn create_workload(
         &self,
         desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
@@ -2648,6 +2652,8 @@ where
                 protected,
             )
             .await?;
+        self.preparations
+            .settle_replacement(&desired.model_deployment_id);
         self.record_engine_ran(desired, activation_state);
         self.announce_started_workload(desired);
         self.commit_operation(operation, || ())?;
