@@ -26,7 +26,7 @@ mod realizer;
 mod reconciliation;
 mod remote_status;
 mod resources;
-mod serving;
+mod route_link;
 mod startup;
 mod state;
 mod status_text;
@@ -92,7 +92,9 @@ use realization::{
     NodeRealizationRecords, RealizedView,
 };
 use realizer::ApplicationRealizer;
-pub use serving::{InferenceRouteResolutionError, InferenceRouteResolver, ResolvedInferenceRoute};
+pub use route_link::{
+    InferenceRouteResolutionError, InferenceRouteResolver, ResolvedInferenceRoute,
+};
 use state::*;
 
 /// Longest one readiness probe of an application deployment may take.
