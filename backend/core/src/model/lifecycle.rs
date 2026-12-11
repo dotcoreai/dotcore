@@ -16,8 +16,8 @@ use dotcore_proto::dotcore::model::v1::{
 use dotcore_site::{persistence::SiteStorageError, repository::SiteRepositoryError};
 
 use crate::model::{
-    ModelTeardownApplicationRouteBlocker, domain::ModelDeploymentExposureIntent,
-    repository::ModelDeclarationRepositoryError, sizing_scenario::SizingScenario,
+    ModelTeardownApplicationRouteBlocker, declaration_error::ModelDeclarationRepositoryError,
+    domain::ModelDeploymentExposureIntent, sizing_scenario::SizingScenario,
 };
 use crate::serving_state::ServingTargetsSource;
 
@@ -496,7 +496,7 @@ mod tests {
 
     use super::{ModelLifecycleError, ModelLifecycleErrorCategory, response_excerpt};
     use crate::model::{
-        ModelTeardownApplicationRouteBlocker, repository::ModelDeclarationRepositoryError,
+        ModelTeardownApplicationRouteBlocker, declaration_error::ModelDeclarationRepositoryError,
     };
 
     #[test]

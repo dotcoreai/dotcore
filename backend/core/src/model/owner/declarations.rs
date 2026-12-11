@@ -17,7 +17,7 @@ use dotcore_site::{
 use tokio::sync::Notify;
 
 use crate::model::{
-    domain::ModelDeploymentExposureIntent, repository::ModelDeclarationRepositoryError,
+    declaration_error::ModelDeclarationRepositoryError, domain::ModelDeploymentExposureIntent,
     sizing_scenario::SizingScenario,
 };
 use crate::model::{lifecycle::ModelLifecycleError, realizer::ModelRealizationInput};

@@ -1107,7 +1107,7 @@ mod tests {
     use crate::model::lifecycle::ModelLifecycleError;
     use crate::model::{
         current_state::{CurrentStateError, CurrentStateRepository as _},
-        repository::ModelDeclarationRepositoryError,
+        declaration_error::ModelDeclarationRepositoryError,
         test_support::{
             TestCurrent, current_deployment, expected_identity, expected_start_steps,
             test_desired_deployment, test_engine_integrations, test_ninfer_desired_deployment,

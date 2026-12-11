@@ -52,7 +52,7 @@ use crate::model::{
     current_state::{
         CurrentStateError, CurrentStateMutation, CurrentStateRepository, CurrentStateSnapshot,
     },
-    repository::ModelDeclarationRepositoryError,
+    declaration_error::ModelDeclarationRepositoryError,
 };
 
 pub(super) fn test_target_capability_source() -> Arc<dyn TargetCapabilitySource> {

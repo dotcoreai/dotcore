@@ -1,6 +1,6 @@
 //! The declaration port through which the inference controller creates,
-//! updates, and removes model deployments, resolving each catalog selection
-//! into a deployment declaration.
+//! updates, and removes model deployments, accepting the deployment
+//! declaration the model planner resolves from each catalog selection.
 //!
 //! Mutating operations read the shared site transaction, apply the
 //! model-owned rules, and write the accepted declaration back to the site.
@@ -36,20 +36,19 @@ use dotcore_site::{
 };
 
 use super::{
-    ModelTeardownApplicationRouteBlocker,
+    declaration_error::{ModelDeclarationRepositoryError, launch_resolution_error},
     domain::ModelDeploymentExposureIntent,
+    planner::{ModelPlanner, PlanningInputs, placement_target, validate_model_profile},
     recommendation::{RecommendationFit, UseCaseRecommendations, recommend_models},
     sizing_scenario::SizingScenario,
 };
-use crate::{
-    SecretGenerator,
-    route_manager::{RouteDeclarationRepository, RouteRepositoryError},
-};
+use crate::{SecretGenerator, route_manager::RouteDeclarationRepository};
 
 #[derive(Clone)]
 pub struct ModelDeclarationRepository {
     site: SiteRepository,
     catalog: Arc<Catalog>,
+    planner: ModelPlanner,
     routes: RouteDeclarationRepository,
     target_capabilities: Arc<RwLock<TargetCapabilityInventory>>,
     lifecycle: Option<FileCurrentState>,
@@ -66,6 +65,7 @@ impl ModelDeclarationRepository {
         Self {
             routes: RouteDeclarationRepository::new(site.clone()),
             site,
+            planner: ModelPlanner::new(catalog.clone()),
             catalog,
             target_capabilities: Arc::new(RwLock::new(target_capabilities)),
             lifecycle: None,
@@ -192,15 +192,14 @@ impl ModelDeclarationRepository {
         workloads: &crate::capacity::NodeWorkloads,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
         let deployment_id = self.site.reserve_deployment_id(&[model_id])?;
-        let snapshot = self.site.model_snapshot()?;
-        let mut deployment = self.resolve_model_deployment(
-            &snapshot,
+        let inputs = self.planning_inputs(workloads)?;
+        let mut deployment = self.planner.resolve_creation(
+            &inputs,
             model_id,
             profile_id,
             placement,
             configuration,
-            workloads,
-            ResolutionPurpose::Creation,
+            self.secret_generator.as_ref(),
         )?;
         deployment.model_deployment_id = deployment_id;
         deployment.lifecycle_generation =
@@ -233,29 +232,9 @@ impl ModelDeclarationRepository {
         dotcore_proto::dotcore::model::v1::ResolvedLocalModelDeploymentSnapshot,
         ModelDeclarationRepositoryError,
     > {
-        let site = self.site.model_snapshot()?;
-        let deployment = self.resolve_model_deployment(
-            &site,
-            model_id,
-            profile_id,
-            placement,
-            configuration,
-            workloads,
-            ResolutionPurpose::Preview,
-        )?;
-        match deployment.snapshot.and_then(|snapshot| snapshot.source) {
-            Some(ModelDeploymentSnapshotSource::Local(mut local)) => {
-                crate::model::engine::resolved_launch::strip_secret_engine_parameter_values(
-                    &mut local,
-                );
-                Ok(local)
-            }
-            Some(ModelDeploymentSnapshotSource::Upstream(_)) | None => {
-                Err(ModelDeclarationRepositoryError::InvalidState(
-                    "local preview resolved a non-local snapshot",
-                ))
-            }
-        }
+        let inputs = self.planning_inputs(workloads)?;
+        self.planner
+            .preview(&inputs, model_id, profile_id, placement, configuration)
     }
 
     /// Evaluates which catalog model profiles can run on which configured model execution targets
@@ -622,6 +601,24 @@ impl ModelDeclarationRepository {
         )
     }
 
+    /// The planning inputs of a preview or creation: the site now, the retained target
+    /// capabilities and `workloads`.
+    fn planning_inputs(
+        &self,
+        workloads: &crate::capacity::NodeWorkloads,
+    ) -> Result<PlanningInputs, ModelDeclarationRepositoryError> {
+        Ok(PlanningInputs {
+            site: self.site.model_snapshot()?,
+            inventory: Some(
+                self.target_capabilities
+                    .read()
+                    .unwrap_or_else(|value| value.into_inner())
+                    .clone(),
+            ),
+            workloads: workloads.clone(),
+        })
+    }
+
     fn prepare_exposure(
         &self,
         exposure: &ModelDeploymentExposureIntent,
@@ -637,100 +634,6 @@ impl ModelDeclarationRepository {
             ModelDeploymentExposureIntent::Hidden => Ok(None),
         }
     }
-
-    /// Resolves one local deployment declaration on its exact placement, beside what `workloads`
-    /// hold of its node's memory, so a claim takes only the memory they leave. A creation needs
-    /// the memory its claim takes and completes its missing secret engine parameter values; a
-    /// preview needs neither.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "a resolution names the selection, its placement, the memory in use and its purpose"
-    )]
-    fn resolve_model_deployment(
-        &self,
-        site: &ModelSiteSnapshot,
-        model_id: &str,
-        profile_id: &str,
-        placement: &ExactPlacement,
-        configuration: &LocalModelDeploymentConfiguration,
-        workloads: &crate::capacity::NodeWorkloads,
-        purpose: ResolutionPurpose,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
-        let catalog_model_id = CatalogModelId(model_id.to_owned());
-        validate_model_profile(
-            &catalog_model_id,
-            profile_id,
-            self.catalog.profiles_for_model(&catalog_model_id),
-        )?;
-        let target = placement_target(site, placement)?;
-        let configuration = crate::model::resolution::apply_profile_defaults(
-            &self.catalog,
-            &catalog_model_id,
-            profile_id,
-            configuration,
-        )
-        .map_err(launch_resolution_error)?;
-        let mut selected = crate::hardware::selection::select_target_capabilities(
-            target,
-            &self
-                .target_capabilities
-                .read()
-                .unwrap_or_else(|value| value.into_inner()),
-        )
-        .map_err(|error| ModelDeclarationRepositoryError::TargetCapability(Box::new(error)))?;
-        if let Some(workloads) = workloads.get(&target.site_node_id) {
-            selected.capacity = std::mem::take(&mut selected.capacity).with_workloads(workloads);
-        }
-        let local = crate::model::resolution::resolve_local_launch_on_selected_target(
-            &self.catalog,
-            &catalog_model_id,
-            profile_id,
-            &configuration,
-            target,
-            &selected,
-            // The SiteNode named by the exact placement pins a local-development engine itself.
-            None,
-        )
-        .and_then(|resolution| match purpose {
-            ResolutionPurpose::Creation => resolution
-                .require_free_memory()?
-                .generate_missing_secrets(self.secret_generator.as_ref()),
-            ResolutionPurpose::Preview => Ok(resolution),
-        })
-        .and_then(|resolution| resolution.into_snapshot())
-        .map_err(launch_resolution_error)?;
-        if local.model_id != model_id || local.profile_id != profile_id {
-            return Err(ModelDeclarationRepositoryError::InvalidState(
-                "Catalog snapshot does not match the selected model profile",
-            ));
-        }
-        let snapshot = dotcore_proto::dotcore::model::v1::ModelDeploymentSnapshot {
-            source: Some(ModelDeploymentSnapshotSource::Local(local)),
-        };
-        Ok(ModelDeploymentDeclaration {
-            model_deployment_id: next_deployment_id(&site.deployments),
-            placement: Some(placement.clone()),
-            model_deployment_name: String::new(),
-            requested_parallel_shape: ModelParallelShape::One as i32,
-            snapshot: Some(snapshot),
-            desired_state: ModelDeploymentDesiredState::Present as i32,
-            upstream_desired_configuration: None,
-            lifecycle_generation: 0,
-            lifecycle_transition: ModelDeploymentLifecycleTransition::Unspecified as i32,
-            lifecycle_recovery_required: false,
-            node_resolved_launch_identities: Vec::new(),
-        })
-    }
-}
-
-/// What a deployment declaration is resolved for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ResolutionPurpose {
-    /// A deployment being created, which launches.
-    Creation,
-
-    /// A preview of one, which never launches.
-    Preview,
 }
 
 /// The target a resource estimate is evaluated on: its placement, the target observations that
@@ -852,23 +755,6 @@ fn class_estimate(
     }
 }
 
-/// Returns the execution target named by an exact placement when its SiteNode owns it.
-fn placement_target<'a>(
-    site: &'a ModelSiteSnapshot,
-    placement: &ExactPlacement,
-) -> Result<&'a dotcore_proto::dotcore::site::v1::ExecutionTarget, ModelDeclarationRepositoryError>
-{
-    site.execution_targets
-        .iter()
-        .find(|target| target.execution_target_id == placement.execution_target_id)
-        .filter(|target| target.site_node_id == placement.site_node_id)
-        .ok_or_else(|| {
-            ModelDeclarationRepositoryError::ExecutionTargetNotFound(
-                placement.execution_target_id.clone(),
-            )
-        })
-}
-
 /// The wire form of ranked recommendations, in the order the recommender ranked them.
 fn recommendations_response(
     recommendations: Vec<UseCaseRecommendations>,
@@ -957,96 +843,6 @@ fn unload_acceptance_error(error: ModelUnloadAcceptanceError) -> ModelDeclaratio
     }
 }
 
-pub(crate) fn launch_resolution_error(
-    error: crate::model::resolution::ModelLaunchResolutionError,
-) -> ModelDeclarationRepositoryError {
-    match error {
-        crate::model::resolution::ModelLaunchResolutionError::TargetCapability(error) => {
-            ModelDeclarationRepositoryError::TargetCapability(Box::new(error))
-        }
-        crate::model::resolution::ModelLaunchResolutionError::EngineArtifactSelection(error) => {
-            ModelDeclarationRepositoryError::EngineArtifactSelection(Box::new(error))
-        }
-        error @ (crate::model::resolution::ModelLaunchResolutionError::AcceleratorDeviceCountMismatch {
-            ..
-        }
-        | crate::model::resolution::ModelLaunchResolutionError::HardwareClassSelection {
-            ..
-        }
-        | crate::model::resolution::ModelLaunchResolutionError::BindingNotOnTarget {
-            ..
-        }
-        | crate::model::resolution::ModelLaunchResolutionError::FreeMemoryUnknown
-        | crate::model::resolution::ModelLaunchResolutionError::NoFreeGpuMemory
-        | crate::model::resolution::ModelLaunchResolutionError::ClaimUnknown { .. }) => {
-            ModelDeclarationRepositoryError::TargetIncompatible(Box::new(error))
-        }
-        crate::model::resolution::ModelLaunchResolutionError::CatalogResolution(error) => {
-            ModelDeclarationRepositoryError::CatalogResolution(error)
-        }
-        crate::model::resolution::ModelLaunchResolutionError::InvalidConfiguration(message) => {
-            ModelDeclarationRepositoryError::InvalidState(message)
-        }
-        error @ (crate::model::resolution::ModelLaunchResolutionError::ProfileDefaultsUnavailable {
-            ..
-        }
-        | crate::model::resolution::ModelLaunchResolutionError::EngineReleaseNotRunnable(_)
-        | crate::model::resolution::ModelLaunchResolutionError::InvalidParameterValues(_)
-        | crate::model::resolution::ModelLaunchResolutionError::InvalidOptionValues(_)
-        | crate::model::resolution::ModelLaunchResolutionError::ConflictingCustomArgument(_)
-        | crate::model::resolution::ModelLaunchResolutionError::LaunchRejected(_)
-        | crate::model::resolution::ModelLaunchResolutionError::ByContextNeedsSizing
-        | crate::model::resolution::ModelLaunchResolutionError::DerivedParameterOutOfRange {
-            ..
-        }) => ModelDeclarationRepositoryError::ConfigurationRejected(Box::new(error)),
-        crate::model::resolution::ModelLaunchResolutionError::EngineRealization(error) => {
-            ModelDeclarationRepositoryError::EngineRealization(error)
-        }
-        crate::model::resolution::ModelLaunchResolutionError::LaunchPlan(error) => {
-            ModelDeclarationRepositoryError::LaunchPlan(error)
-        }
-        error @ (crate::model::resolution::ModelLaunchResolutionError::EngineIdentityUnexpected {
-            ..
-        }
-        | crate::model::resolution::ModelLaunchResolutionError::EngineImageIdentityMismatch {
-            ..
-        }
-) => ModelDeclarationRepositoryError::EngineLaunchIdentity(Box::new(error)),
-        error @ (crate::model::resolution::ModelLaunchResolutionError::SizingUnavailable {
-            ..
-        }
-        | crate::model::resolution::ModelLaunchResolutionError::ContextBehavior(_)) => {
-            ModelDeclarationRepositoryError::Sizing(Box::new(error))
-        }
-        error @ crate::model::resolution::ModelLaunchResolutionError::SecretGeneration {
-            ..
-        } => ModelDeclarationRepositoryError::SecretGeneration(Box::new(error)),
-    }
-}
-
-fn validate_model_profile(
-    model_id: &CatalogModelId,
-    profile_id: &str,
-    profiles: Vec<dotcore_proto::dotcore::catalog::v1::ModelProfile>,
-) -> Result<(), ModelDeclarationRepositoryError> {
-    if profiles.is_empty() {
-        return Err(ModelDeclarationRepositoryError::ModelNotFound(
-            model_id.0.clone(),
-        ));
-    }
-    if profiles
-        .iter()
-        .any(|profile| profile.profile_id == profile_id)
-    {
-        Ok(())
-    } else {
-        Err(ModelDeclarationRepositoryError::ModelProfileNotFound {
-            model_id: model_id.0.clone(),
-            profile_id: profile_id.to_owned(),
-        })
-    }
-}
-
 fn retain_existing_api_key<'a>(existing: &'a str, replacement: &'a str) -> &'a str {
     if replacement.trim().is_empty() {
         existing
@@ -1100,106 +896,6 @@ fn transition_desired_state(
     Ok(deployment.clone())
 }
 
-/// Model-owned declaration rule failures over the shared site transaction boundary.
-#[derive(Debug, thiserror::Error)]
-pub enum ModelDeclarationRepositoryError {
-    #[error(transparent)]
-    Site(#[from] SiteRepositoryError),
-
-    #[error("target capability selection failed: {0}")]
-    TargetCapability(#[source] Box<crate::hardware::selection::TargetCapabilitySelectionError>),
-
-    #[error("approved engine artifact selection failed: {0}")]
-    EngineArtifactSelection(
-        #[source] Box<crate::model::engine_artifact_selection::EngineArtifactSelectionError>,
-    ),
-
-    #[error(transparent)]
-    TargetIncompatible(Box<crate::model::resolution::ModelLaunchResolutionError>),
-
-    /// The local deployment configuration breaks a launch rule the operator can fix by changing
-    /// the request, such as an engine parameter value above what the configuration allows.
-    #[error(transparent)]
-    ConfigurationRejected(Box<crate::model::resolution::ModelLaunchResolutionError>),
-
-    #[error("could not resolve catalog model: {0}")]
-    CatalogResolution(#[source] dotcore_catalog::CatalogError),
-
-    #[error("could not realize local engine state: {0}")]
-    EngineRealization(#[source] anyhow::Error),
-
-    #[error("Catalog returned an invalid model snapshot: {0}")]
-    CatalogSnapshotValidation(#[source] dotcore_catalog::CatalogError),
-
-    #[error("could not translate local model launch plan: {0}")]
-    LaunchPlan(#[source] anyhow::Error),
-
-    #[error("could not size local model launch: {0}")]
-    Sizing(#[source] Box<crate::model::resolution::ModelLaunchResolutionError>),
-
-    #[error("could not pin the engine launch identity: {0}")]
-    EngineLaunchIdentity(#[source] Box<crate::model::resolution::ModelLaunchResolutionError>),
-
-    #[error(transparent)]
-    SecretGeneration(Box<crate::model::resolution::ModelLaunchResolutionError>),
-
-    #[error("Catalog model state is invalid: {0}")]
-    InvalidState(&'static str),
-
-    #[error("Catalog model {0:?} was not found")]
-    ModelNotFound(String),
-
-    #[error("Catalog model {model_id:?} has no profile {profile_id:?}")]
-    ModelProfileNotFound {
-        model_id: String,
-        profile_id: String,
-    },
-
-    #[error("site execution target {0:?} was not found")]
-    ExecutionTargetNotFound(String),
-
-    #[error("site execution target {0:?} is not a model execution target")]
-    NotModelExecutionTarget(String),
-
-    #[error("Catalog upstream model template {0:?} was not found")]
-    UpstreamModelTemplateNotFound(String),
-
-    #[error("Model deployment exposure conflicts with current site declarations: {0}")]
-    ExposureConflict(#[source] anyhow::Error),
-
-    #[error("Inference routes shared with other deployments reference the model deployment: {0:?}")]
-    SharedRouteReferences(Vec<String>),
-
-    #[error(
-        "Application deployments use inference routes that would be removed with the model deployment: {0:?}"
-    )]
-    ApplicationRouteReferences(Vec<ModelTeardownApplicationRouteBlocker>),
-
-    #[error("Direct-exposure route preparation failed: {0}")]
-    ExposureRoute(#[source] RouteRepositoryError),
-
-    #[error("deployment name is invalid: {0}")]
-    InvalidName(#[source] dotcore_domain::deployment::name::DeploymentNameError),
-
-    #[error("desired deployment {0:?} was not found")]
-    DeploymentNotFound(String),
-
-    #[error("teardown finalization does not match declaration {0:?}")]
-    TeardownMismatch(String),
-
-    #[error("lifecycle generation state failed: {0}")]
-    LifecycleState(#[source] crate::model::current_state::CurrentStateError),
-
-    #[error("desired deployment {0:?} is not an upstream model")]
-    NotUpstreamDeployment(String),
-
-    #[error("cannot {operation} model deployment {deployment_id:?} from its current desired state")]
-    InvalidTransition {
-        deployment_id: String,
-        operation: &'static str,
-    },
-}
-
 fn model_display_name(deployment: &ModelDeploymentDeclaration) -> String {
     deployment
         .snapshot
@@ -1209,19 +905,6 @@ fn model_display_name(deployment: &ModelDeploymentDeclaration) -> String {
             ModelDeploymentSnapshotSource::Upstream(_) => None,
         })
         .expect("local model deployment has a catalog display name")
-}
-
-fn next_deployment_id(deployments: &[ModelDeploymentDeclaration]) -> String {
-    for sequence in 1.. {
-        let candidate = format!("deployment-{sequence}");
-        if deployments
-            .iter()
-            .all(|deployment| deployment.model_deployment_id != candidate)
-        {
-            return candidate;
-        }
-    }
-    unreachable!("unbounded deployment ID sequence must find an unused ID")
 }
 
 #[cfg(test)]

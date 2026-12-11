@@ -53,7 +53,7 @@ pub fn profile_compatibility(
 /// lacks, so only full GPU launches it.
 pub fn by_context_needs_sizing(error: &anyhow::Error) -> bool {
     use crate::model::{
-        repository::ModelDeclarationRepositoryError, resolution::ModelLaunchResolutionError,
+        declaration_error::ModelDeclarationRepositoryError, resolution::ModelLaunchResolutionError,
     };
 
     matches!(

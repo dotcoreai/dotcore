@@ -1085,11 +1085,11 @@ where
 }
 
 fn replacement_persistence_failed(
-    error: &crate::model::repository::ModelDeclarationRepositoryError,
+    error: &crate::model::declaration_error::ModelDeclarationRepositoryError,
 ) -> bool {
     matches!(
         error,
-        crate::model::repository::ModelDeclarationRepositoryError::Site(
+        crate::model::declaration_error::ModelDeclarationRepositoryError::Site(
             SiteRepositoryError::Storage(_)
         )
     )
@@ -1588,7 +1588,7 @@ mod tests {
             ),
             (
                 ModelLifecycleError::ModelRepository(
-                    crate::model::repository::ModelDeclarationRepositoryError::InvalidState(
+                    crate::model::declaration_error::ModelDeclarationRepositoryError::InvalidState(
                         "profile \"nvfp4-text\" requires complete engine parameter defaults",
                     ),
                 ),

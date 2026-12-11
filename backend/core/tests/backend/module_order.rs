@@ -63,6 +63,8 @@ const MODEL_ROWS: &[&[&str]] = &[
     &["placement_preview"],
     &["compatibility"],
     &["recommendation"],
+    &["declaration_error"],
+    &["planner"],
     &["repository"],
     &["lifecycle"],
     &["deployment_state"],

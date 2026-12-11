@@ -1490,7 +1490,7 @@ mod tests {
         ] {
             let status = ModelDeploymentService::<TestController>::translate_controller_error(
                 ModelLifecycleError::from_model_repository(
-                    crate::model::repository::launch_resolution_error(error),
+                    crate::model::declaration_error::launch_resolution_error(error),
                 ),
             );
 
@@ -1508,7 +1508,7 @@ mod tests {
     fn target_capability_refusals_name_their_reason() {
         let status = ModelDeploymentService::<TestController>::translate_controller_error(
             ModelLifecycleError::from_model_repository(
-                crate::model::repository::launch_resolution_error(
+                crate::model::declaration_error::launch_resolution_error(
                     crate::model::resolution::ModelLaunchResolutionError::TargetCapability(
                         crate::hardware::selection::TargetCapabilitySelectionError::StalePlatform {
                             execution_target_id: "gpu1".to_owned(),
@@ -1531,7 +1531,7 @@ mod tests {
     fn configuration_rejections_return_their_bounded_reason_as_invalid_arguments() {
         let status = ModelDeploymentService::<TestController>::translate_controller_error(
             ModelLifecycleError::from_model_repository(
-                crate::model::repository::launch_resolution_error(
+                crate::model::declaration_error::launch_resolution_error(
                     crate::model::resolution::ModelLaunchResolutionError::InvalidParameterValues(
                         anyhow::anyhow!("unknown engine parameter {:?}", "é".repeat(600)),
                     ),
@@ -1562,7 +1562,7 @@ mod tests {
         .expect_err("by context without sizing");
         let status = ModelDeploymentService::<TestController>::translate_controller_error(
             ModelLifecycleError::from_model_repository(
-                crate::model::repository::launch_resolution_error(refusal),
+                crate::model::declaration_error::launch_resolution_error(refusal),
             ),
         );
 
