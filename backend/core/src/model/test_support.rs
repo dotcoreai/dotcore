@@ -110,6 +110,32 @@ pub(super) fn test_projection(
     )
 }
 
+/// What this lane's deployments in `projection` hold of each node's memory, as the site's
+/// workload source counts them on a site with no other lane.
+pub(super) fn lane_workloads(
+    projection: crate::model::owner::DeploymentProjection,
+) -> Arc<dyn crate::capacity::workloads::SiteWorkloadSource> {
+    Arc::new(LaneWorkloads(projection))
+}
+
+struct LaneWorkloads(crate::model::owner::DeploymentProjection);
+
+impl crate::capacity::workloads::SiteWorkloadSource for LaneWorkloads {
+    fn node_workloads(
+        &self,
+        inventory: Option<&TargetCapabilityInventory>,
+    ) -> Result<NodeWorkloads, crate::capacity::workloads::SiteWorkloadsError> {
+        let deployments = self
+            .0
+            .deployments()
+            .map_err(crate::capacity::workloads::SiteWorkloadsError::new)?;
+        Ok(crate::model::compatibility::node_workloads(
+            &deployments,
+            inventory,
+        ))
+    }
+}
+
 /// A planner over the simulated-site fixture catalog.
 pub(super) fn test_planner() -> crate::model::planner::ModelPlanner {
     crate::model::planner::ModelPlanner::new(Arc::new(

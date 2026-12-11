@@ -94,9 +94,8 @@ struct ModelOwner {
     /// The manager's reader of deployment logs on their hosting nodes.
     node_logs: NodeDeploymentLogs,
 
-    /// What every lane's deployments hold of each node's memory, once composition installs it;
-    /// until then estimates count only this controller's deployments.
-    site_workloads: std::sync::RwLock<Option<Arc<dyn SiteWorkloadSource>>>,
+    /// What every lane's deployments hold of each node's memory.
+    site_workloads: Arc<dyn SiteWorkloadSource>,
 
     /// Timing of the stored records of node-hosted models.
     timing: ModelTiming,
@@ -129,6 +128,10 @@ pub(crate) struct ModelOwnerDependencies {
 
     /// Publishes the serving targets the inference router and the route manager read.
     pub(crate) serving_targets: ServingTargetsPublisher,
+
+    /// What every lane's deployments hold of each node's memory, so estimates name application
+    /// deployments in their previews instead of counting their memory as other use.
+    pub(crate) site_workloads: Arc<dyn SiteWorkloadSource>,
 
     pub(crate) timing: ModelTiming,
     pub(crate) clock: Arc<dyn Clock>,
@@ -164,14 +167,16 @@ impl InferenceController {
         timing: ModelTiming,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, ModelLifecycleError> {
+        let projection = crate::model::test_support::test_projection(desired, state);
         Self::new(
-            crate::model::test_support::test_projection(desired, state),
+            projection.clone(),
             ModelOwnerDependencies {
                 target_capabilities,
                 planner: crate::model::test_support::test_planner(),
                 secrets: crate::test_support::test_secret_generator(),
                 node_logs: crate::test_support::disconnected_node_logs(),
                 serving_targets: ServingTargetsPublisher::new().0,
+                site_workloads: crate::model::test_support::lane_workloads(projection),
                 timing,
                 clock,
             },
@@ -184,14 +189,16 @@ impl InferenceController {
         state: impl CurrentStateRepository + 'static,
         verification_http: Arc<dyn crate::model::upstream_verification::VerificationHttp>,
     ) -> Result<Self, ModelLifecycleError> {
+        let projection = crate::model::test_support::test_projection(desired, state);
         Self::new_with_health(
-            crate::model::test_support::test_projection(desired, state),
+            projection.clone(),
             ModelOwnerDependencies {
                 target_capabilities: crate::model::test_support::test_target_capability_source(),
                 planner: crate::model::test_support::test_planner(),
                 secrets: crate::test_support::test_secret_generator(),
                 node_logs: crate::test_support::disconnected_node_logs(),
                 serving_targets: ServingTargetsPublisher::new().0,
+                site_workloads: crate::model::test_support::lane_workloads(projection),
                 timing: Timing::test().model,
                 clock: Arc::new(SystemClock),
             },
@@ -210,6 +217,7 @@ impl InferenceController {
             secrets,
             node_logs,
             serving_targets: serving_targets_publisher,
+            site_workloads,
             timing,
             clock,
         } = dependencies;
@@ -247,7 +255,7 @@ impl InferenceController {
                 serving_targets_publisher,
                 upstream: Arc::new(upstream),
                 node_logs,
-                site_workloads: std::sync::RwLock::new(None),
+                site_workloads,
                 timing,
                 clock,
             }),
@@ -266,16 +274,6 @@ fn health(
 }
 
 impl InferenceController {
-    /// Installs the source of every lane's workloads, so estimates name application deployments
-    /// in their previews instead of counting their memory as other use.
-    pub(crate) fn set_site_workloads(&self, workloads: Arc<dyn SiteWorkloadSource>) {
-        *self
-            .inner
-            .site_workloads
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(workloads);
-    }
-
     /// Starts publishing node-hosted deployments as node serving targets from the manager's
     /// node-control evidence and its authoritative site.
     ///

@@ -349,12 +349,9 @@ fn site_planning_inputs(
     inventory: TargetCapabilityInventory,
 ) -> Result<PlanningInputs, ModelLifecycleError> {
     let deployments = inner.public_projection()?;
-    let source = inner
-        .site_workloads
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone();
-    let workloads = estimate_workloads(source.as_deref(), &inventory, || Ok(deployments.clone()))?;
+    let workloads = estimate_workloads(inner.site_workloads.as_ref(), &inventory, || {
+        Ok(deployments.clone())
+    })?;
     Ok(PlanningInputs {
         site: planning_site(inner)?,
         inventory: Some(inventory),
@@ -392,22 +389,20 @@ fn planning_site(inner: &ModelOwner) -> Result<ModelSiteSnapshot, ModelLifecycle
 }
 
 /// What each node's deployments hold of its memory for an estimate or a creation: every lane's,
-/// from the site's workload source once composition installs it, else this controller's own
+/// from the site's workload source, else, when it can't answer, this controller's own
 /// `deployments`, with the memory of other lanes left as other use. Either way the verdicts are
 /// the same; the source only names more of the measured use.
 fn estimate_workloads(
-    site_workloads: Option<&dyn crate::capacity::workloads::SiteWorkloadSource>,
+    site_workloads: &dyn crate::capacity::workloads::SiteWorkloadSource,
     inventory: &TargetCapabilityInventory,
     deployments: impl FnOnce() -> Result<Vec<ModelDeployment>, ModelLifecycleError>,
 ) -> Result<crate::capacity::NodeWorkloads, ModelLifecycleError> {
-    if let Some(source) = site_workloads {
-        match source.node_workloads(Some(inventory)) {
-            Ok(workloads) => return Ok(workloads),
-            Err(error) => warn!(
-                error = %diagnostic_chain(&error),
-                "site workloads are unavailable; the estimate counts other lanes' memory as other use"
-            ),
-        }
+    match site_workloads.node_workloads(Some(inventory)) {
+        Ok(workloads) => return Ok(workloads),
+        Err(error) => warn!(
+            error = %diagnostic_chain(&error),
+            "site workloads are unavailable; the estimate counts other lanes' memory as other use"
+        ),
     }
     Ok(crate::model::compatibility::node_workloads(
         &deployments()?,
@@ -1192,7 +1187,7 @@ mod tests {
     use crate::serving_state::{ServingTarget, node_target_for_test};
 
     #[test]
-    fn an_estimate_counts_every_lane_from_the_site_workloads_once_they_are_installed() {
+    fn an_estimate_counts_every_lane_from_the_site_workloads() {
         use std::cell::Cell;
 
         use dotcore_domain::MemoryArchitecture;
@@ -1231,7 +1226,7 @@ mod tests {
         )]);
         let inventory = TargetCapabilityInventory::empty_now();
         let own_reads = Cell::new(0);
-        let estimate_workloads = |source: Option<&dyn SiteWorkloadSource>| {
+        let estimate_workloads = |source: &dyn SiteWorkloadSource| {
             super::estimate_workloads(source, &inventory, || {
                 own_reads.set(own_reads.get() + 1);
                 Ok(Vec::new())
@@ -1239,17 +1234,14 @@ mod tests {
             .expect("estimate workloads")
         };
 
-        // Before composition installs the source, only this controller's deployments count.
-        assert_eq!(estimate_workloads(None), NodeWorkloads::new());
-        assert_eq!(own_reads.get(), 1);
         assert_eq!(
-            estimate_workloads(Some(&Fixed(Some(application.clone())))),
+            estimate_workloads(&Fixed(Some(application.clone()))),
             application
         );
-        assert_eq!(own_reads.get(), 1);
+        assert_eq!(own_reads.get(), 0);
         // A source that can't answer leaves the estimate to this controller's deployments.
-        assert_eq!(estimate_workloads(Some(&Fixed(None))), NodeWorkloads::new());
-        assert_eq!(own_reads.get(), 2);
+        assert_eq!(estimate_workloads(&Fixed(None)), NodeWorkloads::new());
+        assert_eq!(own_reads.get(), 1);
     }
 
     #[test]

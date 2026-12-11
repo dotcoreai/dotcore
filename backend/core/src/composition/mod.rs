@@ -410,6 +410,14 @@ where
             log_admission.clone(),
         )?;
         let model_projection = model_projection_for(&inputs, manager_node_control.clone());
+        // One join of every lane's workloads: the model owner's estimates, the scheduler's
+        // capacity read and node memory all read it.
+        let site_workloads: Arc<dyn crate::capacity::workloads::SiteWorkloadSource> = Arc::new(
+            controllers::ControllerWorkloads::new(model_projection.clone(), {
+                let applications = application_controller.clone();
+                move || applications.public_projection()
+            }),
+        );
         let (model_controller, model_service) = model_owner_for(
             model_projection,
             ModelOwnerDependencies {
@@ -418,6 +426,7 @@ where
                 secrets: Arc::new(crate::RandomSecretGenerator),
                 node_logs: node_logs.clone(),
                 serving_targets: serving_targets_publisher,
+                site_workloads: Arc::clone(&site_workloads),
                 timing: timing.model,
                 clock: Arc::clone(&clock),
             },
@@ -430,13 +439,6 @@ where
             manager_node_registry.clone(),
         ));
         let coordinator = manager_node_control.clone();
-        let site_workloads: Arc<dyn crate::capacity::workloads::SiteWorkloadSource> = Arc::new(
-            controllers::ControllerWorkloads::new(model_controller.deployment_projection(), {
-                let applications = application_controller.clone();
-                move || applications.public_projection()
-            }),
-        );
-        model_controller.set_site_workloads(Arc::clone(&site_workloads));
         let scheduler_capacity = Arc::new(crate::scheduler::SchedulerCapacityRead::new(
             Arc::new(manager_node_registry.clone()),
             Arc::clone(&site_workloads),
