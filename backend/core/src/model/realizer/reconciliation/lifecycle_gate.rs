@@ -151,10 +151,12 @@ fn recovery_barrier(
 #[cfg(test)]
 mod tests {
     use dotcore_proto::dotcore::model::v1::{
-        ModelDeploymentActivation, ModelDeploymentLifecycleTransition, ModelDeploymentState,
+        ModelDeploymentActivation, ModelDeploymentActivationPhase,
+        ModelDeploymentLifecycleTransition, ModelDeploymentState,
     };
 
     use super::*;
+    use crate::model::deployment_state::{resume_start_state, resume_start_uncertain_state};
     use crate::model::test_support::{current_deployment, test_desired_deployment};
 
     const REVISION: u64 = 7;
@@ -196,6 +198,29 @@ mod tests {
             record.reconciled_lifecycle_generation = Some(generation + 1);
         });
         let resuming_generation = resuming.lifecycle_generation;
+        let in_flight = |lifecycle_generation: u64| {
+            resume_start_state(
+                &resuming_state_at(lifecycle_generation, NOW),
+                ModelDeploymentActivationPhase::StartInFlight,
+                5,
+            )
+        };
+        let in_flight_newer = record(ModelDeploymentStatus::Loading, |record| {
+            record.reconciled_lifecycle_generation = Some(resuming_generation + 2);
+            record.state = Some(in_flight(resuming_generation + 2));
+        });
+        let in_flight_older = record(ModelDeploymentStatus::Loading, |record| {
+            record.state = Some(in_flight(generation));
+        });
+        let failed_without_generation = record(ModelDeploymentStatus::Failed, |record| {
+            record.reconciled_lifecycle_generation = None;
+        });
+        let failed_newer = record(ModelDeploymentStatus::Failed, |record| {
+            record.reconciled_lifecycle_generation = Some(resuming_generation + 2);
+        });
+        let failed_resumed = record(ModelDeploymentStatus::Failed, |record| {
+            record.reconciled_lifecycle_generation = Some(resuming_generation);
+        });
 
         let rows: Vec<(
             &str,
@@ -300,6 +325,81 @@ mod tests {
                     retained_generation: Some(generation + 1),
                     failed: true,
                 },
+            ),
+            (
+                "an in-flight start of a newer generation fails as uncertain",
+                resuming.clone(),
+                Some(&in_flight_newer),
+                LifecycleGate::Rebind {
+                    write: RecordWrite {
+                        record: CurrentModelDeployment {
+                            reconciled_lifecycle_generation: Some(resuming_generation),
+                            state: Some(ModelDeploymentState {
+                                updated_at: Some(NOW),
+                                ..resume_start_uncertain_state(&in_flight(resuming_generation + 2))
+                            }),
+                            ..in_flight_newer.clone()
+                        },
+                        expected_revision: REVISION,
+                    },
+                    retained_generation: Some(resuming_generation + 2),
+                    failed: true,
+                },
+            ),
+            (
+                "an in-flight start of an older generation restarts the declared resume",
+                resuming.clone(),
+                Some(&in_flight_older),
+                LifecycleGate::Rebind {
+                    write: RecordWrite {
+                        record: CurrentModelDeployment {
+                            reconciled_lifecycle_generation: Some(resuming_generation),
+                            state: Some(resuming_state_at(resuming_generation, NOW)),
+                            ..in_flight_older.clone()
+                        },
+                        expected_revision: REVISION,
+                    },
+                    retained_generation: Some(generation),
+                    failed: false,
+                },
+            ),
+            (
+                "a failure without a generation rebinds failed under a resume",
+                resuming.clone(),
+                Some(&failed_without_generation),
+                LifecycleGate::Rebind {
+                    write: RecordWrite {
+                        record: CurrentModelDeployment {
+                            reconciled_lifecycle_generation: Some(resuming_generation),
+                            ..failed_without_generation.clone()
+                        },
+                        expected_revision: REVISION,
+                    },
+                    retained_generation: None,
+                    failed: true,
+                },
+            ),
+            (
+                "a failure of a newer generation rebinds failed under a resume",
+                resuming.clone(),
+                Some(&failed_newer),
+                LifecycleGate::Rebind {
+                    write: RecordWrite {
+                        record: CurrentModelDeployment {
+                            reconciled_lifecycle_generation: Some(resuming_generation),
+                            ..failed_newer.clone()
+                        },
+                        expected_revision: REVISION,
+                    },
+                    retained_generation: Some(resuming_generation + 2),
+                    failed: true,
+                },
+            ),
+            (
+                "a failure of the resumed generation stays failed",
+                resuming.clone(),
+                Some(&failed_resumed),
+                LifecycleGate::Failed,
             ),
             (
                 "failed and not resuming",
