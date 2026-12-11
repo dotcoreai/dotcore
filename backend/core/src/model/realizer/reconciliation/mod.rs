@@ -48,7 +48,6 @@ use super::{
     ownership::{validate_action_observation, validate_observations},
 };
 use crate::model::controller::{
-    ModelLifecycleError,
     construction::site_with_deployments,
     serving_targets::{ReadyServingTarget, serving_targets},
 };
@@ -62,6 +61,7 @@ use crate::model::deployment_state::{
     resume_matches_lifecycle, resume_phase, resume_start_state, resume_start_uncertain_state,
     resuming_state, runtime_startup_progress_state, unavailable_state, verification_progress_state,
 };
+use crate::model::lifecycle::ModelLifecycleError;
 use crate::model::realizer::launch::{resolved_launch, selected_target, workload_launch};
 use crate::model::realizer::preparation::{PreparationEntry, PreparationLease, PreparationTicket};
 use crate::{
@@ -79,9 +79,9 @@ pub(in crate::model) use crash::CrashTracker;
 
 impl<D, S, R> ModelRealizerInner<D, S, R>
 where
-    D: crate::model::controller::ModelRealizationInput,
+    D: crate::model::lifecycle::ModelRealizationInput,
     S: CurrentStateRepository,
-    R: crate::model::controller::ModelRealizationResults,
+    R: crate::model::lifecycle::ModelRealizationResults,
 {
     pub(in crate::model) async fn reconcile(
         &self,
@@ -108,7 +108,7 @@ where
             Err(error)
                 if matches!(
                     error.category(),
-                    crate::model::controller::ModelLifecycleErrorCategory::OutcomeUncertain
+                    crate::model::lifecycle::ModelLifecycleErrorCategory::OutcomeUncertain
                 ) =>
             {
                 span.record("outcome", "uncertain");
@@ -2379,7 +2379,7 @@ where
             // running, even when that action fails after acting.
             self.workload_lifecycle.forget(
                 &desired.model_deployment_id,
-                crate::model::controller::logs::MODEL_LOG_SOURCE_NAME,
+                crate::model::log_sources::MODEL_LOG_SOURCE_NAME,
             );
         }
         match observation {
@@ -2553,7 +2553,7 @@ where
                     self.record_engine_ran(desired, activation_state);
                     self.workload_lifecycle.running(
                         &desired.model_deployment_id,
-                        crate::model::controller::logs::MODEL_LOG_SOURCE_NAME,
+                        crate::model::log_sources::MODEL_LOG_SOURCE_NAME,
                     );
                 }
                 Ok(Some(observation.into()))
@@ -2569,7 +2569,7 @@ where
     ) {
         self.workload_lifecycle.started(
             &desired.model_deployment_id,
-            crate::model::controller::logs::MODEL_LOG_SOURCE_NAME,
+            crate::model::log_sources::MODEL_LOG_SOURCE_NAME,
         );
     }
 
@@ -3262,9 +3262,9 @@ impl From<WorkloadObservation> for TransitionedWorkload {
 
 impl<D, S, R> super::ModelRealizer<D, S, R>
 where
-    D: crate::model::controller::ModelRealizationInput + 'static,
+    D: crate::model::lifecycle::ModelRealizationInput + 'static,
     S: crate::model::current_state::CurrentStateRepository + 'static,
-    R: crate::model::controller::ModelRealizationResults + 'static,
+    R: crate::model::lifecycle::ModelRealizationResults + 'static,
 {
     /// Starts the observer that reconciles desired deployments with runtime observations.
     pub(crate) fn start_observer(&self) {
@@ -3362,7 +3362,7 @@ fn emit_observer_failure(span: &Span, error: &ModelLifecycleError) {
         operation = "model_reconcile",
         outcome = "failed",
         error_kind = match error.category() {
-            crate::model::controller::ModelLifecycleErrorCategory::OutcomeUncertain => "outcome_uncertain",
+            crate::model::lifecycle::ModelLifecycleErrorCategory::OutcomeUncertain => "outcome_uncertain",
             _ => "reconciliation",
         },
         "model reconciliation failed",

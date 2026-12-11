@@ -26,9 +26,10 @@ use crate::{
     management_logs::{
         DeploymentLogError, DeploymentLogFollowQuery, DeploymentLogReadQuery, ProtectedLogValues,
     },
-    model::controller::{
-        ModelRealizationInput, construction,
-        logs::{model_source, select_sources},
+    model::{
+        controller::construction,
+        lifecycle::ModelRealizationInput,
+        log_sources::{model_source, select_sources},
     },
 };
 
@@ -374,7 +375,7 @@ mod tests {
     use futures_util::{StreamExt as _, stream};
 
     use super::*;
-    use crate::model::{controller::MODEL_LOG_SOURCE_NAME, realizer::NodeViewModelInput};
+    use crate::model::{log_sources::MODEL_LOG_SOURCE_NAME, realizer::NodeViewModelInput};
     use crate::{
         deployment_logs::{DeploymentLogOwners, DeploymentLogReader, DeploymentLogService},
         dispatch::model::RuntimeTargetMapBuilder,

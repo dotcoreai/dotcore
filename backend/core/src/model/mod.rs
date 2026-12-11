@@ -15,6 +15,8 @@ pub(crate) mod current_state;
 pub(crate) mod deployment_state;
 pub(crate) mod domain;
 pub mod engine;
+pub(crate) mod lifecycle;
+pub(crate) mod log_sources;
 mod memory_parameter_fit;
 pub(crate) mod owner;
 mod placement_preview;

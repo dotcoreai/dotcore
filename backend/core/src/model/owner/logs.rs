@@ -14,10 +14,11 @@ use std::future::Future;
 
 use dotcore_domain::deployment::ModelDeploymentId;
 use dotcore_proto::dotcore::deployment::private::v1::DeploymentOwnerKind;
-use dotcore_runtime::{RuntimeLogSource, RuntimeLogSourceHistory, RuntimeLogSourceSelection};
+use dotcore_runtime::{RuntimeLogSource, RuntimeLogSourceHistory};
 
-use crate::model::controller::DesiredDeploymentRepository;
 use crate::model::current_state::CurrentStateRepository;
+use crate::model::lifecycle::DesiredDeploymentRepository;
+use crate::model::log_sources::{model_source, select_sources};
 use crate::model::owner::InferenceController;
 use crate::{
     deployment_logs::{
@@ -28,10 +29,6 @@ use crate::{
         ProtectedLogValues,
     },
 };
-
-pub(crate) const MODEL_LOG_SOURCE_NAME: &str = "model";
-
-pub(crate) const MODEL_LOG_SOURCE_LABEL: &str = "Model";
 
 /// Read-only owner boundary for one model deployment's runtime diagnostics.
 pub trait ModelDeploymentLogController: Send + Sync {
@@ -187,7 +184,7 @@ where
         .into_iter()
         .find(|deployment| deployment.model_deployment_id == deployment_id.0)
         .ok_or(DeploymentLogError::NotFound)?;
-    if crate::model::controller::is_upstream_deployment(&declared) {
+    if crate::model::lifecycle::is_upstream_deployment(&declared) {
         return Err(DeploymentLogError::UnsupportedDeployment);
     }
     let known = model_steps()
@@ -222,34 +219,6 @@ where
         sources,
         all,
     })
-}
-
-pub(in crate::model) fn model_source() -> RuntimeLogSource {
-    RuntimeLogSource {
-        name: MODEL_LOG_SOURCE_NAME.to_owned(),
-        label: MODEL_LOG_SOURCE_LABEL.to_owned(),
-    }
-}
-
-pub(in crate::model) fn select_sources(
-    requested: &[String],
-    declared: &[RuntimeLogSource],
-) -> Result<RuntimeLogSourceSelection, DeploymentLogError> {
-    let selected = if requested.is_empty() {
-        declared.to_vec()
-    } else {
-        requested
-            .iter()
-            .map(|name| {
-                declared
-                    .iter()
-                    .find(|source| source.name == *name)
-                    .cloned()
-                    .ok_or(DeploymentLogError::InvalidSource)
-            })
-            .collect::<Result<Vec<_>, _>>()?
-    };
-    RuntimeLogSourceSelection::new(selected).map_err(DeploymentLogError::configuration)
 }
 
 #[cfg(test)]

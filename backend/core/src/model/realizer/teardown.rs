@@ -21,8 +21,8 @@ use dotcore_site::view::fencing::{LifecycleOperationAttempt, LifecycleOperationT
 use tracing::{Instrument, Span, error, field, info_span};
 
 use super::{ModelRealizerInner, ownership::validate_teardown_observation};
-use crate::model::controller::ModelLifecycleError;
 use crate::model::deployment_state::{current_error, observation_identity, unloading_state};
+use crate::model::lifecycle::ModelLifecycleError;
 use crate::{
     dispatch::model::{RuntimeTargetMap, TargetObservation},
     model::current_state::{CurrentStateError, CurrentStateRepository},
@@ -115,9 +115,9 @@ impl TeardownError {
 }
 impl<D, S, R> ModelRealizerInner<D, S, R>
 where
-    D: crate::model::controller::ModelRealizationInput,
+    D: crate::model::lifecycle::ModelRealizationInput,
     S: CurrentStateRepository,
-    R: crate::model::controller::ModelRealizationResults,
+    R: crate::model::lifecycle::ModelRealizationResults,
 {
     pub(in crate::model) async fn reconcile_absent(
         &self,
@@ -501,9 +501,9 @@ pub(super) fn record_teardown_failure<S: CurrentStateRepository>(
 
 impl<D, S, R> ModelRealizerInner<D, S, R>
 where
-    D: crate::model::controller::ModelRealizationInput,
+    D: crate::model::lifecycle::ModelRealizationInput,
     S: CurrentStateRepository,
-    R: crate::model::controller::ModelRealizationResults,
+    R: crate::model::lifecycle::ModelRealizationResults,
 {
     /// Removes local operational state and returns exact cleanup evidence to the manager owner.
     pub(in crate::model) fn finalize_absent(
@@ -591,14 +591,12 @@ mod tests {
         },
         dispatch::model::{RuntimeTargetMapBuilder, TargetObservation},
         model::{
-            controller::{
-                ModelRealizationInput,
-                test_support::{
-                    TestCurrent, TestDesired, TestFailure, assert_result, current_deployment,
-                    test_desired_deployment, test_runtime_error, test_runtime_target, test_site,
-                },
+            controller::test_support::{
+                TestCurrent, TestDesired, TestFailure, assert_result, current_deployment,
+                test_desired_deployment, test_runtime_error, test_runtime_target, test_site,
             },
             current_state::CurrentStateRepository,
+            lifecycle::ModelRealizationInput,
         },
     };
 

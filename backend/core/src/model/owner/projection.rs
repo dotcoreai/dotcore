@@ -27,9 +27,9 @@ use dotcore_site::{
 use crate::hardware::attribution::{node_status_unavailable, not_applicable};
 use crate::inference::memory_mode::MemoryMode;
 use crate::inference::unsigned_parameter_value;
-use crate::model::controller::ModelLifecycleError;
 use crate::model::current_state::CurrentStateRepository;
 use crate::model::deployment_state::{configuration, current_error, desired_error, desired_state};
+use crate::model::lifecycle::ModelLifecycleError;
 use crate::model::realizer::accelerator_memory::deployment_scope;
 use crate::model::{
     current_state::retain_start_steps,
@@ -97,7 +97,7 @@ impl StatusChangeObservers {
 )]
 impl<D, S> crate::model::owner::InferenceController<D, S>
 where
-    D: crate::model::controller::DesiredDeploymentRepository + 'static,
+    D: crate::model::lifecycle::DesiredDeploymentRepository + 'static,
     S: CurrentStateRepository + 'static,
 {
     /// Returns a reader of this controller's projected deployments that doesn't keep it alive.
@@ -117,7 +117,7 @@ trait ProjectsDeployments: Send + Sync {
 
 impl<D, S> ProjectsDeployments for crate::model::owner::ModelOwner<D, S>
 where
-    D: crate::model::controller::DesiredDeploymentRepository,
+    D: crate::model::lifecycle::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     fn deployments(&self) -> Result<Vec<ModelDeployment>, ModelLifecycleError> {
@@ -127,7 +127,7 @@ where
 
 impl<D, S> crate::model::owner::ModelOwner<D, S>
 where
-    D: crate::model::controller::DesiredDeploymentRepository,
+    D: crate::model::lifecycle::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     /// Projects one deployment with the given state, as a lifecycle operation answers it.

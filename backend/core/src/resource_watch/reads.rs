@@ -18,7 +18,7 @@ use futures_util::future::BoxFuture;
 use super::hub::{ResourceRead, ResourceReadError, ResourceReads};
 use crate::{
     application::ApplicationLifecycleController, capacity::NodeMemoryRead,
-    model::controller::ModelLifecycleController, route_manager::RouteManager,
+    model::lifecycle::ModelLifecycleController, route_manager::RouteManager,
     scheduler::ModelScheduler,
 };
 

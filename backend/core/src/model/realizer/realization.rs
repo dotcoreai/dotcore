@@ -12,7 +12,7 @@ use dotcore_site::store::FileNodeState;
 use tracing::warn;
 
 use crate::deployment_logs::{PreparationLogs, PreparationOwner, WorkloadLifecycle};
-use crate::model::controller::{ModelLifecycleError, ModelRealizationResults};
+use crate::model::lifecycle::{ModelLifecycleError, ModelRealizationResults};
 
 /// Node-local result sink backed by the durable node store. Confirming cleanup removes the
 /// deployment's preparation logs, then its current record and records its evidence in one state

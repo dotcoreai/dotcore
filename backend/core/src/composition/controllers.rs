@@ -144,7 +144,7 @@ pub(super) async fn oci_preparer_for<C>(
     connect: impl FnOnce() -> C,
 ) -> Result<
     Option<Arc<dyn dotcore_artifact::OciImagePreparer>>,
-    crate::model::controller::ModelLifecycleError,
+    crate::model::lifecycle::ModelLifecycleError,
 >
 where
     C: Future<Output = Result<dotcore_artifact::DockerOciClient, dotcore_artifact::OciClientError>>,
@@ -163,7 +163,7 @@ where
         return Ok(None);
     }
     let client = connect().await.map_err(|source| {
-        crate::model::controller::ModelLifecycleError::Configuration(
+        crate::model::lifecycle::ModelLifecycleError::Configuration(
             anyhow::Error::new(source).context("local Docker OCI client initialization failed"),
         )
     })?;

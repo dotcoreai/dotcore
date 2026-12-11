@@ -50,6 +50,7 @@ const TOP_LEVEL_ROWS: &[&[&str]] = &[
 /// Rows inside `model`, one module per row, lowest first.
 const MODEL_ROWS: &[&[&str]] = &[
     &["domain"],
+    &["log_sources"],
     &["current_state"],
     &["upstream"],
     &["engine"],
@@ -62,6 +63,7 @@ const MODEL_ROWS: &[&[&str]] = &[
     &["compatibility"],
     &["recommendation"],
     &["repository"],
+    &["lifecycle"],
     &["deployment_state"],
     &["realizer"],
     &["owner"],
@@ -82,44 +84,16 @@ const MODEL_ALLOWED: &[(&str, &str)] = &[
     ("model/engine/strata/declaration.rs", "resolution"),
     // kept while engines stay in this crate
     ("model/engine/vllm/declaration.rs", "resolution"),
-    // kept until the shared traits and errors leave `model/controller/`
-    ("model/deployment_state.rs", "controller"),
-    // kept until the owner's collaborators move out of `model/controller/`
-    ("model/owner/logs.rs", "controller"),
-    // kept until the owner's collaborators move out of `model/controller/`
-    ("model/owner/mod.rs", "controller"),
-    // kept until the owner's collaborators move out of `model/controller/`
-    ("model/owner/node_targets.rs", "controller"),
+    // kept while `ModelRealizationInput` names the realizer's launch pinning type
+    ("model/lifecycle.rs", "realizer"),
     // kept until the owner's collaborators move out of `model/controller/`
     ("model/owner/operations.rs", "controller"),
     // kept until the owner's collaborators move out of `model/controller/`
-    ("model/owner/projection.rs", "controller"),
-    // kept until the owner's collaborators move out of `model/controller/`
-    ("model/owner/remote_status.rs", "controller"),
-    // kept until the owner's collaborators move out of `model/controller/`
     ("model/owner/upstream_reconciliation.rs", "controller"),
-    // kept until the realizer's collaborators move out of `model/controller/`
-    ("model/realizer/launch.rs", "controller"),
-    // kept until the realizer's collaborators move out of `model/controller/`
-    ("model/realizer/launch_pins.rs", "controller"),
     // kept until the realizer's collaborators move out of `model/controller/`
     ("model/realizer/node_logs.rs", "controller"),
     // kept until the realizer's collaborators move out of `model/controller/`
-    ("model/realizer/node_view/mod.rs", "controller"),
-    // kept until the realizer's collaborators move out of `model/controller/`
-    ("model/realizer/ownership.rs", "controller"),
-    // kept until the realizer's collaborators move out of `model/controller/`
-    ("model/realizer/preparation.rs", "controller"),
-    // kept until the realizer's collaborators move out of `model/controller/`
-    ("model/realizer/realization.rs", "controller"),
-    // kept until the realizer's collaborators move out of `model/controller/`
-    ("model/realizer/reconciliation/crash.rs", "controller"),
-    // kept until the realizer's collaborators move out of `model/controller/`
     ("model/realizer/reconciliation/mod.rs", "controller"),
-    // kept until the realizer's collaborators move out of `model/controller/`
-    ("model/realizer/resource_telemetry.rs", "controller"),
-    // kept until the realizer's collaborators move out of `model/controller/`
-    ("model/realizer/teardown.rs", "controller"),
 ];
 
 #[test]

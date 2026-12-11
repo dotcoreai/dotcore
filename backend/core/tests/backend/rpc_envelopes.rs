@@ -43,13 +43,13 @@ const STANDING_EXCEPTIONS: &[(&str, &str)] = &[
 /// group named above it returns domain values; never add one or raise a count.
 const ALLOWED: &[(&str, usize)] = &[
     // removed when the returns convert: model lifecycle lists (`ListModelDeploymentsResponse`)
-    ("model/controller/mod.rs", 1),
+    ("model/lifecycle.rs", 1),
     ("model/owner/operations.rs", 2),
     ("model/owner/projection.rs", 2),
     // removed when the returns convert: model planner answers (`ListModelProfileCompatibilityResponse`,
     // `ListModelRecommendationsResponse`)
     ("model/compatibility.rs", 1),
-    ("model/controller/mod.rs", 6),
+    ("model/lifecycle.rs", 6),
     ("model/owner/operations.rs", 4),
     ("model/repository.rs", 3),
     // removed when the returns convert: application lifecycle (`ListApplicationDeploymentsResponse`,

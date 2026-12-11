@@ -29,13 +29,14 @@ use dotcore_site::{
 use tokio::sync::Mutex as AsyncMutex;
 use tracing::warn;
 
-use super::{InferenceController, ModelLifecycleError, ModelRealizerInner};
+use super::InferenceController;
 use crate::model::deployment_state::{
     configuration, configuration_with_source, current_error, desired_state, is_absent,
     observation_identity, state_from_observation, unloading_state,
 };
 use crate::model::realizer::ownership::{validate_desired, validate_observations};
 use crate::model::realizer::reconciliation::paused_initial_state;
+use crate::model::{lifecycle::ModelLifecycleError, realizer::ModelRealizerInner};
 use crate::serving_state::{LocalServingTargetsPublisher, ServingTargetsPublisher};
 use crate::{
     dispatch::model::{RuntimeTargetMap, TargetObservation},
@@ -48,7 +49,7 @@ use crate::{
 )]
 impl<D, S> InferenceController<D, S>
 where
-    D: super::DesiredDeploymentRepository + Clone + 'static,
+    D: crate::model::lifecycle::DesiredDeploymentRepository + Clone + 'static,
     S: CurrentStateRepository + Clone + 'static,
 {
     /// Creates the manager-owned lifecycle authority over `desired` declarations and the owner's
@@ -150,9 +151,9 @@ fn build_realizer<D, S, R>(
     dependencies: ControllerDependencies,
 ) -> Result<super::ModelRealizer<D, S, R>, ModelLifecycleError>
 where
-    D: super::ModelRealizationInput + 'static,
+    D: crate::model::lifecycle::ModelRealizationInput + 'static,
     S: CurrentStateRepository + 'static,
-    R: super::ModelRealizationResults + 'static,
+    R: crate::model::lifecycle::ModelRealizationResults + 'static,
 {
     let ModelRealizationBoundary {
         input: desired,
@@ -323,7 +324,7 @@ pub(in crate::model) fn missing_current_records(
 
 impl<D> super::ModelRealizer<D, FileNodeState, super::DurableModelRealizationResults>
 where
-    D: super::ModelRealizationInput + 'static,
+    D: crate::model::lifecycle::ModelRealizationInput + 'static,
 {
     /// Constructs a node-local reconciler from projected owner input without manager repositories.
     pub(crate) fn new_node_realizer(
@@ -368,7 +369,10 @@ where
 #[cfg(test)]
 impl<D, S> super::ModelRealizer<D, S, D>
 where
-    D: super::ModelRealizationInput + super::ModelRealizationResults + Clone + 'static,
+    D: crate::model::lifecycle::ModelRealizationInput
+        + crate::model::lifecycle::ModelRealizationResults
+        + Clone
+        + 'static,
     S: CurrentStateRepository + 'static,
 {
     /// Builds a node realizer whose test input also confirms cleanup, with test target
@@ -453,7 +457,7 @@ struct ModelRealizationBoundary<D, R> {
     results: R,
 }
 
-pub(crate) struct NodeModelRealizerDependencies<D: super::ModelRealizationInput> {
+pub(crate) struct NodeModelRealizerDependencies<D: crate::model::lifecycle::ModelRealizationInput> {
     pub(crate) input: D,
     pub(crate) composition: ModelControllerDependencies,
     /// Node-lifetime serving-target view, shared with status reporting and private dispatch.
@@ -527,7 +531,7 @@ pub(super) fn project_local_site(mut site: Site, runtimes: &RuntimeTargetMap) ->
     site
 }
 
-pub(in crate::model) fn site_with_deployments<D: super::ModelRealizationInput>(
+pub(in crate::model) fn site_with_deployments<D: crate::model::lifecycle::ModelRealizationInput>(
     desired: &D,
     runtimes: &RuntimeTargetMap,
 ) -> Result<Site, SiteRepositoryError> {
@@ -584,15 +588,13 @@ mod tests {
     use crate::{
         dispatch::model::TargetObservation,
         model::{
-            controller::{
-                ModelRealizationInput,
-                test_support::{
-                    TestCurrent, TestDesired, current_deployment, expected_identity,
-                    test_desired_deployment, test_runtime_target, test_site,
-                    valid_upstream_desired_deployment,
-                },
+            controller::test_support::{
+                TestCurrent, TestDesired, current_deployment, expected_identity,
+                test_desired_deployment, test_runtime_target, test_site,
+                valid_upstream_desired_deployment,
             },
             current_state::CurrentStateRepository,
+            lifecycle::ModelRealizationInput,
         },
     };
 

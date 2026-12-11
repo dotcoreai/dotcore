@@ -836,7 +836,7 @@ pub enum CompositionError {
     RuntimeBackend(#[from] dotcore_runtime::RuntimeBackendError),
 
     #[error("Backend composition inference-controller failure")]
-    Controller(#[from] crate::model::controller::ModelLifecycleError),
+    Controller(#[from] crate::model::lifecycle::ModelLifecycleError),
 
     #[error(transparent)]
     CurrentState(#[from] crate::model::current_state::CurrentStateError),

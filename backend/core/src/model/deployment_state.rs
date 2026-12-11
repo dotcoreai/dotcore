@@ -12,7 +12,7 @@ use dotcore_proto::google::protobuf::Timestamp;
 use dotcore_runtime::{ObservedWorkload, WorkloadObservation};
 use dotcore_site::repository::SiteRepositoryError;
 
-use crate::model::controller::ModelLifecycleError;
+use crate::model::lifecycle::ModelLifecycleError;
 use crate::{
     inference::{EngineBinding, EngineReadiness},
     model::{
@@ -1027,7 +1027,7 @@ mod tests {
         start_requested_state, state_from_observation, status_from_observation, unavailable_state,
         unloading_state, verification_progress_state,
     };
-    use crate::model::controller::ModelLifecycleError;
+    use crate::model::lifecycle::ModelLifecycleError;
     use crate::model::{
         controller::test_support::{
             TestCurrent, current_deployment, expected_identity, expected_start_steps,

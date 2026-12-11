@@ -46,10 +46,10 @@ use tracing::{debug, info, warn};
 
 use crate::model::deployment_state::status_message;
 use crate::model::{
-    controller::ModelLifecycleError,
     current_state::CurrentStateRepository,
     current_state::{CurrentStateError, retain_start_steps},
     engine::engine_pin::{validate_local_declaration, with_node_pins},
+    lifecycle::ModelLifecycleError,
     owner::InferenceController,
 };
 
@@ -322,7 +322,7 @@ impl RemoteStatusError {
 
     fn storage(error: ModelLifecycleError) -> Self {
         match error.category() {
-            crate::model::controller::ModelLifecycleErrorCategory::OutcomeUncertain => {
+            crate::model::lifecycle::ModelLifecycleErrorCategory::OutcomeUncertain => {
                 Self::OutcomeUncertain(Box::new(error))
             }
             _ => Self::Storage(Box::new(error)),

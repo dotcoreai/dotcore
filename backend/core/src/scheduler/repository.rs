@@ -17,7 +17,7 @@ use dotcore_site::repository::{
 };
 
 use super::lifecycle::LifecycleError;
-use crate::model::controller::is_upstream_deployment;
+use crate::model::lifecycle::is_upstream_deployment;
 
 /// Scheduling rule access to the shared site store.
 #[derive(Clone)]

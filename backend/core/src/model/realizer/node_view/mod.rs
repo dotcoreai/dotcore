@@ -43,8 +43,8 @@ use tokio::sync::Notify;
 use tracing::warn;
 
 use super::{accelerator_memory::AcceleratorAttribution, metrics::HostedAcceleratorMemory};
-use crate::model::controller::ModelRealizationInput;
 use crate::model::current_state::{CurrentStateRepository, CurrentStateSnapshot};
+use crate::model::lifecycle::ModelRealizationInput;
 use crate::serving_state::{LocalServingTarget, LocalServingTargetsSource};
 
 /// Model realization input backed by the installed view's model section.

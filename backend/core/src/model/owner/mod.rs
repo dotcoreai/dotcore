@@ -17,8 +17,8 @@ use tokio::sync::Mutex as AsyncMutex;
 use crate::{
     capacity::workloads::SiteWorkloadSource,
     model::{
-        controller::{DesiredDeploymentRepository, ServingTargetsSourceProvider},
         current_state::CurrentStateRepository,
+        lifecycle::{DesiredDeploymentRepository, ServingTargetsSourceProvider},
         owner::node_targets::NodeTargetProjectorTask,
     },
     serving_state::{ServingTargetsPublisher, ServingTargetsSource},

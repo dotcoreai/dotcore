@@ -436,7 +436,7 @@ pub(super) async fn compose_node(
         ));
         *model_root_keeper.lock().expect("node Nix root keeper lock") = Some(keeper.abort_handle());
         let listener =
-            crate::model::controller::ModelRealizationInput::register_change_listener(&model_input);
+            crate::model::lifecycle::ModelRealizationInput::register_change_listener(&model_input);
         let construction = tokio::spawn(async move {
             let retry = model_timing.construction_retry_interval;
             let realizer = construct_with_retry(listener, Arc::clone(&model_clock), retry, || {

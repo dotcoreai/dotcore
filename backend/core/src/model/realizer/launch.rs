@@ -14,11 +14,11 @@ use dotcore_proto::dotcore::{
 };
 use dotcore_runtime::{ExecutionTarget, WorkloadExpectedMemory, WorkloadLaunch};
 
-use crate::model::controller::ModelLifecycleError;
 use crate::model::deployment_state::{
     catalog_configuration, configuration, configuration_with_source,
 };
 use crate::model::engine::{EngineIntegrationRegistry, resolved_launch::ResolvedModelLaunch};
+use crate::model::lifecycle::ModelLifecycleError;
 
 pub(in crate::model) fn workload_launch(
     desired: &ModelDeploymentDeclaration,

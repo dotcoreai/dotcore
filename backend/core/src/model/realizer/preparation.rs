@@ -16,8 +16,8 @@ use dotcore_proto::dotcore::model::v1::{ModelDeploymentDeclaration, ModelDeploym
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use tokio_util::sync::CancellationToken;
 
-use crate::model::controller::ModelLifecycleError;
 use crate::model::deployment_state::desired_state;
+use crate::model::lifecycle::ModelLifecycleError;
 
 #[derive(Clone)]
 pub(in crate::model) struct PreparationCoordinator {

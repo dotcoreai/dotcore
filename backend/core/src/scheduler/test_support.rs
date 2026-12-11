@@ -42,7 +42,7 @@ use super::{
     lifecycle::{DeploymentLifecycle, DeploymentState, LifecycleError},
 };
 use crate::{
-    model::controller::ModelLifecycleError,
+    model::lifecycle::ModelLifecycleError,
     serving_state::{
         ServingTarget, ServingTargetsPublisher,
         activity::ActivityTracker,

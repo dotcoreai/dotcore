@@ -35,7 +35,7 @@ use crate::{
     management_logs::{
         ProtectedLogValues, failure_output_lines, newest_failure_output, redact_filesystem_paths,
     },
-    model::{controller::ModelLifecycleError, engine::startup_refusal::StartupRefusal},
+    model::{engine::startup_refusal::StartupRefusal, lifecycle::ModelLifecycleError},
 };
 
 /// Failure code of a deployment whose engine stopped too often after it was ready.
@@ -117,9 +117,9 @@ impl CrashTracker {
 
 impl<D, S, R> ModelRealizerInner<D, S, R>
 where
-    D: crate::model::controller::ModelRealizationInput,
+    D: crate::model::lifecycle::ModelRealizationInput,
     S: crate::model::current_state::CurrentStateRepository,
-    R: crate::model::controller::ModelRealizationResults,
+    R: crate::model::lifecycle::ModelRealizationResults,
 {
     /// Records that this node started the deployment's engine, or saw it running, in its current
     /// lifecycle generation, given its `retained` state of the generation.
@@ -216,8 +216,8 @@ where
         launch: &dotcore_runtime::WorkloadLaunch,
     ) -> StoppedOutput {
         let source = dotcore_runtime::RuntimeLogSource {
-            name: crate::model::controller::logs::MODEL_LOG_SOURCE_NAME.to_owned(),
-            label: crate::model::controller::logs::MODEL_LOG_SOURCE_LABEL.to_owned(),
+            name: crate::model::log_sources::MODEL_LOG_SOURCE_NAME.to_owned(),
+            label: crate::model::log_sources::MODEL_LOG_SOURCE_LABEL.to_owned(),
         };
         let history = dotcore_runtime::RuntimeLogQuery::new(
             std::num::NonZeroU16::new(dotcore_runtime::MAX_RUNTIME_LOG_ENTRIES)

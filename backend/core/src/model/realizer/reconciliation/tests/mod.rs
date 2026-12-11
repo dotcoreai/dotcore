@@ -68,7 +68,7 @@ use crate::{
     dispatch::model::{RuntimeTargetMapBuilder, TargetObservation},
     model::{
         controller::{
-            ArtifactDependencies, DesiredDeploymentRepository, ModelRealizationInput,
+            ArtifactDependencies,
             serving_targets::serving_targets,
             test_support::{
                 CountingRuntime, RecordingRuntime, TestCurrent, TestDesired, TestFailure,
@@ -78,6 +78,7 @@ use crate::{
         },
         current_state::CurrentStateRepository,
         domain::ModelDeploymentExposureIntent,
+        lifecycle::{DesiredDeploymentRepository, ModelRealizationInput},
         realizer::ModelRealizerInner,
     },
 };

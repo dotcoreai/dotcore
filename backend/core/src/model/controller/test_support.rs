@@ -59,11 +59,11 @@ use dotcore_site::{
 };
 use tokio::sync::Notify;
 
-use super::{
+use crate::model::deployment_state::loading_state;
+use crate::model::lifecycle::{
     DesiredDeploymentRepository, ModelLifecycleError, ModelRealizationInput,
     ModelRealizationResults,
 };
-use crate::model::deployment_state::loading_state;
 use crate::model::realizer::launch::{resolved_launch, selected_target, workload_launch};
 use crate::{
     dispatch::model::{RuntimeTargetMap, RuntimeTargetMapBuilder},
@@ -622,7 +622,7 @@ impl ModelRealizationResults for TestDesired {
 impl DesiredDeploymentRepository for TestDesired {
     fn with_declared_deployment_ids(
         &self,
-        read: &mut super::DeclaredDeploymentIds<'_>,
+        read: &mut crate::model::lifecycle::DeclaredDeploymentIds<'_>,
     ) -> Result<(), ModelLifecycleError> {
         let state = self.state.lock().expect("desired state");
         read(
@@ -677,7 +677,7 @@ impl DesiredDeploymentRepository for TestDesired {
         _profile_id: &str,
         placement: &dotcore_proto::dotcore::deployment::v1::ExactPlacement,
         _configuration: &dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration,
-        _exposure: &super::ModelDeploymentExposureIntent,
+        _exposure: &crate::model::domain::ModelDeploymentExposureIntent,
         _name: Option<&str>,
         _workloads: &crate::capacity::NodeWorkloads,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
@@ -1505,7 +1505,7 @@ impl AcquisitionControllerHarness {
                 "fixture-profile",
                 &test_placement(),
                 &crate::test_support::local_model_configuration(),
-                &super::ModelDeploymentExposureIntent::Hidden,
+                &crate::model::domain::ModelDeploymentExposureIntent::Hidden,
                 None,
                 &crate::capacity::NodeWorkloads::new(),
             )

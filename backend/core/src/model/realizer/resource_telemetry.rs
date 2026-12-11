@@ -236,8 +236,8 @@ impl StartupOutput for WorkloadOutput {
         Box::pin(async move {
             let query = RuntimeWorkloadLogQuery::new(
                 RuntimeLogSource {
-                    name: crate::model::controller::logs::MODEL_LOG_SOURCE_NAME.to_owned(),
-                    label: crate::model::controller::logs::MODEL_LOG_SOURCE_LABEL.to_owned(),
+                    name: crate::model::log_sources::MODEL_LOG_SOURCE_NAME.to_owned(),
+                    label: crate::model::log_sources::MODEL_LOG_SOURCE_LABEL.to_owned(),
                 },
                 query,
             );
