@@ -120,8 +120,7 @@ impl crate::model::owner::ModelOwner {
         state: ModelDeploymentState,
     ) -> Result<ModelDeployment, ModelLifecycleError> {
         let site = self.desired.declaration_snapshot().map_err(desired_error)?;
-        let remote_status = self.remote_status();
-        let evidence = node_status_evidence(std::slice::from_ref(desired), remote_status.as_ref());
+        let evidence = node_status_evidence(std::slice::from_ref(desired), &self.node_status);
         let node = evidence.get(desired.model_deployment_id.as_str());
         let mut deployment = desired_deployment(desired, state.clone())?;
         deployment.accelerator_memory = accelerator_memory(
@@ -137,31 +136,20 @@ impl crate::model::owner::ModelOwner {
     pub(super) fn public_projection(&self) -> Result<Vec<ModelDeployment>, ModelLifecycleError> {
         let desired = self.desired.declaration_snapshot().map_err(desired_error)?;
         let current = self.state.snapshot().map_err(current_error)?;
-        project_snapshot(
-            &desired,
-            current.model_deployments,
-            self.remote_status().as_ref(),
-        )
-    }
-
-    fn remote_status(&self) -> Option<ManagerNodeControlCoordinator> {
-        self.remote_status
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+        project_snapshot(&desired, current.model_deployments, &self.node_status)
     }
 }
 
 fn project_snapshot(
     desired_snapshot: &ModelSiteSnapshot,
     current: Vec<dotcore_proto::dotcore::model::v1::CurrentModelDeployment>,
-    remote_status: Option<&ManagerNodeControlCoordinator>,
+    node_status: &ManagerNodeControlCoordinator,
 ) -> Result<Vec<ModelDeployment>, ModelLifecycleError> {
     let records = current
         .into_iter()
         .map(|value| (value.model_deployment_id.clone(), value))
         .collect::<BTreeMap<_, _>>();
-    let node_evidence = node_status_evidence(&desired_snapshot.deployments, remote_status);
+    let node_evidence = node_status_evidence(&desired_snapshot.deployments, node_status);
     let deployments = desired_snapshot
         .deployments
         .iter()
@@ -317,11 +305,11 @@ fn placed_target<'a>(
 }
 
 /// Asks the coordinator once for the status evidence of every node-hosted deployment, keyed by
-/// deployment ID. Without a coordinator no node evidence exists, so each such deployment is
-/// Unavailable. Upstream deployments have no placement and no entry.
+/// deployment ID. A deployment whose node never reported is Unavailable. Upstream deployments
+/// have no placement and no entry.
 fn node_status_evidence<'a>(
     deployments: &'a [ModelDeploymentDeclaration],
-    remote_status: Option<&ManagerNodeControlCoordinator>,
+    node_status: &ManagerNodeControlCoordinator,
 ) -> BTreeMap<&'a str, ModelStatusEvidence> {
     let hosted = deployments
         .iter()
@@ -334,17 +322,10 @@ fn node_status_evidence<'a>(
             })
         })
         .collect::<Vec<_>>();
-    let evidence = match remote_status {
-        Some(coordinator) if !hosted.is_empty() => coordinator.model_status_evidence(&hosted),
-        _ => vec![
-            ModelStatusEvidence {
-                evidence: DeploymentStatusEvidence::Unavailable,
-                accelerator_memory: None,
-                started_context: None,
-            };
-            hosted.len()
-        ],
-    };
+    if hosted.is_empty() {
+        return BTreeMap::new();
+    }
+    let evidence = node_status.model_status_evidence(&hosted);
     hosted
         .iter()
         .map(|deployment| deployment.deployment_id)
@@ -458,7 +439,10 @@ mod tests {
     use crate::model::{
         engine::started_context::overcommit_message,
         owner::InferenceController,
-        test_support::{TestCurrent, TestDesired, current_deployment, test_desired_deployment},
+        test_support::{
+            TestCurrent, TestDesired, current_deployment, test_desired_deployment,
+            test_node_status_source,
+        },
     };
 
     #[test]
@@ -560,8 +544,8 @@ mod tests {
             },
         ];
 
-        let listed = super::project_snapshot(&snapshot, records, Some(&coordinator))
-            .expect("list projection");
+        let listed =
+            super::project_snapshot(&snapshot, records, &coordinator).expect("list projection");
 
         assert_eq!(
             listed_statuses(&listed),
@@ -586,8 +570,7 @@ mod tests {
             ]
         };
         let project = |coordinator| {
-            super::project_snapshot(&snapshot, records(), Some(&coordinator))
-                .expect("list projection")
+            super::project_snapshot(&snapshot, records(), &coordinator).expect("list projection")
         };
 
         // A Connected node with no accepted status supports neither record.
@@ -625,8 +608,8 @@ mod tests {
             node_record("added", ModelDeploymentStatus::Ready, Some(1)),
         ];
 
-        let listed = super::project_snapshot(&snapshot, records, Some(&coordinator))
-            .expect("list projection");
+        let listed =
+            super::project_snapshot(&snapshot, records, &coordinator).expect("list projection");
 
         assert_eq!(
             listed_statuses(&listed),
@@ -650,7 +633,7 @@ mod tests {
         let listed = super::project_snapshot(
             &snapshot,
             vec![node_record("paused", ModelDeploymentStatus::Ready, Some(2))],
-            Some(&node_coordinator(None)),
+            &node_coordinator(None),
         )
         .expect("list projection");
 
@@ -716,10 +699,7 @@ mod tests {
         let projected = super::project_snapshot(
             &snapshot,
             records,
-            Some(&node_coordinator(Some(&[
-                ("downloading", 2),
-                ("warming", 2),
-            ]))),
+            &node_coordinator(Some(&[("downloading", 2), ("warming", 2)])),
         )
         .expect("list projection");
 
@@ -766,7 +746,7 @@ mod tests {
             }),
         );
         let records = vec![node_record("ready", ModelDeploymentStatus::Ready, Some(1))];
-        let memory = |coordinator: Option<&ManagerNodeControlCoordinator>| {
+        let memory = |coordinator: &ManagerNodeControlCoordinator| {
             super::project_snapshot(&snapshot, records.clone(), coordinator)
                 .expect("list projection")[0]
                 .accelerator_memory
@@ -774,13 +754,13 @@ mod tests {
         };
 
         assert_eq!(
-            memory(Some(&node_coordinator(Some(&[("ready", 1)])))),
+            memory(&node_coordinator(Some(&[("ready", 1)]))),
             Some(reported_memory())
         );
         // Without current node status, memory reads as unavailable with no refresh state, never
         // as a pending refresh.
         assert_eq!(
-            memory(None),
+            memory(&test_node_status_source()),
             Some(AcceleratorMemoryObservation {
                 observed_at: None,
                 refresh: None,
@@ -836,7 +816,7 @@ mod tests {
             .iter()
             .map(|id| node_record(id, ModelDeploymentStatus::Ready, Some(1)))
             .collect::<Vec<_>>();
-        let projected = |coordinator: Option<&ManagerNodeControlCoordinator>| {
+        let projected = |coordinator: &ManagerNodeControlCoordinator| {
             super::project_snapshot(&snapshot, records.clone(), coordinator)
                 .expect("list projection")
                 .into_iter()
@@ -857,7 +837,7 @@ mod tests {
             ..reported_started_context()
         };
         assert_eq!(
-            projected(Some(&node_coordinator(Some(&ids.map(|id| (id, 1)))))),
+            projected(&node_coordinator(Some(&ids.map(|id| (id, 1))))),
             [
                 (
                     Some(overcommitted),
@@ -870,7 +850,7 @@ mod tests {
                 (Some(reported_started_context()), None),
             ]
         );
-        assert_eq!(projected(None), [(None, None); 4]);
+        assert_eq!(projected(&test_node_status_source()), [(None, None); 4]);
     }
 
     /// Sets the unsigned engine parameter `parameter_id` of a snapshot to `value`.

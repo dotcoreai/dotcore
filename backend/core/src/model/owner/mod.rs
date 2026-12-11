@@ -81,7 +81,11 @@ struct ModelOwner {
     serving_targets_publisher: ServingTargetsPublisher,
     serving_targets_source: ServingTargetsSource,
     upstream: Arc<upstream_reconciliation::UpstreamReconciler>,
-    remote_status: std::sync::RwLock<Option<ManagerNodeControlCoordinator>>,
+
+    /// The manager's node-control coordinator, whose accepted node statuses are the evidence the
+    /// projection reads for node-hosted deployments.
+    node_status: ManagerNodeControlCoordinator,
+
     node_logs: std::sync::RwLock<Option<crate::deployment_logs::NodeDeploymentLogs>>,
 
     /// What every lane's deployments hold of each node's memory, once composition installs it;
@@ -107,17 +111,30 @@ impl ModelOwner {
     }
 }
 
+/// What the model owner reads and holds besides its declarations and current state.
+pub(crate) struct ModelOwnerDependencies {
+    pub(crate) target_capabilities: Arc<dyn TargetCapabilitySource>,
+
+    /// Resolves each creation's catalog selection into the declaration the owner accepts.
+    pub(crate) planner: ModelPlanner,
+
+    /// Completes the secret engine parameter values a creation leaves missing.
+    pub(crate) secrets: Arc<dyn SecretGenerator>,
+
+    /// The manager's node-control coordinator, the source of node-reported status evidence.
+    pub(crate) node_status: ManagerNodeControlCoordinator,
+
+    pub(crate) timing: ModelTiming,
+    pub(crate) clock: Arc<dyn Clock>,
+}
+
 impl InferenceController {
     /// Creates the manager-owned lifecycle authority over `desired` declarations and the owner's
     /// current `state`, after checking that both belong to the same site.
     pub(crate) fn new(
         desired: impl ModelDeclarationRepository + 'static,
         state: impl CurrentStateRepository + 'static,
-        target_capabilities: Arc<dyn TargetCapabilitySource>,
-        planner: ModelPlanner,
-        secrets: Arc<dyn SecretGenerator>,
-        timing: ModelTiming,
-        clock: Arc<dyn Clock>,
+        dependencies: ModelOwnerDependencies,
     ) -> Result<Self, ModelLifecycleError> {
         let verification_http = Arc::new(
             crate::model::upstream_verification::ReqwestVerificationHttp::new().map_err(
@@ -132,16 +149,13 @@ impl InferenceController {
         Self::new_with_health(
             Arc::new(desired),
             Arc::new(state),
-            target_capabilities,
-            planner,
-            secrets,
+            dependencies,
             health(verification_http),
-            timing,
-            clock,
         )
     }
 
-    /// The owner over the fixture catalog's planner and the test secret generator.
+    /// The owner over the fixture catalog's planner, the test secret generator and a coordinator
+    /// no node has reported to.
     #[cfg(test)]
     pub(crate) fn for_test(
         desired: impl ModelDeclarationRepository + 'static,
@@ -153,11 +167,14 @@ impl InferenceController {
         Self::new(
             desired,
             state,
-            target_capabilities,
-            crate::model::test_support::test_planner(),
-            crate::test_support::test_secret_generator(),
-            timing,
-            clock,
+            ModelOwnerDependencies {
+                target_capabilities,
+                planner: crate::model::test_support::test_planner(),
+                secrets: crate::test_support::test_secret_generator(),
+                node_status: crate::model::test_support::test_node_status_source(),
+                timing,
+                clock,
+            },
         )
     }
 
@@ -170,29 +187,32 @@ impl InferenceController {
         Self::new_with_health(
             Arc::new(desired),
             Arc::new(state),
-            crate::model::test_support::test_target_capability_source(),
-            crate::model::test_support::test_planner(),
-            crate::test_support::test_secret_generator(),
+            ModelOwnerDependencies {
+                target_capabilities: crate::model::test_support::test_target_capability_source(),
+                planner: crate::model::test_support::test_planner(),
+                secrets: crate::test_support::test_secret_generator(),
+                node_status: crate::model::test_support::test_node_status_source(),
+                timing: Timing::test().model,
+                clock: Arc::new(SystemClock),
+            },
             health(verification_http),
-            Timing::test().model,
-            Arc::new(SystemClock),
         )
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the owner takes each dependency it holds, and its upstream health checks"
-    )]
     fn new_with_health(
         desired: Arc<dyn ModelDeclarationRepository>,
         state: Arc<dyn CurrentStateRepository>,
-        target_capabilities: Arc<dyn TargetCapabilitySource>,
-        planner: ModelPlanner,
-        secrets: Arc<dyn SecretGenerator>,
+        dependencies: ModelOwnerDependencies,
         health: crate::model::upstream_verification::HealthDependencies,
-        timing: ModelTiming,
-        clock: Arc<dyn Clock>,
     ) -> Result<Self, ModelLifecycleError> {
+        let ModelOwnerDependencies {
+            target_capabilities,
+            planner,
+            secrets,
+            node_status,
+            timing,
+            clock,
+        } = dependencies;
         let declared_site_id = desired
             .declaration_snapshot()
             .map_err(crate::model::deployment_state::desired_error)?
@@ -225,7 +245,7 @@ impl InferenceController {
                 serving_targets_publisher,
                 serving_targets_source,
                 upstream: Arc::new(upstream),
-                remote_status: std::sync::RwLock::new(None),
+                node_status,
                 node_logs: std::sync::RwLock::new(None),
                 site_workloads: std::sync::RwLock::new(None),
                 status_changes: Arc::default(),
@@ -250,15 +270,6 @@ impl InferenceController {
     /// Returns the complete private serving-target source for the inference router.
     pub(crate) fn serving_targets(&self) -> ServingTargetsSource {
         self.inner.serving_targets_source.clone()
-    }
-
-    /// Installs the manager's sole node-control coordinator as remote status freshness authority.
-    pub(crate) fn set_remote_status_source(&self, coordinator: ManagerNodeControlCoordinator) {
-        *self
-            .inner
-            .remote_status
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(coordinator);
     }
 
     /// Installs the source of every lane's workloads, so estimates name application deployments

@@ -61,7 +61,10 @@ use crate::{
         ApplicationConfigurationSources, ApplicationController, ApplicationControllerConfiguration,
         service::ApplicationService,
     },
-    model::{owner::InferenceController, service::ModelDeploymentService},
+    model::{
+        owner::{InferenceController, ModelOwnerDependencies},
+        service::ModelDeploymentService,
+    },
     route_manager::{
         RouteAvailabilityTargetsSource, RouteDeclarationRepository, RouteManager, RouteService,
     },
@@ -373,6 +376,7 @@ where
         let (model_controller, model_service) = model_owner_for(
             &inputs,
             Arc::clone(&target_capabilities),
+            manager_node_control.clone(),
             log_admission.clone(),
             timing.model,
             Arc::clone(&clock),
@@ -410,7 +414,6 @@ where
             manager_node_registry.clone(),
         ));
         let coordinator = manager_node_control.clone();
-        model_controller.set_remote_status_source(coordinator.clone());
         application_controller.set_remote_status_source(coordinator.clone());
         let site_workloads: Arc<dyn crate::capacity::workloads::SiteWorkloadSource> = Arc::new(
             controllers::ControllerWorkloads::new(model_controller.deployment_projection(), {
@@ -667,6 +670,7 @@ fn backend_clock(test_support: &BackendTestSupport) -> Arc<dyn Clock> {
 fn model_owner_for(
     inputs: &CompleteCompositionInputs,
     target_capabilities: Arc<dyn TargetCapabilitySource>,
+    node_status: ManagerNodeControlCoordinator,
     log_admission: crate::management_logs::ManagementLogAdmission,
     timing: ModelTiming,
     clock: Arc<dyn Clock>,
@@ -679,11 +683,14 @@ fn model_owner_for(
     let controller = InferenceController::new(
         desired,
         inputs.current.clone(),
-        target_capabilities,
-        planner.clone(),
-        Arc::new(crate::RandomSecretGenerator),
-        timing,
-        clock,
+        ModelOwnerDependencies {
+            target_capabilities,
+            planner: planner.clone(),
+            secrets: Arc::new(crate::RandomSecretGenerator),
+            node_status,
+            timing,
+            clock,
+        },
     )?;
     let service = ModelDeploymentService::new(
         Arc::new(controller.clone()),

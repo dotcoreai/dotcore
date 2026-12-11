@@ -444,6 +444,9 @@ async fn supplied_input_model_owner_composition_does_not_reload_site() {
         Arc::new(StaticTargetCapabilitySource::new(
             dotcore_site::node::target_inventory::TargetCapabilityInventory::empty_now(),
         )),
+        ManagerNodeControlCoordinator::on_system_clock(
+            ManagerSession::generate().expect("manager session"),
+        ),
         crate::management_logs::ManagementLogAdmission::new(),
         Timing::test().model,
         Arc::new(SystemClock),

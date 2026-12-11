@@ -44,13 +44,17 @@ use dotcore_proto::dotcore::{
 };
 use dotcore_runtime::{LoopbackEndpoint, ObservedWorkload, RuntimeBackendId, WorkloadId};
 use dotcore_site::{
-    node::target_inventory::{
-        NodeAcceleratorObservation, RuntimePlatformObservation, StaticTargetCapabilitySource,
-        TargetCapabilityInventory, TargetCapabilityReconciler, TargetCapabilitySource,
+    node::{
+        control::ManagerNodeControlCoordinator,
+        target_inventory::{
+            NodeAcceleratorObservation, RuntimePlatformObservation, StaticTargetCapabilitySource,
+            TargetCapabilityInventory, TargetCapabilityReconciler, TargetCapabilitySource,
+        },
     },
     persistence::SiteStorageError,
     repository::{ModelSiteSnapshot, SiteRepository, SiteRepositoryError},
     store::{FileCurrentState, InMemoryCurrentState},
+    view::fencing::ManagerSession,
 };
 use tokio::sync::Notify;
 
@@ -84,6 +88,14 @@ pub(super) fn test_target_capability_source() -> Arc<dyn TargetCapabilitySource>
             .with_host_memory(68_719_476_736, 68_719_476_736)],
     );
     Arc::new(StaticTargetCapabilitySource::new(inventory))
+}
+
+/// A node-control coordinator no node has reported to, so every node-hosted deployment reads as
+/// unavailable.
+pub(super) fn test_node_status_source() -> ManagerNodeControlCoordinator {
+    ManagerNodeControlCoordinator::on_system_clock(
+        ManagerSession::generate().expect("manager session"),
+    )
 }
 
 /// A planner over the simulated-site fixture catalog.
