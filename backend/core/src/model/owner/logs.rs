@@ -19,7 +19,7 @@ use dotcore_runtime::{RuntimeLogSource, RuntimeLogSourceHistory};
 use crate::model::current_state::CurrentStateRepository;
 use crate::model::log_sources::{model_source, select_sources};
 use crate::model::owner::InferenceController;
-use crate::model::owner::ModelDeclarationRepository;
+use crate::model::repository::ModelDeclarationRepository;
 use crate::{
     deployment_logs::{
         NodeDeploymentLogs, NodeLogRequest, NodeLogSelection, model_steps, step_source,

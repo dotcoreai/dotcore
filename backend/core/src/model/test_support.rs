@@ -56,9 +56,9 @@ use tokio::sync::Notify;
 
 use crate::model::deployment_state::loading_state;
 use crate::model::lifecycle::ModelLifecycleError;
-use crate::model::owner::ModelDeclarationRepository;
 use crate::model::realizer::launch::{resolved_launch, selected_target, workload_launch};
 use crate::model::realizer::{ModelRealizationInput, ModelRealizationResults};
+use crate::model::repository::ModelDeclarationRepository;
 use crate::model::{
     current_state::{
         CurrentStateError, CurrentStateMutation, CurrentStateRepository, CurrentStateSnapshot,
@@ -363,7 +363,7 @@ impl ModelRealizationResults for TestDesired {
 impl ModelDeclarationRepository for TestDesired {
     fn with_declared_deployment_ids(
         &self,
-        read: &mut crate::model::owner::declarations::DeclaredDeploymentIds<'_>,
+        read: &mut crate::model::repository::DeclaredDeploymentIds<'_>,
     ) -> Result<(), ModelLifecycleError> {
         let state = self.state.lock().expect("desired state");
         read(

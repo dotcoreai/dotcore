@@ -1,13 +1,11 @@
-//! The declaration port through which the inference controller creates,
-//! updates, and removes model deployments, accepting the deployment
-//! declaration the model planner resolves from each catalog selection.
+//! The model owner's declaration repository: the port through which it accepts and changes model
+//! deployment declarations, and its implementation over the site.
 //!
-//! Mutating operations read the shared site transaction, apply the
-//! model-owned rules, and write the accepted declaration back to the site.
-//! Lifecycle generations are reserved durably before the site accepts the
-//! intent they number.
+//! Mutating operations read the shared site transaction, apply the model-owned rules, and write
+//! the accepted declaration back to the site. Lifecycle generations are reserved durably before
+//! the site accepts the intent they number.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
 use dotcore_proto::dotcore::{
     catalog::v1::ModelParallelShape,
@@ -25,10 +23,98 @@ use dotcore_site::{
     },
     store::FileCurrentState,
 };
+use tokio::sync::Notify;
 
-use super::{declaration_error::ModelDeclarationError, domain::ModelDeploymentExposureIntent};
+use super::{
+    declaration_error::ModelDeclarationError, domain::ModelDeploymentExposureIntent,
+    lifecycle::ModelLifecycleError, realizer::ModelRealizationInput,
+};
 use crate::route_manager::RouteDeclarationRepository;
 
+/// Manager-owned model declaration acceptance and mutation authority.
+///
+/// Implementations persist accepted declarations in the authoritative site. Node-local
+/// reconciliation receives only [`ModelRealizationInput`] and cannot call these methods.
+pub(crate) trait ModelDeclarationRepository: ModelRealizationInput {
+    /// Runs `read` with every declared deployment ID while holding the declaration guard, so no
+    /// declaration mutation can interleave with it.
+    fn with_declared_deployment_ids(
+        &self,
+        read: &mut DeclaredDeploymentIds<'_>,
+    ) -> Result<(), ModelLifecycleError>;
+
+    /// Reserves a new deployment ID named after the first of `names` that gives one; a
+    /// reserved ID is never reused, even when the creation then fails.
+    fn reserve_deployment_id(&self, names: &[&str]) -> Result<String, ModelDeclarationError>;
+
+    /// Accepts a resolved local deployment under its reserved ID.
+    fn accept_local(
+        &self,
+        deployment: ModelDeploymentDeclaration,
+        exposure: &ModelDeploymentExposureIntent,
+        name: Option<&str>,
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError>;
+
+    /// Accepts an upstream deployment of `snapshot` under its reserved ID, with its private
+    /// endpoint `configuration`.
+    fn accept_upstream(
+        &self,
+        deployment_id: String,
+        snapshot: ModelDeploymentSnapshot,
+        configuration: Option<&UpstreamModelDesiredConfiguration>,
+        exposure: &ModelDeploymentExposureIntent,
+        name: Option<&str>,
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError>;
+
+    fn update_metadata(
+        &self,
+        _deployment_id: &str,
+        _patch: &dotcore_domain::deployment::metadata::DeploymentMetadataPatch,
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
+        Err(ModelDeclarationError::InvalidState(
+            "Model deployment metadata updates are unavailable",
+        ))
+    }
+
+    fn update_upstream_model(
+        &self,
+        _deployment_id: &str,
+        _replacement: &UpstreamModelDesiredConfiguration,
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
+        Err(ModelDeclarationError::InvalidState(
+            "Upstream model declarations are unavailable",
+        ))
+    }
+
+    fn unload_model(
+        &self,
+        deployment_id: &str,
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError>;
+
+    fn pause_model(
+        &self,
+        deployment_id: &str,
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError>;
+
+    fn resume_model(
+        &self,
+        deployment_id: &str,
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError>;
+
+    /// Removes a deployment whose teardown is finalized only while its declaration still matches
+    /// that exact teardown; no path removes a deployment by identity alone.
+    fn finalize_teardown(
+        &self,
+        declaration: &ModelDeploymentDeclaration,
+    ) -> Result<(), ModelDeclarationError>;
+}
+
+/// Receives every deployment ID declared by the complete authoritative intent.
+pub(crate) type DeclaredDeploymentIds<'a> =
+    dyn FnMut(&BTreeSet<String>) -> Result<(), ModelLifecycleError> + 'a;
+
+/// The model declaration repository over the authoritative site, reserving each deployment's
+/// lifecycle generations in the owner's current state.
 #[derive(Clone)]
 pub struct SiteModelDeclarationRepository {
     site: SiteRepository,
@@ -53,199 +139,6 @@ impl SiteModelDeclarationRepository {
 
     pub(crate) fn snapshot(&self) -> Result<ModelSiteSnapshot, SiteRepositoryError> {
         self.site.model_snapshot()
-    }
-
-    /// Reserves a new deployment ID named after the first of `names` that gives one; a
-    /// reserved ID is never reused, even when the creation then fails.
-    pub(crate) fn reserve_deployment_id(
-        &self,
-        names: &[&str],
-    ) -> Result<String, ModelDeclarationError> {
-        Ok(self.site.reserve_deployment_id(names)?)
-    }
-
-    /// Accepts a resolved local deployment under its reserved ID: it gets its first lifecycle
-    /// generation, its display name and its exposure route.
-    pub(crate) fn accept_local(
-        &self,
-        mut deployment: ModelDeploymentDeclaration,
-        exposure: &ModelDeploymentExposureIntent,
-        name: Option<&str>,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
-        deployment.lifecycle_generation =
-            self.reserve_initial_generation(&deployment.model_deployment_id)?;
-        deployment.lifecycle_transition = ModelDeploymentLifecycleTransition::Create as i32;
-        let default_name = model_display_name(&deployment);
-        deployment.model_deployment_name =
-            dotcore_domain::deployment::name::normalize_or_default(name, &default_name)
-                .map_err(ModelDeclarationError::InvalidName)?;
-        self.accept_exposed(deployment, exposure)
-    }
-
-    /// Accepts an upstream deployment of `snapshot` under its reserved ID, with its private
-    /// endpoint `configuration`.
-    pub(crate) fn accept_upstream(
-        &self,
-        deployment_id: String,
-        snapshot: ModelDeploymentSnapshot,
-        configuration: Option<&UpstreamModelDesiredConfiguration>,
-        exposure: &ModelDeploymentExposureIntent,
-        name: Option<&str>,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
-        let lifecycle_generation = self.reserve_initial_generation(&deployment_id)?;
-        let deployment = ModelDeploymentDeclaration {
-            model_deployment_id: deployment_id,
-            model_deployment_name: dotcore_domain::deployment::name::normalize_or_default(
-                name,
-                "Upstream model",
-            )
-            .map_err(ModelDeclarationError::InvalidName)?,
-            placement: None,
-            requested_parallel_shape: ModelParallelShape::Unspecified as i32,
-            snapshot: Some(snapshot),
-            desired_state: ModelDeploymentDesiredState::Present as i32,
-            upstream_desired_configuration: configuration.cloned(),
-            lifecycle_generation,
-            lifecycle_transition: ModelDeploymentLifecycleTransition::Create as i32,
-            lifecycle_recovery_required: false,
-            node_resolved_launch_identities: Vec::new(),
-        };
-        self.accept_exposed(deployment, exposure)
-    }
-
-    pub(crate) fn update_upstream_model(
-        &self,
-        deployment_id: &str,
-        replacement: &UpstreamModelDesiredConfiguration,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
-        self.site
-            .mutate_model_deployments(|transaction| {
-                let deployment = transaction
-                    .deployments
-                    .iter_mut()
-                    .find(|deployment| deployment.model_deployment_id == deployment_id)
-                    .ok_or_else(|| {
-                        ModelDeclarationError::DeploymentNotFound(deployment_id.to_owned())
-                    })?;
-                if !matches!(
-                    deployment
-                        .snapshot
-                        .as_ref()
-                        .and_then(|snapshot| snapshot.source.as_ref()),
-                    Some(ModelDeploymentSnapshotSource::Upstream(_))
-                ) {
-                    return Err(ModelDeclarationError::NotUpstreamDeployment(
-                        deployment_id.to_owned(),
-                    ));
-                }
-                let current = deployment.upstream_desired_configuration.as_ref().ok_or(
-                    ModelDeclarationError::InvalidState(
-                        "Upstream deployment has no private configuration",
-                    ),
-                )?;
-                let mut replacement = replacement.clone();
-                replacement.api_key =
-                    retain_existing_api_key(&current.api_key, &replacement.api_key).to_owned();
-                deployment.upstream_desired_configuration = Some(replacement);
-                Ok(deployment.clone())
-            })
-            .map_err(scoped_error)
-    }
-
-    pub(crate) fn update_metadata(
-        &self,
-        deployment_id: &str,
-        patch: &dotcore_domain::deployment::metadata::DeploymentMetadataPatch,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
-        self.site
-            .mutate_model_deployment_metadata(|transaction| {
-                let deployment = transaction
-                    .deployments
-                    .iter_mut()
-                    .find(|deployment| deployment.model_deployment_id == deployment_id)
-                    .ok_or_else(|| {
-                        ModelDeclarationError::DeploymentNotFound(deployment_id.to_owned())
-                    })?;
-                if deployment.desired_state() == ModelDeploymentDesiredState::Teardown {
-                    return Err(ModelDeclarationError::InvalidTransition {
-                        deployment_id: deployment_id.to_owned(),
-                        operation: "update metadata",
-                    });
-                }
-                deployment.model_deployment_name = patch.display_name().to_owned();
-                Ok(deployment.clone())
-            })
-            .map_err(scoped_error)
-    }
-
-    /// Accepts teardown intent for one deployment. A deployment already in teardown is returned
-    /// unchanged, so repeated unloads never allocate a generation or rewrite the site. Route and
-    /// application blockers are rejected before a generation is reserved.
-    pub(crate) fn unload_model(
-        &self,
-        deployment_id: &str,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
-        let current = self.declared_deployment(deployment_id)?;
-        if current.desired_state() == ModelDeploymentDesiredState::Teardown {
-            return Ok(current);
-        }
-        self.site
-            .check_model_deployment_unload(deployment_id)
-            .map_err(unload_acceptance_error)?;
-        let generation = self.reserve_next_generation(&current)?;
-        self.site
-            .accept_model_deployment_unload(deployment_id, generation)
-            .map_err(unload_acceptance_error)
-    }
-
-    pub(crate) fn pause_model(
-        &self,
-        deployment_id: &str,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
-        self.transition_model(deployment_id, ModelDeploymentDesiredState::Paused, "pause")
-    }
-
-    pub(crate) fn resume_model(
-        &self,
-        deployment_id: &str,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
-        self.transition_model(
-            deployment_id,
-            ModelDeploymentDesiredState::Present,
-            "resume",
-        )
-    }
-
-    /// Removes a deployment whose teardown is finalized, but only while its declaration still
-    /// matches the exact teardown identity, generation, and placement node; the removal is then
-    /// made durable and only then is its lifecycle record pruned. An already-removed deployment
-    /// only has any earlier failed site write flushed, and a declaration that no longer matches
-    /// is left untouched.
-    pub(crate) fn finalize_teardown(
-        &self,
-        declaration: &ModelDeploymentDeclaration,
-    ) -> Result<(), ModelDeclarationError> {
-        let teardown = DeploymentTeardownIdentity::of_model(declaration);
-        self.site
-            .with_deployment_teardowns(|teardowns| {
-                if !teardowns.remove_teardown(&teardown)
-                    && teardowns.model_deployment(teardown.deployment_id).is_some()
-                {
-                    return Err(ModelDeclarationError::TeardownMismatch(
-                        teardown.deployment_id.to_owned(),
-                    ));
-                }
-                teardowns
-                    .make_durable()
-                    .map_err(ModelDeclarationError::Site)?;
-                self.lifecycle
-                    .prune_lifecycle_records(
-                        dotcore_domain::deployment::DeploymentOwner::Model,
-                        &BTreeSet::from([teardown.deployment_id]),
-                    )
-                    .map_err(|error| ModelDeclarationError::LifecycleState(error.into()))
-            })
-            .map_err(ModelDeclarationError::Site)?
     }
 
     fn reserve_initial_generation(
@@ -345,6 +238,228 @@ impl SiteModelDeclarationRepository {
     #[cfg(test)]
     pub(crate) fn state_pointer(&self) -> usize {
         self.site.state_pointer()
+    }
+}
+
+impl ModelDeclarationRepository for SiteModelDeclarationRepository {
+    fn with_declared_deployment_ids(
+        &self,
+        read: &mut DeclaredDeploymentIds<'_>,
+    ) -> Result<(), ModelLifecycleError> {
+        self.site
+            .with_model_deployments(|deployments| {
+                read(
+                    &deployments
+                        .iter()
+                        .map(|deployment| deployment.model_deployment_id.clone())
+                        .collect(),
+                )
+            })
+            .map_err(ModelLifecycleError::SiteRepository)?
+    }
+
+    /// Reserves a new deployment ID named after the first of `names` that gives one; a
+    /// reserved ID is never reused, even when the creation then fails.
+    fn reserve_deployment_id(&self, names: &[&str]) -> Result<String, ModelDeclarationError> {
+        Ok(self.site.reserve_deployment_id(names)?)
+    }
+
+    /// Accepts a resolved local deployment under its reserved ID: it gets its first lifecycle
+    /// generation, its display name and its exposure route.
+    fn accept_local(
+        &self,
+        mut deployment: ModelDeploymentDeclaration,
+        exposure: &ModelDeploymentExposureIntent,
+        name: Option<&str>,
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
+        deployment.lifecycle_generation =
+            self.reserve_initial_generation(&deployment.model_deployment_id)?;
+        deployment.lifecycle_transition = ModelDeploymentLifecycleTransition::Create as i32;
+        let default_name = model_display_name(&deployment);
+        deployment.model_deployment_name =
+            dotcore_domain::deployment::name::normalize_or_default(name, &default_name)
+                .map_err(ModelDeclarationError::InvalidName)?;
+        self.accept_exposed(deployment, exposure)
+    }
+
+    /// Accepts an upstream deployment of `snapshot` under its reserved ID, with its private
+    /// endpoint `configuration`.
+    fn accept_upstream(
+        &self,
+        deployment_id: String,
+        snapshot: ModelDeploymentSnapshot,
+        configuration: Option<&UpstreamModelDesiredConfiguration>,
+        exposure: &ModelDeploymentExposureIntent,
+        name: Option<&str>,
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
+        let lifecycle_generation = self.reserve_initial_generation(&deployment_id)?;
+        let deployment = ModelDeploymentDeclaration {
+            model_deployment_id: deployment_id,
+            model_deployment_name: dotcore_domain::deployment::name::normalize_or_default(
+                name,
+                "Upstream model",
+            )
+            .map_err(ModelDeclarationError::InvalidName)?,
+            placement: None,
+            requested_parallel_shape: ModelParallelShape::Unspecified as i32,
+            snapshot: Some(snapshot),
+            desired_state: ModelDeploymentDesiredState::Present as i32,
+            upstream_desired_configuration: configuration.cloned(),
+            lifecycle_generation,
+            lifecycle_transition: ModelDeploymentLifecycleTransition::Create as i32,
+            lifecycle_recovery_required: false,
+            node_resolved_launch_identities: Vec::new(),
+        };
+        self.accept_exposed(deployment, exposure)
+    }
+
+    fn update_upstream_model(
+        &self,
+        deployment_id: &str,
+        replacement: &UpstreamModelDesiredConfiguration,
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
+        self.site
+            .mutate_model_deployments(|transaction| {
+                let deployment = transaction
+                    .deployments
+                    .iter_mut()
+                    .find(|deployment| deployment.model_deployment_id == deployment_id)
+                    .ok_or_else(|| {
+                        ModelDeclarationError::DeploymentNotFound(deployment_id.to_owned())
+                    })?;
+                if !matches!(
+                    deployment
+                        .snapshot
+                        .as_ref()
+                        .and_then(|snapshot| snapshot.source.as_ref()),
+                    Some(ModelDeploymentSnapshotSource::Upstream(_))
+                ) {
+                    return Err(ModelDeclarationError::NotUpstreamDeployment(
+                        deployment_id.to_owned(),
+                    ));
+                }
+                let current = deployment.upstream_desired_configuration.as_ref().ok_or(
+                    ModelDeclarationError::InvalidState(
+                        "Upstream deployment has no private configuration",
+                    ),
+                )?;
+                let mut replacement = replacement.clone();
+                replacement.api_key =
+                    retain_existing_api_key(&current.api_key, &replacement.api_key).to_owned();
+                deployment.upstream_desired_configuration = Some(replacement);
+                Ok(deployment.clone())
+            })
+            .map_err(scoped_error)
+    }
+
+    fn update_metadata(
+        &self,
+        deployment_id: &str,
+        patch: &dotcore_domain::deployment::metadata::DeploymentMetadataPatch,
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
+        self.site
+            .mutate_model_deployment_metadata(|transaction| {
+                let deployment = transaction
+                    .deployments
+                    .iter_mut()
+                    .find(|deployment| deployment.model_deployment_id == deployment_id)
+                    .ok_or_else(|| {
+                        ModelDeclarationError::DeploymentNotFound(deployment_id.to_owned())
+                    })?;
+                if deployment.desired_state() == ModelDeploymentDesiredState::Teardown {
+                    return Err(ModelDeclarationError::InvalidTransition {
+                        deployment_id: deployment_id.to_owned(),
+                        operation: "update metadata",
+                    });
+                }
+                deployment.model_deployment_name = patch.display_name().to_owned();
+                Ok(deployment.clone())
+            })
+            .map_err(scoped_error)
+    }
+
+    /// Accepts teardown intent for one deployment. A deployment already in teardown is returned
+    /// unchanged, so repeated unloads never allocate a generation or rewrite the site. Route and
+    /// application blockers are rejected before a generation is reserved.
+    fn unload_model(
+        &self,
+        deployment_id: &str,
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
+        let current = self.declared_deployment(deployment_id)?;
+        if current.desired_state() == ModelDeploymentDesiredState::Teardown {
+            return Ok(current);
+        }
+        self.site
+            .check_model_deployment_unload(deployment_id)
+            .map_err(unload_acceptance_error)?;
+        let generation = self.reserve_next_generation(&current)?;
+        self.site
+            .accept_model_deployment_unload(deployment_id, generation)
+            .map_err(unload_acceptance_error)
+    }
+
+    fn pause_model(
+        &self,
+        deployment_id: &str,
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
+        self.transition_model(deployment_id, ModelDeploymentDesiredState::Paused, "pause")
+    }
+
+    fn resume_model(
+        &self,
+        deployment_id: &str,
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
+        self.transition_model(
+            deployment_id,
+            ModelDeploymentDesiredState::Present,
+            "resume",
+        )
+    }
+
+    /// Removes a deployment whose teardown is finalized, but only while its declaration still
+    /// matches the exact teardown identity, generation, and placement node; the removal is then
+    /// made durable and only then is its lifecycle record pruned. An already-removed deployment
+    /// only has any earlier failed site write flushed, and a declaration that no longer matches
+    /// is left untouched.
+    fn finalize_teardown(
+        &self,
+        declaration: &ModelDeploymentDeclaration,
+    ) -> Result<(), ModelDeclarationError> {
+        let teardown = DeploymentTeardownIdentity::of_model(declaration);
+        self.site
+            .with_deployment_teardowns(|teardowns| {
+                if !teardowns.remove_teardown(&teardown)
+                    && teardowns.model_deployment(teardown.deployment_id).is_some()
+                {
+                    return Err(ModelDeclarationError::TeardownMismatch(
+                        teardown.deployment_id.to_owned(),
+                    ));
+                }
+                teardowns
+                    .make_durable()
+                    .map_err(ModelDeclarationError::Site)?;
+                self.lifecycle
+                    .prune_lifecycle_records(
+                        dotcore_domain::deployment::DeploymentOwner::Model,
+                        &BTreeSet::from([teardown.deployment_id]),
+                    )
+                    .map_err(|error| ModelDeclarationError::LifecycleState(error.into()))
+            })
+            .map_err(ModelDeclarationError::Site)?
+    }
+}
+
+impl ModelRealizationInput for SiteModelDeclarationRepository {
+    fn declaration_snapshot(&self) -> Result<ModelSiteSnapshot, SiteRepositoryError> {
+        self.snapshot()
+    }
+
+    fn model_deployments(&self) -> Result<Vec<ModelDeploymentDeclaration>, SiteRepositoryError> {
+        Ok(self.snapshot()?.deployments)
+    }
+
+    fn register_change_listener(&self) -> Arc<Notify> {
+        self.site.register_change_listener()
     }
 }
 
@@ -471,8 +586,8 @@ mod tests {
     use prost::Message;
 
     use super::{
-        ModelDeclarationError, SiteModelDeclarationRepository, retain_existing_api_key,
-        transition_desired_state, unload_acceptance_error,
+        ModelDeclarationError, ModelDeclarationRepository, SiteModelDeclarationRepository,
+        retain_existing_api_key, transition_desired_state, unload_acceptance_error,
     };
     use crate::model::{
         ModelTeardownApplicationRouteBlocker,

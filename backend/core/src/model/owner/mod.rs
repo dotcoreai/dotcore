@@ -24,11 +24,11 @@ use crate::{
         deployment_state::{configuration, configuration_with_source, current_error},
         lifecycle::{ModelLifecycleError, ServingTargetsSourceProvider},
         planner::ModelPlanner,
+        repository::ModelDeclarationRepository,
     },
     serving_state::{ServingTargetsPublisher, ServingTargetsSource},
 };
 
-pub(super) mod declarations;
 pub(super) mod logs;
 mod node_targets;
 mod operations;
@@ -39,7 +39,6 @@ mod test_support;
 mod upstream_reconciliation;
 mod upstream_serving_targets;
 
-pub(crate) use declarations::ModelDeclarationRepository;
 pub(crate) use node_targets::NodeTargetProjectorTask;
 pub(crate) use projection::DeploymentProjection;
 
@@ -120,7 +119,7 @@ where
 )]
 impl<D, S> InferenceController<D, S>
 where
-    D: crate::model::owner::ModelDeclarationRepository + Clone + 'static,
+    D: crate::model::repository::ModelDeclarationRepository + Clone + 'static,
     S: CurrentStateRepository + Clone + 'static,
 {
     /// Creates the manager-owned lifecycle authority over `desired` declarations and the owner's

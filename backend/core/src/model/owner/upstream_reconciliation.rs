@@ -33,8 +33,8 @@ use crate::model::deployment_state::{
     reconciled_generation,
 };
 use crate::model::lifecycle::{ModelLifecycleError, is_upstream_deployment};
-use crate::model::owner::ModelDeclarationRepository;
 use crate::model::owner::upstream_serving_targets::upstream_serving_targets;
+use crate::model::repository::ModelDeclarationRepository;
 use crate::model::{
     current_state::{CurrentStateError, CurrentStateRepository},
     upstream_verification::{
