@@ -7,13 +7,13 @@ use std::sync::Arc;
 
 use anyhow::anyhow;
 use dotcore_proto::dotcore::deployment::private::v1::DeploymentOwnerKind;
-use dotcore_runtime::{RuntimeLogSource, RuntimeLogSourceHistory};
+use dotcore_runtime::RuntimeLogSourceHistory;
 use futures_util::future::BoxFuture;
 
 use super::{ApplicationController, ApplicationOwner};
-use crate::application::log_sources::{select_sources, service_sources, step_sources};
+use crate::application::log_sources::{service_sources, step_sources};
 use crate::{
-    deployment_logs::{NodeDeploymentLogs, NodeLogRequest, NodeLogSelection, step_source},
+    deployment_logs::{LogLocation, LogSelection, step_source},
     management_logs::{
         DeploymentLogError, DeploymentLogFollowQuery, DeploymentLogReadQuery, DeploymentLogStreams,
         ProtectedLogValues,
@@ -49,10 +49,7 @@ impl ApplicationDeploymentLogController for ApplicationController {
         let shared = Arc::clone(&self.owner);
         Box::pin(async move {
             let location = locate(&shared, &deployment_id, query.source_names())?;
-            location
-                .logs
-                .read(location.request(&deployment_id), &query)
-                .await
+            location.read(&deployment_id, &query).await
         })
     }
 
@@ -64,10 +61,7 @@ impl ApplicationDeploymentLogController for ApplicationController {
         let shared = Arc::clone(&self.owner);
         Box::pin(async move {
             let location = locate(&shared, &deployment_id, query.source_names())?;
-            location
-                .logs
-                .follow(location.request(&deployment_id), &query)
-                .await
+            location.follow(&deployment_id, &query).await
         })
     }
 
@@ -82,39 +76,6 @@ impl ApplicationDeploymentLogController for ApplicationController {
             locate(&shared, &deployment_id, &[])?;
             Ok(ProtectedLogValues::default())
         })
-    }
-}
-
-/// The hosting node of a deployment, the reader that reaches it, and the selected sources.
-struct LogLocation {
-    logs: NodeDeploymentLogs,
-    node_id: String,
-
-    /// Every source the deployment may have: its services and their preparation steps.
-    known: Vec<RuntimeLogSource>,
-
-    /// The requested sources, or the services when the request names none.
-    sources: Vec<RuntimeLogSource>,
-
-    /// Whether the request names no source, so the node answers with every source it holds.
-    all: bool,
-}
-
-impl LogLocation {
-    fn request<'a>(&'a self, deployment_id: &'a str) -> NodeLogRequest<'a> {
-        NodeLogRequest {
-            node_id: &self.node_id,
-            owner_kind: DeploymentOwnerKind::Application,
-            deployment_id,
-            selection: if self.all {
-                NodeLogSelection::All {
-                    known: &self.known,
-                    defaults: &self.sources,
-                }
-            } else {
-                NodeLogSelection::Named(&self.sources)
-            },
-        }
     }
 }
 
@@ -147,22 +108,13 @@ fn locate(
         .cloned()
         .chain(step_sources(&services).iter().map(step_source))
         .collect::<Vec<_>>();
-    let all = requested_sources.is_empty();
-    let sources = if all {
-        services
-    } else {
-        select_sources(&known, requested_sources)?
-            .sources()
-            .to_vec()
-    };
-    let logs = shared.node_logs.clone();
-    Ok(LogLocation {
-        logs,
+    let selection = LogSelection::new(known, services, requested_sources)?;
+    Ok(LogLocation::new(
+        shared.node_logs.clone(),
+        DeploymentOwnerKind::Application,
         node_id,
-        known,
-        sources,
-        all,
-    })
+        selection,
+    ))
 }
 
 #[cfg(test)]

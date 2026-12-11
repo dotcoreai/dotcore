@@ -20,14 +20,14 @@ use crate::model::realizer::launch::{resolved_launch, selected_target, workload_
 use crate::{
     deployment_logs::{
         DeploymentLogOwner, DeploymentLogOwnerFuture, OwnerLogSources, PreparationLogs,
-        PreparationOwner, SourceSelection, WorkloadLifecycle, model_steps,
+        PreparationOwner, SourceSelection, WorkloadLifecycle, model_steps, select_sources,
     },
     dispatch::model::{RuntimeTargetError, RuntimeTargetMap},
     management_logs::{
         DeploymentLogError, DeploymentLogFollowQuery, DeploymentLogReadQuery, ProtectedLogValues,
     },
     model::{
-        log_sources::{model_source, select_sources},
+        log_sources::model_source,
         realizer::{ModelRealizationInput, construction},
     },
 };
@@ -89,12 +89,12 @@ impl NodeModelLogs {
             // Without an installed view, as after a manager restart cleared it, this incarnation
             // has realized nothing yet.
             Err(DeploymentLogError::Configuration(error)) if no_installed_view(&error) => {
-                let selection = select_sources(requested_sources, &[model_source()])?;
+                let selection = select_sources(&[model_source()], requested_sources)?;
                 Ok(NodeLogSource::NotCreated(selection.sources()[0].clone()))
             }
             // An assigned deployment still waiting for its engine pin has no workload yet.
             Err(DeploymentLogError::NotFound) if self.is_withheld(deployment_id)? => {
-                let selection = select_sources(requested_sources, &[model_source()])?;
+                let selection = select_sources(&[model_source()], requested_sources)?;
                 Ok(NodeLogSource::NotCreated(selection.sources()[0].clone()))
             }
             Err(error) => Err(error),
@@ -268,7 +268,7 @@ fn resolve_runtime_source(
         .find(|deployment| deployment.model_deployment_id == deployment_id)
         .ok_or(DeploymentLogError::NotFound)?;
     let source = model_source();
-    select_sources(requested_sources, std::slice::from_ref(&source))?;
+    select_sources(std::slice::from_ref(&source), requested_sources)?;
     let target = selected_target(&site, deployment).map_err(DeploymentLogError::configuration)?;
     let resolved = match resolved_launch(deployment) {
         Ok(resolved) => resolved,

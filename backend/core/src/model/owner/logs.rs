@@ -12,15 +12,13 @@
 
 use dotcore_domain::deployment::ModelDeploymentId;
 use dotcore_proto::dotcore::deployment::private::v1::DeploymentOwnerKind;
-use dotcore_runtime::{RuntimeLogSource, RuntimeLogSourceHistory};
+use dotcore_runtime::RuntimeLogSourceHistory;
 use futures_util::future::BoxFuture;
 
-use crate::model::log_sources::{model_source, select_sources};
+use crate::model::log_sources::model_source;
 use crate::model::owner::InferenceController;
 use crate::{
-    deployment_logs::{
-        NodeDeploymentLogs, NodeLogRequest, NodeLogSelection, model_steps, step_source,
-    },
+    deployment_logs::{LogLocation, LogSelection, model_steps, step_source},
     management_logs::{
         DeploymentLogError, DeploymentLogFollowQuery, DeploymentLogReadQuery, DeploymentLogStreams,
         ProtectedLogValues,
@@ -56,10 +54,7 @@ impl ModelDeploymentLogController for InferenceController {
         let shared = self.inner.clone();
         Box::pin(async move {
             let location = locate(&shared, &deployment_id, query.source_names())?;
-            location
-                .logs
-                .read(location.request(&deployment_id), &query)
-                .await
+            location.read(&deployment_id.0, &query).await
         })
     }
 
@@ -71,10 +66,7 @@ impl ModelDeploymentLogController for InferenceController {
         let shared = self.inner.clone();
         Box::pin(async move {
             let location = locate(&shared, &deployment_id, query.source_names())?;
-            location
-                .logs
-                .follow(location.request(&deployment_id), &query)
-                .await
+            location.follow(&deployment_id.0, &query).await
         })
     }
 
@@ -115,41 +107,8 @@ impl ModelDeploymentLogController for InferenceController {
     }
 }
 
-/// The hosting node a deployment's logs are read from, with the owner's selected sources.
-struct LogLocation {
-    logs: NodeDeploymentLogs,
-    node_id: String,
-
-    /// Every source the deployment may have.
-    known: Vec<RuntimeLogSource>,
-
-    /// The requested sources, or the workload source when the request names none.
-    sources: Vec<RuntimeLogSource>,
-
-    /// Whether the request names no source, so the node answers with every source it holds.
-    all: bool,
-}
-
-impl LogLocation {
-    fn request<'a>(&'a self, deployment_id: &'a ModelDeploymentId) -> NodeLogRequest<'a> {
-        NodeLogRequest {
-            node_id: &self.node_id,
-            owner_kind: DeploymentOwnerKind::Model,
-            deployment_id: &deployment_id.0,
-            selection: if self.all {
-                NodeLogSelection::All {
-                    known: &self.known,
-                    defaults: &self.sources,
-                }
-            } else {
-                NodeLogSelection::Named(&self.sources)
-            },
-        }
-    }
-}
-
-/// Resolves the hosting node of a declared node-hosted deployment. Upstream deployments have no
-/// runtime logs.
+/// Resolves the hosting node of a declared node-hosted deployment and the sources selected among
+/// its preparation steps and workload. Upstream deployments have no runtime logs.
 fn locate(
     shared: &crate::model::owner::ModelOwner,
     deployment_id: &ModelDeploymentId,
@@ -170,26 +129,17 @@ fn locate(
         .map(step_source)
         .chain([model_source()])
         .collect::<Vec<_>>();
-    let all = requested_sources.is_empty();
-    let sources = if all {
-        vec![model_source()]
-    } else {
-        select_sources(requested_sources, &known)?
-            .sources()
-            .to_vec()
-    };
-    let logs = shared.node_logs.clone();
+    let selection = LogSelection::new(known, vec![model_source()], requested_sources)?;
     let node_id = declared
         .placement
         .map(|placement| placement.site_node_id)
         .ok_or(DeploymentLogError::NotFound)?;
-    Ok(LogLocation {
-        logs,
+    Ok(LogLocation::new(
+        shared.node_logs.clone(),
+        DeploymentOwnerKind::Model,
         node_id,
-        known,
-        sources,
-        all,
-    })
+        selection,
+    ))
 }
 
 #[cfg(test)]
