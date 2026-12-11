@@ -550,8 +550,7 @@ pub(crate) async fn prepare_initial_site(
 /// Returns the node host an existing site at `site_dir` records for this machine's node; `None`
 /// when no valid site is there.
 pub(crate) fn recorded_host(site_dir: &Path) -> Option<SiteNodeHost> {
-    let inputs =
-        InitialSiteInputs::load(site_dir, &dotcore::model::site_declaration_rules()).ok()?;
+    let inputs = InitialSiteInputs::load(site_dir, &dotcore::composition::site_rules()).ok()?;
     SiteNodeHost::parse(&output::local_node(&inputs).ok()?.host).ok()
 }
 
@@ -598,11 +597,7 @@ fn validate(paths: &RootPathArgs, format: OutputFormat) -> anyhow::Result<()> {
 }
 
 fn validator(catalog_dir: Option<&Path>) -> SiteInputBundleValidator {
-    let validator = SiteInputBundleValidator::new(
-        dotcore::model::engine::declaration_validator(),
-        dotcore::model::site_declaration_rules(),
-    )
-    .with_oci_artifact_policy(OciArtifactPolicy::Development);
+    let validator = dotcore::composition::site_input_validator(OciArtifactPolicy::Development);
     match catalog_dir {
         Some(catalog_dir) => validator.with_platform_catalog_root(catalog_dir),
         None => validator,

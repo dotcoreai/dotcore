@@ -237,11 +237,10 @@ pub fn materialize_site(
 
 /// Loads the master catalog with the site catalog under `root`, as the backend does.
 pub fn load_catalog(root: &Path) -> anyhow::Result<Catalog> {
-    Catalog::load_sources_with_policy(
+    dotcore::composition::load_catalog(
         &master_catalog_root(),
-        &root.join("catalog"),
+        Some(root.join("catalog").as_path()),
         OciArtifactPolicy::Development,
-        dotcore::model::engine::declaration_validator(),
     )
     .context("load the master and site catalog")
 }

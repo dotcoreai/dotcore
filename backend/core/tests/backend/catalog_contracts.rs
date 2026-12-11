@@ -987,10 +987,10 @@ useCases:
             "nvidia-dedicated",
             &lists(minimum),
         );
-        Catalog::load_with_policy(
+        dotcore::composition::load_catalog(
             root.path(),
+            None,
             dotcore_catalog::OciArtifactPolicy::Development,
-            dotcore::model::engine::declaration_validator(),
         )
         .expect("synthetic recommendation catalog")
     };
@@ -1230,10 +1230,10 @@ fn llama_cpp_request_state_scales_the_estimate_with_the_parallel_requests() {
 "#,
         &format!("      values:\n{SIZING_ENGINE_CACHE_DEFAULT}"),
     );
-    let catalog = Catalog::load_with_policy(
+    let catalog = dotcore::composition::load_catalog(
         &root,
+        None,
         dotcore_catalog::OciArtifactPolicy::Development,
-        dotcore::model::engine::declaration_validator(),
     )
     .expect("parallel request sizing catalog");
     std::fs::remove_dir_all(root).expect("remove fixture catalog");
@@ -1284,7 +1284,7 @@ async fn catalog_service_lists_engine_releases_and_lines_in_identity_order_witho
     earlier_line.retired = vec!["a-past-release".to_owned()];
     let service = CatalogService::new(Arc::new(
         classes_builder()
-            .engine_validator(dotcore::model::engine::declaration_validator())
+            .engine_validator(dotcore::composition::catalog_validator())
             .engine_line("later-line.yaml", later_line.clone())
             .engine_line("earlier-line.yaml", earlier_line.clone())
             .engine_release("later.yaml", later.clone())
@@ -1379,7 +1379,7 @@ async fn catalog_lists_a_valid_intelligence_score_and_loads_models_without_one()
     unscored.model_id = "unscored-model".to_owned();
     let service = CatalogService::new(Arc::new(
         catalog_builder()
-            .engine_validator(dotcore::model::engine::declaration_validator())
+            .engine_validator(dotcore::composition::catalog_validator())
             .engine_release("engine.yaml", synthetic_engine_release())
             .model("scored.yaml", scored)
             .model("unscored.yaml", unscored)
@@ -1424,7 +1424,7 @@ fn catalog_rejects_invalid_intelligence_scores() {
         let mut model = synthetic_model();
         model.intelligence = Some(IntelligenceScore { overall });
         let error = catalog_builder()
-            .engine_validator(dotcore::model::engine::declaration_validator())
+            .engine_validator(dotcore::composition::catalog_validator())
             .engine_release("engine.yaml", synthetic_engine_release())
             .model("model.yaml", model)
             .build()
@@ -1440,7 +1440,7 @@ fn catalog_accepts_intelligence_score_bounds() {
         let mut model = synthetic_model();
         model.intelligence = Some(IntelligenceScore { overall });
         catalog_builder()
-            .engine_validator(dotcore::model::engine::declaration_validator())
+            .engine_validator(dotcore::composition::catalog_validator())
             .engine_release("engine.yaml", synthetic_engine_release())
             .model("model.yaml", model)
             .build()
@@ -1454,7 +1454,7 @@ fn catalog_rejects_a_model_without_a_maximum_context() {
     model.maximum_context_tokens = 0;
 
     let error = catalog_builder()
-        .engine_validator(dotcore::model::engine::declaration_validator())
+        .engine_validator(dotcore::composition::catalog_validator())
         .engine_release("engine.yaml", synthetic_engine_release())
         .model("model.yaml", model)
         .build()
@@ -1473,7 +1473,7 @@ fn catalog_rejects_a_configuration_maximum_context_above_the_model_maximum() {
         let mut model = synthetic_model();
         model.configurations[0].maximum_context_tokens = Some(maximum_context_tokens);
         catalog_builder()
-            .engine_validator(dotcore::model::engine::declaration_validator())
+            .engine_validator(dotcore::composition::catalog_validator())
             .engine_release("engine.yaml", synthetic_engine_release())
             .model("model.yaml", model)
             .build()
@@ -1511,7 +1511,7 @@ async fn catalog_lists_a_valid_license_and_loads_models_without_one() {
     unlicensed.model_id = "unlicensed-model".to_owned();
     let service = CatalogService::new(Arc::new(
         catalog_builder()
-            .engine_validator(dotcore::model::engine::declaration_validator())
+            .engine_validator(dotcore::composition::catalog_validator())
             .engine_release("engine.yaml", synthetic_engine_release())
             .model("licensed.yaml", licensed)
             .model("unlicensed.yaml", unlicensed)
@@ -1610,7 +1610,7 @@ fn catalog_rejects_invalid_licenses() {
             terms_url: terms_url.to_owned(),
         });
         let error = catalog_builder()
-            .engine_validator(dotcore::model::engine::declaration_validator())
+            .engine_validator(dotcore::composition::catalog_validator())
             .engine_release("engine.yaml", synthetic_engine_release())
             .model("model.yaml", model)
             .build()
@@ -1637,7 +1637,7 @@ fn catalog_accepts_valid_licenses() {
             terms_url: terms_url.to_owned(),
         });
         catalog_builder()
-            .engine_validator(dotcore::model::engine::declaration_validator())
+            .engine_validator(dotcore::composition::catalog_validator())
             .engine_release("engine.yaml", synthetic_engine_release())
             .model("model.yaml", model)
             .build()
@@ -1651,7 +1651,7 @@ fn catalog_preserves_profile_presentation() {
     model.profiles[0].display_name = "Balanced".to_owned();
     model.profiles[0].description = "Balances quality and resource use.".to_owned();
     let catalog = catalog_builder()
-        .engine_validator(dotcore::model::engine::declaration_validator())
+        .engine_validator(dotcore::composition::catalog_validator())
         .engine_release("engine.yaml", synthetic_engine_release())
         .model("model.yaml", model)
         .build()
@@ -1670,7 +1670,7 @@ fn catalog_accepts_omitted_profile_presentation() {
     model.profiles[0].description.clear();
 
     catalog_builder()
-        .engine_validator(dotcore::model::engine::declaration_validator())
+        .engine_validator(dotcore::composition::catalog_validator())
         .engine_release("engine.yaml", synthetic_engine_release())
         .model("model.yaml", model)
         .build()
@@ -1689,14 +1689,14 @@ fn catalog_accepts_multi_platform_artifacts_and_non_overlapping_artifact_alterna
     release.artifacts = vec![amd64, arm64];
 
     catalog_builder()
-        .engine_validator(dotcore::model::engine::declaration_validator())
+        .engine_validator(dotcore::composition::catalog_validator())
         .engine_release("engine.yaml", release)
         .model("model.yaml", synthetic_model())
         .build()
         .expect("non-overlapping artifact alternatives");
 
     catalog_builder()
-        .engine_validator(dotcore::model::engine::declaration_validator())
+        .engine_validator(dotcore::composition::catalog_validator())
         .engine_release("engine.yaml", synthetic_engine_release())
         .model("model.yaml", synthetic_model())
         .build()
@@ -1789,7 +1789,7 @@ fn catalog_rejects_invalid_platform_driver_and_artifact_sets() {
 
     for (label, release, model, expected) in cases {
         let error = catalog_builder()
-            .engine_validator(dotcore::model::engine::declaration_validator())
+            .engine_validator(dotcore::composition::catalog_validator())
             .engine_release("engine.yaml", release)
             .model("model.yaml", model)
             .build()
@@ -1912,11 +1912,10 @@ fn site_catalog_accepts_a_locked_revision_of_another_repository() {
     .expect("write site engine release");
     dotcore_catalog::test_support::write_single_release_lines(&site_root);
 
-    let catalog = Catalog::load_sources_with_policy(
+    let catalog = dotcore::composition::load_catalog(
         &repository_catalog_root(),
-        &site_root,
+        Some(site_root.as_path()),
         dotcore_catalog::OciArtifactPolicy::Development,
-        dotcore::model::engine::declaration_validator(),
     );
     std::fs::remove_dir_all(site_root).expect("remove site catalog");
 
@@ -2199,7 +2198,7 @@ fn catalog_resolves_hardware_support_against_the_shared_classes() {
             hardware_requirements: None,
         }];
         catalog_builder()
-            .engine_validator(dotcore::model::engine::declaration_validator())
+            .engine_validator(dotcore::composition::catalog_validator())
             .engine_release("engine.yaml", synthetic_engine_release())
             .model("model.yaml", model)
             .build()
@@ -2237,7 +2236,7 @@ fn catalog_accepts_a_model_artifact_with_an_omitted_digest() {
     file.provenance_digest.clear();
 
     catalog_builder()
-        .engine_validator(dotcore::model::engine::declaration_validator())
+        .engine_validator(dotcore::composition::catalog_validator())
         .engine_release("engine.yaml", synthetic_engine_release())
         .model("model.yaml", model)
         .build()
@@ -2272,7 +2271,7 @@ fn catalog_rejects_unsafe_or_ambiguous_hugging_face_sources() {
         }));
 
         let error = catalog_builder()
-            .engine_validator(dotcore::model::engine::declaration_validator())
+            .engine_validator(dotcore::composition::catalog_validator())
             .engine_release("engine.yaml", synthetic_engine_release())
             .model("model.yaml", model)
             .build()
@@ -2292,7 +2291,7 @@ fn catalog_rejects_unsafe_or_ambiguous_hugging_face_sources() {
         .expect("Hugging Face source")
         .content = None;
     let error = catalog_builder()
-        .engine_validator(dotcore::model::engine::declaration_validator())
+        .engine_validator(dotcore::composition::catalog_validator())
         .engine_release("engine.yaml", synthetic_engine_release())
         .model("model.yaml", missing_content)
         .build()
@@ -2316,7 +2315,7 @@ fn catalog_resolves_file_artifacts_in_repository_subdirectories() {
         "MTP/projector.gguf",
     );
     let catalog = catalog_builder()
-        .engine_validator(dotcore::model::engine::declaration_validator())
+        .engine_validator(dotcore::composition::catalog_validator())
         .engine_release("engine.yaml", synthetic_engine_release())
         .model("model.yaml", model)
         .build()
@@ -2385,7 +2384,7 @@ fn catalog_rejects_unsafe_file_artifact_paths() {
             ),
         ] {
             let error = catalog_builder()
-                .engine_validator(dotcore::model::engine::declaration_validator())
+                .engine_validator(dotcore::composition::catalog_validator())
                 .engine_release("engine.yaml", synthetic_engine_release())
                 .model("model.yaml", model)
                 .build()
@@ -2412,7 +2411,7 @@ fn catalog_loads_a_split_gguf_snapshot_model_artifact_for_llama_cpp() {
     }));
 
     let catalog = catalog_builder()
-        .engine_validator(dotcore::model::engine::declaration_validator())
+        .engine_validator(dotcore::composition::catalog_validator())
         .engine_release("engine.yaml", synthetic_engine_release())
         .model("model.yaml", model.clone())
         .build()
@@ -2436,7 +2435,7 @@ fn catalog_rejects_a_llama_cpp_snapshot_that_is_not_a_split_gguf_set() {
     }));
 
     let error = catalog_builder()
-        .engine_validator(dotcore::model::engine::declaration_validator())
+        .engine_validator(dotcore::composition::catalog_validator())
         .engine_release("engine.yaml", synthetic_engine_release())
         .model("model.yaml", model)
         .build()
@@ -2467,7 +2466,7 @@ fn catalog_rejects_bindings_missing_or_duplicating_fixed_auxiliaries() {
         invalid.configurations[0].artifact_bindings[0].auxiliary_artifact_ids =
             auxiliary_artifact_ids;
         let error = catalog_builder()
-            .engine_validator(dotcore::model::engine::declaration_validator())
+            .engine_validator(dotcore::composition::catalog_validator())
             .engine_release("engine.yaml", synthetic_engine_release())
             .model("model.yaml", invalid)
             .build()
@@ -2648,7 +2647,7 @@ fn llama_cpp_launch_rejects_a_context_per_request_above_the_configuration_maximu
     let mut model = synthetic_model();
     model.configurations[0].maximum_context_tokens = Some(65_536);
     let catalog = catalog_builder()
-        .engine_validator(dotcore::model::engine::declaration_validator())
+        .engine_validator(dotcore::composition::catalog_validator())
         .engine_release("engine.yaml", synthetic_engine_release())
         .model("model.yaml", model)
         .build()
@@ -2713,11 +2712,10 @@ fn vllm_launch_rejects_a_context_per_request_above_the_model_maximum() {
         site_root.join("models/qwen35-08b-qualification.yaml"),
     )
     .expect("copy vLLM fixture model");
-    let catalog = Catalog::load_sources_with_policy(
+    let catalog = dotcore::composition::load_catalog(
         &repository_catalog_root(),
-        &site_root,
+        Some(site_root.as_path()),
         dotcore_catalog::OciArtifactPolicy::Development,
-        dotcore::model::engine::declaration_validator(),
     )
     .expect("vLLM fixture catalog");
     std::fs::remove_dir_all(site_root).expect("remove fixture catalog");
@@ -3676,10 +3674,10 @@ fn configuration_platforms(
 }
 
 fn repository_catalog() -> Catalog {
-    Catalog::load_with_policy(
+    dotcore::composition::load_catalog(
         &repository_catalog_root(),
+        None,
         dotcore_catalog::OciArtifactPolicy::Development,
-        dotcore::model::engine::declaration_validator(),
     )
     .expect("repository catalog")
 }
@@ -3725,7 +3723,7 @@ fn hardware_classes_form_one_hierarchy() {
             &Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../fixtures")
                 .join(layer),
-            dotcore::model::engine::declaration_validator(),
+            dotcore::composition::catalog_validator(),
         )
         .expect(layer);
         assert_eq!(catalog.hardware_class_parents(), &parents, "{layer}");
@@ -3855,7 +3853,7 @@ fn placeholder_image_identity(reference: &str) -> EngineLaunchIdentity {
 
 fn synthetic_local_catalog() -> Catalog {
     catalog_builder()
-        .engine_validator(dotcore::model::engine::declaration_validator())
+        .engine_validator(dotcore::composition::catalog_validator())
         .engine_release("engine.yaml", synthetic_engine_release())
         .model("model.yaml", synthetic_model())
         .build()
@@ -3893,10 +3891,10 @@ fn synthetic_sizing_catalog() -> Catalog {
 "#
         ),
     );
-    let catalog = Catalog::load_with_policy(
+    let catalog = dotcore::composition::load_catalog(
         &root,
+        None,
         dotcore_catalog::OciArtifactPolicy::Development,
-        dotcore::model::engine::declaration_validator(),
     )
     .expect("synthetic sizing catalog");
     std::fs::remove_dir_all(root).expect("remove fixture catalog");
@@ -4046,7 +4044,7 @@ fn try_macos_catalog(
     macos_release: EngineRelease,
 ) -> Result<Catalog, dotcore_catalog::CatalogError> {
     catalog_builder()
-        .engine_validator(dotcore::model::engine::declaration_validator())
+        .engine_validator(dotcore::composition::catalog_validator())
         .engine_line(
             "engine-lines/fixture-engine-macos.yaml",
             single_release_line("fixture-engine-macos"),
@@ -4404,10 +4402,10 @@ profiles:
     std::fs::write(root.join("models/omlx.yaml"), MODEL).expect("oMLX model");
     dotcore_catalog::test_support::write_hardware_classes(&root);
     dotcore_catalog::test_support::write_single_release_lines(&root);
-    let catalog = Catalog::load_with_policy(
+    let catalog = dotcore::composition::load_catalog(
         &root,
+        None,
         dotcore_catalog::OciArtifactPolicy::Development,
-        dotcore::model::engine::declaration_validator(),
     )
     .expect("oMLX catalog");
     std::fs::remove_dir_all(&root).expect("catalog root cleanup");

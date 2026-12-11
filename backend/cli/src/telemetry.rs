@@ -165,25 +165,18 @@ fn read_inputs(
     selection: &SelectionArgs,
 ) -> Result<(Catalog, WorkloadResourceRecords)> {
     let master_catalog = paths.master_catalog()?;
-    let validator = dotcore::model::engine::declaration_validator();
-    let catalog = match &selection.development_catalog {
-        Some(development) => Catalog::load_sources_with_policy(
-            &master_catalog,
-            development,
-            OciArtifactPolicy::Development,
-            validator,
-        ),
-        None => {
-            Catalog::load_with_policy(&master_catalog, OciArtifactPolicy::Development, validator)
-        }
-    }
+    let catalog = dotcore::composition::load_catalog(
+        &master_catalog,
+        selection.development_catalog.as_deref(),
+        OciArtifactPolicy::Development,
+    )
     .context("load catalog for the telemetry read")?;
     let catalog = match &selection.engine_release_id {
         Some(engine_release_id) => catalog
             .with_engine_release(
                 &CatalogModelId(selection.model_id.clone()),
                 engine_release_id,
-                validator,
+                dotcore::composition::catalog_validator(),
             )
             .context("select the engine release for the telemetry read")?,
         None => catalog,

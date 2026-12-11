@@ -217,9 +217,8 @@ mod tests {
                 ))
                 .expect("initialize Apple site");
 
-            let inputs =
-                InitialSiteInputs::load(&site_dir, &dotcore::model::site_declaration_rules())
-                    .expect("Site inputs");
+            let inputs = InitialSiteInputs::load(&site_dir, &dotcore::composition::site_rules())
+                .expect("Site inputs");
             let model = inputs
                 .site()
                 .execution_targets
@@ -390,9 +389,8 @@ mod tests {
             node_yaml
         );
         let matching_arguments = init_arguments(ApplicationsChoice::Docker);
-        let existing =
-            InitialSiteInputs::load(&site_dir, &dotcore::model::site_declaration_rules())
-                .expect("existing site inputs");
+        let existing = InitialSiteInputs::load(&site_dir, &dotcore::composition::site_rules())
+            .expect("existing site inputs");
         assert_eq!(
             plain_text(
                 &site_messages(

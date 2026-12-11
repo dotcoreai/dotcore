@@ -2385,11 +2385,8 @@ where
             .expect("join runtime")
             .block_on(async move {
                 let _ = rustls::crypto::ring::default_provider().install_default();
-                let repository = dotcore_site::repository::SiteRepository::load(
-                    &manager_root.join("site.yaml"),
-                    dotcore::model::site_declaration_rules(),
-                )
-                .expect("load the manager site");
+                let repository =
+                    dotcore::composition::load_site(&manager_root).expect("load the manager site");
                 let site = repository.snapshot().expect("manager site");
                 let identity =
                     dotcore_site::manager_trust::validate_for_private_startup(&manager_root, &site)

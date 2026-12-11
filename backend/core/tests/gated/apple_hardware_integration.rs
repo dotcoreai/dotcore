@@ -18,7 +18,7 @@ use std::{
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
-use dotcore::model::engine::declaration_validator;
+use dotcore_catalog::OciArtifactPolicy;
 use dotcore_domain::{clock::SystemClock, hardware_observation::HardwareSnapshotSource};
 use dotcore_launcher::workload::{LauncherRecord, ProcessRecord, StoredRecord};
 use dotcore_node_hardware::{
@@ -51,7 +51,6 @@ use dotcore_site::{
             InitialApplicationRuntime, InitialInferenceRuntime, InitialSiteRequest,
             RandomInitialSiteIdentityGenerator, derive_model_execution_target_id,
         },
-        validation::SiteInputBundleValidator,
     },
     node::target_inventory::{NodeAcceleratorFacts, NodeAcceleratorObservation},
 };
@@ -503,9 +502,8 @@ impl AppleSite {
         );
         let inputs =
             InitialSiteInputs::compose(&request, identities, &probe).expect("Apple site inputs");
-        InitialSiteInputWriter::new(SiteInputBundleValidator::new(
-            declaration_validator(),
-            dotcore::model::site_declaration_rules(),
+        InitialSiteInputWriter::new(dotcore::composition::site_input_validator(
+            OciArtifactPolicy::DigestRequired,
         ))
         .create(&root, &inputs)
         .expect("write the Apple site");

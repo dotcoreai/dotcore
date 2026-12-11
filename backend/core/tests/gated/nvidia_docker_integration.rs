@@ -4297,7 +4297,7 @@ mod tests {
             let root = crate::support::canonical_tempdir().expect("temporary site fixture");
             nvidia_qualification::materialize_site(FIXTURE, &platform, root.path())
                 .expect("materialize NVIDIA site fixture");
-            InitialSiteInputs::load(root.path(), &dotcore::model::site_declaration_rules())
+            InitialSiteInputs::load(root.path(), &dotcore::composition::site_rules())
                 .expect("NVIDIA site fixture must pass shared site validation");
         }
     }

@@ -356,7 +356,7 @@ async fn rejoin_and_verify(mut harness: TwoProcessObservationHarness, new_host: 
         .join(WORKER_PIN_DIRECTORY)
         .join(format!("{WORKER_NODE_ID}.sha256"));
     let site_before = harness.manager_site();
-    let listing_before = list_site_nodes(&manager_root, &dotcore::model::site_declaration_rules())
+    let listing_before = list_site_nodes(&manager_root, &dotcore::composition::site_rules())
         .expect("node listing before");
     let pin_before = std::fs::read(&pin).expect("worker pin before");
     let folder_before = harness.node_folder();
@@ -392,7 +392,7 @@ async fn rejoin_and_verify(mut harness: TwoProcessObservationHarness, new_host: 
         .node
         .host = new_host.to_string();
     assert_eq!(
-        list_site_nodes(&manager_root, &dotcore::model::site_declaration_rules())
+        list_site_nodes(&manager_root, &dotcore::composition::site_rules())
             .expect("node listing after"),
         expected_listing
     );

@@ -9,7 +9,7 @@ use std::path::Path;
 
 use anyhow::Context;
 use clap::Args;
-use dotcore::model::engine::declaration_validator;
+use dotcore_catalog::OciArtifactPolicy;
 use dotcore_domain::diagnostic::diagnostic_chain;
 use dotcore_proto::dotcore::site::v1::ExecutionTarget;
 use dotcore_site::{
@@ -17,7 +17,6 @@ use dotcore_site::{
     initial::{
         probe::{InitialSiteOffer, InitialSiteProbeError},
         request::{InitialApplicationRuntime, InitialSiteRequest},
-        validation::SiteInputBundleValidator,
     },
     membership::{
         GpuChoices, ManagerNodeRescan, ManagerNodeRescanError, ManagerRescanOutcome, NodeRescan,
@@ -146,10 +145,7 @@ async fn rescan_manager_node(
     // command writing the site, is refused before anything is read.
     let rescan = ManagerNodeRescan::open(
         site_dir,
-        &SiteInputBundleValidator::new(
-            declaration_validator(),
-            dotcore::model::site_declaration_rules(),
-        ),
+        &dotcore::composition::site_input_validator(OciArtifactPolicy::DigestRequired),
     )
     .map_err(|error| {
         anyhow::Error::new(error)

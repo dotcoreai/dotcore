@@ -1858,7 +1858,7 @@ fn small_site_catalog_fixture_loads_resolves_and_varies_only_vision() {
         let root = crate::support::canonical_tempdir().expect("temporary vLLM fixture root");
         nvidia_qualification::materialize_site(FIXTURE, &platform, root.path())
             .expect("materialize vLLM qualification fixture");
-        InitialSiteInputs::load(root.path(), &dotcore::model::site_declaration_rules())
+        InitialSiteInputs::load(root.path(), &dotcore::composition::site_rules())
             .expect("vLLM qualification site must pass shared validation");
 
         let catalog = nvidia_qualification::load_catalog(root.path())

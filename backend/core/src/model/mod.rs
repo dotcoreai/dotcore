@@ -43,7 +43,7 @@ pub type ModelTeardownApplicationRouteBlocker = ApplicationRouteReference;
 
 /// The inference controller's rules for model declarations in the desired site, which site loading
 /// and validation apply without naming the controller.
-pub fn site_declaration_rules() -> SiteDeclarationRules {
+pub(crate) fn site_declaration_rules() -> SiteDeclarationRules {
     SiteDeclarationRules {
         validate_local_model_declaration: engine::engine_pin::validate_node_resolved_declaration,
     }
