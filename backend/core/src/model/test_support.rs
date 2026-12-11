@@ -1002,24 +1002,9 @@ pub(super) struct ObservedTarget<'a> {
 }
 
 impl PlanningFixture {
-    /// A fixture over `site` without lifecycle records, planning on `catalog` and the target
-    /// capabilities of `inventory`, and generating secrets with `secrets`.
+    /// A fixture over `site` reserving lifecycle generations in `lifecycle`, planning on `catalog`
+    /// and the target capabilities of `inventory`, and generating secrets with `secrets`.
     pub(super) fn new(
-        site: SiteRepository,
-        catalog: Arc<Catalog>,
-        inventory: TargetCapabilityInventory,
-        secrets: Arc<dyn SecretGenerator>,
-    ) -> Self {
-        Self {
-            repository: ModelDeclarationRepository::new(site),
-            planner: ModelPlanner::new(catalog),
-            inventory,
-            secrets,
-        }
-    }
-
-    /// As [`Self::new`], reserving lifecycle generations in `lifecycle`.
-    pub(super) fn with_lifecycle(
         site: SiteRepository,
         catalog: Arc<Catalog>,
         inventory: TargetCapabilityInventory,
@@ -1027,7 +1012,7 @@ impl PlanningFixture {
         secrets: Arc<dyn SecretGenerator>,
     ) -> Self {
         Self {
-            repository: ModelDeclarationRepository::new_with_lifecycle(site, lifecycle),
+            repository: ModelDeclarationRepository::with_lifecycle(site, lifecycle),
             planner: ModelPlanner::new(catalog),
             inventory,
             secrets,
@@ -1150,6 +1135,12 @@ impl PlanningFixture {
             workloads: workloads.clone(),
         })
     }
+}
+
+/// The owner current state beside the site file at `site_path`, opened as a site start opens it.
+pub(super) fn owner_state(site_path: &Path) -> FileCurrentState {
+    FileCurrentState::open_at_startup(site_path, &crate::test_support::site_declaration_rules())
+        .expect("owner current state")
 }
 
 pub(super) fn upstream_request(host: &str) -> CreateUpstreamModelDeploymentRequest {

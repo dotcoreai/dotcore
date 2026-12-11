@@ -35,7 +35,7 @@ use crate::route_manager::RouteDeclarationRepository;
 pub struct ModelDeclarationRepository {
     site: SiteRepository,
     routes: RouteDeclarationRepository,
-    lifecycle: Option<FileCurrentState>,
+    lifecycle: FileCurrentState,
 }
 
 impl ModelDeclarationRepository {
@@ -45,7 +45,7 @@ impl ModelDeclarationRepository {
         Self {
             routes: RouteDeclarationRepository::new(site.clone()),
             site,
-            lifecycle: Some(lifecycle),
+            lifecycle,
         }
     }
 
@@ -244,16 +244,12 @@ impl ModelDeclarationRepository {
                 teardowns
                     .make_durable()
                     .map_err(ModelDeclarationRepositoryError::Site)?;
-                self.lifecycle.as_ref().map_or(Ok(()), |lifecycle| {
-                    lifecycle
-                        .prune_lifecycle_records(
-                            dotcore_domain::deployment::DeploymentOwner::Model,
-                            &BTreeSet::from([teardown.deployment_id]),
-                        )
-                        .map_err(|error| {
-                            ModelDeclarationRepositoryError::LifecycleState(error.into())
-                        })
-                })
+                self.lifecycle
+                    .prune_lifecycle_records(
+                        dotcore_domain::deployment::DeploymentOwner::Model,
+                        &BTreeSet::from([teardown.deployment_id]),
+                    )
+                    .map_err(|error| ModelDeclarationRepositoryError::LifecycleState(error.into()))
             })
             .map_err(ModelDeclarationRepositoryError::Site)?
     }
@@ -263,17 +259,12 @@ impl ModelDeclarationRepository {
         deployment_id: &str,
     ) -> Result<u64, ModelDeclarationRepositoryError> {
         self.lifecycle
-            .as_ref()
-            .map(|lifecycle| {
-                lifecycle
-                    .reserve_lifecycle_generation(
-                        dotcore_domain::deployment::DeploymentOwner::Model,
-                        deployment_id,
-                    )
-                    .map(|record| record.generation_high_water)
-                    .map_err(|error| ModelDeclarationRepositoryError::LifecycleState(error.into()))
-            })
-            .unwrap_or(Ok(1))
+            .reserve_lifecycle_generation(
+                dotcore_domain::deployment::DeploymentOwner::Model,
+                deployment_id,
+            )
+            .map(|record| record.generation_high_water)
+            .map_err(|error| ModelDeclarationRepositoryError::LifecycleState(error.into()))
     }
 
     fn transition_model(
@@ -319,24 +310,13 @@ impl ModelDeclarationRepository {
         &self,
         current: &ModelDeploymentDeclaration,
     ) -> Result<u64, ModelDeclarationRepositoryError> {
-        self.lifecycle.as_ref().map_or_else(
-            || {
-                current.lifecycle_generation.checked_add(1).ok_or(
-                    ModelDeclarationRepositoryError::InvalidState(
-                        "deployment lifecycle generation is exhausted",
-                    ),
-                )
-            },
-            |lifecycle| {
-                lifecycle
-                    .reserve_lifecycle_generation(
-                        dotcore_domain::deployment::DeploymentOwner::Model,
-                        &current.model_deployment_id,
-                    )
-                    .map(|record| record.generation_high_water)
-                    .map_err(|error| ModelDeclarationRepositoryError::LifecycleState(error.into()))
-            },
-        )
+        self.lifecycle
+            .reserve_lifecycle_generation(
+                dotcore_domain::deployment::DeploymentOwner::Model,
+                &current.model_deployment_id,
+            )
+            .map(|record| record.generation_high_water)
+            .map_err(|error| ModelDeclarationRepositoryError::LifecycleState(error.into()))
     }
 
     /// Writes a new deployment with the route its exposure prepares, in one site mutation.
@@ -369,24 +349,6 @@ impl ModelDeclarationRepository {
                 .map_err(ModelDeclarationRepositoryError::ExposureRoute),
             ModelDeploymentExposureIntent::Hidden => Ok(None),
         }
-    }
-
-    /// A repository without lifecycle records.
-    #[cfg(test)]
-    pub(crate) fn new(site: SiteRepository) -> Self {
-        Self {
-            routes: RouteDeclarationRepository::new(site.clone()),
-            site,
-            lifecycle: None,
-        }
-    }
-
-    /// As [`Self::new`], reserving lifecycle generations in `lifecycle`.
-    #[cfg(test)]
-    pub(crate) fn new_with_lifecycle(site: SiteRepository, lifecycle: FileCurrentState) -> Self {
-        let mut repository = Self::new(site);
-        repository.lifecycle = Some(lifecycle);
-        repository
     }
 
     #[cfg(test)]
@@ -532,7 +494,7 @@ mod tests {
         domain::ModelDeploymentExposureIntent,
         test_support::{
             PlanningFixture, engine_values, fixture_catalog_with_upstream_template,
-            fixture_target_capabilities, test_directory, two_node_target_capabilities,
+            fixture_target_capabilities, owner_state, test_directory, two_node_target_capabilities,
             upstream_request,
         },
     };
@@ -622,6 +584,7 @@ mod tests {
             site.clone(),
             catalog,
             fixture_target_capabilities(),
+            owner_state(&site_path),
             crate::test_support::test_secret_generator(),
         );
         let repository = &planning.repository;
@@ -701,7 +664,7 @@ mod tests {
         let initial_site =
             SiteRepository::load(&site_path, crate::test_support::site_declaration_rules())
                 .expect("initial site");
-        let initial = PlanningFixture::with_lifecycle(
+        let initial = PlanningFixture::new(
             initial_site.clone(),
             Arc::clone(&catalog),
             two_node_target_capabilities(),
@@ -740,7 +703,7 @@ mod tests {
 
         let failing_site = SiteRepository::load_with_mutation_failure_for_test(&site_path)
             .expect("failure-injected site");
-        let failing = ModelDeclarationRepository::new_with_lifecycle(failing_site, current.clone());
+        let failing = ModelDeclarationRepository::with_lifecycle(failing_site, current.clone());
         assert!(failing.pause_model(&created.model_deployment_id).is_err());
         assert!(failing.resume_model(&created.model_deployment_id).is_err());
         drop(failing);
@@ -804,7 +767,7 @@ mod tests {
         let initial_site =
             SiteRepository::load(&site_path, crate::test_support::site_declaration_rules())
                 .expect("initial site");
-        let created = PlanningFixture::with_lifecycle(
+        let created = PlanningFixture::new(
             initial_site.clone(),
             Arc::clone(&catalog),
             fixture_target_capabilities(),
@@ -822,7 +785,7 @@ mod tests {
         let failing_site = SiteRepository::load_with_mutation_failure_for_test(&site_path)
             .expect("failure-injected site");
         assert!(matches!(
-            ModelDeclarationRepository::new_with_lifecycle(failing_site.clone(), current.clone(),)
+            ModelDeclarationRepository::with_lifecycle(failing_site.clone(), current.clone(),)
                 .pause_model(&created.model_deployment_id),
             Err(ModelDeclarationRepositoryError::Site(
                 SiteRepositoryError::Storage(SiteStorageError::Storage(_))
@@ -848,7 +811,7 @@ mod tests {
                 .lifecycle_generation,
             1
         );
-        let restarted = ModelDeclarationRepository::new_with_lifecycle(restarted_site, reopened);
+        let restarted = ModelDeclarationRepository::with_lifecycle(restarted_site, reopened);
         let teardown = restarted
             .unload_model(&created.model_deployment_id)
             .expect("accepted teardown");
@@ -893,7 +856,7 @@ mod tests {
             let site =
                 SiteRepository::load(&site_path, crate::test_support::site_declaration_rules())
                     .expect("Site");
-            let planning = PlanningFixture::with_lifecycle(
+            let planning = PlanningFixture::new(
                 site.clone(),
                 catalog,
                 fixture_target_capabilities(),
@@ -964,7 +927,7 @@ mod tests {
         let catalog = Arc::new(crate::test_support::upstream_template_catalog());
         let (site, faults) =
             SiteRepository::load_with_write_faults_for_test(&site_path).expect("Site");
-        let planning = PlanningFixture::with_lifecycle(
+        let planning = PlanningFixture::new(
             site.clone(),
             Arc::clone(&catalog),
             fixture_target_capabilities(),
@@ -1089,6 +1052,7 @@ mod tests {
             site.clone(),
             catalog,
             fixture_target_capabilities(),
+            owner_state(&site_path),
             crate::test_support::test_secret_generator(),
         );
         let first = planning

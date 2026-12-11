@@ -640,7 +640,7 @@ mod tests {
         domain::ModelDeploymentExposureIntent,
         test_support::{
             ObservedTarget, PlanningFixture, engine_values, fixture_catalog_with_upstream_template,
-            fixture_target_capabilities, test_directory, two_node_target_capabilities,
+            fixture_target_capabilities, owner_state, test_directory, two_node_target_capabilities,
             unsigned_values, upstream_request,
         },
     };
@@ -958,6 +958,7 @@ mod tests {
             site,
             Arc::new(crate::test_support::tag_only_engine_catalog()),
             fixture_target_capabilities(),
+            owner_state(&site_path),
             crate::test_support::test_secret_generator(),
         );
         let configuration = crate::test_support::local_model_configuration();
@@ -1038,6 +1039,7 @@ mod tests {
                 )
                 .with_host_memory(34_190_917_632, 34_190_917_632)],
             ),
+            owner_state(&site_path),
             crate::test_support::test_secret_generator(),
         );
         let configuration = crate::test_support::local_model_configuration();
@@ -1122,6 +1124,7 @@ mod tests {
             site.clone(),
             catalog.clone(),
             fixture_target_capabilities(),
+            owner_state(&site_path),
             crate::test_support::test_secret_generator(),
         );
         let mut configuration = crate::test_support::local_model_configuration();
@@ -1329,6 +1332,7 @@ mod tests {
                 site.clone(),
                 catalog,
                 fixture_target_capabilities(),
+                owner_state(&site_path),
                 crate::test_support::test_secret_generator(),
             );
             let before = site.snapshot().expect("site before");
@@ -1398,6 +1402,7 @@ mod tests {
             site,
             catalog,
             TargetCapabilityInventory::empty_now(),
+            owner_state(&site_path),
             crate::test_support::test_secret_generator(),
         );
         let inventory = fixture_target_capabilities();
@@ -1491,6 +1496,7 @@ mod tests {
             site,
             catalog,
             TargetCapabilityInventory::empty_now(),
+            owner_state(&site_path),
             crate::test_support::test_secret_generator(),
         );
 
@@ -1543,6 +1549,7 @@ mod tests {
             site.clone(),
             catalog,
             two_node_target_capabilities(),
+            owner_state(&site_path),
             crate::test_support::test_secret_generator(),
         );
         let required_secret = "synthetic-required-launch-secret";
@@ -1690,6 +1697,7 @@ mod tests {
             site.clone(),
             catalog,
             fixture_target_capabilities(),
+            owner_state(&site_path),
             crate::test_support::test_secret_generator(),
         );
 
@@ -1740,6 +1748,7 @@ mod tests {
         fs::copy(fixture_root.join("site.yaml"), &site_path).expect("simulated site fixture");
         let site = SiteRepository::load(&site_path, crate::test_support::site_declaration_rules())
             .expect("validated simulated site");
+        let lifecycle = owner_state(&site_path);
         let catalog_root = write_sizing_catalog(directory.path(), &fixture_root);
         let planning = |catalog_root: &Path| {
             PlanningFixture::new(
@@ -1753,6 +1762,7 @@ mod tests {
                     .expect("sizing catalog"),
                 ),
                 fixture_target_capabilities(),
+                lifecycle.clone(),
                 crate::test_support::test_secret_generator(),
             )
         };
@@ -1889,6 +1899,7 @@ mod tests {
         fs::copy(fixture_root.join("site.yaml"), &site_path).expect("simulated site fixture");
         let site = SiteRepository::load(&site_path, crate::test_support::site_declaration_rules())
             .expect("validated simulated site");
+        let lifecycle = owner_state(&site_path);
         let catalog_root = write_sizing_catalog(directory.path(), &fixture_root);
         let catalog = Arc::new(
             Catalog::load_with_policy(
@@ -1902,6 +1913,7 @@ mod tests {
             site.clone(),
             catalog,
             fixture_target_capabilities(),
+            lifecycle.clone(),
             crate::test_support::test_secret_generator(),
         );
         let before = site.snapshot().expect("Site before estimate");
@@ -2020,6 +2032,7 @@ mod tests {
             site.clone(),
             catalog_without_sizing,
             fixture_target_capabilities(),
+            lifecycle.clone(),
             crate::test_support::test_secret_generator(),
         );
         assert_eq!(
@@ -2076,6 +2089,7 @@ mod tests {
             site,
             catalog,
             fixture_target_capabilities(),
+            owner_state(&site_path),
             crate::test_support::test_secret_generator(),
         );
         let mut configuration = crate::test_support::local_model_configuration();
@@ -2198,6 +2212,7 @@ mod tests {
                 site.clone(),
                 catalog.clone(),
                 inventory.clone(),
+                owner_state(&site_path),
                 crate::test_support::test_secret_generator(),
             )
             .estimate(
@@ -2235,6 +2250,7 @@ mod tests {
             site,
             catalog,
             fixture_target_capabilities(),
+            owner_state(&site_path),
             crate::test_support::test_secret_generator(),
         )
         .estimate("fixture-model", "fixture-profile", &configuration, None)
@@ -3224,6 +3240,7 @@ mod tests {
             site,
             catalog,
             fixture_target_capabilities(),
+            owner_state(&site_path),
             crate::test_support::test_secret_generator(),
         );
 
@@ -3284,6 +3301,7 @@ mod tests {
         fs::copy(fixture_root.join("site.yaml"), &site_path).expect("simulated site fixture");
         let site = SiteRepository::load(&site_path, crate::test_support::site_declaration_rules())
             .expect("validated simulated site");
+        let lifecycle = owner_state(&site_path);
         let catalog_root = write_sizing_catalog(directory.path(), &fixture_root);
         let load_catalog = || {
             Arc::new(
@@ -3299,6 +3317,7 @@ mod tests {
             site.clone(),
             load_catalog(),
             fixture_target_capabilities(),
+            lifecycle.clone(),
             crate::test_support::test_secret_generator(),
         );
         let placement = ExactPlacement {
@@ -3402,6 +3421,7 @@ mod tests {
             site.clone(),
             load_catalog(),
             fixture_target_capabilities(),
+            lifecycle.clone(),
             crate::test_support::test_secret_generator(),
         );
         assert_eq!(
@@ -3451,6 +3471,7 @@ mod tests {
             site,
             catalog,
             fixture_target_capabilities(),
+            owner_state(&site_path),
             crate::test_support::test_secret_generator(),
         );
 
@@ -3808,6 +3829,7 @@ mod tests {
             site,
             Arc::new(catalog),
             inventory.clone(),
+            owner_state(&site_path),
             crate::test_support::test_secret_generator(),
         );
         SizedFixtureTarget {
@@ -3993,6 +4015,7 @@ mod tests {
                 .expect("validated simulated site"),
             Arc::new(catalog),
             fixture_target_capabilities(),
+            owner_state(site_path),
             generator,
         )
     }
