@@ -3035,6 +3035,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_crash_restart_whose_start_keeps_failing_spends_the_budget_on_each_pass() {
+        let fixture = NodeFixture::new(None).virtualized();
+        fixture.install(1, vec![assignment(declaration("app-1", 1, Present), None)]);
+        let node = fixture.realizer();
+        node.reconcile_for_test().await.expect("create pass");
+        assert_eq!(
+            lifecycle_of(&fixture, "app-1"),
+            ApplicationLifecycleState::Ready
+        );
+        // The units stop once after ready, then the next two starts fail.
+        fixture
+            .shared_runtime()
+            .stop_workload_group(&fixture.launch("app-1"))
+            .await
+            .expect("containers stopped");
+        let _ = fixture.support.clone().with_group_start_failures(2);
+
+        for _ in 0..3 {
+            node.reconcile_for_test().await.expect("restart pass");
+        }
+
+        assert_eq!(
+            fixture.support.group_calls(),
+            [
+                SimulatedRuntimeGroupCall::create("app-1"),
+                SimulatedRuntimeGroupCall::stop("app-1"),
+                SimulatedRuntimeGroupCall::start("app-1"),
+                SimulatedRuntimeGroupCall::start("app-1"),
+            ]
+        );
+        let failure = fixture
+            .current("app-1")
+            .and_then(|record| record.state)
+            .and_then(|state| state.failure)
+            .expect("failed state");
+        assert_eq!(failure.code, "CrashedRepeatedly");
+        assert_eq!(
+            failure.diagnostics[1],
+            "Crashes after ready: 3 within 5 seconds"
+        );
+    }
+
+    #[tokio::test]
     async fn units_stopped_while_the_node_was_down_start_again_without_a_failure() {
         let fixture = NodeFixture::new(None).virtualized();
         fixture.install(1, vec![assignment(declaration("app-1", 1, Present), None)]);
