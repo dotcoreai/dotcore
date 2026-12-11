@@ -16,7 +16,7 @@ use dotcore_artifact::{
     ArtifactManager, BlockingWorkGate, ModelArtifactCache, ModelArtifactProgress,
 };
 use dotcore_domain::{
-    clock::SystemClock,
+    clock::{Clock, SystemClock, VirtualClock},
     test_support::tracing::{Record, capture_records, capture_records_async},
     timing::Timing,
 };
@@ -909,6 +909,25 @@ impl dotcore_artifact::OciImagePreparer for GatedOciPreparer {
     }
 }
 
+/// Binds simulated services whose engine's readiness probe gives the answer `answer` holds.
+struct StoppableEngineProvider {
+    answer: Arc<Mutex<EngineAnswer>>,
+}
+
+struct StoppableEngineProbe {
+    model_id: String,
+    answer: Arc<Mutex<EngineAnswer>>,
+}
+
+/// What a stoppable engine's readiness probe answers.
+#[derive(Clone, Copy, Debug)]
+enum EngineAnswer {
+    Ready,
+    Loading,
+    Stopped,
+    ProbeError,
+}
+
 /// Binds simulated services whose readiness probe fails with an unexpected error, counting its
 /// probes.
 struct FailingReadinessProvider {
@@ -957,6 +976,50 @@ impl crate::inference::NativeInferenceProvider for StartedContextProvider {
                     "the engine health answer has no context"
                 ))
             })
+    }
+}
+
+impl crate::inference::NativeInferenceProvider for StoppableEngineProvider {
+    fn bind(
+        &self,
+        identity: crate::inference::EngineBindingIdentity,
+        expected_model_id: String,
+    ) -> Result<crate::inference::EngineBinding, crate::inference::EngineBindingError> {
+        let base = crate::inference::simulated::SimulatedNativeProvider::new(
+            Timing::test().simulated,
+            Arc::new(SystemClock),
+        )
+        .bind(identity.clone(), expected_model_id.clone())?;
+        Ok(crate::inference::EngineBinding::new(
+            identity,
+            Arc::new(StoppableEngineProbe {
+                model_id: expected_model_id,
+                answer: self.answer.clone(),
+            }),
+            Arc::clone(base.invoker()),
+        ))
+    }
+}
+
+impl crate::inference::EngineReadinessProbe for StoppableEngineProbe {
+    fn probe<'a>(
+        &'a self,
+        _cancellation: crate::inference::InferenceCancellation,
+    ) -> crate::inference::InferenceFuture<
+        'a,
+        Result<crate::inference::EngineReadiness, crate::inference::EngineProbeError>,
+    > {
+        let answer = *self.answer.lock().expect("engine answer");
+        Box::pin(ready(match answer {
+            EngineAnswer::Ready => Ok(crate::inference::EngineReadiness::Ready {
+                served_model_id: self.model_id.clone(),
+            }),
+            EngineAnswer::Loading => Ok(crate::inference::EngineReadiness::Loading),
+            EngineAnswer::Stopped => Ok(crate::inference::EngineReadiness::Stopped),
+            EngineAnswer::ProbeError => Err(crate::inference::EngineProbeError::Unexpected(
+                anyhow!("engine health unreadable"),
+            )),
+        }))
     }
 }
 
@@ -3059,12 +3122,246 @@ async fn an_engine_seen_running_after_a_node_restart_fails_the_deployment_when_i
     );
 }
 
-/// A freshly started node realizer over one deployment retained ready, whose engine
-/// observations each test sets; a start reports the engine loading again.
+#[tokio::test]
+async fn an_engine_stop_held_for_the_confirmation_time_restarts_the_workload_once_ready() {
+    let harness = CrashHarness::new();
+    harness.observe(WorkloadObservation::Running(harness.workload.clone()));
+    harness.reconcile().await;
+    assert_eq!(harness.status(), ModelDeploymentStatus::Ready as i32);
+    assert!(runtime_calls(&harness.calls).is_empty());
+
+    // The first report only starts the confirmation; the deployment shows loading meanwhile.
+    harness.answer(EngineAnswer::Stopped);
+    harness.reconcile().await;
+    assert!(runtime_calls(&harness.calls).is_empty());
+    assert_eq!(harness.status(), ModelDeploymentStatus::Loading as i32);
+
+    // The workload still runs, so it is stopped before it starts again in the generation.
+    harness.advance(STOP_CONFIRMATION);
+    harness.reconcile().await;
+    assert_eq!(runtime_calls(&harness.calls), ["stop", "start"]);
+    assert_eq!(harness.status(), ModelDeploymentStatus::Loading as i32);
+    assert_eq!(harness.failure(), None);
+    assert_eq!(
+        harness
+            .current
+            .snapshot()
+            .expect("current state")
+            .model_deployments[0]
+            .reconciled_lifecycle_generation,
+        Some(1)
+    );
+
+    harness.answer(EngineAnswer::Ready);
+    harness.reconcile().await;
+    assert_eq!(runtime_calls(&harness.calls), ["stop", "start"]);
+    assert_eq!(harness.status(), ModelDeploymentStatus::Ready as i32);
+}
+
+#[tokio::test]
+async fn an_engine_stop_held_while_the_deployment_is_recorded_loading_follows_the_crash_rule() {
+    let harness = CrashHarness::new();
+    harness.observe(WorkloadObservation::Running(harness.workload.clone()));
+    harness.reconcile().await;
+    assert_eq!(harness.status(), ModelDeploymentStatus::Ready as i32);
+
+    // The engine loads again on its own after it was ready, then stops.
+    harness.answer(EngineAnswer::Loading);
+    harness.reconcile().await;
+    assert_eq!(harness.status(), ModelDeploymentStatus::Loading as i32);
+    harness.answer(EngineAnswer::Stopped);
+    harness.reconcile().await;
+    harness.advance(STOP_CONFIRMATION);
+    harness.reconcile().await;
+
+    assert_eq!(runtime_calls(&harness.calls), ["stop", "start"]);
+    assert_eq!(harness.status(), ModelDeploymentStatus::Loading as i32);
+    assert_eq!(harness.failure(), None);
+}
+
+#[tokio::test]
+async fn an_engine_stop_reported_for_less_than_the_confirmation_time_changes_nothing() {
+    let harness = CrashHarness::new();
+    harness.retain_status(ModelDeploymentStatus::Loading);
+    harness.observe(WorkloadObservation::Running(harness.workload.clone()));
+    let short = STOP_CONFIRMATION - Duration::from_millis(1);
+
+    harness.answer(EngineAnswer::Stopped);
+    harness.reconcile().await;
+    harness.advance(short);
+    harness.reconcile().await;
+    assert!(runtime_calls(&harness.calls).is_empty());
+    assert_eq!(harness.status(), ModelDeploymentStatus::Loading as i32);
+
+    // A loading answer ends the report, so the next one is timed afresh.
+    harness.answer(EngineAnswer::Loading);
+    harness.reconcile().await;
+    harness.answer(EngineAnswer::Stopped);
+    harness.reconcile().await;
+    harness.advance(short);
+    harness.reconcile().await;
+
+    assert!(runtime_calls(&harness.calls).is_empty());
+    assert_eq!(harness.status(), ModelDeploymentStatus::Loading as i32);
+    assert_eq!(harness.failure(), None);
+}
+
+#[tokio::test]
+async fn a_confirmed_engine_stop_whose_restart_fails_definitively_fails_the_deployment() {
+    let harness = CrashHarness::new();
+    harness.observe(WorkloadObservation::Running(harness.workload.clone()));
+    harness.reconcile().await;
+    assert_eq!(harness.status(), ModelDeploymentStatus::Ready as i32);
+
+    harness.fail_starts([RuntimeBackendError::ExecutionPlatformUnavailable]);
+    harness.answer(EngineAnswer::Stopped);
+    harness.reconcile().await;
+    harness.advance(STOP_CONFIRMATION);
+    harness.reconcile().await;
+
+    // The failure is recorded in the pass that confirmed the stop, and nothing retries it.
+    assert_eq!(runtime_calls(&harness.calls), ["stop", "start"]);
+    assert_eq!(harness.status(), ModelDeploymentStatus::Failed as i32);
+    assert_eq!(
+        harness.failure().map(|failure| failure.code),
+        Some("runtime_realization_failed".to_owned())
+    );
+    harness.reconcile().await;
+    assert_eq!(runtime_calls(&harness.calls), ["stop", "start"]);
+    assert_eq!(harness.status(), ModelDeploymentStatus::Failed as i32);
+}
+
+#[tokio::test]
+async fn a_confirmed_engine_stop_whose_restart_fails_transiently_stays_loading_and_retries() {
+    let harness = CrashHarness::new();
+    harness.observe(WorkloadObservation::Running(harness.workload.clone()));
+    harness.reconcile().await;
+
+    harness.fail_starts([RuntimeBackendError::Docker(anyhow!("daemon unreachable"))]);
+    harness.answer(EngineAnswer::Stopped);
+    harness.reconcile().await;
+    harness.advance(STOP_CONFIRMATION);
+    harness.reconcile().await;
+    assert_eq!(runtime_calls(&harness.calls), ["stop", "start"]);
+    assert_eq!(harness.status(), ModelDeploymentStatus::Loading as i32);
+    assert_eq!(harness.failure(), None);
+
+    // The failed start left the workload stopped, so the next pass only starts it again.
+    harness.observe(harness.stopped(137));
+    harness.reconcile().await;
+    assert_eq!(runtime_calls(&harness.calls), ["stop", "start", "start"]);
+    assert_eq!(harness.status(), ModelDeploymentStatus::Loading as i32);
+    assert_eq!(harness.failure(), None);
+}
+
+#[tokio::test]
+async fn a_failed_readiness_probe_neither_ends_nor_confirms_a_reported_engine_stop() {
+    let harness = CrashHarness::new();
+    harness.observe(WorkloadObservation::Running(harness.workload.clone()));
+    harness.reconcile().await;
+    harness.answer(EngineAnswer::Stopped);
+    harness.reconcile().await;
+
+    harness.advance(STOP_CONFIRMATION);
+    harness.reconcile_with_probe_error().await;
+    assert!(runtime_calls(&harness.calls).is_empty());
+
+    // The stop still holds since its first report, so the next report confirms it.
+    harness.answer(EngineAnswer::Stopped);
+    harness.reconcile().await;
+    assert_eq!(runtime_calls(&harness.calls), ["stop", "start"]);
+}
+
+#[tokio::test]
+async fn an_engine_that_keeps_reporting_it_stopped_fails_once_its_budget_is_spent() {
+    let harness = CrashHarness::new();
+    harness.observe(WorkloadObservation::Running(harness.workload.clone()));
+    harness.reconcile().await;
+    for restarts in 1..=2 {
+        harness.answer(EngineAnswer::Stopped);
+        harness.reconcile().await;
+        harness.advance(STOP_CONFIRMATION);
+        harness.reconcile().await;
+        assert_eq!(harness.status(), ModelDeploymentStatus::Loading as i32);
+        harness.answer(EngineAnswer::Ready);
+        harness.reconcile().await;
+        assert_eq!(harness.status(), ModelDeploymentStatus::Ready as i32);
+        assert_eq!(runtime_calls(&harness.calls).len(), restarts * 2);
+    }
+
+    harness.answer(EngineAnswer::Stopped);
+    harness.reconcile().await;
+    harness.advance(STOP_CONFIRMATION);
+    harness.reconcile().await;
+    assert_eq!(
+        runtime_calls(&harness.calls),
+        ["stop", "start", "stop", "start", "stop"]
+    );
+    assert_eq!(harness.status(), ModelDeploymentStatus::Failed as i32);
+    assert_eq!(
+        harness.failure(),
+        Some(ModelDeploymentFailure {
+            code: "engine_crashed_repeatedly".to_owned(),
+            message: "Engine stopped repeatedly after the model was ready; check its logs, then \
+                      pause and resume the model or deploy it again"
+                .to_owned(),
+            diagnostics: vec![
+                "Stage: engine running".to_owned(),
+                "Crashes after ready: 3 within 5 seconds".to_owned(),
+                "Exit status: not reported".to_owned(),
+                "Engine reported it stopped while its service kept running".to_owned(),
+                "Output tail: booting\nFile \"[REDACTED]\" vanished".to_owned(),
+            ],
+        })
+    );
+
+    // The failed deployment's workload stays stopped.
+    harness.reconcile().await;
+    assert_eq!(runtime_calls(&harness.calls).len(), 5);
+    assert_eq!(harness.status(), ModelDeploymentStatus::Failed as i32);
+}
+
+#[tokio::test]
+async fn an_engine_stop_held_before_the_deployment_was_ever_ready_fails_it_at_once() {
+    let harness = CrashHarness::new();
+    harness.retain_status(ModelDeploymentStatus::Loading);
+    harness.observe(WorkloadObservation::Running(harness.workload.clone()));
+    harness.answer(EngineAnswer::Stopped);
+
+    harness.reconcile().await;
+    harness.advance(STOP_CONFIRMATION);
+    harness.reconcile().await;
+
+    assert_eq!(runtime_calls(&harness.calls), ["stop"]);
+    assert_eq!(harness.status(), ModelDeploymentStatus::Failed as i32);
+    assert_eq!(
+        harness
+            .failure()
+            .map(|failure| (failure.code, failure.diagnostics)),
+        Some((
+            "engine_startup_failed".to_owned(),
+            vec![
+                "Stage: engine startup".to_owned(),
+                "Exit status: not reported".to_owned(),
+                "Engine reported it stopped while its service kept running".to_owned(),
+                "Output tail: booting\nFile \"[REDACTED]\" vanished".to_owned(),
+            ]
+        ))
+    );
+}
+
+/// How long the test timing policy has an engine report it stopped before the stop counts.
+const STOP_CONFIRMATION: Duration = Timing::test().model.engine_stop_confirmation;
+
+/// A freshly started node realizer over one deployment retained ready, on a clock the test
+/// advances, whose engine observations and readiness answers each test sets; a start reports the
+/// engine loading again.
 struct CrashHarness {
     calls: Arc<Mutex<Vec<&'static str>>>,
     current: TestCurrent,
     controller: crate::model::realizer::ModelRealizer,
+    clock: VirtualClock,
+    engine_answer: Arc<Mutex<EngineAnswer>>,
     observations: Arc<Mutex<Vec<Vec<WorkloadObservation>>>>,
     start_results: Arc<Mutex<Vec<Result<WorkloadObservation, RuntimeBackendError>>>>,
     workload: ObservedWorkload,
@@ -3104,6 +3401,8 @@ impl CrashHarness {
         current.upsert(record, None).expect("current state");
         let observations = Arc::new(Mutex::new(Vec::new()));
         let start_results = Arc::new(Mutex::new(Vec::new()));
+        let engine_answer = Arc::new(Mutex::new(EngineAnswer::Ready));
+        let clock = VirtualClock::starting_at(std::time::SystemTime::UNIX_EPOCH);
         let mut builder = RuntimeTargetMapBuilder::new();
         builder
             .insert(
@@ -3152,12 +3451,23 @@ impl CrashHarness {
             &current,
             builder.build().expect("Runtime map"),
             artifacts,
+            Arc::new(
+                crate::model::engine::EngineIntegrationRegistry::with_native_provider_and_transports(
+                    Arc::new(StoppableEngineProvider {
+                        answer: engine_answer.clone(),
+                    }),
+                    crate::model::engine::EngineTransportFactories::local_engines(),
+                ),
+            ),
+            Arc::new(clock.clone()),
         );
         calls.lock().expect("calls").clear();
         Self {
             calls,
             current,
             controller,
+            clock,
+            engine_answer,
             observations,
             start_results,
             workload,
@@ -3175,6 +3485,16 @@ impl CrashHarness {
     /// Makes every later discovery report `observation` for the deployment's engine.
     fn observe(&self, observation: WorkloadObservation) {
         *self.observations.lock().expect("observations") = vec![vec![observation]];
+    }
+
+    /// Makes the running engine's readiness probe give `answer`.
+    fn answer(&self, answer: EngineAnswer) {
+        *self.engine_answer.lock().expect("engine answer") = answer;
+    }
+
+    /// Moves the realizer's clock `by` ahead.
+    fn advance(&self, by: Duration) {
+        self.clock.advance(by);
     }
 
     /// Sets the deployment's retained status, as a node restart finds it.
@@ -3205,6 +3525,16 @@ impl CrashHarness {
             .reconcile()
             .await
             .expect("crash reconciliation");
+    }
+
+    /// Runs a pass whose engine readiness probe fails, which the pass reports.
+    async fn reconcile_with_probe_error(&self) {
+        self.answer(EngineAnswer::ProbeError);
+        self.controller
+            .inner
+            .reconcile()
+            .await
+            .expect_err("the pass reports the probe error");
     }
 
     fn state(&self) -> dotcore_proto::dotcore::model::v1::ModelDeploymentState {
@@ -3828,6 +4158,8 @@ async fn a_secret_engine_value_reaches_no_log_failure_text_telemetry_or_command(
         &current,
         builder.build().expect("Runtime map"),
         artifacts.clone(),
+        crate::model::test_support::test_engine_integrations(),
+        Arc::new(SystemClock),
     );
     // The node has seen the engine running in this generation, so a stop while loading is a crash.
     controller.inner.crashes.record_ran("deployment", 1, None);
@@ -3911,6 +4243,8 @@ async fn a_secret_engine_value_reaches_no_log_failure_text_telemetry_or_command(
         &current,
         builder.build().expect("Runtime map"),
         artifacts,
+        crate::model::test_support::test_engine_integrations(),
+        Arc::new(SystemClock),
     );
 
     let (transient, transient_records, transient_output) =
@@ -3962,12 +4296,14 @@ async fn a_secret_engine_value_reaches_no_log_failure_text_telemetry_or_command(
     assert!(!format!("{failure:?}").contains(SENTINEL), "{failure:?}");
 }
 
-/// The node realizer of the sentinel sweep over `desired` and `current`, on `runtimes`.
+/// The node realizer of the sentinel sweep over `desired` and `current`, on `runtimes` and `clock`.
 fn sweep_controller(
     desired: &TestDesired,
     current: &TestCurrent,
     runtimes: crate::dispatch::model::RuntimeTargetMap,
     artifacts: ArtifactManager,
+    engine_integrations: Arc<crate::model::engine::EngineIntegrationRegistry>,
+    clock: Arc<dyn Clock>,
 ) -> crate::model::realizer::ModelRealizer {
     let (serving_targets_publisher, serving_targets_source) =
         crate::serving_state::ServingTargetsPublisher::new();
@@ -3981,7 +4317,7 @@ fn sweep_controller(
         desired: Arc::new(desired.clone()),
         state: Arc::new(current.clone()),
         runtimes,
-        engine_integrations: crate::model::test_support::test_engine_integrations(),
+        engine_integrations,
         operation: Arc::new(AsyncMutex::new(())),
         reconciliation: AsyncMutex::new(()),
         preparations: PreparationCoordinator::from_deployments(&[])
@@ -3994,7 +4330,7 @@ fn sweep_controller(
         accelerator_attribution: None,
         shutdown: tokio_util::sync::CancellationToken::new(),
         timing: Timing::test().model,
-        clock: Arc::new(SystemClock),
+        clock,
         crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
     };
     super::super::ModelRealizer {

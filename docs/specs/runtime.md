@@ -73,7 +73,7 @@ The backend realizes it and reports back what it started and where it listens.
 
 ```mermaid
 flowchart TB
-  S["Workload found stopped"] --> RAN{"Did this node run it in the generation?"}
+  S["Workload found stopped, or its engine confirmed stopped"] --> RAN{"Did this node run it in the generation?"}
   RAN -->|"no"| START["Start it as usual"]
   RAN -->|"yes"| READY{"Was the deployment ready in the generation?"}
   READY -->|"no"| FAIL["Deployment fails, workload stays stopped"]
@@ -97,8 +97,13 @@ deployment. The same rule holds for model and app deployments.
   runtime or host restart, even while the deployment was loading. It starts as usual. Only a
   deployment recorded as ready counts as ready in the generation; the recorded lifecycle state
   stands in for what the node no longer remembers.
-- The failure carries the exit status, or says the runtime reported none, and the workload's last
-  output, with secret values masked. It reaches the site manager from remote nodes too.
+- An engine whose service can outlive it reports the stop while its workload keeps running. Once
+  it has reported so without interruption for a set confirmation time, the node stops the workload
+  and this rule applies, with no exit status. A shorter report, as a service can give while its
+  engine starts, changes nothing, and the deployment shows loading.
+- The failure carries the exit status, or says the runtime reported none or that the engine
+  reported the stop, and the workload's last output, with secret values masked. It reaches the
+  site manager from remote nodes too.
 - A failed deployment stays stopped. Pausing and resuming it, or deploying it again, retries it.
 
 ### Serving through a workload

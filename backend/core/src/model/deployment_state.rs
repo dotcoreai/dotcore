@@ -63,9 +63,31 @@ pub(super) fn register_observation_status(
     Ok(RegisteredObservationStatus::Immediate(lifecycle))
 }
 
+/// A deployment's status from one observation of its workload and its engine's readiness.
+pub(super) struct ObservedStatus {
+    pub(super) status: ModelDeploymentStatus,
+
+    /// The binding a ready engine serves through.
+    pub(super) binding: Option<EngineBinding>,
+
+    /// Whether the engine reported that it stopped while its workload keeps running; the status
+    /// is then loading, since only the crash rule can tell whether the stop is a crash.
+    pub(super) engine_stopped: bool,
+}
+
+impl ObservedStatus {
+    pub(super) fn new(status: ModelDeploymentStatus, binding: Option<EngineBinding>) -> Self {
+        Self {
+            status,
+            binding,
+            engine_stopped: false,
+        }
+    }
+}
+
 pub(super) async fn resolve_observation_status(
     registered: RegisteredObservationStatus,
-) -> Result<(ModelDeploymentStatus, Option<EngineBinding>), ModelLifecycleError> {
+) -> Result<ObservedStatus, ModelLifecycleError> {
     let RegisteredObservationStatus::Bound {
         binding,
         expected_model_id,
@@ -74,7 +96,7 @@ pub(super) async fn resolve_observation_status(
         let RegisteredObservationStatus::Immediate(lifecycle) = registered else {
             unreachable!()
         };
-        return Ok((lifecycle, None));
+        return Ok(ObservedStatus::new(lifecycle, None));
     };
     let (_, cancellation) = crate::inference::inference_cancellation();
     let readiness = binding
@@ -83,11 +105,17 @@ pub(super) async fn resolve_observation_status(
         .await
         .map_err(|error| ModelLifecycleError::EngineIntegration(error.into()))?;
     Ok(match readiness {
-        EngineReadiness::Loading => (ModelDeploymentStatus::Loading, None),
+        EngineReadiness::Loading => ObservedStatus::new(ModelDeploymentStatus::Loading, None),
         EngineReadiness::Ready { served_model_id } if served_model_id == expected_model_id => {
-            (ModelDeploymentStatus::Ready, Some(binding))
+            ObservedStatus::new(ModelDeploymentStatus::Ready, Some(binding))
         }
-        EngineReadiness::Ready { .. } => (ModelDeploymentStatus::Unavailable, None),
+        EngineReadiness::Ready { .. } => {
+            ObservedStatus::new(ModelDeploymentStatus::Unavailable, None)
+        }
+        EngineReadiness::Stopped => ObservedStatus {
+            engine_stopped: true,
+            ..ObservedStatus::new(ModelDeploymentStatus::Loading, None)
+        },
     })
 }
 
@@ -97,12 +125,13 @@ pub(super) async fn status_from_observation(
     desired: &ModelDeploymentDeclaration,
     observation: &WorkloadObservation,
 ) -> Result<(ModelDeploymentStatus, Option<EngineBinding>), ModelLifecycleError> {
-    resolve_observation_status(register_observation_status(
+    let observed = resolve_observation_status(register_observation_status(
         engine_integrations,
         desired,
         observation,
     )?)
-    .await
+    .await?;
+    Ok((observed.status, observed.binding))
 }
 
 /// Records the failed state `failed` builds from a deployment's retained state after its engine

@@ -4,12 +4,14 @@
 //! Basalt's server answers its health as soon as it listens, while its engine still loads. It is
 //! ready when `/health` answers 200 with the model loaded, no load under way, and the exact served
 //! model id. A refused, stalled or other answer counts as still loading; a failed start exits the
-//! process and surfaces as a workload exit instead. Once ready, the health answer gives the context
-//! per request. In full GPU `/v1/status` gives the total its elastic context pool can hold, which
-//! Basalt needs read before it serves: it is the only report of what fits. By context every request
-//! holds its whole context, so no total is read; the expert cache the engine reports is compared
-//! with the one the launch asked for, and a mismatch is logged, since it means the configuration's
-//! slot size is wrong for its pack.
+//! process and surfaces as a workload exit instead. The server outlives its engine process, so an
+//! engine that stops after it started is reported stopped from its health: the model neither
+//! loaded nor loading, with no swap between models under way. Once ready, the health answer gives
+//! the context per request. In full GPU `/v1/status` gives the total its elastic context pool can
+//! hold, which Basalt needs read before it serves: it is the only report of what fits. By context
+//! every request holds its whole context, so no total is read; the expert cache the engine reports
+//! is compared with the one the launch asked for, and a mismatch is logged, since it means the
+//! configuration's slot size is wrong for its pack.
 
 use std::time::Duration;
 
@@ -52,10 +54,9 @@ impl EngineReadinessProbe for BasaltReadinessProbe {
         &'a self,
         cancellation: InferenceCancellation,
     ) -> InferenceFuture<'a, Result<EngineReadiness, EngineProbeError>> {
-        probe::probe_readiness(
+        probe::probe_engine_readiness(
             cancellation,
-            &self.served_model_id,
-            is_ready(&self.endpoint, &self.served_model_id),
+            readiness(&self.endpoint, &self.served_model_id),
         )
     }
 }
@@ -153,12 +154,14 @@ struct EngineFacts {
     expert_cache_mib: u64,
 }
 
-/// The fields of Basalt's `/health` answer that readiness reads.
+/// The fields of Basalt's `/health` answer that readiness reads. `loaded` says whether the engine
+/// process runs; a swap between models leaves the shown one unloaded while it is under way.
 #[derive(Deserialize)]
 struct Health {
     loaded: bool,
     loading: bool,
     model: String,
+    swap: Option<serde_json::Value>,
 }
 
 /// The context per request Basalt's `/health` answer reports.
@@ -181,25 +184,38 @@ struct StatusContext {
 }
 
 /// Evaluates Basalt's health from an assigned runtime endpoint.
-async fn is_ready(
+async fn readiness(
     endpoint: &LoopbackEndpoint,
     served_model_id: &str,
-) -> Result<bool, EngineProbeError> {
+) -> Result<EngineReadiness, EngineProbeError> {
     // A refused, reset or stalled exchange is a server still starting or restarting, and a 503 is
     // one still registering its model; a start that fails ends the workload, which the controller
     // observes on its own.
     let Some((status, body)) = get(endpoint, "/health").await.map_err(probe::unexpected)? else {
-        return Ok(false);
+        return Ok(EngineReadiness::Loading);
     };
     if status != reqwest::StatusCode::OK {
-        return Ok(false);
+        return Ok(EngineReadiness::Loading);
     }
     let health = serde_json::from_slice::<Health>(&body).map_err(|error| {
         probe::unexpected(
             anyhow::Error::new(error).context("Basalt /health returned an unexpected body"),
         )
     })?;
-    Ok(health.loaded && !health.loading && health.model == served_model_id)
+    if health.model != served_model_id || health.loading {
+        return Ok(EngineReadiness::Loading);
+    }
+    Ok(if health.loaded {
+        EngineReadiness::Ready {
+            served_model_id: served_model_id.to_owned(),
+        }
+    } else if health.swap.is_none() {
+        // The server also answers this way in the moment between registering its model and
+        // starting its load; the controller counts a stop only once it holds for a while.
+        EngineReadiness::Stopped
+    } else {
+        EngineReadiness::Loading
+    })
 }
 
 /// Fetches one of Basalt's JSON answers for the started context; every failure is required and
@@ -266,6 +282,10 @@ mod tests {
     /// A loading server's `/health` answer: its engine process runs while the weights load.
     const LOADING: &str = r#"{"status": "ok", "max_context": 0, "model": "qwen4-35b-a3b", "images": false, "api_key": false, "loaded": true, "loading": true, "service": "basalt", "percent": 42, "swap": null}"#;
 
+    /// A server whose engine process stopped after it started: the server still answers, its
+    /// model neither loaded nor loading.
+    const STOPPED: &str = r#"{"status": "ok", "max_context": 262144, "model": "qwen4-35b-a3b", "images": false, "api_key": false, "loaded": false, "loading": false, "service": "basalt", "percent": null, "swap": null}"#;
+
     /// A server still registering its model answers 503 with no model fields.
     const STARTING: &str =
         r#"{"status": "starting", "service": "basalt", "api_key": false, "startup": []}"#;
@@ -278,49 +298,64 @@ mod tests {
 
     #[tokio::test]
     async fn ready_requires_a_finished_load_under_the_exact_served_model_id() {
-        let port = serve(&[("/health", 200, LOADED)]).await;
-        assert!(
-            is_ready(&loopback_endpoint(port), "qwen4-35b-a3b")
-                .await
-                .expect("probe")
+        assert_eq!(
+            health_readiness(200, LOADED, "qwen4-35b-a3b").await,
+            EngineReadiness::Ready {
+                served_model_id: "qwen4-35b-a3b".to_owned()
+            }
         );
-
-        let port = serve(&[("/health", 200, LOADED)]).await;
-        assert!(
-            !is_ready(&loopback_endpoint(port), "qwen4-35b")
-                .await
-                .expect("probe")
+        assert_eq!(
+            health_readiness(200, LOADED, "qwen4-35b").await,
+            EngineReadiness::Loading
         );
     }
 
     #[tokio::test]
-    async fn a_load_under_way_an_unloaded_model_and_a_registering_server_are_not_ready() {
-        for (status, body) in [
-            (200, LOADING),
-            (
-                200,
-                &LOADED.replace(r#""loaded": true"#, r#""loaded": false"#),
-            ),
-            (503, STARTING),
-        ] {
-            let port = serve(&[("/health", status, body)]).await;
-            assert!(
-                !is_ready(&loopback_endpoint(port), "qwen4-35b-a3b")
-                    .await
-                    .expect("probe"),
+    async fn a_load_under_way_and_a_registering_server_are_loading() {
+        for (status, body) in [(200, LOADING), (503, STARTING)] {
+            assert_eq!(
+                health_readiness(status, body, "qwen4-35b-a3b").await,
+                EngineReadiness::Loading,
                 "{body}"
             );
         }
     }
 
     #[tokio::test]
-    async fn refused_connection_while_starting_is_not_ready() {
+    async fn an_engine_neither_loaded_nor_loading_has_stopped() {
+        assert_eq!(
+            health_readiness(200, STOPPED, "qwen4-35b-a3b").await,
+            EngineReadiness::Stopped
+        );
+        // Another model's answer says nothing about the served one.
+        assert_eq!(
+            health_readiness(200, STOPPED, "qwen4-35b").await,
+            EngineReadiness::Loading
+        );
+    }
+
+    #[tokio::test]
+    async fn an_engine_unloaded_by_a_swap_between_models_is_loading() {
+        let swapping = STOPPED.replace(
+            r#""swap": null"#,
+            r#""swap": {"from": "qwen4-35b-a3b", "to": "other", "phase": "unload", "elapsed_s": 1.5, "waiting": 1}"#,
+        );
+
+        assert_eq!(
+            health_readiness(200, &swapping, "qwen4-35b-a3b").await,
+            EngineReadiness::Loading
+        );
+    }
+
+    #[tokio::test]
+    async fn refused_connection_while_starting_is_loading() {
         let reserved = dotcore_domain::test_support::ports::reserve_port();
 
-        assert!(
-            !is_ready(&loopback_endpoint(reserved.port()), "qwen4-35b-a3b")
+        assert_eq!(
+            readiness(&loopback_endpoint(reserved.port()), "qwen4-35b-a3b")
                 .await
-                .expect("probe")
+                .expect("probe"),
+            EngineReadiness::Loading
         );
     }
 
@@ -328,7 +363,7 @@ mod tests {
     async fn unexpected_health_body_is_retried() {
         let port = serve(&[("/health", 200, r#"{"status": "ok"}"#)]).await;
 
-        let error = is_ready(&loopback_endpoint(port), "qwen4-35b-a3b")
+        let error = readiness(&loopback_endpoint(port), "qwen4-35b-a3b")
             .await
             .expect_err("unexpected body");
 
@@ -478,6 +513,14 @@ mod tests {
         assert!(differs(asked, &started(10_240, 17_280)));
         // Smaller slots fit more of them in the budget.
         assert!(differs(asked, &started(10_241, 17_284)));
+    }
+
+    /// The readiness Basalt's `/health` answer of `status` and `body` gives for `served_model_id`.
+    async fn health_readiness(status: u16, body: &str, served_model_id: &str) -> EngineReadiness {
+        let port = serve(&[("/health", status, body)]).await;
+        readiness(&loopback_endpoint(port), served_model_id)
+            .await
+            .expect("probe")
     }
 
     /// Serves one response per connection, in order, each to a GET of its path.
