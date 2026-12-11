@@ -2513,12 +2513,13 @@ mod tests {
             &self,
             _: ModelDeploymentId,
             query: crate::management_logs::DeploymentLogReadQuery,
-        ) -> impl std::future::Future<
-            Output = Result<
+        ) -> BoxFuture<
+            '_,
+            Result<
                 Vec<dotcore_runtime::RuntimeLogSourceHistory>,
                 crate::management_logs::DeploymentLogError,
             >,
-        > + Send {
+        > {
             let limit = usize::from(query.history().maximum_entries().get());
             let entry = dotcore_runtime::RuntimeLogEntry {
                 source: dotcore_runtime::RuntimeLogSource {
@@ -2530,7 +2531,7 @@ mod tests {
                 content: b"synthetic-required-launch-secret".to_vec(),
                 truncated: false,
             };
-            ready(Ok(vec![dotcore_runtime::RuntimeLogSourceHistory {
+            Box::pin(ready(Ok(vec![dotcore_runtime::RuntimeLogSourceHistory {
                 source: dotcore_runtime::RuntimeLogSource {
                     name: "model".to_owned(),
                     label: "Model".to_owned(),
@@ -2540,36 +2541,38 @@ mod tests {
                     has_older_output: limit < SYNTHETIC_LOG_ENTRIES,
                     candidate_budget_truncated: false,
                 }),
-            }]))
+            }])))
         }
 
         fn follow_deployment_logs(
             &self,
             _: ModelDeploymentId,
             _: crate::management_logs::DeploymentLogFollowQuery,
-        ) -> impl std::future::Future<
-            Output = Result<
+        ) -> BoxFuture<
+            '_,
+            Result<
                 crate::management_logs::DeploymentLogStreams,
                 crate::management_logs::DeploymentLogError,
             >,
-        > + Send {
-            ready(Err(
+        > {
+            Box::pin(ready(Err(
                 crate::management_logs::DeploymentLogError::UnsupportedDeployment,
-            ))
+            )))
         }
 
         fn protected_log_values(
             &self,
             _: ModelDeploymentId,
-        ) -> impl std::future::Future<
-            Output = Result<
+        ) -> BoxFuture<
+            '_,
+            Result<
                 crate::management_logs::ProtectedLogValues,
                 crate::management_logs::DeploymentLogError,
             >,
-        > + Send {
-            ready(Ok(crate::management_logs::ProtectedLogValues::new([
-                "synthetic-required-launch-secret".to_owned(),
-            ])))
+        > {
+            Box::pin(ready(Ok(crate::management_logs::ProtectedLogValues::new(
+                ["synthetic-required-launch-secret".to_owned()],
+            ))))
         }
     }
 

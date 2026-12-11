@@ -10,11 +10,10 @@
 //! secret engine parameter values of local deployments, are also returned so
 //! the caller can redact them from returned log lines.
 
-use std::future::Future;
-
 use dotcore_domain::deployment::ModelDeploymentId;
 use dotcore_proto::dotcore::deployment::private::v1::DeploymentOwnerKind;
 use dotcore_runtime::{RuntimeLogSource, RuntimeLogSourceHistory};
+use futures_util::future::BoxFuture;
 
 use crate::model::current_state::CurrentStateRepository;
 use crate::model::log_sources::{model_source, select_sources};
@@ -36,18 +35,18 @@ pub trait ModelDeploymentLogController: Send + Sync {
         &self,
         deployment_id: ModelDeploymentId,
         query: DeploymentLogReadQuery,
-    ) -> impl Future<Output = Result<Vec<RuntimeLogSourceHistory>, DeploymentLogError>> + Send;
+    ) -> BoxFuture<'_, Result<Vec<RuntimeLogSourceHistory>, DeploymentLogError>>;
 
     fn follow_deployment_logs(
         &self,
         deployment_id: ModelDeploymentId,
         query: DeploymentLogFollowQuery,
-    ) -> impl Future<Output = Result<DeploymentLogStreams, DeploymentLogError>> + Send;
+    ) -> BoxFuture<'_, Result<DeploymentLogStreams, DeploymentLogError>>;
 
     fn protected_log_values(
         &self,
         deployment_id: ModelDeploymentId,
-    ) -> impl Future<Output = Result<ProtectedLogValues, DeploymentLogError>> + Send;
+    ) -> BoxFuture<'_, Result<ProtectedLogValues, DeploymentLogError>>;
 }
 
 impl<D, S> ModelDeploymentLogController for InferenceController<D, S>
@@ -59,38 +58,38 @@ where
         &self,
         deployment_id: ModelDeploymentId,
         query: DeploymentLogReadQuery,
-    ) -> impl Future<Output = Result<Vec<RuntimeLogSourceHistory>, DeploymentLogError>> + Send {
+    ) -> BoxFuture<'_, Result<Vec<RuntimeLogSourceHistory>, DeploymentLogError>> {
         let shared = self.inner.clone();
-        async move {
+        Box::pin(async move {
             let location = locate(&shared, &deployment_id, query.source_names())?;
             location
                 .logs
                 .read(location.request(&deployment_id), &query)
                 .await
-        }
+        })
     }
 
     fn follow_deployment_logs(
         &self,
         deployment_id: ModelDeploymentId,
         query: DeploymentLogFollowQuery,
-    ) -> impl Future<Output = Result<DeploymentLogStreams, DeploymentLogError>> + Send {
+    ) -> BoxFuture<'_, Result<DeploymentLogStreams, DeploymentLogError>> {
         let shared = self.inner.clone();
-        async move {
+        Box::pin(async move {
             let location = locate(&shared, &deployment_id, query.source_names())?;
             location
                 .logs
                 .follow(location.request(&deployment_id), &query)
                 .await
-        }
+        })
     }
 
     fn protected_log_values(
         &self,
         deployment_id: ModelDeploymentId,
-    ) -> impl Future<Output = Result<ProtectedLogValues, DeploymentLogError>> + Send {
+    ) -> BoxFuture<'_, Result<ProtectedLogValues, DeploymentLogError>> {
         let shared = self.inner.clone();
-        async move {
+        Box::pin(async move {
             let snapshot = shared
                 .desired
                 .declaration_snapshot()
@@ -118,7 +117,7 @@ where
                     ),
                 );
             Ok(ProtectedLogValues::new(values))
-        }
+        })
     }
 }
 
