@@ -20,10 +20,7 @@ use dotcore_artifact::{
 };
 use dotcore_domain::{
     clock::Clock,
-    deployment::{
-        ModelDeploymentId,
-        crash::{CrashDecision, CrashFailure},
-    },
+    deployment::{ModelDeploymentId, crash::CrashFailure},
     diagnostic::diagnostic_chain,
     timing::{ModelTiming, ReconcileCadence, ReconcileOutcome},
 };
@@ -56,7 +53,8 @@ use self::serving_target_retention::{
     serving_target_retention,
 };
 use self::workload_transition::{
-    StaleWorkload, WorkloadTransition, WorkloadTransitionInput, workload_transition,
+    StaleWorkload, StoppedAction, WorkloadTransition, WorkloadTransitionInput, stopped_action,
+    workload_transition,
 };
 use super::{
     ModelRealizerInner,
@@ -1639,7 +1637,7 @@ where
             previously_realized,
         });
         match self
-            .transition_workload(desired, &launch, transition, activation_state)
+            .transition_workload(desired, target, &launch, transition, activation_state)
             .await
         {
             Ok(Some(transitioned)) => {
@@ -2449,6 +2447,7 @@ where
     async fn transition_workload(
         &self,
         desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+        target: &dotcore_proto::dotcore::site::v1::ExecutionTarget,
         launch: &dotcore_runtime::WorkloadLaunch,
         transition: WorkloadTransition,
         activation_state: Option<&dotcore_proto::dotcore::model::v1::ModelDeploymentState>,
@@ -2560,18 +2559,23 @@ where
                 exit_status,
             } => {
                 self.forget_announced_workload(desired);
-                if let CrashDecision::Fail(failure) = self.decide_stop(desired, activation_state) {
-                    return Ok(Some(TransitionedWorkload {
-                        observation: WorkloadObservation::Stopped {
-                            workload,
-                            exit_status,
-                        },
-                        crash: Some(failure),
-                    }));
-                }
+                let retained = activation_state.map(|state| state.status());
+                let record_loading =
+                    match stopped_action(self.decide_stop(desired, activation_state), retained) {
+                        StoppedAction::Fail(failure) => {
+                            return Ok(Some(TransitionedWorkload {
+                                observation: WorkloadObservation::Stopped {
+                                    workload,
+                                    exit_status,
+                                },
+                                crash: Some(failure),
+                            }));
+                        }
+                        StoppedAction::Start { record_loading } => record_loading,
+                    };
                 self.engine_integrations
                     .retire_inactive_deployment(&desired.model_deployment_id);
-                let started = self
+                let started = match self
                     .runtimes
                     .start_workload_admitted(
                         &operation,
@@ -2579,7 +2583,18 @@ where
                         &workload.workload_id,
                         &protected,
                     )
-                    .await?;
+                    .await
+                {
+                    Ok(started) => started,
+                    Err(error) => {
+                        if record_loading {
+                            self.record_failed_restart(
+                                desired, target, &workload, retained, &operation,
+                            );
+                        }
+                        return Err(error.into());
+                    }
+                };
                 self.record_engine_ran(desired, activation_state);
                 self.announce_started_workload(desired);
                 self.commit_operation(&operation, || ())?;
@@ -2627,6 +2642,37 @@ where
         self.announce_started_workload(desired);
         self.commit_operation(operation, || ())?;
         Ok(Some(created.into()))
+    }
+
+    /// Records a deployment whose stopped engine failed to start again as loading under
+    /// `operation`, so it doesn't stay recorded ready while its starts keep failing. A refused or
+    /// failed write is left to the next pass, which starts the engine again.
+    fn record_failed_restart(
+        &self,
+        desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+        target: &dotcore_proto::dotcore::site::v1::ExecutionTarget,
+        workload: &dotcore_runtime::ObservedWorkload,
+        retained: Option<ModelDeploymentStatus>,
+        operation: &LifecycleOperationToken,
+    ) {
+        match self.apply_observed_status(
+            desired,
+            target,
+            &WorkloadObservation::Starting(workload.clone()),
+            ModelDeploymentStatus::Loading,
+            operation,
+            None,
+        ) {
+            Ok(()) => {
+                log_lifecycle_transition(desired, retained, ModelDeploymentStatus::Loading, true);
+            }
+            Err(error) => debug!(
+                event_kind = "model_restart_record_skipped",
+                deployment_id = %desired.model_deployment_id,
+                reason = %diagnostic_chain(&error),
+                "failed engine restart was not recorded as loading; the next pass starts it again",
+            ),
+        }
     }
 
     /// Forgets that the deployment's engine workload was announced, before an action that may

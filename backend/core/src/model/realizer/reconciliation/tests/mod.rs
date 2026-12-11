@@ -2915,9 +2915,10 @@ async fn a_crash_restart_whose_start_keeps_failing_counts_one_crash_and_keeps_re
         harness.reconcile().await;
     }
 
-    // Only the stop counts as a crash: each failed start is retried, never counted.
+    // Only the stop counts as a crash: each failed start is retried, never counted, and the
+    // record shows the restart until a start succeeds.
     assert_eq!(runtime_calls(&harness.calls), ["start", "start", "start"]);
-    assert_eq!(harness.status(), ModelDeploymentStatus::Ready as i32);
+    assert_eq!(harness.status(), ModelDeploymentStatus::Loading as i32);
     assert_eq!(harness.failure(), None);
 }
 
@@ -6606,6 +6607,9 @@ async fn replacement_session_rejects_suspended_create_and_start_completions() {
         let task = tokio::spawn({
             let controller = controller.clone();
             let desired_deployment = desired_deployment.clone();
+            let target = selected_target(&site, &desired_deployment)
+                .expect("selected target")
+                .clone();
             let launch = launch.clone();
             let observation =
                 matches!(mutation, GatedMutation::Start).then_some(TargetObservation {
@@ -6617,6 +6621,7 @@ async fn replacement_session_rejects_suspended_create_and_start_completions() {
                     .inner
                     .transition_workload(
                         &desired_deployment,
+                        &target,
                         &launch,
                         super::workload_transition::workload_transition(
                             super::workload_transition::WorkloadTransitionInput {

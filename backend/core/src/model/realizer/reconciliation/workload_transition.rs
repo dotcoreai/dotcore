@@ -4,9 +4,13 @@
 //! generations it expects, the transition decides whether the pass replaces a stale workload,
 //! creates or starts one, records a lost or unconfirmed resume start, or only observes it. It only
 //! decides: it calls no runtime, takes no lock, writes no state and logs nothing. Whether a
-//! stopped engine restarts spends crash budget, so the pass asks the crash tracker for it.
+//! stopped engine restarts spends crash budget, so the pass asks the crash tracker for it, and
+//! the stopped action turns that answer into what the pass does.
 
-use dotcore_proto::dotcore::model::v1::{ModelDeploymentActivationPhase, ModelDeploymentState};
+use dotcore_domain::deployment::crash::{CrashDecision, CrashFailure};
+use dotcore_proto::dotcore::model::v1::{
+    ModelDeploymentActivationPhase, ModelDeploymentState, ModelDeploymentStatus,
+};
 use dotcore_runtime::{ObservedWorkload, WorkloadObservation};
 
 use crate::dispatch::model::TargetObservation;
@@ -68,6 +72,17 @@ pub(super) struct StaleWorkload {
     pub(super) workload: ObservedWorkload,
     pub(super) stop: bool,
     pub(super) remove: bool,
+}
+
+/// What the pass does with an engine that stopped on its own, once the crash rule decided.
+#[derive(Debug, PartialEq)]
+pub(super) enum StoppedAction {
+    /// The deployment fails and its engine stays stopped.
+    Fail(CrashFailure),
+
+    /// The engine is started again; `record_loading` when the record doesn't show the deployment
+    /// loading yet, so a start that fails records it loading until a start succeeds.
+    Start { record_loading: bool },
 }
 
 /// What the transition decides from.
@@ -170,6 +185,21 @@ pub(super) fn workload_transition(input: WorkloadTransitionInput<'_>) -> Workloa
             WorkloadTransition::Running(observation)
         }
         observation => WorkloadTransition::Observe(observation),
+    }
+}
+
+/// Decides what the pass does with a stopped engine from the crash rule's `decision` and the
+/// deployment's `retained` status. An engine started again isn't serving yet, so a deployment
+/// recorded as anything but loading is recorded loading when its start fails.
+pub(super) fn stopped_action(
+    decision: CrashDecision,
+    retained: Option<ModelDeploymentStatus>,
+) -> StoppedAction {
+    match decision {
+        CrashDecision::Fail(failure) => StoppedAction::Fail(failure),
+        CrashDecision::Start | CrashDecision::Restart => StoppedAction::Start {
+            record_loading: retained != Some(ModelDeploymentStatus::Loading),
+        },
     }
 }
 
@@ -427,6 +457,62 @@ mod tests {
                 previously_realized,
             });
             assert_eq!(transition, expected, "{row}");
+        }
+    }
+
+    #[test]
+    fn a_stopped_engine_started_again_is_recorded_loading_unless_it_already_is() {
+        let rows = [
+            (
+                "a crash after ready is restarted and shows the restart",
+                CrashDecision::Restart,
+                Some(ModelDeploymentStatus::Ready),
+                StoppedAction::Start {
+                    record_loading: true,
+                },
+            ),
+            (
+                "a restart already recorded loading records nothing",
+                CrashDecision::Restart,
+                Some(ModelDeploymentStatus::Loading),
+                StoppedAction::Start {
+                    record_loading: false,
+                },
+            ),
+            (
+                "a stop this node didn't run in a ready deployment",
+                CrashDecision::Start,
+                Some(ModelDeploymentStatus::Ready),
+                StoppedAction::Start {
+                    record_loading: true,
+                },
+            ),
+            (
+                "a stop this node didn't run in a loading deployment",
+                CrashDecision::Start,
+                Some(ModelDeploymentStatus::Loading),
+                StoppedAction::Start {
+                    record_loading: false,
+                },
+            ),
+            (
+                "a deployment with no retained status",
+                CrashDecision::Start,
+                None,
+                StoppedAction::Start {
+                    record_loading: true,
+                },
+            ),
+            (
+                "a stop the crash rule fails leaves the engine stopped",
+                CrashDecision::Fail(CrashFailure::StoppedDuringStartup),
+                Some(ModelDeploymentStatus::Ready),
+                StoppedAction::Fail(CrashFailure::StoppedDuringStartup),
+            ),
+        ];
+
+        for (row, decision, retained, expected) in rows {
+            assert_eq!(stopped_action(decision, retained), expected, "{row}");
         }
     }
 
