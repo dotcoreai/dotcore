@@ -853,10 +853,10 @@ where
     };
     let result = inner
         .upstream
-        .verify(crate::model::upstream::VerificationRequest {
+        .verify(crate::model::upstream_verification::VerificationRequest {
             url: models.clone(),
             authorization,
-            expectation: crate::model::upstream::VerificationExpectation::Health,
+            expectation: crate::model::upstream_verification::VerificationExpectation::Health,
             expected_model_id: None,
         })
         .await;
@@ -914,9 +914,9 @@ fn invalid_preflight_error_with_optional_source(
 }
 
 fn preflight_failure_message(
-    error: &crate::model::upstream::VerificationTransportError,
+    error: &crate::model::upstream_verification::VerificationTransportError,
 ) -> (&'static str, &'static str) {
-    use crate::model::upstream::{TlsFailure, VerificationTransportError};
+    use crate::model::upstream_verification::{TlsFailure, VerificationTransportError};
 
     match error {
         VerificationTransportError::Cancelled => (
@@ -1507,7 +1507,9 @@ mod tests {
             TestCurrent, TestDesired, TestFailure, assert_result, current_deployment,
             test_placement,
         },
-        upstream::{ScriptedVerificationHttp, VerificationObservation, VerificationTransportError},
+        upstream_verification::{
+            ScriptedVerificationHttp, VerificationObservation, VerificationTransportError,
+        },
     };
     use crate::serving_state::{ServingTarget, node_target_for_test};
 
@@ -2422,15 +2424,19 @@ mod tests {
         InferenceController::new_with_verification(
             desired,
             current,
-            Arc::new(crate::model::upstream::ScriptedVerificationHttp::new(
-                (0..1_024).map(|_| {
-                    Ok(crate::model::upstream::VerificationObservation {
-                        status: 204,
-                        minimum_retry: None,
-                        body: Vec::new(),
-                    })
-                }),
-            )),
+            Arc::new(
+                crate::model::upstream_verification::ScriptedVerificationHttp::new((0..1_024).map(
+                    |_| {
+                        Ok(
+                            crate::model::upstream_verification::VerificationObservation {
+                                status: 204,
+                                minimum_retry: None,
+                                body: Vec::new(),
+                            },
+                        )
+                    },
+                )),
+            ),
         )
         .expect("controller")
     }

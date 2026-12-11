@@ -37,7 +37,7 @@ use crate::model::owner::DesiredDeploymentRepository;
 use crate::model::owner::upstream_serving_targets::upstream_serving_targets;
 use crate::model::{
     current_state::{CurrentStateError, CurrentStateRepository},
-    upstream::{
+    upstream_verification::{
         HealthDependencies, HealthJitter, HealthSchedule, ProbeClassification, VerificationHttp,
         VerificationObservation, VerificationRequest, VerificationTransportError,
     },
@@ -279,7 +279,7 @@ where
                 }
                 if entry.schedule.due(now) {
                     let Ok(verification) =
-                        crate::model::upstream::verification_requests(deployment)
+                        crate::model::upstream_verification::verification_requests(deployment)
                     else {
                         self.record_upstream_lifecycle(
                             deployment,
@@ -308,7 +308,7 @@ where
                             .ok()
                             .and_then(|observation| observation.minimum_retry),
                     );
-                    let classification = crate::model::upstream::classify_observation(
+                    let classification = crate::model::upstream_verification::classify_observation(
                         result,
                         expectation,
                         expected_model_id.as_deref(),
@@ -637,7 +637,7 @@ mod tests {
             TestCurrent, TestDesired, current_deployment, test_desired_deployment,
             valid_upstream_desired_deployment,
         },
-        upstream::{
+        upstream_verification::{
             HealthDependencies, ScriptedVerificationHttp, StableHealthJitter,
             VerificationObservation, VerificationTransportError,
         },

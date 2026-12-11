@@ -52,7 +52,7 @@ const MODEL_ROWS: &[&[&str]] = &[
     &["domain"],
     &["log_sources"],
     &["current_state"],
-    &["upstream"],
+    &["upstream_verification"],
     &["engine"],
     &["selection"],
     &["resolution"],

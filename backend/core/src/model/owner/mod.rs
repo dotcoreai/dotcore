@@ -124,9 +124,14 @@ where
         clock: Arc<dyn Clock>,
     ) -> Result<Self, ModelLifecycleError> {
         let verification_http = Arc::new(
-            crate::model::upstream::ReqwestVerificationHttp::new().map_err(|source| {
-                configuration_with_source("failed to create upstream verification client", source)
-            })?,
+            crate::model::upstream_verification::ReqwestVerificationHttp::new().map_err(
+                |source| {
+                    configuration_with_source(
+                        "failed to create upstream verification client",
+                        source,
+                    )
+                },
+            )?,
         );
         Self::new_with_health(
             desired,
@@ -142,7 +147,7 @@ where
     pub(crate) fn new_with_verification(
         desired: D,
         state: S,
-        verification_http: Arc<dyn crate::model::upstream::VerificationHttp>,
+        verification_http: Arc<dyn crate::model::upstream_verification::VerificationHttp>,
     ) -> Result<Self, ModelLifecycleError> {
         Self::new_with_health(
             desired,
@@ -158,7 +163,7 @@ where
         desired: D,
         state: S,
         target_capabilities: Arc<dyn TargetCapabilitySource>,
-        health: crate::model::upstream::HealthDependencies,
+        health: crate::model::upstream_verification::HealthDependencies,
         timing: ModelTiming,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, ModelLifecycleError> {
@@ -205,11 +210,11 @@ where
 
 /// Upstream health dependencies over `verification_http`, with stable per-deployment jitter.
 fn health(
-    verification_http: Arc<dyn crate::model::upstream::VerificationHttp>,
-) -> crate::model::upstream::HealthDependencies {
-    crate::model::upstream::HealthDependencies {
+    verification_http: Arc<dyn crate::model::upstream_verification::VerificationHttp>,
+) -> crate::model::upstream_verification::HealthDependencies {
+    crate::model::upstream_verification::HealthDependencies {
         verification_http,
-        jitter: Arc::new(crate::model::upstream::StableHealthJitter),
+        jitter: Arc::new(crate::model::upstream_verification::StableHealthJitter),
     }
 }
 

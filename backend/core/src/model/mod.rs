@@ -28,7 +28,7 @@ pub(crate) mod service;
 pub mod sizing_scenario;
 #[cfg(test)]
 pub(crate) mod test_support;
-mod upstream;
+mod upstream_verification;
 
 pub(crate) use recommendation::recommend_models;
 #[cfg(test)]
