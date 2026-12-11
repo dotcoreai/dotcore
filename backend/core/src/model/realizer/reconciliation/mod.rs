@@ -48,6 +48,10 @@ use self::observation_record::{
     ObservationRecord, ObservationRecordInput, ResumeStartCheck, observation_record,
     resume_start_check,
 };
+use self::serving_target_retention::{
+    LaunchRetention, SelectedLaunch, ServingTargetRetention, launch_retention,
+    serving_target_retention,
+};
 use self::workload_transition::{
     StaleWorkload, WorkloadTransition, WorkloadTransitionInput, workload_transition,
 };
@@ -82,6 +86,7 @@ use crate::{
 mod crash;
 mod lifecycle_gate;
 mod observation_record;
+mod serving_target_retention;
 mod workload_transition;
 
 pub(super) use crash::CrashTracker;
@@ -1363,7 +1368,8 @@ where
                 .collect(),
         );
         // Revoke leases for stale targets before runtime mutations can replace their workloads.
-        self.retain_ready_serving_targets(&site, &current, &deployment_observations, preparations)
+        let unserved = self
+            .retain_ready_serving_targets(&site, &current, &deployment_observations, preparations)
             .await?;
         let mut pending = false;
         let mut ready_targets = Vec::new();
@@ -1402,10 +1408,6 @@ where
                     continue;
                 }
                 LifecycleGate::Paused => {
-                    self.serving_targets_publisher
-                        .withdraw_deployment(&ModelDeploymentId(
-                            desired.model_deployment_id.clone(),
-                        ));
                     pending |= matches!(
                         self.reconcile_paused(&site, desired, observation).await?,
                         ReconcileOutcome::Pending
@@ -1451,13 +1453,7 @@ where
                     pending |= !failed;
                     continue;
                 }
-                LifecycleGate::Failed => {
-                    self.serving_targets_publisher
-                        .withdraw_deployment(&ModelDeploymentId(
-                            desired.model_deployment_id.clone(),
-                        ));
-                    continue;
-                }
+                LifecycleGate::Failed => continue,
                 LifecycleGate::RecoverResumeIntent(write) => {
                     self.state
                         .upsert(write.record, Some(write.expected_revision))
@@ -1607,6 +1603,9 @@ where
             })
             .collect::<Result<BTreeMap<_, _>, _>>()?;
         for desired in &site.model_deployments {
+            if unserved.contains(&desired.model_deployment_id) {
+                continue;
+            }
             let ready_target = ready_targets.remove(&desired.model_deployment_id);
             let (target, execution_target_id, workload_id, ready_transition, operation) =
                 match ready_target {
@@ -1817,85 +1816,93 @@ where
         Ok(declared)
     }
 
+    /// Withdraws, before any runtime mutation, the serving target of each declared deployment
+    /// whose engine this pass may replace or doesn't serve, and keeps those whose running engine
+    /// is probed ready. Returns the deployments the pass doesn't serve: retention is the only step
+    /// that withdraws their targets.
     async fn retain_ready_serving_targets(
         &self,
         site: &dotcore_proto::dotcore::site::v1::Site,
         current: &BTreeMap<String, dotcore_proto::dotcore::model::v1::CurrentModelDeployment>,
         observations: &BTreeMap<String, TargetObservation>,
         preparations: &BTreeMap<String, PreparedDeployment>,
-    ) -> Result<(), ModelLifecycleError> {
+    ) -> Result<BTreeSet<String>, ModelLifecycleError> {
+        let mut unserved = BTreeSet::new();
         for desired in &site.model_deployments {
-            let mut retained_target = None;
-            if is_absent(desired)
-                || matches!(
-                    crate::model::deployment_state::desired_state(desired)?,
-                    dotcore_proto::dotcore::model::v1::ModelDeploymentDesiredState::Paused
-                )
-                || !current.contains_key(&desired.model_deployment_id)
-                || current
-                    .get(&desired.model_deployment_id)
-                    .and_then(|record| record.state.as_ref())
-                    .is_some_and(|state| {
-                        ModelDeploymentStatus::try_from(state.status)
-                            == Ok(ModelDeploymentStatus::Failed)
-                    })
-            {
-                self.retain_ready_serving_target(desired, None, None)
-                    .await?;
-                continue;
-            }
-            if let Some(TargetObservation {
-                observation: WorkloadObservation::Running(workload),
-                ..
-            }) = observations.get(&desired.model_deployment_id)
-            {
-                let selected_target = selected_target(site, desired)?;
-                let resolved = resolved_launch(desired)?;
-                // Replaced artifacts make the pass replace the running workload, so its target is
-                // withdrawn here, before the workload is stopped.
-                if let Some((artifacts, false)) = self.select_artifacts(
-                    selected_target,
-                    &resolved,
-                    preparations,
-                    &desired.model_deployment_id,
-                )? {
-                    let expected_generation =
-                        workload_launch(desired, selected_target, &artifacts)?
-                            .correlation
-                            .reconcile_generation;
-                    if workload.correlation.reconcile_generation == expected_generation {
-                        let (status, binding, operation, attempt_binding) = match self
-                            .fenced_status_from_observation(
+            let retained_target = match serving_target_retention(
+                desired,
+                current.get(&desired.model_deployment_id),
+                observations.get(&desired.model_deployment_id),
+            )? {
+                ServingTargetRetention::Unserved => {
+                    self.retain_ready_serving_target(desired, None, None)
+                        .await?;
+                    unserved.insert(desired.model_deployment_id.clone());
+                    continue;
+                }
+                ServingTargetRetention::Withdraw => None,
+                ServingTargetRetention::Check { workload } => {
+                    let selected_target = selected_target(site, desired)?;
+                    let resolved = resolved_launch(desired)?;
+                    // The launch is only built for artifacts the pass keeps.
+                    let launch = match self.select_artifacts(
+                        selected_target,
+                        &resolved,
+                        preparations,
+                        &desired.model_deployment_id,
+                    )? {
+                        None => SelectedLaunch::Waiting,
+                        Some((_, true)) => SelectedLaunch::ArtifactsReplaced,
+                        Some((artifacts, false)) => SelectedLaunch::Current {
+                            reconcile_generation: workload_launch(
                                 desired,
-                                &WorkloadObservation::Running(workload.clone()),
-                                false,
-                            )
-                            .await
-                        {
-                            Err(ModelLifecycleError::EngineReadiness(error)) => {
-                                self.record_readiness_failure(desired, &error)?;
+                                selected_target,
+                                &artifacts,
+                            )?
+                            .correlation
+                            .reconcile_generation,
+                        },
+                    };
+                    match launch_retention(workload, launch) {
+                        LaunchRetention::Withdraw => None,
+                        LaunchRetention::Probe => {
+                            let (status, binding, operation, attempt_binding) = match self
+                                .fenced_status_from_observation(
+                                    desired,
+                                    &WorkloadObservation::Running(workload.clone()),
+                                    false,
+                                )
+                                .await
+                            {
+                                Err(ModelLifecycleError::EngineReadiness(error)) => {
+                                    self.record_readiness_failure(desired, &error)?;
+                                    continue;
+                                }
+                                result => result?,
+                            };
+                            // A running engine not ready yet keeps its target until the pass
+                            // records its status.
+                            if status != ModelDeploymentStatus::Ready {
                                 continue;
                             }
-                            result => result?,
-                        };
-                        if status != ModelDeploymentStatus::Ready {
-                            continue;
+                            Some((
+                                serving_targets([ReadyServingTarget {
+                                    deployment: desired,
+                                    target: selected_target,
+                                    workload: workload.clone(),
+                                    binding: binding.ok_or_else(|| {
+                                        configuration(
+                                            "READY workload has no resolved engine binding",
+                                        )
+                                    })?,
+                                }])?,
+                                operation,
+                                attempt_binding,
+                            ))
                         }
-                        retained_target = Some((
-                            serving_targets([ReadyServingTarget {
-                                deployment: desired,
-                                target: selected_target,
-                                workload: workload.clone(),
-                                binding: binding.ok_or_else(|| {
-                                    configuration("READY workload has no resolved engine binding")
-                                })?,
-                            }])?,
-                            operation,
-                            attempt_binding,
-                        ));
                     }
                 }
-            }
+            };
             let (retained_target, operation, attempt_binding) = match retained_target {
                 Some((target, operation, attempt_binding)) => {
                     (Some(target), Some(operation), attempt_binding)
@@ -1912,7 +1919,7 @@ where
                 return Err(error);
             }
         }
-        Ok(())
+        Ok(unserved)
     }
 
     async fn retain_ready_serving_target(

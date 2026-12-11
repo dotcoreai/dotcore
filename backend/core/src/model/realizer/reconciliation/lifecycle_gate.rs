@@ -26,7 +26,7 @@ pub(super) enum LifecycleGate<'a> {
     /// The deployment is torn down: its workload is removed.
     Absent,
 
-    /// The deployment is paused: its target is withdrawn and its workload paused.
+    /// The deployment is paused: its workload is paused, after the pass withdrew its target.
     Paused,
 
     /// The deployment waits for recovery: its target is withdrawn and its record blocked once.
@@ -43,7 +43,7 @@ pub(super) enum LifecycleGate<'a> {
         failed: bool,
     },
 
-    /// The deployment failed and isn't resuming: its target is withdrawn and nothing runs.
+    /// The deployment failed and isn't resuming: nothing runs, and the pass withdrew its target.
     Failed,
 
     /// The deployment resumes from a pause or an unobserved pause, so its resume intent is
