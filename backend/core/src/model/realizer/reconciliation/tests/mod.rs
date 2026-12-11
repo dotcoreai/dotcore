@@ -78,7 +78,8 @@ use crate::{
         },
         current_state::CurrentStateRepository,
         domain::ModelDeploymentExposureIntent,
-        lifecycle::{DesiredDeploymentRepository, ModelRealizationInput},
+        owner::DesiredDeploymentRepository,
+        realizer::ModelRealizationInput,
         realizer::ModelRealizerInner,
     },
 };

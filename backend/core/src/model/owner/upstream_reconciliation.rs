@@ -33,9 +33,8 @@ use crate::model::deployment_state::{
     current_error, deployment_status_state, desired_error, is_absent, loading_state,
     reconciled_generation,
 };
-use crate::model::lifecycle::{
-    DesiredDeploymentRepository, ModelLifecycleError, is_upstream_deployment,
-};
+use crate::model::lifecycle::{ModelLifecycleError, is_upstream_deployment};
+use crate::model::owner::DesiredDeploymentRepository;
 use crate::model::{
     current_state::{CurrentStateError, CurrentStateRepository},
     upstream::{
@@ -635,7 +634,9 @@ mod tests {
             },
         },
         current_state::CurrentStateRepository,
-        lifecycle::{DesiredDeploymentRepository, ModelLifecycleController, ModelRealizationInput},
+        lifecycle::ModelLifecycleController,
+        owner::DesiredDeploymentRepository,
+        realizer::ModelRealizationInput,
         upstream::{
             HealthDependencies, ScriptedVerificationHttp, StableHealthJitter,
             VerificationObservation, VerificationTransportError,

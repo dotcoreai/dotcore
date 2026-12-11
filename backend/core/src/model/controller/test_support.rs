@@ -60,11 +60,10 @@ use dotcore_site::{
 use tokio::sync::Notify;
 
 use crate::model::deployment_state::loading_state;
-use crate::model::lifecycle::{
-    DesiredDeploymentRepository, ModelLifecycleError, ModelRealizationInput,
-    ModelRealizationResults,
-};
+use crate::model::lifecycle::ModelLifecycleError;
+use crate::model::owner::DesiredDeploymentRepository;
 use crate::model::realizer::launch::{resolved_launch, selected_target, workload_launch};
+use crate::model::realizer::{ModelRealizationInput, ModelRealizationResults};
 use crate::{
     dispatch::model::{RuntimeTargetMap, RuntimeTargetMapBuilder},
     model::{
@@ -622,7 +621,7 @@ impl ModelRealizationResults for TestDesired {
 impl DesiredDeploymentRepository for TestDesired {
     fn with_declared_deployment_ids(
         &self,
-        read: &mut crate::model::lifecycle::DeclaredDeploymentIds<'_>,
+        read: &mut crate::model::owner::declarations::DeclaredDeploymentIds<'_>,
     ) -> Result<(), ModelLifecycleError> {
         let state = self.state.lock().expect("desired state");
         read(

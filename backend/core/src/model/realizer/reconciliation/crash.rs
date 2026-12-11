@@ -117,9 +117,9 @@ impl CrashTracker {
 
 impl<D, S, R> ModelRealizerInner<D, S, R>
 where
-    D: crate::model::lifecycle::ModelRealizationInput,
+    D: crate::model::realizer::ModelRealizationInput,
     S: crate::model::current_state::CurrentStateRepository,
-    R: crate::model::lifecycle::ModelRealizationResults,
+    R: crate::model::realizer::ModelRealizationResults,
 {
     /// Records that this node started the deployment's engine, or saw it running, in its current
     /// lifecycle generation, given its `retained` state of the generation.

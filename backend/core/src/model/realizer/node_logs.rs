@@ -28,8 +28,8 @@ use crate::{
     },
     model::{
         controller::construction,
-        lifecycle::ModelRealizationInput,
         log_sources::{model_source, select_sources},
+        realizer::ModelRealizationInput,
     },
 };
 

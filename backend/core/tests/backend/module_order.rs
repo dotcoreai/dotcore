@@ -84,8 +84,6 @@ const MODEL_ALLOWED: &[(&str, &str)] = &[
     ("model/engine/strata/declaration.rs", "resolution"),
     // kept while engines stay in this crate
     ("model/engine/vllm/declaration.rs", "resolution"),
-    // kept while `ModelRealizationInput` names the realizer's launch pinning type
-    ("model/lifecycle.rs", "realizer"),
     // kept until the owner's collaborators move out of `model/controller/`
     ("model/owner/operations.rs", "controller"),
     // kept until the owner's collaborators move out of `model/controller/`

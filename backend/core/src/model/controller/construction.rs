@@ -49,7 +49,7 @@ use crate::{
 )]
 impl<D, S> InferenceController<D, S>
 where
-    D: crate::model::lifecycle::DesiredDeploymentRepository + Clone + 'static,
+    D: crate::model::owner::DesiredDeploymentRepository + Clone + 'static,
     S: CurrentStateRepository + Clone + 'static,
 {
     /// Creates the manager-owned lifecycle authority over `desired` declarations and the owner's
@@ -151,9 +151,9 @@ fn build_realizer<D, S, R>(
     dependencies: ControllerDependencies,
 ) -> Result<super::ModelRealizer<D, S, R>, ModelLifecycleError>
 where
-    D: crate::model::lifecycle::ModelRealizationInput + 'static,
+    D: crate::model::realizer::ModelRealizationInput + 'static,
     S: CurrentStateRepository + 'static,
-    R: crate::model::lifecycle::ModelRealizationResults + 'static,
+    R: crate::model::realizer::ModelRealizationResults + 'static,
 {
     let ModelRealizationBoundary {
         input: desired,
@@ -324,7 +324,7 @@ pub(in crate::model) fn missing_current_records(
 
 impl<D> super::ModelRealizer<D, FileNodeState, super::DurableModelRealizationResults>
 where
-    D: crate::model::lifecycle::ModelRealizationInput + 'static,
+    D: crate::model::realizer::ModelRealizationInput + 'static,
 {
     /// Constructs a node-local reconciler from projected owner input without manager repositories.
     pub(crate) fn new_node_realizer(
@@ -369,8 +369,8 @@ where
 #[cfg(test)]
 impl<D, S> super::ModelRealizer<D, S, D>
 where
-    D: crate::model::lifecycle::ModelRealizationInput
-        + crate::model::lifecycle::ModelRealizationResults
+    D: crate::model::realizer::ModelRealizationInput
+        + crate::model::realizer::ModelRealizationResults
         + Clone
         + 'static,
     S: CurrentStateRepository + 'static,
@@ -457,7 +457,7 @@ struct ModelRealizationBoundary<D, R> {
     results: R,
 }
 
-pub(crate) struct NodeModelRealizerDependencies<D: crate::model::lifecycle::ModelRealizationInput> {
+pub(crate) struct NodeModelRealizerDependencies<D: crate::model::realizer::ModelRealizationInput> {
     pub(crate) input: D,
     pub(crate) composition: ModelControllerDependencies,
     /// Node-lifetime serving-target view, shared with status reporting and private dispatch.
@@ -531,7 +531,7 @@ pub(super) fn project_local_site(mut site: Site, runtimes: &RuntimeTargetMap) ->
     site
 }
 
-pub(in crate::model) fn site_with_deployments<D: crate::model::lifecycle::ModelRealizationInput>(
+pub(in crate::model) fn site_with_deployments<D: crate::model::realizer::ModelRealizationInput>(
     desired: &D,
     runtimes: &RuntimeTargetMap,
 ) -> Result<Site, SiteRepositoryError> {
@@ -594,7 +594,7 @@ mod tests {
                 valid_upstream_desired_deployment,
             },
             current_state::CurrentStateRepository,
-            lifecycle::ModelRealizationInput,
+            realizer::ModelRealizationInput,
         },
     };
 

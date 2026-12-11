@@ -115,9 +115,9 @@ impl TeardownError {
 }
 impl<D, S, R> ModelRealizerInner<D, S, R>
 where
-    D: crate::model::lifecycle::ModelRealizationInput,
+    D: crate::model::realizer::ModelRealizationInput,
     S: CurrentStateRepository,
-    R: crate::model::lifecycle::ModelRealizationResults,
+    R: crate::model::realizer::ModelRealizationResults,
 {
     pub(in crate::model) async fn reconcile_absent(
         &self,
@@ -501,9 +501,9 @@ pub(super) fn record_teardown_failure<S: CurrentStateRepository>(
 
 impl<D, S, R> ModelRealizerInner<D, S, R>
 where
-    D: crate::model::lifecycle::ModelRealizationInput,
+    D: crate::model::realizer::ModelRealizationInput,
     S: CurrentStateRepository,
-    R: crate::model::lifecycle::ModelRealizationResults,
+    R: crate::model::realizer::ModelRealizationResults,
 {
     /// Removes local operational state and returns exact cleanup evidence to the manager owner.
     pub(in crate::model) fn finalize_absent(
@@ -596,7 +596,7 @@ mod tests {
                 test_desired_deployment, test_runtime_error, test_runtime_target, test_site,
             },
             current_state::CurrentStateRepository,
-            lifecycle::ModelRealizationInput,
+            realizer::ModelRealizationInput,
         },
     };
 

@@ -20,6 +20,7 @@ pub(crate) mod metrics;
 mod node_logs;
 mod node_view;
 pub(in crate::model) mod ownership;
+pub(in crate::model) mod ports;
 pub(in crate::model) mod preparation;
 pub(in crate::model) mod realization;
 pub(in crate::model) mod reconciliation;
@@ -31,6 +32,7 @@ pub(crate) use node_logs::NodeModelLogs;
 #[cfg(test)]
 pub(crate) use node_view::deployment_status;
 pub(crate) use node_view::{NodeModelStatus, NodeViewModelInput};
+pub(crate) use ports::{ModelRealizationInput, ModelRealizationResults};
 
 /// Node-local model realizer: drives its node's runtime workloads to match the installed view.
 pub(crate) struct ModelRealizer<D, S, R> {

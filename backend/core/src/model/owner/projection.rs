@@ -97,7 +97,7 @@ impl StatusChangeObservers {
 )]
 impl<D, S> crate::model::owner::InferenceController<D, S>
 where
-    D: crate::model::lifecycle::DesiredDeploymentRepository + 'static,
+    D: crate::model::owner::DesiredDeploymentRepository + 'static,
     S: CurrentStateRepository + 'static,
 {
     /// Returns a reader of this controller's projected deployments that doesn't keep it alive.
@@ -117,7 +117,7 @@ trait ProjectsDeployments: Send + Sync {
 
 impl<D, S> ProjectsDeployments for crate::model::owner::ModelOwner<D, S>
 where
-    D: crate::model::lifecycle::DesiredDeploymentRepository,
+    D: crate::model::owner::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     fn deployments(&self) -> Result<Vec<ModelDeployment>, ModelLifecycleError> {
@@ -127,7 +127,7 @@ where
 
 impl<D, S> crate::model::owner::ModelOwner<D, S>
 where
-    D: crate::model::lifecycle::DesiredDeploymentRepository,
+    D: crate::model::owner::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     /// Projects one deployment with the given state, as a lifecycle operation answers it.

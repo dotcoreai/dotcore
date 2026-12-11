@@ -79,9 +79,9 @@ pub(in crate::model) use crash::CrashTracker;
 
 impl<D, S, R> ModelRealizerInner<D, S, R>
 where
-    D: crate::model::lifecycle::ModelRealizationInput,
+    D: crate::model::realizer::ModelRealizationInput,
     S: CurrentStateRepository,
-    R: crate::model::lifecycle::ModelRealizationResults,
+    R: crate::model::realizer::ModelRealizationResults,
 {
     pub(in crate::model) async fn reconcile(
         &self,
@@ -3262,9 +3262,9 @@ impl From<WorkloadObservation> for TransitionedWorkload {
 
 impl<D, S, R> super::ModelRealizer<D, S, R>
 where
-    D: crate::model::lifecycle::ModelRealizationInput + 'static,
+    D: crate::model::realizer::ModelRealizationInput + 'static,
     S: crate::model::current_state::CurrentStateRepository + 'static,
-    R: crate::model::lifecycle::ModelRealizationResults + 'static,
+    R: crate::model::realizer::ModelRealizationResults + 'static,
 {
     /// Starts the observer that reconciles desired deployments with runtime observations.
     pub(crate) fn start_observer(&self) {

@@ -26,13 +26,14 @@ use crate::model::deployment_state::{
 };
 use crate::model::deployment_state::{desired_state, is_absent};
 use crate::model::lifecycle::ModelLifecycleController;
-use crate::model::lifecycle::{DesiredDeploymentRepository, ModelLifecycleError};
+use crate::model::lifecycle::ModelLifecycleError;
+use crate::model::owner::DesiredDeploymentRepository;
 use crate::model::owner::ModelOwner;
 use dotcore_domain::deployment::ModelDeploymentId;
 
 impl<D, S> ModelLifecycleController for crate::model::controller::InferenceController<D, S>
 where
-    D: crate::model::lifecycle::DesiredDeploymentRepository + 'static,
+    D: crate::model::owner::DesiredDeploymentRepository + 'static,
     S: CurrentStateRepository + 'static,
 {
     fn list_deployments(
@@ -449,7 +450,7 @@ async fn execute_list_deployments<D, S>(
     inner: &ModelOwner<D, S>,
 ) -> Result<dotcore_proto::dotcore::model::v1::ListModelDeploymentsResponse, ModelLifecycleError>
 where
-    D: crate::model::lifecycle::DesiredDeploymentRepository,
+    D: crate::model::owner::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     let _operation = inner.operation.lock().await;
@@ -464,7 +465,7 @@ async fn execute_preview<D, S>(
     ModelLifecycleError,
 >
 where
-    D: crate::model::lifecycle::DesiredDeploymentRepository,
+    D: crate::model::owner::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     let inventory = inner
@@ -492,7 +493,7 @@ async fn execute_estimate<D, S>(
     ModelLifecycleError,
 >
 where
-    D: crate::model::lifecycle::DesiredDeploymentRepository,
+    D: crate::model::owner::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     // Like the compatibility read, an estimate reads observations and deployments without the
@@ -531,7 +532,7 @@ fn site_workloads<D, S>(
     inventory: &TargetCapabilityInventory,
 ) -> Result<crate::capacity::NodeWorkloads, ModelLifecycleError>
 where
-    D: crate::model::lifecycle::DesiredDeploymentRepository,
+    D: crate::model::owner::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     let source = inner
@@ -578,7 +579,7 @@ async fn execute_profile_compatibility<D, S>(
     ModelLifecycleError,
 >
 where
-    D: crate::model::lifecycle::DesiredDeploymentRepository,
+    D: crate::model::owner::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     // Reads observations directly, without the operation lock or a retained inventory write, so
@@ -610,7 +611,7 @@ async fn execute_model_recommendations<D, S>(
     can_start_now: bool,
 ) -> Result<dotcore_proto::dotcore::model::v1::ListModelRecommendationsResponse, ModelLifecycleError>
 where
-    D: crate::model::lifecycle::DesiredDeploymentRepository,
+    D: crate::model::owner::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     // Reads observations and deployments as the compatibility read does, without the operation
@@ -643,7 +644,7 @@ async fn execute_load<D, S>(
     name: Option<&str>,
 ) -> Result<dotcore_proto::dotcore::model::v1::ModelDeployment, ModelLifecycleError>
 where
-    D: crate::model::lifecycle::DesiredDeploymentRepository,
+    D: crate::model::owner::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     validate_id(model_id)?;
@@ -683,7 +684,7 @@ async fn execute_load_upstream<D, S>(
     name: Option<&str>,
 ) -> Result<ModelDeployment, ModelLifecycleError>
 where
-    D: crate::model::lifecycle::DesiredDeploymentRepository,
+    D: crate::model::owner::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     validate_id(&request.upstream_model_template_id)?;
@@ -710,7 +711,7 @@ async fn execute_update_metadata<D, S>(
     patch: &dotcore_domain::deployment::metadata::DeploymentMetadataPatch,
 ) -> Result<ModelDeployment, ModelLifecycleError>
 where
-    D: crate::model::lifecycle::DesiredDeploymentRepository,
+    D: crate::model::owner::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     validate_id(deployment_id)?;
@@ -739,7 +740,7 @@ async fn execute_update_upstream<D, S>(
     replacement: &UpstreamModelDesiredConfiguration,
 ) -> Result<ModelDeployment, ModelLifecycleError>
 where
-    D: crate::model::lifecycle::DesiredDeploymentRepository,
+    D: crate::model::owner::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     validate_id(deployment_id)?;
@@ -795,7 +796,7 @@ async fn preflight_upstream_candidate<D, S>(
     configuration: &UpstreamModelDesiredConfiguration,
 ) -> Result<(), ModelLifecycleError>
 where
-    D: crate::model::lifecycle::DesiredDeploymentRepository,
+    D: crate::model::owner::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     let endpoint = configuration.endpoint.as_ref().ok_or_else(|| {
@@ -960,7 +961,7 @@ async fn execute_unload<D, S>(
     deployment_id: &str,
 ) -> Result<ModelDeployment, ModelLifecycleError>
 where
-    D: crate::model::lifecycle::DesiredDeploymentRepository,
+    D: crate::model::owner::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     validate_id(deployment_id)?;
@@ -1004,7 +1005,7 @@ async fn execute_pause<D, S>(
     deployment_id: &str,
 ) -> Result<ModelDeployment, ModelLifecycleError>
 where
-    D: crate::model::lifecycle::DesiredDeploymentRepository,
+    D: crate::model::owner::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     validate_id(deployment_id)?;
@@ -1044,7 +1045,7 @@ async fn execute_resume<D, S>(
     deployment_id: &str,
 ) -> Result<ModelDeployment, ModelLifecycleError>
 where
-    D: crate::model::lifecycle::DesiredDeploymentRepository,
+    D: crate::model::owner::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     validate_id(deployment_id)?;
@@ -1099,7 +1100,7 @@ fn find_desired<D, S>(
     deployment_id: &str,
 ) -> Result<ModelDeploymentDeclaration, ModelLifecycleError>
 where
-    D: crate::model::lifecycle::DesiredDeploymentRepository,
+    D: crate::model::owner::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     inner
@@ -1116,7 +1117,7 @@ fn project_existing<D, S>(
     desired: &ModelDeploymentDeclaration,
 ) -> Result<ModelDeployment, ModelLifecycleError>
 where
-    D: crate::model::lifecycle::DesiredDeploymentRepository,
+    D: crate::model::owner::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     let state = inner
@@ -1138,7 +1139,7 @@ fn resume_current_record_requires_repair<D, S>(
     desired: &ModelDeploymentDeclaration,
 ) -> Result<bool, ModelLifecycleError>
 where
-    D: crate::model::lifecycle::DesiredDeploymentRepository,
+    D: crate::model::owner::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     let lifecycle = inner
@@ -1161,7 +1162,7 @@ fn record_existing_pause_intent<D, S>(
     desired: &ModelDeploymentDeclaration,
 ) -> Result<ModelDeployment, ModelLifecycleError>
 where
-    D: crate::model::lifecycle::DesiredDeploymentRepository,
+    D: crate::model::owner::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     accept_pause_intent(inner, desired, false)?;
@@ -1175,7 +1176,7 @@ fn accept_pause_intent<D, S>(
     force_current_record: bool,
 ) -> Result<(), ModelLifecycleError>
 where
-    D: crate::model::lifecycle::DesiredDeploymentRepository,
+    D: crate::model::owner::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     inner
@@ -1195,7 +1196,7 @@ fn pause_current_record_required<D, S>(
     desired: &ModelDeploymentDeclaration,
 ) -> Result<bool, ModelLifecycleError>
 where
-    D: crate::model::lifecycle::DesiredDeploymentRepository,
+    D: crate::model::owner::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     let existing = inner
@@ -1223,7 +1224,7 @@ fn pause_state<D, S>(
     desired: &ModelDeploymentDeclaration,
 ) -> Result<dotcore_proto::dotcore::model::v1::ModelDeploymentState, ModelLifecycleError>
 where
-    D: crate::model::lifecycle::DesiredDeploymentRepository,
+    D: crate::model::owner::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
     inner
@@ -1496,9 +1497,8 @@ mod tests {
 
     use crate::model::controller::InferenceController;
     use crate::model::deployment_state::pausing_state;
-    use crate::model::lifecycle::{
-        ModelLifecycleController, ModelLifecycleError, ModelRealizationInput,
-    };
+    use crate::model::lifecycle::{ModelLifecycleController, ModelLifecycleError};
+    use crate::model::realizer::ModelRealizationInput;
     use crate::model::{
         controller::test_support::{
             TestCurrent, TestDesired, TestFailure, assert_result, current_deployment,

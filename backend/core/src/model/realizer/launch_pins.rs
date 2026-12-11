@@ -50,7 +50,8 @@ use tracing::{Instrument as _, info, info_span, warn};
 
 use super::ModelRealizerInner;
 use crate::model::deployment_state::{current_error, desired_error, failed_state};
-use crate::model::lifecycle::{ModelLifecycleError, ModelRealizationInput};
+use crate::model::lifecycle::ModelLifecycleError;
+use crate::model::realizer::ModelRealizationInput;
 use crate::model::realizer::reconciliation::PassWakeup;
 use crate::model::{
     current_state::{CurrentStateError, CurrentStateRepository},
@@ -249,7 +250,7 @@ impl<D, S, R> ModelRealizerInner<D, S, R>
 where
     D: ModelRealizationInput,
     S: CurrentStateRepository,
-    R: crate::model::lifecycle::ModelRealizationResults,
+    R: crate::model::realizer::ModelRealizationResults,
 {
     /// Resolves the engine of every withheld deployment once and retains its pin before the
     /// deployment reaches reconciliation. An engine that cannot be pinned, or a launch that does
