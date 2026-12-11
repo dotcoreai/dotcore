@@ -53,7 +53,7 @@ use crate::{
             CustomArgumentConflict, EngineContext, EngineIntegrationError,
             EngineIntegrationRegistry, engine_artifact_kinds,
         },
-        selection::{
+        engine_artifact_selection::{
             EngineArtifactSelectionError, MatchedEngineTarget, SelectedEngineArtifact,
             select_approved_engine_artifact,
         },
@@ -1694,7 +1694,7 @@ mod tests {
     use crate::inference::memory_mode::MemoryMode;
     use crate::model::engine::declaration_validator;
     use crate::model::engine::test_support::TAG_ONLY_ENGINE_REFERENCE;
-    use crate::model::selection::EngineArtifactSelectionError;
+    use crate::model::engine_artifact_selection::EngineArtifactSelectionError;
 
     #[test]
     fn resolved_snapshot_retains_the_selected_target_and_the_declared_request_kinds_and_thinking() {

@@ -54,7 +54,7 @@ const MODEL_ROWS: &[&[&str]] = &[
     &["current_state"],
     &["upstream_verification"],
     &["engine"],
-    &["selection"],
+    &["engine_artifact_selection"],
     &["resolution"],
     &["memory_parameter_fit"],
     &["sizing_scenario"],

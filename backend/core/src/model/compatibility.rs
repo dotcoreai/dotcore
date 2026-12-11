@@ -44,11 +44,11 @@ use crate::{
         engine::{
             EngineIntegrationRegistry, engine_artifact_kinds, started_context::overcommit_message,
         },
+        engine_artifact_selection::{EngineArtifactSelectionError, engine_artifact_kind},
         resolution::{
             ModelLaunchResolutionError, apply_profile_defaults,
             resolve_local_launch_on_selected_target, select_profile_configuration,
         },
-        selection::{EngineArtifactSelectionError, engine_artifact_kind},
         sizing_scenario::{
             ProfileSizing, SizingScenario, TargetMemoryFit, size_profile, target_memory_fit,
         },
@@ -725,7 +725,10 @@ mod tests {
     };
     use crate::{
         model::engine::test_support::unsigned_parameter_values,
-        model::{resolution::ModelLaunchResolutionError, selection::EngineArtifactSelectionError},
+        model::{
+            engine_artifact_selection::EngineArtifactSelectionError,
+            resolution::ModelLaunchResolutionError,
+        },
     };
 
     #[test]

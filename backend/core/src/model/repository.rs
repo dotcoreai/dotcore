@@ -1110,7 +1110,9 @@ pub enum ModelDeclarationRepositoryError {
     TargetCapability(#[source] Box<crate::hardware::selection::TargetCapabilitySelectionError>),
 
     #[error("approved engine artifact selection failed: {0}")]
-    EngineArtifactSelection(#[source] Box<crate::model::selection::EngineArtifactSelectionError>),
+    EngineArtifactSelection(
+        #[source] Box<crate::model::engine_artifact_selection::EngineArtifactSelectionError>,
+    ),
 
     #[error(transparent)]
     TargetIncompatible(Box<crate::model::resolution::ModelLaunchResolutionError>),

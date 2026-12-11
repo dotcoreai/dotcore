@@ -14,6 +14,7 @@ pub(crate) mod current_state;
 pub(crate) mod deployment_state;
 pub(crate) mod domain;
 pub mod engine;
+pub(crate) mod engine_artifact_selection;
 pub(crate) mod lifecycle;
 pub(crate) mod log_sources;
 mod memory_parameter_fit;
@@ -23,7 +24,6 @@ pub(crate) mod realizer;
 mod recommendation;
 pub(crate) mod repository;
 pub mod resolution;
-pub(crate) mod selection;
 pub(crate) mod service;
 pub mod sizing_scenario;
 #[cfg(test)]

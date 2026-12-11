@@ -67,7 +67,7 @@ use crate::{
     dispatch::model::{RuntimeTargetError, RuntimeTargetMap, TargetObservation},
     model::{
         engine::resolved_launch::ResolvedModelLaunch, engine::started_context::StartedContextRead,
-        selection::RetainedTargetCapabilityError,
+        engine_artifact_selection::RetainedTargetCapabilityError,
     },
 };
 
@@ -2151,7 +2151,7 @@ where
             .observe()
             .await
             .map_err(ModelLifecycleError::configuration_source)?;
-        match crate::model::selection::validate_retained_target_capabilities(
+        match crate::model::engine_artifact_selection::validate_retained_target_capabilities(
             target, &inventory, resolved,
         ) {
             Ok(()) => Ok(None),
