@@ -23,7 +23,7 @@ pub(crate) async fn invoke(
     target: SelectedInferenceTarget,
     request: InferenceRequest,
     cancellation: RequestCancellation,
-    peers: Option<&peer::PeerInferenceClient>,
+    peers: &peer::PeerInferenceClient,
 ) -> InferenceAttempt {
     let model_id = request.model_id().to_owned();
     let (backend_id, deployment_id) = target_context(&target);
@@ -42,10 +42,9 @@ pub(crate) async fn invoke(
     );
     let attempt = async move {
         match target {
-            SelectedInferenceTarget::Peer(target) => match peers {
-                Some(peers) => peer::invoke(peers, target, request, cancellation).await,
-                None => peer_transport_unconfigured(),
-            },
+            SelectedInferenceTarget::Peer(target) => {
+                peer::invoke(peers, target, request, cancellation).await
+            }
             SelectedInferenceTarget::Upstream(target) => match request {
                 InferenceRequest::Chat(request) => {
                     openai_compatible::invoke(target, request, cancellation)
@@ -87,14 +86,6 @@ pub(crate) async fn invoke_local_binding(
             .await
             .map(InferenceResponse::Decision),
     }
-}
-
-/// Refuses a node-hosted target before any dispatch on a manager without a private listener,
-/// so the router may safely try the route's next fallback group.
-fn peer_transport_unconfigured() -> InferenceAttempt {
-    Err(InferenceError::Unavailable(anyhow::anyhow!(
-        "peer transport is not configured"
-    )))
 }
 
 fn record_adapter_attempt(span: &Span, attempt: &InferenceAttempt) {
@@ -322,7 +313,7 @@ mod tests {
             write_http_response(&mut stream, 200, "application/json", &body).await;
         });
         let request = decode_chat_request(&test_support::chat_request());
-        let response = invoke(upstream_target(port, false), request, uncancelled(), None)
+        let response = invoke(upstream_target(port, false), request, uncancelled())
             .await
             .expect("OpenAI-compatible response");
         let captured = request_receiver.await.expect("captured request");
@@ -372,7 +363,7 @@ mod tests {
         });
         let mut request = decode_chat_request(&test_support::chat_request());
         request.stream = Some(true);
-        let response = invoke(upstream_target(port, false), request, uncancelled(), None)
+        let response = invoke(upstream_target(port, false), request, uncancelled())
             .await
             .expect("OpenAI-compatible stream");
         let InferenceResponse::Chat(ChatResponse::Stream(events)) = response else {
@@ -397,13 +388,7 @@ mod tests {
     #[tokio::test]
     async fn openai_compatible_adapter_encodes_images_only_for_targets_declaring_image_support() {
         assert!(matches!(
-            invoke(
-                upstream_target(9, false),
-                image_request(),
-                uncancelled(),
-                None
-            )
-            .await,
+            invoke(upstream_target(9, false), image_request(), uncancelled(),).await,
             Err(InferenceError::UnsupportedCapability)
         ));
 
@@ -425,14 +410,9 @@ mod tests {
             )
             .await;
         });
-        let _response = invoke(
-            upstream_target(port, true),
-            image_request(),
-            uncancelled(),
-            None,
-        )
-        .await
-        .expect("image-capable upstream response");
+        let _response = invoke(upstream_target(port, true), image_request(), uncancelled())
+            .await
+            .expect("image-capable upstream response");
         let captured = request_receiver.await.expect("captured request");
         upstream.await.expect("upstream task");
         assert_eq!(
@@ -455,7 +435,6 @@ mod tests {
                 ..Default::default()
             },
             uncancelled(),
-            None,
         )
         .await;
         let Err(InferenceError::Provider(source)) = attempt else {
@@ -498,7 +477,6 @@ mod tests {
                     ..Default::default()
                 },
                 uncancelled(),
-                None,
             )
             .await
             .expect("upstream status response");
@@ -542,7 +520,6 @@ mod tests {
                 ..Default::default()
             },
             uncancelled(),
-            None,
         )
         .await
         .expect("OpenAI-compatible stream");
@@ -614,7 +591,6 @@ mod tests {
                 ..Default::default()
             },
             uncancelled(),
-            None,
         )
         .await
         .expect("OpenAI-compatible stream");
@@ -652,7 +628,6 @@ mod tests {
                     ..Default::default()
                 },
                 cancellation,
-                None,
             )
             .await,
             Err(InferenceError::Cancelled(
@@ -690,7 +665,6 @@ mod tests {
                 ..Default::default()
             },
             cancellation,
-            None,
         )
         .await
         .expect("stream response");
@@ -880,7 +854,6 @@ mod tests {
                     ..Default::default()
                 },
                 cancelled(),
-                None,
             )
             .await;
             assert!(matches!(
@@ -923,7 +896,7 @@ mod tests {
             panic!("fixture must decode as Chat")
         };
 
-        invoke(upstream_target(port, false), request, uncancelled(), None)
+        invoke(upstream_target(port, false), request, uncancelled())
             .await
             .expect("upstream completion");
 
@@ -969,7 +942,7 @@ mod tests {
                 ..Default::default()
             };
 
-            let attempt = invoke(upstream_target(port, false), request, uncancelled(), None).await;
+            let attempt = invoke(upstream_target(port, false), request, uncancelled()).await;
 
             assert!(
                 !attempt.as_ref().is_err_and(InferenceError::allows_fallback),
@@ -1034,7 +1007,7 @@ mod tests {
                     .to_vec(),
             )
             .await;
-            let attempt = invoke(upstream_target(rejected_port, false), request(), uncancelled(), None).await;
+            let attempt = invoke(upstream_target(rejected_port, false), request(), uncancelled()).await;
             assert!(matches!(
                 attempt,
                 Ok(InferenceResponse::Chat(ChatResponse::Passthrough(InferencePassthroughResponse { status: 400, .. })))
@@ -1048,11 +1021,11 @@ mod tests {
                     .to_vec(),
             )
             .await;
-            let attempt = invoke(upstream_target(malformed_port, false), request(), uncancelled(), None).await;
+            let attempt = invoke(upstream_target(malformed_port, false), request(), uncancelled()).await;
             assert!(matches!(attempt, Err(InferenceError::Provider(_))));
             malformed.await.expect("upstream task");
 
-            let attempt = invoke(upstream_target(refused_port, false), request(), uncancelled(), None).await;
+            let attempt = invoke(upstream_target(refused_port, false), request(), uncancelled()).await;
             let Err(error) = attempt else {
                 panic!("a refused connection must fail");
             };
@@ -1063,7 +1036,7 @@ mod tests {
             let mut invalid = request();
             invalid.request_extensions_json =
                 Some(r#"{"base_url":"extension-sentinel"}"#.to_owned());
-            let attempt = invoke(upstream_target(refused_port, false), invalid, uncancelled(), None).await;
+            let attempt = invoke(upstream_target(refused_port, false), invalid, uncancelled()).await;
             assert!(matches!(attempt, Err(InferenceError::InvalidRequest(_))));
             [rejected_port, malformed_port]
         })
@@ -1153,7 +1126,7 @@ mod tests {
             };
 
             let Ok(InferenceResponse::Chat(ChatResponse::Stream(mut events))) =
-                invoke(upstream_target(port, false), request, uncancelled(), None).await
+                invoke(upstream_target(port, false), request, uncancelled()).await
             else {
                 panic!("{stage} stream must start");
             };
@@ -1192,7 +1165,8 @@ mod tests {
             ),
         );
         let chat_only_engine = invoke_local_binding(chat_only, decision(), uncancelled());
-        let upstream = super::invoke(upstream_target(9, false), decision(), uncancelled(), None);
+        let peers = peer::PeerInferenceClient::for_test();
+        let upstream = super::invoke(upstream_target(9, false), decision(), uncancelled(), &peers);
 
         for attempt in [chat_only_engine.await, upstream.await] {
             assert!(attempt.as_ref().is_err_and(InferenceError::allows_fallback));
@@ -1236,9 +1210,14 @@ mod tests {
         target: SelectedInferenceTarget,
         request: ChatRequest,
         cancellation: RequestCancellation,
-        peers: Option<&peer::PeerInferenceClient>,
     ) -> InferenceAttempt {
-        super::invoke(target, InferenceRequest::Chat(request), cancellation, peers).await
+        super::invoke(
+            target,
+            InferenceRequest::Chat(request),
+            cancellation,
+            &peer::PeerInferenceClient::for_test(),
+        )
+        .await
     }
 
     fn decode_chat_request(value: &Value) -> ChatRequest {

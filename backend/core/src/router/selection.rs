@@ -42,12 +42,69 @@ struct RouteCounters {
 #[derive(Clone)]
 pub(crate) struct InferenceRouter {
     source: ServingTargetsSource,
-    routes: Option<RouteManager>,
-    peers: Option<PeerInferenceClient>,
+    routes: RouteManager,
+    peers: PeerInferenceClient,
     counters: Arc<Mutex<RouteCounters>>,
-    metrics: Option<RouterMetrics>,
-    activity: Option<ActivityTracker>,
-    wakes: Option<RouterWakes>,
+    metrics: RouterMetrics,
+    activity: ActivityTracker,
+    wakes: RouterWakes,
+}
+
+/// What the router reads, records and signals, each built before it.
+#[derive(Clone)]
+pub(crate) struct RouterDependencies {
+    /// Every controller-published private serving target.
+    pub(crate) serving_targets: ServingTargetsSource,
+
+    /// The route manager whose immutable snapshots requests resolve against.
+    pub(crate) routes: RouteManager,
+
+    /// Counts each admitted request in flight; a closed deployment is never admitted.
+    pub(crate) activity: ActivityTracker,
+
+    /// The router's end of the wake channel to the model scheduler.
+    pub(crate) wakes: WakeSignals,
+
+    /// Forwards node-hosted targets over the manager's private peer channels.
+    pub(crate) peers: PeerInferenceClient,
+
+    /// Receives every request's metrics.
+    pub(crate) recorder: Arc<dyn dotcore_observability::MetricRecorder>,
+
+    /// The clock request metrics are measured on.
+    pub(crate) clock: Arc<dyn dotcore_domain::clock::Clock>,
+}
+
+impl RouterDependencies {
+    /// Real parts over `serving_targets`, `routes` and `activity`: a scheduler end of the wake
+    /// channel that wakes nothing, as one without scheduling rules answers, a peer client that
+    /// reaches no other node, and metrics on system time into a capturing recorder. Must run
+    /// inside a Tokio runtime.
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        serving_targets: ServingTargetsSource,
+        routes: RouteManager,
+        activity: ActivityTracker,
+    ) -> Self {
+        let clock: Arc<dyn dotcore_domain::clock::Clock> =
+            Arc::new(dotcore_domain::clock::SystemClock);
+        let (wakes, inbox) = crate::serving_state::wake::wake_channel(
+            Arc::clone(&clock),
+            dotcore_domain::timing::Timing::test().scheduling,
+        );
+        let (_, mut signals) = inbox.into_parts();
+        // Dropping a signal drops its reply, which ends the wake as not wakeable.
+        tokio::spawn(async move { while signals.recv().await.is_some() {} });
+        Self {
+            serving_targets,
+            routes,
+            activity,
+            wakes,
+            peers: PeerInferenceClient::for_test(),
+            recorder: Arc::new(dotcore_observability::test_support::CapturingRecorder::default()),
+            clock,
+        }
+    }
 }
 
 /// The router's end of the wake channel, and the serving-target changes that held requests
@@ -91,8 +148,8 @@ pub(crate) struct InferenceTargetLease {
     route_snapshot: Arc<CompiledRouteSnapshot>,
     fallback_group_index: usize,
 
-    /// The request counted in flight on the admitted deployment, when the router tracks activity.
-    activity: Option<ActivityClaim>,
+    /// The request counted in flight on the admitted deployment.
+    activity: ActivityClaim,
 }
 
 impl InferenceTargetLease {
@@ -122,11 +179,7 @@ impl InferenceTargetLease {
     pub(crate) fn into_request(
         self,
         client: watch::Receiver<Option<RequestCancellationReason>>,
-    ) -> (
-        SelectedInferenceTarget,
-        RequestCancellation,
-        Option<ActivityClaim>,
-    ) {
+    ) -> (SelectedInferenceTarget, RequestCancellation, ActivityClaim) {
         let (_, route) = self.serving_targets.into_parts();
         (
             self.target,
@@ -137,79 +190,51 @@ impl InferenceTargetLease {
 }
 
 impl InferenceRouter {
-    pub(crate) fn new(source: ServingTargetsSource) -> Self {
+    /// Creates the router over its `dependencies` and starts sampling the in-flight requests of
+    /// its routes, so it must run inside a Tokio runtime. Requests are held while a sleeping
+    /// route member wakes; one serving-target observer serves every held request, since
+    /// observers are never removed.
+    pub(crate) fn new(dependencies: RouterDependencies) -> Self {
+        let RouterDependencies {
+            serving_targets,
+            routes,
+            activity,
+            wakes,
+            peers,
+            recorder,
+            clock,
+        } = dependencies;
+        let (changed, target_changes) = watch::channel(());
+        serving_targets.register_change_observer(Arc::new(move || changed.send_replace(())));
+        let metrics = RouterMetrics::start(recorder, clock, Some(routes.clone()));
         Self {
-            source,
-            routes: None,
-            peers: None,
+            source: serving_targets,
+            routes,
+            peers,
             counters: Arc::new(Mutex::new(RouteCounters::default())),
-            metrics: None,
-            activity: None,
-            wakes: None,
+            metrics,
+            activity,
+            wakes: RouterWakes {
+                wakeable: wakes.wakeable(),
+                signals: wakes,
+                target_changes,
+            },
         }
     }
 
-    /// Binds the router to the in-process route manager's immutable snapshots.
-    pub(crate) fn with_routes(mut self, routes: RouteManager) -> Self {
-        self.routes = Some(routes);
-        self
-    }
-
-    /// Counts each admitted request in flight on `activity` and never admits a closed deployment.
-    pub(crate) fn with_activity(mut self, activity: ActivityTracker) -> Self {
-        self.activity = Some(activity);
-        self
-    }
-
-    /// Lets the router signal the model scheduler to wake sleeping route members through
-    /// `signals`, and hold requests until one is ready. One serving-target observer serves every
-    /// held request, since observers are never removed.
-    pub(crate) fn with_wakes(mut self, signals: WakeSignals) -> Self {
-        let (changed, target_changes) = watch::channel(());
-        self.source
-            .register_change_observer(Arc::new(move || changed.send_replace(())));
-        self.wakes = Some(RouterWakes {
-            wakeable: signals.wakeable(),
-            signals,
-            target_changes,
-        });
-        self
-    }
-
-    /// Lets the router forward node-hosted targets over the manager's private peer client.
-    pub(crate) fn with_peer_client(mut self, peers: PeerInferenceClient) -> Self {
-        self.peers = Some(peers);
-        self
-    }
-
-    /// Meters every request into `recorder` on `clock`, sampling in-flight requests of the
-    /// routes this router is bound to. Must run inside a Tokio runtime, after binding routes.
-    pub(crate) fn with_metrics(
-        mut self,
-        recorder: Arc<dyn dotcore_observability::MetricRecorder>,
-        clock: Arc<dyn dotcore_domain::clock::Clock>,
-    ) -> Self {
-        self.metrics = Some(RouterMetrics::start(recorder, clock, self.routes.clone()));
-        self
-    }
-
-    /// A meter for one request of `kind` whose route handling starts now; it records nothing
-    /// without metrics.
+    /// A meter for one request of `kind` whose route handling starts now.
     pub(crate) fn meter(&self, kind: InferenceRequestKind) -> RequestMeter {
-        self.metrics.as_ref().map_or_else(
-            || RequestMeter::unmetered(kind),
-            |metrics| metrics.meter(kind),
-        )
+        self.metrics.meter(kind)
     }
 
-    /// Returns the private peer client used to reach node-hosted targets, when configured.
-    pub(crate) fn peer_client(&self) -> Option<&PeerInferenceClient> {
-        self.peers.as_ref()
+    /// Returns the private peer client used to reach node-hosted targets.
+    pub(crate) fn peer_client(&self) -> &PeerInferenceClient {
+        &self.peers
     }
 
     #[cfg(test)]
-    pub(crate) fn route_manager_pointer(&self) -> Option<usize> {
-        self.routes.as_ref().map(RouteManager::shared_pointer)
+    pub(crate) fn route_manager_pointer(&self) -> usize {
+        self.routes.shared_pointer()
     }
 
     /// Lists enabled route names that have at least one eligible text target open to requests, or
@@ -223,34 +248,24 @@ impl InferenceRouter {
             outcome = field::Empty,
         );
         let mut targets = self.router_targets();
-        if let Some(activity) = &self.activity {
-            let admission = activity.admission();
-            targets.retain(|target| admission.admits(&target.deployment_id));
-        }
-        let wakeable = self
-            .wakes
-            .as_ref()
-            .map(|wakes| wakes.wakeable.current())
-            .unwrap_or_default();
-        let models = self
-            .routes
-            .as_ref()
-            .map(RouteManager::snapshot)
-            .map_or_else(Vec::new, |snapshot| {
-                snapshot
-                    .routes()
-                    .iter()
-                    .filter(|route| route.enabled)
-                    .filter(|route| {
-                        route_has_eligible_text_target(route, &targets)
-                            || route_has_wakeable_chat_member(&snapshot, route, &wakeable)
-                    })
-                    .map(|route| AvailableModel {
-                        model_id: route.name.clone(),
-                        context_per_request: route_context_per_request(&snapshot, route, &targets),
-                    })
-                    .collect()
-            });
+        let admission = self.activity.admission();
+        targets.retain(|target| admission.admits(&target.deployment_id));
+        drop(admission);
+        let wakeable = self.wakes.wakeable.current();
+        let snapshot = self.routes.snapshot();
+        let models = snapshot
+            .routes()
+            .iter()
+            .filter(|route| route.enabled)
+            .filter(|route| {
+                route_has_eligible_text_target(route, &targets)
+                    || route_has_wakeable_chat_member(&snapshot, route, &wakeable)
+            })
+            .map(|route| AvailableModel {
+                model_id: route.name.clone(),
+                context_per_request: route_context_per_request(&snapshot, route, &targets),
+            })
+            .collect::<Vec<_>>();
         span.record("model_count", models.len());
         span.record("outcome", "success");
         AvailableModels { models }
@@ -275,10 +290,7 @@ impl InferenceRouter {
         request: &InferenceRequest,
     ) -> Result<(Arc<CompiledRouteSnapshot>, Arc<InferenceRoute>), TargetSelectionError> {
         validate_request(request).map_err(TargetSelectionError::InvalidRequest)?;
-        let Some(routes) = &self.routes else {
-            return Err(TargetSelectionError::Unavailable);
-        };
-        let routes = routes.snapshot();
+        let routes = self.routes.snapshot();
         let route = routes
             .routes()
             .iter()
@@ -368,14 +380,10 @@ impl InferenceRouter {
         // Holding the tracker from the close check to the claim means a close is set either
         // before this admission sees the deployment or after it counts in flight.
         let admitted = self.source.admit(|targets| {
-            let activity = self.activity.as_ref().map(ActivityTracker::admission);
+            let activity = self.activity.admission();
             let targets = targets
                 .iter()
-                .filter(|target| {
-                    activity
-                        .as_ref()
-                        .is_none_or(|activity| activity.admits(target.deployment_id()))
-                })
+                .filter(|target| activity.admits(target.deployment_id()))
                 .cloned()
                 .map(router_target)
                 .collect::<Vec<_>>();
@@ -395,7 +403,7 @@ impl InferenceRouter {
                     attempted_deployments,
                 )?
             };
-            let claim = activity.map(|activity| activity.claim(&target.deployment_id));
+            let claim = activity.claim(&target.deployment_id);
             Ok((
                 target.lease_target,
                 (target.target, fallback_group_index, claim),
@@ -470,9 +478,9 @@ impl InferenceRouter {
         })
     }
 
-    /// The router's end of the wake channel, when it wakes sleeping members.
-    pub(super) fn wakes(&self) -> Option<&RouterWakes> {
-        self.wakes.as_ref()
+    /// The router's end of the wake channel.
+    pub(super) fn wakes(&self) -> &RouterWakes {
+        &self.wakes
     }
 
     /// Members of the first `group_limit` fallback groups of a resolved route, or of all of them
@@ -493,11 +501,7 @@ impl InferenceRouter {
             .map(|target| target.deployment_id().clone())
             .collect::<BTreeSet<_>>();
         let admittable = |deployment_id: &ModelDeploymentId| {
-            ready.contains(deployment_id)
-                && self
-                    .activity
-                    .as_ref()
-                    .is_none_or(|activity| !activity.activity(deployment_id).is_closed())
+            ready.contains(deployment_id) && !self.activity.activity(deployment_id).is_closed()
         };
         let requires_image = request_requires_image(request);
         let mut candidates = Vec::new();
@@ -530,7 +534,7 @@ impl InferenceRouter {
         if route.sleeping_member_policy() != SleepingMemberPolicy::WaitForWake {
             return None;
         }
-        let wakeable = self.wakes.as_ref()?.wakeable.current();
+        let wakeable = self.wakes.wakeable.current();
         let candidates = self.wake_candidates(routes, route, request, None);
         route
             .fallback_groups
@@ -551,12 +555,9 @@ impl InferenceRouter {
             })
     }
 
-    /// Follows the route snapshots the router admits from. Without bound routes, its sender is
-    /// already gone, so it never reports a change.
+    /// Follows the route snapshots the router admits from.
     pub(super) fn route_changes(&self) -> watch::Receiver<()> {
-        self.routes
-            .as_ref()
-            .map_or_else(|| watch::channel(()).1, RouteManager::changes)
+        self.routes.changes()
     }
 
     fn router_targets(&self) -> Vec<RouterTarget> {
@@ -872,19 +873,20 @@ mod tests {
     };
     use crate::{
         serving_state::{
-            NodeDispatch, ServingTarget, ServingTargetsPublisher, activity::CloseOwner,
-            node_target_for_test, upstream_target_for_test,
+            NodeDispatch, ServingTarget, activity::CloseOwner, node_target_for_test,
+            upstream_target_for_test,
         },
         test_support::private_tls::TestAuthority,
     };
 
-    #[test]
-    fn unavailable_image_admission_emits_a_bounded_router_event() {
+    #[tokio::test]
+    async fn unavailable_image_admission_emits_a_bounded_router_event() {
         use dotcore_domain::test_support::tracing::{Record, capture_records};
 
-        let (publisher, source) = ServingTargetsPublisher::new();
+        let routing = RoutingFixture::empty();
+        let publisher = &routing.publisher;
         publisher.replace_node_targets(vec![node_target_for_test("deployment", &"b".repeat(64))]);
-        let router = InferenceRouter::new(source);
+        let router = &routing.router;
         let route = Arc::new(route(
             "route",
             vec![group(FallbackGroupSelection::Single, &["deployment"])],
@@ -1041,12 +1043,16 @@ mod tests {
                     .clone()
             },
         );
-        let (publisher, source) = ServingTargetsPublisher::new();
+        let routing = RoutingFixture::empty();
+        let publisher = &routing.publisher;
         publisher.replace_node_targets(vec![
             peer,
             node_target_for_test("fallback", &"b".repeat(64)),
         ]);
-        let router = InferenceRouter::new(source).with_peer_client(peer_client());
+        let router = InferenceRouter::new(RouterDependencies {
+            peers: peer_client(),
+            ..routing.dependencies.clone()
+        });
         let route = Arc::new(route(
             "route",
             vec![
@@ -1103,8 +1109,8 @@ mod tests {
         assert_eq!(fallback.deployment_id(), "fallback");
     }
 
-    #[test]
-    fn routes_admit_only_members_serving_the_request_kind() {
+    #[tokio::test]
+    async fn routes_admit_only_members_serving_the_request_kind() {
         let routing = RoutingFixture::kinds();
         let ready = |chat: bool, decision: bool| {
             let mut targets = Vec::new();
@@ -1171,8 +1177,8 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn image_requests_are_invalid_only_on_routes_no_member_declares_image_input() {
+    #[tokio::test]
+    async fn image_requests_are_invalid_only_on_routes_no_member_declares_image_input() {
         let routing = RoutingFixture::kinds();
         let admitted = |request: &InferenceRequest| {
             routing
@@ -1221,8 +1227,8 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn a_closed_deployment_is_not_admitted_and_its_request_falls_to_another_member() {
+    #[tokio::test]
+    async fn a_closed_deployment_is_not_admitted_and_its_request_falls_to_another_member() {
         let routing = RoutingFixture::kinds();
         // Both members of the mixed route serve chat.
         routing.publisher.replace_node_targets(vec![
@@ -1259,8 +1265,8 @@ mod tests {
         assert_eq!(admitted("chat-only").ok(), Some("chat-model".to_owned()));
     }
 
-    #[test]
-    fn an_admitted_request_counts_in_flight_until_its_claim_ends() {
+    #[tokio::test]
+    async fn an_admitted_request_counts_in_flight_until_its_claim_ends() {
         let routing = RoutingFixture::kinds();
         routing
             .publisher
@@ -1293,8 +1299,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn upstream_targets_are_never_admitted_for_decisions() {
+    #[tokio::test]
+    async fn upstream_targets_are_never_admitted_for_decisions() {
         let routing = RoutingFixture::kinds();
         // The decision member is served by an upstream target, which serves chat only.
         routing
@@ -1330,16 +1336,20 @@ mod tests {
                     binding_token: node.binding_token.clone(),
                 },
             );
-            let (publisher, source) = ServingTargetsPublisher::new();
+            let routing = RoutingFixture::empty();
+            let publisher = &routing.publisher;
             publisher.replace_node_targets(vec![
                 first,
                 node_target_for_test("fallback", &"b".repeat(64))
                     .with_request_kinds(decision_kinds()),
             ]);
-            let router = InferenceRouter::new(source).with_peer_client(PeerInferenceClient::new(
-                WorkerChannels::trusting_no_worker(Timing::test().private),
-                node.admission(),
-            ));
+            let router = InferenceRouter::new(RouterDependencies {
+                peers: PeerInferenceClient::new(
+                    WorkerChannels::trusting_no_worker(Timing::test().private),
+                    node.admission(),
+                ),
+                ..routing.dependencies.clone()
+            });
             let route = Arc::new(route(
                 "route",
                 vec![
@@ -1393,10 +1403,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn an_invalid_canonical_request_is_refused_before_any_route_or_target() {
-        let (_publisher, source) = ServingTargetsPublisher::new();
-        let router = InferenceRouter::new(source);
+    #[tokio::test]
+    async fn an_invalid_canonical_request_is_refused_before_any_route_or_target() {
+        let routing = RoutingFixture::empty();
+        let router = &routing.router;
         let invalid_chat = InferenceRequest::Chat(ChatRequest {
             model_id: "route".to_owned(),
             request_extensions_json: Some(r#"{"model":"other-route"}"#.to_owned()),
@@ -1416,10 +1426,6 @@ mod tests {
             router.admit(&invalid_decision),
             Err(TargetSelectionError::InvalidRequest(error))
                 if error == InvalidRequest::invalid_field(Some("state"))
-        ));
-        assert!(matches!(
-            router.admit(&request("route")),
-            Err(TargetSelectionError::Unavailable)
         ));
     }
 
@@ -1695,8 +1701,8 @@ mod tests {
         assert!(!route_has_eligible_text_target(&route, &[target("other")]));
     }
 
-    #[test]
-    fn discovery_lists_a_route_with_a_wakeable_member_only_when_it_declares_chat() {
+    #[tokio::test]
+    async fn discovery_lists_a_route_with_a_wakeable_member_only_when_it_declares_chat() {
         let (signals, _inbox) = crate::serving_state::wake::wake_channel(
             Arc::new(dotcore_domain::clock::VirtualClock::starting_at(
                 std::time::UNIX_EPOCH,
@@ -1704,7 +1710,7 @@ mod tests {
             Timing::test().scheduling,
         );
         let routing = RoutingFixture::kinds();
-        let router = routing.router.clone().with_wakes(signals.clone());
+        let router = routing.router_waking_through(signals.clone());
         let listed = || {
             router
                 .available_models()
@@ -1722,8 +1728,8 @@ mod tests {
         assert_eq!(listed(), ["chat-only", "mixed"]);
     }
 
-    #[test]
-    fn a_closed_deployment_drops_out_of_discovery() {
+    #[tokio::test]
+    async fn a_closed_deployment_drops_out_of_discovery() {
         let routing = RoutingFixture::kinds();
         routing
             .publisher
@@ -1837,7 +1843,7 @@ pub(super) mod test_support {
         site::v1::Site,
     };
 
-    use super::InferenceRouter;
+    use super::{InferenceRouter, RouterDependencies};
     use crate::{
         inference::InferenceRequest,
         route_manager::{RouteAvailabilityTargetsSource, RouteDeclarationRepository, RouteManager},
@@ -1845,9 +1851,13 @@ pub(super) mod test_support {
     };
 
     /// A router over a site's model deployments and routes; no target is ready until the test
-    /// publishes one.
+    /// publishes one. Building one needs a Tokio runtime.
     pub(crate) struct RoutingFixture {
         pub(crate) router: InferenceRouter,
+
+        /// The parts `router` is built from, for a test building another router over them.
+        pub(crate) dependencies: RouterDependencies,
+
         pub(crate) routes: RouteManager,
         pub(crate) publisher: ServingTargetsPublisher,
         pub(crate) activity: ActivityTracker,
@@ -1900,6 +1910,12 @@ pub(super) mod test_support {
             )
         }
 
+        /// A site with no model deployment and no route, for tests admitting from route
+        /// snapshots they build themselves.
+        pub(crate) fn empty() -> Self {
+            Self::over(&crate::test_support::routed_site(&[]), [])
+        }
+
         /// `site` with `routes`, each a name, its fallback groups and its sleeping member policy.
         pub(crate) fn over<const N: usize>(
             site: &Site,
@@ -1937,15 +1953,27 @@ pub(super) mod test_support {
                 dotcore_domain::clock::VirtualClock::starting_at(std::time::UNIX_EPOCH),
             ));
             activity.follow_serving_targets(&source);
+            let dependencies =
+                RouterDependencies::for_test(source, manager.clone(), activity.clone());
             Self {
-                router: InferenceRouter::new(source)
-                    .with_routes(manager.clone())
-                    .with_activity(activity.clone()),
+                router: InferenceRouter::new(dependencies.clone()),
+                dependencies,
                 routes: manager,
                 publisher,
                 activity,
                 _directory: directory,
             }
+        }
+
+        /// Another router over the fixture's parts that signals wakes through `wakes`.
+        pub(crate) fn router_waking_through(
+            &self,
+            wakes: crate::serving_state::wake::WakeSignals,
+        ) -> InferenceRouter {
+            InferenceRouter::new(RouterDependencies {
+                wakes,
+                ..self.dependencies.clone()
+            })
         }
     }
 

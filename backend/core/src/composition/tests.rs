@@ -965,7 +965,7 @@ async fn complete_composition_shares_catalog_site_current_state_and_route_manage
     assert_eq!(application.1, Some(route_manager));
     assert_eq!(
         manager.inference_router.route_manager_pointer(),
-        Some(route_manager)
+        route_manager
     );
 
     drop(services);

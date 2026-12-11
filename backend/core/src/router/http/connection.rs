@@ -211,7 +211,7 @@ async fn serve_route(
         meter.start_attempt(lease.target());
         let (target, target_cancellation, activity) = lease.into_request(cancellation.clone());
         // Replacing the previous attempt's claim ends the request on that deployment.
-        _activity = activity;
+        _activity = Some(activity);
         let attempt = crate::router::adapters::invoke(
             target,
             request.clone(),

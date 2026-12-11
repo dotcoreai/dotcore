@@ -161,7 +161,8 @@ pub(crate) struct RequestMeter {
 }
 
 impl RequestMeter {
-    /// A meter that records nothing, for a router composed without metrics.
+    /// A meter that records nothing, for tests whose requests are not measured.
+    #[cfg(test)]
     pub(crate) fn unmetered(kind: InferenceRequestKind) -> Self {
         Self {
             shared: None,

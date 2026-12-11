@@ -64,6 +64,31 @@ impl PeerInferenceClient {
             local: Arc::new(local),
         }
     }
+
+    /// A client that reaches no other node and whose own node has no view installed, for tests
+    /// whose targets are never node-hosted.
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Self {
+        use dotcore_site::view::fencing::{
+            AcceptedNodeViewAuthority, ManagerSession, NodeIncarnation,
+        };
+
+        let view = AcceptedNodeViewAuthority::new(
+            "site-one",
+            "node-one",
+            NodeIncarnation::parse("1".repeat(32)).expect("node incarnation"),
+            ManagerSession::parse("a".repeat(32)).expect("manager session"),
+            std::time::Duration::from_secs(30),
+        )
+        .expect("view authority");
+        Self::new(
+            WorkerChannels::trusting_no_worker(dotcore_domain::timing::Timing::test().private),
+            ExactTargetAdmission::new(
+                view,
+                crate::serving_state::LocalServingTargetsPublisher::new().1,
+            ),
+        )
+    }
 }
 
 /// Makes one exact-target attempt on the node hosting `target`, never retrying it.

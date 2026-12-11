@@ -68,12 +68,12 @@ use crate::{
     route_manager::{
         RouteAvailabilityTargetsSource, RouteDeclarationRepository, RouteManager, RouteService,
     },
-    router::InferenceRouter,
+    router::{InferenceRouter, RouterDependencies},
     scheduler::{ControllerLifecycle, ModelScheduler, SchedulerTask, SchedulingRuleService},
     serving_state::{
         ServingTargetsPublisher, ServingTargetsSource,
         activity::ActivityTracker,
-        wake::{WakeInbox, wake_channel},
+        wake::{WakeInbox, WakeSignals, wake_channel},
     },
 };
 use backend::ObserverStarters;
@@ -512,13 +512,18 @@ where
                 manager_node.diagnostic_reader(),
             ),
         );
-        let inference_router = routing
-            .inference_router
-            .with_peer_client(crate::router::adapters::peer::PeerInferenceClient::new(
+        let inference_router = InferenceRouter::new(RouterDependencies {
+            serving_targets: serving_targets.clone(),
+            routes: routing.route_manager.clone(),
+            activity: routing.activity.clone(),
+            wakes: routing.wake_signals,
+            peers: crate::router::adapters::peer::PeerInferenceClient::new(
                 worker_channels,
                 manager_node.exact_target_admission(),
-            ))
-            .with_metrics(metric_store.recorder(), Arc::clone(&clock));
+            ),
+            recorder: metric_store.recorder(),
+            clock: Arc::clone(&clock),
+        });
         let scheduler = ModelScheduler::new(
             inputs.site_repository.clone(),
             &serving_targets,
@@ -601,10 +606,12 @@ struct CompleteCompositionInputs {
 struct ManagerRoutingComposition {
     route_manager: RouteManager,
     route_service: SelectedRouteService,
-    inference_router: InferenceRouter,
 
     /// Request activity the router records and the model scheduler reads.
     activity: ActivityTracker,
+
+    /// The router's end of the wake channel.
+    wake_signals: WakeSignals,
 
     /// The model scheduler's end of the wake channel whose other end the router signals.
     wakes: WakeInbox,
@@ -724,8 +731,8 @@ fn manager_node_targets(
         .collect()
 }
 
-/// Composes the route manager, the request activity, the wake channel and the inference router
-/// over the serving targets the model owner publishes.
+/// Composes the route manager, the request activity and the wake channel the inference router
+/// is later built over, around the serving targets the model owner publishes.
 fn routing_for(
     site_repository: &SiteRepository,
     serving_targets: &ServingTargetsSource,
@@ -747,16 +754,12 @@ fn routing_for(
     }));
     let activity = ActivityTracker::new(clock);
     activity.follow_serving_targets(serving_targets);
-    let inference_router = InferenceRouter::new(serving_targets.clone())
-        .with_routes(route_manager.clone())
-        .with_activity(activity.clone())
-        .with_wakes(wake_signals);
     let route_service = RouteService::new(route_manager.clone());
     Ok(ManagerRoutingComposition {
         route_manager,
         route_service,
-        inference_router,
         activity,
+        wake_signals,
         wakes,
     })
 }
