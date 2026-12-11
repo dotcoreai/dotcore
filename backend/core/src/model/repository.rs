@@ -68,23 +68,15 @@ pub(crate) trait ModelDeclarationRepository: ModelRealizationInput {
 
     fn update_metadata(
         &self,
-        _deployment_id: &str,
-        _patch: &dotcore_domain::deployment::metadata::DeploymentMetadataPatch,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
-        Err(ModelDeclarationError::InvalidState(
-            "Model deployment metadata updates are unavailable",
-        ))
-    }
+        deployment_id: &str,
+        patch: &dotcore_domain::deployment::metadata::DeploymentMetadataPatch,
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError>;
 
     fn update_upstream_model(
         &self,
-        _deployment_id: &str,
-        _replacement: &UpstreamModelDesiredConfiguration,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
-        Err(ModelDeclarationError::InvalidState(
-            "Upstream model declarations are unavailable",
-        ))
-    }
+        deployment_id: &str,
+        replacement: &UpstreamModelDesiredConfiguration,
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError>;
 
     fn unload_model(
         &self,

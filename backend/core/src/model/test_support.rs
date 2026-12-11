@@ -418,6 +418,26 @@ impl ModelDeclarationRepository for TestDesired {
         ))
     }
 
+    fn update_metadata(
+        &self,
+        deployment_id: &str,
+        patch: &dotcore_domain::deployment::metadata::DeploymentMetadataPatch,
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
+        let failure = self.operation("desired metadata")?;
+        let mut state = self.state.lock().expect("desired state");
+        let deployment = state
+            .model_deployments
+            .iter_mut()
+            .find(|deployment| deployment.model_deployment_id == deployment_id)
+            .ok_or_else(|| ModelDeclarationError::DeploymentNotFound(deployment_id.to_owned()))?;
+        deployment.model_deployment_name = patch.display_name().to_owned();
+        let deployment = deployment.clone();
+        match failure {
+            Some(failure) => Err(failure.desired_error()),
+            None => Ok(deployment),
+        }
+    }
+
     fn update_upstream_model(
         &self,
         deployment_id: &str,
