@@ -108,8 +108,8 @@ pub(super) async fn status_from_observation(
 /// Records the failed state `failed` builds from a deployment's retained state after its engine
 /// crashed. Returns whether it recorded it, which it does not when no state is retained or the
 /// deployment already failed.
-pub(super) fn apply_crash_failure<S: crate::model::current_state::CurrentStateRepository>(
-    state: &S,
+pub(super) fn apply_crash_failure(
+    state: &dyn crate::model::current_state::CurrentStateRepository,
     desired: &ModelDeploymentDeclaration,
     failed: impl FnOnce(&ModelDeploymentState) -> ModelDeploymentState,
 ) -> Result<bool, ModelLifecycleError> {
@@ -139,8 +139,8 @@ pub(super) fn apply_crash_failure<S: crate::model::current_state::CurrentStateRe
     Ok(true)
 }
 
-pub(super) fn apply_observation<S: crate::model::current_state::CurrentStateRepository>(
-    state: &S,
+pub(super) fn apply_observation(
+    state: &dyn crate::model::current_state::CurrentStateRepository,
     desired: &ModelDeploymentDeclaration,
     observation: &WorkloadObservation,
     lifecycle: ModelDeploymentStatus,
@@ -158,8 +158,8 @@ pub(super) fn apply_observation<S: crate::model::current_state::CurrentStateRepo
 
 /// Records a deployment whose stopped `workload` failed to start again as loading, explained by
 /// the start error's `status_message`, so it shows why it is not starting while it retries.
-pub(super) fn apply_failed_start<S: crate::model::current_state::CurrentStateRepository>(
-    state: &S,
+pub(super) fn apply_failed_start(
+    state: &dyn crate::model::current_state::CurrentStateRepository,
     desired: &ModelDeploymentDeclaration,
     workload: &ObservedWorkload,
     execution_target: Option<&dotcore_runtime::ExecutionTarget>,
@@ -183,8 +183,8 @@ pub(super) fn failed_start_message(reason: &str) -> String {
 
 /// Records the deployment's `lifecycle` status from `observation`, with `status_message` in place
 /// of the status's plain message when given. An unchanged record of the generation isn't written.
-fn apply_status<S: crate::model::current_state::CurrentStateRepository>(
-    state: &S,
+fn apply_status(
+    state: &dyn crate::model::current_state::CurrentStateRepository,
     desired: &ModelDeploymentDeclaration,
     observation: &WorkloadObservation,
     lifecycle: ModelDeploymentStatus,

@@ -42,17 +42,16 @@ use crate::{
     model::current_state::CurrentStateRepository,
 };
 
-fn build_realizer<S, R>(
+fn build_realizer<R>(
     site: Site,
     boundary: ModelRealizationBoundary<R>,
-    state: S,
+    state: Arc<dyn CurrentStateRepository>,
     runtimes: RuntimeTargetMap,
     observations: Vec<TargetObservation>,
     artifact_cache_path: PathBuf,
     dependencies: ControllerDependencies,
-) -> Result<ModelRealizer<S, R>, ModelLifecycleError>
+) -> Result<ModelRealizer<R>, ModelLifecycleError>
 where
-    S: CurrentStateRepository + 'static,
     R: crate::model::realizer::ModelRealizationResults + 'static,
 {
     let ModelRealizationBoundary {
@@ -222,12 +221,7 @@ pub(super) fn missing_current_records(
     Ok(missing)
 }
 
-impl
-    ModelRealizer<
-        FileNodeState,
-        crate::model::realizer::realization::DurableModelRealizationResults,
-    >
-{
+impl ModelRealizer<crate::model::realizer::realization::DurableModelRealizationResults> {
     /// Constructs a node-local reconciler from projected owner input without manager repositories.
     pub(crate) fn new_node_realizer(
         node: NodeModelRealizerDependencies<
@@ -252,7 +246,7 @@ impl
                 input: Arc::new(input),
                 results,
             },
-            state,
+            Arc::new(state),
             runtimes,
             observations,
             artifact_cache_path,
@@ -274,9 +268,8 @@ impl
 }
 
 #[cfg(test)]
-impl<S, R> ModelRealizer<S, R>
+impl<R> ModelRealizer<R>
 where
-    S: CurrentStateRepository + 'static,
     R: crate::model::realizer::ModelRealizationInput
         + crate::model::realizer::ModelRealizationResults
         + Clone
@@ -286,7 +279,7 @@ where
     /// capabilities and engine integrations.
     pub(crate) fn for_test(
         input: R,
-        state: S,
+        state: impl CurrentStateRepository + 'static,
         runtimes: RuntimeTargetMap,
         observations: Vec<TargetObservation>,
         artifact_cache_path: PathBuf,
@@ -313,7 +306,7 @@ where
     /// Builds a node realizer whose test input also confirms cleanup, with explicit dependencies.
     pub(crate) fn for_test_with_dependencies(
         input: R,
-        state: S,
+        state: impl CurrentStateRepository + 'static,
         runtimes: RuntimeTargetMap,
         observations: Vec<TargetObservation>,
         artifact_cache_path: PathBuf,
@@ -331,7 +324,7 @@ where
                 input: Arc::new(input),
                 results,
             },
-            state,
+            Arc::new(state),
             runtimes,
             observations,
             artifact_cache_path,

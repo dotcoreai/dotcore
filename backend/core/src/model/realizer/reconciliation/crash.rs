@@ -122,9 +122,8 @@ impl CrashTracker {
     }
 }
 
-impl<S, R> ModelRealizerInner<S, R>
+impl<R> ModelRealizerInner<R>
 where
-    S: crate::model::current_state::CurrentStateRepository,
     R: crate::model::realizer::ModelRealizationResults,
 {
     /// Records that this node started the deployment's engine, or saw it running, in its current
@@ -185,7 +184,7 @@ where
     ) -> Result<bool, ModelLifecycleError> {
         let output = self.stopped_output(desired, target, workload, launch).await;
         let recorded = self.commit_status_operation(operation, binding, || {
-            apply_crash_failure(&self.state, desired, |previous| {
+            apply_crash_failure(self.state.as_ref(), desired, |previous| {
                 engine_crash_failed_state(previous, &failure, exit_status, &output)
             })
         })??;

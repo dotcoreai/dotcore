@@ -25,7 +25,7 @@ use crate::model::deployment_state::{current_error, observation_identity, unload
 use crate::model::lifecycle::ModelLifecycleError;
 use crate::{
     dispatch::model::{RuntimeTargetMap, TargetObservation},
-    model::current_state::{CurrentStateError, CurrentStateRepository},
+    model::current_state::CurrentStateError,
 };
 
 /// Typed failures that are retained as model teardown status data.
@@ -113,9 +113,8 @@ impl TeardownError {
         )
     }
 }
-impl<S, R> ModelRealizerInner<S, R>
+impl<R> ModelRealizerInner<R>
 where
-    S: CurrentStateRepository,
     R: crate::model::realizer::ModelRealizationResults,
 {
     pub(super) async fn reconcile_absent(
@@ -134,7 +133,7 @@ where
         // Without an observed workload the teardown finalizes in this pass, so no Unloading
         // record is written; repeated passes over a removed workload leave state untouched.
         let unloading = if observation.is_some() {
-            ensure_unloading_state(&self.state, desired)
+            ensure_unloading_state(self.state.as_ref(), desired)
         } else {
             Ok(())
         };
@@ -175,10 +174,12 @@ where
                     }
                     Err(message) => match self.authorize_deployment_action(desired) {
                         Err(error) => TeardownOutcome::StateError(error),
-                        Ok(_) => match record_teardown_failure(&self.state, desired, &message) {
-                            Ok(()) => TeardownOutcome::RuntimeFailure(message),
-                            Err(error) => TeardownOutcome::StateError(error),
-                        },
+                        Ok(_) => {
+                            match record_teardown_failure(self.state.as_ref(), desired, &message) {
+                                Ok(()) => TeardownOutcome::RuntimeFailure(message),
+                                Err(error) => TeardownOutcome::StateError(error),
+                            }
+                        }
                     },
                 }
             }
@@ -431,8 +432,8 @@ struct TeardownRemoval<'a> {
     workload: &'a dotcore_runtime::WorkloadId,
 }
 
-fn ensure_unloading_state<S: CurrentStateRepository>(
-    state: &S,
+fn ensure_unloading_state(
+    state: &dyn crate::model::current_state::CurrentStateRepository,
     desired: &ModelDeploymentDeclaration,
 ) -> Result<(), ModelLifecycleError> {
     let snapshot = state.snapshot().map_err(current_error)?;
@@ -465,8 +466,8 @@ fn ensure_unloading_state<S: CurrentStateRepository>(
     Ok(())
 }
 
-pub(super) fn record_teardown_failure<S: CurrentStateRepository>(
-    state: &S,
+pub(super) fn record_teardown_failure(
+    state: &dyn crate::model::current_state::CurrentStateRepository,
     desired: &ModelDeploymentDeclaration,
     _error: &TeardownError,
 ) -> Result<(), ModelLifecycleError> {
@@ -498,9 +499,8 @@ pub(super) fn record_teardown_failure<S: CurrentStateRepository>(
     Ok(())
 }
 
-impl<S, R> ModelRealizerInner<S, R>
+impl<R> ModelRealizerInner<R>
 where
-    S: CurrentStateRepository,
     R: crate::model::realizer::ModelRealizationResults,
 {
     /// Removes local operational state and returns exact cleanup evidence to the manager owner.
@@ -1143,7 +1143,6 @@ mod tests {
         calls: &Arc<Mutex<Vec<&'static str>>>,
         workload_lifecycle: &WorkloadLifecycle,
     ) -> crate::model::realizer::ModelRealizer<
-        FileNodeState,
         crate::model::realizer::realization::DurableModelRealizationResults,
     > {
         let projection =
@@ -1418,7 +1417,7 @@ mod tests {
         desired: TestDesired,
         current: TestCurrent,
         _calls: Arc<Mutex<Vec<&'static str>>>,
-    ) -> ModelRealizerInner<TestCurrent, TestDesired> {
+    ) -> ModelRealizerInner<TestDesired> {
         let (serving_targets_publisher, serving_targets_source) =
             crate::serving_state::ServingTargetsPublisher::new();
         ModelRealizerInner {
@@ -1430,7 +1429,7 @@ mod tests {
             target_capabilities: crate::model::test_support::test_target_capability_source(),
 
             desired: Arc::new(desired),
-            state: current,
+            state: Arc::new(current),
             runtimes: test_runtime_target(),
             engine_integrations: crate::model::test_support::test_engine_integrations(),
             operation: Arc::new(AsyncMutex::new(())),

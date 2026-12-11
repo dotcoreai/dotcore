@@ -54,7 +54,7 @@ use crate::model::lifecycle::ModelLifecycleError;
 use crate::model::realizer::ModelRealizationInput;
 use crate::model::realizer::reconciliation::PassWakeup;
 use crate::model::{
-    current_state::{CurrentStateError, CurrentStateRepository},
+    current_state::CurrentStateError,
     engine::engine_pin::{ENGINE_SELECTION_KEY, unpinned_engine_selection, with_node_pins},
     engine::resolved_launch::ResolvedModelLaunch,
 };
@@ -246,9 +246,8 @@ impl NodeLaunchPinning {
     }
 }
 
-impl<S, R> ModelRealizerInner<S, R>
+impl<R> ModelRealizerInner<R>
 where
-    S: CurrentStateRepository,
     R: crate::model::realizer::ModelRealizationResults,
 {
     /// Resolves the engine of every withheld deployment once and retains its pin before the
@@ -761,6 +760,7 @@ mod tests {
     use crate::serving_state::ServingTargetsPublisher;
     use crate::{
         dispatch::model::{RuntimeTargetMap, RuntimeTargetMapBuilder},
+        model::current_state::CurrentStateRepository,
         model::engine::test_support::TAG_ONLY_ENGINE_REFERENCE,
         model::realizer::{
             ModelRealizer,
@@ -1620,10 +1620,8 @@ mod tests {
         );
     }
 
-    type NodeRealizer = ModelRealizer<
-        FileNodeState,
-        crate::model::realizer::realization::DurableModelRealizationResults,
-    >;
+    type NodeRealizer =
+        ModelRealizer<crate::model::realizer::realization::DurableModelRealizationResults>;
 
     /// One node with a retained state file and a simulated runtime that records the image
     /// of every workload it creates; both survive realizer restarts.

@@ -60,7 +60,6 @@ use super::{
     ModelRealizerInner,
     ownership::{validate_action_observation, validate_observations},
 };
-use crate::model::current_state::CurrentStateRepository;
 use crate::model::deployment_state::{
     RegisteredObservationStatus, apply_failed_start, apply_observation,
     checking_model_artifacts_state, configuration, current_error, desired_error, downloading_state,
@@ -93,9 +92,8 @@ mod workload_transition;
 
 pub(super) use crash::CrashTracker;
 
-impl<S, R> ModelRealizerInner<S, R>
+impl<R> ModelRealizerInner<R>
 where
-    S: CurrentStateRepository,
     R: crate::model::realizer::ModelRealizationResults,
 {
     pub(super) async fn reconcile(&self) -> Result<ReconcileOutcome, ModelLifecycleError> {
@@ -2678,7 +2676,7 @@ where
         let recorded = runtime_execution_target(target).and_then(|execution_target| {
             self.commit_status_operation(operation, None, || {
                 apply_failed_start(
-                    &self.state,
+                    self.state.as_ref(),
                     desired,
                     workload,
                     Some(&execution_target),
@@ -3100,7 +3098,7 @@ where
         let execution_target = runtime_execution_target(target)?;
         self.commit_status_operation(operation, attempt_binding, || {
             apply_observation(
-                &self.state,
+                self.state.as_ref(),
                 desired,
                 observation,
                 status,
@@ -3641,9 +3639,8 @@ impl From<WorkloadObservation> for TransitionedWorkload {
     }
 }
 
-impl<S, R> super::ModelRealizer<S, R>
+impl<R> super::ModelRealizer<R>
 where
-    S: crate::model::current_state::CurrentStateRepository + 'static,
     R: crate::model::realizer::ModelRealizationResults + 'static,
 {
     /// Starts the observer that reconciles desired deployments with runtime observations.
