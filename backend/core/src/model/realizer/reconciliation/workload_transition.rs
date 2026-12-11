@@ -81,8 +81,18 @@ pub(super) enum StoppedAction {
     Fail(CrashFailure),
 
     /// The engine is started again; `record_loading` when the record doesn't show the deployment
-    /// loading yet, so a start that fails records it loading until a start succeeds.
+    /// loading yet, so a start that fails transiently records it loading until a start succeeds.
     Start { record_loading: bool },
+}
+
+/// What the pass records when the start of a stopped engine fails.
+#[derive(Debug, PartialEq)]
+pub(super) enum FailedStartRecord {
+    /// Nothing: the error fails the deployment, or the record already shows it.
+    Unchanged,
+
+    /// The deployment is recorded loading, explained by the start error.
+    Loading,
 }
 
 /// What the transition decides from.
@@ -200,6 +210,23 @@ pub(super) fn stopped_action(
         CrashDecision::Start | CrashDecision::Restart => StoppedAction::Start {
             record_loading: retained != Some(ModelDeploymentStatus::Loading),
         },
+    }
+}
+
+/// Decides what a failed start of a stopped engine records, from the stopped action's
+/// `record_loading`, the record's `retained_message`, the `message` the start error gives and
+/// whether that error is `definitive`. A definitive error fails the deployment instead, and a
+/// transient one is shown on the loading record until a start succeeds, refreshed when it changes.
+pub(super) fn failed_start_record(
+    record_loading: bool,
+    retained_message: Option<&str>,
+    message: &str,
+    definitive: bool,
+) -> FailedStartRecord {
+    if definitive || (!record_loading && retained_message == Some(message)) {
+        FailedStartRecord::Unchanged
+    } else {
+        FailedStartRecord::Loading
     }
 }
 
@@ -513,6 +540,63 @@ mod tests {
 
         for (row, decision, retained, expected) in rows {
             assert_eq!(stopped_action(decision, retained), expected, "{row}");
+        }
+    }
+
+    #[test]
+    fn a_failed_start_records_its_transient_error_on_the_loading_record_once() {
+        const ERROR: &str = "Starting the engine failed, retrying: daemon unreachable";
+        let rows = [
+            (
+                "a transient error on a record not loading yet",
+                true,
+                Some("Ready"),
+                false,
+                FailedStartRecord::Loading,
+            ),
+            (
+                "a transient error on a loading record without it",
+                false,
+                Some("Loading"),
+                false,
+                FailedStartRecord::Loading,
+            ),
+            (
+                "a transient error the loading record already shows",
+                false,
+                Some(ERROR),
+                false,
+                FailedStartRecord::Unchanged,
+            ),
+            (
+                "a transient error on a loading record showing another one",
+                false,
+                Some("Starting the engine failed, retrying: image layer locked"),
+                false,
+                FailedStartRecord::Loading,
+            ),
+            (
+                "a definitive error on a record not loading yet",
+                true,
+                Some("Ready"),
+                true,
+                FailedStartRecord::Unchanged,
+            ),
+            (
+                "a definitive error on a loading record",
+                false,
+                Some("Loading"),
+                true,
+                FailedStartRecord::Unchanged,
+            ),
+        ];
+
+        for (row, record_loading, retained_message, definitive, expected) in rows {
+            assert_eq!(
+                failed_start_record(record_loading, retained_message, ERROR, definitive),
+                expected,
+                "{row}"
+            );
         }
     }
 

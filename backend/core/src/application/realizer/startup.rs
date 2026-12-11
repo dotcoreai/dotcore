@@ -49,7 +49,10 @@ impl StartupTracker {
     /// crash after ready against this start's budget. `recorded_ready` says whether the node's
     /// retained record shows the deployment ready in this start, which stands in for what a
     /// restarted node process no longer remembers. A restart counts the stop once: until the
-    /// restart runs the group again, a later stop is not another crash.
+    /// restart runs the group again, a later stop is not another crash. A restart whose start
+    /// acts and then errors, such as a start whose following read fails, is not recorded as
+    /// running, so a stop before a pass sees the group running starts it again without counting
+    /// a crash.
     pub(super) fn decide_stop(
         &self,
         deployment_id: &str,

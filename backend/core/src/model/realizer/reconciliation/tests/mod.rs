@@ -837,6 +837,8 @@ struct PausedRuntime {
     calls: Arc<Mutex<Vec<&'static str>>>,
     observations: Arc<Mutex<Vec<Vec<WorkloadObservation>>>>,
     start_observation: Option<WorkloadObservation>,
+    // Results the next starts return in order, before `start_observation` answers.
+    start_results: Arc<Mutex<Vec<Result<WorkloadObservation, RuntimeBackendError>>>>,
     startup_logs: Arc<Mutex<StartupLogBehavior>>,
     backend_id: RuntimeBackendId,
 }
@@ -1204,11 +1206,15 @@ impl RuntimeBackend for PausedRuntime {
         _workload_id: &'a WorkloadId,
     ) -> RuntimeFuture<'a, WorkloadObservation> {
         self.calls.lock().expect("calls").push("start");
-        Box::pin(ready(
+        let mut start_results = self.start_results.lock().expect("start results");
+        let result = if start_results.is_empty() {
             self.start_observation
                 .clone()
-                .ok_or_else(test_runtime_error),
-        ))
+                .ok_or_else(test_runtime_error)
+        } else {
+            start_results.remove(0)
+        };
+        Box::pin(ready(result))
     }
 
     fn inspect_workload<'a>(
@@ -1557,6 +1563,7 @@ async fn reconciliation_from(
                 calls: calls.clone(),
                 observations: Arc::new(Mutex::new(observations)),
                 start_observation: None,
+                start_results: Arc::default(),
                 startup_logs: Arc::new(Mutex::new(StartupLogBehavior::Unavailable)),
                 backend_id: RuntimeBackendId("runtime/test".to_owned()),
             },
@@ -1839,6 +1846,7 @@ async fn paused_stopped_workload_projects_paused_without_runtime_mutation() {
                     identity,
                 )]])),
                 start_observation: None,
+                start_results: Arc::default(),
                 startup_logs: Arc::new(Mutex::new(StartupLogBehavior::Unavailable)),
                 backend_id: RuntimeBackendId("runtime/test".to_owned()),
             },
@@ -2145,6 +2153,7 @@ async fn upstream_declarations_do_not_block_local_runtime_reconciliation() {
                     identity.clone(),
                 )]])),
                 start_observation: None,
+                start_results: Arc::default(),
                 startup_logs: Arc::new(Mutex::new(StartupLogBehavior::Unavailable)),
                 backend_id: RuntimeBackendId(
                     dotcore_runtime_backends::simulated::BACKEND_ID.to_owned(),
@@ -2628,6 +2637,7 @@ async fn loading_stopped_workload_records_startup_failure_without_restart() {
                     exit_status: Some(17),
                 }]])),
                 start_observation: Some(WorkloadObservation::Running(identity.clone())),
+                start_results: Arc::default(),
                 startup_logs: startup_logs.clone(),
                 backend_id: RuntimeBackendId(
                     dotcore_runtime_backends::simulated::BACKEND_ID.to_owned(),
@@ -2923,6 +2933,78 @@ async fn a_crash_restart_whose_start_keeps_failing_counts_one_crash_and_keeps_re
 }
 
 #[tokio::test]
+async fn a_crash_restart_whose_start_fails_transiently_shows_the_start_error_until_a_start_succeeds()
+ {
+    let harness = CrashHarness::new();
+    harness.observe(WorkloadObservation::Running(harness.workload.clone()));
+    harness.reconcile().await;
+    assert_eq!(harness.status(), ModelDeploymentStatus::Ready as i32);
+
+    harness.fail_starts([
+        RuntimeBackendError::Docker(anyhow!("daemon unreachable")),
+        RuntimeBackendError::Docker(anyhow!("daemon unreachable")),
+        RuntimeBackendError::Docker(anyhow!("image layer locked")),
+    ]);
+    harness.observe(harness.stopped(9));
+    harness.reconcile().await;
+    let first_failure = harness.record_revision();
+    assert_eq!(
+        (harness.status(), harness.state().status_message),
+        (
+            ModelDeploymentStatus::Loading as i32,
+            "Starting the engine failed, retrying: Docker runtime failure: daemon unreachable"
+                .to_owned(),
+        )
+    );
+
+    // The same start error leaves the record as it is.
+    harness.reconcile().await;
+    assert_eq!(harness.record_revision(), first_failure);
+
+    // A different start error refreshes the reason.
+    harness.reconcile().await;
+    assert_eq!(harness.record_revision(), first_failure + 1);
+    assert_eq!(
+        harness.state().status_message,
+        "Starting the engine failed, retrying: Docker runtime failure: image layer locked"
+    );
+
+    // A start that succeeds clears the reason.
+    harness.reconcile().await;
+    assert_eq!(
+        runtime_calls(&harness.calls),
+        ["start", "start", "start", "start"]
+    );
+    assert_eq!(
+        (harness.status(), harness.state().status_message),
+        (ModelDeploymentStatus::Loading as i32, "Loading".to_owned())
+    );
+    assert_eq!(harness.failure(), None);
+}
+
+#[tokio::test]
+async fn a_crash_restart_whose_start_fails_definitively_records_only_the_failure() {
+    let harness = CrashHarness::new();
+    harness.observe(WorkloadObservation::Running(harness.workload.clone()));
+    harness.reconcile().await;
+    assert_eq!(harness.status(), ModelDeploymentStatus::Ready as i32);
+    let ready = harness.record_revision();
+
+    harness.fail_starts([RuntimeBackendError::ExecutionPlatformUnavailable]);
+    harness.observe(harness.stopped(9));
+    harness.reconcile().await;
+
+    // One write, straight from ready to failed.
+    assert_eq!(runtime_calls(&harness.calls), ["start"]);
+    assert_eq!(harness.record_revision(), ready + 1);
+    assert_eq!(harness.status(), ModelDeploymentStatus::Failed as i32);
+    assert_eq!(
+        harness.failure().map(|failure| failure.code),
+        Some("runtime_realization_failed".to_owned())
+    );
+}
+
+#[tokio::test]
 async fn a_node_restart_starts_the_stopped_engine_of_a_ready_deployment_without_a_failure() {
     let harness = CrashHarness::new();
 
@@ -2988,6 +3070,7 @@ struct CrashHarness {
     current: TestCurrent,
     controller: crate::model::realizer::test_support::TestRealizer,
     observations: Arc<Mutex<Vec<Vec<WorkloadObservation>>>>,
+    start_results: Arc<Mutex<Vec<Result<WorkloadObservation, RuntimeBackendError>>>>,
     workload: ObservedWorkload,
 }
 
@@ -3024,6 +3107,7 @@ impl CrashHarness {
         record.state.as_mut().expect("retained state").status = ModelDeploymentStatus::Ready as i32;
         current.upsert(record, None).expect("current state");
         let observations = Arc::new(Mutex::new(Vec::new()));
+        let start_results = Arc::new(Mutex::new(Vec::new()));
         let mut builder = RuntimeTargetMapBuilder::new();
         builder
             .insert(
@@ -3033,6 +3117,7 @@ impl CrashHarness {
                     observations: observations.clone(),
                     start_observation: starts_succeed
                         .then(|| WorkloadObservation::Starting(workload.clone())),
+                    start_results: start_results.clone(),
                     startup_logs: Arc::new(Mutex::new(StartupLogBehavior::History {
                         expected_workload_id: workload.workload_id.clone(),
                         history: dotcore_runtime::RuntimeLogHistory {
@@ -3078,8 +3163,17 @@ impl CrashHarness {
             current,
             controller,
             observations,
+            start_results,
             workload,
         }
+    }
+
+    /// Makes the next engine starts fail with `errors`, in order, before starts answer as usual.
+    fn fail_starts(&self, errors: impl IntoIterator<Item = RuntimeBackendError>) {
+        self.start_results
+            .lock()
+            .expect("start results")
+            .extend(errors.into_iter().map(Err));
     }
 
     /// Makes every later discovery report `observation` for the deployment's engine.
@@ -3133,6 +3227,14 @@ impl CrashHarness {
 
     fn failure(&self) -> Option<ModelDeploymentFailure> {
         self.state().failure
+    }
+
+    fn record_revision(&self) -> u64 {
+        self.current
+            .snapshot()
+            .expect("current state")
+            .model_deployments[0]
+            .record_revision
     }
 }
 
@@ -3713,6 +3815,7 @@ async fn a_secret_engine_value_reaches_no_log_failure_text_telemetry_or_command(
                     exit_status: Some(17),
                 }]])),
                 start_observation: Some(WorkloadObservation::Running(identity.clone())),
+                start_results: Arc::default(),
                 startup_logs,
                 backend_id: RuntimeBackendId(
                     dotcore_runtime_backends::simulated::BACKEND_ID.to_owned(),
@@ -5113,6 +5216,7 @@ async fn paused_retained_docker_deployment() -> PausedRetainedDockerDeployment {
                 calls: calls.clone(),
                 observations: observations.clone(),
                 start_observation: Some(WorkloadObservation::Running(running_identity)),
+                start_results: Arc::default(),
                 startup_logs: Arc::new(Mutex::new(StartupLogBehavior::Unavailable)),
                 backend_id: RuntimeBackendId("runtime/docker".to_owned()),
             },
@@ -5417,6 +5521,7 @@ async fn retained_docker_workload_resume_recovers_from_unconfirmed_start() {
                 calls: calls.clone(),
                 observations: observations.clone(),
                 start_observation: Some(WorkloadObservation::Starting(identity.clone())),
+                start_results: Arc::default(),
                 startup_logs: Arc::new(Mutex::new(StartupLogBehavior::Unavailable)),
                 backend_id: RuntimeBackendId("runtime/docker".to_owned()),
             },
@@ -6319,6 +6424,7 @@ async fn pause_intent_cancels_a_permanently_stalled_artifact_repair() {
                     identity,
                 )]])),
                 start_observation: None,
+                start_results: Arc::default(),
                 startup_logs: Arc::new(Mutex::new(StartupLogBehavior::Unavailable)),
                 backend_id: RuntimeBackendId("runtime/docker".to_owned()),
             },

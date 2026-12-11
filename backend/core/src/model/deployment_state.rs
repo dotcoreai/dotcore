@@ -146,6 +146,51 @@ pub(super) fn apply_observation<S: crate::model::current_state::CurrentStateRepo
     lifecycle: ModelDeploymentStatus,
     execution_target: Option<&dotcore_runtime::ExecutionTarget>,
 ) -> Result<(), ModelLifecycleError> {
+    apply_status(
+        state,
+        desired,
+        observation,
+        lifecycle,
+        execution_target,
+        None,
+    )
+}
+
+/// Records a deployment whose stopped `workload` failed to start again as loading, explained by
+/// the start error's `status_message`, so it shows why it is not starting while it retries.
+pub(super) fn apply_failed_start<S: crate::model::current_state::CurrentStateRepository>(
+    state: &S,
+    desired: &ModelDeploymentDeclaration,
+    workload: &ObservedWorkload,
+    execution_target: Option<&dotcore_runtime::ExecutionTarget>,
+    status_message: &str,
+) -> Result<(), ModelLifecycleError> {
+    apply_status(
+        state,
+        desired,
+        &WorkloadObservation::Starting(workload.clone()),
+        ModelDeploymentStatus::Loading,
+        execution_target,
+        Some(status_message),
+    )
+}
+
+/// Status message of a deployment whose engine failed to start again and is retried, naming the
+/// start error's `reason`.
+pub(super) fn failed_start_message(reason: &str) -> String {
+    format!("Starting the engine failed, retrying: {reason}")
+}
+
+/// Records the deployment's `lifecycle` status from `observation`, with `status_message` in place
+/// of the status's plain message when given. An unchanged record of the generation isn't written.
+fn apply_status<S: crate::model::current_state::CurrentStateRepository>(
+    state: &S,
+    desired: &ModelDeploymentDeclaration,
+    observation: &WorkloadObservation,
+    lifecycle: ModelDeploymentStatus,
+    execution_target: Option<&dotcore_runtime::ExecutionTarget>,
+    status_message: Option<&str>,
+) -> Result<(), ModelLifecycleError> {
     let snapshot = state.snapshot().map_err(current_error)?;
     let existing = snapshot
         .model_deployments
@@ -177,12 +222,18 @@ pub(super) fn apply_observation<S: crate::model::current_state::CurrentStateRepo
         };
         advance_start_step(&mut next_state, step);
     }
+    if let Some(status_message) = status_message {
+        next_state.status_message = status_message.to_owned();
+    }
+    // A loading record also compares its message, so a start error's reason is refreshed when it
+    // changes and cleared once a start succeeds.
     if reconciled_generation(existing.as_ref(), desired)
         && prior.is_some_and(|state| {
             state.status() == lifecycle
                 && state.observed_placements == next_state.observed_placements
                 && (lifecycle != ModelDeploymentStatus::Loading
-                    || state.activation == next_state.activation)
+                    || (state.activation == next_state.activation
+                        && state.status_message == next_state.status_message))
                 && state.steps == next_state.steps
         })
     {

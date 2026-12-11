@@ -53,8 +53,8 @@ use self::serving_target_retention::{
     serving_target_retention,
 };
 use self::workload_transition::{
-    StaleWorkload, StoppedAction, WorkloadTransition, WorkloadTransitionInput, stopped_action,
-    workload_transition,
+    FailedStartRecord, StaleWorkload, StoppedAction, WorkloadTransition, WorkloadTransitionInput,
+    failed_start_record, stopped_action, workload_transition,
 };
 use super::{
     ModelRealizerInner,
@@ -62,13 +62,13 @@ use super::{
 };
 use crate::model::current_state::CurrentStateRepository;
 use crate::model::deployment_state::{
-    RegisteredObservationStatus, apply_observation, checking_model_artifacts_state, configuration,
-    current_error, desired_error, downloading_state, failed_state, generation_state, now,
-    observation_identity, paused_state, pausing_state, previously_realized,
-    realization_prepared_state, reconciled_generation, register_observation_status,
-    resolve_observation_status, resume_matches_lifecycle, resume_start_state,
-    resume_start_uncertain_state, runtime_startup_progress_state, unavailable_state,
-    verification_progress_state,
+    RegisteredObservationStatus, apply_failed_start, apply_observation,
+    checking_model_artifacts_state, configuration, current_error, desired_error, downloading_state,
+    failed_start_message, failed_state, generation_state, now, observation_identity, paused_state,
+    pausing_state, previously_realized, realization_prepared_state, reconciled_generation,
+    register_observation_status, resolve_observation_status, resume_matches_lifecycle,
+    resume_start_state, resume_start_uncertain_state, runtime_startup_progress_state,
+    unavailable_state, verification_progress_state,
 };
 use crate::model::lifecycle::ModelLifecycleError;
 use crate::model::realizer::construction::site_with_deployments;
@@ -2587,12 +2587,22 @@ where
                 {
                     Ok(started) => started,
                     Err(error) => {
-                        if record_loading {
+                        let error = ModelLifecycleError::from(error);
+                        let message = failed_start_message(
+                            &protected.redact(&realization_failure_reason(&error)),
+                        );
+                        let record = failed_start_record(
+                            record_loading,
+                            activation_state.map(|state| state.status_message.as_str()),
+                            &message,
+                            is_definitive_realization_failure(&error),
+                        );
+                        if record == FailedStartRecord::Loading {
                             self.record_failed_restart(
-                                desired, target, &workload, retained, &operation,
+                                desired, target, &workload, retained, &message, &operation,
                             );
                         }
-                        return Err(error.into());
+                        return Err(error);
                     }
                 };
                 self.record_engine_ran(desired, activation_state);
@@ -2645,26 +2655,37 @@ where
     }
 
     /// Records a deployment whose stopped engine failed to start again as loading under
-    /// `operation`, so it doesn't stay recorded ready while its starts keep failing. A refused or
-    /// failed write is left to the next pass, which starts the engine again.
+    /// `operation`, explained by the start error's `message`, so it doesn't stay recorded ready
+    /// while its starts keep failing. A refused or failed write is left to the next pass, which
+    /// starts the engine again.
     fn record_failed_restart(
         &self,
         desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
         target: &dotcore_proto::dotcore::site::v1::ExecutionTarget,
         workload: &dotcore_runtime::ObservedWorkload,
         retained: Option<ModelDeploymentStatus>,
+        message: &str,
         operation: &LifecycleOperationToken,
     ) {
-        match self.apply_observed_status(
-            desired,
-            target,
-            &WorkloadObservation::Starting(workload.clone()),
-            ModelDeploymentStatus::Loading,
-            operation,
-            None,
-        ) {
+        let recorded = runtime_execution_target(target).and_then(|execution_target| {
+            self.commit_status_operation(operation, None, || {
+                apply_failed_start(
+                    &self.state,
+                    desired,
+                    workload,
+                    Some(&execution_target),
+                    message,
+                )
+            })?
+        });
+        match recorded {
             Ok(()) => {
-                log_lifecycle_transition(desired, retained, ModelDeploymentStatus::Loading, true);
+                log_lifecycle_transition(
+                    desired,
+                    retained,
+                    ModelDeploymentStatus::Loading,
+                    retained != Some(ModelDeploymentStatus::Loading),
+                );
             }
             Err(error) => debug!(
                 event_kind = "model_restart_record_skipped",
@@ -3068,17 +3089,7 @@ where
         operation: &LifecycleOperationToken,
         attempt_binding: Option<&crate::inference::EngineBinding>,
     ) -> Result<(), ModelLifecycleError> {
-        let execution_target = dotcore_runtime::ExecutionTarget {
-            managed_node_id: dotcore_domain::SiteNodeId::parse(&target.site_node_id).map_err(
-                |error| {
-                    ModelLifecycleError::Configuration(
-                        anyhow::Error::new(error)
-                            .context("execution target node identity is invalid"),
-                    )
-                },
-            )?,
-            accelerator_device_ids: target.accelerator_device_ids.clone(),
-        };
+        let execution_target = runtime_execution_target(target)?;
         self.commit_status_operation(operation, attempt_binding, || {
             apply_observation(
                 &self.state,
@@ -3699,7 +3710,22 @@ where
     }
 }
 
-/// Reports the observer entering or leaving the wait for a desired view from the site manager.
+/// The runtime's view of a site execution target: its node and accelerator devices.
+fn runtime_execution_target(
+    target: &dotcore_proto::dotcore::site::v1::ExecutionTarget,
+) -> Result<dotcore_runtime::ExecutionTarget, ModelLifecycleError> {
+    Ok(dotcore_runtime::ExecutionTarget {
+        managed_node_id: dotcore_domain::SiteNodeId::parse(&target.site_node_id).map_err(
+            |error| {
+                ModelLifecycleError::Configuration(
+                    anyhow::Error::new(error).context("execution target node identity is invalid"),
+                )
+            },
+        )?,
+        accelerator_device_ids: target.accelerator_device_ids.clone(),
+    })
+}
+
 /// Logs whether a deployment's recorded status changed from `previous` to `lifecycle`.
 fn log_lifecycle_transition(
     desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
@@ -3720,6 +3746,7 @@ fn log_lifecycle_transition(
     }
 }
 
+/// Reports the observer entering or leaving the wait for a desired view from the site manager.
 fn emit_desired_view_wait(span: &Span, waiting: bool) {
     if waiting {
         warn!(

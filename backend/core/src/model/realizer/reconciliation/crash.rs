@@ -85,7 +85,9 @@ impl CrashTracker {
     /// ready against the generation's budget. The deployment's `retained` state of the generation
     /// stands in for what a restarted node process no longer remembers: a ready one means the
     /// deployment was ready. A restart counts the stop once: until the restart runs the engine
-    /// again, a later stop is not another crash.
+    /// again, a later stop is not another crash. A restart whose start acts and then errors, such
+    /// as a start whose following read fails, is not recorded as running, so a stop before a pass
+    /// sees the engine running starts it again without counting a crash.
     pub(super) fn decide_stop(
         &self,
         deployment_id: &str,
