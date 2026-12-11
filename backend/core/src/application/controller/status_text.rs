@@ -128,7 +128,7 @@ const STAGE_TEXT: [(ApplicationStatusStage, &str); 33] = [
 ];
 
 /// Maps the realizer's recorded stage text to its typed stage; unknown text is unspecified.
-pub(super) fn status_stage(stage: &str) -> ApplicationStatusStage {
+pub(in crate::application) fn status_stage(stage: &str) -> ApplicationStatusStage {
     STAGE_TEXT
         .iter()
         .find(|(_, text)| *text == stage)
@@ -144,7 +144,7 @@ pub(super) fn stage_text(stage: ApplicationStatusStage) -> Option<&'static str> 
 }
 
 /// Maps the recorded failure summary to its stable failure code.
-pub(super) fn status_failure_code(
+pub(in crate::application) fn status_failure_code(
     state: &ApplicationDeploymentState,
 ) -> ApplicationStatusFailureCode {
     let code = state.failure.as_ref().map(|failure| failure.code.as_str());

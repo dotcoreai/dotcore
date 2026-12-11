@@ -270,7 +270,7 @@ pub(in crate::application) fn configuration_with_source(
     ApplicationLifecycleError::Configuration(anyhow::Error::new(source).context(context.into()))
 }
 
-pub(super) fn outcome_uncertain_with_source(
+pub(in crate::application) fn outcome_uncertain_with_source(
     context: impl Into<String>,
     source: impl std::error::Error + Send + Sync + 'static,
 ) -> ApplicationLifecycleError {

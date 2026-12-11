@@ -8,10 +8,16 @@
 //! ownership evidence, once-resolved launch identities, and the view each deployment last
 //! reconciled, and tracks whether each booting deployment is still starting.
 
+pub(in crate::application) mod accelerator_memory;
 mod crash;
+pub(in crate::application) mod launch;
+pub(in crate::application) mod metrics;
+pub(in crate::application) mod node;
 pub(in crate::application) mod observation;
 pub(in crate::application) mod readiness;
+pub(in crate::application) mod realization;
 pub(in crate::application) mod reconciliation;
+pub(in crate::application) mod resources;
 mod startup;
 
 use std::{
@@ -28,17 +34,15 @@ use dotcore_domain::{
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tracing::{debug, info, warn};
 
-use crate::application::controller::{
-    ApplicationLifecycleError, InferenceRouteResolver,
-    node::ReconciledAssignments,
-    realization::{
-        ApplicationRealizationInput, ApplicationRealizationResults, NodeRealizationRecords,
-    },
-};
+use crate::application::controller::{ApplicationLifecycleError, InferenceRouteResolver};
 use crate::{
     application::repository::CurrentApplicationRepository,
     deployment_logs::{PreparationLogs, WorkloadLifecycle},
     dispatch::application::ApplicationRuntimeMap,
+};
+use node::ReconciledAssignments;
+use realization::{
+    ApplicationRealizationInput, ApplicationRealizationResults, NodeRealizationRecords,
 };
 use startup::StartupTracker;
 
@@ -60,10 +64,8 @@ pub(crate) struct ApplicationRealizer {
     pub(super) inference_route_resolver: Arc<dyn InferenceRouteResolver>,
     pub(super) coordination: RealizerCoordination,
     pub(super) node: NodeRealization,
-    pub(super) accelerator_attribution:
-        Option<crate::application::controller::accelerator_memory::GroupAcceleratorAttribution>,
-    pub(super) resource_attribution:
-        Option<crate::application::controller::resources::GroupResourceAttribution>,
+    pub(super) accelerator_attribution: Option<accelerator_memory::GroupAcceleratorAttribution>,
+    pub(super) resource_attribution: Option<resources::GroupResourceAttribution>,
     pub(super) startup: StartupTracker,
     pub(super) active_reconciliation: Mutex<Option<tokio_util::sync::CancellationToken>>,
     pub(super) shutdown: tokio_util::sync::CancellationToken,
@@ -98,13 +100,11 @@ pub(super) struct RealizerDependencies {
     pub(super) lifecycle: WorkloadLifecycle,
     pub(super) inference_route_resolver: Arc<dyn InferenceRouteResolver>,
     pub(super) node: NodeRealization,
-    pub(super) accelerator_attribution:
-        Option<crate::application::controller::accelerator_memory::GroupAcceleratorAttribution>,
+    pub(super) accelerator_attribution: Option<accelerator_memory::GroupAcceleratorAttribution>,
 
     /// Host resource attribution of the groups this node realizes, read with each hardware
     /// collection.
-    pub(super) resource_attribution:
-        Option<crate::application::controller::resources::GroupResourceAttribution>,
+    pub(super) resource_attribution: Option<resources::GroupResourceAttribution>,
 
     /// Timing of the observer's passes and of each deployment's startup.
     pub(super) timing: ApplicationTiming,

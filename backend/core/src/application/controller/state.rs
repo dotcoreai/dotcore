@@ -31,7 +31,7 @@ pub(super) fn stopping_state() -> ApplicationDeploymentState {
     )
 }
 
-pub(super) fn starting_state(
+pub(in crate::application) fn starting_state(
     previous: Option<&ApplicationDeploymentState>,
 ) -> ApplicationDeploymentState {
     let mut state = previous.cloned().unwrap_or_else(queued_state);

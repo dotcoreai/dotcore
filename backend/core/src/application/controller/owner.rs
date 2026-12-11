@@ -33,9 +33,9 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use super::{
     ApplicationConfigurationSources, ApplicationLifecycleError, InferenceRouteResolver,
-    accelerator_memory::node_hosted_projection, configuration, current_error, declaration_error,
-    desired_state, eligible_target, project,
+    configuration, current_error, declaration_error, desired_state, eligible_target, project,
 };
+use crate::application::realizer::accelerator_memory::node_hosted_projection;
 use crate::application::repository::{
     ApplicationDeclarationRepository, ApplicationLifecycleGenerations, ApplicationRepositoryError,
     CurrentApplicationRepository,

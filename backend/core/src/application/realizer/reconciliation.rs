@@ -34,6 +34,7 @@ use super::observation::{
     group_is_all_stopped, observation_matches_group, observation_owner_id, stale_owned_group,
 };
 use super::readiness::{EndpointProbe, awaits_readiness};
+use super::realization::{ApplicationRealizationSnapshot, RealizedView};
 use super::*;
 use crate::application::controller::errors::{
     DeploymentFailureCode, DeploymentReconcileFailure, RetainedTargetMismatch,
@@ -41,7 +42,6 @@ use crate::application::controller::errors::{
 };
 use crate::application::controller::{
     errors::{configuration, configuration_with_source},
-    realization::{ApplicationRealizationSnapshot, RealizedView},
     state::{
         current_error, desired_state, paused_state, pausing_state, preparing_state,
         reconcile_failure_state, settled_state, stopped_state, unavailable_state, with_start_steps,
@@ -265,7 +265,7 @@ impl ApplicationRealizer {
             Ok(effective) => effective,
             Err(failure) => return DeploymentPass::reconciled(Err(failure)),
         };
-        let launch = match crate::application::controller::launch::workload_group_launch(
+        let launch = match crate::application::realizer::launch::workload_group_launch(
             &effective,
             self.publication_host,
             self.inference_route_resolver.as_ref(),
@@ -372,7 +372,7 @@ impl ApplicationRealizer {
                     .runtimes
                     .storage_exists(
                         execution_target_id,
-                        &crate::application::controller::launch::deployment_data(deployment),
+                        &crate::application::realizer::launch::deployment_data(deployment),
                     )
                     .await
                     .map_err(|source| deployment_failure("runtime-ownership", source))?
@@ -556,7 +556,7 @@ impl ApplicationRealizer {
                     token,
                     &placement.execution_target_id,
                     &deployment.application_deployment_id,
-                    &crate::application::controller::launch::deployment_data(deployment),
+                    &crate::application::realizer::launch::deployment_data(deployment),
                 )
                 .await
                 .map_err(|source| deployment_failure("runtime-cleanup", source))?;

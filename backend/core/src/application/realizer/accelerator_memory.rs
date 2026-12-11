@@ -144,7 +144,7 @@ impl GroupAcceleratorAttribution {
 /// Projects one manager-side result per named unit of a node-hosted deployment, in graph order:
 /// the memory its hosting node's current status reports for the unit, else unavailable while
 /// attribution applies to the deployment in `lifecycle`, else not applicable.
-pub(super) fn node_hosted_projection(
+pub(in crate::application) fn node_hosted_projection(
     deployment: &ApplicationDeploymentDeclaration,
     lifecycle: ApplicationLifecycleState,
     targets: &[ExecutionTarget],

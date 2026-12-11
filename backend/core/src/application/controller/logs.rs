@@ -24,8 +24,9 @@ use dotcore_site::view::fencing::AcceptedApplicationOwnerInput;
 
 use super::{
     ApplicationController, ApplicationLifecycleError, ApplicationOwner, InferenceRouteResolver,
-    NodeRealizationRecords, classify_application_assignment, launch::workload_group_launch,
+    NodeRealizationRecords, classify_application_assignment,
 };
+use crate::application::realizer::launch::workload_group_launch;
 use crate::application::realizer::reconciliation::with_launch_identities;
 use crate::application::repository::{
     ApplicationDeclarationRepository, CurrentApplicationRepository,
@@ -144,7 +145,7 @@ pub(crate) struct NodeApplicationLogs {
 }
 
 impl NodeApplicationLogs {
-    pub(super) fn new(
+    pub(in crate::application) fn new(
         input: AcceptedApplicationOwnerInput,
         records: Arc<dyn NodeRealizationRecords>,
         routes: Arc<dyn InferenceRouteResolver>,

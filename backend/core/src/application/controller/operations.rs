@@ -588,11 +588,11 @@ async fn secret_attachments(
         .clone()
         .ok_or(ApplicationLifecycleError::FailedPrecondition)?;
     let values = snapshot.parameter_values.clone();
-    tokio::task::spawn_blocking(move || super::launch::secret_attachments(&graph, &values))
-        .await
-        .map_err(|error| {
-            configuration_with_source("Application secret resolution stopped", error)
-        })?
+    tokio::task::spawn_blocking(move || {
+        crate::application::realizer::launch::secret_attachments(&graph, &values)
+    })
+    .await
+    .map_err(|error| configuration_with_source("Application secret resolution stopped", error))?
 }
 
 /// Builds the declaration of a new deployment on `placement`, with its immutable snapshot for
@@ -646,18 +646,24 @@ where
             .collect(),
     )
     .ok_or(ApplicationLifecycleError::PublishedPortsExhausted)?;
-    let configuration_attachments = super::launch::configuration_attachments(
+    let configuration_attachments =
+        crate::application::realizer::launch::configuration_attachments(
+            &application,
+            |name| {
+                owner.configuration_sources.resolve(
+                    name,
+                    site,
+                    &placement.site_node_id,
+                    published_port,
+                )
+            },
+            &parameter_values,
+            request.inference_route_id.is_some(),
+        )?;
+    let storage_attachments = crate::application::realizer::launch::storage_attachments(
         &application,
-        |name| {
-            owner
-                .configuration_sources
-                .resolve(name, site, &placement.site_node_id, published_port)
-        },
-        &parameter_values,
-        request.inference_route_id.is_some(),
+        &request.storage_choices,
     )?;
-    let storage_attachments =
-        super::launch::storage_attachments(&application, &request.storage_choices)?;
 
     Ok(ApplicationDeploymentDeclaration {
         application_deployment_id: deployment_id,

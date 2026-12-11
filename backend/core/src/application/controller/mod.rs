@@ -7,23 +7,17 @@
 //! realizer over its installed node view and reports typed status instead of writing owner
 //! state.
 
-pub(in crate::application) mod accelerator_memory;
 pub(in crate::application) mod errors;
-pub(in crate::application) mod launch;
 pub(in crate::application) mod logs;
-mod metrics;
-pub(in crate::application) mod node;
 mod node_view;
 mod operations;
 mod owner;
 mod parameters;
 mod projection;
-pub(in crate::application) mod realization;
 mod remote_status;
-pub(in crate::application) mod resources;
 mod route_link;
 pub(in crate::application) mod state;
-mod status_text;
+pub(in crate::application) mod status_text;
 
 use std::{
     collections::BTreeSet,
@@ -61,6 +55,15 @@ use crate::application::realizer::ApplicationRealizer;
 #[cfg(test)]
 use std::collections::BTreeMap;
 
+pub(crate) use crate::application::realizer::metrics::{
+    APPLICATION_RESOURCES_SOURCE, application_metric_descriptors, application_resource_records,
+};
+#[cfg(test)]
+use crate::application::realizer::node::ReconciledAssignments;
+pub(crate) use crate::application::realizer::node::{
+    NodeApplicationComposition, NodeApplicationRealizer, classify_application_assignment,
+};
+use crate::application::realizer::realization::NodeRealizationRecords;
 use crate::application::repository::{
     ApplicationDeclarationRepository, ApplicationLifecycleGenerations, ApplicationRepositoryError,
     CurrentApplicationRepository,
@@ -71,14 +74,6 @@ pub use errors::{
 };
 use errors::{configuration, configuration_with_source, outcome_uncertain_with_source};
 pub use logs::ApplicationDeploymentLogController;
-pub(crate) use metrics::{
-    APPLICATION_RESOURCES_SOURCE, application_metric_descriptors, application_resource_records,
-};
-#[cfg(test)]
-use node::ReconciledAssignments;
-pub(crate) use node::{
-    NodeApplicationComposition, NodeApplicationRealizer, classify_application_assignment,
-};
 pub(crate) use node_view::ApplicationNodeViewSection;
 use operations::{
     create_deployment, list_targets, pause_deployment, remove_deployment, resume_deployment,
@@ -86,10 +81,6 @@ use operations::{
 };
 use owner::ApplicationOwner;
 use projection::project;
-use realization::{
-    ApplicationRealizationInput, ApplicationRealizationResults, ApplicationRealizationSnapshot,
-    NodeRealizationRecords, RealizedView,
-};
 pub use route_link::{
     InferenceRouteResolutionError, InferenceRouteResolver, ResolvedInferenceRoute,
 };
@@ -522,4 +513,4 @@ mod owner_tests;
 #[cfg(test)]
 mod realizer_tests;
 #[cfg(test)]
-mod test_support;
+pub(in crate::application) mod test_support;

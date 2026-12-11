@@ -48,9 +48,9 @@ use dotcore_site::{
 };
 use tonic::Request;
 
-use super::launch::workload_group_launch;
 use super::test_support::*;
 use super::*;
+use crate::application::realizer::launch::workload_group_launch;
 
 #[tokio::test]
 async fn public_application_metadata_update_reports_uncertain_after_memory_acceptance() {

@@ -49,10 +49,10 @@ use dotcore_runtime::{
 use dotcore_site::store::InMemoryCurrentState;
 use tokio::{io::AsyncWriteExt, sync::Notify};
 
-use super::launch::{configuration_attachments, secret_attachments};
-use super::launch::{deployment_data, workload_group_launch};
 use super::test_support::*;
 use super::*;
+use crate::application::realizer::launch::{configuration_attachments, secret_attachments};
+use crate::application::realizer::launch::{deployment_data, workload_group_launch};
 use crate::application::realizer::observation::{exact_owned_observation, stale_owned_group};
 use crate::application::realizer::readiness::{
     ENDPOINT_NOT_ASSIGNED_STAGE, ENDPOINT_NOT_READY_STAGE, GROUP_NOT_RUNNING_STAGE,
@@ -1600,7 +1600,8 @@ fn master_catalog_comfyui_launch_attaches_deployment_data_and_shared_models() {
         value: "auto".to_owned(),
     }];
     deployment.storage_attachments =
-        super::launch::storage_attachments(&comfyui, &[]).expect("attachments");
+        crate::application::realizer::launch::storage_attachments(&comfyui, &[])
+            .expect("attachments");
 
     let launch = workload_group_launch(
         &deployment,

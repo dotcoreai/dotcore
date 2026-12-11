@@ -60,15 +60,19 @@ use tokio::sync::Notify;
 use tracing::warn;
 
 use super::{
-    ApplicationLifecycleError, ApplicationRealizationInput, ApplicationRealizationResults,
-    ApplicationRealizationSnapshot, InferenceRouteResolutionError, InferenceRouteResolver,
-    NodeRealizationRecords, RealizedView, ResolvedInferenceRoute,
     accelerator_memory::GroupAcceleratorAttribution,
-    configuration,
-    logs::NodeApplicationLogs,
     metrics::{HostedApplication, HostedApplicationResources, HostedService},
-    outcome_uncertain_with_source,
+    realization::{
+        ApplicationRealizationInput, ApplicationRealizationResults, ApplicationRealizationSnapshot,
+        NodeRealizationRecords, RealizedView,
+    },
     resources::GroupResourceAttribution,
+};
+use crate::application::controller::{
+    ApplicationLifecycleError, InferenceRouteResolutionError, InferenceRouteResolver,
+    ResolvedInferenceRoute,
+    errors::{configuration, outcome_uncertain_with_source},
+    logs::NodeApplicationLogs,
 };
 use crate::application::realizer::{ApplicationRealizer, NodeRealization, RealizerDependencies};
 use crate::{
@@ -731,9 +735,11 @@ impl NodeApplicationStatus {
         };
         status.state_revision = record.record_revision;
         status.lifecycle = lifecycle as i32;
-        status.stage = super::status_text::status_stage(&state.stage) as i32;
+        status.stage =
+            crate::application::controller::status_text::status_stage(&state.stage) as i32;
         status.readiness = state.readiness_state;
-        status.failure_code = super::status_text::status_failure_code(state) as i32;
+        status.failure_code =
+            crate::application::controller::status_text::status_failure_code(state) as i32;
         // A failed deployment carries its recorded summary, cut to the sizes the manager accepts.
         status.failure = state
             .failure
@@ -893,7 +899,10 @@ fn node_records_error(error: StoreError) -> ApplicationLifecycleError {
                 error,
             )
         }
-        error => super::configuration_with_source("Application node records failed", error),
+        error => crate::application::controller::errors::configuration_with_source(
+            "Application node records failed",
+            error,
+        ),
     }
 }
 
@@ -2009,9 +2018,9 @@ mod tests {
                 CurrentApplicationDeployment {
                     application_deployment_id: "app-1".to_owned(),
                     record_revision: 0,
-                    state: Some(super::super::with_start_steps(
+                    state: Some(crate::application::controller::state::with_start_steps(
                         None,
-                        super::super::preparing_state(None),
+                        crate::application::controller::state::preparing_state(None),
                     )),
                     reconciled_lifecycle_generation: Some(1),
                 },
@@ -2230,8 +2239,8 @@ mod tests {
     #[tokio::test]
     async fn uncertain_start_of_a_newer_generation_fails_only_its_deployment() {
         for retained in [
-            super::super::starting_state(None),
-            super::super::preparing_state(None),
+            crate::application::controller::state::starting_state(None),
+            crate::application::controller::state::preparing_state(None),
         ] {
             uncertain_start_fails_only_its_deployment(retained).await;
         }

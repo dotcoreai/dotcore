@@ -69,6 +69,9 @@ use dotcore_site::{
 use tokio::sync::Notify;
 
 use super::*;
+use crate::application::realizer::realization::{
+    ApplicationRealizationInput, ApplicationRealizationResults, ApplicationRealizationSnapshot,
+};
 pub(super) use crate::test_support::{sequential_secret, test_secret_generator};
 
 #[derive(Default)]
@@ -2400,7 +2403,7 @@ impl dotcore_runtime::WorkloadGroupBackend for SelectiveCreateRuntime {
 }
 
 /// Every step of an application start, on the step at index `current`.
-pub(super) fn start_steps(current: u32) -> ApplicationDeploymentSteps {
+pub(in crate::application) fn start_steps(current: u32) -> ApplicationDeploymentSteps {
     ApplicationDeploymentSteps {
         steps: vec![
             ApplicationDeploymentStep::PreparingImage as i32,
@@ -2875,7 +2878,7 @@ pub(super) fn route_configuration_binding(
     }
 }
 
-pub(super) fn deployment(
+pub(in crate::application) fn deployment(
     desired_state: ApplicationDeploymentDesiredState,
 ) -> ApplicationDeploymentDeclaration {
     ApplicationDeploymentDeclaration {
@@ -2945,7 +2948,7 @@ pub(super) fn controller_for_application_and_target_source(
     .expect("Apps controller")
 }
 
-pub(super) fn resolved_snapshot(
+pub(in crate::application) fn resolved_snapshot(
     application: Application,
 ) -> dotcore_proto::dotcore::application::v1::ResolvedApplicationDeploymentSnapshot {
     resolve_target_snapshot(&application, &site(), "application-target-one")
@@ -3008,7 +3011,7 @@ pub(super) fn synchronize_service_selections(deployment: &mut ApplicationDeploym
         .collect();
 }
 
-pub(super) fn application_with_route_input() -> Application {
+pub(in crate::application) fn application_with_route_input() -> Application {
     let mut application = application();
     application.graph.as_mut().expect("graph").services[0].configuration_bindings =
         vec![route_configuration_binding(
@@ -3222,7 +3225,7 @@ pub(super) fn application_with_login_switch() -> Application {
 }
 
 /// A basic secret parameter generated at 32 characters and accepted from 12.
-pub(super) fn secret_parameter(
+pub(in crate::application) fn secret_parameter(
     id: &str,
 ) -> dotcore_proto::dotcore::catalog::v1::ParameterDefinition {
     use dotcore_proto::dotcore::catalog::v1::{
@@ -3324,7 +3327,7 @@ pub(super) fn exact_placement() -> ExactPlacement {
     }
 }
 
-pub(super) fn application_execution_target() -> ExecutionTarget {
+pub(in crate::application) fn application_execution_target() -> ExecutionTarget {
     ExecutionTarget {
         execution_target_id: "application-target-one".to_owned(),
         display_name: "application-target-one".to_owned(),

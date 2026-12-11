@@ -34,9 +34,10 @@ use dotcore_runtime::{
 };
 use tracing::debug;
 
-use super::{
+use crate::application::controller::{
     ApplicationConfigurationSources, ApplicationLifecycleError, InferenceRouteResolver,
-    ResolvedInferenceRoute, StorageChoiceRejection, configuration, configuration_with_source,
+    ResolvedInferenceRoute, StorageChoiceRejection,
+    errors::{configuration, configuration_with_source},
 };
 use crate::application::{
     binding::{configuration_binding_enabled, enabled_parameters, secret_binding_enabled},
@@ -668,7 +669,7 @@ fn site_host_alias(
 /// route name; without a link they retain their catalog literal fallback. Parameter bindings
 /// retain the canonical text of their resolved `parameter_values` entry. A binding fed by a
 /// disabled parameter gets no attachment.
-pub(super) fn configuration_attachments(
+pub(in crate::application) fn configuration_attachments(
     application: &Application,
     resolve: impl Fn(&str) -> Option<String>,
     parameter_values: &[ParameterValue],
@@ -752,7 +753,7 @@ fn configuration_attachment_value(
 /// enabled parameter receives its resolved value in the binding's form, and a binding of a
 /// disabled parameter gets none. A bcrypt form hashes, so callers run it off the async
 /// executor, and only once per deployment.
-pub(super) fn secret_attachments(
+pub(in crate::application) fn secret_attachments(
     graph: &ApplicationGraph,
     parameter_values: &[ParameterValue],
 ) -> Result<Vec<ApplicationSecretAttachment>, ApplicationLifecycleError> {
@@ -800,7 +801,7 @@ fn secret_attachment(
 
 /// Resolves one storage attachment per storage binding of a new deployment, each placed where the
 /// operator's `choices` say or at the binding's first allowed placement.
-pub(super) fn storage_attachments(
+pub(in crate::application) fn storage_attachments(
     application: &Application,
     choices: &[ApplicationStorageChoice],
 ) -> Result<Vec<ApplicationStorageAttachment>, ApplicationLifecycleError> {
