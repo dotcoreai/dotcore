@@ -1183,6 +1183,7 @@ mod tests {
         },
         google::protobuf::Timestamp,
     };
+    use futures_util::future::BoxFuture;
     use tonic::Code;
 
     use super::*;
@@ -2429,13 +2430,8 @@ mod tests {
     impl ModelLifecycleController for TestController {
         fn list_deployments(
             &self,
-        ) -> impl std::future::Future<
-            Output = Result<
-                Vec<dotcore_proto::dotcore::model::v1::ModelDeployment>,
-                ModelLifecycleError,
-            >,
-        > + Send {
-            ready(Ok(Vec::new()))
+        ) -> BoxFuture<'_, Result<Vec<ModelDeployment>, ModelLifecycleError>> {
+            Box::pin(ready(Ok(Vec::new())))
         }
         fn load_model(
             &self,
@@ -2445,25 +2441,22 @@ mod tests {
             _configuration: dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration,
             _exposure: ModelDeploymentExposureIntent,
             _name: Option<String>,
-        ) -> impl std::future::Future<Output = Result<ModelDeployment, ModelLifecycleError>> + Send
-        {
-            ready(Ok(ModelDeployment::default()))
+        ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
+            Box::pin(ready(Ok(ModelDeployment::default())))
         }
         fn load_upstream_model(
             &self,
             _request: CreateUpstreamModelDeploymentRequest,
             _exposure: ModelDeploymentExposureIntent,
             _name: Option<String>,
-        ) -> impl std::future::Future<Output = Result<ModelDeployment, ModelLifecycleError>> + Send
-        {
-            ready(Ok(ModelDeployment::default()))
+        ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
+            Box::pin(ready(Ok(ModelDeployment::default())))
         }
         fn update_metadata(
             &self,
             deployment_id: ModelDeploymentId,
             patch: DeploymentMetadataPatch,
-        ) -> impl std::future::Future<Output = Result<ModelDeployment, ModelLifecycleError>> + Send
-        {
+        ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
             let name = patch.display_name().to_owned();
             let result = match self.outcome {
                 RenameOutcome::Accepted => Ok(ModelDeployment {
@@ -2484,36 +2477,32 @@ mod tests {
                     ModelLifecycleError::DesiredPersistence(anyhow::anyhow!("injected")),
                 ),
             };
-            ready(result)
+            Box::pin(ready(result))
         }
         fn update_upstream_model(
             &self,
             _deployment_id: ModelDeploymentId,
             _replacement: UpstreamModelDesiredConfiguration,
-        ) -> impl std::future::Future<Output = Result<ModelDeployment, ModelLifecycleError>> + Send
-        {
-            ready(Ok(ModelDeployment::default()))
+        ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
+            Box::pin(ready(Ok(ModelDeployment::default())))
         }
         fn unload_model(
             &self,
             _deployment_id: ModelDeploymentId,
-        ) -> impl std::future::Future<Output = Result<ModelDeployment, ModelLifecycleError>> + Send
-        {
-            ready(Ok(ModelDeployment::default()))
+        ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
+            Box::pin(ready(Ok(ModelDeployment::default())))
         }
         fn pause_model(
             &self,
             _deployment_id: ModelDeploymentId,
-        ) -> impl std::future::Future<Output = Result<ModelDeployment, ModelLifecycleError>> + Send
-        {
-            ready(Ok(ModelDeployment::default()))
+        ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
+            Box::pin(ready(Ok(ModelDeployment::default())))
         }
         fn resume_model(
             &self,
             _deployment_id: ModelDeploymentId,
-        ) -> impl std::future::Future<Output = Result<ModelDeployment, ModelLifecycleError>> + Send
-        {
-            ready(Ok(ModelDeployment::default()))
+        ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
+            Box::pin(ready(Ok(ModelDeployment::default())))
         }
     }
 
@@ -2657,8 +2646,7 @@ mod tests {
         fn planning_inputs(
             &self,
             _read: PlanningRead,
-        ) -> futures_util::future::BoxFuture<'_, Result<PlanningInputs, ModelLifecycleError>>
-        {
+        ) -> BoxFuture<'_, Result<PlanningInputs, ModelLifecycleError>> {
             let result = if self.fail {
                 Err(ModelLifecycleError::Configuration(anyhow::anyhow!(
                     INPUTS_FAILURE

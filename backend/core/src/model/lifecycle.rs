@@ -2,8 +2,6 @@
 //! the traits through which declarations, lifecycle operations and deployment logs reach them,
 //! and the lifecycle error every side reports.
 
-use std::future::Future;
-
 use anyhow::anyhow;
 use dotcore_catalog::CatalogModelId;
 use dotcore_domain::{deployment::ModelDeploymentId, diagnostic::truncate_utf8_with_ellipsis};
@@ -22,9 +20,7 @@ use crate::serving_state::ServingTargetsSource;
 
 /// Active controller interface used by the model service edge.
 pub trait ModelLifecycleController: Send + Sync {
-    fn list_deployments(
-        &self,
-    ) -> impl Future<Output = Result<Vec<ModelDeployment>, ModelLifecycleError>> + Send;
+    fn list_deployments(&self) -> BoxFuture<'_, Result<Vec<ModelDeployment>, ModelLifecycleError>>;
 
     fn load_model(
         &self,
@@ -34,41 +30,41 @@ pub trait ModelLifecycleController: Send + Sync {
         configuration: dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration,
         exposure: ModelDeploymentExposureIntent,
         name: Option<String>,
-    ) -> impl Future<Output = Result<ModelDeployment, ModelLifecycleError>> + Send;
+    ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>>;
 
     fn load_upstream_model(
         &self,
         request: CreateUpstreamModelDeploymentRequest,
         exposure: ModelDeploymentExposureIntent,
         name: Option<String>,
-    ) -> impl Future<Output = Result<ModelDeployment, ModelLifecycleError>> + Send;
+    ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>>;
 
     fn update_metadata(
         &self,
         deployment_id: ModelDeploymentId,
         patch: dotcore_domain::deployment::metadata::DeploymentMetadataPatch,
-    ) -> impl Future<Output = Result<ModelDeployment, ModelLifecycleError>> + Send;
+    ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>>;
 
     fn update_upstream_model(
         &self,
         deployment_id: ModelDeploymentId,
         replacement: UpstreamModelDesiredConfiguration,
-    ) -> impl Future<Output = Result<ModelDeployment, ModelLifecycleError>> + Send;
+    ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>>;
 
     fn unload_model(
         &self,
         deployment_id: ModelDeploymentId,
-    ) -> impl Future<Output = Result<ModelDeployment, ModelLifecycleError>> + Send;
+    ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>>;
 
     fn pause_model(
         &self,
         deployment_id: ModelDeploymentId,
-    ) -> impl Future<Output = Result<ModelDeployment, ModelLifecycleError>> + Send;
+    ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>>;
 
     fn resume_model(
         &self,
         deployment_id: ModelDeploymentId,
-    ) -> impl Future<Output = Result<ModelDeployment, ModelLifecycleError>> + Send;
+    ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>>;
 }
 
 /// The planning read whose inputs are gathered, which decides whether it needs fresh target

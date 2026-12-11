@@ -43,14 +43,7 @@ where
     D: crate::model::repository::ModelDeclarationRepository + 'static,
     S: CurrentStateRepository + 'static,
 {
-    fn list_deployments(
-        &self,
-    ) -> impl std::future::Future<
-        Output = Result<
-            Vec<dotcore_proto::dotcore::model::v1::ModelDeployment>,
-            crate::model::lifecycle::ModelLifecycleError,
-        >,
-    > + Send {
+    fn list_deployments(&self) -> BoxFuture<'_, Result<Vec<ModelDeployment>, ModelLifecycleError>> {
         let inner = self.inner.clone();
         let span = debug_span!(
             "model_list_deployments",
@@ -60,15 +53,17 @@ where
             error_kind = field::Empty,
         );
         let operation_span = span.clone();
-        async move {
-            let result = execute_list_deployments(&inner).await;
-            if let Ok(deployments) = &result {
-                operation_span.record("deployment_count", deployments.len());
+        Box::pin(
+            async move {
+                let result = execute_list_deployments(&inner).await;
+                if let Ok(deployments) = &result {
+                    operation_span.record("deployment_count", deployments.len());
+                }
+                record_operation_result(&operation_span, &result);
+                result
             }
-            record_operation_result(&operation_span, &result);
-            result
-        }
-        .instrument(span)
+            .instrument(span),
+        )
     }
 
     fn load_model(
@@ -79,12 +74,7 @@ where
         configuration: dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration,
         exposure: crate::model::domain::ModelDeploymentExposureIntent,
         name: Option<String>,
-    ) -> impl std::future::Future<
-        Output = Result<
-            dotcore_proto::dotcore::model::v1::ModelDeployment,
-            crate::model::lifecycle::ModelLifecycleError,
-        >,
-    > + Send {
+    ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
         let inner = self.inner.clone();
         let model_id = model_id.0;
         let span = info_span!(
@@ -96,24 +86,26 @@ where
             error_kind = field::Empty,
         );
         let operation_span = span.clone();
-        async move {
-            let result = execute_load(
-                &inner,
-                &model_id,
-                &profile_id,
-                &placement,
-                &configuration,
-                &exposure,
-                name.as_deref(),
-            )
-            .await;
-            if let Ok(deployment) = &result {
-                operation_span.record("deployment_id", deployment.model_deployment_id.as_str());
+        Box::pin(
+            async move {
+                let result = execute_load(
+                    &inner,
+                    &model_id,
+                    &profile_id,
+                    &placement,
+                    &configuration,
+                    &exposure,
+                    name.as_deref(),
+                )
+                .await;
+                if let Ok(deployment) = &result {
+                    operation_span.record("deployment_id", deployment.model_deployment_id.as_str());
+                }
+                record_operation_result(&operation_span, &result);
+                result
             }
-            record_operation_result(&operation_span, &result);
-            result
-        }
-        .instrument(span)
+            .instrument(span),
+        )
     }
 
     fn load_upstream_model(
@@ -121,9 +113,7 @@ where
         request: CreateUpstreamModelDeploymentRequest,
         exposure: crate::model::domain::ModelDeploymentExposureIntent,
         name: Option<String>,
-    ) -> impl std::future::Future<
-        Output = Result<ModelDeployment, crate::model::lifecycle::ModelLifecycleError>,
-    > + Send {
+    ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
         let inner = self.inner.clone();
         let template_id = request.upstream_model_template_id.clone();
         let (exposure_kind, route_name) = exposure_fields(&exposure);
@@ -140,24 +130,25 @@ where
             http_status = field::Empty,
         );
         let operation_span = span.clone();
-        async move {
-            let result = execute_load_upstream(&inner, &request, &exposure, name.as_deref()).await;
-            if let Ok(deployment) = &result {
-                operation_span.record("deployment_id", deployment.model_deployment_id.as_str());
+        Box::pin(
+            async move {
+                let result =
+                    execute_load_upstream(&inner, &request, &exposure, name.as_deref()).await;
+                if let Ok(deployment) = &result {
+                    operation_span.record("deployment_id", deployment.model_deployment_id.as_str());
+                }
+                record_upstream_operation_result(&operation_span, &result);
+                result
             }
-            record_upstream_operation_result(&operation_span, &result);
-            result
-        }
-        .instrument(span)
+            .instrument(span),
+        )
     }
 
     fn update_metadata(
         &self,
         deployment_id: ModelDeploymentId,
         patch: dotcore_domain::deployment::metadata::DeploymentMetadataPatch,
-    ) -> impl std::future::Future<
-        Output = Result<ModelDeployment, crate::model::lifecycle::ModelLifecycleError>,
-    > + Send {
+    ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
         let inner = self.inner.clone();
         let deployment_id = deployment_id.0;
         let span = info_span!(
@@ -168,7 +159,7 @@ where
             error_kind = field::Empty,
         );
         let operation_span = span.clone();
-        async move {
+        Box::pin(async move {
             let result = execute_update_metadata(&inner, &deployment_id, &patch).await;
             if result.is_ok() {
                 info!(event_kind = "model_mutation_accepted", operation = "update_metadata", deployment_id = %deployment_id, "model deployment metadata mutation accepted");
@@ -176,16 +167,14 @@ where
             record_operation_result(&operation_span, &result);
             result
         }
-        .instrument(span)
+        .instrument(span))
     }
 
     fn update_upstream_model(
         &self,
         deployment_id: ModelDeploymentId,
         replacement: UpstreamModelDesiredConfiguration,
-    ) -> impl std::future::Future<
-        Output = Result<ModelDeployment, crate::model::lifecycle::ModelLifecycleError>,
-    > + Send {
+    ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
         let inner = self.inner.clone();
         let deployment_id = deployment_id.0;
         let span = info_span!(
@@ -198,7 +187,7 @@ where
             http_status = field::Empty,
         );
         let operation_span = span.clone();
-        async move {
+        Box::pin(async move {
             let result = execute_update_upstream(&inner, &deployment_id, &replacement).await;
             if result.is_ok() {
                 info!(parent: &operation_span, event_kind = "model_mutation_accepted", operation = "update_upstream", deployment_id = %deployment_id, "model deployment mutation accepted");
@@ -206,18 +195,13 @@ where
             record_upstream_operation_result(&operation_span, &result);
             result
         }
-        .instrument(span)
+        .instrument(span))
     }
 
     fn unload_model(
         &self,
         deployment_id: ModelDeploymentId,
-    ) -> impl std::future::Future<
-        Output = Result<
-            dotcore_proto::dotcore::model::v1::ModelDeployment,
-            crate::model::lifecycle::ModelLifecycleError,
-        >,
-    > + Send {
+    ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
         let inner = self.inner.clone();
         let deployment_id = deployment_id.0;
         let span = info_span!(
@@ -228,7 +212,7 @@ where
             error_kind = field::Empty,
         );
         let operation_span = span.clone();
-        async move {
+        Box::pin(async move {
             let result = execute_unload(&inner, &deployment_id).await;
             if result.is_ok() {
                 info!(parent: &operation_span, event_kind = "model_mutation_accepted", operation = "unload", deployment_id = %deployment_id, desired_state = "teardown", "model deployment mutation accepted");
@@ -236,15 +220,13 @@ where
             record_operation_result(&operation_span, &result);
             result
         }
-        .instrument(span)
+        .instrument(span))
     }
 
     fn pause_model(
         &self,
         deployment_id: ModelDeploymentId,
-    ) -> impl std::future::Future<
-        Output = Result<ModelDeployment, crate::model::lifecycle::ModelLifecycleError>,
-    > + Send {
+    ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
         let inner = self.inner.clone();
         let deployment_id = deployment_id.0;
         let span = info_span!(
@@ -255,7 +237,7 @@ where
             error_kind = field::Empty,
         );
         let operation_span = span.clone();
-        async move {
+        Box::pin(async move {
             let result = execute_pause(&inner, &deployment_id).await;
             if result.is_ok() {
                 info!(parent: &operation_span, event_kind = "model_mutation_accepted", operation = "pause", deployment_id = %deployment_id, desired_state = "paused", "model deployment mutation accepted");
@@ -263,15 +245,13 @@ where
             record_operation_result(&operation_span, &result);
             result
         }
-        .instrument(span)
+        .instrument(span))
     }
 
     fn resume_model(
         &self,
         deployment_id: ModelDeploymentId,
-    ) -> impl std::future::Future<
-        Output = Result<ModelDeployment, crate::model::lifecycle::ModelLifecycleError>,
-    > + Send {
+    ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
         let inner = self.inner.clone();
         let deployment_id = deployment_id.0;
         let span = info_span!(
@@ -282,7 +262,7 @@ where
             error_kind = field::Empty,
         );
         let operation_span = span.clone();
-        async move {
+        Box::pin(async move {
             let result = execute_resume(&inner, &deployment_id).await;
             if result.is_ok() {
                 info!(parent: &operation_span, event_kind = "model_mutation_accepted", operation = "resume", deployment_id = %deployment_id, desired_state = "present", "model deployment mutation accepted");
@@ -290,7 +270,7 @@ where
             record_operation_result(&operation_span, &result);
             result
         }
-        .instrument(span)
+        .instrument(span))
     }
 }
 
