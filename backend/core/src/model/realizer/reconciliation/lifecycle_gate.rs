@@ -3,16 +3,20 @@
 //! The gate reads a deployment's declaration and its retained record and decides whether the pass
 //! removes it, pauses it, blocks it for recovery, waits for its record, rebinds or recovers its
 //! retained progress, leaves it failed, or goes on to realize it. It only decides: it builds the
-//! records the pass writes but calls no runtime, takes no lock, writes no state and logs nothing.
+//! records the pass writes, stamped with the time the pass gives it, but reads no clock, calls no
+//! runtime, takes no lock, writes no state and logs nothing.
 
-use dotcore_proto::dotcore::model::v1::{
-    CurrentModelDeployment, ModelDeploymentDeclaration, ModelDeploymentDesiredState,
-    ModelDeploymentStatus, ModelLifecycleRecoveryBarrier,
+use dotcore_proto::{
+    dotcore::model::v1::{
+        CurrentModelDeployment, ModelDeploymentDeclaration, ModelDeploymentDesiredState,
+        ModelDeploymentStatus, ModelLifecycleRecoveryBarrier,
+    },
+    google::protobuf::Timestamp,
 };
 
 use crate::model::deployment_state::{
-    desired_state, is_absent, record_for_declared_generation, resumes_after_unobserved_pause,
-    resuming_state,
+    desired_state, is_absent, record_for_declared_generation_at, resumes_after_unobserved_pause,
+    resuming_state_at,
 };
 use crate::model::lifecycle::ModelLifecycleError;
 
@@ -57,11 +61,13 @@ pub(super) struct RecordWrite {
     pub(super) expected_revision: u64,
 }
 
-/// Decides what `desired`'s lifecycle allows this pass, given its retained `record`. A desired
-/// state that is neither present, paused nor torn down is a configuration error.
+/// Decides what `desired`'s lifecycle allows this pass, given its retained `record`; the records
+/// it builds are stamped at `now`. A desired state that is neither present, paused nor torn down
+/// is a configuration error.
 pub(super) fn lifecycle_gate<'a>(
     desired: &ModelDeploymentDeclaration,
     record: Option<&'a CurrentModelDeployment>,
+    now: Timestamp,
 ) -> Result<LifecycleGate<'a>, ModelLifecycleError> {
     if is_absent(desired) {
         return Ok(LifecycleGate::Absent);
@@ -79,7 +85,7 @@ pub(super) fn lifecycle_gate<'a>(
     let Some(record) = record else {
         return Ok(LifecycleGate::AwaitingRecord);
     };
-    if let Some(rebound) = record_for_declared_generation(record, desired) {
+    if let Some(rebound) = record_for_declared_generation_at(record, desired, now) {
         let failed = rebound
             .state
             .as_ref()
@@ -117,7 +123,7 @@ pub(super) fn lifecycle_gate<'a>(
                 reconciled_lifecycle_generation: Some(desired.lifecycle_generation),
                 record_revision: 0,
                 recovery_barrier: None,
-                state: Some(resuming_state(desired.lifecycle_generation)),
+                state: Some(resuming_state_at(desired.lifecycle_generation, now)),
             },
             expected_revision: record.record_revision,
         }));
@@ -145,13 +151,18 @@ fn recovery_barrier(
 #[cfg(test)]
 mod tests {
     use dotcore_proto::dotcore::model::v1::{
-        ModelDeploymentActivation, ModelDeploymentLifecycleTransition,
+        ModelDeploymentActivation, ModelDeploymentLifecycleTransition, ModelDeploymentState,
     };
 
     use super::*;
     use crate::model::test_support::{current_deployment, test_desired_deployment};
 
     const REVISION: u64 = 7;
+
+    const NOW: Timestamp = Timestamp {
+        seconds: 1_800_000_000,
+        nanos: 0,
+    };
 
     #[test]
     fn each_lifecycle_maps_to_its_gate_in_precedence_order() {
@@ -256,8 +267,18 @@ mod tests {
                 Some(&other_activation),
                 LifecycleGate::Rebind {
                     write: RecordWrite {
-                        record: record_for_declared_generation(&other_activation, &present)
-                            .expect("rebound record"),
+                        record: CurrentModelDeployment {
+                            state: Some(ModelDeploymentState {
+                                activation: Some(ModelDeploymentActivation {
+                                    phase: 0,
+                                    workload_generation: None,
+                                    lifecycle_generation: generation,
+                                }),
+                                steps: None,
+                                ..other_activation.state.clone().expect("state")
+                            }),
+                            ..other_activation.clone()
+                        },
                         expected_revision: REVISION,
                     },
                     retained_generation: Some(generation),
@@ -313,8 +334,11 @@ mod tests {
         ];
 
         for (row, desired, record, expected) in rows {
-            let gate = lifecycle_gate(&desired, record).expect(row);
-            assert_eq!(without_times(gate), without_times(expected), "{row}");
+            assert_eq!(
+                lifecycle_gate(&desired, record, NOW).expect(row),
+                expected,
+                "{row}"
+            );
         }
     }
 
@@ -323,7 +347,7 @@ mod tests {
         let desired = declaration(ModelDeploymentDesiredState::Unspecified, |_| {});
 
         assert!(matches!(
-            lifecycle_gate(&desired, None),
+            lifecycle_gate(&desired, None, NOW),
             Err(ModelLifecycleError::Configuration(_))
         ));
     }
@@ -361,38 +385,9 @@ mod tests {
                 reconciled_lifecycle_generation: Some(lifecycle_generation),
                 record_revision: 0,
                 recovery_barrier: None,
-                state: Some(resuming_state(lifecycle_generation)),
+                state: Some(resuming_state_at(lifecycle_generation, NOW)),
             },
             expected_revision: REVISION,
-        }
-    }
-
-    /// Clears the wall-clock times of the records a gate writes, which differ between builds.
-    fn without_times(gate: LifecycleGate<'_>) -> LifecycleGate<'_> {
-        let clear = |mut write: RecordWrite| {
-            if let Some(state) = write.record.state.as_mut() {
-                state.started_at = None;
-                state.updated_at = None;
-            }
-            write
-        };
-        match gate {
-            LifecycleGate::RecoveryRequired { barrier } => LifecycleGate::RecoveryRequired {
-                barrier: barrier.map(clear),
-            },
-            LifecycleGate::Rebind {
-                write,
-                retained_generation,
-                failed,
-            } => LifecycleGate::Rebind {
-                write: clear(write),
-                retained_generation,
-                failed,
-            },
-            LifecycleGate::RecoverResumeIntent(write) => {
-                LifecycleGate::RecoverResumeIntent(clear(write))
-            }
-            gate => gate,
         }
     }
 }

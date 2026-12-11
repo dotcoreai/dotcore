@@ -238,17 +238,27 @@ pub(super) fn record_for_declared_generation(
     record: &CurrentModelDeployment,
     desired: &ModelDeploymentDeclaration,
 ) -> Option<CurrentModelDeployment> {
+    record_for_declared_generation_at(record, desired, now())
+}
+
+/// Rebinds a record as [`record_for_declared_generation`] does, stamping any state it builds at
+/// `now`.
+pub(super) fn record_for_declared_generation_at(
+    record: &CurrentModelDeployment,
+    desired: &ModelDeploymentDeclaration,
+    now: Timestamp,
+) -> Option<CurrentModelDeployment> {
     let generation = desired.lifecycle_generation;
     let state = record.state.as_ref()?;
     let state = match state.activation.as_ref() {
         Some(activation) if activation.lifecycle_generation != generation => {
             if resume_phase(state) == ModelDeploymentActivationPhase::StartInFlight {
                 if activation.lifecycle_generation > generation {
-                    resume_start_uncertain_state(state)
+                    resume_start_uncertain_state_at(state, now)
                 } else {
                     // A pause and resume the node never observed separate the unconfirmed
                     // Start from the declared Resume, which waits for its own Start.
-                    resuming_state(generation)
+                    resuming_state_at(generation, now)
                 }
             } else {
                 let mut state = state.clone();
@@ -333,7 +343,12 @@ pub(super) fn loading_state() -> ModelDeploymentState {
 
 /// Fresh Loading state of a local deployment whose start was just requested, on its first step.
 pub(super) fn start_requested_state() -> ModelDeploymentState {
-    let mut state = loading_state();
+    start_requested_state_at(now())
+}
+
+/// Fresh Loading state of a deployment whose start was requested at `now`.
+fn start_requested_state_at(now: Timestamp) -> ModelDeploymentState {
+    let mut state = deployment_status_state_at(ModelDeploymentStatus::Loading, None, None, now);
     advance_start_step(&mut state, ModelDeploymentStep::CheckingArtifacts);
     state
 }
@@ -491,7 +506,13 @@ fn bytes_progress(progress: ModelArtifactProgress) -> ModelDeploymentProgress {
 }
 
 pub(super) fn resuming_state(lifecycle_generation: u64) -> ModelDeploymentState {
-    let mut state = start_requested_state();
+    resuming_state_at(lifecycle_generation, now())
+}
+
+/// Loading state of a deployment whose Resume at `lifecycle_generation` was recorded at `now`
+/// and waits for its Start.
+pub(super) fn resuming_state_at(lifecycle_generation: u64, now: Timestamp) -> ModelDeploymentState {
+    let mut state = start_requested_state_at(now);
     state.status_message = "Resuming".to_owned();
     state.activation = Some(ModelDeploymentActivation {
         phase: ModelDeploymentActivationPhase::AwaitingStart as i32,
@@ -547,11 +568,19 @@ pub(super) fn resume_start_state(
 pub(super) fn resume_start_uncertain_state(
     previous: &ModelDeploymentState,
 ) -> ModelDeploymentState {
+    resume_start_uncertain_state_at(previous, now())
+}
+
+/// Failed state of a Resume whose Start outcome was found uncertain at `now`.
+fn resume_start_uncertain_state_at(
+    previous: &ModelDeploymentState,
+    now: Timestamp,
+) -> ModelDeploymentState {
     let mut state = previous.clone();
     state.status = ModelDeploymentStatus::Failed as i32;
     state.status_message = "Resume start outcome uncertain".to_owned();
     state.progress = None;
-    state.updated_at = Some(now());
+    state.updated_at = Some(now);
     state.activation = None;
     state.failure = Some(ModelDeploymentFailure {
         code: "resume_start_uncertain".to_owned(),
@@ -807,7 +836,16 @@ pub(super) fn deployment_status_state(
     workload: Option<&ObservedWorkload>,
     execution_target: Option<&dotcore_runtime::ExecutionTarget>,
 ) -> ModelDeploymentState {
-    let timestamp = now();
+    deployment_status_state_at(lifecycle, workload, execution_target, now())
+}
+
+/// Builds the state [`deployment_status_state`] builds, started and updated at `timestamp`.
+fn deployment_status_state_at(
+    lifecycle: ModelDeploymentStatus,
+    workload: Option<&ObservedWorkload>,
+    execution_target: Option<&dotcore_runtime::ExecutionTarget>,
+    timestamp: Timestamp,
+) -> ModelDeploymentState {
     ModelDeploymentState {
         status: lifecycle as i32,
         activation: None,

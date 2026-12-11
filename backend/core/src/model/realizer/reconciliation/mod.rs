@@ -44,6 +44,9 @@ use tokio::{sync::Notify, time::Instant};
 use tracing::{Instrument, Span, debug, error, field, info, info_span, warn};
 
 use self::lifecycle_gate::{LifecycleGate, lifecycle_gate};
+use self::workload_transition::{
+    StaleWorkload, WorkloadTransition, WorkloadTransitionInput, workload_transition,
+};
 use super::{
     ModelRealizerInner,
     ownership::{validate_action_observation, validate_observations},
@@ -52,7 +55,7 @@ use crate::model::current_state::CurrentStateRepository;
 use crate::model::deployment_state::{
     RegisteredObservationStatus, apply_observation, checking_model_artifacts_state, configuration,
     current_error, desired_error, downloading_state, failed_state, generation_state, is_absent,
-    observation_identity, paused_state, pausing_state, previously_realized,
+    now, observation_identity, paused_state, pausing_state, previously_realized,
     realization_prepared_state, realization_startup_admitted_state, reconciled_generation,
     register_observation_status, resolve_observation_status, resume_matches_generation,
     resume_matches_lifecycle, resume_phase, resume_start_state, resume_start_uncertain_state,
@@ -74,6 +77,7 @@ use crate::{
 
 mod crash;
 mod lifecycle_gate;
+mod workload_transition;
 
 pub(super) use crash::CrashTracker;
 
@@ -1383,6 +1387,7 @@ where
             let current_record = match lifecycle_gate(
                 desired,
                 current.get(&desired.model_deployment_id),
+                now(),
             )? {
                 LifecycleGate::Absent => {
                     pending |= matches!(
@@ -1506,15 +1511,16 @@ where
             // Runtime errors may quote the launch, so neither failure text nor logs show them
             // unredacted.
             let protected = protected_startup_values(desired, &launch.spec.environment);
+            let transition = workload_transition(WorkloadTransitionInput {
+                observation,
+                activation: activation_state,
+                lifecycle_generation: desired.lifecycle_generation,
+                workload_generation: launch.correlation.reconcile_generation,
+                artifacts_replaced,
+                previously_realized,
+            });
             match self
-                .transition_workload(
-                    desired,
-                    &launch,
-                    observation,
-                    artifacts_replaced,
-                    previously_realized,
-                    activation_state,
-                )
+                .transition_workload(desired, &launch, transition, activation_state)
                 .await
             {
                 Ok(Some(transitioned)) => {
@@ -2308,13 +2314,13 @@ where
         Ok(())
     }
 
+    /// Applies `transition` to a deployment's engine. The operation token is captured before any
+    /// branch acts, so every runtime action and its write is fenced by the same operation.
     async fn transition_workload(
         &self,
         desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
         launch: &dotcore_runtime::WorkloadLaunch,
-        observation: Option<TargetObservation>,
-        artifacts_replaced: bool,
-        previously_realized: bool,
+        transition: WorkloadTransition,
         activation_state: Option<&dotcore_proto::dotcore::model::v1::ModelDeploymentState>,
     ) -> Result<Option<TransitionedWorkload>, ModelLifecycleError> {
         let generation = launch.correlation.reconcile_generation;
@@ -2325,82 +2331,43 @@ where
                 reconcile_generation: generation,
             },
         )?;
-        let observation_missing = observation.is_none();
-        let observation = match observation {
-            Some(target_observation)
-                if artifacts_replaced
-                    || observation_identity(&target_observation.observation).is_some_and(
-                        |identity| identity.correlation.reconcile_generation != generation,
-                    ) =>
-            {
-                replace_stale_workload_admitted(&self.runtimes, &operation, target_observation)
-                    .await?;
+        match transition {
+            WorkloadTransition::ReplaceStale(stale) => {
+                replace_stale_workload_admitted(&self.runtimes, &operation, stale).await?;
                 self.engine_integrations
                     .retire_inactive_deployment(&desired.model_deployment_id);
-                None
+                self.forget_announced_workload(desired);
+                self.create_workload(desired, launch, &operation, &protected, activation_state)
+                    .await
             }
-            observation => observation,
-        };
-        let running = matches!(
-            observation,
-            Some(TargetObservation {
-                observation: WorkloadObservation::Running(_) | WorkloadObservation::Starting(_),
-                ..
-            })
-        );
-        if !running {
-            // A workload this pass may create or start is announced once a pass sees it
-            // running, even when that action fails after acting.
-            self.workload_lifecycle.forget(
-                &desired.model_deployment_id,
-                crate::model::log_sources::MODEL_LOG_SOURCE_NAME,
-            );
-        }
-        match observation {
-            None => {
-                if observation_missing && previously_realized {
+            WorkloadTransition::StaleUnidentified => Err(configuration(
+                "Runtime returned an inconclusive stale observation",
+            )),
+            WorkloadTransition::Create { engine_vanished } => {
+                self.forget_announced_workload(desired);
+                if engine_vanished {
                     self.engine_integrations
                         .retire_inactive_deployment(&desired.model_deployment_id);
                 }
-                let created = self
-                    .runtimes
-                    .create_workload_admitted(
-                        &operation,
-                        &desired
-                            .placement
-                            .as_ref()
-                            .ok_or_else(|| {
-                                configuration("local model deployment has no exact placement")
-                            })?
-                            .execution_target_id,
-                        launch,
-                        &protected,
-                    )
-                    .await?;
-                self.record_engine_ran(desired, activation_state);
-                self.announce_started_workload(desired);
-                self.commit_operation(&operation, || ())?;
-                Ok(Some(created.into()))
+                self.create_workload(desired, launch, &operation, &protected, activation_state)
+                    .await
             }
-            Some(TargetObservation {
-                observation: WorkloadObservation::Absent(_),
-                ..
-            }) => {
-                if activation_state.is_some_and(|state| {
-                    resume_phase(state) == ModelDeploymentActivationPhase::StartInFlight
-                }) {
-                    self.persist_resume_uncertain(desired)?;
-                    warn!(
-                        event_kind = "model_lifecycle_problem",
-                        deployment_id = %desired.model_deployment_id,
-                        error_kind = "resume_start_uncertain",
-                        "retained workload disappeared before its Start outcome was confirmed",
-                    );
-                    return Ok(None);
-                }
-                if activation_state.is_some_and(|state| {
-                    resume_phase(state) == ModelDeploymentActivationPhase::AwaitingStart
-                }) {
+            WorkloadTransition::StartOutcomeLost => {
+                self.forget_announced_workload(desired);
+                self.persist_resume_uncertain(desired)?;
+                warn!(
+                    event_kind = "model_lifecycle_problem",
+                    deployment_id = %desired.model_deployment_id,
+                    error_kind = "resume_start_uncertain",
+                    "retained workload disappeared before its Start outcome was confirmed",
+                );
+                Ok(None)
+            }
+            WorkloadTransition::Recreate {
+                reset_resume_activation,
+            } => {
+                self.forget_announced_workload(desired);
+                if reset_resume_activation {
                     self.persist_resume_activation(
                         desired,
                         ModelDeploymentActivationPhase::Unspecified,
@@ -2409,39 +2376,14 @@ where
                 }
                 self.engine_integrations
                     .retire_inactive_deployment(&desired.model_deployment_id);
-                let created = self
-                    .runtimes
-                    .create_workload_admitted(
-                        &operation,
-                        &desired
-                            .placement
-                            .as_ref()
-                            .ok_or_else(|| {
-                                configuration("local model deployment has no exact placement")
-                            })?
-                            .execution_target_id,
-                        launch,
-                        &protected,
-                    )
-                    .await?;
-                self.record_engine_ran(desired, activation_state);
-                self.announce_started_workload(desired);
-                self.commit_operation(&operation, || ())?;
-                Ok(Some(created.into()))
+                self.create_workload(desired, launch, &operation, &protected, activation_state)
+                    .await
             }
-            Some(TargetObservation {
-                observation:
-                    WorkloadObservation::Stopped {
-                        workload,
-                        exit_status,
-                    },
-                ..
-            }) if activation_state.is_some_and(|state| {
-                resume_phase(state) == ModelDeploymentActivationPhase::StartInFlight
-                    && resume_matches_lifecycle(state, desired.lifecycle_generation)
-                    && resume_matches_generation(state, generation)
-            }) =>
-            {
+            WorkloadTransition::StartUnconfirmed {
+                workload,
+                exit_status,
+            } => {
+                self.forget_announced_workload(desired);
                 Ok(Some(TransitionedWorkload::from(
                     WorkloadObservation::Stopped {
                         workload,
@@ -2449,18 +2391,11 @@ where
                     },
                 )))
             }
-            Some(TargetObservation {
+            WorkloadTransition::ResumeStart {
                 execution_target_id,
-                observation: WorkloadObservation::Stopped { workload, .. },
-            }) if activation_state.is_some_and(|state| {
-                resume_phase(state) == ModelDeploymentActivationPhase::AwaitingStart
-                    && resume_matches_lifecycle(state, desired.lifecycle_generation)
-                    && state.activation.as_ref().is_some_and(|activation| {
-                        activation.workload_generation.is_none()
-                            || activation.workload_generation == Some(generation)
-                    })
-            }) =>
-            {
+                workload,
+            } => {
+                self.forget_announced_workload(desired);
                 // Fence the side effect before runtime Start; recovery never retries an unknown call.
                 self.commit_operation(&operation, || {
                     self.persist_resume_activation(
@@ -2489,14 +2424,12 @@ where
                 })??;
                 Ok(Some(started.into()))
             }
-            Some(TargetObservation {
-                observation:
-                    WorkloadObservation::Stopped {
-                        workload,
-                        exit_status,
-                    },
+            WorkloadTransition::Stopped {
                 execution_target_id,
-            }) => {
+                workload,
+                exit_status,
+            } => {
+                self.forget_announced_workload(desired);
                 if let CrashDecision::Fail(failure) = self.decide_stop(desired, activation_state) {
                     return Ok(Some(TransitionedWorkload {
                         observation: WorkloadObservation::Stopped {
@@ -2522,17 +2455,61 @@ where
                 self.commit_operation(&operation, || ())?;
                 Ok(Some(started.into()))
             }
-            Some(TargetObservation { observation, .. }) => {
-                if running {
-                    self.record_engine_ran(desired, activation_state);
-                    self.workload_lifecycle.running(
-                        &desired.model_deployment_id,
-                        crate::model::log_sources::MODEL_LOG_SOURCE_NAME,
-                    );
-                }
+            WorkloadTransition::Running(observation) => {
+                self.record_engine_ran(desired, activation_state);
+                self.workload_lifecycle.running(
+                    &desired.model_deployment_id,
+                    crate::model::log_sources::MODEL_LOG_SOURCE_NAME,
+                );
+                Ok(Some(observation.into()))
+            }
+            WorkloadTransition::Observe(observation) => {
+                self.forget_announced_workload(desired);
                 Ok(Some(observation.into()))
             }
         }
+    }
+
+    /// Creates the deployment's engine workload on its placed target under `operation` and
+    /// announces it started.
+    async fn create_workload(
+        &self,
+        desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+        launch: &dotcore_runtime::WorkloadLaunch,
+        operation: &LifecycleOperationToken,
+        protected: &crate::management_logs::ProtectedLogValues,
+        activation_state: Option<&dotcore_proto::dotcore::model::v1::ModelDeploymentState>,
+    ) -> Result<Option<TransitionedWorkload>, ModelLifecycleError> {
+        let created = self
+            .runtimes
+            .create_workload_admitted(
+                operation,
+                &desired
+                    .placement
+                    .as_ref()
+                    .ok_or_else(|| configuration("local model deployment has no exact placement"))?
+                    .execution_target_id,
+                launch,
+                protected,
+            )
+            .await?;
+        self.record_engine_ran(desired, activation_state);
+        self.announce_started_workload(desired);
+        self.commit_operation(operation, || ())?;
+        Ok(Some(created.into()))
+    }
+
+    /// Forgets that the deployment's engine workload was announced, before an action that may
+    /// create or start it, so a pass that sees it running announces it even when that action
+    /// fails after acting.
+    fn forget_announced_workload(
+        &self,
+        desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+    ) {
+        self.workload_lifecycle.forget(
+            &desired.model_deployment_id,
+            crate::model::log_sources::MODEL_LOG_SOURCE_NAME,
+        );
     }
 
     /// Tells the node's log follows of the deployment that its engine workload was created or
@@ -3404,29 +3381,29 @@ impl Drop for PassWakeup<'_> {
 async fn replace_stale_workload_admitted(
     runtimes: &RuntimeTargetMap,
     token: &LifecycleOperationToken,
-    stale: TargetObservation,
-) -> Result<Option<WorkloadObservation>, ModelLifecycleError> {
-    let Some(workload) = observation_identity(&stale.observation) else {
-        return Err(configuration(
-            "Runtime returned an inconclusive stale observation",
-        ));
-    };
-    if !matches!(
-        stale.observation,
-        WorkloadObservation::Stopped { .. } | WorkloadObservation::Absent(_)
-    ) {
+    stale: StaleWorkload,
+) -> Result<(), ModelLifecycleError> {
+    if stale.stop {
         runtimes
-            .stop_workload_admitted(token, &stale.execution_target_id, &workload.workload_id)
+            .stop_workload_admitted(
+                token,
+                &stale.execution_target_id,
+                &stale.workload.workload_id,
+            )
             .await?;
         runtimes.commit_operation(token, || ())?;
     }
-    if !matches!(stale.observation, WorkloadObservation::Absent(_)) {
+    if stale.remove {
         runtimes
-            .remove_workload_admitted(token, &stale.execution_target_id, &workload.workload_id)
+            .remove_workload_admitted(
+                token,
+                &stale.execution_target_id,
+                &stale.workload.workload_id,
+            )
             .await?;
         runtimes.commit_operation(token, || ())?;
     }
-    Ok(None)
+    Ok(())
 }
 
 /// Values startup output and failure text never show: the deployment's secret engine parameter

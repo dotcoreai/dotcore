@@ -6825,9 +6825,16 @@ async fn replacement_session_rejects_suspended_create_and_start_completions() {
                     .transition_workload(
                         &desired_deployment,
                         &launch,
-                        observation,
-                        false,
-                        false,
+                        super::workload_transition::workload_transition(
+                            super::workload_transition::WorkloadTransitionInput {
+                                observation,
+                                activation: None,
+                                lifecycle_generation: desired_deployment.lifecycle_generation,
+                                workload_generation: launch.correlation.reconcile_generation,
+                                artifacts_replaced: false,
+                                previously_realized: false,
+                            },
+                        ),
                         None,
                     )
                     .await
