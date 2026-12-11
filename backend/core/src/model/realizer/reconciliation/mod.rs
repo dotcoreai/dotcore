@@ -47,10 +47,7 @@ use super::{
     ModelRealizerInner,
     ownership::{validate_action_observation, validate_observations},
 };
-use crate::model::controller::{
-    construction::site_with_deployments,
-    serving_targets::{ReadyServingTarget, serving_targets},
-};
+use crate::model::controller::serving_targets::{ReadyServingTarget, serving_targets};
 use crate::model::current_state::CurrentStateRepository;
 use crate::model::deployment_state::{
     RegisteredObservationStatus, apply_observation, checking_model_artifacts_state, configuration,
@@ -62,6 +59,7 @@ use crate::model::deployment_state::{
     resuming_state, runtime_startup_progress_state, unavailable_state, verification_progress_state,
 };
 use crate::model::lifecycle::ModelLifecycleError;
+use crate::model::realizer::construction::site_with_deployments;
 use crate::model::realizer::launch::{resolved_launch, selected_target, workload_launch};
 use crate::model::realizer::preparation::{PreparationEntry, PreparationLease, PreparationTicket};
 use crate::{
@@ -208,7 +206,7 @@ where
         let site = site_with_deployments(&self.desired, &self.runtimes).map_err(desired_error)?;
         validate_observations(&site, &self.runtimes, &observations)?;
         let snapshot = self.state.snapshot().map_err(current_error)?;
-        let missing = crate::model::controller::construction::missing_current_records(
+        let missing = crate::model::realizer::construction::missing_current_records(
             &site,
             &snapshot.model_deployments,
             &observations,

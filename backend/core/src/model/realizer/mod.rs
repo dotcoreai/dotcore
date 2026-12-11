@@ -14,6 +14,7 @@ use crate::{
 };
 
 pub(in crate::model) mod accelerator_memory;
+pub(in crate::model) mod construction;
 pub(in crate::model) mod launch;
 pub(in crate::model) mod launch_pins;
 pub(crate) mod metrics;

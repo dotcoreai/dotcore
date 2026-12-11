@@ -89,8 +89,6 @@ const MODEL_ALLOWED: &[(&str, &str)] = &[
     // kept until the owner's collaborators move out of `model/controller/`
     ("model/owner/upstream_reconciliation.rs", "controller"),
     // kept until the realizer's collaborators move out of `model/controller/`
-    ("model/realizer/node_logs.rs", "controller"),
-    // kept until the realizer's collaborators move out of `model/controller/`
     ("model/realizer/reconciliation/mod.rs", "controller"),
 ];
 

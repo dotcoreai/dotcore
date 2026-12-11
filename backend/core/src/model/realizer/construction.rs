@@ -1,11 +1,8 @@
-//! Builds the manager's model owner and a node's model realizer, validating
-//! their inputs before any lifecycle work starts.
+//! Builds a node's model realizer, validating its inputs before any lifecycle work starts.
 //!
-//! The owner is built over declarations and the owner's current state only and
-//! rejects a current state that belongs to another site. A realizer is built
-//! over its node input, node store, and runtime targets, and rejects a
-//! mismatched site ID and malformed runtime observations, so no lifecycle work
-//! ever starts from a misconfigured site or runtime.
+//! A realizer is built over its node input, node store, and runtime targets, and rejects a
+//! mismatched site ID and malformed runtime observations, so no lifecycle work ever starts from a
+//! misconfigured site or runtime.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -29,117 +26,21 @@ use dotcore_site::{
 use tokio::sync::Mutex as AsyncMutex;
 use tracing::warn;
 
-use super::InferenceController;
 use crate::model::deployment_state::{
-    configuration, configuration_with_source, current_error, desired_state, is_absent,
-    observation_identity, state_from_observation, unloading_state,
+    configuration, current_error, desired_state, is_absent, observation_identity,
+    state_from_observation, unloading_state,
 };
 use crate::model::realizer::ownership::{validate_desired, validate_observations};
 use crate::model::realizer::reconciliation::paused_initial_state;
-use crate::model::{lifecycle::ModelLifecycleError, realizer::ModelRealizerInner};
-use crate::serving_state::{LocalServingTargetsPublisher, ServingTargetsPublisher};
+use crate::model::{
+    lifecycle::ModelLifecycleError,
+    realizer::{ModelRealizer, ModelRealizerInner},
+};
+use crate::serving_state::LocalServingTargetsPublisher;
 use crate::{
     dispatch::model::{RuntimeTargetMap, TargetObservation},
     model::current_state::CurrentStateRepository,
 };
-
-#[expect(
-    private_bounds,
-    reason = "the public selected controller alias retains private owner-specific repository ports"
-)]
-impl<D, S> InferenceController<D, S>
-where
-    D: crate::model::owner::DesiredDeploymentRepository + Clone + 'static,
-    S: CurrentStateRepository + Clone + 'static,
-{
-    /// Creates the manager-owned lifecycle authority over `desired` declarations and the owner's
-    /// current `state`, after checking that both belong to the same site.
-    pub(crate) fn new(
-        desired: D,
-        state: S,
-        target_capabilities: Arc<dyn TargetCapabilitySource>,
-        timing: ModelTiming,
-        clock: Arc<dyn Clock>,
-    ) -> Result<Self, ModelLifecycleError> {
-        let verification_http = Arc::new(
-            crate::model::upstream::ReqwestVerificationHttp::new().map_err(|source| {
-                configuration_with_source("failed to create upstream verification client", source)
-            })?,
-        );
-        Self::new_with_health(
-            desired,
-            state,
-            target_capabilities,
-            health(verification_http),
-            timing,
-            clock,
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn new_with_verification(
-        desired: D,
-        state: S,
-        verification_http: Arc<dyn crate::model::upstream::VerificationHttp>,
-    ) -> Result<Self, ModelLifecycleError> {
-        Self::new_with_health(
-            desired,
-            state,
-            crate::model::controller::test_support::test_target_capability_source(),
-            health(verification_http),
-            Timing::test().model,
-            Arc::new(SystemClock),
-        )
-    }
-
-    fn new_with_health(
-        desired: D,
-        state: S,
-        target_capabilities: Arc<dyn TargetCapabilitySource>,
-        health: crate::model::upstream::HealthDependencies,
-        timing: ModelTiming,
-        clock: Arc<dyn Clock>,
-    ) -> Result<Self, ModelLifecycleError> {
-        let declared_site_id = desired
-            .declaration_snapshot()
-            .map_err(crate::model::deployment_state::desired_error)?
-            .site_id;
-        if state.snapshot().map_err(current_error)?.site_id != declared_site_id {
-            return Err(configuration(
-                "current-state site ID does not match desired site",
-            ));
-        }
-        let operation = Arc::new(AsyncMutex::new(()));
-        let (serving_targets_publisher, serving_targets_source) = ServingTargetsPublisher::new();
-        let upstream = crate::model::owner::upstream_reconciliation::UpstreamReconciler::new(
-            desired.clone(),
-            state.clone(),
-            Arc::clone(&operation),
-            serving_targets_publisher.clone(),
-            health,
-            timing,
-            Arc::clone(&clock),
-        )?;
-        Ok(InferenceController {
-            inner: Arc::new(super::ModelOwner {
-                desired,
-                state,
-                target_capabilities,
-                operation,
-                observer_started: std::sync::Mutex::new(false),
-                serving_targets_publisher,
-                serving_targets_source,
-                upstream: Arc::new(upstream),
-                remote_status: std::sync::RwLock::new(None),
-                node_logs: std::sync::RwLock::new(None),
-                site_workloads: std::sync::RwLock::new(None),
-                status_changes: Arc::default(),
-                timing,
-                clock,
-            }),
-        })
-    }
-}
 
 fn build_realizer<D, S, R>(
     site: Site,
@@ -149,7 +50,7 @@ fn build_realizer<D, S, R>(
     observations: Vec<TargetObservation>,
     artifact_cache_path: PathBuf,
     dependencies: ControllerDependencies,
-) -> Result<super::ModelRealizer<D, S, R>, ModelLifecycleError>
+) -> Result<ModelRealizer<D, S, R>, ModelLifecycleError>
 where
     D: crate::model::realizer::ModelRealizationInput + 'static,
     S: CurrentStateRepository + 'static,
@@ -322,7 +223,12 @@ pub(in crate::model) fn missing_current_records(
     Ok(missing)
 }
 
-impl<D> super::ModelRealizer<D, FileNodeState, super::DurableModelRealizationResults>
+impl<D>
+    ModelRealizer<
+        D,
+        FileNodeState,
+        crate::model::realizer::realization::DurableModelRealizationResults,
+    >
 where
     D: crate::model::realizer::ModelRealizationInput + 'static,
 {
@@ -337,7 +243,7 @@ where
         let input = node.input;
         let site = site_with_deployments(&input, &runtimes)
             .map_err(crate::model::deployment_state::desired_error)?;
-        let results = super::DurableModelRealizationResults::new(
+        let results = crate::model::realizer::realization::DurableModelRealizationResults::new(
             state.clone(),
             node.preparation_logs.clone(),
             node.workload_lifecycle.clone(),
@@ -367,7 +273,7 @@ where
 }
 
 #[cfg(test)]
-impl<D, S> super::ModelRealizer<D, S, D>
+impl<D, S> ModelRealizer<D, S, D>
 where
     D: crate::model::realizer::ModelRealizationInput
         + crate::model::realizer::ModelRealizationResults
@@ -507,16 +413,6 @@ struct ControllerDependencies {
     crash_window: Duration,
 }
 
-/// Upstream health dependencies over `verification_http`, with stable per-deployment jitter.
-fn health(
-    verification_http: Arc<dyn crate::model::upstream::VerificationHttp>,
-) -> crate::model::upstream::HealthDependencies {
-    crate::model::upstream::HealthDependencies {
-        verification_http,
-        jitter: Arc::new(crate::model::upstream::StableHealthJitter),
-    }
-}
-
 /// Projects the controller input assigned to the configured process-local runtime pools. Only
 /// deployments placed on those pools remain, so upstream deployments never reach a node realizer.
 pub(super) fn project_local_site(mut site: Site, runtimes: &RuntimeTargetMap) -> Site {
@@ -582,9 +478,7 @@ mod tests {
         repository::ModelSiteSnapshot, store::FileNodeState, view::fencing::NodeViewProjection,
     };
 
-    use super::{
-        ArtifactDependencies, InferenceController, site_with_deployments, validate_runtime_inputs,
-    };
+    use super::{ArtifactDependencies, site_with_deployments, validate_runtime_inputs};
     use crate::{
         dispatch::model::TargetObservation,
         model::{
@@ -597,28 +491,6 @@ mod tests {
             realizer::ModelRealizationInput,
         },
     };
-
-    #[test]
-    fn owner_rejects_current_state_of_another_site() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let desired = TestDesired::new(calls.clone());
-        desired.state.lock().expect("desired state").site_id = "another-site".to_owned();
-
-        let error = InferenceController::new(
-            desired,
-            TestCurrent::new(calls),
-            crate::model::controller::test_support::test_target_capability_source(),
-            Timing::test().model,
-            Arc::new(SystemClock),
-        )
-        .err()
-        .expect("mismatched owner state");
-
-        assert_eq!(
-            error.to_string(),
-            "Model lifecycle configuration failed: current-state site ID does not match desired site"
-        );
-    }
 
     #[test]
     fn controller_input_projects_only_deployments_for_configured_local_targets() {
@@ -1016,9 +888,13 @@ mod tests {
         site_id: String,
         projection: NodeViewProjection,
         directory: &std::path::Path,
-    ) -> super::NodeModelRealizerDependencies<super::super::test_support::ProjectedTestInput> {
+    ) -> super::NodeModelRealizerDependencies<
+        crate::model::controller::test_support::ProjectedTestInput,
+    > {
         super::NodeModelRealizerDependencies {
-            input: super::super::test_support::ProjectedTestInput::new(site_id, projection),
+            input: crate::model::controller::test_support::ProjectedTestInput::new(
+                site_id, projection,
+            ),
             composition: super::ModelControllerDependencies {
                 artifacts: ArtifactDependencies::default(),
                 target_capabilities:

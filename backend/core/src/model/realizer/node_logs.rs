@@ -27,9 +27,8 @@ use crate::{
         DeploymentLogError, DeploymentLogFollowQuery, DeploymentLogReadQuery, ProtectedLogValues,
     },
     model::{
-        controller::construction,
         log_sources::{model_source, select_sources},
-        realizer::ModelRealizationInput,
+        realizer::{ModelRealizationInput, construction},
     },
 };
 
@@ -540,7 +539,7 @@ mod tests {
             &[],
         )
         .expect("installed deployment resolves");
-        let site = crate::model::controller::construction::site_with_deployments(
+        let site = crate::model::realizer::construction::site_with_deployments(
             &NodeViewModelInput::new(view.model_input()),
             &runtimes,
         )
@@ -1037,7 +1036,7 @@ mod tests {
         runtimes: &RuntimeTargetMap,
         artifacts: &ArtifactManager,
     ) -> WorkloadLaunch {
-        let site = crate::model::controller::construction::site_with_deployments(
+        let site = crate::model::realizer::construction::site_with_deployments(
             &NodeViewModelInput::new(view.model_input()),
             runtimes,
         )

@@ -251,13 +251,11 @@ mod tests {
     };
 
     use super::{validate_action_observation, validate_observations, validate_observed_identity};
+    use crate::model::realizer::construction::validate_runtime_inputs;
     use crate::{
         dispatch::model::TargetObservation,
-        model::controller::{
-            construction::validate_runtime_inputs,
-            test_support::{
-                expected_identity, test_desired_deployment, test_runtime_target, test_site,
-            },
+        model::controller::test_support::{
+            expected_identity, test_desired_deployment, test_runtime_target, test_site,
         },
     };
 
