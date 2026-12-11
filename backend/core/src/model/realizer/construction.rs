@@ -425,7 +425,7 @@ pub(super) fn project_local_site(mut site: Site, runtimes: &RuntimeTargetMap) ->
     site
 }
 
-pub(super) fn site_with_deployments<D: crate::model::realizer::ModelRealizationInput>(
+pub(super) fn site_with_deployments<D: crate::model::realizer::ModelRealizationInput + ?Sized>(
     desired: &D,
     runtimes: &RuntimeTargetMap,
 ) -> Result<Site, SiteRepositoryError> {

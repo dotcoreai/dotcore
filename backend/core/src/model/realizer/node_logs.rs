@@ -41,8 +41,8 @@ use crate::{
 /// or while a deployment waits for its engine pin, no workload can exist, so its workload source
 /// reads as not created yet while its steps stay readable. A follow of every source also
 /// receives the workload changes the realizer publishes, so it can announce the workload again.
-pub(crate) struct NodeModelLogs<D> {
-    input: D,
+pub(crate) struct NodeModelLogs {
+    input: Arc<dyn ModelRealizationInput>,
     runtimes: RuntimeTargetMap,
     artifacts: ArtifactManager,
     realizer_started: Arc<AtomicBool>,
@@ -50,9 +50,9 @@ pub(crate) struct NodeModelLogs<D> {
     lifecycle: WorkloadLifecycle,
 }
 
-impl<D: ModelRealizationInput> NodeModelLogs<D> {
+impl NodeModelLogs {
     pub(crate) fn new(
-        input: D,
+        input: impl ModelRealizationInput + 'static,
         runtimes: RuntimeTargetMap,
         artifacts: ArtifactManager,
         realizer_started: Arc<AtomicBool>,
@@ -60,7 +60,7 @@ impl<D: ModelRealizationInput> NodeModelLogs<D> {
         lifecycle: WorkloadLifecycle,
     ) -> Self {
         Self {
-            input,
+            input: Arc::new(input),
             runtimes,
             artifacts,
             realizer_started,
@@ -75,7 +75,7 @@ impl<D: ModelRealizationInput> NodeModelLogs<D> {
         requested_sources: &[String],
     ) -> Result<NodeLogSource, DeploymentLogError> {
         let resolved = resolve_runtime_source(
-            &self.input,
+            self.input.as_ref(),
             &self.runtimes,
             &self.artifacts,
             deployment_id,
@@ -146,7 +146,7 @@ impl<D: ModelRealizationInput> NodeModelLogs<D> {
     }
 }
 
-impl<D: ModelRealizationInput> DeploymentLogOwner for NodeModelLogs<D> {
+impl DeploymentLogOwner for NodeModelLogs {
     fn read_logs<'a>(
         &'a self,
         deployment_id: &'a str,
@@ -254,7 +254,7 @@ struct LocalSource {
 }
 
 fn resolve_runtime_source(
-    desired: &impl ModelRealizationInput,
+    desired: &dyn ModelRealizationInput,
     runtimes: &RuntimeTargetMap,
     artifacts: &ArtifactManager,
     deployment_id: &str,
@@ -954,7 +954,7 @@ mod tests {
     /// the manager opens it.
     async fn node_follow_of_every_source(
         view: &AcceptedNodeViewAuthority,
-        logs: &Arc<NodeModelLogs<NodeViewModelInput>>,
+        logs: &Arc<NodeModelLogs>,
     ) -> impl futures_util::Stream<Item = Result<FollowDeploymentLogsResponse, tonic::Status>> + Unpin
     {
         let service = DeploymentLogService::new(

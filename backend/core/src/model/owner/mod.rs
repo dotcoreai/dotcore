@@ -82,7 +82,7 @@ struct ModelOwner<D, S> {
     observer_started: Mutex<bool>,
     serving_targets_publisher: ServingTargetsPublisher,
     serving_targets_source: ServingTargetsSource,
-    upstream: Arc<upstream_reconciliation::UpstreamReconciler<D, S>>,
+    upstream: Arc<upstream_reconciliation::UpstreamReconciler>,
     remote_status: std::sync::RwLock<Option<ManagerNodeControlCoordinator>>,
     node_logs: std::sync::RwLock<Option<crate::deployment_logs::NodeDeploymentLogs>>,
 

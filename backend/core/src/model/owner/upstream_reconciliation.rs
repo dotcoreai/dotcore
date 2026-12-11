@@ -49,9 +49,9 @@ use crate::serving_state::{ServingTarget, ServingTargetsPublisher};
 /// It reads the owner's authoritative declarations, writes the owner's current state, and shares
 /// the owner's lifecycle operation fence, so a declaration mutation and a stale probe result or
 /// publication can never interleave.
-pub(super) struct UpstreamReconciler<D, S> {
-    desired: D,
-    state: S,
+pub(super) struct UpstreamReconciler {
+    desired: Arc<dyn ModelDeclarationRepository>,
+    state: Arc<dyn CurrentStateRepository>,
     operation: Arc<AsyncMutex<()>>,
     serving_targets_publisher: ServingTargetsPublisher,
     verification_http: Arc<dyn VerificationHttp>,
@@ -63,16 +63,12 @@ pub(super) struct UpstreamReconciler<D, S> {
     wakeup: Arc<Notify>,
 }
 
-impl<D, S> UpstreamReconciler<D, S>
-where
-    D: ModelDeclarationRepository,
-    S: CurrentStateRepository,
-{
+impl UpstreamReconciler {
     /// Creates the reconciler and records a Loading state for every declared upstream deployment
     /// that has no current record yet, so the owner can project it before the first probe.
     pub(super) fn new(
-        desired: D,
-        state: S,
+        desired: impl ModelDeclarationRepository + 'static,
+        state: impl CurrentStateRepository + 'static,
         operation: Arc<AsyncMutex<()>>,
         serving_targets_publisher: ServingTargetsPublisher,
         health: HealthDependencies,
@@ -81,8 +77,8 @@ where
     ) -> Result<Self, ModelLifecycleError> {
         let wakeup = desired.register_change_listener();
         let reconciler = Self {
-            desired,
-            state,
+            desired: Arc::new(desired),
+            state: Arc::new(state),
             operation,
             serving_targets_publisher,
             verification_http: health.verification_http,
@@ -537,11 +533,7 @@ where
     }
 }
 
-impl<D, S> UpstreamReconciler<D, S>
-where
-    D: ModelDeclarationRepository + 'static,
-    S: CurrentStateRepository + 'static,
-{
+impl UpstreamReconciler {
     /// Starts the loop that reconciles after each owner mutation or site change and otherwise
     /// wakes for the next due probe. The loop stops once the reconciler is dropped.
     pub(super) fn start(self: &Arc<Self>) {
@@ -559,7 +551,7 @@ where
     }
 }
 
-impl<D, S> Drop for UpstreamReconciler<D, S> {
+impl Drop for UpstreamReconciler {
     fn drop(&mut self) {
         self.health_shutdown.cancel();
     }
@@ -572,15 +564,12 @@ struct UpstreamHealthEntry {
 }
 
 /// Reconciles on `schedule` and after each `wakeup`, never keeping the reconciler alive.
-async fn run_observer<D, S>(
-    reconciler: Weak<UpstreamReconciler<D, S>>,
+async fn run_observer(
+    reconciler: Weak<UpstreamReconciler>,
     wakeup: Arc<Notify>,
     schedule: ReconcileSchedule,
     clock: Arc<dyn Clock>,
-) where
-    D: ModelDeclarationRepository,
-    S: CurrentStateRepository,
-{
+) {
     let mut cadence = ReconcileCadence::new(schedule);
     loop {
         let Some(reconciler) = reconciler.upgrade() else {
@@ -1101,10 +1090,7 @@ mod tests {
             .expect("upstream reconciliation");
     }
 
-    fn test_reconciler(
-        desired: TestDesired,
-        state: TestCurrent,
-    ) -> UpstreamReconciler<TestDesired, TestCurrent> {
+    fn test_reconciler(desired: TestDesired, state: TestCurrent) -> UpstreamReconciler {
         UpstreamReconciler::new(
             desired,
             state,
