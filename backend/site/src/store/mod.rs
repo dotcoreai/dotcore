@@ -7,6 +7,7 @@
 //! sections mutate and validate their records through the stores' typed transactions.
 
 mod node;
+mod record;
 mod site;
 mod storage;
 
@@ -24,13 +25,18 @@ use sha2::{Digest, Sha256};
 use crate::repository::SiteRepositoryError;
 pub use node::{FileNodeState, NodeStoreLayoutError};
 pub use node::{prepare_joined_node_store, prepare_site_node_store};
+pub use record::{
+    CurrentRecord, RecordMutation, advance_storage_revision, remove_record, sort_records,
+    upsert_record,
+};
 pub use site::{FileCurrentState, InMemoryCurrentState};
 
 pub(crate) const FORMAT_VERSION: u32 = 2;
 pub(crate) const MAX_STATE_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Failures of the site store and the node store: envelope validation, revision exhaustion, and
-/// storage and durability outcomes. Section owners map them into their own error types.
+/// Failures of the site store and the node store: envelope validation, revisioned record writes,
+/// revision exhaustion, and storage and durability outcomes. Section owners map them into their
+/// own error types.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("desired site failure")]
@@ -41,6 +47,15 @@ pub enum StoreError {
 
     #[error("current-state revision is exhausted")]
     RevisionExhausted,
+
+    #[error("current-state deployment already exists")]
+    AlreadyExists,
+
+    #[error("current-state deployment was not found")]
+    NotFound,
+
+    #[error("current-state revision does not match")]
+    RevisionConflict,
 
     #[error("current state protobuf decode failed: {0}")]
     Decode(#[from] prost::DecodeError),
@@ -225,7 +240,7 @@ pub fn reserve_lifecycle_generation(
         }
     };
     records.sort_by(|left, right| left.deployment_id.cmp(&right.deployment_id));
-    state.storage_revision = StoreError::next_revision(state.storage_revision)?;
+    advance_storage_revision(state)?;
     Ok(record)
 }
 
