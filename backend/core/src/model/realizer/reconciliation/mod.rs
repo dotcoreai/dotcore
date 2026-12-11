@@ -3425,32 +3425,6 @@ impl Drop for PassWakeup<'_> {
     }
 }
 
-#[cfg(test)]
-pub(super) async fn replace_stale_workload(
-    runtimes: &RuntimeTargetMap,
-    stale: TargetObservation,
-) -> Result<Option<WorkloadObservation>, ModelLifecycleError> {
-    let Some(workload) = observation_identity(&stale.observation) else {
-        return Err(configuration(
-            "Runtime returned an inconclusive stale observation",
-        ));
-    };
-    if !matches!(
-        stale.observation,
-        WorkloadObservation::Stopped { .. } | WorkloadObservation::Absent(_)
-    ) {
-        runtimes
-            .stop_workload(&stale.execution_target_id, &workload.workload_id)
-            .await?;
-    }
-    if !matches!(stale.observation, WorkloadObservation::Absent(_)) {
-        runtimes
-            .remove_workload(&stale.execution_target_id, &workload.workload_id)
-            .await?;
-    }
-    Ok(None)
-}
-
 async fn replace_stale_workload_admitted(
     runtimes: &RuntimeTargetMap,
     token: &LifecycleOperationToken,

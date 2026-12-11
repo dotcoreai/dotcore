@@ -41,6 +41,10 @@ use dotcore_runtime_backends::simulated::{
     SimulatedStartupConfig,
 };
 use dotcore_site::{
+    node::target_inventory::{
+        NodeAcceleratorObservation, RuntimePlatformObservation, StaticTargetCapabilitySource,
+        TargetCapabilityReconciler, TargetCapabilitySource,
+    },
     repository::ModelSiteSnapshot,
     store::FileNodeState,
     view::fencing::{
@@ -60,7 +64,7 @@ use tracing::{debug, info, info_span};
 use super::{
     DownloadProgressKind, DownloadProgressPublication, ModelLifecycleError,
     ObservedPreparationProgress, ReconcileOutcome, emit_observer_failure, paused_initial_state,
-    replace_stale_workload, runtime_startup_progress_state,
+    runtime_startup_progress_state,
 };
 use crate::model::realizer::launch::{resolved_launch, selected_target, workload_launch};
 use crate::model::realizer::preparation::PreparationCoordinator;
@@ -3339,6 +3343,523 @@ impl CrashHarness {
 }
 
 #[tokio::test]
+async fn recovery_required_withdraws_the_serving_target_before_it_writes_the_barrier() {
+    let harness = EffectHarness::serving().await;
+    harness.declare(|deployment| deployment.lifecycle_recovery_required = true);
+
+    assert_eq!(harness.reconcile().await, ["withdraw", "write Ready"]);
+    assert!(harness.record().recovery_barrier.is_some());
+}
+
+#[tokio::test]
+async fn a_generation_rebind_withdraws_the_serving_target_then_writes_then_logs() {
+    let harness = EffectHarness::serving().await;
+    let generation = harness.declaration().lifecycle_generation;
+    harness.retain(|record| {
+        record.state.as_mut().expect("retained state").activation = Some(
+            dotcore_proto::dotcore::model::v1::ModelDeploymentActivation {
+                phase: 0,
+                workload_generation: None,
+                lifecycle_generation: generation + 1,
+            },
+        );
+    });
+
+    assert_eq!(
+        harness.reconcile().await,
+        [
+            "withdraw",
+            "write Ready",
+            "log model_lifecycle_generation_rebound"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_pause_withdraws_the_serving_target_before_it_stops_the_workload() {
+    let harness = EffectHarness::serving().await;
+    harness
+        .desired
+        .transition("deployment", ModelDeploymentDesiredState::Paused);
+
+    assert_eq!(
+        harness.reconcile().await,
+        ["withdraw", "stop", "write Pausing"]
+    );
+}
+
+#[tokio::test]
+async fn a_failed_deployment_only_withdraws_its_serving_target() {
+    let harness = EffectHarness::serving().await;
+    harness.retain(|record| {
+        record.state.as_mut().expect("retained state").status =
+            ModelDeploymentStatus::Failed as i32;
+    });
+
+    assert_eq!(harness.reconcile().await, ["withdraw"]);
+}
+
+#[tokio::test]
+async fn a_recovered_resume_intent_writes_and_logs_before_the_publication_withdraws() {
+    let harness = EffectHarness::serving().await;
+    harness.retain(|record| {
+        record.state.as_mut().expect("retained state").status =
+            ModelDeploymentStatus::Paused as i32;
+    });
+
+    assert_eq!(
+        harness.reconcile().await,
+        [
+            "write Loading",
+            "log model_resume_intent_recovered",
+            "withdraw"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_capability_mismatch_writes_then_withdraws_then_logs() {
+    let mut harness = EffectHarness::serving().await;
+    harness.inner.target_capabilities = crate::model::test_support::test_target_capability_source();
+
+    assert_eq!(
+        harness.reconcile().await,
+        [
+            "write Failed",
+            "withdraw",
+            "log model_target_capability_mismatch"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_crash_restart_withdraws_logs_and_announces_one_start() {
+    let harness = EffectHarness::serving().await;
+    harness.observe(WorkloadObservation::Stopped {
+        workload: harness.workload.clone(),
+        exit_status: Some(9),
+    });
+
+    assert_eq!(
+        harness.reconcile().await,
+        [
+            "withdraw",
+            "log model_crash_restart",
+            "start",
+            "write Loading"
+        ]
+    );
+    assert_eq!(harness.announcements(), 1);
+
+    assert_eq!(harness.reconcile().await, Vec::<String>::new());
+    assert_eq!(
+        harness.announcements(),
+        0,
+        "a started workload seen starting is not announced again"
+    );
+}
+
+#[tokio::test]
+async fn a_stale_workload_is_withdrawn_stopped_and_removed_before_its_replacement_is_created() {
+    let harness = EffectHarness::serving().await;
+    let mut stale = harness.workload.clone();
+    stale.workload_id = WorkloadId("stale-workload".to_owned());
+    stale.correlation.reconcile_generation += 1;
+    harness.observe(WorkloadObservation::Running(stale));
+    harness.create(Some(WorkloadObservation::Starting(
+        harness.workload.clone(),
+    )));
+
+    assert_eq!(
+        harness.reconcile().await,
+        ["withdraw", "stop", "remove", "create", "write Loading"]
+    );
+    assert_eq!(harness.announcements(), 1);
+
+    assert_eq!(harness.reconcile().await, Vec::<String>::new());
+    assert_eq!(
+        harness.announcements(),
+        0,
+        "a created workload seen starting is not announced again"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_create_forgets_the_announcement_so_the_next_running_workload_is_announced() {
+    let harness = EffectHarness::serving().await;
+    harness.observe(WorkloadObservation::Absent(harness.workload.clone()));
+    harness.create(None);
+
+    assert_eq!(harness.reconcile().await, ["withdraw", "create"]);
+    assert_eq!(harness.announcements(), 0);
+
+    harness.observe(WorkloadObservation::Starting(harness.workload.clone()));
+    harness.reconcile().await;
+    assert_eq!(harness.announcements(), 1);
+}
+
+/// A node realizer over one present deployment whose engine runs ready and is served. Each pass
+/// reports its effects in order: runtime calls, current-state writes with their status, serving
+/// target withdrawals and publications, and the pass's pinned log events.
+struct EffectHarness {
+    desired: TestDesired,
+    current: TestCurrent,
+    inner: ModelRealizerInner<TestDesired, EffectCurrent, TestDesired>,
+    observation: Arc<Mutex<WorkloadObservation>>,
+    created: Arc<Mutex<Option<WorkloadObservation>>>,
+    changes: Mutex<crate::deployment_logs::WorkloadChanges>,
+    workload: ObservedWorkload,
+}
+
+impl EffectHarness {
+    /// Builds the harness and runs the pass that serves the running engine.
+    async fn serving() -> Self {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let desired = TestDesired::new(calls.clone());
+        let mut deployment = test_desired_deployment("model", ModelDeploymentDesiredState::Present);
+        // The engine needs a newer driver than the default target reports, which only the
+        // target's capabilities decide.
+        let Some(ModelDeploymentSnapshotSource::Local(local)) = deployment
+            .snapshot
+            .as_mut()
+            .and_then(|snapshot| snapshot.source.as_mut())
+        else {
+            panic!("local snapshot");
+        };
+        local
+            .engine_artifact
+            .as_mut()
+            .expect("snapshot engine")
+            .minimum_nvidia_driver_major_version = 999;
+        let workload = crate::model::test_support::expected_identity(
+            &test_site(),
+            &deployment,
+            dotcore_runtime_backends::simulated::BACKEND_ID,
+        );
+        desired
+            .state
+            .lock()
+            .expect("desired state")
+            .model_deployments
+            .push(deployment);
+        let current = TestCurrent::new(calls);
+        current
+            .upsert(current_deployment("deployment"), None)
+            .expect("current state");
+        let observation = Arc::new(Mutex::new(WorkloadObservation::Running(workload.clone())));
+        let created = Arc::new(Mutex::new(None));
+        let mut builder = RuntimeTargetMapBuilder::new();
+        builder
+            .insert(
+                "target-one",
+                EffectRuntime {
+                    observation: observation.clone(),
+                    created: created.clone(),
+                },
+            )
+            .expect("Runtime adapter");
+        let (serving_targets_publisher, serving_targets_source) =
+            crate::serving_state::ServingTargetsPublisher::new();
+        let source = serving_targets_source.clone();
+        serving_targets_source.register_change_observer(Arc::new(move || {
+            let published = source.snapshot().targets.iter().any(
+                |target: &crate::serving_state::LocalServingTarget| {
+                    target.deployment_id.0 == "deployment"
+                },
+            );
+            effect(if published { "publish" } else { "withdraw" });
+        }));
+        let workload_lifecycle = crate::deployment_logs::WorkloadLifecycle::new();
+        let changes = Mutex::new(workload_lifecycle.subscribe("deployment"));
+        let inner = ModelRealizerInner {
+            workload_lifecycle,
+            preparation_logs: crate::deployment_logs::PreparationLogs::on_system_clock(
+                std::path::Path::new("/test-preparation-logs"),
+            ),
+            results: desired.clone(),
+            target_capabilities: capability_source("1000.0.0"),
+            desired: desired.clone(),
+            state: EffectCurrent(current.clone()),
+            runtimes: builder.build().expect("Runtime map"),
+            engine_integrations: crate::model::test_support::test_engine_integrations(),
+            operation: Arc::new(AsyncMutex::new(())),
+            reconciliation: AsyncMutex::new(()),
+            preparations: PreparationCoordinator::from_deployments(&[])
+                .expect("preparation coordinator"),
+            observer_started: Mutex::new(false),
+            wakeup: Arc::new(Notify::new()),
+            artifacts: ArtifactManager::from_parts(
+                dotcore_artifact::ModelArtifactCache::new("/test-cache".into())
+                    .expect("test cache"),
+                Some(crate::model::realizer::test_support::ready_oci_preparer()),
+            ),
+            serving_targets_publisher,
+            serving_targets_source,
+            accelerator_attribution: None,
+            shutdown: tokio_util::sync::CancellationToken::new(),
+            timing: Timing::test().model,
+            clock: Arc::new(SystemClock),
+            crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
+        };
+        let harness = Self {
+            desired,
+            current,
+            inner,
+            observation,
+            created,
+            changes,
+            workload,
+        };
+        assert_eq!(harness.reconcile().await, ["write Ready", "publish"]);
+        assert_eq!(
+            harness.announcements(),
+            1,
+            "a workload seen running is announced"
+        );
+        harness
+    }
+
+    /// Runs one pass and returns its effects in order.
+    async fn reconcile(&self) -> Vec<String> {
+        let (result, records, _) = capture_records_async(|| self.inner.reconcile()).await;
+        result.expect("reconciliation pass");
+        records
+            .iter()
+            .filter_map(|record| {
+                let Record::Event { fields, .. } = record else {
+                    return None;
+                };
+                let field = |name: &str| fields.get(name).map(|value| value.trim_matches('"'));
+                match field("event_kind")? {
+                    "test_effect" => field("effect").map(str::to_owned),
+                    kind if PINNED_EVENTS.contains(&kind) => Some(format!("log {kind}")),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
+    /// Makes every later discovery report `observation` for the deployment's engine.
+    fn observe(&self, observation: WorkloadObservation) {
+        *self.observation.lock().expect("observation") = observation;
+    }
+
+    /// Sets what the next creations return; none makes them fail.
+    fn create(&self, created: Option<WorkloadObservation>) {
+        *self.created.lock().expect("created") = created;
+    }
+
+    fn declaration(&self) -> dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration {
+        self.desired
+            .state
+            .lock()
+            .expect("desired state")
+            .model_deployments[0]
+            .clone()
+    }
+
+    /// Changes the deployment's declaration in place.
+    fn declare(
+        &self,
+        change: impl FnOnce(&mut dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration),
+    ) {
+        change(
+            &mut self
+                .desired
+                .state
+                .lock()
+                .expect("desired state")
+                .model_deployments[0],
+        );
+    }
+
+    fn record(&self) -> dotcore_proto::dotcore::model::v1::CurrentModelDeployment {
+        self.current
+            .snapshot()
+            .expect("current state")
+            .model_deployments[0]
+            .clone()
+    }
+
+    /// Changes the deployment's retained record, as another writer would.
+    fn retain(
+        &self,
+        change: impl FnOnce(&mut dotcore_proto::dotcore::model::v1::CurrentModelDeployment),
+    ) {
+        let mut record = self.record();
+        let revision = record.record_revision;
+        change(&mut record);
+        self.current
+            .upsert(record, Some(revision))
+            .expect("retained record");
+    }
+
+    /// Returns how many times the deployment's engine was announced started since the last call.
+    fn announcements(&self) -> usize {
+        published_changes(&mut self.changes.lock().expect("changes"))
+            .into_iter()
+            .filter(|change| *change == model_started())
+            .count()
+    }
+}
+
+/// Log events whose order against the pass's other effects the effect tests pin.
+const PINNED_EVENTS: [&str; 4] = [
+    "model_lifecycle_generation_rebound",
+    "model_resume_intent_recovered",
+    "model_target_capability_mismatch",
+    "model_crash_restart",
+];
+
+/// Logs one pass effect, so it is captured in order with the pass's own log events.
+fn effect(effect: &str) {
+    info!(event_kind = "test_effect", effect, "pass effect");
+}
+
+/// Builds the target capabilities of a node whose NVIDIA driver is `driver`.
+fn capability_source(driver: &str) -> Arc<dyn TargetCapabilitySource> {
+    let inventory = TargetCapabilityReconciler::reconcile_now(
+        [("target-one", "node-one")],
+        [RuntimePlatformObservation::available(
+            "target-one",
+            dotcore_domain::ExecutionPlatform::linux_amd64(),
+        )],
+        [NodeAcceleratorObservation::nvidia("node-one", driver)],
+    );
+    Arc::new(StaticTargetCapabilitySource::new(inventory))
+}
+
+/// Current state that logs each write with the status it writes.
+struct EffectCurrent(TestCurrent);
+
+impl CurrentStateRepository for EffectCurrent {
+    fn snapshot(
+        &self,
+    ) -> Result<
+        crate::model::current_state::CurrentStateSnapshot,
+        crate::model::current_state::CurrentStateError,
+    > {
+        self.0.snapshot()
+    }
+
+    fn prepare(
+        &self,
+        deployments: Vec<dotcore_proto::dotcore::model::v1::CurrentModelDeployment>,
+        expected_storage_revision: u64,
+    ) -> Result<
+        crate::model::current_state::CurrentStateMutation,
+        crate::model::current_state::CurrentStateError,
+    > {
+        self.0.prepare(deployments, expected_storage_revision)
+    }
+
+    fn upsert(
+        &self,
+        deployment: dotcore_proto::dotcore::model::v1::CurrentModelDeployment,
+        expected_record_revision: Option<u64>,
+    ) -> Result<
+        crate::model::current_state::CurrentStateMutation,
+        crate::model::current_state::CurrentStateError,
+    > {
+        let status = deployment
+            .state
+            .as_ref()
+            .and_then(|state| ModelDeploymentStatus::try_from(state.status).ok());
+        let mutation = self.0.upsert(deployment, expected_record_revision)?;
+        effect(
+            &format!("write {status:?}")
+                .replace("Some(", "")
+                .replace(')', ""),
+        );
+        Ok(mutation)
+    }
+
+    fn remove(
+        &self,
+        deployment_id: &str,
+        expected_record_revision: u64,
+    ) -> Result<
+        crate::model::current_state::CurrentStateMutation,
+        crate::model::current_state::CurrentStateError,
+    > {
+        self.0.remove(deployment_id, expected_record_revision)
+    }
+}
+
+/// A simulated runtime that logs each mutation and reports the observation and creation the
+/// harness sets; a start reports the engine starting.
+struct EffectRuntime {
+    observation: Arc<Mutex<WorkloadObservation>>,
+    created: Arc<Mutex<Option<WorkloadObservation>>>,
+}
+
+impl RuntimeBackend for EffectRuntime {
+    fn backend_id(&self) -> RuntimeBackendId {
+        RuntimeBackendId(dotcore_runtime_backends::simulated::BACKEND_ID.to_owned())
+    }
+
+    fn materialization_requirements(&self) -> dotcore_runtime::WorkloadMaterializationRequirements {
+        dotcore_runtime::WorkloadMaterializationRequirements::virtualized()
+    }
+
+    fn discover_workloads<'a>(&'a self) -> RuntimeFuture<'a, Vec<WorkloadObservation>> {
+        Box::pin(ready(Ok(vec![
+            self.observation.lock().expect("observation").clone(),
+        ])))
+    }
+
+    fn create_workload<'a>(
+        &'a self,
+        _workload: &'a WorkloadLaunch,
+    ) -> RuntimeFuture<'a, WorkloadObservation> {
+        effect("create");
+        let created = self.created.lock().expect("created").clone();
+        if let Some(created) = &created {
+            *self.observation.lock().expect("observation") = created.clone();
+        }
+        Box::pin(ready(created.ok_or_else(test_runtime_error)))
+    }
+
+    fn start_workload<'a>(
+        &'a self,
+        _workload_id: &'a WorkloadId,
+    ) -> RuntimeFuture<'a, WorkloadObservation> {
+        effect("start");
+        let mut observation = self.observation.lock().expect("observation");
+        let started = crate::model::deployment_state::observation_identity(&observation)
+            .cloned()
+            .map(WorkloadObservation::Starting)
+            .expect("started workload identity");
+        *observation = started.clone();
+        Box::pin(ready(Ok(started)))
+    }
+
+    fn inspect_workload<'a>(
+        &'a self,
+        _workload_id: &'a WorkloadId,
+    ) -> RuntimeFuture<'a, WorkloadObservation> {
+        Box::pin(ready(Err(test_runtime_error())))
+    }
+
+    fn stop_workload<'a>(&'a self, _workload_id: &'a WorkloadId) -> RuntimeFuture<'a, ()> {
+        effect("stop");
+        Box::pin(ready(Ok(())))
+    }
+
+    fn remove_workload<'a>(&'a self, _workload_id: &'a WorkloadId) -> RuntimeFuture<'a, ()> {
+        effect("remove");
+        Box::pin(ready(Ok(())))
+    }
+
+    fn remove_storage<'a>(
+        &'a self,
+        _: &'a dotcore_runtime::WorkloadStorageKey,
+    ) -> RuntimeFuture<'a, ()> {
+        Box::pin(ready(Ok(())))
+    }
+}
+
+#[tokio::test]
 async fn a_secret_engine_value_reaches_no_log_failure_text_telemetry_or_command() {
     use prost::Message as _;
 
@@ -5437,41 +5958,6 @@ async fn retained_docker_workload_resume_recovers_from_unconfirmed_start() {
     assert_eq!(runtime_calls(&calls), ["start"]);
     source.abort();
     std::fs::remove_dir_all(cache_root).expect("cache cleanup");
-}
-
-#[tokio::test]
-async fn stale_observation_is_stopped_and_removed_before_replacement() {
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let mut builder = RuntimeTargetMapBuilder::new();
-    builder
-        .insert(
-            "target-one",
-            RecordingRuntime {
-                calls: calls.clone(),
-                virtualized: false,
-            },
-        )
-        .expect("Runtime adapter");
-    let stale = TargetObservation {
-        execution_target_id: "target-one".to_owned(),
-        observation: WorkloadObservation::Running(ObservedWorkload {
-            workload_id: WorkloadId("old-workload".to_owned()),
-            correlation: WorkloadCorrelation {
-                owner_id: "deployment".to_owned(),
-                reconcile_generation: 1,
-            },
-            backend_id: RuntimeBackendId("runtime/test".to_owned()),
-            loopback_endpoints: Vec::new(),
-            services: Vec::new(),
-            host_process: None,
-        }),
-    };
-
-    replace_stale_workload(&builder.build().expect("Runtime map"), stale)
-        .await
-        .expect("stale workload replacement");
-
-    assert_eq!(calls.lock().expect("calls").as_slice(), ["stop", "remove"]);
 }
 
 #[tokio::test]
