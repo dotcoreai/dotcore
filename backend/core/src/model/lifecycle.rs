@@ -70,8 +70,6 @@ pub trait ModelLifecycleController: Send + Sync {
         &self,
         deployment_id: ModelDeploymentId,
     ) -> impl Future<Output = Result<ModelDeployment, ModelLifecycleError>> + Send;
-
-    fn start_observer(&self) {}
 }
 
 /// The planning read whose inputs are gathered, which decides whether it needs fresh target

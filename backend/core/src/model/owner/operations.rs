@@ -292,10 +292,6 @@ where
         }
         .instrument(span)
     }
-
-    fn start_observer(&self) {
-        crate::model::owner::InferenceController::start_observer(self);
-    }
 }
 
 impl<D, S> ModelPlanningInputs for crate::model::owner::InferenceController<D, S>

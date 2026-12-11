@@ -258,13 +258,6 @@ fn bounded_display_name(name: &str) -> String {
 }
 
 impl<C: ModelLifecycleController> ModelDeploymentService<C> {
-    /// Starts the controller observer that reconciles runtime state with desired deployments.
-    ///
-    /// Call this after service construction and before serving lifecycle requests.
-    pub fn start_observer(&self) {
-        self.controller.start_observer();
-    }
-
     pub(crate) fn observer_controller(&self) -> C
     where
         C: Clone,
