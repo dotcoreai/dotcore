@@ -80,7 +80,7 @@ pub fn estimate_on_target(
         profile_id,
         configuration,
     )?;
-    Ok(crate::model::repository::estimate_on_execution_target(
+    Ok(crate::model::planner::estimate_on_execution_target(
         catalog,
         &model_id,
         profile_id,

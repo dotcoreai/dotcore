@@ -21,7 +21,7 @@ pub(crate) mod log_sources;
 mod memory_parameter_fit;
 pub(crate) mod owner;
 mod placement_preview;
-mod planner;
+pub(crate) mod planner;
 pub(crate) mod realizer;
 mod recommendation;
 pub(crate) mod repository;

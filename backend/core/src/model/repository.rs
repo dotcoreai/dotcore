@@ -12,7 +12,7 @@ use std::{
     sync::{Arc, RwLock},
 };
 
-use dotcore_catalog::{Catalog, CatalogModelId};
+use dotcore_catalog::Catalog;
 use dotcore_proto::dotcore::{
     catalog::v1::{ModelParallelShape, UseCase},
     deployment::v1::ExactPlacement,
@@ -36,9 +36,9 @@ use dotcore_site::{
 };
 
 use super::{
-    declaration_error::{ModelDeclarationRepositoryError, launch_resolution_error},
+    declaration_error::ModelDeclarationRepositoryError,
     domain::ModelDeploymentExposureIntent,
-    planner::{ModelPlanner, PlanningInputs, placement_target, validate_model_profile},
+    planner::{self, ModelPlanner, PlanningInputs, placement_target},
     recommendation::{RecommendationFit, UseCaseRecommendations, recommend_models},
     sizing_scenario::SizingScenario,
 };
@@ -108,8 +108,7 @@ impl ModelDeclarationRepository {
     /// without mutating site state, per hardware class. On a target, its facts in `inventory` pick
     /// the one class, and the response previews the configuration on the target's memory beside
     /// what `workloads` hold there; without one, every class the profile's configuration supports
-    /// is evaluated. Custom arguments hide estimates and the preview's demand, since they may
-    /// change the footprint, but derived values still apply to the launch.
+    /// is evaluated.
     pub(crate) fn estimate_local_model_resources(
         &self,
         model_id: &str,
@@ -117,61 +116,22 @@ impl ModelDeclarationRepository {
         supplied: &LocalModelDeploymentConfiguration,
         target: Option<EstimateTarget<'_>>,
     ) -> Result<EstimateLocalModelResourcesResponse, ModelDeclarationRepositoryError> {
-        let catalog_model_id = CatalogModelId(model_id.to_owned());
-        validate_model_profile(
-            &catalog_model_id,
-            profile_id,
-            self.catalog.profiles_for_model(&catalog_model_id),
-        )?;
-        let completed = crate::model::resolution::apply_profile_defaults(
-            &self.catalog,
-            &catalog_model_id,
-            profile_id,
-            supplied,
-        )
-        .map_err(launch_resolution_error)?;
         let Some(target) = target else {
-            let estimates_apply = completed.custom_argument_tokens.is_empty();
-            let resolved = crate::model::resolution::estimate_local_values_per_class(
-                &self.catalog,
-                &catalog_model_id,
-                profile_id,
-                &completed,
-            )
-            .map_err(launch_resolution_error)?;
-            // Context values and their bounds don't depend on the hardware class.
-            let answers = resolved
-                .first()
-                .map(|resolved| {
-                    crate::model::sizing_scenario::context_answers(resolved, &Default::default())
-                })
-                .unwrap_or_default();
-            return Ok(EstimateLocalModelResourcesResponse {
-                hardware_class_estimates: resolved
-                    .into_iter()
-                    .map(|resolved| class_estimate(&self.catalog, resolved, estimates_apply))
-                    .collect(),
-                placement_preview: None,
-                memory_parameter_fits: Vec::new(),
-                total_context_bound: answers.total_context_bound,
-                context_per_request_bound: answers.context_per_request_bound,
-                derived_total_context_tokens: answers.derived_total_context_tokens,
-                overcommit: answers.overcommit,
-                memory_modes: None,
-            });
+            return self.planner.estimate(model_id, profile_id, supplied, None);
         };
-
-        let site = self.site.model_snapshot()?;
-        let execution_target = placement_target(&site, target.placement)?;
-        estimate_on_execution_target(
-            &self.catalog,
-            &catalog_model_id,
+        let inputs = PlanningInputs {
+            site: self.site.model_snapshot()?,
+            inventory: Some(target.inventory.clone()),
+            workloads: target.workloads.clone(),
+        };
+        self.planner.estimate(
+            model_id,
             profile_id,
             supplied,
-            &completed,
-            execution_target,
-            target.inventory,
-            target.workloads,
+            Some(planner::EstimateTarget {
+                placement: target.placement,
+                inputs: &inputs,
+            }),
         )
     }
 
@@ -646,115 +606,6 @@ pub(crate) struct EstimateTarget<'a> {
     pub(crate) workloads: &'a crate::capacity::NodeWorkloads,
 }
 
-/// Estimates a configuration, `completed` with its profile defaults from the operator's
-/// `supplied` one, on one execution target as `inventory` observes it, beside what `workloads`
-/// hold there: the class estimate, the placement preview, the largest fits and the context answers
-/// of the resource estimate. Custom arguments hide estimates and fits, which they may change.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one estimate reads the selection, both configurations and the target's observations"
-)]
-pub(crate) fn estimate_on_execution_target(
-    catalog: &Catalog,
-    catalog_model_id: &CatalogModelId,
-    profile_id: &str,
-    supplied: &LocalModelDeploymentConfiguration,
-    completed: &LocalModelDeploymentConfiguration,
-    execution_target: &dotcore_proto::dotcore::site::v1::ExecutionTarget,
-    inventory: &TargetCapabilityInventory,
-    workloads: &crate::capacity::NodeWorkloads,
-) -> Result<EstimateLocalModelResourcesResponse, ModelDeclarationRepositoryError> {
-    let estimates_apply = completed.custom_argument_tokens.is_empty();
-    let mut selected =
-        crate::hardware::selection::select_target_capabilities(execution_target, inventory)
-            .map_err(|error| ModelDeclarationRepositoryError::TargetCapability(Box::new(error)))?;
-    if let Some(workloads) = workloads.get(&execution_target.site_node_id) {
-        selected.capacity = std::mem::take(&mut selected.capacity).with_workloads(workloads);
-    }
-    let resolved = crate::model::resolution::estimate_local_values_on_target(
-        catalog,
-        catalog_model_id,
-        profile_id,
-        completed,
-        &selected,
-    )
-    .map_err(launch_resolution_error)?;
-    let observed_at = inventory
-        .for_target(&execution_target.execution_target_id)
-        .and_then(|capabilities| capabilities.accelerator_observed_at);
-    let placement_preview = crate::model::placement_preview::placement_preview(
-        &resolved,
-        &selected,
-        estimates_apply,
-        observed_at,
-    );
-    let memory_modes = crate::model::resolution::memory_mode::memory_modes(completed, &resolved);
-    let (memory_parameter_fits, largest) = if estimates_apply {
-        let fits = crate::model::memory_parameter_fit::memory_parameter_fits(
-            catalog, profile_id, supplied, completed, &resolved, &selected,
-        );
-        // The whole-pool claim doesn't follow the context values, so no context fits in it.
-        let largest = if resolved.estimates_from_sizing() {
-            crate::model::sizing_scenario::configuration_largest_contexts(
-                catalog,
-                catalog_model_id,
-                profile_id,
-                completed,
-                &selected,
-                resolved
-                    .selection
-                    .hardware_support
-                    .hardware_requirements
-                    .as_ref(),
-            )
-        } else {
-            Default::default()
-        };
-        (fits, largest)
-    } else {
-        (Vec::new(), Default::default())
-    };
-    let answers = crate::model::sizing_scenario::context_answers(&resolved, &largest);
-    Ok(EstimateLocalModelResourcesResponse {
-        hardware_class_estimates: vec![class_estimate(catalog, resolved, estimates_apply)],
-        placement_preview: Some(placement_preview),
-        memory_parameter_fits,
-        total_context_bound: answers.total_context_bound,
-        context_per_request_bound: answers.context_per_request_bound,
-        derived_total_context_tokens: answers.derived_total_context_tokens,
-        overcommit: answers.overcommit,
-        memory_modes: Some(memory_modes),
-    })
-}
-
-/// The class estimate of `resolved`, with the engine releases its configuration can run on the
-/// class and the one it resolves to.
-fn class_estimate(
-    catalog: &Catalog,
-    resolved: crate::model::resolution::ResolvedLocalModelValues,
-    estimates_apply: bool,
-) -> dotcore_proto::dotcore::model::v1::HardwareClassResourceEstimate {
-    let selection = &resolved.selection;
-    let engine_release_choices = catalog.engine_release_choices(
-        &selection.model.model_id,
-        &selection.configuration.configuration_id,
-        &selection.hardware_support.hardware_class.hardware_class_id,
-        &selection.binding.binding_id,
-    );
-    let resolved_engine_release_id = catalog
-        .configuration_engine_release_id(
-            &selection.model.model_id,
-            &selection.configuration.configuration_id,
-        )
-        .unwrap_or_default()
-        .to_owned();
-    dotcore_proto::dotcore::model::v1::HardwareClassResourceEstimate {
-        engine_release_choices,
-        resolved_engine_release_id,
-        ..resolved.into_hardware_class_estimate(estimates_apply)
-    }
-}
-
 /// The wire form of ranked recommendations, in the order the recommender ranked them.
 fn recommendations_response(
     recommendations: Vec<UseCaseRecommendations>,
@@ -953,10 +804,11 @@ mod tests {
 
     use super::{
         ModelDeclarationRepository, ModelDeclarationRepositoryError, retain_existing_api_key,
-        transition_desired_state, unload_acceptance_error, validate_model_profile,
+        transition_desired_state, unload_acceptance_error,
     };
     use crate::model::{
         ModelTeardownApplicationRouteBlocker, domain::ModelDeploymentExposureIntent,
+        planner::validate_model_profile,
     };
 
     #[test]

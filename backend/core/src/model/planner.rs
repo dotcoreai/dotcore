@@ -12,7 +12,8 @@ use dotcore_proto::dotcore::{
     catalog::v1::ModelParallelShape,
     deployment::v1::ExactPlacement,
     model::v1::{
-        LocalModelDeploymentConfiguration, ModelDeploymentDeclaration, ModelDeploymentDesiredState,
+        EstimateLocalModelResourcesResponse, LocalModelDeploymentConfiguration,
+        ModelDeploymentDeclaration, ModelDeploymentDesiredState,
         ModelDeploymentLifecycleTransition, ModelDeploymentSnapshot,
         ResolvedLocalModelDeploymentSnapshot,
         model_deployment_snapshot::Source as ModelDeploymentSnapshotSource,
@@ -45,9 +46,87 @@ pub(crate) struct PlanningInputs {
     pub(crate) workloads: NodeWorkloads,
 }
 
+/// The target a resource estimate is evaluated on: its placement and the planning inputs that
+/// observe it and hold what each node's memory already holds.
+#[derive(Clone, Copy)]
+pub(crate) struct EstimateTarget<'a> {
+    pub(crate) placement: &'a ExactPlacement,
+    pub(crate) inputs: &'a PlanningInputs,
+}
+
 impl ModelPlanner {
     pub(crate) fn new(catalog: Arc<Catalog>) -> Self {
         Self { catalog }
+    }
+
+    /// Evaluates advisory resources and derived engine parameter values for a local selection,
+    /// per hardware class. On a target, its observed facts pick the one class, and the response
+    /// previews the configuration on the target's memory beside what the workloads hold there;
+    /// without one, every class the profile's configuration supports is evaluated. Custom
+    /// arguments hide estimates and the preview's demand, since they may change the footprint,
+    /// but derived values still apply to the launch.
+    pub(crate) fn estimate(
+        &self,
+        model_id: &str,
+        profile_id: &str,
+        supplied: &LocalModelDeploymentConfiguration,
+        target: Option<EstimateTarget<'_>>,
+    ) -> Result<EstimateLocalModelResourcesResponse, ModelDeclarationRepositoryError> {
+        let catalog_model_id = CatalogModelId(model_id.to_owned());
+        validate_model_profile(
+            &catalog_model_id,
+            profile_id,
+            self.catalog.profiles_for_model(&catalog_model_id),
+        )?;
+        let completed = crate::model::resolution::apply_profile_defaults(
+            &self.catalog,
+            &catalog_model_id,
+            profile_id,
+            supplied,
+        )
+        .map_err(launch_resolution_error)?;
+        let Some(target) = target else {
+            let estimates_apply = completed.custom_argument_tokens.is_empty();
+            let resolved = crate::model::resolution::estimate_local_values_per_class(
+                &self.catalog,
+                &catalog_model_id,
+                profile_id,
+                &completed,
+            )
+            .map_err(launch_resolution_error)?;
+            // Context values and their bounds don't depend on the hardware class.
+            let answers = resolved
+                .first()
+                .map(|resolved| {
+                    crate::model::sizing_scenario::context_answers(resolved, &Default::default())
+                })
+                .unwrap_or_default();
+            return Ok(EstimateLocalModelResourcesResponse {
+                hardware_class_estimates: resolved
+                    .into_iter()
+                    .map(|resolved| class_estimate(&self.catalog, resolved, estimates_apply))
+                    .collect(),
+                placement_preview: None,
+                memory_parameter_fits: Vec::new(),
+                total_context_bound: answers.total_context_bound,
+                context_per_request_bound: answers.context_per_request_bound,
+                derived_total_context_tokens: answers.derived_total_context_tokens,
+                overcommit: answers.overcommit,
+                memory_modes: None,
+            });
+        };
+
+        let execution_target = placement_target(&target.inputs.site, target.placement)?;
+        estimate_on_execution_target(
+            &self.catalog,
+            &catalog_model_id,
+            profile_id,
+            supplied,
+            &completed,
+            execution_target,
+            observed_inventory(target.inputs, execution_target)?,
+            &target.inputs.workloads,
+        )
     }
 
     /// Resolves a local deployment on its exact placement as a creation would, beside the memory
@@ -129,14 +208,7 @@ impl ModelPlanner {
             configuration,
         )
         .map_err(launch_resolution_error)?;
-        let inventory = inputs.inventory.as_ref().ok_or_else(|| {
-            ModelDeclarationRepositoryError::TargetCapability(Box::new(
-                TargetCapabilitySelectionError::MissingObservation {
-                    execution_target_id: target.execution_target_id.clone(),
-                },
-            ))
-        })?;
-        let mut selected = select_target_capabilities(target, inventory)
+        let mut selected = select_target_capabilities(target, observed_inventory(inputs, target)?)
             .map_err(|error| ModelDeclarationRepositoryError::TargetCapability(Box::new(error)))?;
         if let Some(workloads) = inputs.workloads.get(&target.site_node_id) {
             selected.capacity = std::mem::take(&mut selected.capacity).with_workloads(workloads);
@@ -190,6 +262,130 @@ enum ResolutionPurpose<'a> {
 
     /// A preview of one, which never launches.
     Preview,
+}
+
+/// Estimates a configuration, `completed` with its profile defaults from the operator's
+/// `supplied` one, on one execution target as `inventory` observes it, beside what `workloads`
+/// hold there: the class estimate, the placement preview, the largest fits and the context answers
+/// of the resource estimate. Custom arguments hide estimates and fits, which they may change.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one estimate reads the selection, both configurations and the target's observations"
+)]
+pub(crate) fn estimate_on_execution_target(
+    catalog: &Catalog,
+    catalog_model_id: &CatalogModelId,
+    profile_id: &str,
+    supplied: &LocalModelDeploymentConfiguration,
+    completed: &LocalModelDeploymentConfiguration,
+    execution_target: &ExecutionTarget,
+    inventory: &TargetCapabilityInventory,
+    workloads: &NodeWorkloads,
+) -> Result<EstimateLocalModelResourcesResponse, ModelDeclarationRepositoryError> {
+    let estimates_apply = completed.custom_argument_tokens.is_empty();
+    let mut selected =
+        crate::hardware::selection::select_target_capabilities(execution_target, inventory)
+            .map_err(|error| ModelDeclarationRepositoryError::TargetCapability(Box::new(error)))?;
+    if let Some(workloads) = workloads.get(&execution_target.site_node_id) {
+        selected.capacity = std::mem::take(&mut selected.capacity).with_workloads(workloads);
+    }
+    let resolved = crate::model::resolution::estimate_local_values_on_target(
+        catalog,
+        catalog_model_id,
+        profile_id,
+        completed,
+        &selected,
+    )
+    .map_err(launch_resolution_error)?;
+    let observed_at = inventory
+        .for_target(&execution_target.execution_target_id)
+        .and_then(|capabilities| capabilities.accelerator_observed_at);
+    let placement_preview = crate::model::placement_preview::placement_preview(
+        &resolved,
+        &selected,
+        estimates_apply,
+        observed_at,
+    );
+    let memory_modes = crate::model::resolution::memory_mode::memory_modes(completed, &resolved);
+    let (memory_parameter_fits, largest) = if estimates_apply {
+        let fits = crate::model::memory_parameter_fit::memory_parameter_fits(
+            catalog, profile_id, supplied, completed, &resolved, &selected,
+        );
+        // The whole-pool claim doesn't follow the context values, so no context fits in it.
+        let largest = if resolved.estimates_from_sizing() {
+            crate::model::sizing_scenario::configuration_largest_contexts(
+                catalog,
+                catalog_model_id,
+                profile_id,
+                completed,
+                &selected,
+                resolved
+                    .selection
+                    .hardware_support
+                    .hardware_requirements
+                    .as_ref(),
+            )
+        } else {
+            Default::default()
+        };
+        (fits, largest)
+    } else {
+        (Vec::new(), Default::default())
+    };
+    let answers = crate::model::sizing_scenario::context_answers(&resolved, &largest);
+    Ok(EstimateLocalModelResourcesResponse {
+        hardware_class_estimates: vec![class_estimate(catalog, resolved, estimates_apply)],
+        placement_preview: Some(placement_preview),
+        memory_parameter_fits,
+        total_context_bound: answers.total_context_bound,
+        context_per_request_bound: answers.context_per_request_bound,
+        derived_total_context_tokens: answers.derived_total_context_tokens,
+        overcommit: answers.overcommit,
+        memory_modes: Some(memory_modes),
+    })
+}
+
+/// The class estimate of `resolved`, with the engine releases its configuration can run on the
+/// class and the one it resolves to.
+fn class_estimate(
+    catalog: &Catalog,
+    resolved: crate::model::resolution::ResolvedLocalModelValues,
+    estimates_apply: bool,
+) -> dotcore_proto::dotcore::model::v1::HardwareClassResourceEstimate {
+    let selection = &resolved.selection;
+    let engine_release_choices = catalog.engine_release_choices(
+        &selection.model.model_id,
+        &selection.configuration.configuration_id,
+        &selection.hardware_support.hardware_class.hardware_class_id,
+        &selection.binding.binding_id,
+    );
+    let resolved_engine_release_id = catalog
+        .configuration_engine_release_id(
+            &selection.model.model_id,
+            &selection.configuration.configuration_id,
+        )
+        .unwrap_or_default()
+        .to_owned();
+    dotcore_proto::dotcore::model::v1::HardwareClassResourceEstimate {
+        engine_release_choices,
+        resolved_engine_release_id,
+        ..resolved.into_hardware_class_estimate(estimates_apply)
+    }
+}
+
+/// The target capabilities `inputs` observed, which a read on `target` needs; without any, the
+/// target has no observation.
+fn observed_inventory<'a>(
+    inputs: &'a PlanningInputs,
+    target: &ExecutionTarget,
+) -> Result<&'a TargetCapabilityInventory, ModelDeclarationRepositoryError> {
+    inputs.inventory.as_ref().ok_or_else(|| {
+        ModelDeclarationRepositoryError::TargetCapability(Box::new(
+            TargetCapabilitySelectionError::MissingObservation {
+                execution_target_id: target.execution_target_id.clone(),
+            },
+        ))
+    })
 }
 
 /// Returns the execution target named by an exact placement when its SiteNode owns it.
